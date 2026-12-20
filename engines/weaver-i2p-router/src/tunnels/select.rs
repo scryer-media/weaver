@@ -989,6 +989,8 @@ pub(crate) mod tests {
         for record in [first, second, third] {
             dir.direct(record).unwrap();
         }
+        // The rows' Control share; selection adds nothing to it.
+        let rows = budget.used(Class::Control);
         let mut env = env();
         let mut pick = |blocked: &[RouterHash]| {
             choose_avoiding(
@@ -1017,7 +1019,7 @@ pub(crate) mod tests {
         assert_eq!(pick(&[disjoint]).unwrap(), [opposite[1], opposite[0]]);
         assert!(matches!(pick(&[disjoint, opposite[1]]), Err(Error::Path)));
         assert!(pick(&[]).unwrap().contains(&disjoint));
-        assert_eq!(budget.used(Class::Control), 0);
+        assert_eq!(budget.used(Class::Control), rows);
     }
 
     #[test]
@@ -1033,16 +1035,18 @@ pub(crate) mod tests {
             dir.bootstrap(peer(seed, &[host], b"", caps.as_bytes()))
                 .unwrap();
         }
+        // The rows' Control share; selection adds nothing to it.
+        let rows = budget.used(Class::Control);
         let mut env = env();
         for count in [0, 2, 9, usize::MAX] {
             assert!(matches!(
                 choose(&dir, LOCAL, count, &mut env, &budget, |_| None),
                 Err(Error::Path)
             ));
-            assert_eq!(budget.used(Class::Control), 0);
+            assert_eq!(budget.used(Class::Control), rows);
         }
         let _full = budget
-            .charge(Class::Control, budget.limit(Class::Control))
+            .charge(Class::Control, budget.limit(Class::Control) - rows)
             .unwrap();
         assert!(matches!(
             choose(&dir, LOCAL, 1, &mut env, &budget, |_| None),
@@ -1061,6 +1065,8 @@ pub(crate) mod tests {
         for item in [fast, slow, new] {
             dir.direct(item).unwrap();
         }
+        // The rows' Control share; selection adds nothing to it.
+        let rows = budget.used(Class::Control);
         let profile = |hash| {
             (hash != c).then_some(Profile {
                 successes: 2,
@@ -1098,7 +1104,7 @@ pub(crate) mod tests {
         let cold = choose(&dir, LOCAL, 3, &mut env, &budget, |_| None).unwrap();
         assert_eq!(cold.len(), 3);
         assert!(diverse(&cold));
-        assert_eq!(budget.used(Class::Control), 0);
+        assert_eq!(budget.used(Class::Control), rows);
         let mut later = Simulation::new(
             UNIX_EPOCH + Duration::from_millis(NOW) + Duration::from_secs(MAX_AGE_SECS + 1),
         )

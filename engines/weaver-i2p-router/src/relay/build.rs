@@ -2,10 +2,16 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use weaver_i2p_proto::build::participate::{Forward, Request};
+use weaver_i2p_proto::build::participate::{self, Forward, Request};
 
 pub(super) const STARTS: usize = 64;
 const PER_PEER: usize = 8;
+/// The largest build message a relay takes.
+const MAX_BUILD: usize = 4352;
+/// What opening a request holds on its worker beyond the message and the
+/// request (charged with the work): a wrapped request's decrypted body and
+/// the record decrypted from it.
+const OPEN_SCRATCH: usize = MAX_BUILD + participate::MAX_RECORD;
 
 pub(crate) struct Checked {
     from: RouterHash,
@@ -42,6 +48,35 @@ impl Relay {
         self.finish(env, pool, *checked)
     }
 
+    /// Lets the starts that are a second old go, and gives back what the
+    /// limiter held for them.
+    pub(super) fn end_starts(&mut self, now: Instant) {
+        while self.starts.front().is_some_and(|(t, _)| *t <= now) {
+            let (_, peer) = self.starts.pop_front().unwrap();
+            decrement(&mut self.starting, peer);
+        }
+        self.starts.shrink();
+        // Giving back is never refused.
+        let _ = self.settle_starts(0);
+    }
+
+    // Charges the start limiter for `more` starts beyond those it holds,
+    // or gives back what it no longer holds.
+    fn settle_starts(&mut self, more: usize) -> Result<()> {
+        let len = self.starts.len() + more;
+        // A full queue doubles, to at least four.
+        let capacity = if len > self.starts.capacity() {
+            (self.starts.capacity() * 2).max(len).max(4)
+        } else {
+            self.starts.capacity()
+        };
+        let want = capacity * size_of::<(Instant, RouterHash)>()
+            + ordered_bytes::<(RouterHash, usize)>(self.starting.len() + more);
+        Ok(self
+            .start_bytes
+            .settle(&self.shared.budget, Class::Control, want)?)
+    }
+
     pub(crate) fn prepare(
         &mut self,
         env: &impl Env,
@@ -63,15 +98,11 @@ impl Relay {
                 | MessageType::ShortTunnelBuild
                 | MessageType::VariableTunnelBuild
                 | MessageType::TunnelBuild
-        ) || message.payload.len() > 4352
+        ) || message.payload.len() > MAX_BUILD
         {
             return Err(Error::Invalid);
         }
         let from = link.peer();
-        while self.starts.front().is_some_and(|(t, _)| *t <= now) {
-            let (_, peer) = self.starts.pop_front().unwrap();
-            decrement(&mut self.starting, peer);
-        }
         if self.starts.len() >= STARTS || self.starting.get(&from).copied().unwrap_or(0) >= PER_PEER
         {
             return Err(Error::Full);
@@ -81,14 +112,15 @@ impl Relay {
         let memory = self
             .shared
             .budget
-            .handshake(4352 + size_of::<Checked>() + 512)?;
+            .handshake(MAX_BUILD + size_of::<Checked>() + 512)?;
+        self.settle_starts(1)?;
         self.starts.push_back((now + Duration::from_secs(1), from));
         *self.starting.entry(from).or_default() += 1;
         let local = self.local;
         let secret = self.key.clone();
         let ms = tcp::wall(env)?;
         let bytes = message
-            .encode(Header::Short, 4352)
+            .encode(Header::Short, MAX_BUILD)
             .map_err(|_| Error::Invalid)?;
         let workers = self.workers.clone();
         let shared = self.shared.clone();
@@ -98,8 +130,8 @@ impl Relay {
         Ok(Box::pin(async move {
             let route = &shared.route;
             let (request, memory) = route
-                .guard_job(workers.run(route.generation, 16384, move || {
-                    let message = Message::parse(Header::Short, &bytes, 4352)
+                .guard_job(workers.run(route.generation, OPEN_SCRATCH, move || {
+                    let message = Message::parse(Header::Short, &bytes, MAX_BUILD)
                         .map_err(|_| tcp::Error::Signature)?;
                     Ok::<_, tcp::Error>((Request::open(&message, local, &secret, ms), memory))
                 }))
@@ -146,7 +178,10 @@ impl Relay {
         let now = env.now();
         // The inner message, gateway body and outer wire can coexist with
         // the forwarded payload. Refuse before consuming the replay key.
-        let _scratch = self.shared.budget.charge(Class::Control, 3 * 4352 + 512)?;
+        let _scratch = self
+            .shared
+            .budget
+            .charge(Class::Control, 3 * MAX_BUILD + 512)?;
         let token = request.duplicate_key();
         // Both positive and negative replies consume a key. Admission must
         // never produce a different answer to the same build after expiry.
@@ -212,7 +247,7 @@ impl Relay {
             };
             if next == local {
                 let msg =
-                    Message::parse(Header::Short, &bytes, 4352).map_err(|_| Error::Invalid)?;
+                    Message::parse(Header::Short, &bytes, MAX_BUILD).map_err(|_| Error::Invalid)?;
                 self.process(env, local, &msg)?;
             } else {
                 self.queues.build(now, next, bytes)?;
@@ -244,7 +279,7 @@ fn outgoing(env: &mut impl Env, forward: &Forward, ms: u64) -> Result<Bytes> {
     };
     let wire = if let Some(tunnel) = forward.tunnel {
         let inner = msg
-            .encode(Header::Standard, 4352)
+            .encode(Header::Standard, MAX_BUILD)
             .map_err(|_| Error::Invalid)?;
         let mut body = Vec::with_capacity(inner.len() + 6);
         body.extend_from_slice(&tunnel.to_be_bytes());
@@ -258,9 +293,9 @@ fn outgoing(env: &mut impl Env, forward: &Forward, ms: u64) -> Result<Bytes> {
             expiration_ms,
             payload: &body,
         }
-        .encode(Header::Short, 4352)
+        .encode(Header::Short, MAX_BUILD)
     } else {
-        msg.encode(Header::Short, 4352)
+        msg.encode(Header::Short, MAX_BUILD)
     };
     wire.map(Bytes::from).map_err(|_| Error::Invalid)
 }

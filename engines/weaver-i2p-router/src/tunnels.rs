@@ -15,7 +15,7 @@ pub(crate) use data::{FRAME_BYTES, Incoming, MAX_FRAGMENTS, QUEUED_FRAME_BYTES, 
 
 use crate::{
     DestHash, Env, Generation, RouterHash,
-    budget::{Budget, Charge, Class},
+    budget::{Budget, Charge, Class, Shrink, Storage, grown_table, table_bytes},
     directory::{Verified, version},
     recovery,
     relay::data::replay::Allowance,
@@ -43,8 +43,6 @@ pub(crate) const MIN_ROUTER_VERSION: [u16; 3] = [0, 9, 62];
 // fresh path and publication within the address opening deadline.
 const BUILD_LIMIT: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 32;
-/// The pending builds' indices, held from a pool's start.
-pub(crate) const INDEX_BYTES: usize = MAX_PENDING * 1024;
 // What one active or pending path holds in the indices, with a distinct
 // owner and hash table slack.
 const PATH_BYTES: usize = 512 + 128;
@@ -271,7 +269,8 @@ pub struct Pool {
     replies: HashMap<u32, TunnelId>,
     tags: HashMap<[u8; 8], TunnelId>,
     timers: BTreeSet<(Instant, TunnelId)>,
-    _indices: Charge,
+    // The pending builds' reply and tag tables, as they hold.
+    indices: Storage,
     // The paths' indices, in steps of PATH_STEP up to the limit. Grown at
     // admission; given back down to twice the use, and the maps shrunk,
     // once a quarter or less of it is used, and wholly with no path.
@@ -310,10 +309,8 @@ impl Pool {
         if !(1..=4096).contains(&limit) {
             return Err(Error::Full);
         }
-        // The pending builds' indices are held from the start; the paths'
-        // are charged as builds are admitted. The last path removal prunes
-        // its owner entry.
-        let indices = budget.charge(Class::Control, INDEX_BYTES)?;
+        // The indices are charged as builds are admitted. The last path
+        // removal prunes its owner entry.
         Ok(Self {
             local,
             generation,
@@ -329,7 +326,7 @@ impl Pool {
             replies: HashMap::new(),
             tags: HashMap::new(),
             timers: BTreeSet::new(),
-            _indices: indices,
+            indices: Storage::default(),
             paths: None,
             fragments: Default::default(),
             output_drops: Default::default(),
@@ -442,7 +439,27 @@ impl Pool {
         }
         self.timers.remove(&(p.expires, id));
         self.shrink_paths();
+        self.replies.shrink();
+        self.tags.shrink();
+        // Giving back is never refused.
+        let _ = self.settle_indices(0);
         Some(p)
+    }
+
+    // Charges the reply and tag tables for `more` builds beyond those they
+    // hold, or gives back what they no longer hold.
+    fn settle_indices(&mut self, more: usize) -> Result<()> {
+        let room = |len: usize, capacity: usize| {
+            if len + more > capacity {
+                grown_table(capacity)
+            } else {
+                capacity
+            }
+        };
+        let want =
+            table_bytes::<(u32, TunnelId)>(room(self.replies.len(), self.replies.capacity()))
+                + table_bytes::<([u8; 8], TunnelId)>(room(self.tags.len(), self.tags.capacity()));
+        Ok(self.indices.settle(&self.budget, Class::Control, want)?)
     }
 
     // Charge the indices for one more path.
@@ -662,6 +679,7 @@ impl Pool {
             _ => None,
         };
         self.room_for_path()?;
+        self.settle_indices(1)?;
         let work = self.budget.charge(Class::Control, 32768)?;
         let state = self.budget.charge(
             Class::Control,

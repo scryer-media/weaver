@@ -1709,7 +1709,7 @@ async fn admitted_control_packets_progress_when_general_control_memory_is_full()
 
     // No uncharged packet escapes even if all reserved slots are in use.
     // The pending ACK survives the failed admission.
-    let mut held = vec![pair.b.transient.clone(); TRANSIENT_SLOTS];
+    let mut held = vec![pair.b.transient.clone().unwrap(); TRANSIENT_SLOTS];
     assert!(matches!(
         once(pair.b.output(&pair.env)),
         Poll::Ready(Err(Error::Budget(_)))
@@ -2897,9 +2897,11 @@ async fn an_idle_stream_holds_its_own_state_and_nothing_up_front() {
     let before = used(&pair);
     let first = pair.connect().await;
     let one = used(&pair);
-    // Each end holds one stream, its destination's only one.
+    // Each end holds one stream, its destination's only one. The first
+    // stream on each end brings its address's transient slots and reserve.
+    let slots = TRANSIENT_SLOTS * ACK_BYTES + window::RESERVE_SLOTS * window::PACKET_BYTES;
     assert_eq!(one.0 - before.0, 2 * IDLE_STREAM_BYTES);
-    assert_eq!(one.1 - before.1, 2 * FIN_BYTES);
+    assert_eq!(one.1 - before.1, 2 * (FIN_BYTES + slots));
     let second = pair.connect().await;
     let two = used(&pair);
     assert_eq!(two.0 - one.0, 2 * (IDLE_STREAM_BYTES - PEER_BYTES));
@@ -2909,6 +2911,31 @@ async fn an_idle_stream_holds_its_own_state_and_nothing_up_front() {
     assert!(PEER_BYTES <= 1024);
     assert!(IDLE_STREAM_BYTES <= 5 * 1024);
     drop((first, second));
+}
+
+#[tokio::test]
+async fn the_transient_slots_and_reserve_are_held_from_the_first_stream_to_the_last() {
+    let mut pair = Pair::new();
+    let control = |pair: &Pair| pair.budget.used(Class::Control);
+    let before = control(&pair);
+    assert!(pair.a.transient.is_none() && pair.a.reserve.is_empty());
+    let (first, _a) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 0, 0)
+        .unwrap();
+    let one = control(&pair);
+    let (second, _b) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 0, 0)
+        .unwrap();
+    let slots = TRANSIENT_SLOTS * ACK_BYTES + window::RESERVE_SLOTS * window::PACKET_BYTES;
+    assert!(one - before >= slots);
+    assert_eq!(control(&pair) - one, one - before - slots);
+    pair.a.remove(first, StreamEnd::Aborted);
+    assert!(pair.a.transient.is_some() && !pair.a.reserve.is_empty());
+    pair.a.remove(second, StreamEnd::Aborted);
+    assert!(pair.a.transient.is_none() && pair.a.reserve.is_empty());
+    assert_eq!(control(&pair), before);
 }
 
 #[tokio::test]

@@ -84,17 +84,23 @@ const _: () = assert!(
 
 // At most one snapshot can be outstanding. A lost commit response can
 // require deleting both the prior generation and the speculative one.
-/// What a running recovery holds in the control class for a directory of
-/// `routers`: history entries, expiry index, dirty and removed sets,
-/// rejected router hashes, identity material and the local signed record.
+/// The most Control recovery and the profiles can take for a directory of
+/// `routers`, for sizing the directory: the profiles' sets at their
+/// largest, each router's share of the dirty and removed sets, and the
+/// identity. Each part is charged by its owner as it is used.
 pub(crate) const fn control_bytes(routers: usize) -> usize {
-    history::LIMIT * 512 + routers * ROUTER_BYTES + 16384
+    history::MAX_BYTES + routers * ROUTER_BYTES + IDENTITY_BYTES
 }
 
 /// What recovery's sets hold for each router. The router's directory
-/// charges it with each row past the reseed's, as rows are first opened;
-/// a running recovery holds the rest of `control_bytes` from its start.
+/// charges it with each row it holds: the reseed's rows from its start,
+/// the rest as rows are first opened.
 pub(crate) const ROUTER_BYTES: usize = 96;
+
+/// What a running recovery holds from its start, when it has them: the
+/// identity's keys and the local signed record, which is signed again as
+/// the route changes and so is charged at its largest.
+pub(crate) const IDENTITY_BYTES: usize = identity::KEYS + ROUTER_INFO_MAX;
 
 const fn checkpoint_bytes(writes: usize, deletes: usize, slots: usize, sql: bool) -> usize {
     // Two row vectors, retry keys, pinned directory wires and encoded history.
@@ -246,10 +252,7 @@ impl Recovery {
             (false, true) => b"6",
             _ => return Err(Error::Route),
         };
-        let control = self.0.budget.charge(
-            Class::Control,
-            control_bytes(self.0.routers.min(crate::driver::MIN_KNOWN)),
-        )?;
+        let control = self.0.budget.charge(Class::Control, IDENTITY_BYTES)?;
         let _writer = self.0.writer.lock().await;
         check(&caps, generation)?;
         let saved = if reset {

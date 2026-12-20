@@ -885,9 +885,10 @@ fn rows_left_free_at_the_top_are_given_back_and_survivors_resolve() {
     let (budget, mut dir, kept) = filled(1700, 500, false);
     let full = dir.row_bytes();
     assert_eq!(full, (2560 - crate::driver::MIN_KNOWN) * ROW_BYTES);
-    let control = budget.used(Class::Control);
     let now = UnixSeconds(NEW_MS / 1000);
     dir.observe(&kept[499], now, Outcome::Built { ms: 10 });
+    // The profile is charged as it is made, and stays.
+    let control = budget.used(Class::Control);
     dir.expire(NEW_MS + 1);
     assert_eq!(dir.len(), 500);
     assert_eq!(

@@ -1892,17 +1892,17 @@ fn the_directory_limit_is_checked_against_its_range() {
 }
 
 /// What an idle router charges, class by class in `Class::ALL` order,
-/// with relaying on and one IPv4 socket: what its transports, relay,
-/// build pool and recovery hold from their start, and the reseed's rows.
+/// with relaying on and one IPv4 socket: what its transports, relay and
+/// recovery hold from their start, and the reseed's rows with recovery's
+/// share of them.
 const IDLE: [usize; 7] = {
-    use crate::{directory, driver::MIN_KNOWN, relay, tcp, tunnels, udp};
+    use crate::{directory, driver::MIN_KNOWN, relay, tcp, udp};
     [
-        crate::recovery::control_bytes(MIN_KNOWN)
+        crate::recovery::IDENTITY_BYTES
+            + MIN_KNOWN * crate::recovery::ROUTER_BYTES
             + tcp::CONTROL_BYTES
             + udp::HUB_BYTES
-            + relay::CONTROL_BYTES
-            + relay::data::replay::KEY_BYTES
-            + tunnels::INDEX_BYTES,
+            + relay::data::replay::KEY_BYTES,
         udp::SOCKET_BYTES,
         0,
         0,

@@ -153,14 +153,18 @@ impl Control {
                         let budget = self.budget.clone();
                         let now = self.wall.load(Ordering::Relaxed);
                         self.workers
-                            .run_wait(Generation(1), 16384, move || {
-                                let charge = budget
-                                    .charge(Class::Directory, wire.len())
-                                    .map_err(|_| Error::Busy)?;
-                                records::Validated::verify(peer, &wire, now, charge)
-                                    .map(Box::new)
-                                    .map_err(|refusal| Error::Open(Unreached::Refused(refusal)))
-                            })
+                            .run_wait(
+                                Generation(1),
+                                records::verify_scratch(wire.len()),
+                                move || {
+                                    let charge = budget
+                                        .charge(Class::Directory, wire.len())
+                                        .map_err(|_| Error::Busy)?;
+                                    records::Validated::verify(peer, &wire, now, charge)
+                                        .map(Box::new)
+                                        .map_err(|refusal| Error::Open(Unreached::Refused(refusal)))
+                                },
+                            )
                             .await
                             .unwrap()
                             .value

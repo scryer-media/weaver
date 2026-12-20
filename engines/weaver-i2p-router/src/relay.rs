@@ -9,16 +9,13 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
-/// What a relay holds from its start: the start limiter and the empty
-/// roots of its peer and deadline trees, which survive a drain.
-pub(crate) const CONTROL_BYTES: usize = build::STARTS * 160 + 8192;
 /// The enabled relay's transit index; its entries are charged with each
 /// transit.
 pub(crate) const INDEX_BYTES: usize = 128;
 
 use crate::{
     Capabilities, Env, Family, RouterHash,
-    budget::{Budget, Charge, Class},
+    budget::{Budget, Charge, Class, Shrink, Storage, ordered_bytes},
     driver::metrics::Discard,
     tcp::{self, Limits, Shared, Tcp},
     tunnels::{Pool, Transport},
@@ -213,7 +210,8 @@ pub struct Relay {
     duplicate: data::replay::Filter,
     starts: VecDeque<(Instant, RouterHash)>,
     starting: BTreeMap<RouterHash, usize>,
-    _control: Charge,
+    // Control bytes of `starts` and `starting`, as they hold.
+    start_bytes: Storage,
     _index: Option<Charge>,
     data: Option<data::Data>,
     input: Bucket,
@@ -257,7 +255,6 @@ impl Relay {
             build::STARTS as u64,
         )?;
         // Only the enabled relay keeps a transit index.
-        let control = budget.charge(Class::Control, CONTROL_BYTES)?;
         let index = if policy.is_some() {
             Some(budget.charge(Class::Relay, INDEX_BYTES)?)
         } else {
@@ -283,7 +280,7 @@ impl Relay {
             duplicate,
             starts: VecDeque::new(),
             starting: BTreeMap::new(),
-            _control: control,
+            start_bytes: Storage::default(),
             _index: index,
             data,
             input: Bucket::new(now, policy.and_then(|p| p.share(limits.inbound_kib))),
@@ -361,6 +358,10 @@ impl Relay {
                 break;
             }
             self.expiry.pop_first();
+            // An emptied tree still holds its root node.
+            if self.expiry.is_empty() {
+                self.expiry = BTreeSet::new();
+            }
             if let Some(tunnel) = self.table.remove(&id) {
                 #[cfg(test)]
                 if !force && at <= now {
@@ -373,6 +374,7 @@ impl Relay {
                 self.stats.dropped += data.remove(id) as u64;
             }
         }
+        self.end_starts(now);
         self.queues.expire(now, &mut self.stats);
         self.duplicate.release(now);
         if let Some(d) = &mut self.data {
@@ -595,6 +597,10 @@ fn decrement(counts: &mut BTreeMap<RouterHash, usize>, peer: RouterHash) {
         *count -= 1;
         if *count == 0 {
             counts.remove(&peer);
+            // An emptied tree still holds its root node.
+            if counts.is_empty() {
+                *counts = BTreeMap::new();
+            }
         }
     }
 }

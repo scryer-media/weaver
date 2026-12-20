@@ -500,14 +500,27 @@ async fn lost_save_reply_preserves_evictions_and_working_slots_under_pressure() 
     ticket.drain(&mut run, &mut lab.dir).await;
     assert_eq!(lab.db.0.lock().unwrap().routers.len(), slots + 1);
     assert_eq!(lab.dir.change_counts(), (slots, slots + 1));
-    assert_eq!(lab.dir.profile_counts(), (slots, slots + 1));
+    // A new profile is charged as it is made, so none was under the
+    // pressure; the evicted profiles' tombstones are kept.
+    assert_eq!(lab.dir.profile_counts(), (0, slots + 1));
     drop(held);
     assert_eq!(budget.used(Class::Directory), baseline);
     // The shutdown save charges its checkpoint from the general Control
     // bytes too, so the pressure ends first.
     drop((waiting, _rest, _control));
+    for hash in &second {
+        run.observe(
+            &mut lab.dir,
+            *hash,
+            UnixSeconds(NOW),
+            Outcome::Built { ms: 10 },
+        )
+        .unwrap();
+    }
+    assert_eq!(lab.dir.profile_counts(), (slots, slots + 1));
     run.shutdown(&mut lab.dir, &lab.env).await.unwrap();
-    assert_eq!(budget.snapshot().get(Class::Control).refusals, 0);
+    // Only the profiles were refused.
+    assert_eq!(budget.snapshot().get(Class::Control).refusals, slots as u64);
     let db = lab.db.0.lock().unwrap();
     assert_eq!(db.saves, 2);
     assert_eq!(db.routers.len(), slots);
@@ -525,6 +538,8 @@ async fn checkpoints_reserve_only_dirty_rows_and_skip_idle_writes_under_pressure
     let available = budget.limit(class) - budget.used(class);
     let all = budget.charge(class, available).unwrap();
     assert!(run.start_save(&mut lab.dir, &lab.env).unwrap().is_none());
+    drop(all);
+    // The row and its profile are charged as they are made.
     let peer = lab.peer();
     let hash = peer.hash();
     lab.dir.direct(peer).unwrap();
@@ -535,6 +550,8 @@ async fn checkpoints_reserve_only_dirty_rows_and_skip_idle_writes_under_pressure
         Outcome::Built { ms: 10 },
     )
     .unwrap();
+    let available = budget.limit(class) - budget.used(class);
+    let all = budget.charge(class, available).unwrap();
     assert!(matches!(
         run.start_save(&mut lab.dir, &lab.env),
         Err(Error::Budget(_))

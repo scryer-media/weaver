@@ -181,6 +181,14 @@ struct Pool {
     limit: AtomicUsize,
     general: AtomicUsize,
     permits: Part,
+    // The reseed's and progress parts are shares of the class's limit,
+    // not memory: nothing is allocated or counted used until a reseed,
+    // worker or direct lookup draws on one, and what it draws returns
+    // when that work ends. They are kept apart from the general bytes so
+    // a router whose general bytes are all taken can still reseed and
+    // look a router up, which is how it gets out of that state
+    // (`bootstrap::tests::reseed_survives_full_general_pools_and_waiting_workers`,
+    // `directory::lookup::tests::routed_recovery_and_verified_lookup_survive_full_destination_and_reseed_pools`).
     reseed: Option<Part>,
     // Worker scratch or direct lookups.
     progress: Option<Part>,

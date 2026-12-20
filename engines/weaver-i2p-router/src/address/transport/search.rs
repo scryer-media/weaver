@@ -500,10 +500,6 @@ impl Transport {
             let Ok(back) = pool.gateway(inbound, owner, now) else {
                 continue;
             };
-            let Ok(charge) = self.budget.charge(Class::Directory, 16384) else {
-                failed = Error::Busy;
-                break;
-            };
             let tunnel = back.tunnel.get().get();
             let expiration = (u64::from(wall) + 60) * 1000;
             let mut ephemeral = Zeroizing::new([0; 32]);
@@ -560,6 +556,10 @@ impl Transport {
                 continue;
             };
             let len = wire.len();
+            let Ok(charge) = self.budget.charge(Class::Directory, query_bytes(len)) else {
+                failed = Error::Busy;
+                break;
+            };
             let Ok(wire) = crate::tunnels::Standard::parse(wire.into()) else {
                 continue;
             };
@@ -595,6 +595,12 @@ impl Transport {
             packets: built,
         })
     }
+}
+
+/// What a built query of `len` wire bytes holds until it is sent: its wire
+/// and the packet carrying it.
+const fn query_bytes(len: usize) -> usize {
+    len + size_of::<Outgoing>()
 }
 
 /// What one turn of a lookup or publication built.
@@ -665,9 +671,6 @@ impl Transport {
             ) else {
                 break;
             };
-            let Ok(charge) = self.budget.charge(Class::Directory, 16384) else {
-                break;
-            };
             let expiration = (seconds + 60) * 1000;
             let mut tag = [0; 8];
             let mut secret = Zeroizing::new([0; 32]);
@@ -698,6 +701,9 @@ impl Transport {
                 break;
             };
             let len = wire.len();
+            let Ok(charge) = self.budget.charge(Class::Directory, query_bytes(len)) else {
+                break;
+            };
             let Ok(wire) = crate::tunnels::Standard::parse(wire.into()) else {
                 break;
             };

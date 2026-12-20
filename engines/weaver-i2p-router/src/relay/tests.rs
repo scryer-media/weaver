@@ -191,8 +191,12 @@ async fn build_memory_follows_queued_and_checked_work_and_preserves_retries() {
         .unwrap();
     let waiting = budget.used(class);
     assert!(waiting >= base + payload.len());
+    // The start limiter holds the start for a second, and is charged for
+    // it; later starts from the same peer fit in what it holds.
+    let started = l.relay.start_bytes.bytes();
+    assert!(started > 0);
     drop(queued);
-    assert_eq!(budget.used(class), base);
+    assert_eq!(budget.used(class), base + started);
     let checked = l
         .relay
         .prepare(&l.env, &mut l.pool, &l.link, &msg, false)
@@ -208,7 +212,7 @@ async fn build_memory_follows_queued_and_checked_work_and_preserves_retries() {
         Err(Error::Budget(_))
     ));
     drop(pressure);
-    assert_eq!(budget.used(class), base);
+    assert_eq!(budget.used(class), base + started);
     // No replay key was burned when reply scratch was unavailable.
     assert!(
         !l.relay
@@ -220,7 +224,11 @@ async fn build_memory_follows_queued_and_checked_work_and_preserves_retries() {
     // The recorded key allocated the build filter's first array.
     let array = l.relay.duplicate.array_bytes();
     assert!(array > 0);
-    assert_eq!(budget.used(class), base + array);
+    assert_eq!(budget.used(class), base + array + started);
+    // A second on, the limiter holds nothing.
+    l.sim.advance(Duration::from_secs(1));
+    l.relay.tick(&mut l.pool, l.env.now());
+    assert_eq!(l.relay.start_bytes.bytes(), 0);
 }
 
 #[tokio::test]

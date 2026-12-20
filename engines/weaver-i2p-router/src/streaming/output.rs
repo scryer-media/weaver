@@ -126,8 +126,10 @@ impl Streams {
     // bytes and can only make the slot count conservative. Never wait here
     // for memory that processing an incoming ACK would release.
     fn transient_charge(&self) -> Result<Arc<Charge>> {
-        if Arc::strong_count(&self.transient) <= TRANSIENT_SLOTS {
-            return Ok(self.transient.clone());
+        if let Some(transient) = &self.transient
+            && Arc::strong_count(transient) <= TRANSIENT_SLOTS
+        {
+            return Ok(transient.clone());
         }
         Ok(Arc::new(self.budget.charge(Class::Control, ACK_BYTES)?))
     }
@@ -221,6 +223,7 @@ impl Streams {
                 .await;
             self.rejects.pop_front();
             super::shrink::trim(&mut self.rejects);
+            self.release_slots();
             if let Ok(message) = message {
                 self.counts.stream(StreamEvent::ResetSent);
                 self.tally.reset_sent(cause);

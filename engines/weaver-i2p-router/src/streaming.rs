@@ -54,9 +54,16 @@ const BACKLOG_AGE: Duration = Duration::from_secs(10);
 /// Pending resets, and listener handoffs, per sixteen streams of the
 /// limit, and never fewer than 16.
 const PER_SIXTEEN: usize = 16;
-// One bounded set of deferred packets plus one pump output batch.
+// One bounded set of deferred packets plus one pump output batch. Held
+// while the address has a stream or a reset to send: an ACK or reset must
+// go out without waiting for memory that the peer's next ACK would free.
 const TRANSIENT_SLOTS: usize = crate::address::PENDING + 8;
 const ACK_BYTES: usize = 1280;
+// What checking a signed packet with its stream's key holds on its worker:
+// its NACK list (a count byte's worth), its payload (at most an MTU) and
+// the signature arithmetic.
+const VERIFY_SCRATCH: usize =
+    u8::MAX as usize * size_of::<u32>() + MTU + weaver_i2p_proto::signature::DSA_SCRATCH;
 const SIGNED_BYTES: usize = 1024;
 // What the reservation keeps once the SYN is acknowledged: the FIN (115
 // bytes) and its allocation headers.
@@ -343,8 +350,10 @@ pub struct Streams {
     rejects: VecDeque<(Reply, Option<Charge>)>,
     scheduler: scheduler::Scheduler,
     pacing: pacing::Pacing,
+    // Both held while the address has a stream; `transient` also while a
+    // reset waits.
     reserve: Arc<Reserve>,
-    transient: Arc<Charge>,
+    transient: Option<Arc<Charge>>,
     revoked: bool,
     counts: Arc<AddressBytes>,
     tally: tally::Tally,
@@ -369,8 +378,6 @@ impl Streams {
             Class::Control,
             8192 + wire::MAX_PACKET * 2 + pacing::GRANT_BYTES + PER_SIXTEEN * REPLY_BYTES,
         )?;
-        let reserve = Arc::new(Reserve::new(&budget)?);
-        let transient = Arc::new(budget.charge(Class::Control, TRANSIENT_SLOTS * ACK_BYTES)?);
         let (scheduler, pacing) = (
             scheduler::Scheduler::new(budget.clone()),
             pacing::Pacing::new(budget.clone()),
@@ -396,8 +403,8 @@ impl Streams {
             rejects: VecDeque::new(),
             scheduler,
             pacing,
-            reserve,
-            transient,
+            reserve: Arc::default(),
+            transient: None,
             revoked: false,
             counts: Arc::default(),
             tally: tally::Tally::default(),
@@ -506,6 +513,7 @@ impl Streams {
             return Err(at_limit());
         }
         let verifier = Verifier::destination(&peer)?;
+        self.hold_slots()?;
         let mut flow = self.allocate(env, verifier, from_port, to_port)?;
         self.join(&mut flow)?;
         let id = flow.id;
@@ -721,7 +729,7 @@ impl Streams {
             Checked::Verified(received) => received?,
             Checked::NeedsKey(frame) => {
                 self.workers
-                    .run_wait(self.generation, 16384, move || {
+                    .run_wait(self.generation, VERIFY_SCRATCH, move || {
                         frame.verify(peer, local, known.as_ref(), seconds)
                     })
                     .await
@@ -884,7 +892,9 @@ impl Streams {
                 });
                 return Ok(());
             }
-            let mut flow = self.allocate(env, received.signer.ok_or(Error::Peer)?, to, from)?;
+            let signer = received.signer.ok_or(Error::Peer)?;
+            self.hold_slots()?;
+            let mut flow = self.allocate(env, signer, to, from)?;
             flow.tx.span = span;
             flow.input(packet, now, &self.budget)?;
             self.join(&mut flow)?;
@@ -899,6 +909,38 @@ impl Streams {
         Ok(())
     }
 
+    // Charges the transient slots and the reserve when the address's first
+    // stream joins.
+    fn hold_slots(&mut self) -> Result<()> {
+        self.hold_transient()?;
+        if self.reserve.is_empty() {
+            self.reserve = Arc::new(Reserve::new(&self.budget)?);
+        }
+        Ok(())
+    }
+
+    fn hold_transient(&mut self) -> Result<()> {
+        if self.transient.is_none() {
+            self.transient = Some(Arc::new(
+                self.budget
+                    .charge(Class::Control, TRANSIENT_SLOTS * ACK_BYTES)?,
+            ));
+        }
+        Ok(())
+    }
+
+    // Gives the reserve back once the last stream left, and the transient
+    // slots once no reset waits either. Packets still out keep their slot's
+    // bytes until they are sent.
+    fn release_slots(&mut self) {
+        if self.flows.is_empty() {
+            self.reserve = Arc::default();
+            if self.rejects.is_empty() {
+                self.transient = None;
+            }
+        }
+    }
+
     fn queue_reset(&mut self, reply: Reply) {
         let charge = match self.rejects.len() {
             n if n < PER_SIXTEEN => None,
@@ -910,6 +952,10 @@ impl Streams {
             }
             _ => return,
         };
+        // A reset that cannot be sent is not queued.
+        if self.hold_transient().is_err() {
+            return;
+        }
         self.rejects.push_back((reply, charge));
         self.ready.notify.notify_one();
     }
@@ -990,6 +1036,7 @@ impl Streams {
             shrink::trim(&mut self.per_peer);
             shrink::trim(&mut self.held);
             shrink::trim(&mut self.incoming);
+            self.release_slots();
         }
     }
 
@@ -1000,6 +1047,7 @@ impl Streams {
         self.rejects.clear();
         self.pacing = pacing::Pacing::new(self.budget.clone());
         self.reserve = Arc::default();
+        self.transient = None;
         for (_, flow) in self.flows.drain() {
             self.scheduler.remove(flow.id, flow.peer);
             self.timers.release(flow.timer);

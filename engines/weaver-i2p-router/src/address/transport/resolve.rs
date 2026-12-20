@@ -5,7 +5,7 @@
 //! the address's tunnels, then verify and retain it only for that address.
 
 use super::*;
-use crate::address::records::Validated;
+use crate::address::records::{Validated, verify_scratch};
 use crate::{
     BoxFuture,
     directory::{
@@ -300,7 +300,7 @@ impl Resolver {
             // pending scratch or admission permit. A miss follows the same
             // bounded lookup retry as any other failed sibling.
             let checked = workers
-                .run(generation, 16 * 1024, move || {
+                .run(generation, verify_scratch(wire.len()), move || {
                     Validated::verify(target, &wire, now, charge).map(Box::new)
                 })
                 .await;
