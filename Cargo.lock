@@ -5774,7 +5774,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -6395,9 +6395,9 @@ dependencies = [
 
 [[package]]
 name = "unrar-rs"
-version = "0.16.13"
+version = "0.16.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "383d3f95a639b31485b65d1acb7aa4c6a308f927a9d3aaece32445080fc9b071"
+checksum = "5392e6584f879ddfeecc805eaa23f19fd6693624fc93ab2b7b5fd762a304210c"
 dependencies = [
  "aws-lc-rs",
  "blake2s_simd",

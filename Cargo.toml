@@ -258,7 +258,7 @@ par3-rs = { version = "0.9.3", default-features = false }
 # 0.16.9 verifies RAR5 BLAKE2sp with wider vector rotates on AVX-512VL and
 # SVE2. 0.16.11 shares reedsolomon-rs 0.6 with par2-rs and par3-rs, so the
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
-unrar-rs = { version = "0.16.13", default-features = false, features = ["crypto-aws-lc"] }
+unrar-rs = { version = "0.16.14", default-features = false, features = ["crypto-aws-lc"] }
 
 [profile.dev]
 debug = 0
