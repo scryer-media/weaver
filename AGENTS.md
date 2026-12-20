@@ -151,6 +151,13 @@ Same result on slow, loaded, shared runner as idle workstation. Depends on speed
 - Forbidden in release branch, release commit, tag: publish crate, pin published version, remove patch + its `Cargo.lock` entries.
 - Change adding one: say so in commit message, name crate version awaited.
 
+## aws-lc-sys follows aws-lc-rs
+
+- `aws-lc-rs` is the crypto library. A direct `aws-lc-sys` dependency is only for a raw call `aws-lc-rs` does not expose; prefer the `aws-lc-rs` API when one exists.
+- The direct `aws-lc-sys` version is exactly the one the workspace's `aws-lc-rs` requires. Bump both in one change, never one alone.
+- `Cargo.lock` holds one `aws-lc-sys`. A second version is a blocking finding.
+- Each raw call: one small wrapper, its own `#[allow(unsafe_code)]` and SAFETY note, tested against a second implementation or published vectors.
+
 ## Web formatting
 
 - `apps/weaver-web`: Prettier. `npm run format` there before committing web change.
