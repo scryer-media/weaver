@@ -52,12 +52,17 @@ const TAG_BYTES: usize = 40;
 const INDEX_BYTES: usize = size_of::<State>() + size_of::<Slot>() * 8 + 512;
 // The most one session holds, with every tag of two windows indexed.
 const SESSION_MAX: usize = ratchet::MAX_HELD + ratchet::MAX_TAGS * TAG_BYTES + INDEX_BYTES;
-/// What a session moving data holds, with room for its next tagset's
-/// window at its opening span: the allowance each committed session is
-/// promised, backed by Sessions permits while its peer is committed.
+/// What a quiet session holds: what a committed peer with no session yet
+/// is promised for its first.
+pub(crate) const SESSION_QUIET: usize =
+    ratchet::QUIET_HELD + ratchet::QUIET_TAGS * TAG_BYTES + INDEX_BYTES;
+/// What a session at the most receive rate holds when it steps its keys
+/// while its growth is held.
+#[cfg(test)]
 pub(crate) const SESSION_WORKING: usize =
     ratchet::WORKING_HELD + ratchet::WORKING_TAGS * TAG_BYTES + INDEX_BYTES;
-// The most one message adds to a session whose growth is allowed.
+// The most one message adds to a session whose growth is allowed: what a
+// committed session is promised beyond what it holds while it is busy.
 const GROWTH_STEP: usize = ratchet::GROWTH_HELD + ratchet::GROWTH_TAGS * TAG_BYTES;
 // The first ratchet is part of destination admission. All further ratchets
 // charge the bytes they hold to the shared session budget, independent of
@@ -95,14 +100,19 @@ pub(super) struct Crypto {
     recent: Replay,
     openings: Openings,
     // Pending dials by peer. A peer with a live stream or a pending dial
-    // is committed: each of its sessions, and a first one while it has
-    // none, is promised its working allowance.
+    // is committed: its sessions are promised what they hold, and one
+    // growth step each while busy; a quiet session while it has none.
     promises: HashMap<DestHash, u32>,
-    committed_units: usize,
     // What the committed peers' sessions hold now.
     committed_held: usize,
-    // The Sessions permits backing the committed sessions' allowances.
+    // Committed sessions whose receive rate needs more than the quiet span.
+    committed_busy: usize,
+    // Committed peers with no session.
+    committed_empty: usize,
+    // The Sessions permits backing the committed peers' allowance.
     promised: Option<Charge>,
+    // When each busy session's receive rate is next looked at.
+    quiet: BTreeSet<(u32, Slot)>,
     updates: BTreeSet<(u32, Slot)>,
     // After a publish, the next owner index to offer the new lease set
     // to: the sessions are reached a turn at a time, not in the publish.
@@ -150,6 +160,10 @@ struct State {
     /// A newer session replaced this idle one for sending. It only
     /// receives until its timer ends.
     retired: bool,
+    /// The receive rate needs more than the quiet span, and when that is
+    /// next looked at.
+    busy: bool,
+    quiet_due: Option<u32>,
     // Bytes a test adds to what the session holds, to grow it at will.
     #[cfg(test)]
     grown: usize,
@@ -269,9 +283,11 @@ impl Crypto {
             recent: Replay::default(),
             openings: Openings::new(),
             promises: HashMap::new(),
-            committed_units: 0,
             committed_held: 0,
+            committed_busy: 0,
+            committed_empty: 0,
             promised: None,
+            quiet: BTreeSet::new(),
             tick: 0,
             lru: BTreeSet::new(),
             by_peer: HashMap::new(),
@@ -352,7 +368,7 @@ impl Crypto {
     fn room(&self, peer: DestHash) -> bool {
         self.by_peer.get(&peer).is_none_or(|s| s.len() < PER_PEER)
             && self.headroom()
-            && (!self.committed(&peer) || self.fits(self.committed_units + 1))
+            && (!self.committed(&peer) || self.fits(self.allowance() + SESSION_QUIET))
     }
 
     /// Whether `peer` has a live stream or a pending dial.
@@ -360,43 +376,55 @@ impl Crypto {
         self.cache.pinned(peer) || self.promises.contains_key(peer)
     }
 
-    // The sessions a committed peer is promised room for: those it has,
-    // and a first one while it has none.
-    fn units_of(&self, peer: &DestHash) -> usize {
-        self.by_peer.get(peer).map_or(0, VecDeque::len).max(1)
+    // What `peer`'s sessions hold, how many are busy, and whether it has
+    // none.
+    fn tally(&self, peer: &DestHash) -> (usize, usize, usize) {
+        let Some(slots) = self.by_peer.get(peer) else {
+            return (0, 0, 1);
+        };
+        slots.iter().fold((0, 0, 0), |(held, busy, empty), slot| {
+            let state = &self.peers[slot];
+            (held + state.held, busy + usize::from(state.busy), empty)
+        })
     }
 
-    fn held_of(&self, peer: &DestHash) -> usize {
-        self.by_peer
-            .get(peer)
-            .into_iter()
-            .flatten()
-            .map(|slot| self.peers[slot].held)
-            .sum()
+    // What `peer`'s sessions are promised while it is committed.
+    fn allowance_of(&self, peer: &DestHash) -> usize {
+        let (held, busy, empty) = self.tally(peer);
+        held + busy * GROWTH_STEP + empty * SESSION_QUIET
+    }
+
+    // What the committed peers' sessions are promised.
+    fn allowance(&self) -> usize {
+        self.committed_held
+            + self.committed_busy * GROWTH_STEP
+            + self.committed_empty * SESSION_QUIET
     }
 
     fn count(&mut self, peer: &DestHash) {
-        self.committed_units += self.units_of(peer);
-        self.committed_held += self.held_of(peer);
+        let (held, busy, empty) = self.tally(peer);
+        self.committed_held += held;
+        self.committed_busy += busy;
+        self.committed_empty += empty;
     }
 
     fn uncount(&mut self, peer: &DestHash) {
-        self.committed_units -= self.units_of(peer);
-        self.committed_held -= self.held_of(peer);
+        let (held, busy, empty) = self.tally(peer);
+        self.committed_held -= held;
+        self.committed_busy -= busy;
+        self.committed_empty -= empty;
     }
 
-    // The Sessions permits `units` committed sessions' allowances take
-    // from the class: the destination's reserve backs the first of them.
-    fn promised_for(units: usize) -> usize {
-        units
-            .saturating_mul(SESSION_WORKING)
-            .saturating_sub(SESSION_MAX)
+    // The Sessions permits an allowance of `bytes` takes from the class:
+    // the destination's reserve backs the first of them.
+    fn promised_for(bytes: usize) -> usize {
+        bytes.saturating_sub(SESSION_MAX)
     }
 
-    /// `units` committed sessions' allowances fit in this address's share
-    /// of the Sessions class, and the class has the permits for them.
-    fn fits(&self, units: usize) -> bool {
-        let want = Self::promised_for(units);
+    /// An allowance of `bytes` fits in this address's share of the
+    /// Sessions class, and the class has the permits for it.
+    fn fits(&self, bytes: usize) -> bool {
+        let want = Self::promised_for(bytes);
         want <= self.budget.session_share_bytes()
             && want.saturating_sub(self.promised_bytes()) <= self.budget.free(Class::Sessions)
     }
@@ -412,13 +440,13 @@ impl Crypto {
             (self.promised_bytes() + self.budget.free(Class::Sessions) + self.extra_bytes())
                 .saturating_sub(unpinned)
                 .min(self.budget.session_share_bytes());
-        (backing + SESSION_MAX) / SESSION_WORKING
+        (backing + SESSION_MAX) / SESSION_QUIET
     }
 
     /// Whether a stream to `peer` may begin: its sessions are committed
     /// already, or there is room to promise them their allowance.
     pub(super) fn admits_stream(&self, peer: &DestHash) -> bool {
-        self.committed(peer) || self.fits(self.committed_units + self.units_of(peer))
+        self.committed(peer) || self.fits(self.allowance() + self.allowance_of(peer))
     }
 
     /// Promise `peer`'s sessions their allowance while a dial to it is
@@ -442,11 +470,11 @@ impl Crypto {
         self.promised.as_ref().map_or(0, Charge::bytes)
     }
 
-    /// Hold the Sessions permits for every committed session's allowance.
+    /// Hold the Sessions permits for the committed peers' allowance.
     /// False when more are needed and the class refuses them; what was
     /// held stays held.
     fn back_promises(&mut self) -> bool {
-        let want = Self::promised_for(self.committed_units);
+        let want = Self::promised_for(self.allowance());
         let have = self.promised_bytes();
         if want > have {
             let Ok(more) = self.budget.charge(Class::Sessions, want - have) else {
@@ -469,20 +497,19 @@ impl Crypto {
     // The bytes the extra charge must hold if committed sessions held
     // `committed` more and the others `other` more: every unpinned
     // session's bytes and committed sessions' bytes past their backed
-    // allowances, less what of the reserve the allowances leave. An
-    // allowance the class could not back when a stream was pinned covers
-    // nothing.
+    // allowance, less what of the reserve the allowance leaves. An
+    // allowance the class could not back covers nothing.
     fn owed(&self, committed: usize, other: usize) -> usize {
-        let allowed =
-            (self.promised_bytes() + SESSION_MAX).min(self.committed_units * SESSION_WORKING);
+        let allowed = (self.promised_bytes() + SESSION_MAX).min(self.allowance());
         let over = (self.committed_held + committed).saturating_sub(allowed);
         (self.held - self.committed_held + other + over)
             .saturating_sub(SESSION_MAX.saturating_sub(allowed))
     }
 
     /// Whether `slot`'s receive windows may take more memory for the next
-    /// message: its most growth fits in the bytes left to this address.
-    /// Held growth is never a failure; the window keeps its span.
+    /// message: its most growth fits in the bytes left to this address. A
+    /// busy committed session's step is in its peer's allowance. Held
+    /// growth is never a failure; the window keeps its span.
     fn growth(&self, slot: Slot) -> ratchet::Growth {
         let want = if self.committed(&slot.0) {
             self.owed(GROWTH_STEP, 0)
@@ -507,6 +534,33 @@ impl Crypto {
         }) = self.peers.get_mut(&slot)
         {
             session.set_growth(growth);
+        }
+    }
+
+    // Whether `slot`'s receive rate at `now` needs more than the quiet
+    // span, and when to look again while it does. Constant work a message.
+    fn pace(&mut self, slot: Slot, now: u32) {
+        let committed = self.committed(&slot.0);
+        let Some(state) = self.peers.get_mut(&slot) else {
+            return;
+        };
+        let busy = matches!(&state.phase, Phase::Active(session) if session.busy(now));
+        let due = busy.then(|| now.saturating_add(ratchet::LOSS_SECONDS));
+        if state.quiet_due != due {
+            if let Some(at) = std::mem::replace(&mut state.quiet_due, due) {
+                self.quiet.remove(&(at, slot));
+            }
+            if let Some(at) = due {
+                self.quiet.insert((at, slot));
+            }
+        }
+        if state.busy != busy {
+            state.busy = busy;
+            if committed && busy {
+                self.committed_busy += 1;
+            } else if committed {
+                self.committed_busy -= 1;
+            }
         }
     }
 
@@ -609,9 +663,10 @@ impl Crypto {
     /// ends the least recently used session it may displace, never a
     /// pinned one; with none, an uncommitted session ends instead. A
     /// committed session may displace any unpinned one, and is never ended
-    /// for room: its allowance is held for it, and its windows grow past
-    /// that only when `growth` finds the bytes, so what is left owing is
-    /// at most a drained journal's step, charged at the next settle.
+    /// for room: what it holds is promised as it is charged, and its
+    /// windows grow only when `growth` finds the bytes, so what is left
+    /// owing is at most a new tagset's quiet window and a drained
+    /// journal's step, charged at the next settle.
     fn resize(&mut self, slot: Slot) -> Result<()> {
         let committed = self.committed(&slot.0);
         let state = self.peers.get_mut(&slot).ok_or(Error::Unreachable)?;
@@ -623,6 +678,7 @@ impl Crypto {
         self.held = self.held - before + after;
         if committed {
             self.committed_held = self.committed_held - before + after;
+            self.back_promises();
         }
         while !self.settle() {
             let victim = if committed {
@@ -732,7 +788,6 @@ impl Crypto {
             self.retirement.remove(&(at, peer));
         }
         let committed = self.committed(&peer.0);
-        let units = self.units_of(&peer.0);
         if let Some(state) = self.peers.remove(&peer) {
             if let Some(rank) = state.recency {
                 self.lru.remove(&(rank, peer));
@@ -741,14 +796,19 @@ impl Crypto {
             if let Some(at) = state.update_due {
                 self.updates.remove(&(at, peer));
             }
+            if let Some(at) = state.quiet_due {
+                self.quiet.remove(&(at, peer));
+            }
             let slots = self.by_peer.get_mut(&peer.0).unwrap();
             slots.retain(|&id| id != peer);
-            if slots.is_empty() {
+            let last = slots.is_empty();
+            if last {
                 self.by_peer.remove(&peer.0);
             }
             if committed {
-                self.committed_units -= units - self.units_of(&peer.0);
                 self.committed_held -= state.held;
+                self.committed_busy -= usize::from(state.busy);
+                self.committed_empty += usize::from(last);
                 self.back_promises();
             }
             self.timers.remove(&(state.expires, peer));
@@ -779,6 +839,7 @@ impl Crypto {
             self.timers.first().map(|v| v.0),
             self.retirement.first().map(|v| v.0),
             self.updates.first().map(|v| v.0),
+            self.quiet.first().map(|v| v.0),
             // Due from the publish until it has run.
             self.sweep.map(|(since, _)| since),
             self.openings.deadline(),
@@ -809,6 +870,17 @@ impl Crypto {
                 self.garlic(Garlic::Expired { phase });
             }
             self.remove(peer);
+        }
+        while let Some(&(at, slot)) = self.quiet.first()
+            && at <= now
+        {
+            self.quiet.pop_first();
+            self.peers.get_mut(&slot).unwrap().quiet_due = None;
+            self.pace(slot, now);
+            if self.committed(&slot.0) {
+                self.back_promises();
+                self.settle();
+            }
         }
         while let Some(&(until, peer)) = self.retirement.first() {
             if until > now {
@@ -885,13 +957,13 @@ impl Crypto {
             }
             Some(victim)
         };
-        // Another session for a committed peer is promised its allowance
+        // Another session for a committed peer is promised what it holds
         // too: one past what can be promised is refused before anything
         // ends.
         if self.committed(&peer)
             && slots.is_some()
             && victim.is_none_or(|v| v.0 != peer)
-            && !self.fits(self.committed_units + 1)
+            && !self.fits(self.allowance() + SESSION_QUIET)
         {
             return Err(Error::Sessions);
         }
@@ -901,7 +973,7 @@ impl Crypto {
             }
             self.unlink(victim);
         }
-        let units = self.units_of(&peer);
+        let first = !self.by_peer.contains_key(&peer);
         self.tick = self.tick.wrapping_add(1);
         let slot = (peer, self.tick);
         let expires = now.saturating_add(60);
@@ -934,6 +1006,8 @@ impl Crypto {
                 received: now,
                 created: now,
                 retired: false,
+                busy: false,
+                quiet_due: None,
                 #[cfg(test)]
                 grown: 0,
             },
@@ -941,9 +1015,9 @@ impl Crypto {
         self.peak = self.peak.max(self.peers.len());
         self.rank(slot);
         self.prefer(slot);
-        if self.committed(&peer) {
-            self.committed_units += self.units_of(&peer) - units;
-            self.back_promises();
+        // Its bytes are promised as it is charged them.
+        if self.committed(&peer) && first {
+            self.committed_empty -= 1;
         }
         self.resize(slot)?;
         Ok(slot)
@@ -1035,6 +1109,7 @@ impl Crypto {
         state.expires = now.saturating_add(600);
         self.timers.insert((state.expires, peer));
         self.rank(peer);
+        self.pace(peer, now);
         self.resize(peer)
     }
 
@@ -1162,7 +1237,7 @@ impl Crypto {
                 unreachable!()
             };
             session.set_growth(growth);
-            let wire = session.prepare(|b| env.fill(b)).and_then(|()| {
+            let wire = session.prepare(|b| env.fill(b), now).and_then(|()| {
                 let message = session.next_message()?;
                 let wire = session.seal_garlic(&blocks)?;
                 if update {
@@ -1288,7 +1363,7 @@ impl Crypto {
                 Ok(plain)
             }
             Phase::Active(session) => {
-                let plain = session.open(wire);
+                let plain = session.open(wire, now);
                 if plain.is_ok() {
                     state.received = now;
                 }
@@ -1842,12 +1917,12 @@ mod tests {
         assert!(held[1..].iter().all(|&p| busy.primary(p).is_some()));
     }
 
-    // Every committed session holds its working allowance in Sessions
-    // permits, taken when its dial was admitted. The dial past what the
-    // share and the class can back is refused. Committed sessions growing
-    // to their allowance, and then to their most, end none of them: past
-    // the allowance their windows stop growing when the bytes run out,
-    // and quiet sessions give way as far as the growth that was had.
+    // Every committed peer's sessions are promised what they hold, in
+    // Sessions permits, and a quiet session's bytes while its dial is
+    // pending. The dial past what the share and the class can back is
+    // refused. Committed sessions growing past what was promised end none
+    // of them: their windows stop growing when the bytes run out, and
+    // quiet sessions give way as far as the growth that was had.
     #[test]
     fn a_session_with_a_live_stream_never_closes_for_room() {
         let mut env = Simulation::new(UNIX_EPOCH).env(46);
@@ -1863,31 +1938,28 @@ mod tests {
         let room = busy.promise_room();
         let before = budget.used(Class::Sessions);
         let mut live = Vec::new();
-        for n in 0..room {
-            let mut other = party(&mut env, (n % 90) as u8 + 2);
-            busy.promise(other.keys.hash).unwrap();
+        let late = loop {
+            let mut other = party(&mut env, (live.len() % 90) as u8 + 2);
+            if busy.promise(other.keys.hash).is_err() {
+                break other;
+            }
             establish(&mut env, &mut busy, &mut other);
             busy.pin(other.keys.hash);
             busy.release(other.keys.hash);
             live.push(other.keys.hash);
-        }
+        };
+        assert!(live.len() >= room, "{} of {room}", live.len());
         assert!(live.iter().all(|&p| busy.primary(p).is_some()));
-        assert_eq!(busy.committed_units, room);
-        assert_eq!(busy.promised_bytes(), Crypto::promised_for(room));
-        assert!(budget.used(Class::Sessions) >= before + Crypto::promised_for(room));
-        let late = party(&mut env, 99);
-        assert_eq!(busy.promise(late.keys.hash), Err(Error::Sessions));
+        // Quiet, they are promised what they hold.
+        assert_eq!(busy.allowance(), busy.committed_held);
+        assert_eq!(
+            busy.promised_bytes(),
+            Crypto::promised_for(busy.committed_held)
+        );
+        assert!(budget.used(Class::Sessions) >= before + busy.promised_bytes());
         assert!(!busy.admits_stream(&late.keys.hash));
-        // Up to its allowance a committed session's growth is held for it.
-        for &peer in &live {
-            let slot = busy.primary(peer).unwrap();
-            let state = busy.peers.get_mut(&slot).unwrap();
-            state.grown = SESSION_WORKING - weight(&state.phase);
-            busy.resize(slot).unwrap();
-        }
-        assert_eq!(busy.committed_held, room * SESSION_WORKING);
-        assert_eq!(busy.owed(0, 0), busy.held - busy.committed_held);
-        // Past it, growth is best effort and still ends no live session.
+        // Past what was promised, growth is best effort and still ends no
+        // live session.
         for &peer in &live {
             let slot = busy.primary(peer).unwrap();
             let state = busy.peers.get_mut(&slot).unwrap();
@@ -1897,7 +1969,7 @@ mod tests {
         }
         assert!(live.iter().all(|&p| busy.primary(p).is_some()));
         assert!(quiet.iter().any(|&p| busy.primary(p).is_none()));
-        assert_eq!(busy.committed_held, room * SESSION_MAX);
+        assert_eq!(busy.committed_held, live.len() * SESSION_MAX);
         // With the bytes gone, a live session's windows stop growing.
         let slot = busy.primary(live[0]).unwrap();
         assert_eq!(busy.growth(slot), ratchet::Growth::Held);
@@ -1911,23 +1983,112 @@ mod tests {
         let _ = busy.receive(parse(&open), NOW);
         assert!(live.iter().all(|&p| busy.primary(p).is_some()));
         assert_eq!(busy.promise(late.keys.hash), Err(Error::Sessions));
-        // The last stream to a peer ends: its allowance goes back. The late
-        // peer may hold an inbound and an outbound session by now, so two
-        // allowances make room for it.
-        for &peer in &live[..2] {
+        // The live sessions give their growth back, and the promise follows.
+        for &peer in &live {
             let slot = busy.primary(peer).unwrap();
             busy.peers.get_mut(&slot).unwrap().grown = 0;
             busy.resize(slot).unwrap();
+        }
+        assert_eq!(
+            busy.promised_bytes(),
+            Crypto::promised_for(busy.allowance())
+        );
+        // The last streams to peers end: what they held goes back, and the
+        // late peer's sessions, an inbound and an outbound one by now, fit.
+        let mut ended = 0;
+        while !busy.admits_stream(&late.keys.hash) {
+            busy.unpin(live[ended]);
+            ended += 1;
+        }
+        assert!(ended <= 4, "{ended}");
+        assert_eq!(
+            busy.promised_bytes(),
+            Crypto::promised_for(busy.allowance())
+        );
+        for &peer in &live[ended..] {
             busy.unpin(peer);
         }
-        assert_eq!(busy.committed_units, room - 2);
-        assert_eq!(busy.promised_bytes(), Crypto::promised_for(room - 2));
-        assert!(busy.admits_stream(&late.keys.hash));
-        for &peer in &live[2..] {
-            busy.unpin(peer);
-        }
+        assert_eq!(busy.allowance(), 0);
         assert_eq!(busy.promised_bytes(), 0);
         assert!(busy.promised.is_none());
+    }
+
+    // A committed peer is promised what its session holds, and one growth
+    // step while its receive rate needs more than the quiet span. At each
+    // message the Sessions bytes charged for it follow what it holds, as
+    // its window grows to its rate and as it comes back when the rate
+    // falls; with nothing read, the step goes back after the rate is gone.
+    #[test]
+    fn a_committed_session_is_charged_what_it_holds_and_a_step_while_busy() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(50);
+        let budget = Budget::configured(64).unwrap();
+        let mut busy = party_on(&mut env, 1, budget.clone());
+        let mut other = party(&mut env, 2);
+        busy.promise(other.keys.hash).unwrap();
+        establish(&mut env, &mut busy, &mut other);
+        know(&mut busy, &other);
+        busy.pin(other.keys.hash);
+        busy.release(other.keys.hash);
+        let slot = busy.primary(other.keys.hash).unwrap();
+        let peer = other.keys.hash;
+        // Past the reserve, so every byte the session holds is promised.
+        busy.peers.get_mut(&slot).unwrap().grown = SESSION_MAX;
+        busy.resize(slot).unwrap();
+        let charged = |busy: &Crypto| {
+            let state = &busy.peers[&slot];
+            let held = weight(&state.phase);
+            assert_eq!(state.held, held + SESSION_MAX);
+            assert_eq!(busy.extra_bytes(), 0);
+            let promised = held + usize::from(state.busy) * GROWTH_STEP;
+            assert_eq!(budget.used(Class::Sessions), DESTINATION_RESERVE + promised);
+            (held, state.busy)
+        };
+        // A message read on the session, and a reply so neither end
+        // restarts it.
+        let mut read = |busy: &mut Crypto, now: u32| {
+            let data = Some(&b"\0\0\0\x03one"[..]);
+            let m = other.send(&mut env, busy.keys.hash, data, now).unwrap();
+            busy.receive(parse(&m), now).unwrap();
+            let m = busy.send(&mut env, peer, data, now).unwrap();
+            other.receive(parse(&m), now).unwrap();
+            charged(busy)
+        };
+        let (quiet, idle) = charged(&busy);
+        assert!(!idle);
+        // Sixty messages in a second: the window grows to look sixty ahead,
+        // with a step promised once the rate passes the quiet span.
+        let mut peak = (quiet, false);
+        for _ in 0..60 {
+            peak = read(&mut busy, NOW);
+        }
+        assert!(peak.1 && peak.0 > quiet, "{peak:?} from {quiet}");
+        assert_eq!(tags_of(&busy, peer), 60);
+        // One message every five seconds: the rate falls, the step goes
+        // back, the peer uses up the surplus and the window comes back to
+        // the quiet span, giving its memory back.
+        let mut now = NOW;
+        let mut last = peak;
+        let mut calm = None;
+        while tags_of(&busy, peer) > 24 {
+            now += 5;
+            last = read(&mut busy, now);
+            if !last.1 {
+                calm.get_or_insert(now);
+            }
+            assert!(now < NOW + 4 * ratchet::LOSS_SECONDS);
+        }
+        assert!(calm.is_some_and(|at| at < now), "{calm:?}");
+        assert!(last.0 < peak.0, "{last:?} of {peak:?}");
+        assert_eq!(last.0, SESSION_QUIET);
+        // A burst, then nothing: the quiet timer gives the step back.
+        for _ in 0..30 {
+            last = read(&mut busy, now);
+        }
+        assert!(last.1);
+        let promised = busy.promised_bytes();
+        busy.expire(now + 2 * ratchet::LOSS_SECONDS);
+        assert_eq!(charged(&busy), (last.0, false));
+        assert_eq!(busy.promised_bytes(), promised - GROWTH_STEP);
     }
 
     // A session moving data that steps its keys while its growth is held
@@ -1957,9 +2118,11 @@ mod tests {
         for _ in 0..1000 {
             step(&mut busy, &mut other);
         }
+        // Its step was promised while busy; with the class taken, growth
+        // past that finds no bytes.
+        let pressure = exhaust(&budget);
         busy.peers.get_mut(&slot).unwrap().grown = SESSION_MAX;
         busy.resize(slot).unwrap();
-        let pressure = exhaust(&budget);
         let start = generation(&busy);
         while generation(&busy) == start {
             step(&mut busy, &mut other);

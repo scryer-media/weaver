@@ -6,7 +6,7 @@
 
 use super::{
     ChaChaPoly, Error, MAX_TAGS, MAX_WIRE, Materials, Plain, Result, Tag, X25519,
-    chain::{AHEAD, Chain, Growth, MIN_AHEAD, WINDOW_FULL, WINDOW_MIN, Window},
+    chain::{AHEAD, Chain, Growth, MIN_AHEAD, Rate, WINDOW_FULL, WINDOW_MIN, Window},
     hkdf_sha256,
     payload::{self, Block, NextKey, Stage},
 };
@@ -22,11 +22,16 @@ pub const MAX_HELD: usize = size_of::<Session>()
     + (MAX_TAGS * 2 + 1).next_power_of_two() * size_of::<TagChange>()
     + (MAX_ACKS * 4).next_power_of_two();
 
-/// What a session carrying steady traffic holds, with room for the next
-/// tagset's window at its opening span: one window at its full look-ahead,
-/// one at its opening look-ahead, and a journal drained after each message.
-pub const WORKING_HELD: usize =
-    size_of::<Session>() + WINDOW_FULL + WINDOW_MIN + WORKING_JOURNAL * size_of::<TagChange>();
+/// What a quiet session holds: one window at the quiet look-ahead and a
+/// journal drained after each message.
+pub const QUIET_HELD: usize =
+    size_of::<Session>() + WINDOW_MIN + WORKING_JOURNAL * size_of::<TagChange>();
+/// The tags that window holds.
+pub const QUIET_TAGS: usize = MIN_AHEAD;
+/// What a session at the most receive rate holds when it steps its keys
+/// while growth is held: one window at its full look-ahead, one at the
+/// quiet look-ahead, and a journal drained after each message.
+pub const WORKING_HELD: usize = QUIET_HELD + WINDOW_FULL;
 /// The tags those two windows hold.
 pub const WORKING_TAGS: usize = AHEAD + MIN_AHEAD;
 /// The most one message adds to a session while growth is allowed: a new
@@ -113,6 +118,7 @@ pub struct Session {
     offer: Option<NextKey>,
     acks: Vec<u8>,
     journal: Journal,
+    rate: Rate,
 }
 
 fn nonce(number: u16) -> [u8; 12] {
@@ -128,7 +134,7 @@ impl Session {
         let (send, receive) = if initiator { (ab, ba) } else { (ba, ab) };
         Ok(Self {
             send,
-            recv: Window::new(receive, Growth::Allowed)?,
+            recv: Window::new(receive, Growth::Allowed, MIN_AHEAD)?,
             previous: None,
             outbound: Dh::default(),
             inbound: Dh::default(),
@@ -140,6 +146,7 @@ impl Session {
                 entries: Vec::new(),
                 reset: false,
             },
+            rate: Rate::default(),
         })
     }
 
@@ -160,6 +167,13 @@ impl Session {
         if let Some(old) = &mut self.previous {
             old.set_growth(growth);
         }
+    }
+
+    /// Whether the receive rate at `now` needs more than the quiet
+    /// look-ahead: the next message, or the next tagset, may grow the
+    /// windows.
+    pub fn busy(&self, now: u32) -> bool {
+        self.rate.span(now) > MIN_AHEAD
     }
 
     /// The tags the session's receive windows hold.
@@ -214,7 +228,9 @@ impl Session {
 
     /// Before sending, prepare any outstanding reverse key and initiate a
     /// new outbound DH step if needed. Only key generation draws entropy.
-    pub fn prepare(&mut self, mut fill: impl FnMut(&mut [u8])) -> Result<()> {
+    /// A new tagset's window opens at the span the receive rate at `now`
+    /// needs.
+    pub fn prepare(&mut self, mut fill: impl FnMut(&mut [u8]), now: u32) -> Result<()> {
         self.journal.trim();
         if let Some(offer) = self.offer {
             let public = if offer.request {
@@ -225,7 +241,7 @@ impl Session {
             let next = self.inbound.advance(&self.recv.chain, offer)?;
             let id = (next.id - 1) / 2;
             self.retire_previous();
-            let window = Window::new(next, self.recv.growth())?;
+            let window = Window::new(next, self.recv.growth(), self.rate.span(now))?;
             for tag in window.tags() {
                 self.journal.push(TagChange::Add(tag));
             }
@@ -351,7 +367,9 @@ impl Session {
         Ok(std::mem::take(&mut *wire))
     }
 
-    pub fn open(&mut self, wire: &[u8]) -> Result<Plain> {
+    /// Open a message read at `now`, on the caller's clock: the windows
+    /// look as far ahead as the receive rate needs.
+    pub fn open(&mut self, wire: &[u8], now: u32) -> Result<Plain> {
         self.journal.trim();
         if !(24..=MAX_WIRE).contains(&wire.len()) {
             return Err(Error::Length);
@@ -371,7 +389,9 @@ impl Session {
         // An authenticated message spends its tag on every outcome, so a
         // replay of one whose payload is refused is refused by tag too.
         let id = window.chain.id;
-        window.consume(number, |event| self.journal.push(event))?;
+        self.rate.record(now);
+        let span = self.rate.span(now);
+        window.consume(number, span, |event| self.journal.push(event))?;
         let mut ack = false;
         let mut reverse = None;
         let mut forward = None;

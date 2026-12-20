@@ -73,7 +73,10 @@ fn classic_wire_matches_independent_openssl_transcript() {
         .seal_garlic(&payload::decode(&hello()).unwrap())
         .unwrap();
     assert_eq!(packet[..20], [0; 20]);
-    assert_eq!(&**right.open(&packet[20..]).unwrap(), hello().as_slice());
+    assert_eq!(
+        &**right.open(&packet[20..], NOW).unwrap(),
+        hello().as_slice()
+    );
 }
 
 fn start(suite: Suite) -> (Initiator, Responder, X25519) {
@@ -109,8 +112,6 @@ fn direct_garlic_frames_match_staged_encoding_for_stream_payloads() {
     use crate::i2np::Header;
     let (mut staged, _) = pair();
     let (mut direct, mut recv) = pair();
-    let mut staged_bytes = 0;
-    let mut total = 0;
     for id in 0..256u32 {
         let size = [1, 64, 512, 1024, 1730, 1812, 2800, 4096][id as usize % 8];
         let mut bytes = vec![id as u8; size + 4];
@@ -140,9 +141,6 @@ fn direct_garlic_frames_match_staged_encoding_for_stream_payloads() {
         }
         .encode(Header::Standard, 65535)
         .unwrap();
-        // Count only the intermediate plaintext, encrypted body and outer
-        // payload copies that the direct path no longer makes.
-        staged_bytes += payload.len() + encrypted.len() + body.len();
         let mut wire = direct.seal_garlic(&blocks).unwrap();
         let ptr = wire.as_ptr();
         let len = (wire.len() - 20) as u32;
@@ -158,10 +156,8 @@ fn direct_garlic_frames_match_staged_encoding_for_stream_payloads() {
         .unwrap();
         assert_eq!(wire.as_ptr(), ptr);
         assert_eq!(wire, expected);
-        assert_eq!(*recv.open(&wire[20..]).unwrap(), payload);
-        total += size;
+        assert_eq!(*recv.open(&wire[20..], NOW).unwrap(), payload);
     }
-    eprintln!("verified_frames=256 data_bytes={total} staged_copy_bytes={staged_bytes}");
 }
 
 #[test]
@@ -192,9 +188,9 @@ fn classic_and_all_hybrid_handshakes_authenticate_and_split_in_both_directions()
         assert_eq!(a.tags().count(), 24);
         assert_eq!(b.tags().count(), 24);
         let first = a.seal(&[]).unwrap();
-        assert!(b.open(&first).unwrap().is_empty());
+        assert!(b.open(&first, NOW).unwrap().is_empty());
         let reverse = b.seal(&hello()).unwrap();
-        assert_eq!(*a.open(&reverse).unwrap(), hello());
+        assert_eq!(*a.open(&reverse, NOW).unwrap(), hello());
     }
 }
 
@@ -266,29 +262,31 @@ fn out_of_order_trim_replay_and_tag_deltas_follow_only_authenticated_packets() {
     let (mut sender, mut recv) = pair();
     let mut tags = recv.tags().collect();
     let mut packets: Vec<_> = (0..25).map(|_| sender.seal(&[]).unwrap()).collect();
-    assert!(matches!(recv.open(&packets[24]), Err(Error::Tag)));
+    assert!(matches!(recv.open(&packets[24], NOW), Err(Error::Tag)));
     packets[23][8] ^= 1;
-    assert!(matches!(recv.open(&packets[23]), Err(Error::Crypto)));
+    assert!(matches!(recv.open(&packets[23], NOW), Err(Error::Crypto)));
     assert_eq!(recv.changes().count(), 0);
     packets[23][8] ^= 1;
-    recv.open(&packets[23]).unwrap();
+    recv.open(&packets[23], NOW).unwrap();
     update(&mut tags, &mut recv);
-    assert!(matches!(recv.open(&packets[23]), Err(Error::Tag)));
-    assert!(matches!(recv.open(&packets[0]), Err(Error::Tag)));
-    recv.open(&packets[11]).unwrap();
-    recv.open(&packets[24]).unwrap();
+    assert!(matches!(recv.open(&packets[23], NOW), Err(Error::Tag)));
+    // A quiet window keeps half its span behind the newest message read.
+    assert!(matches!(recv.open(&packets[0], NOW), Err(Error::Tag)));
+    assert!(matches!(recv.open(&packets[11], NOW), Err(Error::Tag)));
+    recv.open(&packets[12], NOW).unwrap();
+    recv.open(&packets[24], NOW).unwrap();
     update(&mut tags, &mut recv);
     for _ in 0..600 {
-        recv.open(&sender.seal(&[]).unwrap()).unwrap();
+        recv.open(&sender.seal(&[]).unwrap(), NOW).unwrap();
     }
     // Simulate a caller missing enough changes to require a bounded reset.
     update(&mut tags, &mut recv);
     assert!(tags.len() >= 160 && tags.len() <= 240);
     let request = payload::encode(&[Block::AckRequest]).unwrap();
     let (_, n) = sender.next_message().unwrap();
-    recv.open(&sender.seal(&request).unwrap()).unwrap();
+    recv.open(&sender.seal(&request).unwrap(), NOW).unwrap();
     assert!(recv.needs_reply());
-    let ack = sender.open(&recv.seal(&[]).unwrap()).unwrap();
+    let ack = sender.open(&recv.seal(&[]).unwrap(), NOW).unwrap();
     assert!(!recv.needs_reply());
     assert!(
         matches!(payload::decode(&ack).unwrap().as_slice(),[Block::Ack(raw)] if raw[..2]==[0;2] && raw[2..]==n.to_be_bytes())
@@ -305,26 +303,26 @@ fn dh_rotation_survives_lost_requests_and_late_messages() {
         for n in start..4095 {
             let packet = a.seal(&[]).unwrap();
             if n % 16 == 0 {
-                b.open(&packet).unwrap();
+                b.open(&packet, NOW).unwrap();
             }
         }
         assert!(!a.needs_prepare());
         let late = a.seal(&[]).unwrap();
         assert!(a.needs_prepare());
         assert!(matches!(a.seal(&[]), Err(Error::Prepare)));
-        a.prepare(|bytes| bytes.fill(step + 53)).unwrap();
+        a.prepare(|bytes| bytes.fill(step + 53), NOW).unwrap();
         let _lost = a.seal(&[]).unwrap();
-        b.open(&a.seal(&[]).unwrap()).unwrap();
+        b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
         assert!(b.needs_reply());
         assert!(b.needs_prepare());
-        b.prepare(|bytes| bytes.fill(step + 106)).unwrap();
+        b.prepare(|bytes| bytes.fill(step + 106), NOW).unwrap();
         assert!(!b.needs_prepare());
         assert_eq!(b.receive_generation(), u16::from(step));
         let _lost_reverse = b.seal(&[]).unwrap();
-        a.open(&b.seal(&[]).unwrap()).unwrap();
+        a.open(&b.seal(&[]).unwrap(), NOW).unwrap();
         assert_eq!(a.next_message().unwrap(), (u16::from(step), 0));
-        b.open(&a.seal(&[]).unwrap()).unwrap();
-        b.open(&late).unwrap();
+        b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+        b.open(&late, NOW).unwrap();
         assert_eq!(b.seal(&[]).unwrap().len(), 24);
         b.retire_previous();
         assert_eq!(b.tags().count(), 160);
@@ -392,12 +390,12 @@ fn an_authenticated_message_with_a_refused_payload_spends_its_tag() {
         .unwrap();
     let tag: Tag = *wire.first_chunk().unwrap();
     assert!(tags.contains(&tag));
-    assert!(matches!(recv.open(&wire), Err(Error::Payload)));
+    assert!(matches!(recv.open(&wire, NOW), Err(Error::Payload)));
     update(&mut tags, &mut recv);
     assert!(!tags.contains(&tag));
-    assert!(matches!(recv.open(&wire), Err(Error::Tag)));
+    assert!(matches!(recv.open(&wire, NOW), Err(Error::Tag)));
     // The window moved on as for any authenticated message.
-    recv.open(&sender.seal(&[]).unwrap()).unwrap();
+    recv.open(&sender.seal(&[]).unwrap(), NOW).unwrap();
 }
 
 #[test]
@@ -521,15 +519,21 @@ fn a_one_time_message_opens_only_with_its_key_and_tag() {
 // Carry `count` messages from `a` to `b` in order, each one read, with
 // both sides stepping their keys when due. Every reply goes back at once.
 fn carry(a: &mut Session, b: &mut Session, count: usize) {
+    carry_at(a, b, count, |_| NOW);
+}
+
+// As `carry`, the `n`th message read at `at(n)`.
+fn carry_at(a: &mut Session, b: &mut Session, count: usize, mut at: impl FnMut(usize) -> u32) {
     for n in 0..count {
+        let now = at(n);
         if a.needs_prepare() {
-            a.prepare(|bytes| bytes.fill(n as u8 | 1)).unwrap();
+            a.prepare(|bytes| bytes.fill(n as u8 | 1), now).unwrap();
         }
-        b.open(&a.seal(&[]).unwrap()).unwrap();
+        b.open(&a.seal(&[]).unwrap(), now).unwrap();
         b.changes().for_each(drop);
         if b.needs_prepare() || b.needs_reply() {
-            b.prepare(|bytes| bytes.fill(n as u8 | 2)).unwrap();
-            a.open(&b.seal(&[]).unwrap()).unwrap();
+            b.prepare(|bytes| bytes.fill(n as u8 | 2), now).unwrap();
+            a.open(&b.seal(&[]).unwrap(), now).unwrap();
             a.changes().for_each(drop);
         }
     }
@@ -567,9 +571,12 @@ fn a_loss_run_past_the_held_span_ends_that_tagset() {
     }
     // The grown window reaches past the run; the held one does not, and
     // never will for this tagset: each later tag lies further out.
-    grown.open(&c.seal(&[]).unwrap()).unwrap();
+    grown.open(&c.seal(&[]).unwrap(), NOW).unwrap();
     for _ in 0..8 {
-        assert!(matches!(held.open(&a.seal(&[]).unwrap()), Err(Error::Tag)));
+        assert!(matches!(
+            held.open(&a.seal(&[]).unwrap(), NOW),
+            Err(Error::Tag)
+        ));
     }
     // A new handshake gives a fresh tagset that reads again.
     let (mut a, mut b) = pair();
@@ -593,4 +600,80 @@ fn a_held_key_step_holds_the_working_figure() {
     carry(&mut a, &mut b, 2);
     assert_eq!(b.held_bytes(), WORKING_HELD);
     assert_eq!(b.tag_count(), WORKING_TAGS);
+}
+
+// One message every ten seconds: a quiet peer's rate.
+fn quietly(start: u32) -> impl FnMut(usize) -> u32 {
+    move |n| start + 10 * n as u32
+}
+
+// A quiet session's key step opens the new tagset at the quiet span, and
+// once the old tagset retires the session holds the quiet figure.
+#[test]
+fn a_quiet_session_after_its_first_key_step_holds_the_quiet_span() {
+    let (mut a, mut b) = pair();
+    let mut clock = quietly(NOW);
+    let mut n = 0;
+    while b.receive_generation() == 0 {
+        carry_at(&mut a, &mut b, 1, |_| clock(n));
+        n += 1;
+    }
+    assert!(!b.busy(clock(n)));
+    assert_eq!(b.tag_count(), 2 * chain::MIN_AHEAD);
+    b.retire_previous();
+    carry_at(&mut a, &mut b, 2, |k| clock(n + k));
+    assert_eq!(b.tag_count(), QUIET_TAGS);
+    assert_eq!(b.held_bytes(), QUIET_HELD);
+}
+
+// A busy window looks as far ahead as its rate needs, and gives the
+// memory back as the rate falls and the peer uses the surplus. A key step
+// after that opens at the quiet span.
+#[test]
+fn a_busy_window_grows_to_its_rate_and_comes_back_when_the_rate_falls() {
+    let (mut a, mut b) = pair();
+    let quiet = QUIET_HELD;
+    carry_at(&mut a, &mut b, 80, |_| NOW);
+    assert!(b.busy(NOW));
+    assert_eq!(b.tag_count(), 80);
+    carry_at(&mut a, &mut b, 400, |_| NOW);
+    assert_eq!(b.tag_count(), chain::AHEAD);
+    assert_eq!(
+        b.held_bytes(),
+        quiet - chain::WINDOW_MIN + chain::WINDOW_FULL
+    );
+    // Past two loss periods with nothing read, the rate is gone.
+    let later = NOW + 2 * LOSS_SECONDS;
+    assert!(!b.busy(later));
+    carry_at(&mut a, &mut b, chain::AHEAD, quietly(later));
+    assert_eq!(b.tag_count(), chain::MIN_AHEAD);
+    assert_eq!(b.held_bytes(), quiet);
+    assert_eq!(b.receive_generation(), 0);
+}
+
+// A loss run inside the span the rate needs is read; one past it leaves
+// every later tag of that tagset outside the window.
+#[test]
+fn a_loss_run_inside_the_span_is_read_and_one_past_it_ends_the_tagset() {
+    for (rate, lost) in [(400, chain::AHEAD - 1), (0, chain::MIN_AHEAD - 1)] {
+        let (mut a, mut b) = pair();
+        carry_at(&mut a, &mut b, rate, |_| NOW);
+        for _ in 0..lost {
+            a.seal(&[]).unwrap();
+        }
+        b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+    }
+    for (rate, lost) in [(400, chain::AHEAD), (0, chain::MIN_AHEAD)] {
+        let (mut a, mut b) = pair();
+        carry_at(&mut a, &mut b, rate, |_| NOW);
+        for _ in 0..lost {
+            a.seal(&[]).unwrap();
+        }
+        for _ in 0..8 {
+            assert!(matches!(
+                b.open(&a.seal(&[]).unwrap(), NOW),
+                Err(Error::Tag)
+            ));
+        }
+    }
 }

@@ -923,7 +923,11 @@ async fn each_dial_end_is_counted_by_its_cause() {
         }
     };
     f.pump.end(left);
-    // Past the sessions' promise room a dial is refused.
+    // Past the sessions' promise room a dial is refused: the class holds
+    // a few quiet sessions' bytes beyond the reserve.
+    let spare = 8 * super::super::sessions::SESSION_QUIET;
+    let free = f.budget.free(Class::Sessions);
+    let _pressure = f.budget.charge(Class::Sessions, free - spare).unwrap();
     let room = f.pump.crypto.as_ref().unwrap().promise_room();
     let mut callers = Vec::new();
     for n in 0..room {
@@ -1167,7 +1171,9 @@ async fn an_address_that_grew_and_went_quiet_holds_its_idle_bytes_again() {
     let mut env = f.sim.env(400);
     let us = f.pump.crypto.as_ref().unwrap().keys.hash;
     let (mut open, mut ids) = (Vec::new(), Vec::new());
-    for seed in 0..3 {
+    // Quiet sessions are promised what they hold: enough of them pass
+    // the destination's reserve.
+    for seed in 0..10 {
         let mut remote = remote_peer(&mut f, 401 + seed);
         let caller = f.dial(remote.keys.hash).await;
         ids.push(*f.pump.by_stream.keys().next().unwrap());

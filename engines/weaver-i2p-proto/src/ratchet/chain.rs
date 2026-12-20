@@ -8,11 +8,21 @@ use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 const LIMIT: usize = u16::MAX as usize + 1;
-/// The look-ahead a window keeps once it has grown.
+/// The most a window looks ahead, at any receive rate.
 pub(super) const AHEAD: usize = 160;
-/// The look-ahead a window opens with, and the span of a new tagset's
-/// window while growth is held.
+/// The look-ahead of a quiet session's window, and the span of a new
+/// tagset's window while growth is held.
 pub(super) const MIN_AHEAD: usize = 24;
+/// How long a sender goes on sending to a lease that stopped answering
+/// before it moves to another: what it sends meanwhile is lost, and the
+/// look-ahead reaches past it at the rate the peer sends. Java I2P keeps a
+/// cached lease until a reply times out, 55 s after the message that asked
+/// for one, and asks at most every 60 s (OutboundClientMessageOneShotJob
+/// `REPLY_TIMEOUT_MS_MIN`, `REPLY_REQUEST_INTERVAL`), so up to 115 s; i2pd
+/// moves to another lease on its second resend, with the timeout capped at
+/// 9 s (Streaming `INITIAL_RTO`, `HandleResendTimer`), so within 18 s.
+/// The longer of the two.
+pub const LOSS_SECONDS: u32 = 115;
 const SLOTS: usize = MAX_TAGS / 2;
 
 /// The most heap bytes one window holds: its full span, at the capacity
@@ -22,6 +32,50 @@ pub(super) const WINDOW_MAX: usize = SLOTS.next_power_of_two() * size_of::<Optio
 pub(super) const WINDOW_FULL: usize = AHEAD.next_power_of_two() * size_of::<Option<Entry>>();
 /// What a window holds at its opening look-ahead.
 pub(super) const WINDOW_MIN: usize = MIN_AHEAD.next_power_of_two() * size_of::<Option<Entry>>();
+
+/// Messages read in the last `LOSS_SECONDS`, on the caller's clock: the
+/// previous period's count, weighted by the part of it still inside the
+/// last `LOSS_SECONDS`, and the current period's. Constant work a message.
+#[derive(Default)]
+pub(super) struct Rate {
+    start: u32,
+    current: u32,
+    previous: u32,
+}
+
+impl Rate {
+    pub fn record(&mut self, now: u32) {
+        let elapsed = now.saturating_sub(self.start);
+        if elapsed >= 2 * LOSS_SECONDS {
+            (self.start, self.previous, self.current) = (now, 0, 0);
+        } else if elapsed >= LOSS_SECONDS {
+            (self.start, self.previous, self.current) =
+                (self.start + LOSS_SECONDS, self.current, 0);
+        }
+        self.current = self.current.saturating_add(1);
+    }
+
+    fn expected(&self, now: u32) -> u64 {
+        let period = u64::from(LOSS_SECONDS);
+        let elapsed = u64::from(now.saturating_sub(self.start));
+        let (previous, current, into) = if elapsed >= 2 * period {
+            return 0;
+        } else if elapsed >= period {
+            (self.current, 0, elapsed - period)
+        } else {
+            (self.previous, self.current, elapsed)
+        };
+        u64::from(previous) * (period - into) / period + u64::from(current)
+    }
+
+    /// The look-ahead the rate needs: the messages a peer sends in
+    /// `LOSS_SECONDS`, between the quiet span and the most.
+    pub fn span(&self, now: u32) -> usize {
+        usize::try_from(self.expected(now))
+            .unwrap_or(usize::MAX)
+            .clamp(MIN_AHEAD, AHEAD)
+    }
+}
 
 /// Whether a receive window may take more memory to look further ahead.
 /// The caller decides from its own budget; held growth is never a failure.
@@ -37,11 +91,11 @@ pub(super) const WINDOW_MIN: usize = MIN_AHEAD.next_power_of_two() * size_of::<O
 /// `ECIESX25519_MIN_NUM_GENERATED_TAGS`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Growth {
-    /// The window keeps its full look-ahead.
+    /// The window looks as far ahead as the receive rate needs.
     #[default]
     Allowed,
     /// The window keeps the memory it holds: it slides at its current span,
-    /// and a new tagset's window opens at the opening look-ahead.
+    /// and a new tagset's window opens at the quiet look-ahead.
     Held,
 }
 
@@ -103,7 +157,11 @@ struct Entry {
 }
 
 /// The live entries cover message numbers `base..chain.next`, so the
-/// window holds only the span the peer has opened, at most `SLOTS`. For
+/// window holds only the span the peer has opened, at most `SLOTS`. The
+/// span follows the receive rate: as it falls, the window stops deriving
+/// tags until the peer's messages have used the surplus, and gives the
+/// memory back. Tags already derived stay until used or retired with the
+/// tagset: the chain only steps forward. For
 /// packets arriving by tag, the first uniformly random tag byte picks a
 /// bucket. Both the index and skipped keys have a fixed maximum size, even
 /// under reordering.
@@ -120,7 +178,8 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub fn new(chain: Chain, growth: Growth) -> Result<Self> {
+    /// A window looking `span` ahead, or the quiet span while held.
+    pub fn new(chain: Chain, growth: Growth, span: usize) -> Result<Self> {
         let base = chain.next;
         let mut window = Self {
             chain,
@@ -133,8 +192,8 @@ impl Window {
             held_span: 0,
         };
         let span = match growth {
-            Growth::Allowed => window.ahead(0),
-            Growth::Held => window.ahead(0).min(MIN_AHEAD),
+            Growth::Allowed => span.clamp(MIN_AHEAD, AHEAD),
+            Growth::Held => MIN_AHEAD,
         };
         window.held_span = span;
         for _ in 0..span {
@@ -153,14 +212,6 @@ impl Window {
             self.held_span = self.slots.len();
         }
         self.growth = growth;
-    }
-
-    fn ahead(&self, n: usize) -> usize {
-        if self.chain.id == 0 {
-            (MIN_AHEAD + n / 4).min(AHEAD)
-        } else {
-            AHEAD
-        }
     }
 
     // Growth is allowed, or another tag keeps the span the window held.
@@ -241,13 +292,19 @@ impl Window {
         Some(entry.tag)
     }
 
-    /// Move the receive window only after AEAD authentication. Work is
-    /// proportional to the number of newly exposed and retired positions.
-    pub fn consume(&mut self, number: u16, mut notify: impl FnMut(super::TagChange)) -> Result<()> {
+    /// Move the receive window only after AEAD authentication, to look
+    /// `span` ahead. Work is proportional to the number of newly exposed
+    /// and retired positions, and to the window once as it shrinks.
+    pub fn consume(
+        &mut self,
+        number: u16,
+        span: usize,
+        mut notify: impl FnMut(super::TagChange),
+    ) -> Result<()> {
         use super::TagChange::{Add, Remove};
         let n = usize::from(number);
         notify(Remove(self.remove(n).ok_or(Error::Tag)?));
-        let ahead = self.ahead(n);
+        let ahead = span.clamp(MIN_AHEAD, AHEAD);
         let floor = (n + 1).saturating_sub(ahead / 2);
         for old in self.floor..floor {
             if let Some(tag) = self.remove(old) {
@@ -261,6 +318,12 @@ impl Window {
             }
             notify(Add(self.add()?));
         }
+        // Give the memory back once the window fits in half of it: the
+        // queue doubles as it grows, so it halves as it shrinks.
+        let fit = self.slots.len().max(ahead).next_power_of_two();
+        if self.slots.capacity() >= 2 * fit {
+            self.slots.shrink_to(fit);
+        }
         Ok(())
     }
 }
@@ -273,18 +336,54 @@ mod tests {
     // the full span only as the peer's messages move it on.
     #[test]
     fn a_window_holds_the_span_the_peer_has_opened() {
-        let mut window =
-            Window::new(Chain::new(&[7; 32], b"s", 0).unwrap(), Growth::Allowed).unwrap();
+        let mut window = Window::new(
+            Chain::new(&[7; 32], b"s", 0).unwrap(),
+            Growth::Allowed,
+            MIN_AHEAD,
+        )
+        .unwrap();
         let entry = size_of::<Option<Entry>>();
         assert_eq!(window.tags().count(), 24);
         assert_eq!(window.len(), 24);
         assert!(window.held_bytes() <= 32 * entry);
+        let mut rate = Rate::default();
         for n in 0..1000 {
-            window.consume(n, |_| {}).unwrap();
+            rate.record(5);
+            window.consume(n, rate.span(5), |_| {}).unwrap();
         }
         assert_eq!(window.tags().count(), AHEAD);
         assert_eq!(window.len(), AHEAD);
         assert!(window.held_bytes() <= WINDOW_MAX);
         let _ = entry;
+    }
+
+    // The span is the messages read in the last `LOSS_SECONDS`, between
+    // the quiet span and the most, and falls as the reads stop.
+    #[test]
+    fn the_span_follows_the_messages_of_the_last_loss_period() {
+        let mut rate = Rate::default();
+        assert_eq!(rate.span(1000), MIN_AHEAD);
+        for second in 1000..1100 {
+            rate.record(second);
+        }
+        assert_eq!(rate.span(1099), 100);
+        for _ in 0..200 {
+            rate.record(1100);
+        }
+        assert_eq!(rate.span(1100), AHEAD);
+        // Half a period on, half of the full one is still inside it.
+        let full = 300;
+        let half = 1000 + LOSS_SECONDS + LOSS_SECONDS / 2;
+        assert_eq!(
+            rate.expected(half),
+            full * u64::from(LOSS_SECONDS - LOSS_SECONDS / 2) / u64::from(LOSS_SECONDS)
+        );
+        assert_eq!(rate.span(1000 + 2 * LOSS_SECONDS), MIN_AHEAD);
+        // One message every ten seconds keeps a window at the quiet span.
+        let mut slow = Rate::default();
+        for k in 0..100 {
+            slow.record(10 * k);
+        }
+        assert_eq!(slow.span(990), MIN_AHEAD);
     }
 }
