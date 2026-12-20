@@ -30,16 +30,48 @@ fn sealed_frame_owns_every_reservation_until_dropped() {
 }
 
 #[test]
-fn memory_ceiling_respects_each_class_on_both_pointer_widths() {
+fn every_ceiling_lays_out_and_respects_each_class_on_both_pointer_widths() {
     let narrow = u64::from(u32::MAX >> 3);
     assert_eq!(memory_ceiling(narrow), 1706);
     assert_eq!(memory_ceiling(u64::MAX >> 3), 4096);
-    for mib in 64..=MAX_MEMORY_MIB {
-        let budget = Budget::configured(mib).unwrap();
-        let fits = Class::ALL
+    let fits = |budget: &Budget| {
+        Class::ALL
             .into_iter()
-            .all(|class| budget.limit(class) as u64 <= narrow);
-        assert_eq!(mib <= memory_ceiling(narrow), fits);
+            .all(|class| budget.limit(class) as u64 <= narrow)
+    };
+    for mib in 64..=MAX_MEMORY_MIB {
+        // Shares alone reach the narrow ceiling exactly.
+        assert_eq!(
+            mib <= memory_ceiling(narrow),
+            fits(&Budget::new(mib).unwrap())
+        );
+        // Floors and reserves come off the top, so every class keeps its
+        // share of the rest and the two floors are whole.
+        let budget = Budget::configured(mib).unwrap();
+        if mib <= memory_ceiling(narrow) {
+            assert!(fits(&budget));
+        }
+        let total = u64::from(mib) * 1024 * 1024;
+        let fixed = (CONTROL_FLOOR
+            + crate::bootstrap::CONTROL_BYTES
+            + DIRECTORY_FLOOR
+            + crate::bootstrap::DIRECTORY_BYTES) as u64;
+        for (i, class) in Class::ALL.into_iter().enumerate() {
+            let share = ((total - fixed) * SHARES[i] as u64 / 100) as usize;
+            let floor = match class {
+                Class::Control => CONTROL_FLOOR + crate::bootstrap::CONTROL_BYTES,
+                Class::Directory => DIRECTORY_FLOOR + crate::bootstrap::DIRECTORY_BYTES,
+                Class::Links
+                | Class::Streams
+                | Class::Sessions
+                | Class::Reassembly
+                | Class::Relay => 0,
+            };
+            assert_eq!(budget.limit(class), floor + share, "{class:?} at {mib} MiB");
+            assert!(budget.general_limit(class) > 0, "{class:?} at {mib} MiB");
+        }
+        let laid: u64 = Class::ALL.map(|c| budget.limit(c) as u64).iter().sum();
+        assert!(laid <= total && total - laid < Class::ALL.len() as u64);
     }
     for mib in [0, 63, MAX_MEMORY_MIB + 1, u32::MAX] {
         assert!(!valid_memory_mib(mib));

@@ -695,7 +695,34 @@ impl Budget {
     }
 }
 
-/// Each class's limit and reservations at `mib`.
+/// What Control holds back before any share when the router is configured:
+/// at maximum settings, recovery, TCP, two UDP hubs and controllers,
+/// tunnel indices and the hidden build filter need just under 9 MiB, and
+/// 6 MiB are left for pending addresses and stream control. Workers, the
+/// single checkpoint and the own-endpoint TunnelData filter have
+/// dedicated space.
+const CONTROL_FLOOR: usize = 15 * 1024 * 1024
+    + WORKER_SCRATCH
+    + crate::recovery::CHECKPOINT_BYTES
+    + crate::relay::data::replay::ENDPOINT_BYTES;
+/// What Directory holds back before any share when the router is
+/// configured: its indices and imported wire records must still fit
+/// during a reseed.
+const DIRECTORY_FLOOR: usize = 6 * 1024 * 1024;
+
+const _: () = {
+    let mut sum = 0;
+    let mut i = 0;
+    while i < SHARES.len() {
+        sum += SHARES[i];
+        i += 1;
+    }
+    assert!(sum == 100);
+};
+
+/// Each class's limit and reservations at `mib`. A configured router's
+/// Control and Directory floors and reserves come off the top; what is
+/// left is split by `SHARES` across every class, those two included.
 fn layout(
     mib: u32,
     reserve: [usize; Class::ALL.len()],
@@ -703,40 +730,29 @@ fn layout(
     if !valid_memory_mib(mib) {
         return Err(Error::InvalidLimit);
     }
-    let mut limits = SHARES.map(|pct| (u64::from(mib) * 1024 * 1024 * pct as u64 / 100) as usize);
-    // At maximum settings, recovery, TCP, two UDP hubs and controllers,
-    // tunnel indices and the hidden build filter need just under 9 MiB.
-    // Leave 6 MiB for pending addresses and stream control. Workers,
-    // the single checkpoint and the own-endpoint TunnelData filter have
-    // dedicated space. Directory indices
-    // and imported wire records must still fit during a reseed.
-    let mut extra = 0;
-    for (class, floor) in [
-        (
-            Class::Control,
-            15 * 1024 * 1024
-                + WORKER_SCRATCH
-                + crate::recovery::CHECKPOINT_BYTES
-                + crate::relay::data::replay::ENDPOINT_BYTES,
-        ),
-        (Class::Directory, 6 * 1024 * 1024),
-    ] {
-        let i = class as usize;
-        if reserve[i] != 0 {
-            let needed = (floor + reserve[i]).saturating_sub(limits[i]);
-            limits[i] += needed;
-            extra += needed;
+    let fixed: [usize; Class::ALL.len()] = std::array::from_fn(|i| match Class::ALL[i] {
+        Class::Control if reserve[i] != 0 => CONTROL_FLOOR + reserve[i],
+        Class::Directory if reserve[i] != 0 => DIRECTORY_FLOOR + reserve[i],
+        Class::Control
+        | Class::Links
+        | Class::Streams
+        | Class::Sessions
+        | Class::Reassembly
+        | Class::Directory
+        | Class::Relay => 0,
+    });
+    let total = u64::from(mib) * 1024 * 1024;
+    let remainder = total
+        .checked_sub(fixed.iter().map(|&n| n as u64).sum())
+        .ok_or(Error::InvalidLimit)?;
+    let mut layouts = [[0; 5]; Class::ALL.len()];
+    for (i, class) in Class::ALL.into_iter().enumerate() {
+        let limit = fixed[i] as u64 + remainder * SHARES[i] as u64 / 100;
+        if limit > Semaphore::MAX_PERMITS as u64 {
+            return Err(Error::InvalidLimit);
         }
-    }
-    // Fund only the shortfall from elastic packet buffers.
-    limits[Class::Links as usize] -= extra / 2;
-    limits[Class::Streams as usize] -= extra - extra / 2;
-    if limits.iter().any(|&n| n > Semaphore::MAX_PERMITS) {
-        return Err(Error::InvalidLimit);
-    }
-    Ok(std::array::from_fn(|i| {
-        let limit = limits[i];
-        let progress = match Class::ALL[i] {
+        let limit = limit as usize;
+        let progress = match class {
             Class::Control if reserve[i] != 0 => WORKER_SCRATCH,
             Class::Links if reserve[Class::Control as usize] != 0 => ADDRESS_PACKETS,
             Class::Directory if reserve[i] != 0 => crate::directory::lookup::DIRECT_BYTES,
@@ -746,20 +762,37 @@ fn layout(
             Class::Sessions if reserve[Class::Control as usize] != 0 => {
                 protected(mib) * crate::address::DESTINATION_RESERVE
             }
-            _ => 0,
+            Class::Control
+            | Class::Links
+            | Class::Streams
+            | Class::Sessions
+            | Class::Reassembly
+            | Class::Directory
+            | Class::Relay => 0,
         };
         // The same destinations keep a directory floor each.
-        let floors = match Class::ALL[i] {
+        let floors = match class {
             Class::Directory if reserve[i] != 0 => protected(mib) * ADDRESS_DIRECTORY,
-            _ => 0,
+            Class::Control
+            | Class::Links
+            | Class::Streams
+            | Class::Sessions
+            | Class::Reassembly
+            | Class::Directory
+            | Class::Relay => 0,
         };
-        let checkpoint = if Class::ALL[i] == Class::Control && reserve[i] != 0 {
+        let checkpoint = if class == Class::Control && reserve[i] != 0 {
             crate::recovery::CHECKPOINT_BYTES
         } else {
             0
         };
-        [limit, reserve[i], progress, checkpoint, floors]
-    }))
+        // Every reservation lies inside the class; the rest is general.
+        if reserve[i] + progress + checkpoint + floors > limit {
+            return Err(Error::InvalidLimit);
+        }
+        layouts[i] = [limit, reserve[i], progress, checkpoint, floors];
+    }
+    Ok(layouts)
 }
 
 /// Destinations whose admission and directory floor are held back, four
