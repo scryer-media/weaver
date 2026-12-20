@@ -9,7 +9,9 @@
 //!   takes both kinds of datagram the DHT needs (the built-in router's; an
 //!   external router's lists none), under the destination the leg has now;
 //!   a new destination starts a new node at the next lookup, and so does a
-//!   node whose ports the leg ended.
+//!   node whose ports the leg ended. The node before is stopped first, and
+//!   the new one loads the route's kept table only once the old one's last
+//!   save is written.
 //! - Its query port is drawn at random from 6891 to 65524, as i2psnark
 //!   draws it (KRPC.java:185); the port after it takes the raw datagrams.
 //! - A torrent's lookup waits in the node's queue for its turn to walk;
@@ -52,7 +54,7 @@ use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::draw;
 use super::id::{CompactNode, NodeId, QueryPort};
-use super::node::{self, Announcer, Found, Keep, Lookup, NodeHandle, Outcome};
+use super::node::{self, Announcer, Ending, Found, Keep, Lookup, NodeHandle, Outcome};
 use super::saved::I2pDhtNodeStore;
 use super::wire::{DhtDatagrams, LegDht};
 
@@ -102,13 +104,23 @@ pub(crate) struct KeepOn {
     pub tasks: TaskTracker,
 }
 
+/// The node last started on the leg.
+struct Started {
+    /// The destination generation it runs under.
+    generation: u64,
+    node: Weak<NodeHandle>,
+    /// Its end, which the next node waits for before it loads the route's
+    /// kept table.
+    ending: Ending,
+}
+
 /// The leg's DHT: its node while one runs.
 pub(crate) struct I2pDht {
     datagrams: LegDht,
     local: watch::Receiver<Option<Local>>,
     random: Random,
-    /// The node and the destination generation it runs under.
-    node: Mutex<Option<(u64, Weak<NodeHandle>)>>,
+    /// The node last started.
+    node: Mutex<Option<Started>>,
     /// Held while a node starts: one start at a time.
     starting: tokio::sync::Mutex<()>,
     /// The binds that started no node, by cause.
@@ -149,7 +161,9 @@ impl I2pDht {
     pub(crate) fn running(&self) -> Option<Arc<NodeHandle>> {
         let generation = self.local.borrow().as_ref()?.generation;
         match &*self.node.lock() {
-            Some((at, node)) if *at == generation => node.upgrade().filter(|node| !node.stopped()),
+            Some(started) if started.generation == generation => {
+                started.node.upgrade().filter(|node| !node.stopped())
+            }
             Some(_) | None => None,
         }
     }
@@ -170,6 +184,13 @@ impl I2pDht {
         let Some(local) = self.local.borrow().clone() else {
             return Ok(None);
         };
+        // The node before, under an earlier destination or stopped, ends
+        // first, its last save written: the route's kept table is loaded
+        // after it, whatever the order the two would take on their own.
+        let before = self.node.lock().take();
+        if let Some(before) = before {
+            before.ending.stop().await;
+        }
         // Every port of `PORTS` is a query port.
         let drawn = draw::below(&self.random, PORT_COUNT)?;
         let Some(port) = u16::try_from(drawn)
@@ -206,7 +227,11 @@ impl I2pDht {
             None => None,
         };
         let node = Arc::new(node::start(ports, own, Arc::clone(&self.random), keep));
-        *self.node.lock() = Some((local.generation, Arc::downgrade(&node)));
+        *self.node.lock() = Some(Started {
+            generation: local.generation,
+            node: Arc::downgrade(&node),
+            ending: node.ending(),
+        });
         Ok(Some(node))
     }
 

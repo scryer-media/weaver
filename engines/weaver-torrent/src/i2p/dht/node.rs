@@ -70,7 +70,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
@@ -311,10 +311,34 @@ pub(crate) struct NodeHandle {
     queue: Arc<Queue>,
     counters: Arc<Counters>,
     own: CompactNode,
+    ending: Ending,
     _stop: DropGuard,
 }
 
+/// A node's end, as the next node of its leg waits for it: its stop, then
+/// the end of its task, last save included. Holding it keeps nothing of
+/// the node running.
+#[derive(Clone)]
+pub(crate) struct Ending {
+    stop: CancellationToken,
+    /// Closed as the node's task ends.
+    ended: watch::Receiver<()>,
+}
+
+impl Ending {
+    /// Stops the node, if it still runs, and waits for its task to end.
+    pub(crate) async fn stop(mut self) {
+        self.stop.cancel();
+        while self.ended.changed().await.is_ok() {}
+    }
+}
+
 impl NodeHandle {
+    /// The node's end, for the next node of the leg to wait on.
+    pub(crate) fn ending(&self) -> Ending {
+        self.ending.clone()
+    }
+
     /// Queues a lookup; it walks once one of the walk places is its,
     /// and `found` is answered when the walk ends. Holding the place keeps
     /// it queued.
@@ -488,11 +512,13 @@ pub(crate) fn start_paced(
     };
     let ended = Arc::clone(&queue);
     let stopped = stop.clone();
+    let (ending_tx, ending_rx) = watch::channel(());
     let run = async move {
         let result = node.run(inbound, commands, &stopped).await;
         // The lookups still waiting are answered: nothing found.
         std::mem::take(&mut ended.waiting.lock().lookups);
         node.last_save().await;
+        drop(ending_tx);
         result
     };
     match tasks {
@@ -508,6 +534,10 @@ pub(crate) fn start_paced(
         queue,
         counters,
         own,
+        ending: Ending {
+            stop: stop.clone(),
+            ended: ending_rx,
+        },
         _stop: stop.drop_guard(),
     }
 }

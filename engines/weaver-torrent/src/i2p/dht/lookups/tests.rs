@@ -431,6 +431,186 @@ async fn a_torrent_that_stopped_during_its_walk_announces_nothing() {
     drop(node);
 }
 
+/// What the route's kept table took, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Took {
+    /// A load, and how many rows it read.
+    Load(usize),
+    SaveBegun,
+    SaveDone,
+}
+
+/// A route's kept table by id, as the server's, whose saves wait while
+/// `open` is false.
+struct OrderedStore {
+    rows: Mutex<std::collections::HashMap<[u8; 20], crate::i2p::dht::saved::SavedNode>>,
+    took: watch::Sender<Vec<Took>>,
+    open: watch::Sender<bool>,
+}
+
+impl OrderedStore {
+    fn new(open: bool) -> Arc<Self> {
+        Arc::new(Self {
+            rows: Mutex::new(std::collections::HashMap::new()),
+            took: watch::Sender::new(Vec::new()),
+            open: watch::Sender::new(open),
+        })
+    }
+
+    async fn until_took(&self, n: usize) -> Vec<Took> {
+        self.took
+            .subscribe()
+            .wait_for(|took| took.len() >= n)
+            .await
+            .unwrap()
+            .clone()
+    }
+}
+
+impl I2pDhtNodeStore for OrderedStore {
+    fn load(
+        &self,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<crate::i2p::dht::saved::Loaded, crate::i2p::dht::saved::NodeStoreFault>,
+    > {
+        let nodes: Vec<_> = self.rows.lock().values().copied().collect();
+        self.took
+            .send_modify(|took| took.push(Took::Load(nodes.len())));
+        async move {
+            Ok(crate::i2p::dht::saved::Loaded {
+                nodes,
+                unreadable: Vec::new(),
+            })
+        }
+        .boxed()
+    }
+
+    fn save(
+        &self,
+        delta: crate::i2p::dht::saved::NodesDelta,
+    ) -> futures::future::BoxFuture<'_, Result<(), crate::i2p::dht::saved::NodeStoreFault>> {
+        self.took.send_modify(|took| took.push(Took::SaveBegun));
+        async move {
+            let _ = self.open.subscribe().wait_for(|open| *open).await;
+            {
+                let mut rows = self.rows.lock();
+                for id in &delta.remove {
+                    rows.remove(&id.0);
+                }
+                for node in &delta.upsert {
+                    rows.insert(node.id, *node);
+                }
+            }
+            self.took.send_modify(|took| took.push(Took::SaveDone));
+            Ok(())
+        }
+        .boxed()
+    }
+}
+
+/// A leg's DHT keeping its table in `store`, and the sender of its
+/// destination.
+fn kept_rig(store: &Arc<OrderedStore>) -> (Rig, watch::Sender<Option<Local>>) {
+    let endpoint = FakeI2p::default().endpoint(1);
+    let far = endpoint.dht();
+    let hash = endpoint.hash().unwrap();
+    let (local_tx, local) = watch::channel(Some(Local {
+        generation: 1,
+        destination: Arc::from("ours"),
+        hash,
+    }));
+    let keep = KeepOn {
+        store: Arc::clone(store) as Arc<dyn I2pDhtNodeStore>,
+        swarm: CancellationToken::new(),
+        tasks: TaskTracker::new(),
+    };
+    let dht = Arc::new(I2pDht::new(
+        Arc::clone(&endpoint) as Arc<dyn I2pLeg>,
+        local,
+        counting(),
+        Some(keep),
+    ));
+    (Rig { far, dht, endpoint }, local_tx)
+}
+
+/// The destination changes: generation 2, the same hash.
+fn new_destination(rig: &Rig, local: &watch::Sender<Option<Local>>) {
+    local.send_replace(Some(Local {
+        generation: 2,
+        destination: Arc::from("ours"),
+        hash: rig.endpoint.hash().unwrap(),
+    }));
+}
+
+/// The new node's first ping to `remote(1)`, the node it loaded.
+async fn pings_kept(rig: &mut Rig) {
+    loop {
+        let sent = rig.far.next().await;
+        if sent.to == remote(1).hash && sent.protocol() == 17 {
+            assert_eq!(query(&sent), Query::Ping);
+            return;
+        }
+    }
+}
+
+// After a destination change the route's rows are the old node's table as
+// its last save wrote it, and the new node loads exactly those: the old
+// node's last save is written before the new node's load. Here the old
+// node's last save is still being written when the new node starts; the
+// new node waits for it, loads the node the old one heard, and pings it.
+#[tokio::test(start_paused = true)]
+async fn a_new_destinations_node_loads_after_the_old_nodes_last_save_still_being_written() {
+    let store = OrderedStore::new(false);
+    let (mut rig, local) = kept_rig(&store);
+    let old = rig.look(false, None);
+    let node = rig.node().await;
+    rig.enter(&node).await;
+    drop(node);
+    assert_eq!(store.until_took(1).await, vec![Took::Load(0)]);
+    new_destination(&rig, &local);
+    let new = rig.look(false, None);
+    // The old node, still held by the old stream, is stopped: its last
+    // save begins, and is held.
+    assert_eq!(store.until_took(2).await[1], Took::SaveBegun);
+    store.open.send_replace(true);
+    assert_eq!(
+        store.until_took(4).await,
+        vec![
+            Took::Load(0),
+            Took::SaveBegun,
+            Took::SaveDone,
+            Took::Load(1)
+        ]
+    );
+    pings_kept(&mut rig).await;
+    old.task.abort();
+    new.task.abort();
+}
+
+// The same rows when the old node's last save was written before the new
+// node started: it stopped as its last stream did.
+#[tokio::test(start_paused = true)]
+async fn a_new_destinations_node_loads_the_old_nodes_last_save_written_before_it() {
+    let store = OrderedStore::new(true);
+    let (mut rig, local) = kept_rig(&store);
+    let old = rig.look(false, None);
+    let node = rig.node().await;
+    rig.enter(&node).await;
+    drop(node);
+    old.task.abort();
+    let _ = old.task.await;
+    assert_eq!(
+        store.until_took(3).await,
+        vec![Took::Load(0), Took::SaveBegun, Took::SaveDone]
+    );
+    new_destination(&rig, &local);
+    let new = rig.look(false, None);
+    assert_eq!(store.until_took(4).await[3], Took::Load(1));
+    pings_kept(&mut rig).await;
+    new.task.abort();
+}
+
 // A bind the leg refuses starts no node, and is counted by its typed cause;
 // the next lookup binds again and starts one.
 #[tokio::test(start_paused = true)]
