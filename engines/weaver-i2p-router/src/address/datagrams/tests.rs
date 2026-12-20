@@ -2,9 +2,32 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_i2p_proto::streaming::Local;
 
 const RAW: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Raw);
 const SIGNED: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Datagram1);
+
+fn local(seed: u8) -> Local {
+    let key = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let mut destination = vec![0; 391];
+    destination[352..384].copy_from_slice(aws_lc_rs::signature::KeyPair::public_key(&key).as_ref());
+    destination[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+    Local::new(destination.into(), &[seed; 32]).unwrap()
+}
+
+// A Datagram1 from `local`'s destination to `to_port`.
+fn signed(local: &Local, to_port: u16, payload: &[u8]) -> Bytes {
+    let body = Datagram1::encode(local, payload).unwrap();
+    datagram::wrap(Kind::Datagram1, 6881, to_port, &body).unwrap()
+}
+
+fn opened(data: &Bytes, carrier: DestHash) -> Opened {
+    match split(carrier, &mut vec![data.clone()]).pop() {
+        Some(Inbound::Datagram(opened)) => opened,
+        Some(Inbound::Lost(loss)) => panic!("{loss:?}"),
+        None => panic!("not a datagram"),
+    }
+}
 
 fn raw(to_port: u16, payload: &[u8]) -> Bytes {
     datagram::wrap(Kind::Raw, 6969, to_port, payload).unwrap()
@@ -43,16 +66,17 @@ fn split_takes_datagram_cloves_and_leaves_the_rest_in_order() {
         broken.into(),
         with_protocol(&stream, 99),
     ];
-    let found = split(&mut data);
+    let found = split(DestHash::new([5; 32]), &mut data);
     assert_eq!(data, [stream.clone(), with_protocol(&stream, 99)]);
     let kinds: Vec<_> = found
         .iter()
         .map(|item| match item {
-            Inbound::Raw(envelope) => {
+            Inbound::Datagram(opened) => {
                 assert_eq!(
-                    (envelope.from_port, envelope.to_port, &envelope.body[..]),
-                    (6969, 7000, &b"reply"[..])
+                    (opened.kind, opened.from_port, opened.to_port),
+                    (Kind::Raw, 6969, 7000)
                 );
+                assert_eq!((&opened.body[..], opened.payload_at), (&b"reply"[..], 0));
                 None
             }
             Inbound::Lost(loss) => Some(*loss),
@@ -64,7 +88,7 @@ fn split_takes_datagram_cloves_and_leaves_the_rest_in_order() {
             None,
             Some(DatagramLoss::Unexpected),
             Some(DatagramLoss::Unexpected),
-            Some(DatagramLoss::Legacy),
+            Some(DatagramLoss::Malformed),
             Some(DatagramLoss::Malformed),
         ]
     );
@@ -107,7 +131,7 @@ fn a_raw_datagram_reaches_only_its_port_within_the_queue_and_budget() {
     ports.bind(7000, RAW, tx, &mut outbox).unwrap();
     outbox.take();
     let peer = DestHash::new([5; 32]);
-    let envelope = |to_port| datagram::unwrap(&raw(to_port, b"reply")).unwrap();
+    let envelope = |to_port| Opened::raw(datagram::unwrap(&raw(to_port, b"reply")).unwrap());
     let used = budget.used(Class::Streams);
     for _ in 0..queue + 1 {
         ports.deliver(peer, envelope(7000), &budget, &mut outbox);
@@ -160,7 +184,7 @@ fn a_port_holds_unread_datagrams_up_to_the_address_share_at_each_delivery() {
     let _second = budget.address();
     let share = budget.datagrams_per_address();
     let peer = DestHash::new([5; 32]);
-    let envelope = || datagram::unwrap(&raw(7000, b"reply")).unwrap();
+    let envelope = || Opened::raw(datagram::unwrap(&raw(7000, b"reply")).unwrap());
     for _ in 0..share + 1 {
         ports.deliver(peer, envelope(), &budget, &mut outbox);
     }
@@ -223,7 +247,7 @@ fn a_port_receives_only_the_kinds_it_was_bound_for() {
     let used = budget.used(Class::Streams);
     ports.deliver(
         peer,
-        datagram::unwrap(&raw(7000, b"reply")).unwrap(),
+        opened(&raw(7000, b"reply"), peer),
         &budget,
         &mut outbox,
     );
@@ -232,7 +256,7 @@ fn a_port_receives_only_the_kinds_it_was_bound_for() {
     assert_eq!(budget.used(Class::Streams), used);
     ports.deliver(
         peer,
-        datagram::unwrap(&raw(7001, b"reply")).unwrap(),
+        opened(&raw(7001, b"reply"), peer),
         &budget,
         &mut outbox,
     );
@@ -241,4 +265,85 @@ fn a_port_receives_only_the_kinds_it_was_bound_for() {
         (got.kind, &got.payload[..]),
         (DatagramKind::Raw, &b"reply"[..])
     );
+    // A Datagram1 reaches the query port, not the raw one.
+    let sender = local(6);
+    let query = opened(&signed(&sender, 7001, b"ping"), sender.hash());
+    ports.deliver(sender.hash(), query, &budget, &mut outbox);
+    assert!(replies.try_recv().is_err());
+    assert_eq!(ports.unreported(DatagramLoss::Unexpected), 2);
+    let query = opened(&signed(&sender, 7000, b"ping"), sender.hash());
+    ports.deliver(sender.hash(), query, &budget, &mut outbox);
+    let got = queries.try_recv().unwrap();
+    assert_eq!(
+        (got.kind, got.peer, got.from_port, &got.payload[..]),
+        (DatagramKind::Datagram1, sender.hash(), 6881, &b"ping"[..])
+    );
+}
+
+// A Datagram1 is opened on the worker against the destination whose
+// session carried it: its signer is that destination, verified, and every
+// failed check is dropped with its cause.
+#[test]
+fn split_verifies_a_datagram1_against_its_carrier() {
+    let sender = local(6);
+    let good = signed(&sender, 7000, b"find_node");
+    let opened = opened(&good, sender.hash());
+    assert_eq!(
+        (opened.kind, opened.from_port, opened.to_port),
+        (Kind::Datagram1, 6881, 7000)
+    );
+    assert_eq!(&opened.body[opened.payload_at..], b"find_node");
+    assert_eq!(opened.body.len(), 391 + 64 + 9);
+
+    let body = |data: &Bytes| datagram::unwrap(data).unwrap().body;
+    let rewrap = |body: &[u8]| datagram::wrap(Kind::Datagram1, 6881, 7000, body).unwrap();
+    let mut tampered = body(&good);
+    *tampered.last_mut().unwrap() ^= 1;
+    let mut other_type = body(&good);
+    other_type[387..389].copy_from_slice(&1u16.to_be_bytes());
+    let mut certificate = body(&good);
+    certificate[384] = 3;
+    let mut broken = good.to_vec();
+    let last = broken.len() - 5;
+    broken[last] ^= 1;
+    let cases = [
+        (rewrap(&tampered), DatagramLoss::Forged),
+        (rewrap(&other_type), DatagramLoss::Signer),
+        // Signed by another destination than the one that carried it.
+        (signed(&local(7), 7000, b"find_node"), DatagramLoss::Relayed),
+        (rewrap(&body(&good)[..426]), DatagramLoss::Malformed),
+        (rewrap(&certificate), DatagramLoss::Malformed),
+        (broken.into(), DatagramLoss::Malformed),
+    ];
+    for (data, expected) in cases {
+        let found = split(sender.hash(), &mut vec![data]);
+        assert!(
+            matches!(found[..], [Inbound::Lost(loss)] if loss == expected),
+            "{expected:?}"
+        );
+    }
+}
+
+// What a port holds of a Datagram1 is the body it came in, charged whole
+// until it is read: the payload is a view of it, not a copy.
+#[test]
+fn a_datagram1_waiting_is_charged_whole_and_given_back() {
+    let budget = Budget::new(64).unwrap();
+    let mut outbox = Outbox::default();
+    let mut ports = Ports::default();
+    let (tx, mut rx) = mpsc::channel(budget.datagrams_per_address());
+    ports.bind(7000, SIGNED, tx, &mut outbox).unwrap();
+    let sender = local(6);
+    let used = budget.used(Class::Streams);
+    ports.deliver(
+        sender.hash(),
+        opened(&signed(&sender, 7000, b"announce_peer"), sender.hash()),
+        &budget,
+        &mut outbox,
+    );
+    assert_eq!(budget.used(Class::Streams), used + 391 + 64 + 13);
+    let got = rx.try_recv().unwrap();
+    assert_eq!(&got.payload[..], b"announce_peer");
+    drop(got);
+    assert_eq!(budget.used(Class::Streams), used);
 }

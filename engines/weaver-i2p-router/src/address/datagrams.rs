@@ -6,7 +6,9 @@
 //! Datagram3 (20), and takes the kinds it was bound for, raw (18) or
 //! Datagram1: a tracker answers every request raw, to the port the request
 //! came from; a DHT node takes queries as Datagram1 on one port and
-//! answers raw on the next. Datagram1 is dropped until it is routed. As in
+//! answers raw on the next. A Datagram1 is verified against the
+//! destination it carries, which must be the one whose session carried
+//! it. As in
 //! i2psnark's `UDPTrackerClient`, which registers its reply port for raw
 //! datagrams alone and sends connects as Datagram2 and the rest as
 //! Datagram3, and as i2pd's `DatagramDestination`, which hands a datagram
@@ -18,7 +20,7 @@ use crate::{
     budget::{Budget, Charge, Class},
     events::{Datagram as Event, DatagramLoss, Event as RouterEvent, Label, Outbox},
 };
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use weaver_i2p_proto::{
@@ -191,23 +193,83 @@ impl DatagramPort {
 
 /// What a datagram clove held, opened on a worker.
 pub(super) enum Inbound {
-    Raw(datagram::Envelope),
+    Datagram(Opened),
     Lost(DatagramLoss),
 }
 
+/// A raw datagram or a verified Datagram1, for the port it was sent to.
+pub(super) struct Opened {
+    kind: Kind,
+    from_port: u16,
+    to_port: u16,
+    /// The decompressed body, held whole: a Datagram1's destination and
+    /// signature stay before its payload, unread.
+    body: Bytes,
+    payload_at: usize,
+}
+
+impl Opened {
+    fn raw(envelope: datagram::Envelope) -> Self {
+        Self {
+            kind: envelope.kind,
+            from_port: envelope.from_port,
+            to_port: envelope.to_port,
+            body: envelope.body.into(),
+            payload_at: 0,
+        }
+    }
+
+    /// Verify a Datagram1 against `carrier`, whose session brought it.
+    fn datagram1(
+        envelope: datagram::Envelope,
+        carrier: DestHash,
+    ) -> std::result::Result<Self, DatagramLoss> {
+        let read = Datagram1::verify_from(&envelope.body, carrier).map_err(loss)?;
+        let payload_at = envelope.body.len() - read.payload.len();
+        Ok(Self {
+            payload_at,
+            ..Self::raw(envelope)
+        })
+    }
+}
+
+// Why a datagram that came whole was not opened.
+const fn loss(error: datagram::Error) -> DatagramLoss {
+    use datagram::Error;
+    match error {
+        Error::Size
+        | Error::Gzip
+        | Error::Protocol
+        | Error::Version
+        | Error::Options
+        | Error::Offline
+        | Error::Destination => DatagramLoss::Malformed,
+        Error::SignatureType => DatagramLoss::Signer,
+        Error::Signature => DatagramLoss::Forged,
+        Error::Sender => DatagramLoss::Relayed,
+    }
+}
+
 /// Takes the datagram cloves out of `data`, leaving the rest in order.
-/// Only a raw datagram is decompressed.
-pub(super) fn split(data: &mut Vec<Bytes>) -> Vec<Inbound> {
+/// A raw datagram and a Datagram1 are decompressed; a Datagram1 is
+/// verified, one signature, and must be signed by `carrier`, the
+/// destination whose session carried it.
+pub(super) fn split(carrier: DestHash, data: &mut Vec<Bytes>) -> Vec<Inbound> {
     let mut found = Vec::new();
     data.retain(|clove| {
-        let protocol = clove.get(13).copied();
-        let item = match protocol.and_then(Kind::from_protocol) {
+        let item = match clove.get(13).copied().and_then(Kind::from_protocol) {
             Some(Kind::Raw) => match datagram::unwrap(clove) {
-                Ok(envelope) => Inbound::Raw(envelope),
+                Ok(envelope) => Inbound::Datagram(Opened::raw(envelope)),
                 Err(_) => Inbound::Lost(DatagramLoss::Malformed),
             },
+            Some(Kind::Datagram1) => {
+                match datagram::unwrap(clove).map(|envelope| Opened::datagram1(envelope, carrier)) {
+                    Ok(Ok(opened)) => Inbound::Datagram(opened),
+                    Ok(Err(loss)) => Inbound::Lost(loss),
+                    Err(_) => Inbound::Lost(DatagramLoss::Malformed),
+                }
+            }
             Some(Kind::Datagram2 | Kind::Datagram3) => Inbound::Lost(DatagramLoss::Unexpected),
-            Some(Kind::Datagram1) => Inbound::Lost(DatagramLoss::Legacy),
             None => return true,
         };
         found.push(item);
@@ -281,18 +343,20 @@ impl Ports {
     }
 
     /// Hands a datagram to the port it was sent to, if that port takes its
-    /// kind.
+    /// kind. `peer` is the destination whose session carried it; for a
+    /// Datagram1, its signer too, as `split` checked. The whole body is
+    /// charged while it waits to be read.
     pub(super) fn deliver(
         &mut self,
         peer: DestHash,
-        envelope: datagram::Envelope,
+        opened: Opened,
         budget: &Budget,
         events: &mut Outbox,
     ) {
         let Some(at) = self
             .bound
             .iter()
-            .position(|bound| bound.port == envelope.to_port)
+            .position(|bound| bound.port == opened.to_port)
         else {
             return self.lost(DatagramLoss::Unbound);
         };
@@ -301,7 +365,7 @@ impl Ports {
             events.emit(RouterEvent::Datagram(Event::Unbound));
             return self.lost(DatagramLoss::Unbound);
         }
-        let kind = envelope.kind.seam();
+        let kind = opened.kind.seam();
         if !self.bound[at].takes.has(kind) {
             return self.lost(DatagramLoss::Unexpected);
         }
@@ -309,14 +373,16 @@ impl Ports {
         if incoming.max_capacity() - incoming.capacity() >= budget.datagrams_per_address() {
             return self.lost(DatagramLoss::Full);
         }
-        let Ok(charge) = budget.charge(Class::Streams, envelope.body.len()) else {
+        let Ok(charge) = budget.charge(Class::Streams, opened.body.len()) else {
             return self.lost(DatagramLoss::Budget);
         };
+        let mut payload = opened.body;
+        payload.advance(opened.payload_at);
         let item = Received {
             kind,
             peer,
-            from_port: envelope.from_port,
-            payload: envelope.body.into(),
+            from_port: opened.from_port,
+            payload,
             _charge: charge,
         };
         match self.bound[at].incoming.try_send(item) {

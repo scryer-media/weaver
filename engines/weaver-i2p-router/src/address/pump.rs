@@ -1139,7 +1139,7 @@ impl<E: Env + Sync> Pump<E> {
                             // In the usual single-clove case, authenticate and
                             // decompress on this worker pass. A signed close or
                             // reset may still require the previous stream key.
-                            let datagrams = datagrams::split(&mut received.data);
+                            let datagrams = datagrams::split(received.peer, &mut received.data);
                             let decoded = match received.data.as_slice() {
                                 [data] => crate::streaming::Decoded::standalone(
                                     data,
@@ -1196,9 +1196,9 @@ impl<E: Env + Sync> Pump<E> {
                         let crypto = self.crypto.as_mut().unwrap();
                         for item in datagrams {
                             match item {
-                                datagrams::Inbound::Raw(envelope) => self.ports.deliver(
+                                datagrams::Inbound::Datagram(opened) => self.ports.deliver(
                                     received.peer,
-                                    envelope,
+                                    opened,
                                     &crypto.budget,
                                     &mut crypto.events,
                                 ),

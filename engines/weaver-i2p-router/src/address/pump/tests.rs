@@ -957,13 +957,21 @@ mod datagram_ports {
     use weaver_i2p_proto::session::{DatagramKind, DatagramKinds};
 
     async fn bind(f: &mut Fixture, port: u16) -> mpsc::Receiver<Received> {
+        bind_for(f, port, DatagramKinds::NONE.with(DatagramKind::Raw)).await
+    }
+
+    async fn bind_for(
+        f: &mut Fixture,
+        port: u16,
+        takes: DatagramKinds,
+    ) -> mpsc::Receiver<Received> {
         let (incoming, rx) = mpsc::channel(f.budget.datagrams_per_address());
         let (reply, bound) = oneshot::channel();
         f.pump
             .command(
                 Command::BindDatagrams {
                     port,
-                    takes: DatagramKinds::NONE.with(DatagramKind::Raw),
+                    takes,
                     incoming,
                     reply,
                 },
@@ -1037,13 +1045,14 @@ mod datagram_ports {
         remote.receive(reply.wire.message(), NOW).unwrap();
         let mut rx = bind(&mut f, 7000).await;
         let raw = |to_port| datagram::wrap(Kind::Raw, 6969, to_port, b"peers").unwrap();
-        let mut legacy = raw(7000).to_vec();
-        legacy[13] = 17;
+        // Protocol 17 with a body too short to be a Datagram1.
+        let mut misshapen = raw(7000).to_vec();
+        misshapen[13] = 17;
         for data in [
             raw(7000),
             datagram::wrap(Kind::Datagram3, 6969, 7000, b"x").unwrap(),
             raw(7001),
-            legacy.into(),
+            misshapen.into(),
         ] {
             let sent = remote.send(&mut env, ours, Some(&data), NOW).unwrap();
             let charge = f.budget.charge(Class::Reassembly, sent.wire.len()).unwrap();
@@ -1061,8 +1070,65 @@ mod datagram_ports {
         for loss in [
             DatagramLoss::Unexpected,
             DatagramLoss::Unbound,
-            DatagramLoss::Legacy,
+            DatagramLoss::Malformed,
         ] {
+            assert_eq!(f.pump.ports.unreported(loss), 1, "{loss:?}");
+        }
+        assert_eq!(f.pump.counts.unclassified.read().discarded, 0);
+    }
+
+    // A DHT query port takes Datagram1: one signed by the destination whose
+    // session carried it arrives with that destination as its peer; one
+    // another destination signed, sent on in that session, and a raw
+    // datagram to the same port do not.
+    #[tokio::test]
+    async fn a_datagram1_reaches_a_port_bound_for_it_from_its_signer_only() {
+        let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+        let mut env = f.sim.env(615);
+        let mut remote = remote_peer(&mut f, 616);
+        let local = f.pump.crypto.as_mut().unwrap();
+        let ours = local.keys.hash;
+        let open = remote.send(&mut env, ours, None, NOW).unwrap();
+        local.receive(open.wire.message(), NOW).unwrap();
+        let reply = local.send(&mut env, remote.keys.hash, None, NOW).unwrap();
+        remote.receive(reply.wire.message(), NOW).unwrap();
+        let mut rx = bind_for(
+            &mut f,
+            7000,
+            DatagramKinds::NONE.with(DatagramKind::Datagram1),
+        )
+        .await;
+        let signer = |keys: &Keys| Local::new(keys.destination.clone(), &keys.signing).unwrap();
+        let theirs = signer(&remote.keys);
+        let other = signer(&Keys::generate(&mut f.sim.env(617)).unwrap());
+        let signed = |local: &Local| {
+            let body = Datagram1::encode(local, b"ping").unwrap();
+            datagram::wrap(Kind::Datagram1, 6881, 7000, &body).unwrap()
+        };
+        for data in [
+            signed(&theirs),
+            signed(&other),
+            datagram::wrap(Kind::Raw, 6881, 7000, b"ping").unwrap(),
+        ] {
+            let sent = remote.send(&mut env, ours, Some(&data), NOW).unwrap();
+            let charge = f.budget.charge(Class::Reassembly, sent.wire.len()).unwrap();
+            f.pump
+                .event(Input::Packet(sent.wire, charge))
+                .await
+                .unwrap();
+        }
+        let got = rx.try_recv().unwrap();
+        assert_eq!(
+            (got.kind, got.peer, got.from_port, &got.payload[..]),
+            (
+                DatagramKind::Datagram1,
+                remote.keys.hash,
+                6881,
+                &b"ping"[..]
+            )
+        );
+        assert!(rx.try_recv().is_err());
+        for loss in [DatagramLoss::Relayed, DatagramLoss::Unexpected] {
             assert_eq!(f.pump.ports.unreported(loss), 1, "{loss:?}");
         }
         assert_eq!(f.pump.counts.unclassified.read().discarded, 0);

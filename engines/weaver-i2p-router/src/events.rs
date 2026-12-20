@@ -854,12 +854,18 @@ pub enum Stream {
 /// Why a datagram was not sent or not delivered to its port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DatagramLoss {
-    /// Datagram1 (17), which is neither read nor sent.
-    Legacy,
-    /// A Datagram2 or Datagram3 to a port that takes raw datagrams only.
+    /// A kind the port it was sent to does not take. No port takes
+    /// Datagram2 or Datagram3.
     Unexpected,
-    /// The payload did not open.
+    /// The payload did not open, or a Datagram1 was misshapen.
     Malformed,
+    /// A Datagram1 whose signature does not verify.
+    Forged,
+    /// A Datagram1 from a signature type other than Ed25519 or DSA.
+    Signer,
+    /// A Datagram1 signed by a destination other than the one whose session
+    /// carried it: a copy another destination sent on.
+    Relayed,
     /// No port is bound where it was sent.
     Unbound,
     /// The port's queue was full.
@@ -941,7 +947,9 @@ fieldless! {
     StreamSignal => [ChokeSent, ChokeReceived, Timeout, TailProbe, BlackoutEntered, BlackoutLeft];
     SendLimit => [App, Opening, Choke, Window, Ring, Path, Receipts, Local, Lease, Tied, Probe, Sending];
     PathChange => [Chosen, Left];
-    DatagramLoss => [Legacy, Unexpected, Malformed, Unbound, Full, Budget, Unreachable, Busy];
+    DatagramLoss => [
+        Unexpected, Malformed, Forged, Signer, Relayed, Unbound, Full, Budget, Unreachable, Busy,
+    ];
     Decline => [Probabilistic, Transient, Bandwidth, Critical];
     IssueReason => [
         UnknownSource, RouteDown, Name, NoSuchName, NoAddress, LookupTimedOut, NotValidated,
