@@ -18,7 +18,6 @@ use crate::core::{
     net::{DatagramSocket, NoNames, Resolver, is_closed_socket_error, is_datagram_error},
     spawn_utils::spawn_with_cancel,
 };
-use anyhow::{Context, bail};
 use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span, trace, warn};
@@ -117,15 +116,15 @@ impl Request {
         &self,
         transaction_id: TransactionId,
         buf: &mut [u8],
-    ) -> anyhow::Result<usize> {
+    ) -> Result<usize, WireFault> {
         struct W<'a> {
             buf: &'a mut [u8],
             offset: usize,
         }
         impl W<'_> {
-            fn extend_from_slice(&mut self, s: &[u8]) -> anyhow::Result<()> {
+            fn extend_from_slice(&mut self, s: &[u8]) -> Result<(), WireFault> {
                 if self.buf.len() < self.offset + s.len() {
-                    bail!("not enough space in buffer")
+                    return Err(WireFault::NoSpace);
                 }
                 self.buf[self.offset..self.offset + s.len()].copy_from_slice(s);
                 self.offset += s.len();
@@ -200,16 +199,73 @@ fn s_to_arr<const T: usize>(buf: &[u8]) -> [u8; T] {
     arr
 }
 
+/// Why a UDP tracker datagram could not be written or read, by cause. The
+/// [`UdpTrackerFault`] a request ends with is built from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WireFault {
+    /// The request does not fit the buffer it is written into.
+    #[error("the request does not fit its buffer")]
+    NoSpace,
+    /// The reply ends before this field.
+    #[error("the reply ends before its {0}")]
+    Short(Field),
+    /// A reply of an action BEP 15 does not define.
+    #[error("unsupported action {0}")]
+    UnknownAction(u32),
+    /// A reply of a known action with this many bytes past its end.
+    #[error("{0} bytes past the end of the reply")]
+    Trailing(usize),
+}
+
+/// A field of a UDP tracker reply (BEP 15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Action,
+    TransactionId,
+    ConnectionId,
+    Interval,
+    Leechers,
+    Seeders,
+    PeerAddress,
+    PeerPort,
+}
+
+impl std::fmt::Display for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Action => "action",
+            Self::TransactionId => "transaction id",
+            Self::ConnectionId => "connection id",
+            Self::Interval => "interval",
+            Self::Leechers => "leechers",
+            Self::Seeders => "seeders",
+            Self::PeerAddress => "peer address",
+            Self::PeerPort => "peer port",
+        })
+    }
+}
+
+impl From<WireFault> for UdpTrackerFault {
+    fn from(fault: WireFault) -> Self {
+        match fault {
+            WireFault::NoSpace => Self::Oversized,
+            WireFault::Short(_) | WireFault::UnknownAction(_) | WireFault::Trailing(_) => {
+                Self::Unparsed
+            }
+        }
+    }
+}
+
 trait ParseNum: Sized {
-    fn parse_num(buf: &[u8]) -> anyhow::Result<(Self, &[u8])>;
+    /// The number `buf` starts with, as `field`, and the bytes after it.
+    fn parse_num(buf: &[u8], field: Field) -> Result<(Self, &[u8]), WireFault>;
 }
 
 macro_rules! parse_impl {
     ($ty:tt, $size:expr) => {
         impl ParseNum for $ty {
-            fn parse_num(buf: &[u8]) -> anyhow::Result<($ty, &[u8])> {
-                let (bytes, rest) =
-                    split_slice(buf, $size).with_context(|| format!("expected {} bytes", $size))?;
+            fn parse_num(buf: &[u8], field: Field) -> Result<($ty, &[u8]), WireFault> {
+                let (bytes, rest) = split_slice(buf, $size).ok_or(WireFault::Short(field))?;
                 let num = $ty::from_be_bytes(s_to_arr(bytes));
                 Ok((num, rest))
             }
@@ -226,9 +282,9 @@ parse_impl!(i64, 8);
 parse_impl!(i16, 2);
 
 /// The transaction id every reply carries in its second word.
-fn reply_transaction_id(buf: &[u8]) -> anyhow::Result<TransactionId> {
-    let (_action, buf) = u32::parse_num(buf).context("can't parse action")?;
-    let (tid, _) = u32::parse_num(buf).context("can't parse transaction id")?;
+fn reply_transaction_id(buf: &[u8]) -> Result<TransactionId, WireFault> {
+    let (_action, buf) = u32::parse_num(buf, Field::Action)?;
+    let (tid, _) = u32::parse_num(buf, Field::TransactionId)?;
     Ok(tid)
 }
 
@@ -243,14 +299,14 @@ fn lists_ipv6_peers(tracker: SocketAddr) -> bool {
 }
 
 impl Response {
-    pub fn parse(buf: &[u8], is_ipv6: bool) -> anyhow::Result<(TransactionId, Self)> {
-        let (action, buf) = u32::parse_num(buf).context("can't parse action")?;
-        let (tid, buf) = u32::parse_num(buf).context("can't parse transaction id")?;
+    pub fn parse(buf: &[u8], is_ipv6: bool) -> Result<(TransactionId, Self), WireFault> {
+        let (action, buf) = u32::parse_num(buf, Field::Action)?;
+        let (tid, buf) = u32::parse_num(buf, Field::TransactionId)?;
 
         let response = match Self::parse_response(action, is_ipv6, buf) {
             Ok(r) => r,
             Err(e) => {
-                debug!("error parsing: {e:#}");
+                debug!("error parsing: {e}");
                 Response::Unknown
             }
         };
@@ -258,30 +314,29 @@ impl Response {
         Ok((tid, response))
     }
 
-    fn parse_response(action: u32, is_ipv6: bool, mut buf: &[u8]) -> anyhow::Result<Self> {
+    fn parse_response(action: u32, is_ipv6: bool, mut buf: &[u8]) -> Result<Self, WireFault> {
         let response = match action {
             ACTION_CONNECT => {
-                let (connection_id, b) =
-                    u64::parse_num(buf).context("can't parse connection id")?;
+                let (connection_id, b) = u64::parse_num(buf, Field::ConnectionId)?;
                 buf = b;
                 Response::Connect(connection_id)
             }
             ACTION_ANNOUNCE => {
-                let (interval, b) = u32::parse_num(buf).context("can't parse interval")?;
-                let (leechers, b) = u32::parse_num(b).context("can't parse leechers")?;
-                let (seeders, mut b) = u32::parse_num(b).context("can't parse seeders")?;
+                let (interval, b) = u32::parse_num(buf, Field::Interval)?;
+                let (leechers, b) = u32::parse_num(b, Field::Leechers)?;
+                let (seeders, mut b) = u32::parse_num(b, Field::Seeders)?;
                 let mut addrs = Vec::new();
                 while !b.is_empty() {
                     let (addr, b2) = if is_ipv6 {
-                        let (ip, b2) = u128::parse_num(b)?;
+                        let (ip, b2) = u128::parse_num(b, Field::PeerAddress)?;
                         (IpAddr::V6(Ipv6Addr::from(ip)), b2)
                     } else {
-                        let (ip, b2) = u32::parse_num(b)?;
+                        let (ip, b2) = u32::parse_num(b, Field::PeerAddress)?;
                         (IpAddr::V4(Ipv4Addr::from(ip)), b2)
                     };
                     b = b2;
 
-                    let (port, b2) = u16::parse_num(b)?;
+                    let (port, b2) = u16::parse_num(b, Field::PeerPort)?;
                     b = b2;
                     addrs.push(SocketAddr::new(addr, port));
                 }
@@ -301,14 +356,11 @@ impl Response {
                     .unwrap_or("<invalid UTF-8>");
                 return Ok(Response::Error(TrackerMessage::redacted(msg)));
             }
-            _ => bail!("unsupported action {action}"),
+            _ => return Err(WireFault::UnknownAction(action)),
         };
 
         if !buf.is_empty() {
-            bail!(
-                "parsed {response:?} so far, but got {} remaining bytes",
-                buf.len()
-            );
+            return Err(WireFault::Trailing(buf.len()));
         }
 
         Ok(response)
@@ -500,7 +552,7 @@ impl UdpTrackerClient {
             let tid = match reply_transaction_id(&buf[..len]) {
                 Ok(tid) => tid,
                 Err(e) => {
-                    debug!(?addr, "error parsing UDP response: {e:#}");
+                    debug!(?addr, "error parsing UDP response: {e}");
                     continue;
                 }
             };
@@ -582,9 +634,7 @@ impl UdpTrackerClient {
         let tid_g = self.reserve_transaction_id(addr, tx)?;
 
         let mut write_buf = [0u8; 1024];
-        let len = request
-            .serialize(tid_g.tid, &mut write_buf)
-            .map_err(|_| UdpTrackerFault::Oversized)?;
+        let len = request.serialize(tid_g.tid, &mut write_buf)?;
         self.state
             .sock
             .send_to(&write_buf[..len], addr)
@@ -595,8 +645,7 @@ impl UdpTrackerClient {
             .await
             .map_err(|_| UdpTrackerFault::Unanswered)?
             .map_err(|_| UdpTrackerFault::Closed)?;
-        let (_, response) = Response::parse(&reply, lists_ipv6_peers(addr))
-            .map_err(|_| UdpTrackerFault::Unparsed)?;
+        let (_, response) = Response::parse(&reply, lists_ipv6_peers(addr))?;
         trace!(tid = tid_g.tid, ?response, ?addr, "parsed");
         match response {
             Response::Error(said) => Err(UdpTrackerFault::Refused(said)),
@@ -881,6 +930,60 @@ mod tests {
         let (len, buf) = announce_with(&long[..255]);
         assert_eq!(len, 98 + 2 + 255);
         assert_eq!(buf[99], 255);
+    }
+
+    // A reply that cannot be read, and a request that does not fit, say why
+    // by variant; the request's fault is built from it.
+    #[test]
+    fn a_reply_or_request_that_cannot_be_used_says_why() {
+        use super::{Field, UdpTrackerFault, WireFault, reply_transaction_id};
+        let words = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_be_bytes()).collect()
+        };
+        assert_eq!(
+            reply_transaction_id(&[0, 0]).unwrap_err(),
+            WireFault::Short(Field::Action)
+        );
+        assert_eq!(
+            Response::parse(&words(&[super::ACTION_ANNOUNCE]), false).unwrap_err(),
+            WireFault::Short(Field::TransactionId)
+        );
+        assert_eq!(
+            Response::parse_response(super::ACTION_ANNOUNCE, false, &words(&[1800, 1]))
+                .unwrap_err(),
+            WireFault::Short(Field::Seeders)
+        );
+        assert_eq!(
+            Response::parse_response(super::ACTION_ANNOUNCE, false, &words(&[1800, 1, 2, 7]))
+                .unwrap_err(),
+            WireFault::Short(Field::PeerPort)
+        );
+        assert_eq!(
+            Response::parse_response(super::ACTION_CONNECT, false, &words(&[1, 2, 3])).unwrap_err(),
+            WireFault::Trailing(4)
+        );
+        assert_eq!(
+            Response::parse_response(9, false, &[]).unwrap_err(),
+            WireFault::UnknownAction(9)
+        );
+        assert_eq!(
+            Request::Connect.serialize(0, &mut [0; 15]).unwrap_err(),
+            WireFault::NoSpace
+        );
+        assert!(matches!(
+            UdpTrackerFault::from(WireFault::NoSpace),
+            UdpTrackerFault::Oversized
+        ));
+        for unread in [
+            WireFault::Short(Field::Interval),
+            WireFault::UnknownAction(9),
+            WireFault::Trailing(1),
+        ] {
+            assert!(matches!(
+                UdpTrackerFault::from(unread),
+                UdpTrackerFault::Unparsed
+            ));
+        }
     }
 
     #[test]
