@@ -53,17 +53,17 @@ Tracker bans account for leak, wrong numbers, or client unlike its claim. Cost =
 
 - Reference = libtorrent 2.1 (trackers built against it): events, counters, intervals, handshake, extensions. Difference -> operator ruling, both behaviours from source.
 - Weaver = own client; goal: trackers accept its name. qBittorrent announce shape temporary: one place, one-edit update/delete, nothing outside depends on it. "Looks like qBittorrent" never a reason; "correct, tracker can rely on it" is.
-- Private torrent: its trackers only. No DHT, PEX, local discovery, either direction; no peer from other source. Metadata never served to peer. Holds before metadata known: magnet asks trackers first, never announces to DHT. Exported magnet: no trackers.
+- Private torrent: its trackers only. No DHT, PEX, local discovery, either direction; no peer from other source. Metadata never served to peer. Holds before metadata known: magnet asks trackers first, never announces to DHT. Exported magnet: no trackers. Magnet's peers from DHT, local discovery or PEX stay until a tracker answers, then leave; the rule, not a leak.
 - Events:
   - `started` to a tracker until that tracker answers one.
   - `completed` once, only if torrent became seed in run that began short of one. Sent = tracker answered. Owed one sent after pause or route move. Not kept across restart.
   - Added/rechecked/restarted complete: never `completed`.
-  - `stopped` only to tracker that answered `started`; on pause, remove, shutdown; stop waits for it within bound.
+  - `stopped` only to tracker that answered `started`; on pause, remove, shutdown, and for a WebSocket tracker also on route move; stop waits for it within bound.
 - Counters:
   - `uploaded`, `downloaded`, corrupt, redundant count from each start (as libtorrent): `started` after pause/resume/restart = zero. Route move != start; counters run on.
   - Report only bytes moved. Never twice, never estimate, never byte of unsent piece.
   - Operator view, ratio, seeding goals = totals since add. Separate from announce values.
-- No announce storms: honour interval, min interval, 300 s floor, failure backoff. No scrape.
+- No announce storms: honour interval, min interval, 300 s floor (60 s for a WebSocket tracker), failure backoff. No scrape.
 - Identity: one peer id + one tracker key per torrent, add to remove, per process run. Under qBittorrent shape: query order, escaping, headers, user agent, key, peer id prefix match captured qBittorrent announce exactly; any change -> test updated from new capture. Under Weaver name: follow specs.
 - One route: announces + peer connections on torrent's saved route only.
 - Passkeys: tracker URL in no log, error, debug output, event, metric, diagnostics bundle; scheme+host+port only. `SECURITY.md` names keys that may read it.
