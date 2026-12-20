@@ -1126,6 +1126,31 @@ async fn a_floodfill_whose_record_is_over_three_hours_old_is_asked_last() {
     );
 }
 
+/// As Java's StoreJob, a publication stores to fresh floodfills before
+/// nearer ones whose record is over three hours old.
+#[tokio::test]
+async fn a_store_goes_to_fresh_floodfills_before_nearer_stale_ones() {
+    let mut f = Fixture::new().await;
+    let fresh: HashSet<_> = (8..11).map(|n| Hop::new(n).record.hash()).collect();
+    let old = MS - 3 * 60 * 60 * 1000 - 1000;
+    // Eight floodfills in all: every one is in the window ranked.
+    let stale: Vec<_> = (40..45)
+        .map(|n| {
+            let record = Hop::signed(n, b"0.9.71", old).record;
+            let hash = record.hash();
+            f.dir.direct(record).unwrap();
+            hash
+        })
+        .collect();
+    // By distance alone, a stale floodfill would be among the three sent.
+    let owner = f.addr.port.owner;
+    let all: Vec<_> = fresh.iter().chain(&stale).copied().collect();
+    let ranked =
+        weaver_i2p_proto::routing::closest(owner.as_bytes(), u64::from(NOW), &all, 16).unwrap();
+    assert!(ranked[..PARALLEL].iter().any(|hash| stale.contains(hash)));
+    assert_eq!(f.publish_acknowledged(33).await, fresh);
+}
+
 #[tokio::test]
 async fn three_misses_answer_the_fourth_lookup_at_once_until_the_window_ends() {
     let mut f = Fixture::new().await;

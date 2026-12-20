@@ -394,11 +394,10 @@ impl Transport {
         }
         ranked.retain(|hash| !attempt.tried.contains(hash));
         // Recently silent floodfills, and those whose record is over three
-        // hours old, go after the others, by distance.
-        if lookup {
-            let at = UnixSeconds(seconds);
-            ranked.sort_by_cached_key(|hash| dir.demoted(hash, now) || dir.stale(hash, at));
-        }
+        // hours old, go after the others, by distance. Java's lookups and
+        // stores rank in the same tiers (FloodfillPeerSelector, StoreJob).
+        let at = UnixSeconds(seconds);
+        ranked.sort_by_cached_key(|hash| dir.demoted(hash, now) || dir.stale(hash, at));
         if lookup && ranked.is_empty() {
             // Before anything was sent, wait for floodfills to be known.
             // After, wait for a referral still being fetched, else end
