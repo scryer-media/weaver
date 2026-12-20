@@ -463,7 +463,10 @@ fn stored_servers_read_back_and_refuse_what_they_cannot_hold() {
         "{{\"v\":1,\"pad\":\"{}\"}}",
         "a".repeat(MAX_STORED_SERVERS_BYTES)
     );
-    assert!(read_servers(&large).unwrap_err().contains("over the limit"));
+    assert!(matches!(
+        read_servers(&large),
+        Err(StoredServersFault::TooLarge { .. })
+    ));
     for who in [DnsWho::System, DnsWho::Proxy, DnsWho::Weaver] {
         assert_eq!(who_of(who_text(who)), Some(who));
     }

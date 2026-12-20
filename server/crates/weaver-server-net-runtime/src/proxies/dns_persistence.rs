@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::network_persistence::{lock_network, stored_route};
 use super::{
     Consumer, DnsProfile, DnsProfileKind, DnsServerList, DnsTrust, DnsWho, LegPath, NetworkRefusal,
-    ProxyKind, ProxyPool, ProxyProfile, Route, Rung, SYSTEM_DNS_PROFILE_ID,
+    ProxyKind, ProxyPool, ProxyProfile, Route, Rung, SYSTEM_DNS_PROFILE_ID, StoredServersFault,
 };
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{
@@ -27,7 +27,7 @@ fn error(value: impl std::fmt::Display) -> StateError {
 }
 
 /// A stored server list whose servers cannot be read: its id, and why.
-pub type UnreadableDnsList = (u32, String);
+pub type UnreadableDnsList = (u32, StoredServersFault);
 
 /// Every saved list and profile as the routing configuration loads them.
 #[derive(Debug, Clone, Default)]
@@ -35,7 +35,7 @@ pub struct StoredDns {
     pub lists: HashMap<u32, DnsServerList>,
     // Lists whose stored servers cannot be read. A profile that names one
     // resolves nothing, and the routes using it say why.
-    pub unreadable: HashMap<u32, String>,
+    pub unreadable: HashMap<u32, StoredServersFault>,
     pub profiles: HashMap<u32, DnsProfile>,
 }
 
@@ -120,7 +120,7 @@ impl Touched<'_> {
     }
 }
 
-fn list_row(row: &SqlRow) -> Result<(DnsServerList, Option<String>), StateError> {
+fn list_row(row: &SqlRow) -> Result<(DnsServerList, Option<StoredServersFault>), StateError> {
     let id = u32::try_from(row.i64("id")?).map_err(error)?;
     let name = row.text("name")?;
     let (servers, fault) = match super::read_servers(&row.text("servers")?) {
@@ -939,8 +939,15 @@ pub async fn validate_restored_dns(conn: &mut SqlConn<'_>) -> Result<(), StateEr
         .await?
     {
         let (list, fault) = list_row(&row)?;
-        if fault.is_some() {
-            return Err(NetworkStoreFault::UnreadableServerList.into());
+        match fault {
+            None => {}
+            // Servers no save would take are refused as that save is.
+            Some(StoredServersFault::Refused(refusal)) => return Err(refusal.into()),
+            Some(
+                StoredServersFault::TooLarge { .. }
+                | StoredServersFault::Malformed
+                | StoredServersFault::UnknownVersion(_),
+            ) => return Err(NetworkStoreFault::UnreadableServerList.into()),
         }
         list.validate()?;
     }

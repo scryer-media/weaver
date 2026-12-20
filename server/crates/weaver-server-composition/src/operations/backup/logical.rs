@@ -2483,7 +2483,10 @@ mod logical_reader_tests {
         let error = db
             .import_logical_backup(&tables, &archive.tables, archive.schema_version)
             .unwrap_err();
-        assert!(error.to_string().contains("invalid I2P router settings"));
+        assert!(matches!(
+            error,
+            StateError::I2p(weaver_server_db::persistence::i2p::I2pFault::Refused)
+        ));
         assert!(store.settings().await.unwrap() == saved);
     }
 
