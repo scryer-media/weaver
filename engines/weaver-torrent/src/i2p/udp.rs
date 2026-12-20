@@ -450,7 +450,16 @@ impl Shared {
                     debug!("the datagram port of UDP trackers on I2P closed: {error}");
                     let fault = match error {
                         DialError::I2p(fault) => Some(fault),
-                        _ => None,
+                        DialError::Skipped(_)
+                        | DialError::AtCapacity(_)
+                        | DialError::SessionBudget
+                        | DialError::Bind(_)
+                        | DialError::Egress(_)
+                        | DialError::Hop { .. }
+                        | DialError::Destination(_)
+                        | DialError::Refused(_)
+                        | DialError::Timeout { .. }
+                        | DialError::Fatal(_) => None,
                     };
                     let mut slot = self.bound.lock().await;
                     if slot.as_ref().is_some_and(|bound| Arc::ptr_eq(bound, &port)) {
