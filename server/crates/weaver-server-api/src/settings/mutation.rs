@@ -1135,7 +1135,7 @@ async fn rebuild_posting_dialers(config: &SharedConfig, handle: &SchedulerHandle
         runtime
             .reload()
             .await
-            .map_err(|error| graphql_error("INTERNAL", error))?;
+            .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
     }
     crate::system::runtime::rebuild_nntp_from_config(config, handle)
         .await

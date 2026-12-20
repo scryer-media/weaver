@@ -16,7 +16,33 @@ use weaver_tunnel::i2p::session::{Received, Sender};
 use weaver_tunnel::i2p::{DestHash, I2pDatagrams, Peer};
 use weaver_tunnel::pipe::{DialError, Dialed, Dialer, Resolution, Target, cooldown_from};
 
-use super::{EgressHealth, Route};
+use super::{EgressHealth, NetworkRefusal, Route};
+
+/// Why a weighted route could not take its legs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AllocationError {
+    /// The route's allocation is one a save refuses.
+    Refused(NetworkRefusal),
+    /// The route was given a different number of dialers than it has legs.
+    LegCount,
+}
+
+impl std::fmt::Display for AllocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(f, "{refusal}"),
+            Self::LegCount => f.write_str("a dialer is required for every leg"),
+        }
+    }
+}
+
+impl std::error::Error for AllocationError {}
+
+impl From<NetworkRefusal> for AllocationError {
+    fn from(refusal: NetworkRefusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegHealthState {
@@ -442,10 +468,10 @@ impl Weighted {
         legs: Vec<Arc<dyn Dialer>>,
         cap: u16,
         handle: &tokio::runtime::Handle,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, AllocationError> {
         route.validate_allocation()?;
         if route.legs.len() != legs.len() {
-            return Err("a dialer is required for every leg".into());
+            return Err(AllocationError::LegCount);
         }
         let state = AllocationState {
             generation: 0,
@@ -662,7 +688,12 @@ impl Weighted {
             self.shared.publish(&state);
         }
     }
-    pub fn update(&self, route: Route, legs: Vec<Arc<dyn Dialer>>, cap: u16) -> Result<(), String> {
+    pub fn update(
+        &self,
+        route: Route,
+        legs: Vec<Arc<dyn Dialer>>,
+        cap: u16,
+    ) -> Result<(), AllocationError> {
         self.apply_update(Self::prepare_update(route, legs, cap)?);
         Ok(())
     }
@@ -670,10 +701,10 @@ impl Weighted {
         route: Route,
         legs: Vec<Arc<dyn Dialer>>,
         cap: u16,
-    ) -> Result<PreparedUpdate, String> {
+    ) -> Result<PreparedUpdate, AllocationError> {
         route.validate_allocation()?;
         if route.legs.len() != legs.len() {
-            return Err("a dialer is required for every leg".into());
+            return Err(AllocationError::LegCount);
         }
         Ok(PreparedUpdate { route, legs, cap })
     }

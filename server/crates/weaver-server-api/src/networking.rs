@@ -1734,7 +1734,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1769,7 +1769,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1800,7 +1800,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1862,7 +1862,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1880,7 +1880,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1899,7 +1899,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1911,7 +1911,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1961,7 +1961,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         // A posting route saved here gives its server a posting route of its
         // own, which only a new pool generation puts in force, as a server
         // save does.

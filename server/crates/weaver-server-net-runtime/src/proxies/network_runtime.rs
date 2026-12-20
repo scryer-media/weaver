@@ -107,46 +107,37 @@ pub struct Configuration {
     pub dns: Arc<StoredDns>,
 }
 impl Configuration {
-    fn load(db: &NetDb) -> Result<Self, String> {
+    fn load(db: &NetDb) -> Result<Self, ReloadError> {
         let mut configuration = Self {
             warnings: HashMap::new(),
             before_budget: HashMap::new(),
             webrtc_ports: false,
             socket_ledger: HashMap::new(),
-            consumer_labels: ProxyRuntime::consumer_labels(db).map_err(|e| e.to_string())?,
-            consumers: ProxyRuntime::load_consumers(db)
-                .map_err(|e| e.to_string())?
+            consumer_labels: ProxyRuntime::consumer_labels(db)?,
+            consumers: ProxyRuntime::load_consumers(db)?
                 .into_iter()
                 .map(Consumer::key)
                 .collect(),
             egresses: db
-                .list_egress_interfaces()
-                .map_err(|e| e.to_string())?
+                .list_egress_interfaces()?
                 .into_iter()
                 .map(|e| (e.id, e))
                 .collect(),
             profiles: db
-                .list_proxy_profiles()
-                .map_err(|e| e.to_string())?
+                .list_proxy_profiles()?
                 .into_iter()
                 .map(|p| (p.id, p))
                 .collect(),
             pools: db
-                .list_proxy_pools()
-                .map_err(|e| e.to_string())?
+                .list_proxy_pools()?
                 .into_iter()
                 .map(|p| (p.id, p))
                 .collect(),
-            policies: db
-                .list_proxy_routes()
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .collect(),
-            dns: Arc::new(db.load_dns().map_err(|e| e.to_string())?),
+            policies: db.list_proxy_routes()?.into_iter().collect(),
+            dns: Arc::new(db.load_dns()?),
         };
         let servers: Vec<_> = db
-            .list_servers()
-            .map_err(|e| e.to_string())?
+            .list_servers()?
             .into_iter()
             .filter(|server| server.active)
             .collect();
@@ -157,8 +148,7 @@ impl Configuration {
         // A posting route charges its tunnel only while it can post: posting
         // is on and its server allows it. Off, it holds no socket.
         let posting_enabled = PostingConfig::saved(
-            SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)
-                .map_err(|e| e.to_string())?
+            SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)?
                 .and_then(|value| value.parse::<bool>().ok())
                 .unwrap_or(false),
         )
@@ -779,14 +769,17 @@ pub struct NetworkRuntime {
 }
 
 impl NetworkRuntime {
-    pub fn new(db: impl Into<NetDb>, handle: tokio::runtime::Handle) -> Result<Arc<Self>, String> {
+    pub fn new(
+        db: impl Into<NetDb>,
+        handle: tokio::runtime::Handle,
+    ) -> Result<Arc<Self>, ReloadError> {
         Self::with_quota_policy(db, handle, None)
     }
     pub fn with_quota_policy(
         db: impl Into<NetDb>,
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, ReloadError> {
         Self::with_limits(db.into(), handle, quota_policy, I2pAllowance::default())
     }
     pub(super) fn with_limits(
@@ -794,7 +787,7 @@ impl NetworkRuntime {
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
         allowance: I2pAllowance,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, ReloadError> {
         let configuration = Configuration::load(&db)?;
         let memory = configuration.router_memory(&db)?;
         let route_health = RouteHealth::new();
@@ -805,11 +798,9 @@ impl NetworkRuntime {
         ));
         let egress_controls = match &quota_policy {
             Some(policy) => {
-                policy
-                    .reconfigure_egresses(
-                        &configuration.egresses.values().cloned().collect::<Vec<_>>(),
-                    )
-                    .map_err(|e| e.to_string())?;
+                policy.reconfigure_egresses(
+                    &configuration.egresses.values().cloned().collect::<Vec<_>>(),
+                )?;
                 let controls = policy.egress_transfer_registry();
                 // Posting's uploads are held to and charged on the egresses'
                 // policy; the registry keeps the first one it is given.
@@ -1873,7 +1864,8 @@ impl NetworkRuntime {
                 .collect(),
             cap,
             &self.handle,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         let snapshot = self.interfaces();
         let quota_blocked = self.quota_blocked_egresses();
         for (position, leg) in legs.iter().enumerate() {
@@ -1954,7 +1946,7 @@ impl NetworkRuntime {
             direction: weaver_tunnel::pipe::NntpDirection::Upload,
         })))
     }
-    pub async fn reload(&self) -> Result<(), String> {
+    pub async fn reload(&self) -> Result<(), ReloadError> {
         use std::sync::atomic::Ordering;
         // A pass that began before a router cutover cannot acknowledge
         // it, even if the new graph was installed during this read.
@@ -1967,13 +1959,11 @@ impl NetworkRuntime {
             let memory = next.router_memory(&db)?;
             if let Some(policy) = policy {
                 policy
-                    .reconfigure_egresses(&next.egresses.values().cloned().collect::<Vec<_>>())
-                    .map_err(|e| e.to_string())?;
+                    .reconfigure_egresses(&next.egresses.values().cloned().collect::<Vec<_>>())?;
             }
-            Ok::<_, String>((next, memory))
+            Ok::<_, ReloadError>((next, memory))
         })
-        .await
-        .map_err(|e| e.to_string())??;
+        .await??;
         self.apply_configuration(next)?;
         self.retire_unused_sessions().await;
         self.refresh_health();
@@ -2023,7 +2013,7 @@ impl NetworkRuntime {
     // Adds `egress` to the configuration as loaded, for tests in other crates
     // that need an egress the database does not hold.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn insert_egress_for_tests(&self, egress: EgressInterface) -> Result<(), String> {
+    pub fn insert_egress_for_tests(&self, egress: EgressInterface) -> Result<(), ReloadError> {
         let mut config = self.configuration.read().unwrap().clone();
         config.egresses.insert(egress.id, egress);
         self.apply_configuration(config)
@@ -2051,8 +2041,8 @@ impl NetworkRuntime {
         }
     }
 
-    pub fn apply_configuration(&self, mut next: Configuration) -> Result<(), String> {
-        let bootstrap_dns = builtin_dns(&next.profiles).map_err(|e| e.to_string())?;
+    pub fn apply_configuration(&self, mut next: Configuration) -> Result<(), ReloadError> {
+        let bootstrap_dns = builtin_dns(&next.profiles)?;
         // Route lookups must see configuration and compiled paths from the same reload.
         let mut configuration = self.configuration.write().expect("network configuration");
         next.set_webrtc_ports(configuration.webrtc_ports);

@@ -74,7 +74,7 @@ impl ServersService {
                 .await
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
-            Err(error) => Err(error),
+            Err(error) => Err(error.to_string()),
         };
         if let Err(error) = rebuilt {
             // Failed activations must leave persistence and runtime in agreement,
@@ -238,7 +238,7 @@ impl ServersService {
                     "{error}; restoring the egress's speed limit failed: {rollback:?}"
                 ));
             }
-            return Err(error);
+            return Err(error.to_string());
         }
         Ok(())
     }

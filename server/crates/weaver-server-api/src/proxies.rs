@@ -499,7 +499,7 @@ pub(crate) async fn reload_routes(handle: &SchedulerHandle) -> Result<()> {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
     }
     Ok(())
 }

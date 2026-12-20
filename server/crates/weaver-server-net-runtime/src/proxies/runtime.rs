@@ -186,7 +186,7 @@ pub struct Reloads {
     pub asked: u64,
     answered: u64,
     running: bool,
-    outcome: Result<(), String>,
+    outcome: Result<(), ReloadError>,
 }
 
 pub struct ProxyRuntime {
@@ -230,7 +230,10 @@ impl ProxyRuntime {
             .sockets
             .clone())
     }
-    pub fn new(db: impl Into<NetDb>, handle: tokio::runtime::Handle) -> Result<Arc<Self>, String> {
+    pub fn new(
+        db: impl Into<NetDb>,
+        handle: tokio::runtime::Handle,
+    ) -> Result<Arc<Self>, ReloadError> {
         Self::with_quota_policy(db, handle, None)
     }
     // A runtime whose egresses are metered by the long-lived download
@@ -239,7 +242,7 @@ impl ProxyRuntime {
         db: impl Into<NetDb>,
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, ReloadError> {
         Self::with_limits(db, handle, quota_policy, I2pAllowance::default())
     }
     /// Install hardware limits before any saved relay can start.
@@ -248,14 +251,10 @@ impl ProxyRuntime {
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
         allowance: I2pAllowance,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, ReloadError> {
         let db = db.into();
-        let policies = db
-            .list_proxy_routes()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .collect();
-        let consumers = Self::load_consumers(&db).map_err(|e| e.to_string())?;
+        let policies = db.list_proxy_routes()?.into_iter().collect();
+        let consumers = Self::load_consumers(&db)?;
         let runtime = Arc::new(Self {
             network: NetworkRuntime::with_limits(db.clone(), handle, quota_policy, allowance)?,
             db,
@@ -438,7 +437,7 @@ impl ProxyRuntime {
     // once a pass that read them after this call began has applied. Asked
     // while another reload runs, that one reads the rows again before it
     // ends; if it is dropped first, this one runs the pass itself.
-    pub async fn reload(&self) -> Result<(), String> {
+    pub async fn reload(&self) -> Result<(), ReloadError> {
         let mut ended = self.reloaded.subscribe();
         let asked = {
             let mut reloads = self.reloads.lock().expect("proxy reloads");
@@ -464,7 +463,7 @@ impl ProxyRuntime {
 
     // Passes until none is asked for that the last one did not cover. The
     // routes read as changing from the first pass until the last ends.
-    async fn run_reloads(&self) -> Result<(), String> {
+    async fn run_reloads(&self) -> Result<(), ReloadError> {
         let _running = DropGuard::new((), |()| {
             self.reloads.lock().expect("proxy reloads").running = false;
             self.reloaded.send_replace(());
@@ -489,9 +488,9 @@ impl ProxyRuntime {
     }
 
     // Marks the routes as changing until the returned guard drops.
-    pub fn begin_reload(&self) -> Result<Reloading<'_>, String> {
+    pub fn begin_reload(&self) -> Result<Reloading<'_>, ReloadError> {
         if self.updating.swap(true, Ordering::AcqRel) {
-            return Err("proxy runtime reload already in progress".into());
+            return Err(ReloadError::InProgress);
         }
         Ok(Reloading {
             runtime: self,
@@ -499,7 +498,7 @@ impl ProxyRuntime {
         })
     }
 
-    async fn reload_pass(&self, reloading: &mut Reloading<'_>) -> Result<(), String> {
+    async fn reload_pass(&self, reloading: &mut Reloading<'_>) -> Result<(), ReloadError> {
         let db = self.db.clone();
         let (policies, consumers) = tokio::task::spawn_blocking(move || {
             Ok::<_, weaver_server_db::persistence::StateError>((
@@ -507,9 +506,7 @@ impl ProxyRuntime {
                 Self::load_consumers(&db)?,
             ))
         })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        .await??;
         #[cfg(any(test, feature = "test-support"))]
         {
             let pause = self.pause.lock().expect("proxy reload pause").take();

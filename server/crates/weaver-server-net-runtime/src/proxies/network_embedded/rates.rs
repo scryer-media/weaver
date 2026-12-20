@@ -13,7 +13,7 @@ use std::sync::Weak;
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{self, Reason};
 use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
-use weaver_server_db::persistence::i2p::Settings;
+use weaver_server_db::persistence::{StateError, i2p::Settings};
 use weaver_server_net::bandwidth::limits::{ClassRates, tighter};
 
 #[derive(Default)]
@@ -33,13 +33,12 @@ impl Configuration {
 
     // Called alongside the other saved network reads on a blocking worker.
     // Multiple profiles still share one router and one memory reservation.
-    pub(in super::super) fn router_memory(&self, db: &NetDb) -> Result<I2pMemory, String> {
+    pub(in super::super) fn router_memory(&self, db: &NetDb) -> Result<I2pMemory, StateError> {
         if !self.has_builtin_i2p() {
             return Ok(I2pMemory::Disabled);
         }
         let store = db.datastore();
         db.run_sql_blocking_read(async move { Ok(Settings::i2p_memory(&store).await?) })
-            .map_err(|error| error.to_string())
     }
 }
 
