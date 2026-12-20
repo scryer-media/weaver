@@ -106,14 +106,6 @@ impl Requests {
         counts: Arc<crate::driver::metrics::AddressBytes>,
     ) -> Result<Transport> {
         let options = open.options;
-        let mut handle = handle;
-        handle.budget = match handle.budget.clone().with_address_directory() {
-            Ok(budget) => budget,
-            Err(_) => {
-                let _ = open.reply.send(Err(Error::Busy));
-                return Err(Error::Busy);
-            }
-        };
         let (pump, port) = Pump::start(open, env, &handle, workers.clone(), counts.clone()).await?;
         Ok(Transport {
             counts,

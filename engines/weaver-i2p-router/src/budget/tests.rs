@@ -46,7 +46,7 @@ fn every_ceiling_lays_out_and_respects_each_class_on_both_pointer_widths() {
             fits(&Budget::new(mib).unwrap())
         );
         // Floors and reserves come off the top, so every class keeps its
-        // share of the rest and the two floors are whole.
+        // share of the rest and the two class floors are whole.
         let budget = Budget::configured(mib).unwrap();
         if mib <= memory_ceiling(narrow) {
             assert!(fits(&budget));
@@ -118,13 +118,6 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
             assert!(futures::poll!(&mut waiting).is_pending());
         }
         reserved.push(budget.address_packet(ADDRESS_PACKETS).unwrap());
-        // Each protected destination's directory floor comes from its own
-        // reserve, which the general bytes never reach.
-        let mut addresses = Vec::new();
-        for _ in 0..(mib / 64 * 4).min(64) {
-            addresses.push(budget.clone().with_address_directory().unwrap());
-        }
-        assert!(budget.clone().with_address_directory().is_err());
         let mut total = 0u64;
         for usage in budget.snapshot().classes {
             assert_eq!(usage.used, usage.limit);
@@ -134,7 +127,7 @@ async fn configured_reserves_are_inside_the_budget_and_isolated_from_waiters() {
         }
         let configured = u64::from(mib) * 1024 * 1024;
         assert!(total <= configured && configured - total < Class::ALL.len() as u64);
-        drop((charges, reserved, addresses));
+        drop((charges, reserved));
         assert!(
             budget
                 .snapshot()

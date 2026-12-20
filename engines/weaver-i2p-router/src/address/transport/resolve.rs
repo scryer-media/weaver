@@ -288,7 +288,7 @@ impl Resolver {
         // The record's wire bytes, held until its row is charged in the
         // cache.
         let charge = budget
-            .address_record(record.len())
+            .charge(Class::Directory, record.len())
             .map_err(|_| Error::Records)?;
         let workers = workers.clone();
         let input = input.clone();

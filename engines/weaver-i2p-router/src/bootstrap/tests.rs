@@ -584,9 +584,6 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
     let directory = budget
         .charge(Class::Directory, budget.general_limit(Class::Directory))
         .unwrap();
-    let floors: Vec<_> = (0..4)
-        .map(|_| budget.clone().with_address_directory().unwrap())
-        .collect();
     // More waiting jobs than the shared worker admission limit.
     let mut waiting: Vec<_> = (0..20)
         .map(|_| Box::pin(workers.run_wait(Generation(1), 1, || ())))
@@ -619,9 +616,7 @@ async fn reseed_survives_full_general_pools_and_waiting_workers() {
             assert!(usage.high_water <= usage.limit);
         }
     }
-    drop((
-        waiting, control, worker, directory, floors, lookups, checkpoint,
-    ));
+    drop((waiting, control, worker, directory, lookups, checkpoint));
     assert!(
         budget
             .snapshot()

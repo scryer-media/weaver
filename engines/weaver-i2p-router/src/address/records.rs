@@ -8,7 +8,7 @@
 use super::{Error, Refusal, Result, Unreached};
 use crate::{
     DestHash, Env,
-    budget::{Budget, Charge},
+    budget::{Budget, Charge, Class},
 };
 use bytes::Bytes;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -278,9 +278,6 @@ pub(crate) const PEER_BYTES: usize = 2304;
 // their share of the tree nodes.
 const ROW_BYTES: usize = (size_of::<Peer>() + size_of::<DestHash>()) * 8 / 7
     + 2 * (size_of::<((bool, u64), DestHash)>() + 24);
-// An address's directory floor holds four peers and the record being
-// validated.
-const _: () = assert!(4 * PEER_BYTES + lease::MAX_BYTES <= crate::budget::ADDRESS_DIRECTORY);
 
 /// The peer records one address holds, at most the limit read from its
 /// share at each admission; a smaller limit only refuses room. A row whose
@@ -500,7 +497,7 @@ impl Cache {
                 return Ok(charge);
             }
             if self.rows.len() < limit
-                && let Ok(charge) = budget.address_record(need)
+                && let Ok(charge) = budget.charge(Class::Directory, need)
             {
                 return Ok(charge);
             }
@@ -563,7 +560,7 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
             DestHash::new(key)
         };
         for i in 0..N as u32 {
-            let charge = budget.address_record(PEER_BYTES).unwrap();
+            let charge = budget.charge(Class::Directory, PEER_BYTES).unwrap();
             let end = now + 1 + i % 29;
             let local = i % 5 == 0;
             cache.install(
@@ -612,9 +609,11 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
     }
 }
 
+// An address holds no Directory bytes for rows it has not learned: each
+// row is charged from the class as it is learned, and a full class lets
+// none in.
 #[test]
-fn a_full_router_directory_leaves_each_address_its_own_floor() {
-    use crate::budget::Class;
+fn an_address_charges_each_row_from_the_class_as_it_learns_it() {
     let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(74);
     let now = 1_800_000_000;
     let records: Vec<_> = (0..5)
@@ -648,23 +647,23 @@ fn a_full_router_directory_leaves_each_address_its_own_floor() {
             .verify(now)
             .unwrap()
     };
-    // Without a floor, nothing can be learned.
+    let mut cache = Cache::new();
     assert!(matches!(
-        Cache::new().learn(&budget, &record(0), now, false),
+        cache.learn(&budget, &record(0), now, false),
         Err(Error::Records)
     ));
-    // Four destinations per 64 MiB have floors the router cannot charge.
-    let addresses: Vec<_> = (0..4)
-        .map(|_| budget.clone().with_address_directory().unwrap())
-        .collect();
-    assert!(budget.clone().with_address_directory().is_err());
-    for address in &addresses {
-        let mut cache = Cache::new();
-        for i in 0..5 {
-            cache.learn(address, &record(i), now, false).unwrap();
-        }
-        assert_eq!(cache.rows.len(), 5);
+    drop(router);
+    for i in 0..5 {
+        let before = budget.used(Class::Directory);
+        cache.learn(&budget, &record(i), now, false).unwrap();
+        assert_eq!(
+            budget.used(Class::Directory) - before,
+            Peer::held(&record(i))
+        );
     }
+    assert_eq!(cache.rows.len(), 5);
+    cache.expire(now + 600);
+    assert_eq!(budget.used(Class::Directory), 0);
 }
 
 #[cfg(test)]
@@ -704,7 +703,6 @@ fn signed(env: &mut impl Env, now: u32, leases: u32) -> Bytes {
 // every row pinned it is refused, and every pinned row stays.
 #[test]
 fn an_address_holds_its_share_of_peer_records_and_keeps_pinned_ones() {
-    use crate::budget::Class;
     let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(75);
     let now = 1_800_000_000;
     let budget = Budget::configured(64).unwrap();
@@ -755,7 +753,6 @@ fn an_address_holds_its_share_of_peer_records_and_keeps_pinned_ones() {
 // A row is charged what it holds, not the largest record's charge.
 #[test]
 fn a_peer_record_is_charged_what_it_holds() {
-    use crate::budget::Class;
     let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(76);
     let now = 1_800_000_000;
     let budget = Budget::configured(64).unwrap();
@@ -775,7 +772,7 @@ fn a_peer_record_is_charged_what_it_holds() {
         .verify(now)
         .unwrap()
         .hash();
-    let charge = budget.address_record(wire.len()).unwrap();
+    let charge = budget.charge(Class::Directory, wire.len()).unwrap();
     let validated = Validated::verify(target, &wire, now, charge).unwrap();
     assert_eq!(validated.row.held(), row);
     let before = budget.used(Class::Directory);

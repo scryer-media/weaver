@@ -61,9 +61,6 @@ pub(crate) const WORKER_SCRATCH: usize = 128 * 1024;
 // A destination keeps the sealed packet until the next link accepts its
 // own frame. Neither side may consume the other's last credit.
 pub(crate) const ADDRESS_PACKETS: usize = 1024 * 1024;
-/// Directory bytes each address holds back for its own peer records, so
-/// the router directory cannot leave it unable to learn any.
-pub(crate) const ADDRESS_DIRECTORY: usize = 16 * 1024;
 /// Streams bytes an address plans per stream when it sizes its stream
 /// table: what an idle stream holds as its destination's only stream.
 /// What a stream buffers is charged as it is held.
@@ -183,17 +180,14 @@ struct Pool {
     // Worker scratch, address packets or direct lookups.
     progress: Option<Part>,
     checkpoint: Option<Part>,
-    // Address directory floors, outside the general bytes the router
-    // directory charges.
-    floors: Option<Part>,
     issued: AtomicUsize,
     high_water: AtomicUsize,
     refusals: AtomicU64,
 }
 
 impl Pool {
-    fn new(limit: usize, reseed: usize, progress: usize, checkpoint: usize, floors: usize) -> Self {
-        let general = limit - reseed - progress - checkpoint - floors;
+    fn new(limit: usize, reseed: usize, progress: usize, checkpoint: usize) -> Self {
+        let general = limit - reseed - progress - checkpoint;
         Self {
             _backing: None,
             limit: AtomicUsize::new(limit),
@@ -202,7 +196,6 @@ impl Pool {
             reseed: Part::reserve(reseed),
             progress: Part::reserve(progress),
             checkpoint: Part::reserve(checkpoint),
-            floors: Part::reserve(floors),
             issued: AtomicUsize::new(0),
             high_water: AtomicUsize::new(0),
             refusals: AtomicU64::new(0),
@@ -229,7 +222,7 @@ impl Pool {
     }
 
     fn parts(&self) -> impl Iterator<Item = &Part> {
-        [&self.reseed, &self.progress, &self.checkpoint, &self.floors]
+        [&self.reseed, &self.progress, &self.checkpoint]
             .into_iter()
             .flatten()
             .chain([&self.permits])
@@ -237,27 +230,25 @@ impl Pool {
 
     // Sizes every part from `layout`, in Layout order, and the limit.
     fn resize(&self, layout: Layout) {
-        let [limit, reseed, progress, checkpoint, floors] = layout;
+        let [limit, reseed, progress, checkpoint] = layout;
         for (part, size) in [
             (&self.reseed, reseed),
             (&self.progress, progress),
             (&self.checkpoint, checkpoint),
-            (&self.floors, floors),
         ] {
             if let Some(part) = part {
                 part.resize(size);
             }
         }
-        let general = limit - reseed - progress - checkpoint - floors;
+        let general = limit - reseed - progress - checkpoint;
         self.general.store(general, Relaxed);
         self.permits.resize(general);
         self.limit.store(limit, Relaxed);
     }
 }
 
-/// A class's limit, then its reseed, progress, checkpoint and floor
-/// reservations.
-type Layout = [usize; 5];
+/// A class's limit, then its reseed, progress and checkpoint reservations.
+type Layout = [usize; 4];
 
 #[derive(Clone)]
 pub struct Budget {
@@ -265,7 +256,6 @@ pub struct Budget {
     // The reservations it was configured with, which a new ceiling keeps.
     reserve: [usize; Class::ALL.len()],
     local_packets: Option<Arc<Pool>>,
-    local_directory: Option<Arc<Pool>>,
     addresses: Arc<AtomicUsize>,
 }
 
@@ -360,12 +350,11 @@ impl Budget {
         let layout = layout(mib, reserve)?;
         Ok(Self {
             local_packets: None,
-            local_directory: None,
             addresses: Arc::new(AtomicUsize::new(0)),
             reserve,
             pools: std::array::from_fn(|i| {
-                let [limit, reseed, progress, checkpoint, floors] = layout[i];
-                Arc::new(Pool::new(limit, reseed, progress, checkpoint, floors))
+                let [limit, reseed, progress, checkpoint] = layout[i];
+                Arc::new(Pool::new(limit, reseed, progress, checkpoint))
             }),
         })
     }
@@ -534,49 +523,11 @@ impl Budget {
     pub(crate) fn for_destination(mut self) -> Result<Self, Error> {
         if self.pools[Class::Links as usize].progress.is_some() {
             const LOCAL: usize = 16 * 1024;
-            let mut pool = Pool::new(LOCAL, 0, 0, 0, 0);
+            let mut pool = Pool::new(LOCAL, 0, 0, 0);
             pool._backing = Some(self.charge(Class::Links, LOCAL)?);
             self.local_packets = Some(Arc::new(pool));
         }
         Ok(self)
-    }
-
-    /// Take an address's directory floor: from the reserved floors while
-    /// they last, then from the general bytes.
-    pub(crate) fn with_address_directory(mut self) -> Result<Self, Error> {
-        let class = Class::Directory;
-        let pool = &self.pools[class as usize];
-        let backing = match pool.floors.as_ref().map(|floors| {
-            floors
-                .owned()
-                .try_acquire_many_owned(ADDRESS_DIRECTORY as u32)
-        }) {
-            Some(Ok(permit)) => pool.issued(permit),
-            _ => self.charge(class, ADDRESS_DIRECTORY)?,
-        };
-        let mut local = Pool::new(ADDRESS_DIRECTORY, 0, 0, 0, 0);
-        local._backing = Some(backing);
-        self.local_directory = Some(Arc::new(local));
-        Ok(self)
-    }
-
-    /// A peer record learned by one address: general bytes first, then
-    /// that address's own floor.
-    pub(crate) fn address_record(&self, bytes: usize) -> Result<Charge, Error> {
-        let class = Class::Directory;
-        let pool = &self.pools[class as usize];
-        let count = u32::try_from(bytes).map_err(|_| pool.refused(class))?;
-        if bytes <= pool.general()
-            && let Ok(permit) = pool.permits.owned().try_acquire_many_owned(count)
-        {
-            return Ok(pool.issued(permit));
-        }
-        if let Some(local) = &self.local_directory
-            && let Ok(permit) = local.permits.owned().try_acquire_many_owned(count)
-        {
-            return Ok(local.issued(permit));
-        }
-        Err(pool.refused(class))
     }
 
     pub(crate) fn address_packet(&self, bytes: usize) -> Result<Charge, Error> {
@@ -741,7 +692,7 @@ fn layout(
     let remainder = total
         .checked_sub(fixed.iter().map(|&n| n as u64).sum())
         .ok_or(Error::InvalidLimit)?;
-    let mut layouts = [[0; 5]; Class::ALL.len()];
+    let mut layouts = [[0; 4]; Class::ALL.len()];
     for (i, class) in Class::ALL.into_iter().enumerate() {
         let limit = fixed[i] as u64 + remainder * SHARES[i] as u64 / 100;
         if limit > Semaphore::MAX_PERMITS as u64 {
@@ -760,36 +711,18 @@ fn layout(
             | Class::Directory
             | Class::Relay => 0,
         };
-        // Four destinations per 64 MiB (up to 64) keep a directory floor
-        // each.
-        let floors = match class {
-            Class::Directory if reserve[i] != 0 => protected(mib) * ADDRESS_DIRECTORY,
-            Class::Control
-            | Class::Links
-            | Class::Streams
-            | Class::Sessions
-            | Class::Reassembly
-            | Class::Directory
-            | Class::Relay => 0,
-        };
         let checkpoint = if class == Class::Control && reserve[i] != 0 {
             crate::recovery::CHECKPOINT_BYTES
         } else {
             0
         };
         // Every reservation lies inside the class; the rest is general.
-        if reserve[i] + progress + checkpoint + floors > limit {
+        if reserve[i] + progress + checkpoint > limit {
             return Err(Error::InvalidLimit);
         }
-        layouts[i] = [limit, reserve[i], progress, checkpoint, floors];
+        layouts[i] = [limit, reserve[i], progress, checkpoint];
     }
     Ok(layouts)
-}
-
-/// Destinations whose directory floor is held back, four per 64 MiB up
-/// to 64.
-fn protected(mib: u32) -> usize {
-    (mib as usize / 64 * 4).min(64)
 }
 
 #[cfg(test)]

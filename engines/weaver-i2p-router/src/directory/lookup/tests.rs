@@ -165,8 +165,7 @@ async fn routed_recovery_and_verified_lookup_survive_full_destination_and_reseed
     let reseed = budget
         .reseed(class, crate::bootstrap::DIRECTORY_BYTES)
         .unwrap();
-    let floors = 4 * crate::budget::ADDRESS_DIRECTORY;
-    let remaining = budget.limit(class) - budget.used(class) - DIRECT_BYTES - floors;
+    let remaining = budget.limit(class) - budget.used(class) - DIRECT_BYTES;
     let pressure = budget.charge(class, remaining).unwrap();
     assert!(matches!(
         destinations[0].tunnel_lookup(path(1), FLOOD, target(), seal(), NOW),
