@@ -20,7 +20,8 @@ use bytes::Bytes;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use weaver_i2p_proto::{
-    datagram::{self, Datagram2, Datagram3, Kind},
+    datagram::{self, Datagram1, Datagram2, Datagram3, Kind},
+    session::DatagramKind,
     streaming::Local,
 };
 
@@ -34,6 +35,8 @@ const EVERY: Duration = Duration::from_secs(10);
 /// How a datagram names its sender to the destination it goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
+    /// Datagram1: our whole destination, signed over the payload alone.
+    Repliable,
     /// Datagram2: our whole destination, signed for that destination only.
     Signed,
     /// Datagram3: our hash, unsigned.
@@ -43,15 +46,17 @@ pub enum Sender {
 impl Sender {
     const fn kind(self) -> Kind {
         match self {
+            Self::Repliable => Kind::Datagram1,
             Self::Signed => Kind::Datagram2,
             Self::Hashed => Kind::Datagram3,
         }
     }
 }
 
-/// A raw datagram received on a port. `peer` is the destination whose
-/// garlic session carried it.
+/// A datagram received on a port. `peer` is the destination whose garlic
+/// session carried it; for a Datagram1, its signer too.
 pub struct Received {
+    pub kind: DatagramKind,
     pub peer: DestHash,
     pub from_port: u16,
     pub payload: Bytes,
@@ -99,6 +104,7 @@ impl Outgoing {
     /// The Data payload: the datagram, signed when asked, in its envelope.
     pub(super) fn seal(&self, local: &Local) -> std::result::Result<Bytes, datagram::Error> {
         let body = match self.sender {
+            Sender::Repliable => Datagram1::encode(local, &self.payload)?,
             Sender::Signed => Datagram2::encode(local, self.peer, None, &self.payload)?,
             Sender::Hashed => Datagram3::encode(local.hash(), None, &self.payload)?,
         };
@@ -287,6 +293,7 @@ impl Ports {
             return self.lost(DatagramLoss::Budget);
         };
         let item = Received {
+            kind: envelope.kind.seam(),
             peer,
             from_port: envelope.from_port,
             payload: envelope.body.into(),

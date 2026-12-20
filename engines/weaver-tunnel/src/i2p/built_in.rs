@@ -553,6 +553,7 @@ impl I2pDatagrams for Datagrams {
             Named::Destination(destination) => destination.hash(),
         };
         let sender = match sender {
+            Sender::Repliable => router_address::Sender::Repliable,
             Sender::Signed => router_address::Sender::Signed,
             Sender::Hashed => router_address::Sender::Hashed,
         };
@@ -565,6 +566,7 @@ impl I2pDatagrams for Datagrams {
     async fn recv(&self) -> Result<Received, DialError> {
         let received = self.port.recv().await.map_err(failed)?;
         Ok(Received {
+            kind: received.kind,
             peer: received.peer,
             from_port: received.from_port,
             payload: received.payload,

@@ -93,6 +93,7 @@ impl FakeDatagrams {
     /// A raw datagram to the bound port, from port `from_port` of `from`.
     pub fn reply(&self, from: DestHash, from_port: u16, payload: &[u8]) {
         let _ = self.replies.send(Received {
+            kind: weaver_i2p_proto::session::DatagramKind::Raw,
             peer: from,
             from_port,
             payload: bytes::Bytes::copy_from_slice(payload),

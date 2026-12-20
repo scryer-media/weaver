@@ -711,6 +711,7 @@ impl I2pDatagrams for Replies {
     async fn recv(&self) -> Result<Received, DialError> {
         let len = self.0.lock().unwrap().next().expect("a reply is left");
         Ok(Received {
+            kind: weaver_tunnel::i2p::session::DatagramKind::Raw,
             peer: DestHash::new([1; 32]),
             from_port: 6969,
             payload: vec![0; len].into(),

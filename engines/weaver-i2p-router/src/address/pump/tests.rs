@@ -953,7 +953,7 @@ mod datagram_ports {
     use crate::address::datagrams::Outgoing;
     use crate::address::{Received, Sender};
     use crate::events::{Datagram as Moved, DatagramLoss, Event};
-    use weaver_i2p_proto::datagram::{self, Datagram2, Datagram3, Kind};
+    use weaver_i2p_proto::datagram::{self, Datagram1, Datagram2, Datagram3, Kind};
 
     async fn bind(f: &mut Fixture, port: u16) -> mpsc::Receiver<Received> {
         let (incoming, rx) = mpsc::channel(f.budget.datagrams_per_address());
@@ -989,7 +989,7 @@ mod datagram_ports {
         let peer = remote.keys.hash;
         let ours = f.pump.crypto.as_ref().unwrap().keys.hash;
         let _rx = bind(&mut f, 7000).await;
-        for sender in [Sender::Signed, Sender::Hashed] {
+        for sender in [Sender::Repliable, Sender::Signed, Sender::Hashed] {
             send(&mut f, peer, 7000, sender).await;
             let Ok(Out::Packet(packet, _)) = f.port.out.try_recv() else {
                 panic!("missing packet")
@@ -999,6 +999,11 @@ mod datagram_ports {
             let mut envelope = datagram::unwrap(&data[0]).unwrap();
             assert_eq!((envelope.from_port, envelope.to_port), (7000, 6969));
             match sender {
+                Sender::Repliable => {
+                    assert_eq!(envelope.kind, Kind::Datagram1);
+                    let signed = Datagram1::verify(&envelope.body).unwrap();
+                    assert_eq!((signed.from_hash, signed.payload), (ours, &b"request"[..]));
+                }
                 Sender::Signed => {
                     assert_eq!(envelope.kind, Kind::Datagram2);
                     let signed = Datagram2::verify(&mut envelope.body, peer).unwrap();

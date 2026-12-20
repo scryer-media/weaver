@@ -85,6 +85,17 @@ impl Kind {
         }
     }
 
+    /// The seam's name for this kind.
+    pub const fn seam(self) -> crate::session::DatagramKind {
+        use crate::session::DatagramKind;
+        match self {
+            Self::Datagram1 => DatagramKind::Datagram1,
+            Self::Raw => DatagramKind::Raw,
+            Self::Datagram2 => DatagramKind::Datagram2,
+            Self::Datagram3 => DatagramKind::Datagram3,
+        }
+    }
+
     /// The kind a Data payload says it holds, read before anything is
     /// decompressed.
     pub fn of(data: &[u8]) -> Option<Self> {

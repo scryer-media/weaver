@@ -203,6 +203,10 @@ pub fn check_name(host: &str) -> Result<(), NameFault> {
 pub enum DatagramKind {
     /// Raw: no sender, no signature.
     Raw,
+    /// Datagram1: the sender's destination and its signature of the
+    /// payload alone. Any destination it reaches can send the same bytes
+    /// on to another.
+    Datagram1,
     /// Datagram2: the sender's destination, signed, replayable-checked.
     Datagram2,
     /// Datagram3: the sender's hash, unsigned.
@@ -211,13 +215,14 @@ pub enum DatagramKind {
 
 impl DatagramKind {
     /// Every kind.
-    pub const ALL: [Self; 3] = [Self::Raw, Self::Datagram2, Self::Datagram3];
+    pub const ALL: [Self; 4] = [Self::Raw, Self::Datagram1, Self::Datagram2, Self::Datagram3];
 
     const fn bit(self) -> u8 {
         match self {
             Self::Raw => 1,
             Self::Datagram2 => 2,
             Self::Datagram3 => 4,
+            Self::Datagram1 => 8,
         }
     }
 }
@@ -226,6 +231,7 @@ impl fmt::Display for DatagramKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Raw => "raw datagrams",
+            Self::Datagram1 => "Datagram1",
             Self::Datagram2 => "Datagram2",
             Self::Datagram3 => "Datagram3",
         })
@@ -249,6 +255,18 @@ impl DatagramKinds {
     pub const fn has(self, kind: DatagramKind) -> bool {
         self.0 & kind.bit() != 0
     }
+
+    /// Whether the set holds no kind.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The first kind of this set that `other` lacks.
+    pub fn beyond(self, other: Self) -> Option<DatagramKind> {
+        DatagramKind::ALL
+            .into_iter()
+            .find(|&kind| self.has(kind) && !other.has(kind))
+    }
 }
 
 impl fmt::Debug for DatagramKinds {
@@ -270,6 +288,9 @@ pub struct Capabilities {
 /// goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
+    /// Datagram1: our whole destination, signed over the payload alone,
+    /// for any destination. A DHT query goes so (i2psnark, i2pd).
+    Repliable,
     /// Datagram2: our whole destination, signed for that destination only.
     Signed,
     /// Datagram3: our hash, unsigned.
@@ -280,6 +301,7 @@ impl Sender {
     /// The kind of datagram it is sent as.
     pub const fn kind(self) -> DatagramKind {
         match self {
+            Self::Repliable => DatagramKind::Datagram1,
             Self::Signed => DatagramKind::Datagram2,
             Self::Hashed => DatagramKind::Datagram3,
         }
@@ -315,10 +337,14 @@ impl fmt::Debug for Caller {
     }
 }
 
-/// A raw datagram a bound port received: who sent it, from which of its
-/// ports, and what it holds.
+/// A datagram a bound port received: its kind, who sent it, from which of
+/// its ports, and what it holds. A port receives only the kinds it was
+/// bound for.
 pub struct Received {
-    /// The destination whose session carried it.
+    pub kind: DatagramKind,
+    /// Raw: the destination whose session carried it. Datagram1: the
+    /// signer the datagram was verified against, which is that destination
+    /// too; never a hash the datagram only claims.
     pub peer: crate::DestHash,
     pub from_port: u16,
     pub payload: bytes::Bytes,
@@ -328,6 +354,7 @@ pub struct Received {
 impl fmt::Debug for Received {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Received")
+            .field("kind", &self.kind)
             .field("from_port", &self.from_port)
             .field("len", &self.payload.len())
             .finish_non_exhaustive()
@@ -751,5 +778,17 @@ mod tests {
         assert!(set.has(DatagramKind::Datagram3));
         assert!(!set.has(DatagramKind::Raw));
         assert_eq!(format!("{set:?}"), "{Datagram3}");
+        let both = DatagramKinds::NONE
+            .with(DatagramKind::Raw)
+            .with(DatagramKind::Datagram1);
+        assert_eq!(format!("{both:?}"), "{Raw, Datagram1}");
+        assert!(DatagramKinds::NONE.is_empty() && !both.is_empty());
+        assert_eq!(both.beyond(set), Some(DatagramKind::Raw));
+        assert_eq!(
+            set.with(DatagramKind::Datagram1).beyond(both),
+            Some(DatagramKind::Datagram3)
+        );
+        assert_eq!(both.beyond(both), None);
+        assert_eq!(Sender::Repliable.kind(), DatagramKind::Datagram1);
     }
 }
