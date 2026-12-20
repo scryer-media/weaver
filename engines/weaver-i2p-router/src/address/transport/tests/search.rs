@@ -1651,6 +1651,19 @@ impl Fixture {
         assert_eq!(query.router, router);
         (router, tag, *query.key, query.inbound)
     }
+
+    /// The causes of the failed verifications since the last call.
+    fn verify_misses(&mut self) -> Vec<crate::events::VerifyMiss> {
+        self.addr.events.flush(&self.env);
+        (self.env.events().into_iter())
+            .filter_map(|event| match event {
+                crate::events::Event::Lease(crate::events::LeaseSet::VerifyFailed { cause }) => {
+                    Some(cause)
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[tokio::test]
@@ -1671,7 +1684,15 @@ async fn a_record_acknowledged_then_dropped_is_found_missing_and_sent_to_other_f
     )
     .unwrap();
     let counts = f.addr.counts.lease_sets();
-    assert_eq!((counts.verified, counts.verify_failed), (0, 1));
+    assert_eq!(counts.verified, 0);
+    assert_eq!(
+        counts.verify_failed,
+        crate::driver::VerifyFailures {
+            not_found: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(f.verify_misses(), [crate::events::VerifyMiss::NotFound]);
     assert!(!f.addr.is_published());
     // Sent again at once, inside the publish interval, to floodfills that
     // were not sent it before.
@@ -1721,17 +1742,79 @@ async fn a_verification_waits_for_the_flood_and_asks_a_fresh_floodfill_first() {
     assert!(fresh.contains(&router) && !stored.contains(&router));
 }
 
+/// As Java's verification: a floodfill that does not answer in time is
+/// passed over at once for another, and only after four have been asked is
+/// the record sent again.
 #[tokio::test]
-async fn an_unanswered_verification_sends_the_record_again() {
+async fn an_unanswered_verification_asks_four_floodfills_then_sends_the_record_again() {
+    let mut f = Fixture::new().await;
+    for n in 11..17 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    let stored = f.publish_acknowledged(33).await;
+    let sent = f.addr.counts.lease_sets().publishes_sent;
+    let (first, ..) = f.verify_due();
+    let mut asked = vec![first];
+    for _ in 1..VERIFY_TRIES {
+        f.sim.advance(ATTEMPT - Duration::from_millis(1));
+        f.addr.expire(f.env.now()).unwrap();
+        assert!(f.next().is_none());
+        f.sim.advance(Duration::from_millis(1));
+        f.addr.expire(f.env.now()).unwrap();
+        let packet = f.next().unwrap();
+        assert!(matches!(packet.pending, Pending::Verify(_)));
+        let Delivery::Router(router) = packet.delivery else {
+            panic!()
+        };
+        assert!(!stored.contains(&router) && !asked.contains(&router));
+        asked.push(router);
+        assert!(f.next().is_none());
+    }
+    assert_eq!(f.addr.counts.lease_sets().verify_failed.total(), 0);
+    assert!(f.verify_misses().is_empty());
+    assert_eq!(f.addr.counts.lease_sets().publishes_sent, sent);
+    f.sim.advance(ATTEMPT);
+    f.addr.expire(f.env.now()).unwrap();
+    assert_eq!(
+        f.addr.counts.lease_sets().verify_failed,
+        crate::driver::VerifyFailures {
+            unanswered: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(f.verify_misses(), [crate::events::VerifyMiss::Unanswered]);
+    assert!(f.stores().is_disjoint(&stored));
+}
+
+#[tokio::test]
+async fn a_floodfill_that_returns_another_record_fails_the_verification_as_different() {
     let mut f = Fixture::new().await;
     for n in 11..15 {
         f.dir.direct(Hop::new(n).record).unwrap();
     }
     let stored = f.publish_acknowledged(33).await;
-    f.verify_due();
-    f.sim.advance(ATTEMPT);
-    f.addr.expire(f.env.now()).unwrap();
-    assert_eq!(f.addr.counts.lease_sets().verify_failed, 1);
+    let (_, tag, key, inbound) = f.verify_due();
+    let mut record = f.addr.verify.as_ref().unwrap().record.to_vec();
+    *record.last_mut().unwrap() ^= 1;
+    let mut store = f.addr.port.owner.as_bytes().to_vec();
+    store.push(3);
+    store.extend([0; 4]);
+    store.extend_from_slice(&record);
+    f.sealed_via(
+        inbound,
+        &key,
+        tag,
+        message(MessageType::DatabaseStore, &store),
+    )
+    .unwrap();
+    assert_eq!(
+        f.addr.counts.lease_sets().verify_failed,
+        crate::driver::VerifyFailures {
+            different: 1,
+            ..Default::default()
+        }
+    );
+    assert_eq!(f.verify_misses(), [crate::events::VerifyMiss::Different]);
     assert!(f.stores().is_disjoint(&stored));
 }
 
@@ -1757,7 +1840,8 @@ async fn a_floodfill_that_holds_the_record_verifies_it_and_is_asked_again_in_100
     )
     .unwrap();
     let counts = f.addr.counts.lease_sets();
-    assert_eq!((counts.verified, counts.verify_failed), (1, 0));
+    assert_eq!((counts.verified, counts.verify_failed.total()), (1, 0));
+    assert!(f.verify_misses().is_empty());
     assert!(f.addr.is_published());
     assert!(f.next().is_none());
     assert_eq!(

@@ -1109,6 +1109,8 @@ metric_families! {
         "I2P lease set floodfill queries sent and how they ended, and lookups given up.");
     I2P_LEASE_SET_PUBLISHES = ("weaver_i2p_router_lease_set_publishes_total", Counter, ["result"],
         "I2P lease set publication rounds sent, confirmed and unconfirmed, and later lookups that verified the record or failed to.");
+    I2P_LEASE_SET_VERIFY_FAILURES = ("weaver_i2p_router_lease_set_verify_failures_total", Counter, ["cause"],
+        "I2P lease set verification lookups that failed, by cause: not found, no floodfill answered, or a different record.");
     I2P_STREAMS_OPENED = ("weaver_i2p_router_streams_opened_total", Counter, [],
         "I2P streams this router opened whose first SYN was sent.");
     I2P_STREAM_OPENS_ANSWERED = ("weaver_i2p_router_stream_opens_answered_total", Counter, [],

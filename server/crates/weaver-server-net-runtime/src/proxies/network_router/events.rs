@@ -625,7 +625,7 @@ impl Events {
             LeaseSet::Verified { ms } => self.lease_verify_ms.observe(0, ms),
             LeaseSet::PeerUpdated { source } => self.peer_leases.add(source.id(), 1),
             // Counted in the router's status.
-            LeaseSet::Unconfirmed | LeaseSet::VerifyFailed => {}
+            LeaseSet::Unconfirmed | LeaseSet::VerifyFailed { .. } => {}
             LeaseSet::Lookup(lookup) => return self.lease_lookup(lookup),
         }
         true

@@ -639,9 +639,25 @@ pub struct LeaseSets {
     /// Lookups after an acknowledgement that found the published record
     /// on a floodfill that was not sent it.
     pub verified: u64,
-    /// Such lookups that found no record, a different one, or no answer;
-    /// each sends the record again.
-    pub verify_failed: u64,
+    /// Such lookups that failed, by cause; each sends the record again.
+    pub verify_failed: VerifyFailures,
+}
+
+/// Verification lookups of our lease set that failed, by
+/// [`VerifyMiss`](crate::events::VerifyMiss).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct VerifyFailures {
+    pub not_found: u64,
+    pub unanswered: u64,
+    pub different: u64,
+}
+
+impl VerifyFailures {
+    pub fn total(&self) -> u64 {
+        self.not_found
+            .saturating_add(self.unanswered)
+            .saturating_add(self.different)
+    }
 }
 
 #[derive(Default)]
@@ -868,7 +884,6 @@ pub(crate) enum LeaseEvent {
     PublishConfirmed,
     PublishUnconfirmed,
     Verified,
-    VerifyFailed,
     CachedMiss,
 }
 
@@ -939,7 +954,9 @@ pub(crate) struct AddressBytes {
     stream_resend_bytes: AtomicU64,
     drained_bytes: AtomicU64,
     // Indexed by `LeaseEvent`.
-    lease_sets: [AtomicU64; 13],
+    lease_sets: [AtomicU64; 12],
+    // Indexed by `VerifyMiss`.
+    verify_failures: [AtomicU64; <crate::events::VerifyMiss as crate::events::Label>::VALUES.len()],
     // Indexed by `StreamEvent`.
     stream_events: [AtomicU64; 14],
     first_answer: [AtomicU64; FIRST_ANSWER_BOUNDS.len() + 1],
@@ -983,8 +1000,14 @@ impl AddressBytes {
     pub(crate) fn lease(&self, event: LeaseEvent, n: usize) {
         self.lease_sets[event as usize].fetch_add(n as u64, Relaxed);
     }
+    pub(crate) fn verify_failed(&self, cause: crate::events::VerifyMiss) {
+        use crate::events::Label;
+        self.verify_failures[cause.id()].fetch_add(1, Relaxed);
+    }
     pub(crate) fn lease_sets(&self) -> LeaseSets {
+        use crate::events::{Label, VerifyMiss};
         let at = |event: LeaseEvent| self.lease_sets[event as usize].load(Relaxed);
+        let missed = |cause: VerifyMiss| self.verify_failures[cause.id()].load(Relaxed);
         LeaseSets {
             queries_sent: at(LeaseEvent::QuerySent),
             found: at(LeaseEvent::Found),
@@ -998,7 +1021,11 @@ impl AddressBytes {
             publishes_confirmed: at(LeaseEvent::PublishConfirmed),
             publishes_unconfirmed: at(LeaseEvent::PublishUnconfirmed),
             verified: at(LeaseEvent::Verified),
-            verify_failed: at(LeaseEvent::VerifyFailed),
+            verify_failed: VerifyFailures {
+                not_found: missed(VerifyMiss::NotFound),
+                unanswered: missed(VerifyMiss::Unanswered),
+                different: missed(VerifyMiss::Different),
+            },
         }
     }
     pub(crate) fn stream_resend(&self, bytes: usize) {

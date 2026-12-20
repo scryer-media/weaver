@@ -5,7 +5,7 @@ use super::*;
 use weaver_server_core::proxies::network_metrics::i2p::{
     BootstrapTotals, BuildRefusals, Builds, Class, Diagnostics, Discards, Drops, FragmentExpiries,
     Generation, LeaseSets, Memory, MessageBytes, Reason, RelayCounters, Skipped, Snapshot,
-    Ssu2Discards, State, StreamEvents, Usage,
+    Ssu2Discards, State, StreamEvents, Usage, VerifyFailures,
 };
 
 pub(super) fn sample_i2p() -> Snapshot {
@@ -61,7 +61,11 @@ pub(super) fn sample_i2p() -> Snapshot {
             publishes_confirmed: 248,
             publishes_unconfirmed: 249,
             verified: 237,
-            verify_failed: 238,
+            verify_failed: VerifyFailures {
+                not_found: 230,
+                unanswered: 5,
+                different: 3,
+            },
         },
         stream_events: StreamEvents {
             opened: 251,
@@ -427,6 +431,9 @@ lease_set_publishes_total{result="confirmed"} 248
 lease_set_publishes_total{result="unconfirmed"} 249
 lease_set_publishes_total{result="verified"} 237
 lease_set_publishes_total{result="verify_failed"} 238
+lease_set_verify_failures_total{cause="not_found"} 230
+lease_set_verify_failures_total{cause="unanswered"} 5
+lease_set_verify_failures_total{cause="different"} 3
 streams_opened_total 251
 stream_opens_answered_total 252
 stream_incoming_total{result="accepted"} 253

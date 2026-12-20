@@ -470,6 +470,17 @@ pub enum Trigger {
     VerifyFailed,
 }
 
+/// Why a verification lookup of our lease set failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyMiss {
+    /// The floodfill answered that it holds no such lease set.
+    NotFound,
+    /// None of the floodfills asked answered in its time.
+    Unanswered,
+    /// The floodfill sent a lease set other than the one stored.
+    Different,
+}
+
 /// Where a peer's lease set came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeaseSource {
@@ -494,7 +505,9 @@ pub enum LeaseSet {
     Verified {
         ms: u32,
     },
-    VerifyFailed,
+    VerifyFailed {
+        cause: VerifyMiss,
+    },
     /// A peer's lease set was learned or replaced.
     PeerUpdated {
         source: LeaseSource,
@@ -904,6 +917,7 @@ fieldless! {
     Side => [Local, Remote];
     SessionPhase => [Opening, Answering, Active];
     Trigger => [Paths, Unconfirmed, VerifyFailed];
+    VerifyMiss => [NotFound, Unanswered, Different];
     LeaseSource => [Garlic, Lookup];
     Removal => [TestFailed, Surplus];
     Class => [Control, Links, Streams, Sessions, Reassembly, Directory, Relay];

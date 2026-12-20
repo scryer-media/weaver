@@ -4,7 +4,7 @@
 use super::{catalog as f, encode::Encoder};
 use weaver_server_core::proxies::network_metrics::i2p::{
     Discard, DropReason, EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, Reason, Snapshot,
-    Ssu2Discard, State,
+    Ssu2Discard, State, VerifyFailures,
 };
 
 // Derive the full label set and the exhaustive match together. A new router
@@ -290,9 +290,25 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         ("confirmed", leases.publishes_confirmed),
         ("unconfirmed", leases.publishes_unconfirmed),
         ("verified", leases.verified),
-        ("verify_failed", leases.verify_failed),
+        ("verify_failed", leases.verify_failed.total()),
     ] {
         out.sample(&f::I2P_LEASE_SET_PUBLISHES, &[("result", result)], count);
+    }
+    let VerifyFailures {
+        not_found,
+        unanswered,
+        different,
+    } = leases.verify_failed;
+    for (cause, count) in [
+        ("not_found", not_found),
+        ("unanswered", unanswered),
+        ("different", different),
+    ] {
+        out.sample(
+            &f::I2P_LEASE_SET_VERIFY_FAILURES,
+            &[("cause", cause)],
+            count,
+        );
     }
     let streams = &d.stream_events;
     out.sample(&f::I2P_STREAMS_OPENED, &[], streams.opened);

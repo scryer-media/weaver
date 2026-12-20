@@ -6,6 +6,7 @@
 //! receives fresh reply credentials. One verified answer completes it.
 
 use super::*;
+use crate::events::VerifyMiss;
 use weaver_i2p_proto::routing;
 
 impl Transport {
@@ -628,12 +629,12 @@ impl Transport {
         let seconds = u64::from(wall);
         let owner = self.owner();
         let target = self.port.owner;
-        let window = (8 + verify.stored.len()).min(routing::MAX_RESULTS);
+        let window = (8 + verify.stored.len() + verify.unanswered.len()).min(routing::MAX_RESULTS);
         let mut closest = dir
             .closest(target.as_bytes(), UnixSeconds(seconds), window)
             .map_err(|_| Error::Unreachable)?;
         closest.extend(self.resolver.closest(target, seconds));
-        closest.retain(|hash| !verify.stored.contains(hash));
+        closest.retain(|hash| !verify.stored.contains(hash) && !verify.unanswered.contains(hash));
         let mut ranked = routing::closest(target.as_bytes(), seconds, &closest, 16)
             .map_err(|_| Error::Unreachable)?;
         // As for a lookup, and as Java's choice of the floodfill to verify
@@ -725,7 +726,7 @@ impl Transport {
     }
 
     /// Only the record that was stored, byte for byte, verifies it. A
-    /// referral, any other record or no answer sends it again.
+    /// referral or any other record sends it again.
     pub(super) fn verify_reply(
         &mut self,
         env: &impl Env,
@@ -745,7 +746,7 @@ impl Transport {
         if !inner.payload.starts_with(self.port.owner.as_bytes()) {
             return Err(Error::Unreachable);
         }
-        let held = match inner.kind {
+        let miss = match inner.kind {
             MessageType::DatabaseSearchReply => {
                 let n = usize::from(*inner.payload.get(32).ok_or(Error::Unreachable)?);
                 if inner.payload.len() != 65 + n * 32
@@ -753,21 +754,24 @@ impl Transport {
                 {
                     return Err(Error::Unreachable);
                 }
-                false
+                Some(VerifyMiss::NotFound)
             }
             MessageType::DatabaseStore => {
                 let record = inner.payload.get(37..).ok_or(Error::Unreachable)?;
                 if inner.payload[33..37] != [0; 4] {
                     return Err(Error::Unreachable);
                 }
-                inner.payload[32] & 15 == 3 && record == &verify.record[..]
+                let held = inner.payload[32] & 15 == 3 && record == &verify.record[..];
+                (!held).then_some(VerifyMiss::Different)
             }
             _ => return Err(Error::Unreachable),
         };
         self.counts
             .directory
             .received(msg.payload.len() + Header::Standard.size());
-        if held {
+        if let Some(cause) = miss {
+            self.verify_failed(env.now(), cause);
+        } else {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::Verified, 1);
             let verify = self.verify.as_mut().unwrap();
@@ -776,21 +780,33 @@ impl Transport {
                 .emit(super::lease_event(super::LeaseSet::Verified { ms }));
             verify.query = None;
             verify.at = env.now() + VERIFY_EVERY;
-        } else {
-            self.verify_failed(env.now());
         }
         Ok(())
     }
 
+    /// The floodfill asked did not answer in time: as Java's verification
+    /// does, another is asked at once, and after `VERIFY_TRIES` the record
+    /// is sent again.
+    pub(super) fn verify_lapsed(&mut self, now: Instant) {
+        let verify = self.verify.as_mut().unwrap();
+        let query = verify.query.take().unwrap();
+        self.heard.push((query.router, true));
+        verify.unanswered.push(query.router);
+        if verify.unanswered.len() < VERIFY_TRIES {
+            verify.at = now;
+        } else {
+            self.verify_failed(now, VerifyMiss::Unanswered);
+        }
+    }
+
     /// Send the record again at once, to floodfills not yet sent it.
-    pub(super) fn verify_failed(&mut self, now: Instant) {
+    fn verify_failed(&mut self, now: Instant, cause: VerifyMiss) {
         let Some(verify) = self.verify.take() else {
             return;
         };
-        self.counts
-            .lease(crate::driver::metrics::LeaseEvent::VerifyFailed, 1);
+        self.counts.verify_failed(cause);
         self.events
-            .emit(super::lease_event(super::LeaseSet::VerifyFailed));
+            .emit(super::lease_event(super::LeaseSet::VerifyFailed { cause }));
         if verify.revision != self.port.revision() {
             return;
         }

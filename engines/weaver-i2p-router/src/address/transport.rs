@@ -166,6 +166,10 @@ const QUERY_CAP: Duration = Duration::from_secs(10);
 const VERIFY_AFTER: Duration = Duration::from_secs(18);
 const VERIFY_JITTER_MS: u32 = 9000;
 const VERIFY_EVERY: Duration = Duration::from_secs(100);
+// A floodfill that does not answer in time is passed over for another, up
+// to this many asked, before the record goes out again
+// (FloodfillVerifyStoreJob MAX_PEERS_TO_TRY).
+const VERIFY_TRIES: usize = 4;
 // At or above i2pd's 20 s minimum; three publishes in 90 s stay inside
 // Java's flood throttle of three per key in 90 s.
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(30);
@@ -311,6 +315,8 @@ struct Verify {
     sent: Instant,
     record: Bytes,
     stored: Vec<RouterHash>,
+    /// Floodfills asked that did not answer in time.
+    unanswered: Vec<RouterHash>,
     at: Instant,
     query: Option<VerifyQuery>,
 }
@@ -801,7 +807,7 @@ impl Transport {
             .and_then(|v| v.query.as_ref())
             .is_some_and(|q| q.until <= now)
         {
-            self.verify_failed(now);
+            self.verify_lapsed(now);
         }
         if self.held.is_some()
             && self
@@ -1152,6 +1158,7 @@ impl Transport {
                     sent: publication.sent,
                     record,
                     stored: publication.attempt.tried,
+                    unanswered: Vec::new(),
                     at: env.now() + VERIFY_AFTER + publication.jitter,
                     query: None,
                 });
