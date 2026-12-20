@@ -53,6 +53,7 @@ async fn over_i2p_to<H: PeerConnectionHandler + Send>(
     let i2p = Arc::new(I2pTransport::new(
         Arc::clone(ours) as Arc<dyn I2pLeg>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
+        None,
     ));
     let peer = i2p.intern(theirs.hash().unwrap()).unwrap();
     let connector = StreamConnector::new(StreamConnectorArgs {

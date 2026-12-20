@@ -34,6 +34,8 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use weaver_tunnel::i2p::I2pLeg;
 use weaver_tunnel::i2p::session::{Fault, Table};
 use weaver_tunnel::pipe::DialError;
@@ -46,7 +48,8 @@ use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::draw;
 use super::id::{CompactNode, NodeId, QueryPort};
-use super::node::{self, Found, Lookup, NodeHandle, Outcome};
+use super::node::{self, Found, Keep, Lookup, NodeHandle, Outcome};
+use super::saved::I2pDhtNodeStore;
 use super::wire::{DhtDatagrams, LegDht};
 
 /// The query ports a node draws from: i2psnark's
@@ -80,6 +83,14 @@ pub(crate) struct Holds {
 /// Reads what a torrent holds at each lookup.
 pub(crate) type Holding = Arc<dyn Fn() -> Holds + Send + Sync>;
 
+/// Where a session's route keeps its node table, and the swarm its nodes
+/// run in.
+pub(crate) struct KeepOn {
+    pub store: Arc<dyn I2pDhtNodeStore>,
+    pub swarm: CancellationToken,
+    pub tasks: TaskTracker,
+}
+
 /// The leg's DHT: its node while one runs.
 pub(crate) struct I2pDht {
     datagrams: LegDht,
@@ -91,6 +102,9 @@ pub(crate) struct I2pDht {
     starting: tokio::sync::Mutex<()>,
     /// The binds that started no node, by cause.
     bind_failed: [AtomicU64; I2pDhtBindFailed::COUNT],
+    /// Where the route keeps its table, if it does: each node loads it as
+    /// it starts.
+    keep: Option<KeepOn>,
 }
 
 impl I2pDht {
@@ -98,6 +112,7 @@ impl I2pDht {
         leg: Arc<dyn I2pLeg>,
         local: watch::Receiver<Option<Local>>,
         random: Random,
+        keep: Option<KeepOn>,
     ) -> Self {
         Self {
             datagrams: LegDht::new(leg),
@@ -106,6 +121,7 @@ impl I2pDht {
             node: Mutex::new(None),
             starting: tokio::sync::Mutex::new(()),
             bind_failed: Default::default(),
+            keep,
         }
     }
 
@@ -166,7 +182,16 @@ impl I2pDht {
             hash: local.hash,
             port,
         };
-        let node = Arc::new(node::start(ports, own, Arc::clone(&self.random)));
+        let keep = match &self.keep {
+            Some(on) => Some(Keep {
+                store: Arc::clone(&on.store),
+                loaded: on.store.load().await,
+                swarm: on.swarm.clone(),
+                tasks: on.tasks.clone(),
+            }),
+            None => None,
+        };
+        let node = Arc::new(node::start(ports, own, Arc::clone(&self.random), keep));
         *self.node.lock() = Some((local.generation, Arc::downgrade(&node)));
         Ok(Some(node))
     }

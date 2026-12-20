@@ -117,6 +117,11 @@ pub use api_error::{ApiError, WithStatus, WithStatusError};
 pub use create::{
     CreateTorrentOptions, CreatedTorrent, SourceReads, TorrentFormat, TorrentMeta, create_torrent,
 };
+pub use i2p::dht::saved::{
+    I2pDhtNodeStore, Loaded as I2pDhtLoaded, MAX_SAVED_NODES as I2P_DHT_MAX_SAVED_NODES,
+    NodeStoreFault as I2pDhtNodeStoreFault, NodesDelta as I2pDhtNodesDelta,
+    SAVED_FOR as I2P_DHT_SAVED_FOR, SavedId as I2pDhtSavedId, SavedNode as I2pDhtSavedNode,
+};
 pub use ip_ranges::IpRanges;
 pub use listen::{ListenFailed, ListenerMode, ListenerOptions};
 pub use mse::{Encryption, EncryptionPolicy, MseError};

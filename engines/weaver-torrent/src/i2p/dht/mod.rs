@@ -13,6 +13,7 @@ mod draw;
 pub(crate) mod id;
 pub(crate) mod lookups;
 pub(crate) mod node;
+pub(crate) mod saved;
 mod store;
 mod table;
 #[cfg(test)]

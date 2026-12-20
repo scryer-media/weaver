@@ -59,6 +59,7 @@ fn rig_with(carries: bool, random: Random) -> Rig {
         Arc::clone(&endpoint) as Arc<dyn I2pLeg>,
         local,
         random,
+        None,
     ));
     Rig { far, dht, endpoint }
 }

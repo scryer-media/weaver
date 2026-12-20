@@ -73,7 +73,11 @@ impl std::fmt::Debug for I2pTransport {
 }
 
 impl I2pTransport {
-    pub fn new(leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>, book: Arc<PeerBook>) -> Self {
+    pub(crate) fn new(
+        leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>,
+        book: Arc<PeerBook>,
+        keep: Option<dht::lookups::KeepOn>,
+    ) -> Self {
         let udp = udp::UdpTrackers::new(Arc::clone(&leg));
         let session = I2pSession::new(Arc::clone(&leg));
         let local = session.local();
@@ -81,6 +85,7 @@ impl I2pTransport {
             leg,
             local.clone(),
             crate::tracker::tracker_comms_udp::system_random(),
+            keep,
         ));
         Self {
             session,

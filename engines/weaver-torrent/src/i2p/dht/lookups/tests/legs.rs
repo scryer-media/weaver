@@ -26,6 +26,7 @@ async fn transport(network: &BuiltInNetwork) -> Arc<I2pTransport> {
     let transport = Arc::new(I2pTransport::new(
         leg,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
+        None,
     ));
     let _ = transport.local.clone().wait_for(Option::is_some).await;
     transport

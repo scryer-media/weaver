@@ -57,6 +57,9 @@
 //!   `DEFAULT_QUERY_TIMEOUT`, KRPC.java:155; i2pd 25 s).
 //! - Nodes named in a reply are asked by the walk, never entered on that
 //!   word; a node is entered once it answers.
+//! - Where the route keeps its table, the nodes kept are pinged as the node
+//!   starts, [`LOADED_PINGS`] at a time, and what changed is saved on the
+//!   schedule [`super::saved`] gives.
 //!
 //! Every wait above is the longer of the two references': fewer queries
 //! for the same work.
@@ -69,6 +72,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::task::TaskTracker;
 use tracing::debug_span;
 use weaver_tunnel::pipe::DialError;
 
@@ -85,6 +89,7 @@ use super::counters::{Counters, Dropped, Method};
 use super::draw::{self, Undrawn};
 use super::id::{CompactNode, ID_LEN, NodeId, QueryPort};
 use super::lookups::{AGAIN, Holding};
+use super::saved::{I2pDhtNodeStore, Keeping, Loaded, NodeStoreFault, SAVE_EVERY};
 use super::store::PeerStore;
 use super::table::{self, K, RoutingTable, shrink_map, shrink_vec};
 use super::tokens::Tokens;
@@ -170,6 +175,10 @@ impl Starts {
 
 /// The most pings waiting at once, for nodes peers named.
 pub(crate) const PINGS: usize = 32;
+
+/// The most of [`PINGS`] that go to kept nodes as the node starts: half,
+/// so the nodes peers name are still asked meanwhile.
+pub(crate) const LOADED_PINGS: usize = PINGS / 2;
 
 /// The most nodes a walk keeps to ask, nearest first.
 const CANDIDATES: usize = 64;
@@ -379,9 +388,26 @@ impl NodeHandle {
     }
 }
 
+/// What a node on a route that keeps its table is handed as it starts.
+pub(crate) struct Keep {
+    pub store: Arc<dyn I2pDhtNodeStore>,
+    /// What the store held as the node started.
+    pub loaded: Result<Loaded, NodeStoreFault>,
+    /// The node stops with it: the session's swarm.
+    pub swarm: CancellationToken,
+    /// The node's task is tracked here, so whoever waits for the swarm to
+    /// stop waits for its last save too.
+    pub tasks: TaskTracker,
+}
+
 /// Starts a node as `own` on `ports`.
-pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) -> NodeHandle {
-    start_paced(ports, own, random, Pace::SIZED)
+pub(crate) fn start(
+    ports: Box<dyn DhtPorts>,
+    own: CompactNode,
+    random: Random,
+    keep: Option<Keep>,
+) -> NodeHandle {
+    start_paced(ports, own, random, Pace::SIZED, keep)
 }
 
 /// Starts a node as `own` on `ports`, its walks beginning at `pace`.
@@ -390,8 +416,11 @@ pub(crate) fn start_paced(
     own: CompactNode,
     random: Random,
     pace: Pace,
+    keep: Option<Keep>,
 ) -> NodeHandle {
-    let stop = CancellationToken::new();
+    let stop = keep
+        .as_ref()
+        .map_or_else(CancellationToken::new, |keep| keep.swarm.child_token());
     let counters = Arc::new(Counters::default());
     let ports: Arc<dyn DhtPorts> = Arc::from(ports);
     let (inbound_tx, inbound) = mpsc::channel(BACKLOG);
@@ -407,7 +436,14 @@ pub(crate) fn start_paced(
         );
     }
     let now = Instant::now();
-    let node = Node {
+    let (keeping, tasks) = match keep {
+        Some(keep) => (
+            Some(Keeping::new(keep.store, keep.loaded, &counters, now)),
+            Some(keep.tasks),
+        ),
+        None => (None, None),
+    };
+    let mut node = Node {
         own,
         ports,
         random,
@@ -429,21 +465,28 @@ pub(crate) fn start_paced(
         exploring: false,
         explored: false,
         pings: 0,
+        loaded_pings: 0,
+        keeping,
         next_clean: now + CLEAN_EVERY,
         next_explore: now + FIRST_EXPLORE,
     };
     let ended = Arc::clone(&queue);
-    crate::core::spawn_utils::spawn_with_cancel(
-        debug_span!("i2p_dht"),
-        "i2p_dht",
-        stop.clone(),
-        async move {
-            let result = node.run(inbound, commands).await;
-            // The lookups still waiting are answered: nothing found.
-            std::mem::take(&mut ended.waiting.lock().lookups);
-            result
-        },
-    );
+    let stopped = stop.clone();
+    let run = async move {
+        let result = node.run(inbound, commands, &stopped).await;
+        // The lookups still waiting are answered: nothing found.
+        std::mem::take(&mut ended.waiting.lock().lookups);
+        node.last_save().await;
+        result
+    };
+    match tasks {
+        Some(tasks) => crate::core::spawn_utils::spawn(
+            debug_span!("i2p_dht"),
+            "i2p_dht",
+            tasks.track_future(run),
+        ),
+        None => crate::core::spawn_utils::spawn(debug_span!("i2p_dht"), "i2p_dht", run),
+    };
     NodeHandle {
         commands: commands_tx,
         queue,
@@ -489,6 +532,8 @@ impl From<CompactNode> for Asked {
 #[derive(Clone, Copy)]
 enum Purpose {
     Ping,
+    /// A ping to a kept node, as the node starts.
+    Loaded,
     Walk(u64),
     Announce,
 }
@@ -594,6 +639,10 @@ struct Node {
     /// Whether the first explore, of our own id, ran.
     explored: bool,
     pings: usize,
+    /// Of `pings`, those to kept nodes.
+    loaded_pings: usize,
+    /// The route's kept table, where it keeps one.
+    keeping: Option<Keeping>,
     next_clean: Instant,
     next_explore: Instant,
 }
@@ -613,11 +662,13 @@ enum NotSent {
 
 impl Node {
     async fn run(
-        mut self,
+        &mut self,
         mut inbound: mpsc::Receiver<Inbound>,
         mut commands: mpsc::Receiver<Command>,
+        stop: &CancellationToken,
     ) -> Result<(), DialError> {
         let queue = Arc::clone(&self.queue);
+        self.ping_loaded(Instant::now());
         loop {
             let wake = self.wake();
             let room = self.peer_walks < self.starts.pace.walks && self.paced.is_none();
@@ -632,6 +683,7 @@ impl Node {
                 },
                 () = queue.ready.notified(), if room => Turn::Waiting,
                 () = tokio::time::sleep_until(wake) => Turn::Tick,
+                () = stop.cancelled() => return Ok(()),
             };
             // A torrent that stopped before this turn is no longer ours to
             // hand out in it.
@@ -696,6 +748,9 @@ impl Node {
 
     fn wake(&self) -> Instant {
         let mut wake = self.next_clean.min(self.next_explore);
+        if let Some(keeping) = &self.keeping {
+            wake = wake.min(keeping.next_save);
+        }
         if let Some(paced) = self.paced {
             wake = wake.min(paced);
         }
@@ -724,7 +779,16 @@ impl Node {
             shrink_map(&mut self.pending);
             shrink_map(&mut self.walks);
             shrink_vec(&mut self.explores);
+            if let Some(keeping) = &mut self.keeping {
+                keeping.shrink();
+            }
             self.counters.set_nodes(self.table.len());
+        }
+        if let Some(keeping) = &mut self.keeping
+            && keeping.next_save <= now
+        {
+            keeping.next_save = now + SAVE_EVERY;
+            keeping.save(&self.table, &self.counters, now);
         }
         if self.next_explore <= now {
             self.next_explore = now + EXPLORE_EVERY;
@@ -752,6 +816,7 @@ impl Node {
         }
         match pending.purpose {
             Purpose::Ping => self.pings -= 1,
+            Purpose::Loaded => self.loaded_answered(pending.to, now),
             Purpose::Announce => {}
             Purpose::Walk(id) => {
                 if let Some(walk) = self.walks.get_mut(&id) {
@@ -835,25 +900,86 @@ impl Node {
                 self.tick(now);
             }
             Command::Ping { hash, port } => {
-                let asked = self.pending.values().any(|pending| {
-                    matches!(pending.purpose, Purpose::Ping) && pending.to.hash == hash
-                });
-                if hash == self.own.hash || asked || self.pings >= PINGS {
-                    return;
-                }
                 let to = Asked {
                     hash,
                     port,
                     id: None,
                 };
-                if self
-                    .query(to, Purpose::Ping, &Ask::Ping, QUERY_WAIT, now)
-                    .is_ok()
-                {
-                    self.pings += 1;
+                if !self.pinged(&hash) {
+                    let _ = self.ping(to, Purpose::Ping, now);
                 }
             }
         }
+    }
+
+    /// The last save of the kept table, as the node stops.
+    async fn last_save(&mut self) {
+        if let Some(keeping) = &mut self.keeping {
+            keeping.last_save(&self.table, &self.counters).await;
+        }
+    }
+
+    /// Whether a ping to `hash` waits.
+    fn pinged(&self, hash: &DestHash) -> bool {
+        self.pending.values().any(|pending| {
+            matches!(pending.purpose, Purpose::Ping | Purpose::Loaded) && pending.to.hash == *hash
+        })
+    }
+
+    /// Pings `to` within [`PINGS`].
+    fn ping(&mut self, to: Asked, purpose: Purpose, now: Instant) -> Result<(), NotSent> {
+        if to.hash == self.own.hash {
+            return Err(NotSent::Own);
+        }
+        if self.pings >= PINGS {
+            return Err(NotSent::Full);
+        }
+        self.query(to, purpose, &Ask::Ping, QUERY_WAIT, now)?;
+        self.pings += 1;
+        Ok(())
+    }
+
+    /// Pings the kept nodes not yet asked, the most recently heard first,
+    /// while [`LOADED_PINGS`] allows. One the table holds already is not
+    /// asked.
+    fn ping_loaded(&mut self, now: Instant) {
+        while self.loaded_pings < LOADED_PINGS {
+            let Some(keeping) = &mut self.keeping else {
+                return;
+            };
+            let Some(node) = keeping.loaded.pop() else {
+                return;
+            };
+            if self.table.holds(&node.id) || self.pinged(&node.hash) {
+                continue;
+            }
+            match self.ping(node.into(), Purpose::Loaded, now) {
+                Ok(()) => {
+                    self.loaded_pings += 1;
+                    if let Some(keeping) = &mut self.keeping {
+                        keeping.asking.insert(node.id);
+                    }
+                }
+                // Asked again once a ping place frees.
+                Err(NotSent::Full | NotSent::Tid(_)) => {
+                    if let Some(keeping) = &mut self.keeping {
+                        keeping.loaded.push(node);
+                    }
+                    return;
+                }
+                Err(NotSent::Own | NotSent::Send) => {}
+            }
+        }
+    }
+
+    /// A ping to a kept node ended, answered or not: the next is asked.
+    fn loaded_answered(&mut self, to: Asked, now: Instant) {
+        self.pings -= 1;
+        self.loaded_pings -= 1;
+        if let (Some(keeping), Some(id)) = (&mut self.keeping, to.id) {
+            keeping.asking.remove(&id);
+        }
+        self.ping_loaded(now);
     }
 
     fn explore(&mut self, now: Instant) {
@@ -1226,6 +1352,7 @@ impl Node {
         self.counters.set_nodes(self.table.len());
         match pending.purpose {
             Purpose::Ping => self.pings -= 1,
+            Purpose::Loaded => self.loaded_answered(pending.to, now),
             Purpose::Announce => {}
             Purpose::Walk(id) => self.walk_reply(id, node, &response, now),
         }
@@ -1267,6 +1394,7 @@ impl Node {
         // goes on without its answer.
         match pending.purpose {
             Purpose::Ping => self.pings -= 1,
+            Purpose::Loaded => self.loaded_answered(pending.to, now),
             Purpose::Announce => {}
             Purpose::Walk(id) => {
                 if let Some(walk) = self.walks.get_mut(&id) {

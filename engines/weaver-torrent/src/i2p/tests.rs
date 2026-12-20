@@ -15,6 +15,7 @@ fn transport(endpoint: &Arc<FakeEndpoint>) -> Arc<I2pTransport> {
     Arc::new(I2pTransport::new(
         Arc::clone(endpoint) as Arc<dyn I2pLeg>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
+        None,
     ))
 }
 

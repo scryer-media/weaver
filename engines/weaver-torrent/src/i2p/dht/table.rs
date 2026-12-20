@@ -260,6 +260,20 @@ impl RoutingTable {
         true
     }
 
+    /// Whether a node with `id` is held.
+    pub(crate) fn holds(&self, id: &NodeId) -> bool {
+        self.buckets
+            .get(self.index(id.as_bytes()))
+            .is_some_and(|bucket| bucket.entries.iter().any(|e| e.node.id == *id))
+    }
+
+    /// Every held node, with when it was last heard from.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&CompactNode, Instant)> {
+        self.buckets
+            .iter()
+            .flat_map(|b| b.entries.iter().map(|e| (&e.node, e.heard)))
+    }
+
     /// The held node with `id`, if any.
     #[cfg(test)]
     pub(crate) fn get(&self, id: &NodeId) -> Option<&CompactNode> {

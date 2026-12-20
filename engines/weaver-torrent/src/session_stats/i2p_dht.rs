@@ -10,8 +10,8 @@ use super::dht::DhtQuery;
 use super::swarm::counted;
 
 counted! {
-    /// Why a datagram the I2P DHT node took was not acted on, or a reply
-    /// not sent.
+    /// Why a datagram the I2P DHT node took was not acted on, a reply not
+    /// sent, or a kept node not taken or kept.
     I2pDhtDropped {
         /// Its sender sent too many within the window, or is blocked.
         Limited => "limited",
@@ -41,6 +41,15 @@ counted! {
         /// A query or reply not sent: each draw allowed gave a transaction
         /// id or token already in use.
         Taken => "taken",
+        /// A kept node whose id is not one its destination and port may
+        /// hold: refused at load, its row dropped.
+        SavedUnbound => "saved_unbound",
+        /// A kept row that did not decode: dropped.
+        SavedUnreadable => "saved_unreadable",
+        /// The kept nodes did not load: the node starts with none.
+        LoadFailed => "load_failed",
+        /// A save of the table did not complete: the next one carries it.
+        SaveFailed => "save_failed",
     }
 }
 

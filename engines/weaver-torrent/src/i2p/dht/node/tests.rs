@@ -79,7 +79,7 @@ async fn harness_paced(random: Random, pace: Pace) -> Harness {
     let leg = LegDht::new(Arc::clone(&endpoint) as Arc<dyn crate::network::I2pLeg>);
     let ports = leg.bind(own.port).await.unwrap();
     assert_eq!(far.bound(), Some(PORT));
-    let node = start_paced(ports, own, random, pace);
+    let node = start_paced(ports, own, random, pace, None);
     Harness {
         far,
         node,
@@ -881,3 +881,5 @@ async fn walks_past_the_burst_begin_one_each_start_every() {
     }
     drop(places);
 }
+
+mod kept;
