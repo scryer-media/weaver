@@ -5,9 +5,11 @@
 //!
 //! - One node per leg. It runs while a public torrent on I2P looks on it,
 //!   and stops with the last such lookup stream: every stream holds it, the
-//!   leg only a weak reference. It starts only on a leg that carries both
-//!   kinds of datagram the DHT needs, under the destination the leg has
-//!   now; a new destination starts a new node at the next lookup.
+//!   leg only a weak reference. It starts only on a leg that sends and
+//!   takes both kinds of datagram the DHT needs (the built-in router's; an
+//!   external router's lists none), under the destination the leg has now;
+//!   a new destination starts a new node at the next lookup, and so does a
+//!   node whose ports the leg ended.
 //! - Its query port is drawn at random from 6891 to 65524, as i2psnark
 //!   draws it (KRPC.java:185); the port after it takes the raw datagrams.
 //! - A torrent's lookup waits in the node's queue for its turn to walk;
@@ -32,7 +34,6 @@ use futures::stream::BoxStream;
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
 use weaver_tunnel::i2p::I2pLeg;
-use weaver_tunnel::pipe::DialError;
 
 use crate::core::hash_id::Id20;
 use crate::i2p::Local;
@@ -42,7 +43,7 @@ use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 use super::draw;
 use super::id::{CompactNode, NodeId, QueryPort};
 use super::node::{self, Found, Lookup, NodeHandle, Outcome};
-use super::wire::{DhtDatagrams, DhtPorts};
+use super::wire::{DhtDatagrams, LegDht};
 
 /// The query ports a node draws from: i2psnark's
 /// (`TrackerClient.PORT + 10` up, KRPC.java:185).
@@ -75,28 +76,9 @@ pub(crate) struct Holds {
 /// Reads what a torrent holds at each lookup.
 pub(crate) type Holding = Arc<dyn Fn() -> Holds + Send + Sync>;
 
-/// The route's I2P leg as the DHT's datagram ports. The leg's seam does
-/// not yet send or take a repliable datagram of I2CP protocol 17 (the
-/// built-in router drops one as legacy), so it carries no DHT, and no node
-/// starts on it.
-struct LegDht {
-    _leg: Arc<dyn I2pLeg>,
-}
-
-#[async_trait::async_trait]
-impl DhtDatagrams for LegDht {
-    fn carries(&self) -> bool {
-        false
-    }
-
-    async fn bind(&self, _port: QueryPort) -> Result<Box<dyn DhtPorts>, DialError> {
-        Err(weaver_tunnel::i2p::unsupported_datagrams())
-    }
-}
-
 /// The leg's DHT: its node while one runs.
 pub(crate) struct I2pDht {
-    datagrams: Mutex<Arc<dyn DhtDatagrams>>,
+    datagrams: LegDht,
     local: watch::Receiver<Option<Local>>,
     random: Random,
     /// The node and the destination generation it runs under.
@@ -112,7 +94,7 @@ impl I2pDht {
         random: Random,
     ) -> Self {
         Self {
-            datagrams: Mutex::new(Arc::new(LegDht { _leg: leg })),
+            datagrams: LegDht::new(leg),
             local,
             random,
             node: Mutex::new(None),
@@ -120,22 +102,17 @@ impl I2pDht {
         }
     }
 
-    /// Runs the DHT over `datagrams` in place of the leg's.
-    #[cfg(test)]
-    pub(crate) fn use_datagrams(&self, datagrams: Arc<dyn DhtDatagrams>) {
-        *self.datagrams.lock() = datagrams;
-    }
-
     /// Whether the leg carries a DHT.
     pub(crate) fn carries(&self) -> bool {
-        self.datagrams.lock().carries()
+        self.datagrams.carries()
     }
 
-    /// The node running under the destination we have now, if one does.
+    /// The node running under the destination we have now, if one does and
+    /// its ports still read.
     pub(crate) fn running(&self) -> Option<Arc<NodeHandle>> {
         let generation = self.local.borrow().as_ref()?.generation;
         match &*self.node.lock() {
-            Some((at, node)) if *at == generation => node.upgrade(),
+            Some((at, node)) if *at == generation => node.upgrade().filter(|node| !node.stopped()),
             Some(_) | None => None,
         }
     }
@@ -149,7 +126,7 @@ impl I2pDht {
         if let Some(node) = self.running() {
             return Ok(Some(node));
         }
-        let datagrams = Arc::clone(&*self.datagrams.lock());
+        let datagrams = &self.datagrams;
         if !datagrams.carries() {
             return Ok(None);
         }

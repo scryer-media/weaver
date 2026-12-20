@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::*;
 use crate::i2p::dht::codec::Message;
 use crate::i2p::dht::id::testing::node_with_id;
-use crate::i2p::dht::wire::DhtDatagrams;
+use crate::i2p::dht::wire::{DhtDatagrams, LegDht};
 use crate::i2p::fake::{FakeDht, FakeI2p, SentDht};
 
 const PORT: u16 = 7000;
@@ -63,7 +63,8 @@ async fn harness_with(random: Random) -> Harness {
     let endpoint = FakeI2p::default().endpoint(1);
     let far = endpoint.dht();
     let own = node_with_id(id(&[0x00], 0x00), PORT, 0xee);
-    let ports = DhtDatagrams::bind(&*endpoint, own.port).await.unwrap();
+    let leg = LegDht::new(Arc::clone(&endpoint) as Arc<dyn crate::network::I2pLeg>);
+    let ports = leg.bind(own.port).await.unwrap();
     assert_eq!(far.bound(), Some(PORT));
     let node = start(ports, own, random);
     Harness {

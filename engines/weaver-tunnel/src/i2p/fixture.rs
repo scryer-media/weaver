@@ -780,3 +780,31 @@ impl I2pNetwork for SamNetwork {
         self.bridge.drop_sessions();
     }
 }
+
+/// Built-in legs on one in-process router network: each address runs the
+/// router's real pump, garlic and datagram framing; only tunnels and
+/// floodfills are simulated. Nothing is opened on the host.
+#[derive(Default)]
+pub struct BuiltInNetwork(weaver_i2p_router::address::loopback::Network);
+
+impl BuiltInNetwork {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A leg of its own on the network, its session up.
+    pub async fn leg(&self) -> super::BuiltInLeg {
+        use crate::provider::TunnelProvider as _;
+        let leg = super::BuiltInLeg::new(self.0.handle(), I2pSessionOptions::default())
+            .expect("a built-in leg on the loopback network");
+        leg.prepare()
+            .await
+            .expect("a session on the loopback network");
+        leg
+    }
+
+    /// Waits until the address at `hash` has a listener open.
+    pub async fn accepting(&self, hash: DestHash) {
+        self.0.accepting(hash, true).await;
+    }
+}

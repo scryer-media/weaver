@@ -789,7 +789,6 @@ mod tests {
             .await
             .unwrap();
         let dht = Arc::clone(session.connector.i2p().unwrap().dht());
-        dht.use_datagrams(Arc::clone(&endpoint) as Arc<dyn crate::i2p::dht::wire::DhtDatagrams>);
         let info_hash = crate::dht::Id20::new([1; 20]);
         let identity = session.identity().clone();
         let mut peers = super::after_trackers(

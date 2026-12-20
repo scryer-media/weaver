@@ -82,12 +82,6 @@ pub(super) async fn on_i2p_as(
     let session = Session::new_with_opts(out.path().into(), opts)
         .await
         .unwrap();
-    session
-        .connector
-        .i2p()
-        .unwrap()
-        .dht()
-        .use_datagrams(Arc::clone(ours) as Arc<dyn crate::i2p::dht::wire::DhtDatagrams>);
     let mut torrent = TestTorrent::new(name, (PIECES * PIECE_LENGTH) as usize, PIECE_LENGTH)
         .await
         .unwrap();

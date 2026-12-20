@@ -42,7 +42,12 @@ fn rig(carries: bool) -> Rig {
 
 fn rig_with(carries: bool, random: Random) -> Rig {
     let endpoint = FakeI2p::default().endpoint(1);
-    let far = endpoint.dht();
+    // A leg carries a DHT once its far side is taken; one that does not
+    // gets the far side of an endpoint no node binds on.
+    let far = match carries {
+        true => endpoint.dht(),
+        false => FakeI2p::default().endpoint(2).dht(),
+    };
     let hash = endpoint.hash().unwrap();
     let (_, local) = watch::channel(Some(Local {
         generation: 1,
@@ -54,9 +59,6 @@ fn rig_with(carries: bool, random: Random) -> Rig {
         local,
         random,
     ));
-    if carries {
-        dht.use_datagrams(Arc::clone(&endpoint) as Arc<dyn DhtDatagrams>);
-    }
     Rig { far, dht, endpoint }
 }
 
@@ -270,3 +272,5 @@ async fn lookups_end_when_the_random_source_fails() {
     assert!(rig.dht.running().is_none());
     assert_eq!(rig.far.bound(), None);
 }
+
+mod legs;

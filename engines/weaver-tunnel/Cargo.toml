@@ -8,7 +8,7 @@ license-file = "LICENSE"
 default = []
 # In-process tunnel, DNS and proxy fixtures for consumer integration tests.
 # Never enabled in a product build.
-test-support = ["proxy-tunnels/test-support", "dep:bytes", "dep:http", "dep:h3", "dep:h3-quinn", "dep:quinn", "dep:rcgen", "dep:reqwest"]
+test-support = ["proxy-tunnels/test-support", "weaver-i2p-router/test-support", "dep:bytes", "dep:http", "dep:h3", "dep:h3-quinn", "dep:quinn", "dep:rcgen", "dep:reqwest"]
 
 [dependencies]
 # Shared protocols pinned to an immutable signed version tag.

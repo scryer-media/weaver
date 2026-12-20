@@ -121,35 +121,56 @@ pub(crate) struct Counters {
     lookups: AtomicU64,
     peers_found: AtomicU64,
     dropped: [AtomicU64; Dropped::ALL.len()],
+    /// Rung at every count, for a test to wait on.
+    #[cfg(test)]
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 impl Counters {
+    fn changed(&self) {
+        #[cfg(test)]
+        self.changed.send_replace(());
+    }
+
     pub(crate) fn sent(&self, method: Method) {
         self.sent[method.index()].fetch_add(1, Ordering::Relaxed);
+        self.changed();
     }
 
     pub(crate) fn answered(&self, method: Method) {
         self.answered[method.index()].fetch_add(1, Ordering::Relaxed);
+        self.changed();
     }
 
     pub(crate) fn asked(&self, method: Method) {
         self.asked[method.index()].fetch_add(1, Ordering::Relaxed);
+        self.changed();
     }
 
     pub(crate) fn set_nodes(&self, nodes: usize) {
         self.nodes.store(nodes as u64, Ordering::Relaxed);
+        self.changed();
     }
 
     pub(crate) fn lookup(&self) {
         self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.changed();
     }
 
     pub(crate) fn peers_found(&self, peers: usize) {
         self.peers_found.fetch_add(peers as u64, Ordering::Relaxed);
+        self.changed();
     }
 
     pub(crate) fn dropped(&self, cause: Dropped) {
         self.dropped[cause.index()].fetch_add(1, Ordering::Relaxed);
+        self.changed();
+    }
+
+    /// A receiver rung at every count after it was taken.
+    #[cfg(test)]
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     #[cfg(test)]

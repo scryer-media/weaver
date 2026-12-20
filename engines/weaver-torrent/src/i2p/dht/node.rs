@@ -187,6 +187,9 @@ enum Command {
     /// Answers the bytes the node's state holds, for a test to read.
     #[cfg(test)]
     Held(oneshot::Sender<usize>),
+    /// Runs the explore due next now, for a test.
+    #[cfg(test)]
+    Explore,
 }
 
 /// A running node. Dropping it stops the node and gives back all it held.
@@ -212,6 +215,11 @@ impl NodeHandle {
             place
         };
         self.queue.ready.notify_one();
+        // A node that stopped takes no more: the lookup is answered with
+        // nothing found, whether it came before the stop's sweep or after.
+        if self.stopped() {
+            self.queue.waiting.lock().lookups.remove(&place);
+        }
         Queued {
             queue: Arc::clone(&self.queue),
             place,
@@ -237,9 +245,34 @@ impl NodeHandle {
         self.counters.stats()
     }
 
+    /// The node's counts once `done` holds of them.
+    #[cfg(test)]
+    pub(crate) async fn until(&self, done: impl Fn(&Stats) -> bool) -> Stats {
+        let mut changed = self.counters.subscribe();
+        loop {
+            let stats = self.stats();
+            if done(&stats) {
+                return stats;
+            }
+            changed.changed().await.unwrap();
+        }
+    }
+
+    /// Runs the explore due next at once rather than at its time.
+    #[cfg(test)]
+    pub(crate) async fn explore(&self) {
+        self.commands.send(Command::Explore).await.unwrap();
+    }
+
     /// The node's query port.
     pub(crate) fn port(&self) -> QueryPort {
         self.own.port
+    }
+
+    /// Whether the node stopped: its ports ended, and it answers nothing
+    /// more.
+    pub(crate) fn stopped(&self) -> bool {
+        self.commands.is_closed()
     }
 }
 
@@ -284,11 +317,17 @@ pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) 
         next_clean: now + CLEAN_EVERY,
         next_explore: now + FIRST_EXPLORE,
     };
+    let ended = Arc::clone(&queue);
     crate::core::spawn_utils::spawn_with_cancel(
         debug_span!("i2p_dht"),
         "i2p_dht",
         stop.clone(),
-        node.run(inbound, commands),
+        async move {
+            let result = node.run(inbound, commands).await;
+            // The lookups still waiting are answered: nothing found.
+            std::mem::take(&mut ended.waiting.lock().lookups);
+            result
+        },
     );
     NodeHandle {
         commands: commands_tx,
@@ -626,6 +665,11 @@ impl Node {
             #[cfg(test)]
             Command::Held(tx) => {
                 let _ = tx.send(self.held_bytes());
+            }
+            #[cfg(test)]
+            Command::Explore => {
+                self.next_explore = now;
+                self.tick(now);
             }
             Command::Ping { hash, port } => {
                 let asked = self.pending.values().any(|pending| {

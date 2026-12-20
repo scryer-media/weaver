@@ -16,13 +16,13 @@ use tokio::sync::{mpsc, watch};
 
 use weaver_tunnel::TunnelError;
 use weaver_tunnel::i2p::session::{
-    Capabilities, Fault, NameFault, NoSessionCause, Received, Sender, Unreached,
+    Capabilities, DatagramKind, DatagramKinds, Fault, NameFault, NoSessionCause, Received, Sender,
+    Unreached,
 };
 use weaver_tunnel::i2p::{Destination, I2pDatagrams, LocalSession, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
 
-use crate::i2p::dht::id::QueryPort;
-use crate::i2p::dht::wire::{Carry, DhtDatagrams, DhtPorts, Inbound};
+use crate::i2p::dht::wire::Carry;
 use crate::network::{DestHash, I2pLeg};
 use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 
@@ -31,7 +31,6 @@ type Halves = (BoxAsyncReadVectored, BoxAsyncWrite);
 // port it was opened to.
 type Incoming = (tokio::io::DuplexStream, DestHash, u16);
 type Replies = Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Received>>>;
-type DhtInbound = Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Inbound>>>;
 
 /// The fake network endpoints reach each other on.
 #[derive(Default, Clone)]
@@ -61,16 +60,9 @@ pub(crate) struct FakeEndpoint {
     datagrams: Mutex<Option<(mpsc::UnboundedSender<SentDatagram>, Replies)>>,
     /// Datagram ports bound on it.
     pub binds: AtomicUsize,
-    // Where a DHT node's ports send, what they take, and the query port
-    // bound; none until a test asks for them, and until then the leg
-    // carries no DHT.
-    dht: Mutex<
-        Option<(
-            mpsc::UnboundedSender<SentDht>,
-            DhtInbound,
-            Arc<Mutex<Option<u16>>>,
-        )>,
-    >,
+    // Where a DHT node's ports send and what they take; none until a test
+    // asks for them, and until then the leg carries no DHT.
+    dht: Mutex<Option<DhtWire>>,
     /// Whom each stream it was asked to open was for, in order.
     pub callers: Mutex<Vec<weaver_tunnel::i2p::session::Caller>>,
 }
@@ -138,7 +130,18 @@ impl SentDht {
 /// datagrams handed to them.
 pub(crate) struct FakeDht {
     sent: mpsc::UnboundedReceiver<SentDht>,
-    inbound: mpsc::UnboundedSender<Inbound>,
+    queries: mpsc::UnboundedSender<Received>,
+    replies: mpsc::UnboundedSender<Received>,
+    bound: Arc<Mutex<Option<u16>>>,
+}
+
+// The endpoint's side of the DHT ports: what they send to, the queue of
+// each, and the query port bound.
+#[derive(Clone)]
+struct DhtWire {
+    sent: mpsc::UnboundedSender<SentDht>,
+    queries: Replies,
+    replies: Replies,
     bound: Arc<Mutex<Option<u16>>>,
 }
 
@@ -153,12 +156,17 @@ impl FakeDht {
         self.sent.try_recv().ok()
     }
 
-    /// A datagram to the node, from port `from_port` of `from`.
+    /// A datagram to the node, from port `from_port` of `from`: a
+    /// repliable one to its query port, a raw one to the port after.
     pub fn deliver(&self, from: DestHash, from_port: u16, carry: Carry, payload: &[u8]) {
-        let _ = self.inbound.send(Inbound {
-            from,
+        let (port, kind) = match carry {
+            Carry::Repliable => (&self.queries, DatagramKind::Datagram1),
+            Carry::Raw => (&self.replies, DatagramKind::Raw),
+        };
+        let _ = port.send(Received {
+            kind,
+            peer: from,
             from_port,
-            carry,
             payload: bytes::Bytes::copy_from_slice(payload),
         });
     }
@@ -263,19 +271,22 @@ impl FakeEndpoint {
     }
 
     /// The far side of the DHT ports bound from now on; from now on the
-    /// endpoint carries a DHT.
+    /// endpoint carries a DHT, as the built-in router's leg does.
     pub fn dht(&self) -> FakeDht {
         let (sent_tx, sent) = mpsc::unbounded_channel();
-        let (inbound, inbound_rx) = mpsc::unbounded_channel();
+        let (queries, queries_rx) = mpsc::unbounded_channel();
+        let (replies, replies_rx) = mpsc::unbounded_channel();
         let bound = Arc::new(Mutex::new(None));
-        *self.dht.lock() = Some((
-            sent_tx,
-            Arc::new(tokio::sync::Mutex::new(inbound_rx)),
-            Arc::clone(&bound),
-        ));
+        *self.dht.lock() = Some(DhtWire {
+            sent: sent_tx,
+            queries: Arc::new(tokio::sync::Mutex::new(queries_rx)),
+            replies: Arc::new(tokio::sync::Mutex::new(replies_rx)),
+            bound: Arc::clone(&bound),
+        });
         FakeDht {
             sent,
-            inbound,
+            queries,
+            replies,
             bound,
         }
     }
@@ -335,7 +346,10 @@ impl I2pLeg for FakeEndpoint {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        match *self.dht.lock() {
+            Some(_) => weaver_tunnel::i2p::BuiltInLeg::CAPABILITIES,
+            None => Capabilities::default(),
+        }
     }
 
     async fn open(
@@ -348,11 +362,24 @@ impl I2pLeg for FakeEndpoint {
         self.stream_to(hash_of(peer)?, port).await.map(dialed)
     }
 
+    // A port taking Datagram1 is a DHT node's query port, and one taking
+    // raw just after it the node's reply port; any other port is a UDP
+    // tracker's.
     async fn bind_datagrams(
         &self,
         port: u16,
-        _takes: weaver_tunnel::i2p::session::DatagramKinds,
+        takes: DatagramKinds,
     ) -> Result<Box<dyn I2pDatagrams>, DialError> {
+        if let Some(wire) = self.dht.lock().clone() {
+            let query = takes == DatagramKinds::NONE.with(DatagramKind::Datagram1);
+            let after = wire
+                .bound
+                .lock()
+                .is_some_and(|bound| bound.checked_add(1) == Some(port));
+            if query || (after && takes == DatagramKinds::NONE.with(DatagramKind::Raw)) {
+                return Ok(Box::new(FakeDhtPort::new(wire, port, query)));
+            }
+        }
         self.binds.fetch_add(1, Ordering::Relaxed);
         let Some((sent, replies)) = self.datagrams.lock().clone() else {
             return Err(weaver_tunnel::i2p::unsupported_datagrams());
@@ -382,49 +409,57 @@ fn hash_of(peer: Peer<'_>) -> Result<DestHash, DialError> {
     }
 }
 
-#[async_trait::async_trait]
-impl DhtDatagrams for FakeEndpoint {
-    fn carries(&self) -> bool {
-        self.dht.lock().is_some()
-    }
-
-    async fn bind(&self, port: QueryPort) -> Result<Box<dyn DhtPorts>, DialError> {
-        let Some((sent, inbound, bound)) = self.dht.lock().clone() else {
-            return Err(weaver_tunnel::i2p::unsupported_datagrams());
-        };
-        *bound.lock() = Some(port.get());
-        Ok(Box::new(FakeDhtPorts {
-            port: port.get(),
-            sent,
-            inbound,
-            bound,
-        }))
-    }
-}
-
-// An endpoint's bound DHT ports.
-struct FakeDhtPorts {
+// One of a DHT node's ports on an endpoint: the query port, which takes
+// Datagram1, or the port after it, which takes raw ones.
+struct FakeDhtPort {
     port: u16,
     sent: mpsc::UnboundedSender<SentDht>,
-    inbound: DhtInbound,
-    bound: Arc<Mutex<Option<u16>>>,
+    takes: Replies,
+    // The query port's bound slot, cleared when it is dropped.
+    bound: Option<Arc<Mutex<Option<u16>>>>,
 }
 
-impl Drop for FakeDhtPorts {
+impl FakeDhtPort {
+    fn new(wire: DhtWire, port: u16, query: bool) -> Self {
+        if query {
+            *wire.bound.lock() = Some(port);
+        }
+        Self {
+            port,
+            sent: wire.sent,
+            takes: if query { wire.queries } else { wire.replies },
+            bound: query.then_some(wire.bound),
+        }
+    }
+}
+
+impl Drop for FakeDhtPort {
     fn drop(&mut self) {
-        *self.bound.lock() = None;
+        if let Some(bound) = &self.bound {
+            *bound.lock() = None;
+        }
     }
 }
 
 #[async_trait::async_trait]
-impl DhtPorts for FakeDhtPorts {
+impl I2pDatagrams for FakeDhtPort {
+    fn port(&self) -> u16 {
+        self.port
+    }
+
     fn send(
         &self,
-        to: DestHash,
+        peer: Peer<'_>,
         to_port: u16,
-        carry: Carry,
+        sender: Sender,
         payload: &[u8],
-    ) -> Result<(), DialError> {
+    ) -> Result<DestHash, DialError> {
+        let to = hash_of(peer)?;
+        let carry = match sender {
+            Sender::Repliable => Carry::Repliable,
+            Sender::Raw => Carry::Raw,
+            Sender::Signed | Sender::Hashed => panic!("a DHT node sent {sender:?}"),
+        };
         let _ = self.sent.send(SentDht {
             to,
             from_port: self.port,
@@ -432,11 +467,11 @@ impl DhtPorts for FakeDhtPorts {
             carry,
             payload: payload.to_vec(),
         });
-        Ok(())
+        Ok(to)
     }
 
-    async fn recv(&self) -> Result<Inbound, DialError> {
-        self.inbound
+    async fn recv(&self) -> Result<Received, DialError> {
+        self.takes
             .lock()
             .await
             .recv()

@@ -14,7 +14,11 @@
 //! A query goes repliable to a node's query port; a reply, an error or an
 //! announce goes raw to the port after it.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
+use weaver_tunnel::i2p::session::{Capabilities, DatagramKind, DatagramKinds, Sender};
+use weaver_tunnel::i2p::{I2pDatagrams, I2pLeg, Peer};
 use weaver_tunnel::pipe::DialError;
 
 use crate::network::DestHash;
@@ -79,3 +83,119 @@ pub(crate) trait DhtDatagrams: Send + Sync {
     /// ones.
     async fn bind(&self, port: QueryPort) -> Result<Box<dyn DhtPorts>, DialError>;
 }
+
+/// The kinds the query port takes.
+const QUERIES: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Datagram1);
+/// The kinds the port after it takes.
+const REPLIES: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Raw);
+
+impl Carry {
+    /// The kind of datagram it travels as.
+    const fn kind(self) -> DatagramKind {
+        match self {
+            Self::Repliable => DatagramKind::Datagram1,
+            Self::Raw => DatagramKind::Raw,
+        }
+    }
+
+    const fn sender(self) -> Sender {
+        match self {
+            Self::Repliable => Sender::Repliable,
+            Self::Raw => Sender::Raw,
+        }
+    }
+
+    /// How a datagram of `kind` travels; none for a kind the DHT neither
+    /// sends nor takes.
+    const fn of(kind: DatagramKind) -> Option<Self> {
+        match kind {
+            DatagramKind::Datagram1 => Some(Self::Repliable),
+            DatagramKind::Raw => Some(Self::Raw),
+            DatagramKind::Datagram2 | DatagramKind::Datagram3 => None,
+        }
+    }
+}
+
+/// Whether a leg that can do `capabilities` carries a DHT: it sends and
+/// takes both a query (Datagram1) and a reply (raw).
+pub(crate) fn carries(capabilities: Capabilities) -> bool {
+    [Carry::Repliable, Carry::Raw]
+        .into_iter()
+        .all(|carry| capabilities.sends.has(carry.kind()) && capabilities.takes.has(carry.kind()))
+}
+
+/// The route's I2P leg as a node's ports: the query port bound for
+/// Datagram1 alone and the port after it for raw datagrams alone, as
+/// i2psnark registers its two listeners (KRPC.java:629-630) and i2pd its
+/// two receivers (TorrentsDHT.cpp).
+pub(crate) struct LegDht {
+    leg: Arc<dyn I2pLeg>,
+}
+
+impl LegDht {
+    pub(crate) fn new(leg: Arc<dyn I2pLeg>) -> Self {
+        Self { leg }
+    }
+}
+
+#[async_trait::async_trait]
+impl DhtDatagrams for LegDht {
+    fn carries(&self) -> bool {
+        carries(self.leg.capabilities())
+    }
+
+    async fn bind(&self, port: QueryPort) -> Result<Box<dyn DhtPorts>, DialError> {
+        let queries = self.leg.bind_datagrams(port.get(), QUERIES).await?;
+        let replies = self.leg.bind_datagrams(port.reply(), REPLIES).await?;
+        Ok(Box::new(LegPorts { queries, replies }))
+    }
+}
+
+// A node's two ports on the leg. Both are unbound when it is dropped.
+struct LegPorts {
+    queries: Box<dyn I2pDatagrams>,
+    replies: Box<dyn I2pDatagrams>,
+}
+
+#[async_trait::async_trait]
+impl DhtPorts for LegPorts {
+    // Everything leaves from the query port, as both references send it:
+    // a node answers to the port after the one a query came from.
+    fn send(
+        &self,
+        to: DestHash,
+        to_port: u16,
+        carry: Carry,
+        payload: &[u8],
+    ) -> Result<(), DialError> {
+        self.queries
+            .send(Peer::Hash(to), to_port, carry.sender(), payload)
+            .map(drop)
+    }
+
+    // Each port hands on only the kind it was bound for. A read of either
+    // is dropped whole when the other comes first: neither takes a
+    // datagram off its queue until it returns one.
+    async fn recv(&self) -> Result<Inbound, DialError> {
+        loop {
+            let received = tokio::select! {
+                received = self.queries.recv() => received?,
+                received = self.replies.recv() => received?,
+            };
+            // A kind no port was bound for never comes; one that did would
+            // be left unread.
+            let Some(carry) = Carry::of(received.kind) else {
+                continue;
+            };
+            return Ok(Inbound {
+                from: received.peer,
+                from_port: received.from_port,
+                carry,
+                payload: received.payload,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
