@@ -119,6 +119,11 @@ struct StateLoop {
     lookups: HashMap<RouterHash, (lookup::Direct, Instant, crate::events::LookupKind)>,
     wanted: VecDeque<RouterHash>,
     explore: Instant,
+    // Exploratory targets whose nearest floodfills are being dialled, each
+    // with the time it goes to the nearest linked floodfill instead.
+    exploring: Vec<(RouterHash, Instant)>,
+    // A link came up since those targets were last asked.
+    relinked: bool,
     // The next referral fetch while serving demand.
     fetch: Instant,
     unanswered_since: Option<Instant>,
@@ -192,6 +197,8 @@ impl StateLoop {
             lookups: HashMap::new(),
             wanted: VecDeque::new(),
             explore: now,
+            exploring: Vec::new(),
+            relinked: false,
             fetch: now,
             unanswered_since: None,
             seeding: false,
@@ -241,6 +248,7 @@ impl StateLoop {
             .into_iter()
             .chain(self.owners.get(&Owner::Router).map(Paths::deadline))
             .chain([self.explore])
+            .chain(self.exploring.iter().map(|&(_, by)| by).min())
             .chain((self.idle.is_none() && !self.wanted.is_empty()).then_some(self.fetch))
             .chain(transition)
             .min()

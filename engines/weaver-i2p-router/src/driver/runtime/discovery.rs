@@ -19,6 +19,13 @@ pub(super) const WANTED: usize = MAX_ROUND * MAX_RESULTS;
 /// How long a router lookup waits for its answer.
 pub(super) const LOOKUP_WAIT: Duration = Duration::from_secs(20);
 
+/// How long an exploratory target waits for one of its nearest floodfills
+/// to link before it goes to the nearest linked one: the handshake bound
+/// of either transport (`tcp/handshake.rs` HANDSHAKE, SSU2's establish
+/// TIMEOUT). i2pd queues the request on its dial, which ends within 10 s
+/// on NTCP2 and 5 s on SSU2 (NTCP2.h:40, SSU2Session.h:30).
+pub(super) const DIALLED: Duration = Duration::from_secs(15);
+
 /// A lookup that ended at `now`; it was sent `LOOKUP_WAIT` before
 /// `expires`.
 pub(super) fn lookup_ended(
@@ -59,6 +66,7 @@ impl StateLoop {
         self.links.connecting.remove(&peer);
         self.links.attempts.remove(&peer);
         self.owners.connected(peer, now);
+        self.relinked = !self.exploring.is_empty();
     }
     pub(super) fn want(&mut self, peer: RouterHash) {
         if self.wanted.len() < WANTED
@@ -93,7 +101,10 @@ impl StateLoop {
         let round = self.explore <= now;
         let fetch =
             !self.wanted.is_empty() && (round || (self.idle.is_none() && self.fetch <= now));
-        if !round && !fetch {
+        // A held exploratory target is asked again when a link comes up,
+        // and at its bound.
+        let held = self.relinked || self.exploring.iter().any(|&(_, by)| by <= now);
+        if !round && !fetch && !held {
             return Ok(());
         }
         let ms = tcp::wall(env)?;
@@ -111,6 +122,14 @@ impl StateLoop {
             false
         });
         let known = a.known();
+        if held {
+            self.relinked = false;
+            for (target, by) in std::mem::take(&mut self.exploring) {
+                if self.lookups.len() < LOOKUPS && known != 0 {
+                    self.explore_to(a, env, dial, target, by, ms);
+                }
+            }
+        }
         if round {
             // A sparse directory is urgent only while serving demand. Keep
             // idle exploration on the normal cadence even below the target.
@@ -122,13 +141,14 @@ impl StateLoop {
                 } else {
                     interval(known, random(env))
                 };
-            for _ in 0..rounds(known) {
+            // A held target is one of the round's lookups.
+            for _ in self.exploring.len()..rounds(known) {
                 if self.lookups.len() >= LOOKUPS || known == 0 {
                     break;
                 }
                 let mut hash = [0; 32];
                 env.fill(&mut hash);
-                self.ask(a, env, dial, RouterHash::new(hash), true, ms);
+                self.explore_to(a, env, dial, RouterHash::new(hash), now + DIALLED, ms);
             }
         }
         if fetch {
@@ -146,6 +166,37 @@ impl StateLoop {
         Ok(())
     }
 
+    // One exploratory lookup of `target` from one of its nearest
+    // floodfills. While they are dialled the target is held, and once `by`
+    // passes it goes to the nearest linked floodfill instead.
+    fn explore_to(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &mut impl Env,
+        dial: &mut Vec<RouterHash>,
+        target: RouterHash,
+        by: Instant,
+        ms: u64,
+    ) {
+        if self.ask(a, env, dial, target, true, ms) {
+            return;
+        }
+        let now = env.now();
+        if by > now {
+            self.exploring.push((target, by));
+            return;
+        }
+        let links = &self.links;
+        let nearest =
+            a.directory
+                .nearest_linked(target.as_bytes(), UnixSeconds(ms / 1000), |hash| {
+                    links.ports.contains_key(hash) && !links.banned(*hash, now)
+                });
+        if let Some(hash) = nearest {
+            self.send(a, env, hash, target, true, ms);
+        }
+    }
+
     // One lookup of `target` from the nearest linked floodfill. The
     // unlinked ones are dialled for a later lookup.
     fn ask(
@@ -158,7 +209,6 @@ impl StateLoop {
         ms: u64,
     ) -> bool {
         let now = env.now();
-        let local = a.hash();
         let peers = a
             .directory
             .exploration_peers(target.as_bytes(), UnixSeconds(ms / 1000), 8, |hash| {
@@ -169,45 +219,66 @@ impl StateLoop {
             if self.links.banned(hash, now) {
                 continue;
             }
-            let Some(mut port) = self.links.ports.get(&hash).cloned() else {
+            if !self.links.ports.contains_key(&hash) {
                 dial.push(hash);
                 continue;
-            };
-            let peer = lookup::Peer {
-                hash,
-                generation: a.generation,
-            };
-            let id = random(env);
-            let count = &a.tcp.shared.metrics.direct_directory;
-            let enqueue = |wire: Vec<u8>| {
-                let n = wire.len();
-                port.enqueue(env, wire).map_err(|_| {
-                    count.discarded(n);
-                    directory::Error::Full
-                })?;
-                count.queued(n);
-                Ok(())
-            };
-            let queued = if explore {
-                a.directory.explore_on(peer, local, target, id, ms, enqueue)
-            } else {
-                a.directory.queue_on(peer, local, target, id, ms, enqueue)
-            };
-            if let Ok(request) = queued {
-                let kind = if explore {
-                    crate::events::LookupKind::Exploratory
-                } else {
-                    crate::events::LookupKind::Router
-                };
-                self.lookups
-                    .insert(target, (request, now + LOOKUP_WAIT, kind));
-                env.emit(&crate::events::Event::NetDb(
-                    crate::events::NetDb::LookupSent { kind },
-                ));
+            }
+            if self.send(a, env, hash, target, explore, ms) {
                 return true;
             }
         }
         false
+    }
+
+    // One lookup of `target` from linked floodfill `hash`.
+    fn send(
+        &mut self,
+        a: &mut Active<'_>,
+        env: &mut impl Env,
+        hash: RouterHash,
+        target: RouterHash,
+        explore: bool,
+        ms: u64,
+    ) -> bool {
+        let now = env.now();
+        let local = a.hash();
+        let Some(mut port) = self.links.ports.get(&hash).cloned() else {
+            return false;
+        };
+        let peer = lookup::Peer {
+            hash,
+            generation: a.generation,
+        };
+        let id = random(env);
+        let count = &a.tcp.shared.metrics.direct_directory;
+        let enqueue = |wire: Vec<u8>| {
+            let n = wire.len();
+            port.enqueue(env, wire).map_err(|_| {
+                count.discarded(n);
+                directory::Error::Full
+            })?;
+            count.queued(n);
+            Ok(())
+        };
+        let queued = if explore {
+            a.directory.explore_on(peer, local, target, id, ms, enqueue)
+        } else {
+            a.directory.queue_on(peer, local, target, id, ms, enqueue)
+        };
+        let Ok(request) = queued else {
+            return false;
+        };
+        let kind = if explore {
+            crate::events::LookupKind::Exploratory
+        } else {
+            crate::events::LookupKind::Router
+        };
+        self.lookups
+            .insert(target, (request, now + LOOKUP_WAIT, kind));
+        env.emit(&crate::events::Event::NetDb(
+            crate::events::NetDb::LookupSent { kind },
+        ));
+        true
     }
 
     pub(super) fn seed(

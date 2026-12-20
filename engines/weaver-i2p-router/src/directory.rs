@@ -1776,6 +1776,31 @@ impl Directory {
         // The nearest floodfills can all be unreachable on this route.
         self.0.closest(target, now.0, count, true)
     }
+    /// The current floodfill nearest `target` among the `linked` ones. The
+    /// walk is in distance order and stops at the first.
+    pub(crate) fn nearest_linked(
+        &self,
+        target: &[u8; 32],
+        now: UnixSeconds,
+        linked: impl Fn(&RouterHash) -> bool,
+    ) -> Option<RouterHash> {
+        let records = &self.0;
+        let key = routing::routing_key(target, now.0).ok()?;
+        let mut found = None;
+        nearest(
+            &records.floodfills[List::Current as usize].any,
+            &records.columns.hash,
+            &key,
+            |slot| {
+                let hash = records.columns.hash[slot as usize];
+                if linked(&hash) {
+                    found = Some(hash);
+                }
+                found.is_none()
+            },
+        );
+        found
+    }
     pub fn expire(&mut self, now_ms: u64) {
         self.0.expire(now_ms)
     }

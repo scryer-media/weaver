@@ -1870,3 +1870,189 @@ async fn an_idle_router_holds_the_same_bytes_at_every_ceiling() {
         drop(active);
     }
 }
+
+/// An exploratory target whose nearest floodfills are not linked is held
+/// while they are dialled, and is asked as soon as one of them links.
+#[tokio::test]
+async fn an_exploratory_target_waits_for_its_dialled_floodfill_to_link() {
+    let (_sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), false);
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let ms = tcp::wall(&clock).unwrap();
+    for seed in 1..=12 {
+        let record = crate::directory::tests::floodfill_at(seed, ms, ms);
+        active.directory().bootstrap(record).unwrap();
+    }
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    state.idle = None;
+    let mut dial = Vec::new();
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    // No floodfill is linked: every target of the round is held, and its
+    // nearest floodfills are dialled.
+    let held = discovery::rounds(active.known());
+    assert_eq!(state.exploring.len(), held);
+    assert!(state.lookups.is_empty());
+    assert!(
+        state
+            .exploring
+            .iter()
+            .all(|&(_, by)| by == now + discovery::DIALLED)
+    );
+    assert!(!dial.is_empty());
+    // A later round keeps the held targets in place of new ones.
+    let targets = state.exploring.clone();
+    state.explore = now;
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    assert_eq!(state.exploring, targets);
+    // One of the first target's nearest floodfills links: the target is
+    // asked of it at once, before its bound.
+    let (target, _) = targets[0];
+    let seconds = UnixSeconds(ms / 1000);
+    let nearest = active
+        .directory
+        .closest(target.as_bytes(), seconds, 8)
+        .unwrap();
+    let peer = nearest[0];
+    let port = Port::new(&active, peer, None).unwrap();
+    state.links.ports.insert(peer, port.clone());
+    state.connected(peer, &clock);
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    assert_eq!(clock.now(), now);
+    assert!(!port.empty());
+    let (_, _, kind) = state.lookups[&target];
+    assert_eq!(kind, crate::events::LookupKind::Exploratory);
+    assert!(!state.exploring.iter().any(|&(held, _)| held == target));
+}
+
+/// A held exploratory target whose nearest floodfills never link goes to
+/// the nearest linked floodfill once its bound passes, and not before.
+#[tokio::test]
+async fn an_exploratory_target_goes_to_the_nearest_linked_floodfill_at_its_bound() {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), false);
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let ms = tcp::wall(&clock).unwrap();
+    let mut floodfills = Vec::new();
+    for seed in 1..=12 {
+        let record = crate::directory::tests::floodfill_at(seed, ms, ms);
+        floodfills.push(record.hash());
+        active.directory().bootstrap(record).unwrap();
+    }
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    state.idle = None;
+    // No round runs; one target is held.
+    state.explore = now + Duration::from_secs(3600);
+    let target = RouterHash::new([0x5a; 32]);
+    let by = now + discovery::DIALLED;
+    state.exploring.push((target, by));
+    // With no paths to keep, the held target's bound is the wakeup.
+    let owners = std::mem::replace(&mut state.owners, owners::Owners::new(now));
+    state.owners.clear();
+    assert_eq!(state.path_deadline(active.known(), now), Some(by));
+    state.owners = owners;
+    let seconds = UnixSeconds(ms / 1000);
+    let nearest = active
+        .directory
+        .closest(target.as_bytes(), seconds, 8)
+        .unwrap();
+    // Two floodfills outside the target's nearest eight link. The nearer
+    // of the two to the target is the one asked.
+    let key = weaver_i2p_proto::routing::routing_key(target.as_bytes(), seconds.0).unwrap();
+    let distance = |hash: &RouterHash| {
+        let mut d = [0u8; 32];
+        for (i, b) in d.iter_mut().enumerate() {
+            *b = hash.as_bytes()[i] ^ key[i];
+        }
+        d
+    };
+    let mut outside = floodfills
+        .iter()
+        .copied()
+        .filter(|hash| !nearest.contains(hash))
+        .collect::<Vec<_>>();
+    outside.sort_by_key(distance);
+    let ports = outside
+        .iter()
+        .take(2)
+        .map(|&peer| {
+            let port = Port::new(&active, peer, None).unwrap();
+            state.links.ports.insert(peer, port.clone());
+            state.connected(peer, &clock);
+            port
+        })
+        .collect::<Vec<_>>();
+    let mut dial = Vec::new();
+    // A link that is none of its nearest leaves it held.
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    assert!(state.lookups.is_empty());
+    assert_eq!(state.exploring, [(target, by)]);
+    assert!(ports.iter().all(Port::empty));
+    sim.advance(discovery::DIALLED);
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    assert!(state.exploring.is_empty());
+    let (_, _, kind) = state.lookups[&target];
+    assert_eq!(kind, crate::events::LookupKind::Exploratory);
+    assert!(!ports[0].empty());
+    assert!(ports[1].empty());
+}
+
+/// A held target with no linked floodfill at its bound is let go, and the
+/// held targets no longer set a wakeup.
+#[tokio::test]
+async fn an_exploratory_target_with_no_linked_floodfill_is_let_go_at_its_bound() {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), false);
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let ms = tcp::wall(&clock).unwrap();
+    for seed in 1..=12 {
+        let record = crate::directory::tests::floodfill_at(seed, ms, ms);
+        active.directory().bootstrap(record).unwrap();
+    }
+    let now = clock.now();
+    let mut state = StateLoop::new(now);
+    state.idle = None;
+    state.explore = now + Duration::from_secs(3600);
+    state
+        .exploring
+        .push((RouterHash::new([0x5a; 32]), now + discovery::DIALLED));
+    sim.advance(discovery::DIALLED);
+    let mut dial = Vec::new();
+    state.explore(&mut active, &mut clock, &mut dial).unwrap();
+    assert!(state.exploring.is_empty());
+    assert!(state.lookups.is_empty());
+}
