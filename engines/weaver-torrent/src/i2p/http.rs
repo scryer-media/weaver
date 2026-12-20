@@ -484,10 +484,11 @@ impl AsyncWrite for Sending {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let flushed = Pin::new(&mut self.stream).poll_flush(cx);
-        if matches!(flushed, Poll::Ready(Ok(()))) && self.wrote {
-            if let Some(progress) = self.progress.take() {
-                progress.enter(I2pPhase::Head);
-            }
+        if matches!(flushed, Poll::Ready(Ok(())))
+            && self.wrote
+            && let Some(progress) = self.progress.take()
+        {
+            progress.enter(I2pPhase::Head);
         }
         flushed
     }

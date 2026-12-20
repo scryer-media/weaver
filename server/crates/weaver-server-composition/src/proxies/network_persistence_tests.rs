@@ -981,7 +981,7 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
         }
     };
     let list = Bootstrap::default();
-    let entries = vec![
+    let entries = [
         named("listed.i2p", 1),
         named("edited.i2p", 1),
         named("removed.i2p", 1),

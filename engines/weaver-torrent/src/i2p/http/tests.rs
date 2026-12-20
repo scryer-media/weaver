@@ -21,10 +21,13 @@ use crate::core::net::{ClientShape, HttpClients, HttpTarget, NoI2p};
 /// It records each host it was asked for, by name, or by the `.b32.i2p`
 /// name of the hash it was handed, with the port; it is the only thing
 /// that reaches the listener.
+/// The hosts a test leg was asked for: name, port, and the addresses given.
+pub(crate) type Asked = Arc<Mutex<Vec<(String, u16, Vec<IpAddr>)>>>;
+
 pub(crate) struct Hosted {
     at: SocketAddr,
     /// The hosts asked for, with their ports, and no address.
-    pub(crate) asked: Arc<Mutex<Vec<(String, u16, Vec<IpAddr>)>>>,
+    pub(crate) asked: Asked,
     state: watch::Sender<SessionState>,
     /// What each open answers while it is set.
     pub(crate) refuse: Mutex<Option<Fault>>,

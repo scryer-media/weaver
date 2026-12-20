@@ -62,10 +62,10 @@ pub(crate) const AGAIN: Duration = Duration::from_secs(19 * 60);
 /// The least wait after a lookup no node answered, and how much longer it
 /// may be.
 pub(crate) const RETRY: Duration = Duration::from_secs(100);
-pub(crate) const RETRY_SPREAD: u64 = 40;
+pub(crate) const RETRY_SPREAD: u32 = 40;
 
 /// How many whole seconds the spread is drawn from: 0 to [`RETRY_SPREAD`].
-const SPREAD_SECONDS: NonZeroU32 = NonZeroU32::new(RETRY_SPREAD as u32 + 1).unwrap();
+const SPREAD_SECONDS: NonZeroU32 = NonZeroU32::new(RETRY_SPREAD + 1).unwrap();
 
 /// What a torrent holds when it looks up: whether it wants no seeds, and
 /// whether it announces as one.
@@ -141,8 +141,11 @@ impl I2pDht {
             return Ok(None);
         };
         // Every port of `PORTS` is a query port.
-        let drawn = draw::below(&self.random, PORT_COUNT)? as u16;
-        let Some(port) = QueryPort::new(PORTS.start() + drawn) else {
+        let drawn = draw::below(&self.random, PORT_COUNT)?;
+        let Some(port) = u16::try_from(drawn)
+            .ok()
+            .and_then(|drawn| QueryPort::new(PORTS.start() + drawn))
+        else {
             return Ok(None);
         };
         let id = NodeId::generate(&local.hash, port, &self.random)?;

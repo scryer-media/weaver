@@ -359,7 +359,7 @@ async fn the_longest_i2p_pex_message_goes_out_whole() {
 
     let peer =
         |n: u32| crate::peer_book::DestHash::new(n.to_be_bytes().repeat(8).try_into().unwrap());
-    let most = crate::torrent_state::live::i2p_pex::MAX_I2P_PEX_ADDED as u32;
+    let most = u32::try_from(crate::torrent_state::live::i2p_pex::MAX_I2P_PEX_ADDED).unwrap();
     let long = I2pPex::new((0..most).map(peer));
     assert!(long.frame_len() <= crate::peer_protocol::max_frame_len(None));
     let short = I2pPex::new([peer(1)]);

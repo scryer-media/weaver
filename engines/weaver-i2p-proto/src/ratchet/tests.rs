@@ -789,8 +789,8 @@ fn a_quiet_session_holds_what_it_held_before_the_ceiling_rose() {
     assert_eq!(WORKING_TAGS, 184);
     assert_eq!(WORKING_HELD, WORKING_HELD_BEFORE);
     let (mut a, mut b) = pair();
-    let mut clock = quietly(NOW);
-    carry_at(&mut a, &mut b, 40, |n| clock(n));
+    let clock = quietly(NOW);
+    carry_at(&mut a, &mut b, 40, clock);
     assert_eq!(b.tag_count(), QUIET_TAGS);
     assert_eq!(b.held_bytes(), QUIET_HELD);
 }

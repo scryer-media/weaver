@@ -3,7 +3,7 @@
 
 //! Trackers on I2P, read from what such a tracker receives.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -58,7 +58,7 @@ fn a_tracker_off_i2p_on_an_i2p_route_is_skipped() {
 /// asked for a client.
 struct I2pRoute {
     tracker: SocketAddr,
-    asked: Arc<Mutex<Vec<(String, u16, Vec<IpAddr>)>>>,
+    asked: crate::i2p::http::tests::Asked,
     leg: Arc<crate::i2p::http::tests::Hosted>,
 }
 
@@ -1916,7 +1916,8 @@ async fn an_i2p_get_that_ends_short_is_told_by_the_part_it_ended_in() {
             framing,
         })
     };
-    let cases: [(&[u8], bool, I2pPhase, I2pEndCause, Option<Duration>); 5] = [
+    type Case = (&'static [u8], bool, I2pPhase, I2pEndCause, Option<Duration>);
+    let cases: [Case; 5] = [
         (
             b"",
             false,

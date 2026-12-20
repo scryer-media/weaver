@@ -369,7 +369,7 @@ fn ids_are_made_as_generate_nid_makes_them() {
     // [5] ^= port & 0xff, the rest random.
     let mut hash = [0; 32];
     for (i, byte) in hash.iter_mut().enumerate() {
-        *byte = i as u8;
+        *byte = u8::try_from(i).unwrap();
     }
     let hash = DestHash::new(hash);
     let port = QueryPort::new(0x1b0b).unwrap();

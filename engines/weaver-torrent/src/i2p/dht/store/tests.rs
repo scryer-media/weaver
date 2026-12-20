@@ -54,21 +54,21 @@ fn replies_leave_out_the_asker_and_name_at_most_36_from_the_start_given() {
 fn bounds_per_info_hash_in_info_hashes_and_in_all() {
     let now = Instant::now();
     let mut store = PeerStore::default();
-    for n in 0..PEERS_PER_TORRENT as u16 {
+    for n in 0..u16::try_from(PEERS_PER_TORRENT).unwrap() {
         assert_eq!(store.announce(ih(0), peer(n), false, now), Stored::Added);
     }
     assert_eq!(store.announce(ih(0), peer(999), false, now), Stored::Full);
     assert_eq!(store.announce(ih(0), peer(0), false, now), Stored::Renewed);
 
     let mut store = PeerStore::default();
-    for n in 0..TORRENTS as u16 {
+    for n in 0..u16::try_from(TORRENTS).unwrap() {
         assert_eq!(store.announce(ih(n), peer(0), false, now), Stored::Added);
     }
     assert_eq!(store.announce(ih(9999), peer(0), false, now), Stored::Full);
     assert_eq!(store.torrents(), TORRENTS);
 
     let mut store = PeerStore::default();
-    for n in 0..PEERS as u16 {
+    for n in 0..u16::try_from(PEERS).unwrap() {
         let stored = store.announce(ih(n / 100), peer(n), false, now);
         assert_eq!(stored, Stored::Added);
     }

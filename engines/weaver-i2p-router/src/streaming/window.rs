@@ -2934,8 +2934,9 @@ mod tests {
         keeps: impl Fn(u32, &std::collections::BTreeSet<u32>, u32) -> bool,
     ) -> bool {
         const TOTAL: u32 = 1500;
-        let lost =
-            |seq: u32| (40..=70).contains(&seq) || (100..=900).contains(&seq) && seq % 2 == 0;
+        let lost = |seq: u32| {
+            (40..=70).contains(&seq) || (100..=900).contains(&seq) && seq.is_multiple_of(2)
+        };
         let ms = Duration::from_millis;
         let start = Instant::now();
         let mut tx = SendWindow::new();

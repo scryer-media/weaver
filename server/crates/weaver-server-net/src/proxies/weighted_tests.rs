@@ -697,7 +697,7 @@ async fn a_leg_whose_naming_disagrees_carries_nothing_and_stays_up() {
 struct Replies(std::sync::Mutex<std::vec::IntoIter<usize>>);
 impl Replies {
     fn of(sizes: &[usize]) -> Box<dyn I2pDatagrams> {
-        Box::new(Self(std::sync::Mutex::new(sizes.to_vec().into_iter())))
+        Box::new(Self(std::sync::Mutex::new(Vec::from(sizes).into_iter())))
     }
 }
 #[async_trait::async_trait]

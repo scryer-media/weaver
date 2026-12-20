@@ -506,17 +506,18 @@ async fn a_drained_mailbox_gives_back_its_queues() {
         charge: Arc::new(budget.charge(Class::Streams, 1).unwrap()),
         _progress: None,
     };
-    let mut io = mail.lock();
-    for _ in 0..CHUNKS {
-        io.push(chunk());
-        io.outgoing.push_back(chunk());
+    {
+        let mut io = mail.lock();
+        for _ in 0..CHUNKS {
+            io.push(chunk());
+            io.outgoing.push_back(chunk());
+        }
+        assert!(io.incoming.capacity() >= CHUNKS && io.outgoing.capacity() >= CHUNKS);
+        for _ in 0..CHUNKS {
+            io.sent();
+        }
+        assert!(io.outgoing.capacity() <= super::shrink::FLOOR);
     }
-    assert!(io.incoming.capacity() >= CHUNKS && io.outgoing.capacity() >= CHUNKS);
-    for _ in 0..CHUNKS {
-        io.sent();
-    }
-    assert!(io.outgoing.capacity() <= super::shrink::FLOOR);
-    drop(io);
     let mut stream = mail.open().stream;
     stream.read_exact(&mut [0; CHUNKS]).await.unwrap();
     assert!(mail.lock().incoming.capacity() <= super::shrink::FLOOR);

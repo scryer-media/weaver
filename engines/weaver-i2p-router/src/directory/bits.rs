@@ -66,8 +66,9 @@ impl Bits {
             }
             step >>= 1;
         }
-        for word in block * BLOCK..((block + 1) * BLOCK).min(self.words.len()) {
-            let mut bits = self.words[word];
+        let first = block * BLOCK;
+        for (word, &held) in self.words.iter().enumerate().skip(first).take(BLOCK) {
+            let mut bits = held;
             let ones = bits.count_ones() as usize;
             if k < ones {
                 for _ in 0..k {
@@ -111,7 +112,7 @@ impl Bits {
         let mut i = block + 1;
         while i < self.tree.len() {
             self.tree[i] = self.tree[i].wrapping_add_signed(delta);
-            i += i & i.wrapping_neg();
+            i += i.isolate_lowest_one();
         }
     }
 
@@ -136,7 +137,7 @@ impl Bits {
             // when it passes its sum on.
             let i = block + 1;
             self.tree[i] += count;
-            let parent = i + (i & i.wrapping_neg());
+            let parent = i + i.isolate_lowest_one();
             if parent <= blocks {
                 let value = self.tree[i];
                 self.tree[parent] += value;

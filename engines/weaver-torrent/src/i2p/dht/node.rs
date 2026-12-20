@@ -184,7 +184,7 @@ const COMMANDS: usize = 64;
 pub(crate) const GET_PEERS_QUERIES: usize = 22;
 pub(crate) const GET_PEERS_WAIT: Duration = Duration::from_secs(25);
 pub(crate) const GET_PEERS_TIME: Duration = Duration::from_secs(5 * 60);
-pub(crate) const FIND_NODE_QUERIES: usize = 8;
+pub(crate) const FIND_NODE_QUERIES: u32 = 8;
 pub(crate) const FIND_NODE_WAIT: Duration = Duration::from_secs(60);
 pub(crate) const QUERY_WAIT: Duration = Duration::from_secs(75);
 pub(crate) const ANNOUNCE_TO: usize = 4;
@@ -532,7 +532,7 @@ impl Walk {
     fn limits(&self) -> (usize, Duration) {
         match self.goal {
             Goal::Peers { .. } => (GET_PEERS_QUERIES, GET_PEERS_WAIT),
-            Goal::Explore => (FIND_NODE_QUERIES, FIND_NODE_WAIT),
+            Goal::Explore => (FIND_NODE_QUERIES as usize, FIND_NODE_WAIT),
         }
     }
 
@@ -865,7 +865,7 @@ impl Node {
         };
         self.exploring = true;
         // A walk asks at most 8, each given 60 s: no further end.
-        let ends = now + FIND_NODE_WAIT * FIND_NODE_QUERIES as u32;
+        let ends = now + FIND_NODE_WAIT * FIND_NODE_QUERIES;
         self.walk(Goal::Explore, target, ends, now);
     }
 
@@ -1151,7 +1151,9 @@ impl Node {
                 };
                 // The stored peers handed out start at a random one. At
                 // most 150 are held for a torrent.
-                let held = NonZeroU32::new(self.store.count(&info_hash) as u32);
+                let held = u32::try_from(self.store.count(&info_hash))
+                    .ok()
+                    .and_then(NonZeroU32::new);
                 let start = match held.map(|held| draw::below(&self.random, held)) {
                     None => 0,
                     Some(Ok(start)) => start as usize,

@@ -159,6 +159,9 @@ pub(crate) struct UdpTrackers {
     _stop: DropGuard,
 }
 
+/// The trackers asked, by host and port.
+type Trackers = HashMap<(Box<str>, u16), Arc<Tracker>>;
+
 struct Shared {
     leg: Arc<dyn I2pLeg>,
     // What transaction ids are drawn from.
@@ -169,7 +172,7 @@ struct Shared {
     pending: Mutex<HashMap<TransactionId, Waiter>>,
     // A place in `pending`, one per request, handed out in the order asked.
     places: tokio::sync::Semaphore,
-    trackers: Mutex<HashMap<(Box<str>, u16), Arc<Tracker>>>,
+    trackers: Mutex<Trackers>,
 }
 
 /// What a request's reply is handed: the reply, or the cause its port
@@ -541,8 +544,10 @@ fn read_announce(payload: &[u8]) -> Result<Answer, UdpFault> {
         return Err(UdpFault::Unparsed);
     };
     let peers = payload[20..]
-        .chunks_exact(32)
-        .map(|hash| <[u8; 32]>::try_from(hash).expect("32 bytes"))
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .copied()
         .take_while(|hash| *hash != [0; 32])
         .map(DestHash::new)
         .collect();

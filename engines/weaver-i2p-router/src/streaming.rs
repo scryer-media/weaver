@@ -198,10 +198,9 @@ impl Decoded {
 
 // What the decoding job leaves: the packet verified, or the frame that
 // takes the stream's stored key.
-enum Checked {
-    Verified(std::result::Result<wire::Received, wire::Error>),
-    NeedsKey(wire::Frame),
-}
+// `Continue` is the packet verified; `Break` is the frame that waits for
+// the key.
+type Checked = std::ops::ControlFlow<wire::Frame, std::result::Result<wire::Received, wire::Error>>;
 
 struct Flow {
     id: u32,
@@ -734,12 +733,12 @@ impl Streams {
                 let ids = (frame.from_port, frame.to_port);
                 let (send, remote) = (frame.send_id(), frame.receive_id());
                 let checked = if frame.needs_key() {
-                    Checked::NeedsKey(frame)
+                    Checked::Break(frame)
                 } else {
                     // Without a stored key `verify` skips only its owner
                     // check, which `identify` makes: the stream's key is
                     // its peer's.
-                    Checked::Verified(frame.verify(peer, local, None, seconds))
+                    Checked::Continue(frame.verify(peer, local, None, seconds))
                 };
                 Ok::<_, wire::Error>((ids.0, ids.1, send, remote, checked))
             })
@@ -750,8 +749,8 @@ impl Streams {
             .identify(peer, send, remote, from, to)?
             .map(|id| self.flows[&id].verifier.clone());
         let received = match checked {
-            Checked::Verified(received) => received?,
-            Checked::NeedsKey(frame) => {
+            Checked::Continue(received) => received?,
+            Checked::Break(frame) => {
                 self.workers
                     .run_wait(self.generation, VERIFY_SCRATCH, move || {
                         frame.verify(peer, local, known.as_ref(), seconds)

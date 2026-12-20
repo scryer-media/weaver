@@ -144,7 +144,7 @@ async fn lookups_run_at_once_then_on_the_wait_their_answer_sets() {
     let first = rig.next_ask().await;
     let waited = began.elapsed();
     assert!(
-        waited >= RETRY && waited <= RETRY + Duration::from_secs(RETRY_SPREAD),
+        waited >= RETRY && waited <= RETRY + Duration::from_secs(u64::from(RETRY_SPREAD)),
         "{waited:?}"
     );
     get_peers(&first, false);
@@ -338,7 +338,7 @@ async fn a_refused_bind_is_counted_by_its_cause_and_tried_again() {
     assert_eq!(rig.far.bound(), None);
     rig.far.refuse_binds(None);
     // No node answered: the next lookup runs within the retry's wait.
-    tokio::time::advance(RETRY + Duration::from_secs(RETRY_SPREAD)).await;
+    tokio::time::advance(RETRY + Duration::from_secs(u64::from(RETRY_SPREAD))).await;
     let node = rig.node().await;
     assert_eq!(rig.far.bound(), Some(node.port().get()));
     assert_eq!(rig.dht.counted().bind_failed.iter().sum::<u64>(), 1);

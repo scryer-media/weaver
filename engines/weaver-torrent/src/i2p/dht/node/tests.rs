@@ -207,7 +207,7 @@ async fn find_node_names_the_nearest_nodes_but_not_the_asker() {
         .map(|n| node_with_id(id(&[0x80 | n], n), 9000 + u16::from(n), n))
         .collect();
     for (n, peer) in peers.iter().enumerate() {
-        h.enter(peer, n as u8).await;
+        h.enter(peer, u8::try_from(n).unwrap()).await;
     }
     let target = id(&[0x83], 0);
     h.ask(&peers[0], tid(7), &Ask::FindNode { target: &target });
@@ -292,14 +292,14 @@ async fn replies_stop_when_their_budget_is_spent_and_resume_as_it_refills() {
         .map(|n| node_with_id(id(&[0x80 | n], n), 9000, n))
         .collect();
     for (n, asker) in askers.iter().enumerate() {
-        h.enter(asker, n as u8).await;
+        h.enter(asker, u8::try_from(n).unwrap()).await;
     }
     // Each reply names 7 nodes: some 450 bytes.
     let target = id(&[0x80], 0);
     let find = Ask::FindNode { target: &target };
     for round in 0..5 {
         for (n, asker) in askers.iter().enumerate() {
-            h.ask(asker, tid(10 + round * 8 + n as u8), &find);
+            h.ask(asker, tid(10 + round * 8 + u8::try_from(n).unwrap()), &find);
         }
     }
     let asked = 5 * askers.len() as u64;
@@ -318,7 +318,10 @@ async fn replies_stop_when_their_budget_is_spent_and_resume_as_it_refills() {
     assert!(answered > 0);
     assert!(h.node.stats().dropped(Dropped::Quota) > 0);
     // One reply may take the budget below zero, as in libtorrent.
-    assert!(bytes < DHT_UPLOAD_RATE_LIMIT as usize + 500, "{bytes}");
+    assert!(
+        bytes < usize::try_from(DHT_UPLOAD_RATE_LIMIT).unwrap() + 500,
+        "{bytes}"
+    );
 
     // A second later the budget holds 8000 bytes again.
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -679,7 +682,7 @@ async fn lookups_past_the_walks_wait_their_turn_in_order() {
         let peer = DestHash::new([0x30 + u8::try_from(n).unwrap(); 32]);
         h.answer(
             &a,
-            &decoded(&sent).tid.to_vec(),
+            decoded(&sent).tid,
             &Answer::Peers {
                 token: b"token-a!",
                 values: &[peer],
@@ -734,7 +737,7 @@ async fn a_lookup_whose_asker_went_leaves_the_queue() {
     let sent = first.unwrap();
     h.answer(
         &a,
-        &decoded(&sent).tid.to_vec(),
+        decoded(&sent).tid,
         &Answer::Peers {
             token: b"token-a!",
             values: &[DestHash::new([0x31; 32])],
@@ -796,7 +799,7 @@ async fn a_lookup_reads_what_its_torrent_holds_as_its_walk_begins() {
         token: b"token-a!",
         values: &[DestHash::new([0x31; 32])],
     };
-    h.answer(&a, &decoded(&first.unwrap()).tid.to_vec(), &peers);
+    h.answer(&a, decoded(&first.unwrap()).tid, &peers);
     let next = h.query_to(&a).await;
     let Body::Query { query, .. } = decoded(&next).body else {
         panic!("not a query");
@@ -808,7 +811,7 @@ async fn a_lookup_reads_what_its_torrent_holds_as_its_walk_begins() {
             noseed: true
         }
     );
-    h.answer(&a, &decoded(&next).tid.to_vec(), &peers);
+    h.answer(&a, decoded(&next).tid, &peers);
     let announce = h.far.next().await;
     assert_eq!(announce.protocol(), 18);
     let Body::Query { query, .. } = decoded(&announce).body else {

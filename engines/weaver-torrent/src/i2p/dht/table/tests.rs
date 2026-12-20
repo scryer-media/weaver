@@ -132,7 +132,7 @@ fn failed_nodes_are_forgotten_after_their_time_or_past_the_bound() {
     let mut table = RoutingTable::new(OWN);
     for n in 0..=FAILED_KEPT {
         let mut id = [0; ID_LEN];
-        id[10..12].copy_from_slice(&(n as u16).to_be_bytes());
+        id[10..12].copy_from_slice(&u16::try_from(n).unwrap().to_be_bytes());
         table.failed.add(NodeId::new(id), now);
     }
     assert_eq!(table.failed.ids.len(), FAILED_KEPT);

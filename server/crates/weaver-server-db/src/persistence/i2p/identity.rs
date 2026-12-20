@@ -114,7 +114,7 @@ impl SqlRouterStore {
     }
 
     pub(super) async fn write_identity(&self, id: &Identity) -> Result<(), StoreFault> {
-        Ok(self.durable_identity_write(SAVE, self.seal(id)?).await?)
+        self.durable_identity_write(SAVE, self.seal(id)?).await
     }
 
     fn seal(&self, id: &Identity) -> Result<Vec<Arg>, StoreFault> {

@@ -55,7 +55,7 @@ fn setup_with(random: Random) -> (Arc<FakeEndpoint>, FakeDatagrams, Arc<UdpTrack
 
 // A source that gives `ids` in turn, each as its four big-endian bytes.
 fn ids(ids: &[u32]) -> Random {
-    let ids = Mutex::new(ids.to_vec().into_iter());
+    let ids = Mutex::new(Vec::from(ids).into_iter());
     Arc::new(move |bytes: &mut [u8]| {
         let id = ids.lock().next().expect("an id is left");
         bytes.copy_from_slice(&id.to_be_bytes());

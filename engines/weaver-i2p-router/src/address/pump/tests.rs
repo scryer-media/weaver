@@ -291,7 +291,7 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
     let tables = f.pump.lookup_tables.bytes();
     assert_eq!(tables, f.pump.lookup_bytes(None));
     assert_eq!(held, limit * DIAL_BYTES + tables);
-    assert!(DIAL_BYTES <= 1024);
+    const { assert!(DIAL_BYTES <= 1024) };
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));
     assert!(f.port.out.try_recv().is_err());
     assert!(matches!(f.dial(peer).await.await, Ok(Err(Error::Busy))));

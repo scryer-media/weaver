@@ -2901,8 +2901,8 @@ async fn an_idle_stream_holds_its_own_state_and_nothing_up_front() {
     assert_eq!(two.1 - one.1, 2 * FIN_BYTES);
     // A destination reserves its entries only: its lookup and kept
     // leases are charged while they are held.
-    assert!(PEER_BYTES <= 1024);
-    assert!(IDLE_STREAM_BYTES <= 5 * 1024);
+    const { assert!(PEER_BYTES <= 1024) };
+    const { assert!(IDLE_STREAM_BYTES <= 5 * 1024) };
     drop((first, second));
 }
 
@@ -2965,7 +2965,7 @@ async fn an_incoming_syn_that_fails_after_its_slots_gives_them_back() {
         .a
         .open(&mut pair.env, pair.remote.clone(), 3211, 8080)
         .unwrap();
-    let syn = pair.a.output(&mut pair.env).await.unwrap().unwrap();
+    let syn = pair.a.output(&pair.env).await.unwrap().unwrap();
     let before = pair.budget.used(Class::Control);
     let fill = pair
         .budget

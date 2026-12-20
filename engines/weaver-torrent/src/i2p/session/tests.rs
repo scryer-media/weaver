@@ -155,7 +155,7 @@ impl I2pLeg for FakeLeg {
         }
         if self.prepares && !matches!(*self.controls.state.borrow(), SessionState::Up(_)) {
             self.controls
-                .up(100 + self.controls.listens.borrow().len() as u32);
+                .up(100 + u32::try_from(self.controls.listens.borrow().len()).unwrap());
         }
         Ok(Box::new(FakeListener {
             incoming: Arc::clone(&self.controls.incoming),

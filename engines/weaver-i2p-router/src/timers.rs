@@ -341,7 +341,7 @@ mod tests {
             Some((start + Duration::from_nanos(1000), 1000))
         );
         // New entries take the lowest free slots, so the top half frees.
-        let mut low = vec![None; 10];
+        let mut low = [None; 10];
         for (at, handle) in low.iter_mut().enumerate() {
             timers.set(handle, start, at as u64);
         }

@@ -251,7 +251,13 @@ impl Transport {
         let first = match result {
             Ok(built) => {
                 let timeout = self.rtt.timeout();
-                for (tag, secret, inbound, router) in built.queries {
+                for BuiltQuery {
+                    tag,
+                    secret,
+                    inbound,
+                    router,
+                } in built.queries
+                {
                     self.serial = self.serial.wrapping_add(1);
                     let until = now + timeout;
                     self.lookups.insert(
@@ -512,7 +518,7 @@ impl Transport {
                     let mut key = Zeroizing::new([0; 32]);
                     env.fill(&mut tag);
                     env.fill(&mut key[..]);
-                    let taken = queries.iter().any(|q: &(_, _, _, _)| q.0 == tag);
+                    let taken = queries.iter().any(|q: &BuiltQuery| q.tag == tag);
                     if taken || self.lookups.contains_key(&tag) {
                         continue;
                     }
@@ -564,7 +570,12 @@ impl Transport {
                 continue;
             };
             let pending = if let Some((tag, secret)) = pending {
-                queries.push((tag, secret, inbound, router));
+                queries.push(BuiltQuery {
+                    tag,
+                    secret,
+                    inbound,
+                    router,
+                });
                 Pending::Lookup(tag)
             } else {
                 let token = published.unwrap();
@@ -603,9 +614,18 @@ const fn query_bytes(len: usize) -> usize {
     len + size_of::<Outgoing>()
 }
 
+/// One query a turn built: its reply tag and key, the tunnel its reply
+/// comes in on, and the router asked.
+struct BuiltQuery {
+    tag: [u8; 8],
+    secret: Zeroizing<[u8; 32]>,
+    inbound: TunnelId,
+    router: RouterHash,
+}
+
 /// What one turn of a lookup or publication built.
 struct Built {
-    queries: Vec<([u8; 8], Zeroizing<[u8; 32]>, TunnelId, RouterHash)>,
+    queries: Vec<BuiltQuery>,
     tokens: Vec<(u32, TunnelId)>,
     packets: Vec<(RouterHash, usize, Outgoing)>,
 }

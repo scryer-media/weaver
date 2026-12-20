@@ -44,7 +44,7 @@ pub(crate) fn below(random: &Random, n: NonZeroU32) -> Result<u32, RandomFailed>
         let drawn = u64::from(u32::from_be_bytes(bytes));
         if drawn < width * n {
             // Below `n`, a `u32`.
-            return Ok((drawn / width) as u32);
+            return Ok(u32::try_from(drawn / width).expect("below a u32"));
         }
     }
 }
