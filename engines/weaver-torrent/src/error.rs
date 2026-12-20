@@ -53,14 +53,14 @@ pub enum Error {
     /// A step of making the connection, the dial or the TLS handshake on
     /// it, ran out of time.
     #[error("timeout {0}")]
-    ConnectTimeout(&'static str),
+    ConnectTimeout(ConnectStep),
     /// The TLS handshake of an SSL torrent's connection, part of the
     /// connect, failed.
     #[error("TLS handshake failed: {0:#}")]
     TlsConnect(#[source] std::io::Error),
     /// A step on the open connection ran out of time.
     #[error("timeout {0}")]
-    Timeout(&'static str),
+    Timeout(IoStep),
 
     #[error("peer disconnected while reading handshake")]
     PeerDisconnectedReadingHandshake,
@@ -142,6 +142,51 @@ pub enum Error {
 /// transport said: `TCP=connection refused uTP=connect timed out`.
 #[derive(Debug)]
 pub struct DialErrors(pub Vec<(crate::ConnectionKind, Error)>);
+
+/// A step of making a connection that ran out of time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectStep {
+    /// The dial, the stream's open over I2P included.
+    Connecting,
+    /// The TLS handshake of an SSL torrent's connection.
+    TlsHandshake,
+}
+
+impl std::fmt::Display for ConnectStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Connecting => "connecting",
+            Self::TlsHandshake => "TLS handshake",
+        })
+    }
+}
+
+/// A step on an open connection that ran out of time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoStep {
+    Reading,
+    Writing,
+    WritingHandshake,
+    /// The MSE handshake, from our offer to the peer's answer.
+    EncryptionHandshake,
+    WritingExtendedHandshake,
+    WritingBitfield,
+    WritingKeepalive,
+}
+
+impl std::fmt::Display for IoStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Reading => "reading",
+            Self::Writing => "writing",
+            Self::WritingHandshake => "writing handshake",
+            Self::EncryptionHandshake => "encryption handshake",
+            Self::WritingExtendedHandshake => "writing extended handshake",
+            Self::WritingBitfield => "writing bitfield",
+            Self::WritingKeepalive => "writing keepalive",
+        })
+    }
+}
 
 impl std::fmt::Display for DialErrors {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

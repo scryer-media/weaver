@@ -954,8 +954,11 @@ mod tests {
             (Some(Error::TorrentIsNotLive), "closed"),
             (Some(Error::PeerDisconnected), "peer_closed"),
             (Some(Error::PeerDisconnectedReadingHandshake), "peer_closed"),
-            (Some(Error::Timeout("reading")), "timeout"),
-            (Some(Error::ConnectTimeout("connecting")), "timeout"),
+            (Some(Error::Timeout(crate::IoStep::Reading)), "timeout"),
+            (
+                Some(Error::ConnectTimeout(crate::ConnectStep::Connecting)),
+                "timeout",
+            ),
             (Some(Error::TcpConnect(io())), "connect_failed"),
             (Some(Error::TcpDisabled), "not_allowed"),
             (Some(Error::Read(io())), "io"),

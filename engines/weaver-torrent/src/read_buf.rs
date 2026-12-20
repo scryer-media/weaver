@@ -22,7 +22,7 @@ use futures::TryFutureExt;
 use tokio::io::AsyncReadExt;
 
 /// How long a read or a write of a connection's socket may wait before the
-/// connection times out with [`Error::Timeout`] and the name it is given.
+/// connection times out with [`Error::Timeout`] and the step it is given.
 #[derive(Clone, Copy)]
 pub(crate) enum IoTimeout<'a> {
     /// A timer for each read or write.
@@ -49,13 +49,13 @@ pub(crate) enum IoWait {
 }
 
 impl IoWait {
-    /// The name [`Error::Timeout`] gives the wait.
-    pub(crate) const fn name(self) -> &'static str {
+    /// The step [`Error::Timeout`] gives the wait.
+    pub(crate) const fn step(self) -> crate::IoStep {
         match self {
-            Self::Reading => "reading",
-            Self::Writing => "writing",
-            Self::WritingExtendedHandshake => "writing extended handshake",
-            Self::WritingBitfield => "writing bitfield",
+            Self::Reading => crate::IoStep::Reading,
+            Self::Writing => crate::IoStep::Writing,
+            Self::WritingExtendedHandshake => crate::IoStep::WritingExtendedHandshake,
+            Self::WritingBitfield => crate::IoStep::WritingBitfield,
         }
     }
 
@@ -78,7 +78,7 @@ impl IoTimeout<'_> {
         io: impl std::future::Future<Output = Result<T>>,
     ) -> Result<T> {
         match self {
-            Self::Timer(timeout) => with_timeout(what.name(), timeout, io).await,
+            Self::Timer(timeout) => with_timeout(what.step(), timeout, io).await,
             Self::Watched(watch, timeout) => {
                 let mut io = std::pin::pin!(io);
                 let mut armed = None;
@@ -586,7 +586,7 @@ impl ReadBuf {
     ) -> Result<Handshake> {
         self.start = 0;
         self.len = 0;
-        with_timeout("reading", timeout, async {
+        with_timeout(crate::IoStep::Reading, timeout, async {
             loop {
                 let n = conn
                     .read(&mut self.buf[self.len..])

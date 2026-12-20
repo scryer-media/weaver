@@ -602,7 +602,7 @@ impl StreamConnector {
                         .reset(tokio::time::Instant::now() + connect_timeout),
                     () = &mut deadline => {
                         expired.store(true, Ordering::Relaxed);
-                        return Err(Error::ConnectTimeout("connecting"));
+                        return Err(Error::ConnectTimeout(crate::ConnectStep::Connecting));
                     }
                 }
             }
@@ -628,11 +628,11 @@ impl StreamConnector {
                 // `ssl_stream::async_connect`).
                 let (r, mut w) = tokio::time::timeout(rw_timeout, ssl.connect(r, w))
                     .await
-                    .map_err(|_| Error::ConnectTimeout("TLS handshake"))
+                    .map_err(|_| Error::ConnectTimeout(crate::ConnectStep::TlsHandshake))
                     .and_then(|tls| tls.map_err(Error::TlsConnect))
                     .inspect_err(|e| debug!(?to, "TLS handshake failed: {e:#}"))?;
                 with_timeout(
-                    "writing",
+                    crate::IoStep::Writing,
                     rw_timeout,
                     w.write_all(handshake).map_err(Error::WriteHandshake),
                 )
@@ -654,7 +654,7 @@ impl StreamConnector {
         if !encrypted {
             stats.plaintext(1);
             with_timeout(
-                "writing",
+                crate::IoStep::Writing,
                 rw_timeout,
                 w.write_all(handshake).map_err(Error::WriteHandshake),
             )
@@ -665,7 +665,7 @@ impl StreamConnector {
         stats.attempts(1);
         let mut unended = Unended(Some(stats));
         let offer = mse::outgoing_offer(policy);
-        let established = with_timeout("encryption handshake", rw_timeout, async {
+        let established = with_timeout(crate::IoStep::EncryptionHandshake, rw_timeout, async {
             Ok(mse::initiate(r, w, info_hash, offer, policy.prefers_rc4(), handshake).await?)
         })
         .await;
@@ -2008,7 +2008,7 @@ mod tests {
         let (silent, _held) = tokio::join!(handshake(Duration::from_secs(10)), dialed.recv());
         let silent = silent.err().unwrap();
         assert!(
-            matches!(silent, Error::Timeout("encryption handshake")),
+            matches!(silent, Error::Timeout(crate::IoStep::EncryptionHandshake)),
             "{silent:?}"
         );
         assert!(!silent.is_failure());

@@ -622,7 +622,7 @@ pub(crate) fn timeouts_made() -> usize {
 }
 
 pub(crate) async fn with_timeout<T>(
-    name: &'static str,
+    step: crate::IoStep,
     timeout_value: Duration,
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> crate::Result<T> {
@@ -630,7 +630,7 @@ pub(crate) async fn with_timeout<T>(
     TIMEOUTS_MADE.with(|made| made.set(made.get() + 1));
     match timeout(timeout_value, counted(fut)).await {
         Ok(v) => v,
-        Err(_) => Err(Error::Timeout(name)),
+        Err(_) => Err(Error::Timeout(step)),
     }
 }
 
@@ -1164,7 +1164,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let my_handshake = self.greeting(speaks_v2);
             let hlen = my_handshake.serialize_unchecked_len(&mut write_buf);
             with_timeout(
-                "writing handshake",
+                crate::IoStep::WritingHandshake,
                 self.options.handshake_timeout_over(incoming.kind),
                 incoming
                     .writer
@@ -2329,8 +2329,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_outgoing_handshake_unanswered_ends_at_the_handshake_timeout() {
         for (encryption, step) in [
-            (EncryptionPolicy::Disabled, "reading"),
-            (EncryptionPolicy::Require, "encryption handshake"),
+            (EncryptionPolicy::Disabled, crate::IoStep::Reading),
+            (
+                EncryptionPolicy::Require,
+                crate::IoStep::EncryptionHandshake,
+            ),
         ] {
             let (connection, _dialed) = connection(encryption).await;
             let (_tx, rx) = mpsc::unbounded_channel();
@@ -2393,7 +2396,10 @@ mod tests {
         let start = Instant::now();
         let result = connection.manage_peer_outgoing(rx).await;
         assert!(
-            matches!(result, Err(Error::ConnectTimeout("connecting"))),
+            matches!(
+                result,
+                Err(Error::ConnectTimeout(crate::ConnectStep::Connecting))
+            ),
             "{result:?}"
         );
         assert_eq!(start.elapsed(), DEFAULT_CONNECT_TIMEOUT);
@@ -2555,7 +2561,10 @@ mod tests {
                 }
                 assert!(!task.is_finished(), "closed before 120 s");
                 let ended = task.await.unwrap();
-                assert!(matches!(ended, Err(Error::Timeout("reading"))), "{ended:?}");
+                assert!(
+                    matches!(ended, Err(Error::Timeout(crate::IoStep::Reading))),
+                    "{ended:?}"
+                );
                 assert_eq!(start.elapsed(), Duration::from_secs(120));
                 continue;
             }
@@ -2585,7 +2594,7 @@ mod tests {
         let start = Instant::now();
         let result = connection.manage_peer_incoming(rx, incoming).await;
         assert!(
-            matches!(result, Err(Error::Timeout("writing handshake"))),
+            matches!(result, Err(Error::Timeout(crate::IoStep::WritingHandshake))),
             "{result:?}"
         );
         assert_eq!(start.elapsed(), DEFAULT_HANDSHAKE_TIMEOUT);
@@ -3461,7 +3470,9 @@ mod tests {
                 if let Some(result) = result {
                     let ended_as_expected = match ending {
                         Ending::PeerCloses => matches!(result, Err(Error::PeerDisconnected)),
-                        Ending::ReadTimesOut => matches!(result, Err(Error::Timeout("reading"))),
+                        Ending::ReadTimesOut => {
+                            matches!(result, Err(Error::Timeout(crate::IoStep::Reading)))
+                        }
                         Ending::WriteFails => matches!(result, Err(Error::Write(_))),
                         Ending::Disconnected => matches!(result, Err(Error::Disconnect)),
                         Ending::TorrentGone => matches!(result, Err(Error::TorrentIsNotLive)),

@@ -559,7 +559,10 @@ async fn a_read_that_waits_past_the_timeout_ends_the_connection_on_the_next_tick
             tokio::time::Instant::now() - waiting_from
         );
     };
-    assert!(matches!(ended, Err(Error::Timeout("reading"))), "{ended:?}");
+    assert!(
+        matches!(ended, Err(Error::Timeout(crate::IoStep::Reading))),
+        "{ended:?}"
+    );
     drop(theirs);
 }
 
@@ -883,6 +886,9 @@ async fn a_write_that_waits_past_the_timeout_ends_the_connection_on_the_next_tic
             waits(&handler)
         );
     };
-    assert!(matches!(ended, Err(Error::Timeout("writing"))), "{ended:?}");
+    assert!(
+        matches!(ended, Err(Error::Timeout(crate::IoStep::Writing))),
+        "{ended:?}"
+    );
     drop(theirs);
 }

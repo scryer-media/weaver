@@ -102,7 +102,7 @@ mod v2_hashes;
 mod vectored_traits;
 mod webtorrent;
 
-pub use error::{DialErrors, Error, Result};
+pub use error::{ConnectStep, DialErrors, Error, IoStep, Result};
 
 pub use crate::core::spawn_utils::spawn as librqbit_spawn;
 pub use crate::tracker::{

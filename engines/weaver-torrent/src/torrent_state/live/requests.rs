@@ -262,8 +262,8 @@ impl PeerHandler {
     /// The connection's second tick (libtorrent
     /// `peer_connection::second_tick`), from its start:
     /// - a read or a write that waits past the connection's read and write
-    ///   timeout ends it with [`Error::Timeout`] and the name its timeout
-    ///   had (`"reading"`, `"writing"`, ...);
+    ///   timeout ends it with [`Error::Timeout`] and the step its timeout
+    ///   had ([`IoStep::Reading`](crate::IoStep::Reading), ...);
     ///
     /// and from the peer's first message on:
     /// - the connection ends, with no fault of the peer's, once it is idle
@@ -285,7 +285,7 @@ impl PeerHandler {
             tick.tick().await;
             let now = tokio::time::Instant::now();
             if let Some(what) = self.reads.overdue(now).or_else(|| self.writes.overdue(now)) {
-                return Err(Error::Timeout(what.name()));
+                return Err(Error::Timeout(what.step()));
             }
             if !known {
                 known = self

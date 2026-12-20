@@ -90,8 +90,8 @@ async fn taken(endpoint: &FakeEndpoint) -> (BoxAsyncReadVectored, BoxAsyncWrite)
 #[tokio::test(start_paused = true)]
 async fn an_i2p_handshake_unanswered_ends_at_four_times_the_handshake_timeout() {
     for (encryption, step) in [
-        (EncryptionPolicy::Disabled, "reading"),
-        (EncryptionPolicy::Require, "reading"),
+        (EncryptionPolicy::Disabled, crate::IoStep::Reading),
+        (EncryptionPolicy::Require, crate::IoStep::Reading),
     ] {
         let (a, b) = FakeI2p::pair();
         let connection = over_i2p(&a, &b, encryption).await;
@@ -124,7 +124,10 @@ async fn an_i2p_connect_is_given_the_lookup_bound_beyond_the_connect_timeout() {
     let start = Instant::now();
     let result = connection.manage_peer_outgoing(rx).await;
     assert!(
-        matches!(result, Err(Error::ConnectTimeout("connecting"))),
+        matches!(
+            result,
+            Err(Error::ConnectTimeout(crate::ConnectStep::Connecting))
+        ),
         "{result:?}"
     );
     assert_eq!(
@@ -157,7 +160,10 @@ async fn a_silent_i2p_peer_is_dropped_at_four_times_the_peer_timeout() {
         while read.read(&mut sink).await.is_ok_and(|n| n > 0) {}
     });
     let ended = task.await.unwrap();
-    assert!(matches!(ended, Err(Error::Timeout("reading"))), "{ended:?}");
+    assert!(
+        matches!(ended, Err(Error::Timeout(crate::IoStep::Reading))),
+        "{ended:?}"
+    );
     assert_eq!(start.elapsed(), DEFAULT_READ_WRITE_TIMEOUT * 4);
     drain.abort();
 }
