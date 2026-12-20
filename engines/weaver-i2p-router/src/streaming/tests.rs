@@ -13,6 +13,7 @@ use crate::{
 };
 use weaver_i2p_proto::streaming::Nacks;
 
+mod i2pd;
 mod termination;
 
 // A report's NACKs, listed as a peer's packet lists them.
