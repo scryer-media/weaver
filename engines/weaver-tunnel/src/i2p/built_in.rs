@@ -521,10 +521,12 @@ impl I2pLeg for BuiltInLeg {
 
 impl BuiltInLeg {
     /// What a session on the built-in router does beyond streams: it sends
-    /// repliable datagrams and takes raw ones (proposal 160).
+    /// Datagram1, Datagram2 and Datagram3 (proposal 160) and raw datagrams,
+    /// and takes raw ones and Datagram1.
     pub const CAPABILITIES: Capabilities = Capabilities {
         datagrams: DatagramKinds::NONE
             .with(DatagramKind::Raw)
+            .with(DatagramKind::Datagram1)
             .with(DatagramKind::Datagram2)
             .with(DatagramKind::Datagram3),
     };

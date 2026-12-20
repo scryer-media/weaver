@@ -286,6 +286,11 @@ async fn a_datagram_port_takes_only_kinds_the_router_receives() {
     let network = Network::new();
     let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
     leg.prepare().await.unwrap();
+    assert!(
+        I2pLeg::capabilities(&leg)
+            .datagrams
+            .has(DatagramKind::Datagram1)
+    );
     let signed = DatagramKinds::NONE.with(DatagramKind::Datagram1);
     let _queries = I2pLeg::bind_datagrams(&leg, 6881, signed).await.unwrap();
     let _replies = I2pLeg::bind_datagrams(&leg, 6882, RAW).await.unwrap();
