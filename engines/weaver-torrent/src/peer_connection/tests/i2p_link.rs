@@ -110,11 +110,13 @@ async fn an_i2p_handshake_unanswered_ends_at_four_times_the_handshake_timeout() 
     }
 }
 
-// libtorrent 2.0.15 gives a connect over I2P 20 s beyond the connect
-// timeout (src/peer_connection.cpp:4936-4938); TCP keeps the configured
-// one (`a_connect_unanswered_is_given_up_at_the_connect_timeout`).
+// The lookup of the peer's lease set may take its whole bound before the
+// stream opens, so a connect over I2P is given that bound beyond the
+// connect timeout (libtorrent 2.0.15 gives 20 s,
+// src/peer_connection.cpp:4936-4938); TCP keeps the configured one
+// (`a_connect_unanswered_is_given_up_at_the_connect_timeout`).
 #[tokio::test(start_paused = true)]
-async fn an_i2p_connect_is_given_twenty_seconds_more() {
+async fn an_i2p_connect_is_given_the_lookup_bound_beyond_the_connect_timeout() {
     let (a, b) = FakeI2p::pair();
     a.set_delay(Duration::from_secs(3600));
     let connection = over_i2p(&a, &b, EncryptionPolicy::Disabled).await;
@@ -127,7 +129,7 @@ async fn an_i2p_connect_is_given_twenty_seconds_more() {
     );
     assert_eq!(
         start.elapsed(),
-        DEFAULT_CONNECT_TIMEOUT + Duration::from_secs(20)
+        DEFAULT_CONNECT_TIMEOUT + weaver_i2p_proto::session::LOOKUP_BOUND
     );
 }
 
