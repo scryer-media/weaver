@@ -274,7 +274,7 @@ struct Segment {
 pub(super) const RECEIVE_OVERHEAD: usize = size_of::<Segment>() + size_of::<Charge>() + 64;
 
 /// Bytes of one reserve slot: the largest packet a stream retains.
-const PACKET_BYTES: usize = super::wire::MAX_PACKET + RECEIVE_OVERHEAD;
+pub(super) const PACKET_BYTES: usize = super::wire::MAX_PACKET + RECEIVE_OVERHEAD;
 /// Reserve slots per address.
 pub(super) const RESERVE_SLOTS: usize = 8;
 
@@ -282,12 +282,17 @@ pub(super) const RESERVE_SLOTS: usize = 8;
 /// refuses them, so a reader waiting on one stream is not starved by
 /// unread data on the others. Each slot is one packet's charge, free while
 /// only the reserve holds it; a stream holds at most one until its reader
-/// takes that packet. Charged with the address's own state, so the
-/// Streams class holds only what streams hold.
+/// takes that packet. Charged to Control when the address's first stream
+/// joins and given back when its last leaves, so the Streams class holds
+/// only what streams hold.
 #[derive(Default)]
 pub(super) struct Reserve(Box<[Arc<Charge>]>);
 
 impl Reserve {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn new(budget: &Budget) -> Result<Self> {
         (0..RESERVE_SLOTS)
             .map(|_| Ok(Arc::new(budget.charge(Class::Control, PACKET_BYTES)?)))

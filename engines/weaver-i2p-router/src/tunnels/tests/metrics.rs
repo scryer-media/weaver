@@ -223,6 +223,8 @@ fn immediate_failures_cancel_and_both_expiry_paths_count_once() {
     start(&mut pool, &mut link).unwrap();
     let late = link.reply(0);
     assert_eq!(pool.snapshot().pending, 2);
+    // The reply and tag tables are charged with the pending builds.
+    assert!(pool.indices.bytes() > 0);
     assert!(matches!(
         pool.finish(&env, &link, None, &msg(&old)),
         Err(Error::Unknown)
@@ -235,6 +237,7 @@ fn immediate_failures_cancel_and_both_expiry_paths_count_once() {
     pool.expire(env.now());
     pool.expire(env.now());
     assert_eq!(pool.next_expiry(), None);
+    assert_eq!(pool.indices.bytes(), 0);
     assert_eq!(pool.budget.used(Class::Control), baseline);
     assert_eq!(
         pool.snapshot(),

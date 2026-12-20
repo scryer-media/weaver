@@ -48,6 +48,12 @@ const G: [u8; 128] = [
     0xb3, 0xdb, 0xb1, 0x4a, 0x90, 0x5e, 0x7b, 0x2b, 0x3e, 0x93, 0xbe, 0x47, 0x08, 0xcb, 0xcc, 0x82,
 ];
 
+/// Heap a DSA check holds at most. Its integers are at most 2048 bits
+/// (256 bytes): `dsa` 0.7's `verify_prehashed` holds fewer than 32 of them
+/// at once, beside two exponent windows of sixteen 1024-bit values. Counted
+/// from that source; an Ed25519 check holds none.
+pub const DSA_SCRATCH: usize = 32 * 256 + 2 * 16 * 128;
+
 /// Verify a legacy destination signature, encoded as two fixed-width integers.
 /// Expensive. Run this on the bounded verification workers.
 pub fn dsa_sha1(

@@ -1052,7 +1052,7 @@ metric_families! {
     I2P_GARLIC_ESTABLISH_DURATION = ("weaver_i2p_router_garlic_session_establish_duration_seconds", Histogram, ["router", "by"],
         "Time from a garlic session's first handshake message to its establishment, by which side began it.");
     I2P_GARLIC_EVENTS = ("weaver_i2p_router_garlic_session_events_total", Counter, ["router", "event"],
-        "I2P garlic session restarts after silence, exhausted tag windows, terminations, displacements, and expiries by phase.");
+        "I2P garlic session restarts after silence, early restarts of stalled sessions by cause, exhausted tag windows, terminations, displacements, and expiries by phase.");
     I2P_LEASE_SET_PUBLICATIONS = ("weaver_i2p_router_lease_set_publications_total", Counter, ["router", "trigger"],
         "I2P lease set stores sent to floodfills, by what caused them.");
     I2P_LEASE_SET_CONFIRM_DURATION = ("weaver_i2p_router_lease_set_confirm_duration_seconds", Histogram, ["router"],

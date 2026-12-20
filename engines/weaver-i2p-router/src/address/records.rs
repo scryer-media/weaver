@@ -89,6 +89,13 @@ pub(super) struct Validated {
     _wire: Charge,
 }
 
+/// What checking a lease set of `len` wire bytes holds on its worker: its
+/// signed bytes, copied once behind their type byte, and the signature
+/// arithmetic. The row it keeps is charged with its wire bytes.
+pub(crate) const fn verify_scratch(len: usize) -> usize {
+    1 + len + weaver_i2p_proto::signature::DSA_SCRATCH
+}
+
 impl Validated {
     pub fn verify(
         target: DestHash,

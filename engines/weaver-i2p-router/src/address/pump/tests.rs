@@ -1379,6 +1379,8 @@ async fn an_address_that_grew_and_went_quiet_holds_its_idle_bytes_again() {
         f.pump.streams.abandon(id);
     }
     drop(open);
+    // The resets go out, and with the last the transient slots go back.
+    while f.pump.next_stream().await.unwrap().is_some() {}
     f.pump.finish();
     f.sim.advance(Duration::from_secs(3600));
     let now = f.pump.env.as_ref().unwrap().now();

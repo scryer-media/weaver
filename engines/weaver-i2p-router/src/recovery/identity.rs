@@ -19,7 +19,7 @@ use super::{Error, Result};
 use crate::{Env, Identity, NETWORK, ROUTER_INFO_MAX, RouteKey, UnixSeconds, tcp::record::I2P};
 
 const FORMAT: u32 = 1;
-const KEYS: usize = 128;
+pub(super) const KEYS: usize = 128;
 
 pub(super) fn prepare(
     saved: Option<Identity>,

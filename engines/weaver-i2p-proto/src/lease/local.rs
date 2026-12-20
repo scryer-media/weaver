@@ -5,12 +5,15 @@ use super::{Error, Key, Lease, MAX_LEASES, MAX_LIFETIME, TYPE, UNPUBLISHED};
 use crate::record::{Destination, SigningKey};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
+/// A local destination's length: padding, signing key and key certificate.
+pub const DESTINATION_BYTES: usize = 391;
+
 /// Build a stable address from its signing seed and persistent random padding.
 /// The destination encryption slot is unused, as in the Java key certificate.
 /// The actual X25519 keys belong to the signed LeaseSet2.
-pub fn destination(seed: &[u8; 32], padding: &[u8; 352]) -> Result<[u8; 391], Error> {
+pub fn destination(seed: &[u8; 32], padding: &[u8; 352]) -> Result<[u8; DESTINATION_BYTES], Error> {
     let key = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| Error::Signature)?;
-    let mut wire = [0; 391];
+    let mut wire = [0; DESTINATION_BYTES];
     wire[..352].copy_from_slice(padding);
     wire[352..384].copy_from_slice(key.public_key().as_ref());
     wire[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);

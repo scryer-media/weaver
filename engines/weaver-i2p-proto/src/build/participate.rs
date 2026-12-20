@@ -21,6 +21,8 @@ use zeroize::Zeroizing;
 
 const MINUTE: u64 = 60_000;
 const MAX_WRAPPED: usize = MAX * records::LONG + 1024;
+/// The largest build record a request is decrypted from.
+pub const MAX_RECORD: usize = records::LONG;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {

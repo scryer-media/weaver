@@ -149,6 +149,9 @@ impl Handoff {
 }
 type Segments = std::vec::IntoIter<Segment>;
 const CRYPTO_SCRATCH: usize = crate::budget::WORKER_SCRATCH;
+// What starting an address holds on its worker beyond what the session
+// and stream tables charge: its new destination, built and then copied.
+const START_SCRATCH: usize = 2 * weaver_i2p_proto::lease::DESTINATION_BYTES;
 // What the pump holds from its start: the first block each mailbox
 // allocates when it is made, and the empty offer. A sealed packet waiting
 // for Links, the offers the transport publishes and the driver's per-hop
@@ -352,7 +355,7 @@ impl<E: Env + Sync> Pump<E> {
         };
         let work = workers.clone();
         let mut owner = open.endpoint.owner.clone();
-        let job = workers.run_wait(generation, 16384, move || {
+        let job = workers.run_wait(generation, START_SCRATCH, move || {
             // The address claims its share before the stream table is
             // sized from it.
             let crypto = Crypto::new(Keys::generate(&mut env)?, budget.clone())?;

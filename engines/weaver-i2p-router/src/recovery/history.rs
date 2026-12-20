@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{Delta, HistoryBytes, RouterHash, StoredHistory, UnixSeconds};
+use crate::{
+    Delta, HistoryBytes, RouterHash, StoredHistory, UnixSeconds,
+    budget::{Budget, Class, Shrink, Storage, grown_table, ordered_bytes, table_bytes},
+};
 use weaver_i2p_proto::build;
 
 pub(crate) const LIMIT: usize = 2600;
@@ -258,12 +261,34 @@ fn seconds(now: UnixSeconds) -> u32 {
     now.0.min(u64::from(u32::MAX)) as u32
 }
 
+/// What the history's sets hold at most beyond each slot's [`Entry`]
+/// (which the directory's row holds): `profiles` in the age order and the
+/// dirty set (a subset of them), `leaves` in the leave order, a leave
+/// table of `declined` capacity, and `tombstones` owed to the store. Each
+/// profile holds room for the tombstone it leaves, so forgetting one never
+/// needs more.
+const fn sets_bytes(profiles: usize, leaves: usize, declined: usize, tombstones: usize) -> usize {
+    ordered_bytes::<(u32, u32)>(profiles)
+        + ordered_bytes::<u32>(profiles)
+        + ordered_bytes::<(Instant, u32)>(leaves)
+        + table_bytes::<(u32, Declined)>(declined)
+        + ordered_bytes::<RouterHash>(profiles + tombstones)
+}
+
+/// The most the history's sets hold: [`LIMIT`] profiles, each on leave and
+/// each leaving a tombstone. Sizing only; the history charges what it
+/// holds as it grows.
+pub(crate) const MAX_BYTES: usize = sets_bytes(LIMIT, LIMIT, grown_table(LIMIT), 0);
+
 /// The profiles of a directory's routers, one per slot. A router's profile
 /// leaves with it: removing the router forgets it, and a row the store
 /// holds for it is deleted at the next checkpoint. At most [`LIMIT`] slots
 /// hold one, the least recently used leaving first.
 #[derive(Default)]
 pub(crate) struct History {
+    // None: nothing is charged (a test's history).
+    budget: Option<Budget>,
+    charge: Storage,
     entries: Vec<Entry>,
     // (used, slot) of every slot with a profile.
     oldest: BTreeSet<(u32, u32)>,
@@ -275,6 +300,60 @@ pub(crate) struct History {
 }
 
 impl History {
+    /// An empty history that charges its profiles and tombstones to
+    /// `budget`'s Control class as they are created.
+    pub fn charged(budget: Budget) -> Self {
+        Self {
+            budget: Some(budget),
+            ..Self::default()
+        }
+    }
+
+    // What the sets hold with `grow` more of each kind.
+    fn want(&self, grow: Grow) -> usize {
+        let leaves = self.leaves.len() + grow.leaves;
+        let declined = if self.declined.len() + grow.leaves > self.declined.capacity() {
+            grown_table(self.declined.capacity())
+        } else {
+            self.declined.capacity()
+        };
+        sets_bytes(
+            self.oldest.len() + grow.profiles,
+            leaves,
+            declined,
+            self.removed.len() + grow.tombstones,
+        )
+    }
+
+    // Charges what `grow` adds before it is added.
+    fn room(&mut self, grow: Grow) -> bool {
+        let want = self.want(grow);
+        match &self.budget {
+            None => true,
+            Some(budget) => {
+                want <= self.charge.bytes()
+                    || self.charge.settle(budget, Class::Control, want).is_ok()
+            }
+        }
+    }
+
+    /// Gives back what profiles, leaves and tombstones that went held.
+    pub fn settle(&mut self) {
+        self.declined.shrink();
+        let want = self.want(Grow::default());
+        if let Some(budget) = &self.budget
+            && want < self.charge.bytes()
+        {
+            let _ = self.charge.settle(budget, Class::Control, want);
+        }
+    }
+
+    /// The Control bytes held for profiles and tombstones.
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        self.charge.bytes()
+    }
+
     fn entry(&self, slot: u32) -> Option<&Entry> {
         self.entries.get(slot as usize).filter(|e| e.present())
     }
@@ -308,9 +387,9 @@ impl History {
     /// A refusal of `class` by a router with a profile: selection leaves it
     /// out until the refusal's leave runs out. Each refusal before the next
     /// accepted build lengthens the leave. False when the router has no
-    /// profile, and so goes on no leave.
+    /// profile, or Control cannot hold its leave, and so goes on no leave.
     pub fn decline(&mut self, slot: u32, at: Instant, class: Decline) -> bool {
-        if self.entry(slot).is_none() {
+        if self.entry(slot).is_none() || !self.room(Grow::LEAVE) {
             return false;
         }
         let streak = match self.declined.get(&slot) {
@@ -323,6 +402,7 @@ impl History {
         let until = at + class.leave(streak);
         self.declined.insert(slot, Declined { streak, until });
         self.leaves.insert((until, slot));
+        self.settle();
         true
     }
 
@@ -332,6 +412,7 @@ impl History {
         while self.leaves.first().is_some_and(|&(until, _)| until <= at) {
             self.leaves.pop_first();
         }
+        self.settle();
     }
 
     /// Routers on leave as of the last [`Self::end_leaves`].
@@ -341,7 +422,13 @@ impl History {
 
     /// A stored row for the router in `slot`. False when the row is
     /// unreadable or out of date; it is deleted at the next checkpoint.
+    /// False too when Control cannot hold its profile or tombstone: the row
+    /// is left in the store and read again at the next start.
     pub fn restore(&mut self, slot: u32, row: StoredHistory, now: UnixSeconds) -> bool {
+        // A profile, or a tombstone in its place.
+        if !self.room(Grow::PROFILE) {
+            return false;
+        }
         if row.format_version == FORMAT
             && row.last_used_at <= now
             && row.last_used_at.0 >= now.0.saturating_sub(AGE)
@@ -356,16 +443,24 @@ impl History {
                 flags: PRESENT | STORED,
             };
             self.oldest.insert((used, slot));
+            self.settle();
             true
         } else {
             self.removed.insert(row.hash);
+            self.settle();
             false
         }
     }
 
-    pub fn observe(&mut self, slot: u32, now: UnixSeconds, outcome: Outcome) {
+    /// Records one build result for the router in `slot`. A router with no
+    /// profile gets one only when Control can hold it; otherwise the result
+    /// is not recorded and false is returned.
+    pub fn observe(&mut self, slot: u32, now: UnixSeconds, outcome: Outcome) -> bool {
         let now = seconds(now);
         let old = self.entry(slot).copied();
+        if old.is_none() && !self.room(Grow::PROFILE) {
+            return false;
+        }
         if let Some(old) = old {
             self.oldest.remove(&(old.used, slot));
         }
@@ -409,12 +504,17 @@ impl History {
         }
         self.oldest.insert((used, slot));
         self.dirty.insert(slot);
+        self.settle();
+        true
     }
 
     /// A stored row for a router no slot holds: it is deleted at the next
-    /// checkpoint.
+    /// checkpoint, when Control can hold its tombstone; otherwise it stays
+    /// in the store and is read again at the next start.
     pub fn forget_row(&mut self, hash: RouterHash) {
-        self.removed.insert(hash);
+        if !self.removed.contains(&hash) && self.room(Grow::TOMBSTONE) {
+            self.removed.insert(hash);
+        }
     }
 
     /// Forgets the profiles past [`AGE`] or past [`LIMIT`], least recently
@@ -444,6 +544,7 @@ impl History {
         {
             self.removed.insert(hash);
         }
+        self.settle();
     }
 
     // Clears the slot's profile and leave, without a tombstone.
@@ -519,6 +620,7 @@ impl History {
         }
         self.dirty.clear();
         self.removed.clear();
+        self.settle();
     }
 
     /// `written` are the slots still holding a router whose row was not
@@ -531,8 +633,40 @@ impl History {
                 self.dirty.insert(slot);
             }
         }
-        self.removed.extend(removed);
+        // A tombstone Control cannot hold again stays in the store, and is
+        // read again at the next start.
+        for hash in removed {
+            if !self.removed.contains(&hash) && self.room(Grow::TOMBSTONE) {
+                self.removed.insert(hash);
+            }
+        }
     }
+}
+
+/// What one change adds to the history's sets.
+#[derive(Clone, Copy, Default)]
+struct Grow {
+    profiles: usize,
+    leaves: usize,
+    tombstones: usize,
+}
+
+impl Grow {
+    const PROFILE: Self = Self {
+        profiles: 1,
+        leaves: 0,
+        tombstones: 0,
+    };
+    const LEAVE: Self = Self {
+        profiles: 0,
+        leaves: 1,
+        tombstones: 0,
+    };
+    const TOMBSTONE: Self = Self {
+        profiles: 0,
+        leaves: 0,
+        tombstones: 1,
+    };
 }
 
 // Set only on a carried entry: its change was not yet saved.
@@ -598,6 +732,44 @@ mod tests {
             let slots: Vec<_> = written.iter().filter_map(|h| self.slot(h)).collect();
             self.history.retry(slots, removed)
         }
+    }
+
+    #[test]
+    fn profiles_are_charged_as_they_are_made_and_tombstones_need_no_more() {
+        let budget = Budget::new(64).unwrap();
+        let base = budget.used(Class::Control);
+        let mut history = Rows {
+            history: History::charged(budget.clone()),
+            hashes: Vec::new(),
+        };
+        assert_eq!(history.history.bytes(), 0);
+        let now = UnixSeconds(1_000);
+        let [kept, refused] = [1, 2].map(|n| RouterHash::new([n; 32]));
+        history.observe(kept, now, Outcome::Built { ms: 1 });
+        let one = history.history.bytes();
+        assert!(one > 0);
+        assert_eq!(budget.used(Class::Control), base + one);
+        // Stored, then forgotten: its tombstone fits in what it held.
+        history.changes(&mut Delta::default());
+        history.saved();
+        history.expire(UnixSeconds(now.0 + AGE + 1));
+        assert!(history.get(&kept, now).is_none());
+        assert!((1..=one).contains(&history.history.bytes()));
+        history.changes(&mut Delta::default());
+        history.saved();
+        assert_eq!(history.history.bytes(), 0);
+        assert_eq!(budget.used(Class::Control), base);
+        // A profile Control cannot hold is not made, and nothing is held.
+        let all = budget
+            .charge(Class::Control, budget.free(Class::Control))
+            .unwrap();
+        let slot = history.open(refused);
+        assert!(!history.history.observe(slot, now, Outcome::Built { ms: 1 }));
+        assert!(history.get(&refused, now).is_none());
+        assert_eq!(history.history.bytes(), 0);
+        drop(all);
+        assert!(history.history.observe(slot, now, Outcome::Built { ms: 1 }));
+        assert_eq!(history.history.bytes(), one);
     }
 
     #[test]

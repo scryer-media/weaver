@@ -795,10 +795,19 @@ impl Records {
             Class::Directory,
             reserved * (ROUTER_INFO_MAX + 32 + ROW_BYTES),
         )?;
+        // Only the router's own directory keeps profiles, and recovery's
+        // share of its rows, the reseed's from the start.
+        let (history, recovery_rows) = match owner {
+            None => (
+                History::charged(budget.clone()),
+                Some(budget.charge(Class::Control, reserved * crate::recovery::ROUTER_BYTES)?),
+            ),
+            Some(_) => (History::default(), None),
+        };
         Ok(Self {
             _indices: indices,
             rows: None,
-            recovery_rows: None,
+            recovery_rows,
             budget,
             limit,
             reserved,
@@ -827,7 +836,7 @@ impl Records {
             admissions: 0,
             started_ms: None,
             window: Window::default(),
-            history: History::default(),
+            history,
         })
     }
 
@@ -836,8 +845,8 @@ impl Records {
     }
 
     /// Charge the row a new router takes, unless a freed slot holds it.
-    /// The reseed's rows are charged from the start, and recovery holds
-    /// its share of the first MIN_KNOWN rows itself.
+    /// The reseed's rows, and recovery's share of them, are charged from
+    /// the start.
     fn room_for_row(&mut self) -> std::result::Result<(), crate::budget::Error> {
         let need = self.columns.hash.len() + 1;
         let have = self.reserved + self.rows.as_ref().map_or(0, Charge::bytes) / ROW_BYTES;
@@ -849,14 +858,12 @@ impl Records {
         } else {
             0
         };
-        let covered = crate::driver::MIN_KNOWN
-            + self
-                .recovery_rows
-                .as_ref()
-                .map_or(0, |c| c.bytes() / per_router.max(1));
+        let covered = self
+            .recovery_rows
+            .as_ref()
+            .map_or(0, |c| c.bytes() / per_router.max(1));
         let take = |rows: usize| -> std::result::Result<(Charge, Charge), crate::budget::Error> {
-            // Recovery's share is charged only once the rows pass what it
-            // covers itself.
+            // Recovery's share follows the rows charged.
             let beyond = if need > covered {
                 (have + rows).saturating_sub(covered)
             } else {
@@ -1407,8 +1414,7 @@ impl Records {
             drop(rows.take((charged - keep) * ROW_BYTES));
         }
         if let Some(recovery) = &mut self.recovery_rows {
-            let want = (self.reserved + keep).saturating_sub(crate::driver::MIN_KNOWN)
-                * crate::recovery::ROUTER_BYTES;
+            let want = (self.reserved + keep) * crate::recovery::ROUTER_BYTES;
             if recovery.bytes() > want {
                 drop(recovery.take(recovery.bytes() - want));
             }

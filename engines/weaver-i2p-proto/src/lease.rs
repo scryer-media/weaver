@@ -11,7 +11,7 @@ mod local;
 
 pub use database::{LookupReply, Reply, decode_store, lookup, store};
 pub use garlic::{Lookup, open_reply, wrap};
-pub use local::{Local, destination};
+pub use local::{DESTINATION_BYTES, Local, destination};
 
 use crate::noise::MlKem;
 use crate::record::{Destination, SigningKey};
