@@ -547,6 +547,35 @@ fn soap_error_code(body: &str) -> Option<u32> {
     xml_element_text(body, "errorCode")?.parse().ok()
 }
 
+/// How a gateway refused a port mapping action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refused {
+    /// A SOAP fault with this UPnP error code.
+    Upnp(u32),
+    /// An HTTP error status with no SOAP fault.
+    Http(StatusCode),
+}
+
+impl Refused {
+    /// The gateway's refusal in `status` and `body`, if it refused.
+    fn of(status: StatusCode, body: &str) -> Option<Self> {
+        match soap_error_code(body) {
+            Some(code) => Some(Self::Upnp(code)),
+            None if !status.is_success() => Some(Self::Http(status)),
+            None => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Upnp(code) => write!(f, "UPnP error {code}"),
+            Self::Http(status) => write!(f, "HTTP {status}"),
+        }
+    }
+}
+
 pub struct UpnpPortForwarderOptions {
     /// libtorrent `upnp_lease_duration`.
     pub lease_duration: Duration,
@@ -860,26 +889,22 @@ impl UpnpPortForwarder {
                     return Err(e);
                 }
             };
-            match soap_error_code(&body) {
+            match Refused::of(status, &body) {
                 // The gateway takes only permanent leases.
-                Some(725) => {
+                Some(Refused::Upnp(725)) => {
                     gateway.use_lease_duration = false;
                     mapping.failcount += 1;
                 }
                 // Another client holds the external port (some gateways say
                 // 501 for it): ask for a random one.
-                Some(718 | 501) if mapping.failcount < MAX_PORT_CONFLICTS => {
+                Some(Refused::Upnp(718 | 501)) if mapping.failcount < MAX_PORT_CONFLICTS => {
                     use rand::RngExt;
                     mapping.external_port =
                         40000 + crate::random::system().random_range(0..10000u16);
                     mapping.failcount += 1;
                 }
-                Some(code) => {
-                    self.report(reports, gateway, mapping, Err(format!("UPnP error {code}")));
-                    return Ok(());
-                }
-                None if !status.is_success() => {
-                    self.report(reports, gateway, mapping, Err(format!("HTTP {status}")));
+                Some(refused) => {
+                    self.report(reports, gateway, mapping, Err(refused.to_string()));
                     return Ok(());
                 }
                 None => {
@@ -940,11 +965,7 @@ impl UpnpPortForwarder {
                 mapping.request.protocol.upnp_name(),
             );
             let error = match self.soap(gateway, "DeletePortMapping", &arguments).await {
-                Ok((status, body)) => match soap_error_code(&body) {
-                    Some(code) => Some(format!("UPnP error {code}")),
-                    None if !status.is_success() => Some(format!("HTTP {status}")),
-                    None => None,
-                },
+                Ok((status, body)) => Refused::of(status, &body).map(|refused| refused.to_string()),
                 Err(e) => Some(format!("{e:#}")),
             };
             debug!(
@@ -2172,5 +2193,31 @@ pub(crate) mod tests {
         let (location, _calls) = mock_gateway(description(1), answer(0)).await;
         let err = open(location).await.err().unwrap();
         assert!(format!("{err:#}").contains("longer than"), "{err:#}");
+    }
+
+    use super::{Refused, StatusCode};
+
+    // A SOAP fault's code decides first; an HTTP error with no fault is
+    // its status; a success with no fault is no refusal.
+    #[test]
+    fn a_refusal_is_the_soap_code_then_the_http_status() {
+        let fault =
+            "<s:Fault><detail><UPnPError><errorCode>718</errorCode></UPnPError></detail></s:Fault>";
+        for (status, body, expected) in [
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                fault,
+                Some(Refused::Upnp(718)),
+            ),
+            (StatusCode::OK, fault, Some(Refused::Upnp(718))),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "",
+                Some(Refused::Http(StatusCode::INTERNAL_SERVER_ERROR)),
+            ),
+            (StatusCode::OK, "", None),
+        ] {
+            assert_eq!(Refused::of(status, body), expected, "{status} {body}");
+        }
     }
 }
