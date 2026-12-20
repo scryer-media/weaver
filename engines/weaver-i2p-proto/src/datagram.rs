@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! I2P datagrams carried in the payload of an I2NP Data message: raw (18),
-//! Datagram2 (19) and Datagram3 (20). Datagram1 (17) is neither read nor
-//! sent. As for streaming, the two ports occupy gzip's timestamp field and
-//! the protocol its OS byte.
+//! I2P datagrams carried in the payload of an I2NP Data message: Datagram1
+//! (17), raw (18), Datagram2 (19) and Datagram3 (20). As for streaming, the
+//! two ports occupy gzip's timestamp field and the protocol its OS byte;
+//! every kind is framed so, Datagram1 too (Java `I2PSessionMuxedImpl`
+//! compresses each protocol's payload alike, i2pd `CreateDataMessage` too).
 //!
-//! Datagram2 signs the recipient's hash, which is not sent, so a copy
-//! cannot be replayed to another destination. Datagram3 is not signed: its
-//! sender hash is only what the sender claims, until the garlic session
-//! that carried it says otherwise.
+//! Datagram1 signs its payload alone: any destination it reaches can send
+//! the same bytes on to another, still verifying. Datagram2 signs the
+//! recipient's hash, which is not sent, so a copy cannot be replayed to
+//! another destination. Datagram3 is not signed: its sender hash is only
+//! what the sender claims, until the garlic session that carried it says
+//! otherwise.
 
 use bytes::Bytes;
 use flate2::{Crc, bufread::GzDecoder};
@@ -20,6 +23,7 @@ use crate::{
     record::{self, Destination, Mapping, SigningKey},
     streaming::{GZIP_XFL, Local},
 };
+use aws_lc_rs::digest::{SHA256, digest};
 
 #[cfg(test)]
 mod tests;
@@ -45,10 +49,15 @@ const FLAGS: usize = 2;
 const DESTINATION_MIN: usize = 387;
 const DATAGRAM2_MIN: usize = DESTINATION_MIN + FLAGS + 40;
 const DATAGRAM3_MIN: usize = HASH + FLAGS;
+// A destination and the shortest signature, DSA's (Java
+// `I2PDatagramDissector.MIN_DGRAM_SIZE`).
+const DATAGRAM1_MIN: usize = DESTINATION_MIN + 40;
+const ED25519_SIGNATURE: usize = 64;
 
 /// What an I2CP protocol number says a Data payload holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Datagram1,
     Raw,
     Datagram2,
     Datagram3,
@@ -57,16 +66,18 @@ pub enum Kind {
 impl Kind {
     pub const fn protocol(self) -> u8 {
         match self {
+            Self::Datagram1 => 17,
             Self::Raw => 18,
             Self::Datagram2 => 19,
             Self::Datagram3 => 20,
         }
     }
 
-    /// Streaming (6), Datagram1 (17) and every other number are not
-    /// datagrams this crate reads.
+    /// Streaming (6) and every other number are not datagrams this crate
+    /// reads.
     pub const fn from_protocol(protocol: u8) -> Option<Self> {
         match protocol {
+            17 => Some(Self::Datagram1),
             18 => Some(Self::Raw),
             19 => Some(Self::Datagram2),
             20 => Some(Self::Datagram3),
@@ -92,6 +103,9 @@ pub enum Error {
     Destination,
     SignatureType,
     Signature,
+    /// A Datagram1 signed by a destination other than the one whose
+    /// session carried it.
+    Sender,
 }
 
 impl std::fmt::Display for Error {
@@ -408,6 +422,92 @@ impl<'a> Datagram2<'a> {
         let signature = with_target(&mut out, at, target, |region| local.sign(region))
             .ok_or(Error::Signature)?;
         out.extend(signature);
+        Ok(out)
+    }
+}
+
+/// A datagram signed by its sender's destination, for any recipient: the
+/// destination, its signature, then the payload. For a DSA-SHA1 sender the
+/// signature is of the payload's SHA-256, for any other of the payload
+/// itself (Java `I2PDatagramMaker`, i2pd `DatagramDestination`). Nothing
+/// in it names the recipient or a time, so it proves who wrote the
+/// payload, not that this copy came from them.
+pub struct Datagram1<'a> {
+    /// The sender's whole destination, verified.
+    pub from: &'a [u8],
+    pub from_hash: DestHash,
+    pub payload: &'a [u8],
+}
+
+impl<'a> Datagram1<'a> {
+    /// Verify `body` against the destination it carries. Ed25519 and DSA
+    /// senders are verified and every other signature type refused, as for
+    /// Datagram2. One signature check; a DSA sender adds one SHA-256 of
+    /// the payload. Nothing is allocated.
+    pub fn verify(body: &'a [u8]) -> Result<Self> {
+        Self::checked(body, None)
+    }
+
+    /// As [`Self::verify`], and refuse a signer other than `carrier`, the
+    /// destination whose garlic session brought it, before its signature
+    /// is checked: a copy another destination sends on is refused, as
+    /// i2pd refuses one whose signer's lease set does not hold the
+    /// session's key.
+    pub fn verify_from(body: &'a [u8], carrier: DestHash) -> Result<Self> {
+        Self::checked(body, Some(carrier))
+    }
+
+    fn checked(body: &'a [u8], carrier: Option<DestHash>) -> Result<Self> {
+        if !(DATAGRAM1_MIN..=MAX_BODY).contains(&body.len()) {
+            return Err(Error::Size);
+        }
+        let at = DESTINATION_MIN + usize::from(short(&body[385..387]));
+        if at > body.len() {
+            return Err(Error::Size);
+        }
+        let dest = Destination::parse(&body[..at], at).map_err(|e| match e {
+            record::Error::SigningType => Error::SignatureType,
+            _ => Error::Destination,
+        })?;
+        let key = dest.signing_key();
+        let payload_at = at
+            + match key {
+                SigningKey::Ed25519(_) => ED25519_SIGNATURE,
+                SigningKey::Dsa(_) => 40,
+            };
+        if payload_at > body.len() {
+            return Err(Error::Size);
+        }
+        let from_hash = dest.hash();
+        if carrier.is_some_and(|carrier| carrier != from_hash) {
+            return Err(Error::Sender);
+        }
+        let (signature, payload) = (&body[at..payload_at], &body[payload_at..]);
+        match key {
+            SigningKey::Ed25519(_) => key.verify(payload, signature),
+            SigningKey::Dsa(_) => key.verify(digest(&SHA256, payload).as_ref(), signature),
+        }
+        .map_err(|_| Error::Signature)?;
+        Ok(Self {
+            from: &body[..at],
+            from_hash,
+            payload,
+        })
+    }
+
+    /// Sign `payload` from `local`. Weaver's destinations are Ed25519: a
+    /// DSA signature is verified, never made.
+    pub fn encode(local: &Local, payload: &[u8]) -> Result<Vec<u8>> {
+        let from = local.destination();
+        let size = from.len() + ED25519_SIGNATURE + payload.len();
+        if size > MAX_BODY {
+            return Err(Error::Size);
+        }
+        let signature = local.sign(payload).ok_or(Error::Signature)?;
+        let mut out = Vec::with_capacity(size);
+        out.extend(from);
+        out.extend(signature);
+        out.extend(payload);
         Ok(out)
     }
 }

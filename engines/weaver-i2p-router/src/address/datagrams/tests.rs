@@ -36,7 +36,7 @@ fn split_takes_datagram_cloves_and_leaves_the_rest_in_order() {
         raw.clone(),
         datagram::wrap(Kind::Datagram2, 1, 2, b"x").unwrap(),
         datagram::wrap(Kind::Datagram3, 1, 2, b"x").unwrap(),
-        with_protocol(&raw, LEGACY),
+        with_protocol(&raw, 17),
         broken.into(),
         with_protocol(&stream, 99),
     ];

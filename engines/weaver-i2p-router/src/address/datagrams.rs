@@ -30,7 +30,6 @@ pub const PORTS: usize = 4;
 /// a scrape of 74 torrents is 1.5 KB.
 pub const MAX_PAYLOAD: usize = 4096;
 const EVERY: Duration = Duration::from_secs(10);
-const LEGACY: u8 = 17;
 
 /// How a datagram names its sender to the destination it goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,7 +192,7 @@ pub(super) fn split(data: &mut Vec<Bytes>) -> Vec<Inbound> {
                 Err(_) => Inbound::Lost(DatagramLoss::Malformed),
             },
             Some(Kind::Datagram2 | Kind::Datagram3) => Inbound::Lost(DatagramLoss::Unexpected),
-            None if protocol == Some(LEGACY) => Inbound::Lost(DatagramLoss::Legacy),
+            Some(Kind::Datagram1) => Inbound::Lost(DatagramLoss::Legacy),
             None => return true,
         };
         found.push(item);
