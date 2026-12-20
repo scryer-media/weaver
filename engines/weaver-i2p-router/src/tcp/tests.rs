@@ -400,23 +400,73 @@ async fn a_frame_copied_onto_the_stream_is_delivered_once_and_ends_the_link() {
 
 #[test]
 fn admission_limits_and_full_clock_skew_window() {
+    let budget = Budget::new(64).unwrap();
     let mut admission = Admission::default();
     let now = Instant::now();
     for _ in 0..PER_SECOND {
-        admission.start(now).unwrap()
+        admission.start(&budget, now).unwrap()
     }
-    assert!(matches!(admission.start(now), Err(Error::Busy)));
-    admission.start(now + Duration::from_secs(1)).unwrap();
-    admission.remember([1; 32], now).unwrap();
+    assert!(matches!(admission.start(&budget, now), Err(Error::Busy)));
+    admission
+        .start(&budget, now + Duration::from_secs(1))
+        .unwrap();
+    admission.remember(&budget, [1; 32], now).unwrap();
     assert!(matches!(
-        admission.remember([1; 32], now + Duration::from_secs(120)),
+        admission.remember(&budget, [1; 32], now + Duration::from_secs(120)),
         Err(Error::Replay)
     ));
     assert!(matches!(
-        admission.remember([1; 32], now + WINDOW),
+        admission.remember(&budget, [1; 32], now + WINDOW),
         Err(Error::Replay)
     ));
-    admission.remember([1; 32], now + 2 * WINDOW).unwrap();
+    admission
+        .remember(&budget, [1; 32], now + 2 * WINDOW)
+        .unwrap();
+}
+
+// The queues and replay sets are charged as they grow, and given back once
+// their entries can no longer matter: a quiet transport holds none of it.
+#[test]
+fn admission_is_charged_as_it_grows_and_gives_it_back_when_quiet() {
+    let budget = Budget::new(64).unwrap();
+    let mut admission = Admission::default();
+    let now = Instant::now();
+    assert_eq!(admission.deadline(), None);
+    for i in 0..PER_SECOND / 2 {
+        admission.inbound(&budget, now).unwrap();
+        admission.remember(&budget, [i as u8; 32], now).unwrap();
+    }
+    let held = budget.used(Class::Control);
+    assert!(held > 0);
+    assert_eq!(held, admission.bytes());
+    // A second later the queues empty; the sets wait for their windows.
+    let second = now + Duration::from_secs(1);
+    assert_eq!(admission.deadline(), Some(second));
+    admission.expire(&budget, second);
+    assert_eq!(admission.deadline(), Some(now + WINDOW));
+    assert!(budget.used(Class::Control) < held);
+    assert_eq!(budget.used(Class::Control), admission.bytes());
+    // The keys outlive one window, still refused as replays.
+    admission.expire(&budget, now + WINDOW);
+    assert!(matches!(
+        admission.remember(&budget, [0; 32], now + WINDOW),
+        Err(Error::Replay)
+    ));
+    let last = admission.deadline().unwrap();
+    assert_eq!(last, now + 2 * WINDOW);
+    admission.expire(&budget, last);
+    assert_eq!(admission.deadline(), None);
+    assert_eq!(budget.used(Class::Control), 0);
+    // A set that would grow past the class is refused, not allocated.
+    let full = budget
+        .charge(Class::Control, budget.free(Class::Control))
+        .unwrap();
+    assert!(matches!(
+        admission.remember(&budget, [9; 32], last),
+        Err(Error::Busy)
+    ));
+    assert_eq!(admission.seen.capacity(), 0);
+    drop(full);
 }
 
 #[tokio::test]

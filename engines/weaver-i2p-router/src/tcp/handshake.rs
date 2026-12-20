@@ -199,10 +199,11 @@ impl Tcp {
             let reply = socket.read(initiator.created_len()).await?;
             let created = initiator.read_created(&reply, seconds(env)?)?;
             let y = *reply.first_chunk::<32>().ok_or(Error::Closed)?;
-            self.admission
-                .lock()
-                .map_err(|_| Error::Worker)?
-                .remember(y, env.now())?;
+            self.admission.lock().map_err(|_| Error::Worker)?.remember(
+                &self.shared.budget,
+                y,
+                env.now(),
+            )?;
             let pad = socket.read(created.padding_len()).await?;
             socket.end_of_flight().await?;
             let (keys, confirm) = created.confirm(&pad, &self.key, &payload)?;
@@ -282,10 +283,11 @@ impl Accepted<'_> {
                 .await?
                 .try_into()
                 .map_err(|_| Error::Closed)?;
-            tcp.admission
-                .lock()
-                .map_err(|_| Error::Worker)?
-                .remember(x, env.now())?;
+            tcp.admission.lock().map_err(|_| Error::Worker)?.remember(
+                &tcp.shared.budget,
+                x,
+                env.now(),
+            )?;
             let request = Request::begin(self.target, x)?;
             let first = socket.read(request.remaining_len()).await?;
             let received = request.read(&first, &tcp.key, seconds(env)?)?;

@@ -69,6 +69,9 @@ impl Drop for Source {
                 *n -= 1;
                 if *n == 0 {
                     map.remove(&key);
+                    if map.is_empty() {
+                        map.shrink_to_fit();
+                    }
                 }
             }
         }
