@@ -611,6 +611,10 @@ async fn paced_packets_require_the_exact_current_signed_lease() {
     let crypto = f.pump.crypto.as_mut().unwrap();
     crypto.cache.insert(&f.budget, &record, NOW).unwrap();
     let via = crate::tunnels::TunnelId::fixture(123);
+    f.port.outbound.send_replace(Arc::new(Offer {
+        ids: vec![via],
+        ..Offer::default()
+    }));
     for requested in [first, second] {
         let path = crate::streaming::Path {
             via,
@@ -644,6 +648,67 @@ async fn paced_packets_require_the_exact_current_signed_lease() {
             .unwrap();
         assert!(f.port.out.try_recv().is_err());
     }
+}
+
+// A paced packet whose path the driver withdrew is held before sealing:
+// it spends no tag and is counted. Offered again, the next packet seals
+// on the very next tag.
+#[tokio::test]
+async fn a_paced_packet_for_a_withdrawn_path_spends_no_tag() {
+    let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+    let mut remote = remote_peer(&mut f, 402);
+    let mut env = f.sim.env(403);
+    let local = f.pump.crypto.as_mut().unwrap();
+    let open = remote.send(&mut env, local.keys.hash, None, NOW).unwrap();
+    assert!(local.receive(open.wire.message(), NOW).unwrap().reply);
+    let reply = local.send(&mut env, remote.keys.hash, None, NOW).unwrap();
+    remote.receive(reply.wire.message(), NOW).unwrap();
+    let peer = remote.keys.hash;
+    let via = crate::tunnels::TunnelId::fixture(123);
+    let path = crate::streaming::Path {
+        via,
+        lease: lease(NOW + 600)[0],
+    };
+    let offer = |ids: &[crate::tunnels::TunnelId]| {
+        Arc::new(Offer {
+            ids: ids.to_vec(),
+            ..Offer::default()
+        })
+    };
+    let next = |f: &Fixture| f.pump.crypto.as_ref().unwrap().next_message(peer).unwrap();
+    f.port.outbound.send_replace(offer(&[via]));
+    let (generation, first) = next(&f);
+    f.pump
+        .transmit_on(peer, None, Some(Dispatch::fixture(path)))
+        .await
+        .unwrap();
+    let Out::Packet(packet, _) = f.port.out.try_recv().unwrap() else {
+        panic!("missing garlic packet")
+    };
+    assert!(packet.via == Some(via));
+    remote.receive(packet.wire.message(), NOW).unwrap();
+    assert_eq!(next(&f), (generation, first + 1));
+    // Withdrawn: nothing sealed, no tag spent, counted.
+    f.port.outbound.send_replace(offer(&[]));
+    f.pump
+        .transmit_on(peer, None, Some(Dispatch::fixture(path)))
+        .await
+        .unwrap();
+    assert!(f.port.out.try_recv().is_err());
+    assert_eq!(next(&f), (generation, first + 1));
+    assert_eq!(f.pump.counts.held_unoffered_count(), 1);
+    // Offered again: sealed as before, on the next tag.
+    f.port.outbound.send_replace(offer(&[via]));
+    f.pump
+        .transmit_on(peer, None, Some(Dispatch::fixture(path)))
+        .await
+        .unwrap();
+    let Out::Packet(packet, _) = f.port.out.try_recv().unwrap() else {
+        panic!("missing garlic packet")
+    };
+    remote.receive(packet.wire.message(), NOW).unwrap();
+    assert_eq!(next(&f), (generation, first + 2));
+    assert_eq!(f.pump.counts.held_unoffered_count(), 1);
 }
 
 #[tokio::test]

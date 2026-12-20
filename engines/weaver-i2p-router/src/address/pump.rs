@@ -1087,6 +1087,9 @@ impl<E: Env + Sync> Pump<E> {
             }
             return Ok(());
         }
+        if Self::unoffered(dispatch.as_ref(), &self.outbound.borrow(), &self.counts) {
+            return Ok(());
+        }
         let result = self
             .work(move |crypto, env, now| Self::seal(crypto, env, now, peer, data, dispatch))
             .await;
@@ -1095,6 +1098,25 @@ impl<E: Env + Sync> Pump<E> {
             Err(Error::Down) => Err(Error::Down),
             Err(_) => Ok(()), // Stream retransmission handles dropped packets.
         }
+    }
+
+    // A paced packet whose path the driver no longer offers is held before
+    // sealing, so it spends no tag; dropping its dispatch returns it to its
+    // stream for a new path. A lane that fills after the offer still
+    // refuses it at the driver, counted there.
+    fn unoffered(
+        dispatch: Option<&Dispatch>,
+        offer: &Offer,
+        counts: &crate::driver::metrics::AddressBytes,
+    ) -> bool {
+        let Some(token) = dispatch else {
+            return false;
+        };
+        if offer.ids.contains(&token.path.via) {
+            return false;
+        }
+        counts.held_unoffered();
+        true
     }
 
     fn seal(
@@ -1190,6 +1212,8 @@ impl<E: Env + Sync> Pump<E> {
         now: u32,
         mut tail: Segments,
         inline: bool,
+        offer: &Offer,
+        counts: &crate::driver::metrics::AddressBytes,
     ) -> Result<Sealed> {
         let mut ready = Vec::with_capacity(tail.len());
         let mut blocked = None;
@@ -1204,6 +1228,9 @@ impl<E: Env + Sync> Pump<E> {
                 break;
             }
             let (item, path) = tail.next().unwrap();
+            if Self::unoffered(path.as_ref(), offer, counts) {
+                continue;
+            }
             let packet = match Self::seal(crypto, env, now, item.peer, Some(item), path) {
                 Ok(packet) => packet,
                 Err(Error::Down) => return Err(Error::Down),
@@ -1269,7 +1296,8 @@ impl<E: Env + Sync> Pump<E> {
             let env = self.env.as_mut().unwrap();
             let now = seconds(env)?;
             let len = rest.len();
-            let batch = Self::seal_prefix(crypto, env, now, rest, true);
+            let offer = self.outbound.borrow().clone();
+            let batch = Self::seal_prefix(crypto, env, now, rest, true, &offer, &self.counts);
             crypto.events.flush(env);
             let batch = batch?;
             drop(scratch);
@@ -1281,8 +1309,12 @@ impl<E: Env + Sync> Pump<E> {
             }
         }
         if rest.len() > 1 {
+            let offer = self.outbound.borrow().clone();
+            let counts = self.counts.clone();
             let batch = self
-                .work(move |crypto, env, now| Self::seal_prefix(crypto, env, now, rest, false))
+                .work(move |crypto, env, now| {
+                    Self::seal_prefix(crypto, env, now, rest, false, &offer, &counts)
+                })
                 .await?;
             rest = self.publish_batch(batch).await?;
         }

@@ -547,6 +547,15 @@ impl Crypto {
         self.held - self.committed_held + other + over
     }
 
+    /// The tagset and message number `peer`'s first session seals next.
+    #[cfg(test)]
+    pub(super) fn next_message(&self, peer: DestHash) -> Option<(u16, u16)> {
+        match &self.peers[&self.primary(peer)?].phase {
+            Phase::Active(session) => session.next_message().ok(),
+            _ => None,
+        }
+    }
+
     /// Key steps deferred for want of Sessions room.
     #[cfg(test)]
     pub(crate) fn deferred_steps(&self) -> u64 {

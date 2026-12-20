@@ -952,6 +952,9 @@ pub(crate) struct AddressBytes {
     pub(crate) unclassified: Unclassified,
     stream_resend_bytes: AtomicU64,
     drained_bytes: AtomicU64,
+    // Paced packets held before sealing: the driver no longer offered
+    // their path, so they spent no tag.
+    held_unoffered: AtomicU64,
     // Indexed by `LeaseEvent`.
     lease_sets: [AtomicU64; 12],
     // Indexed by `VerifyMiss`.
@@ -1026,6 +1029,15 @@ impl AddressBytes {
                 different: missed(VerifyMiss::Different),
             },
         }
+    }
+    /// A paced packet held before sealing because its path is no longer
+    /// offered.
+    pub(crate) fn held_unoffered(&self) {
+        self.held_unoffered.fetch_add(1, Relaxed);
+    }
+    #[cfg(test)]
+    pub(crate) fn held_unoffered_count(&self) -> u64 {
+        self.held_unoffered.load(Relaxed)
     }
     pub(crate) fn stream_resend(&self, bytes: usize) {
         self.stream_resend_bytes.fetch_add(bytes as u64, Relaxed);
