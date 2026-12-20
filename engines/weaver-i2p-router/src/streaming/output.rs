@@ -148,7 +148,7 @@ impl Streams {
             Kind::Data => out.packet.payload.len() as u64,
             Kind::Control | Kind::Ack => 0,
         };
-        let choke = out.packet.delay.map(|delay| delay >= 60_000);
+        let choke = out.packet.delay.map(|delay| delay >= window::CHOKE_DELAY);
         let close = out.packet.close;
         let event = match out.kind {
             Kind::Control if out.packet.syn && flow.remote == 0 => Some(StreamEvent::Opened),

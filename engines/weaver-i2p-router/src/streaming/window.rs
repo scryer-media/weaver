@@ -69,7 +69,7 @@ const MAX_ACK_WAIT: Duration = ASSUMED_ACK_WAIT;
 /// The lowest delay option that chokes. i2pd sends 60000 when its ACK
 /// cannot list every gap and reads 60000 and above as a choke; Java sends
 /// 61000 and never asks for a delay this long otherwise.
-const CHOKE_DELAY: u16 = 60_000;
+pub(super) const CHOKE_DELAY: u16 = 60_000;
 /// The choke only Java sends (`Packet.SEND_DELAY_CHOKE`); i2pd reads it as
 /// a Java peer (`DELAY_CHOKING_JAVA`, Streaming.h). A stream given the wide
 /// span narrows to `SPAN` on it for good.

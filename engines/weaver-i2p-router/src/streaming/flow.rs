@@ -137,7 +137,7 @@ impl Flow {
         if self.rx.blocked {
             // Java recognizes a choke above 60 s. The exact value 61 s
             // also identifies a Java peer to i2pd and changes its limits.
-            Some(60_001)
+            Some(window::CHOKE_DELAY + 1)
         } else if self.choked
             || self.unchokes > 0
             || queued.is_some_and(|queued| self.tx.asks_ack(now, queued <= 1))
