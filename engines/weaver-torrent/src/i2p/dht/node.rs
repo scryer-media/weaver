@@ -74,7 +74,7 @@ use super::counters::Stats;
 use super::counters::{Counters, Dropped, Method};
 use super::id::{CompactNode, ID_LEN, NodeId, QueryPort};
 use super::store::PeerStore;
-use super::table::{self, K, RoutingTable};
+use super::table::{self, K, RoutingTable, shrink_map, shrink_vec};
 use super::tokens::Tokens;
 use super::wire::{Carry, DhtPorts, Inbound};
 
@@ -139,6 +139,9 @@ enum Command {
         hash: DestHash,
         port: QueryPort,
     },
+    /// Answers the bytes the node's state holds, for a test to read.
+    #[cfg(test)]
+    Held(oneshot::Sender<usize>),
 }
 
 /// A running node. Dropping it stops the node and gives back all it held.
@@ -160,7 +163,18 @@ impl NodeHandle {
                 let _ = lookup.found.send(Found::default());
             }
             Ok(()) | Err(Full(Command::Ping { .. }) | Closed(Command::Ping { .. })) => {}
+            #[cfg(test)]
+            Err(Full(Command::Held(_)) | Closed(Command::Held(_))) => {}
         }
+    }
+
+    /// The bytes the node's state holds, read on its turn: after every
+    /// command sent before, and every datagram whose answer came before.
+    #[cfg(test)]
+    pub(crate) async fn held(&self) -> usize {
+        let (tx, rx) = oneshot::channel();
+        self.commands.send(Command::Held(tx)).await.unwrap();
+        rx.await.unwrap()
     }
 
     /// A peer named its node at `port`.
@@ -394,6 +408,39 @@ impl Node {
         }
     }
 
+    /// The bytes the node's state holds beyond its own struct, counted as
+    /// capacity (or entries, for the ordered maps) times entry size.
+    #[cfg(test)]
+    fn held_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let walks: usize = self
+            .walks
+            .values()
+            .map(|walk| {
+                walk.candidates.len() * size_of::<([u8; ID_LEN], CompactNode)>()
+                    + walk.asked.capacity() * size_of::<NodeId>()
+                    + walk
+                        .heard
+                        .values()
+                        .map(|(_, token)| {
+                            size_of::<([u8; ID_LEN], (CompactNode, Option<Vec<u8>>))>()
+                                + token.as_ref().map_or(0, Vec::capacity)
+                        })
+                        .sum::<usize>()
+                    + walk.peers.capacity() * size_of::<DestHash>()
+            })
+            .sum();
+        self.table.held_bytes()
+            + self.tokens.held_bytes()
+            + self.store.held_bytes()
+            + self.limiter.held_bytes()
+            + self.pending.capacity() * size_of::<(Tid, Pending)>()
+            + self.deadlines.len() * size_of::<(Instant, Tid)>()
+            + self.walks.capacity() * size_of::<(u64, Walk)>()
+            + walks
+            + self.explores.capacity() * ID_LEN
+    }
+
     fn wake(&self) -> Instant {
         let mut wake = self.next_clean.min(self.next_explore);
         if let Some(&(deadline, _)) = self.deadlines.first() {
@@ -417,6 +464,10 @@ impl Node {
             self.table.expire(now);
             self.tokens.expire(now);
             self.store.expire(now);
+            self.limiter.expire(now);
+            shrink_map(&mut self.pending);
+            shrink_map(&mut self.walks);
+            shrink_vec(&mut self.explores);
             self.counters.set_nodes(self.table.len());
         }
         if self.next_explore <= now {
@@ -485,6 +536,10 @@ impl Node {
                     now + GET_PEERS_TIME,
                     now,
                 );
+            }
+            #[cfg(test)]
+            Command::Held(tx) => {
+                let _ = tx.send(self.held_bytes());
             }
             Command::Ping { hash, port } => {
                 let asked = self.pending.values().any(|pending| {

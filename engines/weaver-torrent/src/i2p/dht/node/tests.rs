@@ -481,3 +481,57 @@ async fn dropping_the_handle_unbinds_the_ports() {
     }
     assert!(far.try_next().is_none());
 }
+
+// Nothing is allocated up front: a fresh node holds no room. What nodes
+// send it grows its state, and once every node, token, stored peer and
+// failure has expired the node holds no room again: the room the table,
+// tokens, store, limiter and pending queries took is given back.
+#[tokio::test(start_paused = true)]
+async fn memory_grows_with_use_and_is_given_back_at_idle() {
+    let mut h = harness().await;
+    assert_eq!(h.node.held().await, 0);
+
+    for n in 1..=64u8 {
+        let peer = node_with_id(id(&[n.wrapping_mul(37)], n), 9000 + u16::from(n), n);
+        let info_hash = Id20::new([n; 20]);
+        let get = Ask::GetPeers {
+            info_hash: &info_hash,
+            noseed: false,
+        };
+        h.ask(&peer, tid(n), &get);
+        let sent = h.reply_to(&peer).await;
+        let token = response(&sent).token.unwrap().to_vec();
+        let announce = codec::query(
+            &tid(n),
+            &peer.id,
+            &Ask::AnnouncePeer {
+                info_hash: &info_hash,
+                token: &token,
+                seed: false,
+            },
+        );
+        h.far
+            .deliver(peer.hash, peer.port.get(), Carry::Raw, &announce);
+        h.reply_to(&peer).await;
+        // The reply budget refills: 8 nodes' replies a second.
+        if n % 8 == 0 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+    }
+    let grown = h.node.held().await;
+    assert!(grown > 0);
+    assert!(h.node.stats().nodes > 0);
+
+    // Idle past the longest lifetime: stored peers (3 h), then failures
+    // the unanswered explores left (67 min after the last).
+    let idle = crate::i2p::dht::store::PEER_LIFETIME + table::FAILED_FOR + CLEAN_EVERY * 2;
+    let mut waited = Duration::ZERO;
+    while waited < idle {
+        tokio::time::advance(CLEAN_EVERY).await;
+        waited += CLEAN_EVERY;
+    }
+    while h.node.held().await != 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(h.node.stats().nodes, 0);
+}

@@ -25,6 +25,8 @@ use tokio::time::Instant;
 use crate::core::hash_id::Id20;
 use crate::network::DestHash;
 
+use super::table::{shrink_map, shrink_vec};
+
 pub(crate) const PEER_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
 pub(crate) const PEERS_PER_TORRENT: usize = 150;
 pub(crate) const TORRENTS: usize = 800;
@@ -121,16 +123,25 @@ impl PeerStore {
         let mut total = 0;
         self.torrents.retain(|_, peers| {
             peers.retain(|p| p.at + PEER_LIFETIME > now);
-            if peers.capacity() > 2 * peers.len().max(4) {
-                peers.shrink_to_fit();
-            }
+            shrink_vec(peers);
             total += peers.len();
             !peers.is_empty()
         });
         self.total = total;
-        if self.torrents.capacity() > 16 && self.torrents.len() < self.torrents.capacity() / 4 {
-            self.torrents.shrink_to_fit();
-        }
+        shrink_map(&mut self.torrents);
+    }
+
+    /// The bytes held beyond the struct, counted as capacity times entry
+    /// size.
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.torrents.capacity() * size_of::<(Id20, Vec<Peer>)>()
+            + self
+                .torrents
+                .values()
+                .map(|peers| peers.capacity() * size_of::<Peer>())
+                .sum::<usize>()
     }
 }
 

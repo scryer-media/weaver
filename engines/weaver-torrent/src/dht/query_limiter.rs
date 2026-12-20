@@ -77,4 +77,20 @@ impl<K: PartialEq + Copy> QueryLimiter<K> {
         }
         true
     }
+
+    /// Forgets the sources whose window or block is over at `now`, and
+    /// gives back the room once none is left: a source forgotten counts
+    /// afresh, as one whose window ended does.
+    pub(crate) fn expire(&mut self, now: Instant) {
+        self.sources.retain(|s| now < s.until);
+        if self.sources.is_empty() {
+            self.sources = Vec::new();
+        }
+    }
+
+    /// The bytes held beyond the struct.
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.sources.capacity() * std::mem::size_of::<Source<K>>()
+    }
 }

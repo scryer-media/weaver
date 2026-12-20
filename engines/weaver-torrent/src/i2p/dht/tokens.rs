@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::id::{CompactNode, NodeId};
-use super::table::shrink_deque;
+use super::table::{shrink_deque, shrink_map};
 
 /// The length of a token we hand out (i2psnark `Token`, Token.java:19,25-28;
 /// TorrentsDHT.cpp:641, i2pd's `uint64_t`). i2pd reads only the first 8
@@ -103,10 +103,17 @@ impl Tokens {
                 }
             }
         }
-        if self.issued.capacity() > 16 && self.issued.len() < self.issued.capacity() / 4 {
-            self.issued.shrink_to_fit();
-        }
+        shrink_map(&mut self.issued);
         shrink_deque(&mut self.order);
+    }
+
+    /// The bytes held beyond the struct, counted as capacity times entry
+    /// size.
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.issued.capacity() * size_of::<(Token, Issued)>()
+            + self.order.capacity() * size_of::<Token>()
     }
 }
 

@@ -23,7 +23,7 @@
 //!   for [`BUCKET_REFRESH`] is due a lookup of a random id in it (i2psnark
 //!   `MAX_BUCKET_AGE`, DHTNodes.java:45,133).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -344,13 +344,36 @@ impl RoutingTable {
 
     /// Drops nodes not heard from for [`NODE_EXPIRY`] and failed nodes past
     /// [`FAILED_FOR`].
+    /// Drops nodes past [`NODE_EXPIRY`] and the failed past their time,
+    /// and gives back the room they held: empty buckets at the end go (the
+    /// last left then holds every id sharing at least its bits, as a last
+    /// bucket does), and with them all of it once the table is empty.
     pub(crate) fn expire(&mut self, now: Instant) {
         for bucket in &mut self.buckets {
             let before = bucket.entries.len();
             bucket.entries.retain(|e| e.heard + NODE_EXPIRY > now);
             self.count -= before - bucket.entries.len();
+            shrink_vec(&mut bucket.entries);
         }
+        while self.buckets.last().is_some_and(|b| b.entries.is_empty()) {
+            self.buckets.pop();
+        }
+        shrink_vec(&mut self.buckets);
         self.failed.expire(now);
+    }
+
+    /// The bytes the table holds beyond its own struct, counted as capacity\n    /// times entry size (a hash set's control bytes and spare slots left out).
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.buckets.capacity() * size_of::<Bucket>()
+            + self
+                .buckets
+                .iter()
+                .map(|b| b.entries.capacity() * size_of::<Entry>())
+                .sum::<usize>()
+            + self.failed.ids.capacity() * size_of::<NodeId>()
+            + self.failed.order.capacity() * size_of::<(NodeId, Instant)>()
     }
 
     /// Every held node, for a test to read.
@@ -400,17 +423,39 @@ fn set_bit(id: &mut [u8; ID_LEN], bit: usize, value: bool) {
     }
 }
 
-/// Gives back a set's room once it holds under a quarter of it.
+/// Whether a collection holding `len` of `capacity` gives its room back:
+/// all of it once empty, the spare once it holds under a quarter.
+fn shrinks(len: usize, capacity: usize) -> bool {
+    capacity > 0 && (len == 0 || (capacity > 16 && len < capacity / 4))
+}
+
+/// Gives back a set's room once it is empty or holds under a quarter of it.
 pub(crate) fn shrink_set<T: std::hash::Hash + Eq>(set: &mut HashSet<T>) {
-    if set.capacity() > 16 && set.len() < set.capacity() / 4 {
+    if shrinks(set.len(), set.capacity()) {
         set.shrink_to_fit();
     }
 }
 
-/// Gives back a queue's room once it holds under a quarter of it.
+/// Gives back a map's room once it is empty or holds under a quarter of it.
+pub(crate) fn shrink_map<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>) {
+    if shrinks(map.len(), map.capacity()) {
+        map.shrink_to_fit();
+    }
+}
+
+/// Gives back a queue's room once it is empty or holds under a quarter of
+/// it.
 pub(crate) fn shrink_deque<T>(queue: &mut VecDeque<T>) {
-    if queue.capacity() > 16 && queue.len() < queue.capacity() / 4 {
+    if shrinks(queue.len(), queue.capacity()) {
         queue.shrink_to_fit();
+    }
+}
+
+/// Gives back a list's room once it is empty or holds under a quarter of
+/// it.
+pub(crate) fn shrink_vec<T>(list: &mut Vec<T>) {
+    if shrinks(list.len(), list.capacity()) {
+        list.shrink_to_fit();
     }
 }
 
