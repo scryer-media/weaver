@@ -6,7 +6,10 @@
 
 use super::{
     ChaChaPoly, Error, MAX_TAGS, MAX_WIRE, Materials, Plain, Result, Tag, X25519,
-    chain::{AHEAD, Chain, Growth, MIN_AHEAD, Rate, WINDOW_FULL, WINDOW_MIN, Window},
+    chain::{
+        AHEAD, Chain, Growth, MIN_AHEAD, Rate, WINDOW_FULL, WINDOW_MIN, Window, opening_span,
+        window_bytes,
+    },
     hkdf_sha256,
     payload::{self, Block, NextKey, Stage},
 };
@@ -42,6 +45,16 @@ pub const GROWTH_HELD: usize =
 /// The tags that window holds.
 pub const GROWTH_TAGS: usize = AHEAD;
 
+/// What a key step adds to a session before it gives back the window it
+/// retires: the new tagset's window, the journal entries that retire the
+/// old window's tags and add the new one's, and the tags the new window
+/// holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub held: usize,
+    pub tags: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TagChange {
     Add(Tag),
@@ -64,6 +77,23 @@ impl Journal {
         if !self.reset {
             self.entries.push(change);
         }
+    }
+
+    // The capacity the journal holds once `trim` has run and `more`
+    // entries are pushed.
+    fn capacity_after(&self, more: usize) -> usize {
+        let mut capacity = self.entries.capacity();
+        if self.entries.is_empty() {
+            capacity = capacity.min(WORKING_JOURNAL);
+        }
+        if self.reset {
+            return capacity;
+        }
+        let len = (self.entries.len() + more).min(MAX_TAGS * 2);
+        while capacity < len {
+            capacity = (capacity * 2).max(WORKING_JOURNAL);
+        }
+        capacity
     }
 
     // A key step fills the journal with a window's worth of changes. Once
@@ -167,6 +197,20 @@ impl Session {
         if let Some(old) = &mut self.previous {
             old.set_growth(growth);
         }
+    }
+
+    /// What the next `prepare` at `now` adds when it steps the receive
+    /// keys, at the growth set last; None when no step is owed.
+    pub fn step(&self, now: u32) -> Option<Step> {
+        self.offer?;
+        let span = opening_span(self.recv.growth(), self.rate.span(now));
+        let retired = self.previous.as_ref().map_or(0, Window::len);
+        let journal = self.journal.capacity_after(retired + span);
+        let grown = journal.saturating_sub(self.journal.entries.capacity());
+        Some(Step {
+            held: window_bytes(span) + grown * size_of::<TagChange>(),
+            tags: span,
+        })
     }
 
     /// Whether the receive rate at `now` needs more than the quiet

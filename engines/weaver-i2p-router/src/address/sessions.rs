@@ -655,23 +655,45 @@ impl Crypto {
     /// ends the least recently used session it may displace, never a
     /// pinned one; with none, an uncommitted session ends instead. A
     /// committed session may displace any unpinned one, and is never ended
-    /// for room: what it holds is promised as it is charged, and its
-    /// windows grow only when `growth` finds the bytes, so what is left
-    /// owing is at most a new tagset's quiet window and a drained
-    /// journal's step, charged at the next settle.
+    /// for room: what it holds is promised as it is charged, its windows
+    /// grow only when `growth` finds the bytes, and a key step is charged
+    /// before it runs (`charge_step`), so what is left owing is at most a
+    /// drained journal's step, charged at the next settle.
     fn resize(&mut self, slot: Slot) -> Result<()> {
         let committed = self.committed(&slot.0);
         let state = self.peers.get_mut(&slot).ok_or(Error::Unreachable)?;
-        let local = state.local;
         let after = weight(&state.phase);
         #[cfg(test)]
         let after = after + state.grown;
+        self.hold(slot, after)?;
+        if self.make_room(slot) || committed {
+            return Ok(());
+        }
+        self.garlic(Garlic::Exhausted);
+        self.remove(slot);
+        Err(Error::Sessions)
+    }
+
+    // Count `slot` as holding `after` bytes, promised first while its peer
+    // is committed.
+    fn hold(&mut self, slot: Slot, after: usize) -> Result<()> {
+        let committed = self.committed(&slot.0);
+        let state = self.peers.get_mut(&slot).ok_or(Error::Unreachable)?;
         let before = std::mem::replace(&mut state.held, after);
         self.held = self.held - before + after;
         if committed {
             self.committed_held = self.committed_held - before + after;
             self.back_promises();
         }
+        Ok(())
+    }
+
+    // Settle what the sessions hold, ending the least recently used
+    // sessions `slot` may displace until it does. False when none is left
+    // to end.
+    fn make_room(&mut self, slot: Slot) -> bool {
+        let committed = self.committed(&slot.0);
+        let local = self.peers.get(&slot).is_some_and(|s| s.local);
         while !self.settle() {
             let victim = if committed {
                 self.lru.iter().find(|&&(_, id)| id != slot)
@@ -683,17 +705,46 @@ impl Crypto {
             }
             .map(|&(_, id)| id);
             let Some(victim) = victim else {
-                if committed {
-                    return Ok(());
-                }
-                self.garlic(Garlic::Exhausted);
-                self.remove(slot);
-                return Err(Error::Sessions);
+                return false;
             };
             self.garlic(Garlic::Displaced);
             self.remove(victim);
         }
-        Ok(())
+        true
+    }
+
+    /// Charge what the key step `slot` owes adds before it runs, ending
+    /// sessions it may displace for room. A busy committed session's step
+    /// is in its growth promise. Bytes a committed session owed before are
+    /// not the step's: it goes once what it adds is charged. Refused,
+    /// nothing is charged and the step waits for the next send: the peer
+    /// keeps its current tagset until the step's reply reaches it.
+    fn charge_step(&mut self, slot: Slot, step: ratchet::Step) -> Result<()> {
+        let held = self.peers.get(&slot).ok_or(Error::Unreachable)?.held;
+        let before = self.owed(0, 0);
+        self.hold(slot, held + step.held + step.tags * TAG_BYTES)?;
+        if self.make_room(slot) {
+            return Ok(());
+        }
+        let more = self.owed(0, 0).saturating_sub(before);
+        if more == 0 {
+            return Ok(());
+        }
+        if let Ok(charge) = self.budget.charge(Class::Sessions, more) {
+            let charged = match &mut self.extra {
+                Some(extra) => extra.merge(charge).is_ok(),
+                None => {
+                    self.extra = Some(charge);
+                    true
+                }
+            };
+            if charged {
+                return Ok(());
+            }
+        }
+        self.hold(slot, held)?;
+        self.settle();
+        Err(Error::Sessions)
     }
 
     // Place `slot` in the eviction order at its rank, unless its peer has
@@ -1229,13 +1280,18 @@ impl Crypto {
         const PREFIX: usize = Header::Standard.size() + 4;
         let encrypted = if active {
             let slot = slot.unwrap();
-            let growth = self.growth(slot);
+            self.gate(slot);
+            let Phase::Active(session) = &self.peers[&slot].phase else {
+                unreachable!()
+            };
+            if let Some(step) = session.step(now) {
+                self.charge_step(slot, step)?;
+            }
             let state = self.peers.get_mut(&slot).unwrap();
             let stale = state.stale(self.revision);
             let Phase::Active(session) = &mut state.phase else {
                 unreachable!()
             };
-            session.set_growth(growth);
             let wire = session.prepare(|b| env.fill(b), now).and_then(|()| {
                 let message = session.next_message()?;
                 let wire = session.seal_garlic(&blocks)?;
@@ -2104,7 +2160,7 @@ mod tests {
     }
 
     // A session moving data that steps its keys while its growth is held
-    // is charged its working allowance exactly.
+    // is charged its working allowance exactly, the step before it runs.
     #[test]
     fn a_held_key_step_weighs_the_working_allowance() {
         let mut env = Simulation::new(UNIX_EPOCH).env(49);
@@ -2117,10 +2173,12 @@ mod tests {
         busy.pin(other.keys.hash);
         busy.release(other.keys.hash);
         let slot = busy.primary(other.keys.hash).unwrap();
-        let mut step = |busy: &mut Crypto, other: &mut Crypto| {
+        let mut waited = 0;
+        let mut step = |busy: &mut Crypto, other: &mut Crypto, pressure: &mut [Charge]| {
             let m = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
             busy.receive(parse(&m), NOW).unwrap();
-            let m = busy.send(&mut env, other.keys.hash, None, NOW).unwrap();
+            let peer = other.keys.hash;
+            let m = send_stepping(&mut env, busy, peer, pressure, &mut waited);
             other.receive(parse(&m), NOW).unwrap();
         };
         let generation = |busy: &Crypto| match &busy.peers[&slot].phase {
@@ -2128,21 +2186,22 @@ mod tests {
             _ => unreachable!(),
         };
         for _ in 0..1000 {
-            step(&mut busy, &mut other);
+            step(&mut busy, &mut other, &mut []);
         }
-        // Its step was promised while busy; with the class taken, growth
-        // past that finds no bytes.
-        let pressure = exhaust(&budget);
+        // With what it holds past its promise and the class taken, growth
+        // finds no bytes, and the key step waits for its own.
+        let mut pressure = exhaust(&budget);
         busy.peers.get_mut(&slot).unwrap().grown = SESSION_MAX;
         busy.resize(slot).unwrap();
         let start = generation(&busy);
         while generation(&busy) == start {
-            step(&mut busy, &mut other);
+            step(&mut busy, &mut other, &mut pressure);
         }
         // The step's journal is drained; the next messages trim it.
         for _ in 0..2 {
-            step(&mut busy, &mut other);
+            step(&mut busy, &mut other, &mut pressure);
         }
+        assert_eq!(waited, 1);
         drop(pressure);
         assert_eq!(weight(&busy.peers[&slot].phase), SESSION_WORKING);
     }
@@ -2160,6 +2219,36 @@ mod tests {
         held
     }
 
+    // Send from `busy` to `peer`. A key step refused for want of Sessions
+    // bytes is charged nothing; with exactly its own bytes given back from
+    // `pressure`, it goes. Counts the refused steps in `waited`.
+    fn send_stepping(
+        env: &mut impl Env,
+        busy: &mut Crypto,
+        peer: DestHash,
+        pressure: &mut [Charge],
+        waited: &mut usize,
+    ) -> Delivery {
+        let used = busy.budget.used(Class::Sessions);
+        match busy.send(env, peer, None, NOW) {
+            Ok(m) => m,
+            Err(Error::Sessions) => {
+                assert_eq!(busy.budget.used(Class::Sessions), used);
+                let slot = busy.primary(peer).unwrap();
+                let Phase::Active(session) = &busy.peers[&slot].phase else {
+                    unreachable!()
+                };
+                let step = session.step(NOW).unwrap();
+                let bytes = step.held + step.tags * TAG_BYTES;
+                let charge = pressure.iter_mut().find(|c| c.bytes() >= bytes).unwrap();
+                drop(charge.take(bytes).unwrap());
+                *waited += 1;
+                busy.send(env, peer, None, NOW).unwrap()
+            }
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+
     // The tags `peer`'s first session at `local` holds.
     fn tags_of(local: &Crypto, peer: DestHash) -> usize {
         let slot = local.primary(peer).unwrap();
@@ -2171,7 +2260,8 @@ mod tests {
 
     // A committed session with no bytes left to grow reads every message
     // its peer sends in order, across key steps, with its windows held at
-    // their span; with the bytes back, they grow to the full look-ahead.
+    // their span; each key step waits for its own bytes, charged before it
+    // runs. With the bytes back, the windows grow to the full look-ahead.
     // A loss run past the held span ends that tagset, and the peer's next
     // session after its restart timer reads again.
     #[test]
@@ -2190,24 +2280,28 @@ mod tests {
         let state = busy.peers.get_mut(&slot).unwrap();
         state.grown = SESSION_MAX;
         busy.resize(slot).unwrap();
-        let pressure = exhaust(&budget);
+        let mut pressure = exhaust(&budget);
         assert_eq!(busy.growth(slot), ratchet::Growth::Held);
-        let mut step = |busy: &mut Crypto, other: &mut Crypto, count: usize| {
+        let mut step = |busy: &mut Crypto, other: &mut Crypto, pressure: &mut [Charge], count| {
+            let mut waited = 0;
             for _ in 0..count {
                 let m = other.send(&mut env, busy.keys.hash, None, NOW).unwrap();
                 busy.receive(parse(&m), NOW).unwrap();
-                let m = busy.send(&mut env, other.keys.hash, None, NOW).unwrap();
+                let peer = other.keys.hash;
+                let m = send_stepping(&mut env, busy, peer, pressure, &mut waited);
                 other.receive(parse(&m), NOW).unwrap();
             }
+            waited
         };
-        step(&mut busy, &mut other, 9000);
+        let waited = step(&mut busy, &mut other, &mut pressure, 9000);
+        assert!(waited >= 1, "{waited}");
         assert_eq!(busy.primary(other.keys.hash), Some(slot));
         assert!(tags_of(&busy, other.keys.hash) <= 64);
         drop(pressure);
         busy.peers.get_mut(&slot).unwrap().grown = 0;
         busy.resize(slot).unwrap();
         assert_eq!(busy.growth(slot), ratchet::Growth::Allowed);
-        step(&mut busy, &mut other, 4);
+        assert_eq!(step(&mut busy, &mut other, &mut [], 4), 0);
         assert!(tags_of(&busy, other.keys.hash) >= 160);
         // Held again, a run of lost messages longer than the held span.
         let mut env2 = Simulation::new(UNIX_EPOCH).env(48);

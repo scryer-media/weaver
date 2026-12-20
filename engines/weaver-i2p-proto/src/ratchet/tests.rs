@@ -539,6 +539,56 @@ fn carry_at(a: &mut Session, b: &mut Session, count: usize, mut at: impl FnMut(u
     }
 }
 
+// A key step adds no more than `step` said before it ran, held or not,
+// with the retired window given back first and kept alike.
+#[test]
+fn a_key_step_adds_at_most_what_step_said() {
+    for (growth, keep) in [
+        (Growth::Held, false),
+        (Growth::Held, true),
+        (Growth::Allowed, false),
+        (Growth::Allowed, true),
+    ] {
+        let (mut a, mut b) = pair();
+        b.set_growth(growth);
+        let mut steps = 0;
+        for n in 0..20_000 {
+            if a.needs_prepare() {
+                a.prepare(|bytes| bytes.fill(n as u8 | 1), NOW).unwrap();
+            }
+            b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+            b.changes().for_each(drop);
+            if !b.needs_prepare() && !b.needs_reply() {
+                assert_eq!(b.step(NOW), None);
+                continue;
+            }
+            let step = b.step(NOW);
+            if step.is_some() && !keep {
+                b.retire_previous();
+                b.changes().for_each(drop);
+            }
+            let held = b.held_bytes();
+            let tags = b.tag_count();
+            b.prepare(|bytes| bytes.fill(n as u8 | 2), NOW).unwrap();
+            let step = step.unwrap_or(Step { held: 0, tags: 0 });
+            assert!(b.held_bytes() <= held + step.held);
+            assert!(b.tag_count() <= tags + step.tags);
+            if step.tags > 0 {
+                steps += 1;
+                if !keep {
+                    assert_eq!(b.tag_count(), tags + step.tags);
+                }
+                if growth == Growth::Held {
+                    assert_eq!(step.tags, chain::MIN_AHEAD);
+                }
+            }
+            a.open(&b.seal(&[]).unwrap(), NOW).unwrap();
+            a.changes().for_each(drop);
+        }
+        assert!(steps >= 2, "{steps}");
+    }
+}
+
 #[test]
 fn held_growth_reads_every_in_order_message_across_key_steps_and_resumes() {
     let (mut a, mut b) = pair();

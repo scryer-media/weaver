@@ -29,9 +29,24 @@ const SLOTS: usize = MAX_TAGS / 2;
 /// the queue rounds it up to.
 pub(super) const WINDOW_MAX: usize = SLOTS.next_power_of_two() * size_of::<Option<Entry>>();
 /// What a window holds at its full look-ahead with nothing lost.
-pub(super) const WINDOW_FULL: usize = AHEAD.next_power_of_two() * size_of::<Option<Entry>>();
+pub(super) const WINDOW_FULL: usize = window_bytes(AHEAD);
 /// What a window holds at its opening look-ahead.
-pub(super) const WINDOW_MIN: usize = MIN_AHEAD.next_power_of_two() * size_of::<Option<Entry>>();
+pub(super) const WINDOW_MIN: usize = window_bytes(MIN_AHEAD);
+
+/// The span a new window opens at: `span` within the look-ahead bounds,
+/// or the quiet span while growth is held.
+pub(super) fn opening_span(growth: Growth, span: usize) -> usize {
+    match growth {
+        Growth::Allowed => span.clamp(MIN_AHEAD, AHEAD),
+        Growth::Held => MIN_AHEAD,
+    }
+}
+
+/// What a new window opening at `span` holds: its span, at the capacity
+/// the queue rounds it up to.
+pub(super) const fn window_bytes(span: usize) -> usize {
+    span.next_power_of_two() * size_of::<Option<Entry>>()
+}
 
 /// Messages read in the last `LOSS_SECONDS`, on the caller's clock: the
 /// previous period's count, weighted by the part of it still inside the
@@ -191,10 +206,7 @@ impl Window {
             growth,
             held_span: 0,
         };
-        let span = match growth {
-            Growth::Allowed => span.clamp(MIN_AHEAD, AHEAD),
-            Growth::Held => MIN_AHEAD,
-        };
+        let span = opening_span(growth, span);
         window.held_span = span;
         for _ in 0..span {
             window.add()?;

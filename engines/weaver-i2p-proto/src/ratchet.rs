@@ -16,8 +16,8 @@ use crate::{
 pub use chain::{Growth, LOSS_SECONDS};
 use payload::Stage;
 pub use session::{
-    GROWTH_HELD, GROWTH_TAGS, MAX_HELD, QUIET_HELD, QUIET_TAGS, Session, TagChange, WORKING_HELD,
-    WORKING_TAGS,
+    GROWTH_HELD, GROWTH_TAGS, MAX_HELD, QUIET_HELD, QUIET_TAGS, Session, Step, TagChange,
+    WORKING_HELD, WORKING_TAGS,
 };
 use zeroize::Zeroizing;
 
