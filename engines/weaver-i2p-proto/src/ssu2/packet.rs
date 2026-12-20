@@ -38,12 +38,35 @@ pub fn gzip_record(record: &[u8]) -> Result<Vec<u8>, Error> {
     if !(1..=crate::ROUTER_INFO_MAX).contains(&record.len()) {
         return Err(Error::Size);
     }
-    let mut output = vec![0; MAX_PAYLOAD - 48];
-    let mut encoder = GzEncoder::new(output.as_mut_slice(), Compression::fast());
+    let capped = Capped {
+        out: Vec::new(),
+        limit: MAX_PAYLOAD - 48,
+    };
+    let mut encoder = GzEncoder::new(capped, Compression::fast());
     encoder.write_all(record).map_err(|_| Error::Size)?;
-    let unused = encoder.finish().map_err(|_| Error::Size)?.len();
-    output.truncate(output.len() - unused);
+    let mut output = encoder.finish().map_err(|_| Error::Size)?.out;
+    output.shrink_to_fit();
     Ok(output)
+}
+
+// Grows with what is written, up to `limit`; past it, a write takes what
+// fits and then nothing, as a full slice does.
+struct Capped {
+    out: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for Capped {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let room = self.limit - self.out.len();
+        let taken = &bytes[..bytes.len().min(room)];
+        self.out.extend_from_slice(taken);
+        Ok(taken.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

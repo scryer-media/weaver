@@ -25,6 +25,37 @@ pub struct LocalRouterInfo<'a> {
 }
 
 impl LocalRouterInfo<'_> {
+    /// `sign` into a buffer of the record's own length, bounded by
+    /// `ROUTER_INFO_MAX`.
+    pub fn sign_to_vec(&self, seed: &[u8; 32]) -> Result<Vec<u8>, Error> {
+        let mut out = vec![0; self.encoded_len().min(ROUTER_INFO_MAX)];
+        let used = self.sign(seed, &mut out)?.len();
+        out.truncate(used);
+        Ok(out)
+    }
+
+    // The bytes `sign` writes, saturating. A string or mapping too long
+    // for its length field still fails in `sign`.
+    fn encoded_len(&self) -> usize {
+        let mapping = |properties: Properties<'_>| {
+            properties.iter().fold(2_usize, |n, (key, value)| {
+                n.saturating_add(key.len())
+                    .saturating_add(value.len())
+                    .saturating_add(4)
+            })
+        };
+        let addresses = self.addresses.iter().fold(0_usize, |n, address| {
+            n.saturating_add(10 + address.transport.len())
+                .saturating_add(mapping(address.options))
+        });
+        // Keys, padding, certificate, date, address count, peer count and
+        // signature.
+        const FIXED: usize = 32 + 10 * 32 + 32 + 7 + 8 + 1 + 1 + 64;
+        FIXED
+            .saturating_add(addresses)
+            .saturating_add(mapping(self.options))
+    }
+
     /// Return the complete, signed record. Discard the buffer on error.
     pub fn sign<'a>(&self, seed: &[u8; 32], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
         if self.addresses.len() > usize::from(ADDRESS_MAX) {

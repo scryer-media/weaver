@@ -390,3 +390,33 @@ fn peer_test_messages_bind_nonce_route_and_signature_context() {
         assert!(opened.blocks == list);
     }
 }
+
+// A compressed record takes the bytes it holds, not the payload limit, and
+// reads back whole, from one byte to the largest record.
+#[test]
+fn a_compressed_record_holds_only_its_own_bytes() {
+    use std::io::Read;
+    let mut noise = Vec::new();
+    let mut block = [9u8; 32];
+    while noise.len() < crate::ROUTER_INFO_MAX {
+        let next = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &block);
+        block.copy_from_slice(next.as_ref());
+        noise.extend_from_slice(&block);
+    }
+    noise.truncate(crate::ROUTER_INFO_MAX);
+    let cases: [&[u8]; 3] = [&[7], &[8; crate::ROUTER_INFO_MAX], &noise];
+    for (case, len) in cases.into_iter().zip([21, 48, 3095]) {
+        let gzip = gzip_record(case).unwrap();
+        assert_eq!((gzip.len(), gzip.capacity()), (len, len));
+        let mut back = Vec::new();
+        flate2::read::GzDecoder::new(&gzip[..])
+            .read_to_end(&mut back)
+            .unwrap();
+        assert_eq!(back, case);
+    }
+    assert_eq!(gzip_record(&[]), Err(Error::Size));
+    assert_eq!(
+        gzip_record(&[0; crate::ROUTER_INFO_MAX + 1]),
+        Err(Error::Size)
+    );
+}

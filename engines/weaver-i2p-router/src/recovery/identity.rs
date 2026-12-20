@@ -16,7 +16,7 @@ use weaver_i2p_proto::{
 use zeroize::Zeroizing;
 
 use super::{Error, Result};
-use crate::{Env, Identity, NETWORK, ROUTER_INFO_MAX, RouteKey, UnixSeconds, tcp::record::I2P};
+use crate::{Env, Identity, NETWORK, RouteKey, UnixSeconds, tcp::record::I2P};
 
 const FORMAT: u32 = 1;
 pub(super) const KEYS: usize = 128;
@@ -102,7 +102,6 @@ pub(super) fn sign(
     let public = |secret: &X25519| secret.public_key().map_err(|_| Error::Key);
     let ntcp = I2P.encode(public(&static_key(id)?)?);
     let encryption_key = public(&X25519::new(encryption).map_err(|_| Error::Key)?)?;
-    let mut wire = [0; ROUTER_INFO_MAX];
     let ntcp_options: &[(&[u8], &[u8])] =
         &[(b"caps", families), (b"s", ntcp.as_bytes()), (b"v", b"2")];
     let mut addresses = vec![LocalAddress {
@@ -156,9 +155,9 @@ pub(super) fn sign(
             (b"router.version", crate::tunnels::ROUTER_VERSION.as_bytes()),
         ],
     }
-    .sign(signing, &mut wire)
+    .sign_to_vec(signing)
     .map_err(Error::Record)?;
-    Ok(Bytes::copy_from_slice(record))
+    Ok(Bytes::from(record))
 }
 
 pub(super) fn encryption_key(id: &Identity) -> Result<X25519> {
@@ -209,7 +208,6 @@ pub(super) fn reachable(
     let port = addr.port().to_string();
     let mtu = limit.mtu().to_string();
     let pq = if limit.bytes() >= 1290 { b"4" } else { b"3" };
-    let mut wire = [0; ROUTER_INFO_MAX];
     let signed = LocalRouterInfo {
         published_ms,
         encryption_key: &public(&encryption_key(id)?)?,
@@ -247,7 +245,7 @@ pub(super) fn reachable(
             (b"router.version", crate::tunnels::ROUTER_VERSION.as_bytes()),
         ],
     }
-    .sign(signing, &mut wire)
+    .sign_to_vec(signing)
     .map_err(Error::Record)?;
-    Ok(Bytes::copy_from_slice(signed))
+    Ok(Bytes::from(signed))
 }

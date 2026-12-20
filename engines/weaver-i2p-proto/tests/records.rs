@@ -159,3 +159,62 @@ fn a_destination_is_not_a_router_identity_policy() {
         Err(Error::SigningType)
     ));
 }
+
+// A record signs into a buffer of its own length, with the bytes and the
+// refusals a buffer of the largest record gives.
+#[test]
+fn a_record_signs_into_its_own_length() {
+    let addr = LocalAddress {
+        cost: 14,
+        transport: b"NTCP2",
+        options: &[(b"s", b"test="), (b"v", b"2")],
+    };
+    let keys: Vec<[u8; 2]> = (0..13).map(|i| [b'k', b'a' + i]).collect();
+    let full = [b'x'; 200];
+    let tail = [b'y'; 255];
+    let (mut largest, mut refused) = (0, 0);
+    for last in 0..=tail.len() {
+        let options: Vec<(&[u8], &[u8])> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                let value: &[u8] = if i < 12 { &full } else { &tail[..last] };
+                (&key[..], value)
+            })
+            .collect();
+        let info = LocalRouterInfo {
+            encryption_key: &[2; 32],
+            padding: &[3; 32],
+            published_ms: 123456,
+            addresses: std::slice::from_ref(&addr),
+            options: &options,
+        };
+        let mut max = [0; ROUTER_INFO_MAX];
+        let expected = info.sign(&[1; 32], &mut max).map(<[u8]>::to_vec);
+        let signed = info.sign_to_vec(&[1; 32]);
+        assert_eq!(signed, expected);
+        match signed {
+            Ok(bytes) => {
+                largest += usize::from(bytes.len() == ROUTER_INFO_MAX);
+                assert_eq!(bytes.capacity(), bytes.len());
+            }
+            Err(error) => {
+                assert_eq!(error, Error::TooLong);
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(largest, 1);
+    assert!(refused > 0);
+    let small = fixture();
+    let info = LocalRouterInfo {
+        encryption_key: &[2; 32],
+        padding: &[3; 32],
+        published_ms: 123456,
+        addresses: &[addr],
+        options: &[(b"caps", b"KU"), (b"netId", b"23")],
+    };
+    let signed = info.sign_to_vec(&[1; 32]).unwrap();
+    assert_eq!(signed, small);
+    assert_eq!(signed.capacity(), small.len());
+}
