@@ -32,7 +32,7 @@ impl Class {
     ];
 }
 
-const SHARES: [usize; Class::ALL.len()] = [10, 25, 30, 10, 5, 10, 10];
+const SHARES: [usize; Class::ALL.len()] = [5, 15, 30, 20, 5, 15, 10];
 
 /// Each class has its own semaphore. The configured floors redistribute
 /// bytes only at small budgets, well below the 32-bit permit ceiling.

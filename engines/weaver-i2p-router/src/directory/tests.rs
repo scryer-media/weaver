@@ -724,7 +724,7 @@ fn hop_capable_routers_are_sorted_into_tiers_by_their_profiles() {
 
 #[test]
 fn the_default_routers_and_a_full_record_cache_fit_the_directory_class() {
-    for (mib, routers) in [(64, 14_000), (128, 24_000)] {
+    for (mib, routers) in [(64, 16_000), (128, 32_000)] {
         let budget = Budget::configured(mib).unwrap();
         let general = budget.general_limit(Class::Directory);
         assert_eq!(routers_for(&budget, None), Some(routers), "{mib} MiB");

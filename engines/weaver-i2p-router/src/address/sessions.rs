@@ -2249,6 +2249,92 @@ mod tests {
         assert!(budget.used(Class::Sessions) <= base + idle);
     }
 
+    // What stopped one address taking another connected peer.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Refused {
+        Sessions,
+        Directory,
+        Streams,
+        Control,
+        Backing,
+    }
+
+    // Connected peers one address reaches at `mib`: each with a committed
+    // session, its lease row and a live stream, opened until a class
+    // refuses one. Sessions and lease rows are opened for real; each
+    // stream is charged what an established idle stream holds (streaming
+    // `an_idle_stream_holds_its_own_state_and_nothing_up_front`). Past the
+    // first `quiet` peers, each session is grown to the working figure,
+    // and a peer whose growth the class cannot back is not counted.
+    fn reach(mib: u32, quiet: usize, seed: u64) -> (usize, Refused) {
+        use crate::streaming::{FIN_BYTES, IDLE_STREAM_BYTES};
+        let mut env = Simulation::new(UNIX_EPOCH).env(seed);
+        let budget = Budget::configured(mib).unwrap();
+        let mut local = party_on(&mut env, 1, budget.clone());
+        let mut streams = Vec::new();
+        loop {
+            let peers = streams.len();
+            let mut remote = party(&mut env, 2);
+            if local.promise(remote.keys.hash).is_err() {
+                return (peers, Refused::Sessions);
+            }
+            let record = lease::LeaseSet::parse(&remote.local)
+                .unwrap()
+                .verify(NOW)
+                .unwrap();
+            if local.cache.insert(&local.budget, &record, NOW).is_err() {
+                return (peers, Refused::Directory);
+            }
+            let Ok(open) = local.send(&mut env, remote.keys.hash, None, NOW) else {
+                return (peers, Refused::Sessions);
+            };
+            remote.receive(parse(&open), NOW).unwrap();
+            let reply = remote.send(&mut env, local.keys.hash, None, NOW).unwrap();
+            local.receive(parse(&reply), NOW).unwrap();
+            local.pin(remote.keys.hash);
+            local.release(remote.keys.hash);
+            if peers >= budget.streams_per_address() {
+                return (peers, Refused::Streams);
+            }
+            let Ok(stream) = budget.charge(Class::Streams, IDLE_STREAM_BYTES) else {
+                return (peers, Refused::Streams);
+            };
+            let Ok(signed) = budget.charge(Class::Control, FIN_BYTES) else {
+                return (peers, Refused::Control);
+            };
+            if peers >= quiet {
+                let slot = local.primary(remote.keys.hash).unwrap();
+                let state = local.peers.get_mut(&slot).unwrap();
+                state.grown = SESSION_WORKING - weight(&state.phase);
+                local.resize(slot).unwrap();
+                if local.promised_bytes() < Crypto::promised_for(local.allowance()) {
+                    return (peers, Refused::Backing);
+                }
+            }
+            streams.push((stream, signed));
+        }
+    }
+
+    // The connected quiet peers one address reaches at 64 MiB, and how
+    // many when every session is at the working figure.
+    #[test]
+    fn connected_peers_one_address_reaches_at_64_mib() {
+        assert_eq!(reach(64, usize::MAX, 60), (886, Refused::Sessions));
+        assert_eq!(reach(64, 0, 61), (232, Refused::Backing));
+    }
+
+    // At 256 and 512 MiB, and at 512 MiB how many may move data at the
+    // working figure beside 10,000 quiet ones.
+    #[test]
+    #[ignore = "measurement: opens over 40,000 sessions"]
+    fn connected_peers_one_address_reaches_at_256_and_512_mib() {
+        assert_eq!(reach(256, usize::MAX, 63), (6810, Refused::Sessions));
+        assert_eq!(reach(256, 0, 64), (1785, Refused::Sessions));
+        assert_eq!(reach(512, usize::MAX, 66), (14707, Refused::Sessions));
+        assert_eq!(reach(512, 0, 67), (3855, Refused::Backing));
+        assert_eq!(reach(512, 10_000, 70), (11234, Refused::Sessions));
+    }
+
     fn fill_replay_period(a: &mut Crypto, now: u32) {
         let mut n = 0u32;
         while a.recent.admits(now) {

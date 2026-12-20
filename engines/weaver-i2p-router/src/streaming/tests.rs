@@ -2991,7 +2991,9 @@ fn destination(index: u32) -> Bytes {
 
 #[tokio::test]
 async fn a_second_address_shrinks_room_for_new_streams_and_closes_none() {
-    let mut pair = Pair::new();
+    // The configured budget: under plain shares the Control class, holding
+    // each opening stream's signed packet, binds before the stream limit.
+    let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
     pair.a.cap = None;
     let _first = pair.budget.address();
     let alone = pair.a.limit();

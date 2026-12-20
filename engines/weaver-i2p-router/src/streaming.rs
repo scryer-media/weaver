@@ -60,7 +60,7 @@ const ACK_BYTES: usize = 1280;
 const SIGNED_BYTES: usize = 1024;
 // What the reservation keeps once the SYN is acknowledged: the FIN (115
 // bytes) and its allocation headers.
-const FIN_BYTES: usize = 256;
+pub(crate) const FIN_BYTES: usize = 256;
 // A stream's own state: its flow and the cells it shares with its handle
 // (retirement flag, progress marker), with their allocation headers.
 const FLOW_BYTES: usize = size_of::<Flow>() + 256;
