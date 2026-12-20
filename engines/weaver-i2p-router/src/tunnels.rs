@@ -11,7 +11,7 @@ pub mod select;
 #[cfg(test)]
 mod tests;
 pub use data::Packets;
-pub(crate) use data::{Incoming, Standard};
+pub(crate) use data::{FRAME_BYTES, Incoming, MAX_FRAGMENTS, QUEUED_FRAME_BYTES, Standard};
 
 use crate::{
     DestHash, Env, Generation, RouterHash,

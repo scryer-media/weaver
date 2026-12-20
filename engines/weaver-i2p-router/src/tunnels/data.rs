@@ -60,6 +60,15 @@ impl std::ops::Deref for Standard {
     }
 }
 
+/// The most fragments one message is split into.
+pub(crate) const MAX_FRAGMENTS: usize = 64;
+/// One tunnel message's wire, as it is sealed for a link.
+pub(crate) const FRAME_BYTES: usize = Header::Short.size() + 1028;
+/// The Links bytes one sealed tunnel message holds queued on a link: its
+/// wire, the queue's slack, and the larger encoded copy, SSU2's.
+pub(crate) const QUEUED_FRAME_BYTES: usize =
+    FRAME_BYTES + 128 + crate::udp::data::send_bytes(FRAME_BYTES);
+
 impl Standard {
     fn from_message(wire: Bytes, msg: Message<'_>) -> Self {
         Self {
@@ -155,7 +164,7 @@ impl Pool {
         id: u32,
     ) -> Result<Packets<'a>> {
         let first = MAX_FRAGMENTS_BYTES - delivery.header_len(true);
-        if wire.len() > first + 63 * (MAX_FRAGMENTS_BYTES - FOLLOW_HEADER) {
+        if wire.len() > first + (MAX_FRAGMENTS - 1) * (MAX_FRAGMENTS_BYTES - FOLLOW_HEADER) {
             return Err(Error::TooLong);
         }
         if id == 0 && wire.len() > MAX_FRAGMENTS_BYTES - delivery.header_len(false) {
@@ -292,7 +301,7 @@ impl Packets<'_> {
                 data: &self.wire[..n],
             }
         };
-        const SIZE: usize = Header::Short.size() + 1028;
+        const SIZE: usize = FRAME_BYTES;
         let _charge = self.pool.budget.charge(Class::Links, SIZE)?;
         let mut wire = vec![0u8; SIZE];
         let packet = &mut wire[Header::Short.size()..];

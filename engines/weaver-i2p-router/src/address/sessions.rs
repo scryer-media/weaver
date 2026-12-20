@@ -263,7 +263,7 @@ impl Crypto {
             leases: Vec::new(),
             alternate: [None, None],
             revision: 0,
-            budget: budget.for_destination().map_err(|_| Error::Busy)?,
+            budget,
             tags: HashMap::new(),
             owners: Vec::new(),
             free: Vec::new(),

@@ -364,9 +364,12 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
             expected.push((peer, item.0.data.clone(), receiver));
             items.push(item);
         }
-        // Filling the link frame pool must leave room for both forms of
-        // sealed output. Neither can consume the frame pool's last slot.
-        let frames = f.budget.general_limit(Class::Links) - f.budget.used(Class::Links);
+        // Both forms of sealed output charge the class only while the frames
+        // of one more largest packet stay free.
+        let frames = f.budget.general_limit(Class::Links)
+            - f.budget.used(Class::Links)
+            - crate::budget::PACKET_FRAMES
+            - 64 * 1024;
         let _full = f.budget.charge(Class::Links, frames).unwrap();
         let before = f.budget.used(Class::Links);
         if batch {
@@ -380,6 +383,7 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
             }
         }
         let charged = f.budget.used(Class::Links) - before;
+        assert!(f.budget.free(Class::Links) >= crate::budget::PACKET_FRAMES);
         let mut bytes = 0;
         let mut packets = Vec::new();
         for (peer, data, mut receiver) in expected {

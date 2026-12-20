@@ -19,7 +19,7 @@ const BODY: usize = MIN_UDP - OVERHEAD - 8;
 const MAX_RTO: Duration = Duration::from_secs(16);
 
 /// The encoded fragments and their retained send-window entries.
-pub(crate) fn send_bytes(len: usize) -> usize {
+pub(crate) const fn send_bytes(len: usize) -> usize {
     len + len.div_ceil(BODY) * 384
 }
 
