@@ -56,6 +56,10 @@ pub(crate) enum SamError {
     TooLong,
     #[error("the SAM bridge sent a malformed reply")]
     Malformed,
+    #[error("the SAM bridge sent a reply without a RESULT")]
+    NoResult,
+    #[error("the SAM bridge sent a reply with more than one RESULT")]
+    SecondResult,
     #[error("the SAM command would be longer than {MAX_COMMAND} bytes")]
     CommandTooLong,
     #[error("the SAM bridge answered {0}")]
@@ -72,7 +76,9 @@ impl SamError {
             Self::Closed => RouterFault::Protocol(Protocol::Closed),
             Self::Io(error) => RouterFault::Transport(error.kind()),
             Self::TooLong => RouterFault::Protocol(Protocol::LineTooLong),
-            Self::Malformed => RouterFault::Protocol(Protocol::Malformed),
+            Self::Malformed | Self::NoResult | Self::SecondResult => {
+                RouterFault::Protocol(Protocol::Malformed)
+            }
             Self::CommandTooLong => return Fault::Name(NameFault::TooLong),
             Self::Refused(result) => RouterFault::Sam(*result),
             Self::Destination(_) => RouterFault::Protocol(Protocol::NotADestination),
@@ -86,6 +92,8 @@ impl SamError {
             | Self::Io(_)
             | Self::TooLong
             | Self::Malformed
+            | Self::NoResult
+            | Self::SecondResult
             | Self::CommandTooLong
             | Self::Destination(_) => self.fault(),
         }
@@ -95,7 +103,12 @@ impl SamError {
     pub(crate) fn is_refusal(&self) -> bool {
         match self {
             Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong => true,
-            Self::Closed | Self::Io(_) | Self::TooLong | Self::Malformed => false,
+            Self::Closed
+            | Self::Io(_)
+            | Self::TooLong
+            | Self::Malformed
+            | Self::NoResult
+            | Self::SecondResult => false,
         }
     }
 }
@@ -147,6 +160,12 @@ pub(crate) async fn exchange(
 // What libtorrent's `read_line` reads of a reply: its RESULT and VALUE.
 // The session's private keys (`DESTINATION=` of `SESSION STATUS`) and every
 // other key are passed over, never held.
+//
+// Every reply read here is one the SAM v3 specification defines with a
+// RESULT: `HELLO REPLY`, `SESSION STATUS`, `STREAM STATUS` and `NAMING
+// REPLY`. The lines it defines without one (`DEST REPLY`, `PONG`, `DATAGRAM
+// RECEIVED`, `RAW RECEIVED`, an accepted peer's line) are never read as a
+// `Reply`.
 pub(crate) struct Reply {
     value: Option<String>,
 }
@@ -154,8 +173,9 @@ pub(crate) struct Reply {
 impl Reply {
     // Parses `line`, which must open with `expect`'s two words: then
     // `KEY=value` pairs split on spaces, a value double-quoted when it holds
-    // spaces. A RESULT other than OK is the bridge's refusal; a reply with
-    // none succeeds, as libtorrent's does.
+    // spaces. A RESULT other than OK is the bridge's refusal. A reply
+    // carries exactly one RESULT: unlike libtorrent's, one with none, or
+    // with a second, fails rather than passing for OK.
     pub(crate) fn parse(line: &str, expect: (&str, &str)) -> Result<Self, SamError> {
         let mut rest = line;
         for word in [expect.0, expect.1] {
@@ -177,15 +197,17 @@ impl Reply {
                 None => split(tail, ' '),
             };
             match name {
-                "RESULT" => result = SamResult::of(text),
+                "RESULT" if result.is_some() => return Err(SamError::SecondResult),
+                "RESULT" => result = Some(SamResult::of(text)),
                 "VALUE" => value = Some(text.to_owned()),
                 _ => {}
             }
             rest = tail;
         }
         match result {
-            Some(refused) => Err(SamError::Refused(refused)),
-            None => Ok(Self { value }),
+            None => Err(SamError::NoResult),
+            Some(Some(refused)) => Err(SamError::Refused(refused)),
+            Some(None) => Ok(Self { value }),
         }
     }
     pub(crate) fn value(&self) -> Option<&str> {
