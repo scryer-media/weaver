@@ -54,7 +54,7 @@ impl PeerHandler {
         let Some(node) = self.i2p_dht().and_then(|dht| dht.running()) else {
             return;
         };
-        if !self.sent_dht_port.swap(true, Ordering::Relaxed) {
+        if !self.sent_i2p_dht_port.swap(true, Ordering::Relaxed) {
             let ports = I2pDhtPorts::ours(node.port());
             let _ = self.tx.send(WriterRequest::Message(Message::Extended(
                 ExtendedMessage::I2pDht(ports),

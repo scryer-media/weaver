@@ -827,6 +827,10 @@ struct PeerHandler {
     // node: once a connection, whatever it sends after.
     heard_i2p_dht: AtomicBool,
 
+    // Our I2P DHT node's ports went to the peer on this connection
+    // (i2p_dht): apart from BEP 5 PORT, which an I2P link never sends.
+    sent_i2p_dht_port: AtomicBool,
+
     addr: PeerHandle,
     // The connection's number: what it does to the peer's state it does
     // only while the peer's entry holds this connection.

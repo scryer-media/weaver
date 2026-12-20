@@ -137,6 +137,26 @@ async fn a_peer_naming_i2p_dht_is_told_our_port_and_the_node_it_names_is_pinged(
     }
 }
 
+// Our node's ports are told on a flag of their own, apart from BEP 5
+// PORT's: a PORT taken as sent on the connection does not stand for them.
+#[tokio::test]
+async fn our_i2p_dht_ports_are_told_apart_from_a_bep5_port() {
+    let net = FakeI2p::default();
+    let ours = net.endpoint(1);
+    let _far = ours.dht();
+    let h = on_i2p_dht("i2p_dht_apart", &ours, false, AddTorrentOptions::default()).await;
+    let node = h.i2p_dht_node().await;
+    let (peer, mut rx) = h.i2p_peer(remote(1).hash, true);
+    peer.sent_dht_port
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    (&peer).on_extended_handshake(&names_i2p_dht()).unwrap();
+    assert_eq!(told_ports(&mut rx), vec![I2pDhtPorts::ours(node.port())]);
+    assert!(
+        peer.sent_i2p_dht_port
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
 // A private torrent on I2P neither tells its peers of a node nor takes one
 // from them: a peer's i2p_dht starts nothing and asks nothing.
 #[tokio::test]

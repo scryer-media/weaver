@@ -182,6 +182,7 @@ impl TorrentStateLive {
             let_go_in_upload_mode: AtomicU64::new(0),
             pex_started: AtomicBool::new(false),
             heard_i2p_dht: AtomicBool::new(false),
+            sent_i2p_dht_port: AtomicBool::new(false),
             flow_control: Mutex::new(PeerFlowControl::new(self.max_request_window())),
             state: self.clone(),
             tx,
