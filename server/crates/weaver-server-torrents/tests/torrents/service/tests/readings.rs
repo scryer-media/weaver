@@ -2477,3 +2477,28 @@ async fn a_restart_does_not_create_a_torrents_job_again() {
     );
     again.stop().await;
 }
+
+// A publish of every torrent after a load makes the rows every torrent's:
+// one waiting on the revision is woken by that even when no row moved, and
+// the revision stays where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rows_becoming_whole_wake_a_reader_when_no_row_moved() {
+    let view = one_view().await;
+    let snapshot = Snapshot::default();
+    let rows = [(copy(&view, 1), FileTotals::of(&view))];
+    snapshot.replace_every(&rows);
+    let revision = snapshot.revision();
+
+    snapshot.unready();
+    let mut waiting = snapshot.subscribe();
+    assert!(!snapshot.ready());
+    snapshot.replace_every(&rows);
+    assert!(snapshot.ready());
+    assert!(waiting.has_changed().unwrap());
+    assert_eq!(*waiting.borrow_and_update(), revision);
+    assert_eq!(snapshot.revision(), revision);
+
+    // Whole already, a publish that moves nothing wakes no one.
+    snapshot.replace_every(&rows);
+    assert!(!waiting.has_changed().unwrap());
+}
