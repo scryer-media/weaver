@@ -7,6 +7,7 @@ use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA512, digest};
 use dsa::{BoxedUint, signature::hazmat::PrehashVerifier};
 use ed25519_dalek::{Signature, VerifyingKey};
 use rsa::{Pkcs1v15Sign, PublicKey};
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidSignature;
@@ -54,6 +55,21 @@ const G: [u8; 128] = [
 /// from that source; an Ed25519 check holds none.
 pub const DSA_SCRATCH: usize = 32 * 256 + 2 * 16 * 128;
 
+/// The group is checked once; a group that fails its check verifies nothing.
+static GROUP: LazyLock<Option<dsa::Components>> = LazyLock::new(|| {
+    let [p, q, g] = [P.as_slice(), &Q, &G].map(|b| number(b).ok());
+    dsa::Components::from_components(p?, q?, g?).ok()
+});
+
+fn number(bytes: &[u8]) -> Result<BoxedUint, InvalidSignature> {
+    let bits = bytes
+        .len()
+        .checked_mul(8)
+        .and_then(|bits| u32::try_from(bits).ok())
+        .ok_or(InvalidSignature)?;
+    BoxedUint::from_be_slice(bytes, bits).map_err(|_| InvalidSignature)
+}
+
 /// Verify a legacy destination signature, encoded as two fixed-width integers.
 /// Expensive. Run this on the bounded verification workers.
 pub fn dsa_sha1(
@@ -64,12 +80,9 @@ pub fn dsa_sha1(
     if key >= &P {
         return Err(InvalidSignature);
     }
-    let number =
-        |b: &[u8]| BoxedUint::from_be_slice(b, b.len() as u32 * 8).map_err(|_| InvalidSignature);
+    let group = GROUP.as_ref().ok_or(InvalidSignature)?.clone();
     let (r, s) = signature.split_at(20);
     let sig = dsa::Signature::from_components(number(r)?, number(s)?).ok_or(InvalidSignature)?;
-    let group = dsa::Components::from_components(number(&P)?, number(&Q)?, number(&G)?)
-        .map_err(|_| InvalidSignature)?;
     let public =
         dsa::VerifyingKey::from_components(group, number(key)?).map_err(|_| InvalidSignature)?;
     public

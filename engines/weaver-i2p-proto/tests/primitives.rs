@@ -108,6 +108,27 @@ fn dsa_i2p_group_raw_components() {
     }
 }
 
+// Timing only: `cargo test --release --test primitives -- --ignored dsa_timing --nocapture`.
+#[test]
+#[ignore]
+fn dsa_timing() {
+    let public = bytes(concat!(
+        "70499d6132f594c6b4c802562059aebb4e2ccc8e41c79485548184a96b94a07228ed2e3a977d7818",
+        "78920ccaf67f3c9791721dee95ceb04b76ba7692471eac8945e51e671987b1992819c2f0aaa57880",
+        "85faceabdab53b71b059987ee95a41fe99c639f704bf773a7d210ec5a5657c012db834511ec5325c",
+        "72697abc74a46b8a",
+    ));
+    let signature =
+        bytes("a37f35eee73c188e54d1c04c8157174c8a69e26887a4f8aa57b9acedf716b06c85cd27fd49c2d2fe");
+    dsa_sha1(&public, MESSAGE, &signature).unwrap();
+    let rounds = 2000u32;
+    let start = std::time::Instant::now();
+    for _ in 0..rounds {
+        dsa_sha1(&public, MESSAGE, &signature).unwrap();
+    }
+    println!("dsa_sha1: {:?} per call", start.elapsed() / rounds);
+}
+
 #[test]
 fn su3_raw_sha512_with_pkcs1_padding() {
     // OpenSSL pkeyutl signature over a 64-byte SHA-512 digest, no DigestInfo.
