@@ -222,6 +222,9 @@ pub(crate) enum Outcome {
     /// The system's random source failed: the walk stopped there, and
     /// announced nothing.
     RandomFailed,
+    /// No node answered, and the walk's last query could not be sent: the
+    /// leg sent nothing until the walk's end.
+    Unsent,
 }
 
 /// A torrent's lookup.
@@ -457,6 +460,7 @@ pub(crate) fn start_paced(
         deadlines: BTreeSet::new(),
         queue: Arc::clone(&queue),
         walks: HashMap::new(),
+        unsent: BTreeSet::new(),
         peer_walks: 0,
         starts: Starts { pace, full: now },
         paced: None,
@@ -571,6 +575,8 @@ struct Walk {
     done: bool,
     /// The random source failed: no query is started after.
     failed: bool,
+    /// The last query could not be sent; cleared by one that is.
+    unsent: bool,
 }
 
 impl Walk {
@@ -627,6 +633,9 @@ struct Node {
     deadlines: BTreeSet<(Instant, Tid)>,
     queue: Arc<Queue>,
     walks: HashMap<u64, Walk>,
+    /// Walks whose query could not be sent, each asking again at its
+    /// instant: one entry per walk at most.
+    unsent: BTreeSet<(Instant, u64)>,
     /// The walks of torrents' lookups, at most the pace's.
     peer_walks: usize,
     starts: Starts,
@@ -742,6 +751,7 @@ impl Node {
             + self.deadlines.len() * size_of::<(Instant, Tid)>()
             + self.queue.waiting.lock().lookups.len() * size_of::<(u64, Lookup)>()
             + self.walks.capacity() * size_of::<(u64, Walk)>()
+            + self.unsent.len() * size_of::<(Instant, u64)>()
             + walks
             + self.explores.capacity() * ID_LEN
     }
@@ -757,6 +767,9 @@ impl Node {
         if let Some(&(deadline, _)) = self.deadlines.first() {
             wake = wake.min(deadline);
         }
+        if let Some(&(again, _)) = self.unsent.first() {
+            wake = wake.min(again);
+        }
         wake
     }
 
@@ -769,6 +782,16 @@ impl Node {
             if let Some(pending) = self.pending.remove(&tid) {
                 self.unanswered(pending, now);
             }
+        }
+        while let Some(&(again, id)) = self.unsent.first() {
+            if again > now {
+                break;
+            }
+            self.unsent.pop_first();
+            if let Some(walk) = self.walks.get_mut(&id) {
+                walk.waiting = false;
+            }
+            self.step(id, now);
         }
         if self.next_clean <= now {
             self.next_clean = now + CLEAN_EVERY;
@@ -1009,6 +1032,7 @@ impl Node {
             peers: Vec::new(),
             done: false,
             failed: false,
+            unsent: false,
         };
         for node in self.table.closest(&target, K, None) {
             walk.consider(node);
@@ -1031,7 +1055,6 @@ impl Node {
             let Some(node) = walk.next(&self.table, now) else {
                 return self.finish(id, now);
             };
-            walk.asked.insert(node.id);
             let (_, wait) = walk.limits();
             let target = walk.target;
             let peers = match &walk.goal {
@@ -1058,15 +1081,29 @@ impl Node {
             };
             match sent {
                 Ok(_) => {
+                    walk.asked.insert(node.id);
                     walk.queries += 1;
                     walk.waiting = true;
+                    walk.unsent = false;
                     return;
                 }
                 // Fail closed: the walk asks no one else.
                 Err(NotSent::Tid(Undrawn::Random)) => walk.failed = true,
-                Err(
-                    NotSent::Full | NotSent::Own | NotSent::Tid(Undrawn::Taken) | NotSent::Send,
-                ) => {}
+                // Never asked: the walk goes on to the next.
+                Err(NotSent::Own) => {
+                    walk.asked.insert(node.id);
+                }
+                // The node was not asked, and stays to be asked. The walk
+                // tries again once a query's wait passed, or at its end,
+                // and asks no one else meanwhile.
+                Err(NotSent::Full | NotSent::Tid(Undrawn::Taken) | NotSent::Send) => {
+                    walk.consider(node);
+                    walk.waiting = true;
+                    walk.unsent = true;
+                    let again = (now + wait).min(walk.ends);
+                    self.unsent.insert((again, id));
+                    return;
+                }
             }
         }
     }
@@ -1096,10 +1133,11 @@ impl Node {
                 self.queue.ready.notify_one();
                 let peers = self.held(&info_hash, noseed, walk.peers, now);
                 self.counters.peers_found(peers.len());
-                let outcome = match (walk.failed, walk.heard.is_empty()) {
-                    (true, _) => Outcome::RandomFailed,
-                    (false, false) => Outcome::Answered,
-                    (false, true) => Outcome::Unanswered,
+                let outcome = match (walk.failed, walk.heard.is_empty(), walk.unsent) {
+                    (true, _, _) => Outcome::RandomFailed,
+                    (false, false, _) => Outcome::Answered,
+                    (false, true, true) => Outcome::Unsent,
+                    (false, true, false) => Outcome::Unanswered,
                 };
                 let _ = found.send(Found { peers, outcome });
                 let Some(seed) = announce.filter(|_| !walk.failed) else {

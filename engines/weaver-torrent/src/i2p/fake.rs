@@ -130,10 +130,12 @@ impl SentDht {
 /// datagrams handed to them.
 pub(crate) struct FakeDht {
     sent: mpsc::UnboundedReceiver<SentDht>,
+    refused: mpsc::UnboundedReceiver<SentDht>,
     queries: mpsc::UnboundedSender<Received>,
     replies: mpsc::UnboundedSender<Received>,
     bound: Arc<Mutex<Option<u16>>>,
     refusing: Arc<Mutex<Option<Fault>>>,
+    unsent: Arc<Mutex<Option<Fault>>>,
 }
 
 // The endpoint's side of the DHT ports: what they send to, the queue of
@@ -141,11 +143,14 @@ pub(crate) struct FakeDht {
 #[derive(Clone)]
 struct DhtWire {
     sent: mpsc::UnboundedSender<SentDht>,
+    refused: mpsc::UnboundedSender<SentDht>,
     queries: Replies,
     replies: Replies,
     bound: Arc<Mutex<Option<u16>>>,
     /// The router's answer to a bind of the query port, while one is set.
     refusing: Arc<Mutex<Option<Fault>>>,
+    /// The router's answer to each send, while one is set.
+    unsent: Arc<Mutex<Option<Fault>>>,
 }
 
 impl FakeDht {
@@ -157,6 +162,16 @@ impl FakeDht {
     /// The next datagram sent, if one was.
     pub fn try_next(&mut self) -> Option<SentDht> {
         self.sent.try_recv().ok()
+    }
+
+    /// The next datagram whose send was refused.
+    pub async fn next_refused(&mut self) -> SentDht {
+        self.refused.recv().await.expect("the endpoint is kept")
+    }
+
+    /// The next datagram whose send was refused, if one was.
+    pub fn try_next_refused(&mut self) -> Option<SentDht> {
+        self.refused.try_recv().ok()
     }
 
     /// A datagram to the node, from port `from_port` of `from`: a
@@ -178,6 +193,12 @@ impl FakeDht {
     /// binds again for none.
     pub fn refuse_binds(&self, fault: Option<Fault>) {
         *self.refusing.lock() = fault;
+    }
+
+    /// Each send from the ports fails with `fault` from now on, or is
+    /// sent again for none.
+    pub fn refuse_sends(&self, fault: Option<Fault>) {
+        *self.unsent.lock() = fault;
     }
 
     /// The query port bound, while the ports are held.
@@ -283,23 +304,29 @@ impl FakeEndpoint {
     /// endpoint carries a DHT, as the built-in router's leg does.
     pub fn dht(&self) -> FakeDht {
         let (sent_tx, sent) = mpsc::unbounded_channel();
+        let (refused_tx, refused) = mpsc::unbounded_channel();
         let (queries, queries_rx) = mpsc::unbounded_channel();
         let (replies, replies_rx) = mpsc::unbounded_channel();
         let bound = Arc::new(Mutex::new(None));
         let refusing = Arc::new(Mutex::new(None));
+        let unsent = Arc::new(Mutex::new(None));
         *self.dht.lock() = Some(DhtWire {
             sent: sent_tx,
+            refused: refused_tx,
             queries: Arc::new(tokio::sync::Mutex::new(queries_rx)),
             replies: Arc::new(tokio::sync::Mutex::new(replies_rx)),
             bound: Arc::clone(&bound),
             refusing: Arc::clone(&refusing),
+            unsent: Arc::clone(&unsent),
         });
         FakeDht {
             sent,
+            refused,
             queries,
             replies,
             bound,
             refusing,
+            unsent,
         }
     }
 
@@ -431,6 +458,8 @@ fn hash_of(peer: Peer<'_>) -> Result<DestHash, DialError> {
 struct FakeDhtPort {
     port: u16,
     sent: mpsc::UnboundedSender<SentDht>,
+    refused: mpsc::UnboundedSender<SentDht>,
+    unsent: Arc<Mutex<Option<Fault>>>,
     takes: Replies,
     // The query port's bound slot, cleared when it is dropped.
     bound: Option<Arc<Mutex<Option<u16>>>>,
@@ -444,6 +473,8 @@ impl FakeDhtPort {
         Self {
             port,
             sent: wire.sent,
+            refused: wire.refused,
+            unsent: wire.unsent,
             takes: if query { wire.queries } else { wire.replies },
             bound: query.then_some(wire.bound),
         }
@@ -477,13 +508,18 @@ impl I2pDatagrams for FakeDhtPort {
             Sender::Raw => Carry::Raw,
             Sender::Signed | Sender::Hashed => panic!("a DHT node sent {sender:?}"),
         };
-        let _ = self.sent.send(SentDht {
+        let sent = SentDht {
             to,
             from_port: self.port,
             to_port,
             carry,
             payload: payload.to_vec(),
-        });
+        };
+        if let Some(fault) = *self.unsent.lock() {
+            let _ = self.refused.send(sent);
+            return Err(DialError::I2p(fault));
+        }
+        let _ = self.sent.send(sent);
         Ok(to)
     }
 

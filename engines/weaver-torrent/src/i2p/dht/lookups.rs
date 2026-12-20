@@ -320,10 +320,12 @@ impl Looking {
         };
         self.next = match found.outcome {
             Outcome::Answered => Next::After(AGAIN),
-            Outcome::Unanswered => match draw::below(&self.dht.random, SPREAD_SECONDS) {
-                Ok(spread) => Next::After(RETRY + Duration::from_secs(u64::from(spread))),
-                Err(RandomFailed) => Next::Never,
-            },
+            Outcome::Unanswered | Outcome::Unsent => {
+                match draw::below(&self.dht.random, SPREAD_SECONDS) {
+                    Ok(spread) => Next::After(RETRY + Duration::from_secs(u64::from(spread))),
+                    Err(RandomFailed) => Next::Never,
+                }
+            }
             Outcome::RandomFailed => Next::Never,
         };
         if self.next == Next::Never {

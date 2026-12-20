@@ -12,6 +12,7 @@ use crate::i2p::dht::id::testing::node_with_id;
 use crate::i2p::dht::lookups::Holds;
 use crate::i2p::dht::wire::{DhtDatagrams, LegDht};
 use crate::i2p::fake::{FakeDht, FakeI2p, SentDht};
+use weaver_tunnel::i2p::session::Fault;
 
 const PORT: u16 = 7000;
 
@@ -625,6 +626,88 @@ async fn a_lookup_the_random_source_fails_ends_failed_and_sends_nothing() {
     assert_eq!(found.outcome, Outcome::RandomFailed);
     assert!(found.peers.is_empty());
     assert_eq!(h.node.stats().dropped(Dropped::Random), 1);
+    assert_eq!(h.node.stats().sent(Method::GetPeers), 0);
+    assert!(h.far.try_next().is_none());
+}
+
+// A query the leg did not send leaves its node to be asked: the walk asks
+// no one else meanwhile, and asks it again once a query's wait passed. The
+// node, once sends recover, takes one get_peers; the farther one none.
+#[tokio::test(start_paused = true)]
+async fn a_query_the_leg_did_not_send_is_sent_to_the_same_node_once_it_can() {
+    let mut h = harness().await;
+    let near = node_with_id(id(&[0xc0], 1), 9000, 1);
+    let far = node_with_id(id(&[0x40], 2), 9100, 2);
+    h.enter(&near, 1).await;
+    h.enter(&far, 2).await;
+    h.far.refuse_sends(Some(Fault::NotReady));
+    let info_hash = Id20::new(id(&[0xf0], 0));
+    let (found, found_rx) = oneshot::channel();
+    let _queued = h.node.lookup(Lookup {
+        info_hash,
+        announce: false,
+        holding: None,
+        found,
+    });
+    let refused = h.far.next_refused().await;
+    assert_eq!(refused.to, near.hash);
+    let refused_at = Instant::now();
+    h.far.refuse_sends(None);
+
+    let sent = h.query_to(&near).await;
+    assert_eq!(refused_at.elapsed(), GET_PEERS_WAIT);
+    assert_eq!(asks_for(&sent), info_hash);
+    h.answer(
+        &near,
+        decoded(&sent).tid,
+        &Answer::Nodes {
+            token: None,
+            nodes: &[],
+        },
+    );
+    let found = found_rx.await.unwrap();
+    assert_eq!(found.outcome, Outcome::Answered);
+    assert_eq!(h.node.stats().sent(Method::GetPeers), 1);
+    assert!(h.far.try_next().is_none());
+    assert!(h.far.try_next_refused().is_none());
+}
+
+// A leg whose sends keep failing ends the walk at its deadline as unsent,
+// not unanswered: its nearest node was tried at each query's wait, never
+// taken as asked, and no other was tried.
+#[tokio::test(start_paused = true)]
+async fn a_walk_whose_sends_keep_failing_ends_at_its_deadline_as_unsent() {
+    let mut h = harness().await;
+    let near = node_with_id(id(&[0xc0], 1), 9000, 1);
+    let far = node_with_id(id(&[0x40], 2), 9100, 2);
+    h.enter(&near, 1).await;
+    h.enter(&far, 2).await;
+    h.far.refuse_sends(Some(Fault::NotReady));
+    let began = Instant::now();
+    let (found, found_rx) = oneshot::channel();
+    let _queued = h.node.lookup(Lookup {
+        info_hash: Id20::new(id(&[0xf0], 0)),
+        announce: true,
+        holding: None,
+        found,
+    });
+    let found = found_rx.await.unwrap();
+    assert_eq!(found.outcome, Outcome::Unsent);
+    assert_eq!(began.elapsed(), GET_PEERS_TIME);
+    // The node's own explore, begun meanwhile, met the same leg.
+    let mut tries = 0;
+    while let Some(refused) = h.far.try_next_refused() {
+        if let Body::Query {
+            query: Query::GetPeers { .. },
+            ..
+        } = decoded(&refused).body
+        {
+            assert_eq!(refused.to, near.hash);
+            tries += 1;
+        }
+    }
+    let waits = GET_PEERS_TIME.as_secs().div_ceil(GET_PEERS_WAIT.as_secs());
+    assert_eq!(tries, waits);
     assert_eq!(h.node.stats().sent(Method::GetPeers), 0);
     assert!(h.far.try_next().is_none());
 }
