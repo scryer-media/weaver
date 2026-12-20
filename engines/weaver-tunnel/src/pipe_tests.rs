@@ -4638,7 +4638,15 @@ async fn a_blocking_lookup_from_a_runtime_worker_fails_at_once() {
     let dns = dns_double(&[("news.invalid", PUBLIC)]).await;
     let egress = egress_naming_by(&dns);
     let error = egress.resolve_blocking("news.invalid").unwrap_err();
-    assert!(error.to_string().contains("may not block"), "{error}");
+    assert!(
+        matches!(
+            error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+            Some(crate::HopFault::MayNotBlock)
+        ),
+        "{error:?}"
+    );
     assert_eq!(lookups(&dns, "news.invalid"), 0);
 }
 
@@ -5295,6 +5303,59 @@ fn an_error_naming_an_i2p_destination_shows_only_its_kind() {
 // A destination that did not answer in time through a proxy is a typed
 // fault, read as a timeout of the stage's wait; when the destination is
 // the next proxy's endpoint, it is that proxy's hop before, gone silent.
+#[test]
+fn a_destination_that_ran_out_of_time_is_carried_as_its_fault() {
+    use crate::resolution::record::{LookupCause, LookupFailure};
+    for (wait, said) in [
+        (
+            crate::DestinationWait::Connect,
+            "destination connection failed: destination connect timed out",
+        ),
+        (
+            crate::DestinationWait::ResolutionOrConnect,
+            "destination connection failed: destination resolution or connect timed out",
+        ),
+    ] {
+        let error = destination_timed_out(wait);
+        let DialError::Destination(source) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(source.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            matches!(
+                source.get_ref().and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+                Some(crate::HopFault::DestinationTimedOut(carried)) if *carried == wait
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), said);
+        assert_eq!(
+            error.fault(Duration::from_secs(10)),
+            ProxyFault::TimedOut { seconds: 10 }
+        );
+        assert_eq!(error.lookup_failure(), LookupFailure::TimedOut);
+    }
+}
+
+// A blocking lookup's failure that is not a socket's is carried whole, and
+// says what it said before.
+#[test]
+fn a_blocking_lookups_dial_failure_is_carried_whole() {
+    let failed = DialError::Skipped(crate::Skip::NoCompatibleAddress);
+    let said = failed.to_string();
+    let error = blocking_lookup_failed(failed);
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), said);
+    assert!(
+        matches!(
+            error.get_ref().and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+            Some(crate::HopFault::Dial(dial))
+                if matches!(**dial, DialError::Skipped(crate::Skip::NoCompatibleAddress))
+        ),
+        "{error:?}"
+    );
+}
+
 #[test]
 fn an_unanswered_destination_is_carried_as_its_fault() {
     let target = Target {

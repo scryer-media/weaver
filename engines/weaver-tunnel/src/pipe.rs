@@ -1008,6 +1008,26 @@ fn unanswered(target: &Target, destination: &str, proxy: u32) -> DialError {
     }
 }
 
+// What a blocking lookup's failure comes to: a socket's own error, else the
+// dial's failure carried whole.
+fn blocking_lookup_failed(error: DialError) -> io::Error {
+    match error {
+        DialError::Destination(error) | DialError::Egress(error) | DialError::Refused(error) => {
+            error
+        }
+        error => io::Error::other(crate::HopFault::Dial(Box::new(error))),
+    }
+}
+
+// What a dial from an egress comes to when its time runs out waiting for
+// `wait`.
+fn destination_timed_out(wait: crate::DestinationWait) -> DialError {
+    DialError::Destination(io::Error::new(
+        io::ErrorKind::TimedOut,
+        crate::HopFault::DestinationTimedOut(wait),
+    ))
+}
+
 // Told when a watched hop turns. It is called with the hop's state held, so
 // turns arrive in order; it must not dial or wait.
 pub trait HopWatcher: Send + Sync {
@@ -1337,18 +1357,11 @@ impl Egress {
             "a blocking lookup through listed servers runs only inside `blocking`"
         );
         if !may_block {
-            return Err(io::Error::other(
-                "a blocking lookup through listed servers was asked from a thread that may not block",
-            ));
+            return Err(io::Error::other(crate::HopFault::MayNotBlock));
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
         let looked_up = runtime.block_on(Names::scope(names, self.lookup(host, false)));
-        looked_up.map_err(|error| match error {
-            DialError::Destination(error)
-            | DialError::Egress(error)
-            | DialError::Refused(error) => error,
-            error => io::Error::other(error.to_string()),
-        })
+        looked_up.map_err(blocking_lookup_failed)
     }
     #[expect(
         clippy::disallowed_methods,
@@ -1357,12 +1370,7 @@ impl Egress {
     pub async fn connect_address(&self, peer: SocketAddr) -> Result<Dialed, DialError> {
         let stream = tokio::time::timeout(self.timeout, self.binding.connect(peer))
             .await
-            .map_err(|_| {
-                DialError::Destination(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "destination connect timed out",
-                ))
-            })?
+            .map_err(|_| destination_timed_out(crate::DestinationWait::Connect))?
             .map_err(|error| self.connect_error(error))?;
         let source = stream.local_addr().ok();
         Ok(Dialed {
@@ -1437,10 +1445,9 @@ impl Dialer for Egress {
         let result = tokio::time::timeout(self.timeout, attempt)
             .await
             .unwrap_or_else(|_| {
-                Err(DialError::Destination(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "destination resolution or connect timed out",
-                )))
+                Err(destination_timed_out(
+                    crate::DestinationWait::ResolutionOrConnect,
+                ))
             });
         if let Err(error) = &result
             && unreached(target, error)

@@ -550,6 +550,7 @@ impl LookupCause for HopFault {
             Self::Dial(error) | Self::EndpointName { source: error, .. } => error.lookup_failure(),
             Self::DialShared(error) => error.lookup_failure(),
             Self::Io(error) => error.lookup_failure(),
+            Self::DestinationTimedOut(_) => LookupFailure::TimedOut,
             _ => LookupFailure::Other,
         }
     }

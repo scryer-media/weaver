@@ -20,6 +20,17 @@ pub enum ProxyProtocol {
     Http,
 }
 
+// What a dial from an egress was waiting for when its time ran out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DestinationWait {
+    // The connect to one of the destination's addresses.
+    #[error("destination connect")]
+    Connect,
+    // The lookup of the destination's name and the connects after it.
+    #[error("destination resolution or connect")]
+    ResolutionOrConnect,
+}
+
 // A failure Weaver's own hops, lookups and bridges raise. The engine's
 // error type carries it whole, and `fault` reads it back by variant: no
 // reader ever parses what one of these says.
@@ -47,6 +58,13 @@ pub enum HopFault {
     // `target` is shown as `fault::authority` shows it.
     #[error("{target} did not answer in time through proxy {proxy}")]
     Unanswered { target: String, proxy: u32 },
+    // A dial from an egress whose time ran out while it waited for this.
+    #[error("{0} timed out")]
+    DestinationTimedOut(DestinationWait),
+    // A blocking lookup through listed servers asked from a thread that may
+    // not block.
+    #[error("a blocking lookup through listed servers was asked from a thread that may not block")]
+    MayNotBlock,
     #[error("HTTP proxy rejected CONNECT to {target} with HTTP {status}")]
     Rejected { target: String, status: u16 },
     #[error("{}", crate::dns::INVALID)]

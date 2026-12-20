@@ -517,7 +517,7 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
         },
         HopFault::ProxyUnreachable { target, reply, .. }
         | HopFault::HopBefore { target, reply } => reached(target.clone(), *reply),
-        HopFault::Unanswered { .. } => ProxyFault::TimedOut {
+        HopFault::Unanswered { .. } | HopFault::DestinationTimedOut(_) => ProxyFault::TimedOut {
             seconds: seconds(wait),
         },
         HopFault::Rejected {
@@ -545,6 +545,7 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
         HopFault::DialShared(error) => error.fault(wait),
         HopFault::Io(error) => from_io(error, wait),
         HopFault::NoDnsServers
+        | HopFault::MayNotBlock
         | HopFault::CannotResolve(_)
         | HopFault::CannotAccept(_)
         | HopFault::CannotCarryDatagrams(_)
