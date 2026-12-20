@@ -59,7 +59,8 @@
 //!   word; a node is entered once it answers.
 //! - Where the route keeps its table, the nodes kept are pinged as the node
 //!   starts, [`LOADED_PINGS`] at a time, and what changed is saved on the
-//!   schedule [`super::saved`] gives.
+//!   schedule [`super::saved`] gives. A kept node whose ping the leg did
+//!   not send stays kept, and is asked again once a ping's wait passed.
 //!
 //! Every wait above is the longer of the two references': fewer queries
 //! for the same work.
@@ -470,6 +471,7 @@ pub(crate) fn start_paced(
         explored: false,
         pings: 0,
         loaded_pings: 0,
+        loaded_again: None,
         keeping,
         next_clean: now + CLEAN_EVERY,
         next_explore: now + FIRST_EXPLORE,
@@ -653,6 +655,9 @@ struct Node {
     pings: usize,
     /// Of `pings`, those to kept nodes.
     loaded_pings: usize,
+    /// A kept node's ping was not sent: the kept nodes are asked again
+    /// then, unless a kept ping's end asks them sooner.
+    loaded_again: Option<Instant>,
     /// The route's kept table, where it keeps one.
     keeping: Option<Keeping>,
     next_clean: Instant,
@@ -773,6 +778,9 @@ impl Node {
         if let Some(&(again, _)) = self.unsent.first() {
             wake = wake.min(again);
         }
+        if let Some(again) = self.loaded_again {
+            wake = wake.min(again);
+        }
         wake
     }
 
@@ -795,6 +803,10 @@ impl Node {
                 walk.waiting = false;
             }
             self.step(id, now);
+        }
+        if self.loaded_again.is_some_and(|again| again <= now) {
+            self.loaded_again = None;
+            self.ping_loaded(now);
         }
         if self.next_clean <= now {
             self.next_clean = now + CLEAN_EVERY;
@@ -987,14 +999,17 @@ impl Node {
                         keeping.asking.insert(node.id);
                     }
                 }
-                // Asked again once a ping place frees.
-                Err(NotSent::Full | NotSent::Tid(_)) => {
+                // Not asked: the node stays kept, and the kept nodes are
+                // asked again once a query's wait passed, or once a kept
+                // ping ends. None other is tried meanwhile.
+                Err(NotSent::Full | NotSent::Tid(_) | NotSent::Send) => {
                     if let Some(keeping) = &mut self.keeping {
                         keeping.loaded.push(node);
                     }
+                    self.loaded_again.get_or_insert(now + QUERY_WAIT);
                     return;
                 }
-                Err(NotSent::Own | NotSent::Send) => {}
+                Err(NotSent::Own) => {}
             }
         }
     }

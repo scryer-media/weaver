@@ -85,8 +85,20 @@ impl Kept {
 }
 
 async fn kept(store: &Arc<FakeStore>, loaded: Loaded) -> Kept {
+    kept_with(store, loaded, counting(), None).await
+}
+
+/// A node on `store`'s table drawing from `random`, its leg refusing each
+/// send with `refused` from the start, where one is given.
+async fn kept_with(
+    store: &Arc<FakeStore>,
+    loaded: Loaded,
+    random: Random,
+    refused: Option<Fault>,
+) -> Kept {
     let endpoint = FakeI2p::default().endpoint(1);
     let far = endpoint.dht();
+    far.refuse_sends(refused);
     let own = node_with_id(id(&[0x00], 0x00), PORT, 0xee);
     let leg = LegDht::new(Arc::clone(&endpoint) as Arc<dyn crate::network::I2pLeg>);
     let ports = leg.bind(own.port).await.unwrap();
@@ -98,7 +110,7 @@ async fn kept(store: &Arc<FakeStore>, loaded: Loaded) -> Kept {
         swarm: swarm.clone(),
         tasks: tasks.clone(),
     };
-    let node = start_paced(ports, own, counting(), Pace::SIZED, Some(keep));
+    let node = start_paced(ports, own, random, Pace::SIZED, Some(keep));
     Kept {
         h: Harness {
             far,
@@ -248,4 +260,130 @@ async fn saves_come_at_most_every_save_interval_however_often_nodes_are_heard() 
     assert!(saves.iter().all(|save| save.prune_after == Some(SAVED_FOR)));
     assert!(saves.iter().all(|save| save.upsert.len() == 1));
     assert!(began + SAVE_ALL_WITHIN < Instant::now());
+}
+
+/// Three kept rows, heard one, two and three minutes before the save.
+fn three_kept(store: &FakeStore) -> [CompactNode; 3] {
+    let nodes = [
+        node_with_id(id(&[0x80], 1), 9000, 1),
+        node_with_id(id(&[0x40], 2), 9002, 2),
+        node_with_id(id(&[0x20], 3), 9004, 3),
+    ];
+    let mut rows = store.rows.lock();
+    for (minutes, node) in (1..).zip(&nodes) {
+        let row = SavedNode {
+            id: *node.id.as_bytes(),
+            destination: *node.hash.as_bytes(),
+            port: node.port.get(),
+            heard_ago: Duration::from_secs(60 * minutes),
+        };
+        rows.insert(row.id, row);
+    }
+    nodes
+}
+
+/// The pings sent until none waits, each to a kept node, each kept node
+/// once.
+async fn pinged_once_each(h: &mut Harness, nodes: &[CompactNode]) {
+    let mut pinged = Vec::new();
+    while pinged.len() < nodes.len() {
+        let sent = h.far.next().await;
+        assert!(matches!(
+            decoded(&sent).body,
+            Body::Query {
+                query: Query::Ping,
+                ..
+            }
+        ));
+        assert!(nodes.iter().any(|node| node.hash == sent.to));
+        assert!(!pinged.contains(&sent.to), "a kept node pinged twice");
+        pinged.push(sent.to);
+    }
+    h.node.held().await;
+    assert!(h.far.try_next().is_none());
+}
+
+// A leg that refuses sends as the node starts leaves the kept list whole:
+// one ping is tried, the rest wait, and once the leg sends every kept node
+// is pinged once. Meanwhile a try comes once per ping's wait, and nothing
+// the node holds grows.
+#[tokio::test(start_paused = true)]
+async fn kept_nodes_whose_pings_the_leg_refused_at_start_are_each_pinged_once_it_sends() {
+    let store = Arc::new(FakeStore::default());
+    let nodes = three_kept(&store);
+    let loaded = store.load().await.unwrap();
+    let mut run = kept_with(&store, loaded, counting(), Some(Fault::NotReady)).await;
+    // The most recently heard is tried first, and alone.
+    let refused = run.h.far.next_refused().await;
+    assert_eq!(refused.to, nodes[0].hash);
+    run.h.node.held().await;
+    assert!(run.h.far.try_next_refused().is_none());
+    // Held bytes are compared from the second try on: the first explore's
+    // targets are taken between the first and the second.
+    let mut held = None;
+    for n in 0..4 {
+        tokio::time::advance(QUERY_WAIT).await;
+        let refused = run.h.far.next_refused().await;
+        assert_eq!(refused.to, nodes[0].hash);
+        let now_held = run.h.node.held().await;
+        if n > 0 {
+            assert_eq!(*held.get_or_insert(now_held), now_held);
+        }
+        assert!(run.h.far.try_next_refused().is_none());
+    }
+    run.h.far.refuse_sends(None);
+    tokio::time::advance(QUERY_WAIT).await;
+    pinged_once_each(&mut run.h, &nodes).await;
+    assert_eq!(run.h.node.stats().sent(Method::Ping), 3);
+    run.stop().await;
+    assert!(nodes.iter().all(|node| store.holds(node)));
+}
+
+// The same where no transaction id can be drawn as the node starts.
+#[tokio::test(start_paused = true)]
+async fn kept_nodes_not_pinged_for_want_of_a_transaction_id_are_each_pinged_once_one_is_drawn() {
+    let store = Arc::new(FakeStore::default());
+    let nodes = three_kept(&store);
+    let loaded = store.load().await.unwrap();
+    let (random, fail) = failing_when_set();
+    fail.store(true, Ordering::Relaxed);
+    let mut run = kept_with(&store, loaded, random, None).await;
+    run.h
+        .node
+        .until(|stats| stats.dropped(Dropped::Random) == 1)
+        .await;
+    run.h.node.held().await;
+    assert_eq!(run.h.node.stats().dropped(Dropped::Random), 1);
+    assert!(run.h.far.try_next().is_none());
+    tokio::time::advance(QUERY_WAIT).await;
+    run.h
+        .node
+        .until(|stats| stats.dropped(Dropped::Random) == 2)
+        .await;
+    fail.store(false, Ordering::Relaxed);
+    tokio::time::advance(QUERY_WAIT).await;
+    pinged_once_each(&mut run.h, &nodes).await;
+    run.stop().await;
+    assert!(nodes.iter().all(|node| store.holds(node)));
+}
+
+// Kept nodes never asked keep their rows: past the first minutes, the
+// saves of a node whose leg never sent drop none of them.
+#[tokio::test(start_paused = true)]
+async fn the_saves_after_a_refused_start_keep_the_rows_of_nodes_never_asked() {
+    let store = Arc::new(FakeStore::default());
+    let nodes = three_kept(&store);
+    let loaded = store.load().await.unwrap();
+    let run = kept_with(&store, loaded, counting(), Some(Fault::NotReady)).await;
+    tokio::time::advance(SAVE_EVERY + Duration::from_secs(1)).await;
+    run.h.node.held().await;
+    run.stop().await;
+    assert!(
+        store
+            .saves
+            .borrow()
+            .iter()
+            .all(|save| save.remove.is_empty())
+    );
+    assert!(nodes.iter().all(|node| store.holds(node)));
 }
