@@ -1379,3 +1379,107 @@ fn waiting_lookups_take_turns_across_callers() {
     assert!(turns.queues.capacity() <= 16, "{}", turns.queues.capacity());
     assert!(turns.order.capacity() <= 16, "{}", turns.order.capacity());
 }
+
+impl Backlog for VecDeque<(DestHash, Opened)> {
+    fn waiting(&self) -> bool {
+        !self.is_empty()
+    }
+
+    fn take(&mut self) -> Option<(DestHash, Opened)> {
+        self.pop_front()
+    }
+}
+
+fn waiting(n: u8) -> VecDeque<(DestHash, Opened)> {
+    (0..n)
+        .map(|i| {
+            let (stream, _) = tokio::io::duplex(8);
+            let opened = Opened {
+                stream: Box::new(stream),
+                read_mark: Default::default(),
+            };
+            (DestHash::new([i; 32]), opened)
+        })
+        .collect()
+}
+
+fn handoff() -> (Handoff, mpsc::UnboundedReceiver<(DestHash, Opened)>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let out = Handoff {
+        tx,
+        handed: Arc::default(),
+        charge: Default::default(),
+    };
+    (out, rx)
+}
+
+// Half the share goes out; the rest stay in the backlog, and only what is
+// out is charged.
+#[test]
+fn a_listener_is_handed_its_share_and_the_rest_wait_in_the_backlog() {
+    let budget = Budget::new(64).unwrap();
+    let base = budget.used(Class::Streams);
+    let (mut out, mut rx) = handoff();
+    let mut backlog = waiting(5);
+    out.run(&budget, 2, &mut backlog);
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(backlog.len(), 3);
+    assert_eq!(out.handed.count(), 2);
+    assert_eq!(budget.used(Class::Streams), base + 2 * HANDED_BYTES);
+    // The peer's hash, the boxed stream and its read mark.
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(HANDED_BYTES, 56);
+    assert_eq!(rx.try_recv().unwrap().0, DestHash::new([0; 32]));
+    assert_eq!(rx.try_recv().unwrap().0, DestHash::new([1; 32]));
+    assert!(rx.try_recv().is_err());
+}
+
+// What the listener took is given back at the next turn, and all of it
+// when the listener goes, with the streams it had not taken.
+#[test]
+fn handed_bytes_are_given_back_as_the_listener_takes_them() {
+    let budget = Budget::new(64).unwrap();
+    let base = budget.used(Class::Streams);
+    let (mut out, mut rx) = handoff();
+    let mut backlog = waiting(3);
+    out.run(&budget, 2, &mut backlog);
+    rx.try_recv().unwrap();
+    out.handed.taken();
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(out.handed.count(), 2);
+    assert!(backlog.is_empty());
+    rx.try_recv().unwrap();
+    out.handed.taken();
+    rx.try_recv().unwrap();
+    out.handed.taken();
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(budget.used(Class::Streams), base);
+    let mut backlog = waiting(2);
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(budget.used(Class::Streams), base + 2 * HANDED_BYTES);
+    drop(rx);
+    out.run(&budget, 2, &mut backlog);
+    drop(out);
+    assert_eq!(budget.used(Class::Streams), base);
+}
+
+// With no room in Streams for its place, a stream stays in the backlog
+// uncounted, and goes once the room is back.
+#[test]
+fn a_stream_whose_place_is_refused_waits_in_the_backlog() {
+    let budget = Budget::new(64).unwrap();
+    let (mut out, mut rx) = handoff();
+    let mut backlog = waiting(1);
+    let full = budget
+        .charge(Class::Streams, budget.free(Class::Streams))
+        .unwrap();
+    out.run(&budget, 2, &mut backlog);
+    assert_eq!(backlog.len(), 1);
+    assert_eq!(out.handed.count(), 0);
+    assert!(rx.try_recv().is_err());
+    drop(full);
+    out.run(&budget, 2, &mut backlog);
+    assert!(backlog.is_empty());
+    assert_eq!(out.handed.count(), 1);
+    assert!(rx.try_recv().is_ok());
+}
