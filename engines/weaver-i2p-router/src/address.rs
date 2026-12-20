@@ -45,7 +45,7 @@ mod sessions;
 pub(crate) use pump::DIAL_BYTES;
 pub(crate) use records::PEER_BYTES;
 pub(crate) mod transport;
-pub use datagrams::{DatagramPort, MAX_PAYLOAD, PORTS, RECEIVES, Received, Sender};
+pub use datagrams::{DatagramPort, MAX_PAYLOAD, PORTS, RECEIVES, Received, SENDS, Sender};
 
 #[cfg(feature = "test-support")]
 pub mod bridge;

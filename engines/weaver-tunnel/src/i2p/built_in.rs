@@ -29,8 +29,8 @@ use tokio::{
     task::JoinHandle,
 };
 use weaver_i2p_proto::session::{
-    Blocked, Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Lost, NameFault,
-    NoSessionCause, Received, RouterDownCause, Sender, Table,
+    Blocked, Caller, Capabilities, DatagramKinds, Fault, Lost, NameFault, NoSessionCause, Received,
+    RouterDownCause, Sender, Table,
 };
 use weaver_i2p_router::{
     Opened, Stream,
@@ -520,15 +520,12 @@ impl I2pLeg for BuiltInLeg {
 }
 
 impl BuiltInLeg {
-    /// What a session on the built-in router does beyond streams: it sends
-    /// Datagram1, Datagram2 and Datagram3 (proposal 160) and raw datagrams,
-    /// and takes raw ones and Datagram1.
+    /// What a session on the built-in router does beyond streams: a bound
+    /// port sends raw datagrams, Datagram1, Datagram2 and Datagram3
+    /// (proposal 160), and takes raw ones and Datagram1.
     pub const CAPABILITIES: Capabilities = Capabilities {
-        datagrams: DatagramKinds::NONE
-            .with(DatagramKind::Raw)
-            .with(DatagramKind::Datagram1)
-            .with(DatagramKind::Datagram2)
-            .with(DatagramKind::Datagram3),
+        sends: router_address::SENDS,
+        takes: router_address::RECEIVES,
     };
 }
 
@@ -562,6 +559,7 @@ impl I2pDatagrams for Datagrams {
             Named::Destination(destination) => destination.hash(),
         };
         let sender = match sender {
+            Sender::Raw => router_address::Sender::Raw,
             Sender::Repliable => router_address::Sender::Repliable,
             Sender::Signed => router_address::Sender::Signed,
             Sender::Hashed => router_address::Sender::Hashed,

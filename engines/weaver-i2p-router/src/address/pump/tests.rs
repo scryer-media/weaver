@@ -1179,13 +1179,18 @@ mod datagram_ports {
     }
 
     #[tokio::test]
-    async fn a_datagram_goes_out_from_its_port_signed_or_hashed() {
+    async fn a_datagram_goes_out_from_its_port_raw_signed_or_hashed() {
         let mut f = Fixture::new().await;
         let mut remote = remote_peer(&mut f, 611);
         let peer = remote.keys.hash;
         let ours = f.pump.crypto.as_ref().unwrap().keys.hash;
         let _rx = bind(&mut f, 7000).await;
-        for sender in [Sender::Repliable, Sender::Signed, Sender::Hashed] {
+        for sender in [
+            Sender::Raw,
+            Sender::Repliable,
+            Sender::Signed,
+            Sender::Hashed,
+        ] {
             send(&mut f, peer, 7000, sender).await;
             let Ok(Out::Packet(packet, _)) = f.port.out.try_recv() else {
                 panic!("missing packet")
@@ -1195,6 +1200,10 @@ mod datagram_ports {
             let mut envelope = datagram::unwrap(&data[0]).unwrap();
             assert_eq!((envelope.from_port, envelope.to_port), (7000, 6969));
             match sender {
+                Sender::Raw => {
+                    assert_eq!(envelope.kind, Kind::Raw);
+                    assert_eq!(envelope.body, b"request");
+                }
                 Sender::Repliable => {
                     assert_eq!(envelope.kind, Kind::Datagram1);
                     let signed = Datagram1::verify(&envelope.body).unwrap();

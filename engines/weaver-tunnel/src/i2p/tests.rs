@@ -755,7 +755,10 @@ async fn the_seam_refuses_a_datagram_port_typed() {
             DatagramKind::Datagram1
         ))))
     ));
-    assert!(!leg.capabilities().datagrams.has(DatagramKind::Datagram1));
+    // It lists no kind, sent or taken: the I2P DHT runs on the built-in
+    // router alone.
+    let capabilities = leg.capabilities();
+    assert!(capabilities.sends.is_empty() && capabilities.takes.is_empty());
     assert_eq!(
         bridge.state(|state| (state.connects().len(), state.commands().len())),
         asked

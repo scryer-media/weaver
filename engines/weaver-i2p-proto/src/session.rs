@@ -277,17 +277,26 @@ impl fmt::Debug for DatagramKinds {
     }
 }
 
-/// What a session on a router can do beyond streams and names.
+/// What a session on a router can do beyond streams and names. What it
+/// sends and what it takes are told apart per kind: a DHT node starts only
+/// where queries go out and come in as Datagram1 and answers raw both
+/// ways.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
-    /// The datagram kinds it sends and receives.
-    pub datagrams: DatagramKinds,
+    /// The datagram kinds a bound port sends.
+    pub sends: DatagramKinds,
+    /// The datagram kinds a port can be bound to take.
+    pub takes: DatagramKinds,
 }
 
 /// How a datagram a session sends names its sender to the destination it
 /// goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
+    /// Raw: the payload alone, no sender named. A DHT reply, error and
+    /// announce go so, to the asker's port after its query port (i2psnark,
+    /// i2pd).
+    Raw,
     /// Datagram1: our whole destination, signed over the payload alone,
     /// for any destination. A DHT query goes so (i2psnark, i2pd).
     Repliable,
@@ -301,6 +310,7 @@ impl Sender {
     /// The kind of datagram it is sent as.
     pub const fn kind(self) -> DatagramKind {
         match self {
+            Self::Raw => DatagramKind::Raw,
             Self::Repliable => DatagramKind::Datagram1,
             Self::Signed => DatagramKind::Datagram2,
             Self::Hashed => DatagramKind::Datagram3,
@@ -790,5 +800,6 @@ mod tests {
         );
         assert_eq!(both.beyond(both), None);
         assert_eq!(Sender::Repliable.kind(), DatagramKind::Datagram1);
+        assert_eq!(Sender::Raw.kind(), DatagramKind::Raw);
     }
 }

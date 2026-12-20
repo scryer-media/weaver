@@ -2,11 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Datagram ports on a destination, for a UDP tracker client (proposal
-//! 160) and the DHT. A port sends Datagram1 (17), Datagram2 (19) or
-//! Datagram3 (20), and takes the kinds it was bound for, raw (18) or
+//! 160) and the DHT. A port sends Datagram1 (17), raw (18), Datagram2 (19)
+//! or Datagram3 (20), and takes the kinds it was bound for, raw or
 //! Datagram1: a tracker answers every request raw, to the port the request
 //! came from; a DHT node takes queries as Datagram1 on one port and
-//! answers raw on the next. A Datagram1 is verified against the
+//! answers raw on the next, as it sends its own replies and announces raw
+//! (i2psnark `KRPC.sendMessage`, i2pd `SendRawDatagramTo`). Every kind is
+//! framed alike, the payload in one stored gzip block with the ports and
+//! protocol in its header. A Datagram1 is verified against the
 //! destination it carries, which must be the one whose session carried
 //! it. As in
 //! i2psnark's `UDPTrackerClient`, which registers its reply port for raw
@@ -34,6 +37,12 @@ pub const PORTS: usize = 4;
 /// The largest payload sent. Proposal 160 asks for datagrams under 4 KB;
 /// a scrape of 74 torrents is 1.5 KB.
 pub const MAX_PAYLOAD: usize = 4096;
+/// The kinds a port sends.
+pub const SENDS: DatagramKinds = DatagramKinds::NONE
+    .with(DatagramKind::Raw)
+    .with(DatagramKind::Datagram1)
+    .with(DatagramKind::Datagram2)
+    .with(DatagramKind::Datagram3);
 /// The kinds a port can be bound to take.
 pub const RECEIVES: DatagramKinds = DatagramKinds::NONE
     .with(DatagramKind::Raw)
@@ -43,6 +52,8 @@ const EVERY: Duration = Duration::from_secs(10);
 /// How a datagram names its sender to the destination it goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sender {
+    /// Raw: the payload alone, naming no sender.
+    Raw,
     /// Datagram1: our whole destination, signed over the payload alone.
     Repliable,
     /// Datagram2: our whole destination, signed for that destination only.
@@ -54,6 +65,7 @@ pub enum Sender {
 impl Sender {
     const fn kind(self) -> Kind {
         match self {
+            Self::Raw => Kind::Raw,
             Self::Repliable => Kind::Datagram1,
             Self::Signed => Kind::Datagram2,
             Self::Hashed => Kind::Datagram3,
@@ -110,13 +122,25 @@ impl Outgoing {
     }
 
     /// The Data payload: the datagram, signed when asked, in its envelope.
+    /// A raw one is the payload as it was given.
     pub(super) fn seal(&self, local: &Local) -> std::result::Result<Bytes, datagram::Error> {
+        let signed;
         let body = match self.sender {
-            Sender::Repliable => Datagram1::encode(local, &self.payload)?,
-            Sender::Signed => Datagram2::encode(local, self.peer, None, &self.payload)?,
-            Sender::Hashed => Datagram3::encode(local.hash(), None, &self.payload)?,
+            Sender::Raw => &self.payload[..],
+            Sender::Repliable => {
+                signed = Datagram1::encode(local, &self.payload)?;
+                &signed[..]
+            }
+            Sender::Signed => {
+                signed = Datagram2::encode(local, self.peer, None, &self.payload)?;
+                &signed[..]
+            }
+            Sender::Hashed => {
+                signed = Datagram3::encode(local.hash(), None, &self.payload)?;
+                &signed[..]
+            }
         };
-        datagram::wrap(self.sender.kind(), self.from_port, self.to_port, &body)
+        datagram::wrap(self.sender.kind(), self.from_port, self.to_port, body)
     }
 }
 

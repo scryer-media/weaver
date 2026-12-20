@@ -97,7 +97,8 @@ pub trait I2pLeg: Send + Sync {
 }
 
 /// A port of the session's destination, bound for datagrams: it sends
-/// any kind the leg sends and takes the kinds it was bound for. Dropping
+/// any kind in the leg's [`Capabilities::sends`] and takes the kinds it
+/// was bound for. Dropping
 /// it unbinds the port. What it sends and takes is the route's, as an
 /// opened stream is.
 #[async_trait::async_trait]
@@ -135,6 +136,11 @@ impl I2pLeg for I2pTunnelProvider {
     fn session_state(&self) -> watch::Receiver<SessionState> {
         I2pTunnelProvider::session_state(self)
     }
+    // A SAM session here is opened STYLE=STREAM and lists no datagram
+    // kind. SAM 3.2 could carry raw and repliable datagrams with ports and
+    // a protocol number (RAW and DATAGRAM subsessions of a PRIMARY session,
+    // RAW SEND PROTOCOL, RAW RECEIVED PROTOCOL), but i2pd's bridge lacks
+    // most of 3.2, and the I2P DHT runs on the built-in router alone.
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
     }

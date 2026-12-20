@@ -4,7 +4,7 @@
 use super::*;
 use crate::i2p::contract::{I2pNetwork, LegUnderTest};
 use weaver_i2p_proto::DestHash;
-use weaver_i2p_proto::session::Unsupported;
+use weaver_i2p_proto::session::{DatagramKind, Unsupported};
 use weaver_i2p_router::address::loopback::Network;
 
 const RAW: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Raw);
@@ -286,11 +286,17 @@ async fn a_datagram_port_takes_only_kinds_the_router_receives() {
     let network = Network::new();
     let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
     leg.prepare().await.unwrap();
+    let capabilities = I2pLeg::capabilities(&leg);
     assert!(
-        I2pLeg::capabilities(&leg)
-            .datagrams
-            .has(DatagramKind::Datagram1)
+        capabilities.takes.has(DatagramKind::Datagram1)
+            && capabilities.takes.has(DatagramKind::Raw)
     );
+    for kind in DatagramKind::ALL {
+        assert!(capabilities.sends.has(kind), "{kind:?}");
+    }
+    for kind in [DatagramKind::Datagram2, DatagramKind::Datagram3] {
+        assert!(!capabilities.takes.has(kind), "{kind:?}");
+    }
     let signed = DatagramKinds::NONE.with(DatagramKind::Datagram1);
     let _queries = I2pLeg::bind_datagrams(&leg, 6881, signed).await.unwrap();
     let _replies = I2pLeg::bind_datagrams(&leg, 6882, RAW).await.unwrap();
@@ -373,4 +379,55 @@ fn a_router_that_cannot_start_says_why() {
         built_in(&error),
         Some(BuiltInFault::Unavailable(RouterUnavailable::Failed))
     );
+}
+
+fn hash_of(leg: &BuiltInLeg) -> DestHash {
+    match &*leg.session_state().borrow() {
+        SessionState::Up(session) => session.destination.hash(),
+        other => panic!("no session: {other:?}"),
+    }
+}
+
+// A raw datagram one address sends reaches the other's port bound for raw,
+// with protocol 18's kind and both ports, carried by the sender's session;
+// sent to a port bound for Datagram1 it is never handed on. A Datagram1
+// sent beside it reaches the port that takes it, not the raw one.
+#[tokio::test]
+async fn a_raw_datagram_reaches_only_a_port_bound_for_raw_on_another_address() {
+    let network = Network::new();
+    let asker = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    let answerer = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    asker.prepare().await.unwrap();
+    answerer.prepare().await.unwrap();
+    let (asker_hash, answerer_hash) = (hash_of(&asker), hash_of(&answerer));
+    let signed = DatagramKinds::NONE.with(DatagramKind::Datagram1);
+    let queries = I2pLeg::bind_datagrams(&asker, 7000, signed).await.unwrap();
+    let replies = I2pLeg::bind_datagrams(&asker, 7001, RAW).await.unwrap();
+    let from = I2pLeg::bind_datagrams(&answerer, 9000, signed)
+        .await
+        .unwrap();
+    // Raw to the Datagram1 port first: it must not come out there.
+    for (to_port, payload) in [(7000, &b"misdirected"[..]), (7001, b"reply")] {
+        let sent = from
+            .send(Peer::Hash(asker_hash), to_port, Sender::Raw, payload)
+            .unwrap();
+        assert_eq!(sent, asker_hash);
+    }
+    from.send(Peer::Hash(asker_hash), 7000, Sender::Repliable, b"query")
+        .unwrap();
+    let raw = replies.recv().await.unwrap();
+    assert_eq!(
+        (raw.kind, raw.peer, raw.from_port, &raw.payload[..]),
+        (DatagramKind::Raw, answerer_hash, 9000, &b"reply"[..])
+    );
+    // The Datagram1 sent after the misdirected raw one is the next and only
+    // datagram the query port hands on.
+    let query = queries.recv().await.unwrap();
+    assert_eq!(
+        (query.kind, query.peer, query.from_port, &query.payload[..]),
+        (DatagramKind::Datagram1, answerer_hash, 9000, &b"query"[..])
+    );
+    from.send(Peer::Hash(asker_hash), 7001, Sender::Raw, b"last")
+        .unwrap();
+    assert_eq!(&replies.recv().await.unwrap().payload[..], b"last");
 }
