@@ -1013,29 +1013,6 @@ export function ProxyEditor({
           },
         ]
       : []),
-    ...(isI2p
-      ? [
-          {
-            id: "i2pMode",
-            label: t("next.proxies.i2pMode"),
-            control: {
-              kind: "select" as const,
-              value: form.i2pMode,
-              options: [
-                {
-                  value: "EXTERNAL",
-                  label: t("next.proxies.i2pModeExternal"),
-                },
-                {
-                  value: "BUILT_IN",
-                  label: t("next.proxies.i2pModeBuiltIn"),
-                },
-              ],
-              onChange: (next: string) => patch({ i2pMode: next as I2pMode }),
-            },
-          },
-        ]
-      : []),
     // A WireGuard endpoint is one of the details its configuration carries,
     // so it sits with them; a built-in I2P router has none.
     ...(isWireguard || builtIn ? [] : endpointFields),
