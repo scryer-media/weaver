@@ -696,7 +696,11 @@ fn an_i2p_legs_bridge_and_session_are_told_apart() {
     );
     let failed = HopFault::I2pSessionFailed {
         leg: leg(),
-        source: Some("I2P_ERROR".into()),
+        fault: weaver_i2p_proto::session::Fault::Router(
+            weaver_i2p_proto::session::RouterFault::Sam(
+                weaver_i2p_proto::session::SamResult::I2pError,
+            ),
+        ),
     };
     assert_eq!(
         classify(&failed.engine(), WAIT),

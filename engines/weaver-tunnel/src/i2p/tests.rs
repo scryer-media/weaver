@@ -9,7 +9,7 @@ use crate::{
     TunnelError, TunnelProvider,
     pipe::{DialError, Inbound, PeerIdentity, PortForwarding},
 };
-use weaver_i2p_proto::session::{Fault, NameFault};
+use weaver_i2p_proto::session::{Fault, NameFault, Protocol, RouterFault};
 
 const BRIDGE_HOST: &str = "127.0.0.1";
 const BRIDGE_PORT: u16 = 7656;
@@ -59,6 +59,27 @@ fn commands_like(bridge: &SamBridgeDouble, prefix: &str) -> Vec<String> {
     })
 }
 
+// How a session that failed failed, as the error carries it.
+fn session_fault(error: &TunnelError) -> Option<Fault> {
+    let crate::HopFault::I2pSessionFailed { fault, .. } = crate::HopFault::of(error)? else {
+        return None;
+    };
+    Some(*fault)
+}
+
+// Whether `error` is an unreachable bridge, or a session held back after one.
+fn bridge_unreachable(error: &TunnelError) -> bool {
+    if let Some(crate::HopFault::I2pRetryLater {
+        last: Some(last), ..
+    }) = crate::HopFault::of(error)
+    {
+        return bridge_unreachable(last);
+    }
+    matches!(
+        crate::HopFault::of(error),
+        Some(crate::HopFault::I2pBridgeUnreachable { .. })
+    )
+}
 #[test]
 fn i2p_base64_uses_dash_and_tilde() {
     // Standard base64 of these bytes is "+//+".
@@ -371,7 +392,11 @@ async fn an_over_long_line_fails_the_connection() {
     bridge.script(SamCommand::Hello, Scripted::Raw(vec![b'A'; MAX_LINE + 1]));
     let leg = leg(&bridge);
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains("longer than"), "{error}");
+    assert_eq!(
+        session_fault(&error),
+        Some(Fault::Router(RouterFault::Protocol(Protocol::LineTooLong))),
+        "{error}"
+    );
     assert!(leg.local_destination().is_none());
 
     // A line of exactly the cap is read (and, not being a reply, refused
@@ -384,7 +409,11 @@ async fn an_over_long_line_fails_the_connection() {
         .prepare()
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("malformed"), "{error}");
+    assert_eq!(
+        session_fault(&error),
+        Some(Fault::Router(RouterFault::Protocol(Protocol::Malformed))),
+        "{error}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -483,7 +512,11 @@ async fn a_failed_session_backs_off_before_trying_again() {
     }
     let leg = leg(&bridge);
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains("I2P_ERROR"), "{error}");
+    assert_eq!(
+        session_fault(&error),
+        Some(Fault::Router(RouterFault::Sam(SamResult::I2pError))),
+        "{error}"
+    );
     assert_eq!(connects(&bridge), 2);
     // The bridge kept its end open; the leg closed its own.
     bridge
@@ -1394,9 +1427,13 @@ async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_no
     }
     // A bridge that does not speak 3.1, or will not create the session,
     // fails the session.
-    for (command, code) in [
-        (SamCommand::Hello, "NOVERSION"),
-        (SamCommand::SessionCreate, "DUPLICATED_DEST"),
+    for (command, code, result) in [
+        (SamCommand::Hello, "NOVERSION", SamResult::NoVersion),
+        (
+            SamCommand::SessionCreate,
+            "DUPLICATED_DEST",
+            SamResult::DuplicatedDest,
+        ),
     ] {
         let bridge = SamBridgeDouble::new();
         // A refused create is asked again without the hybrid type.
@@ -1404,8 +1441,11 @@ async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_no
             bridge.script(command, Scripted::Result(code.into()));
         }
         let error = leg(&bridge).prepare().await.unwrap_err();
-        assert!(matches!(error, TunnelError::Engine(_)), "{error}");
-        assert!(error.to_string().contains(code), "{error}");
+        assert_eq!(
+            session_fault(&error),
+            Some(Fault::Router(RouterFault::Sam(result))),
+            "{code}: {error}"
+        );
     }
 }
 
@@ -1744,7 +1784,13 @@ async fn a_dial_brings_the_session_up_and_a_session_coming_up_says_so() {
     let Some(unready) = leg.unready() else {
         panic!("a session coming up is not ready");
     };
-    assert!(unready.to_string().contains(SESSION_CREATING), "{unready}");
+    assert!(
+        matches!(
+            crate::HopFault::of(&unready),
+            Some(crate::HopFault::I2pSessionCreating { .. })
+        ),
+        "{unready}"
+    );
     bridge.set_hold_sessions(false);
     // No one is at the name: the dial reached the router, which said so.
     let dialed = dialing.await.unwrap();
@@ -1764,10 +1810,12 @@ async fn an_unreachable_bridge_is_named_as_one_and_a_whole_destination_is_never_
     let bridge = SamBridgeDouble::new();
     bridge.set_reachable(false);
     let leg = leg(&bridge);
+    // The first attempt is refused as unreachable, and so is the one held
+    // back after it.
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains(BRIDGE_UNREACHABLE), "{error}");
+    assert!(bridge_unreachable(&error), "{error}");
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains(BRIDGE_UNREACHABLE), "{error}");
+    assert!(bridge_unreachable(&error), "{error}");
 
     bridge.set_reachable(true);
     tokio::time::advance(retry(2)).await;

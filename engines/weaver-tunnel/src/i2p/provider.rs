@@ -350,7 +350,7 @@ impl Shared {
     fn bridge_error(&self, error: SamError) -> TunnelError {
         HopFault::I2pSessionFailed {
             leg: self.describe(),
-            source: Some(Box::new(error)),
+            fault: error.fault(),
         }
         .engine()
     }

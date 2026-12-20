@@ -103,10 +103,10 @@ pub enum HopFault {
     #[error("{}{}", prefix(.leg), crate::i2p::SESSION_CREATING)]
     I2pSessionCreating { leg: Option<String> },
     // The bridge or the session on it failed, for this reason.
-    #[error("{leg}: {}{}", crate::i2p::SESSION_FAILED, why(.source))]
+    #[error("{leg}: {}: {fault}", crate::i2p::SESSION_FAILED)]
     I2pSessionFailed {
         leg: String,
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+        fault: weaver_i2p_proto::session::Fault,
     },
     #[error("{leg}: {}: it is not up", crate::i2p::SESSION_FAILED)]
     I2pSessionNotUp { leg: String },
@@ -200,13 +200,6 @@ fn said(source: &Option<Box<TunnelError>>) -> String {
     source
         .as_deref()
         .map(|source| format!(": {}", own_words(source)))
-        .unwrap_or_default()
-}
-
-fn why(source: &Option<Box<dyn std::error::Error + Send + Sync>>) -> String {
-    source
-        .as_deref()
-        .map(|source| format!(": {source}"))
         .unwrap_or_default()
 }
 
