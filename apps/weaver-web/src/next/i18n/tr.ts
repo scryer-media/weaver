@@ -2923,6 +2923,44 @@ export const nextTr: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "İzleyici hatası",
   "next.torrent.tracker.UNREACHABLE": "Ulaşılamıyor",
   "next.torrent.tracker.UNSUPPORTED": "Desteklenmiyor",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "İzleyiciye I2P üzerinden ulaşılamadı",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "İzleyicinin I2P lease set'i kullanılamıyor",
+  "next.torrent.trackerI2pCause.noTunnels": "I2P tüneli yok",
+  "next.torrent.trackerI2pCause.nameUnknown": "Bilinmeyen I2P adı",
+  "next.torrent.trackerI2pCause.nameInvalid": "I2P adı değil",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P oturumu başlıyor",
+  "next.torrent.trackerI2pCause.noSession": "I2P oturumu yok",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P yönlendiricisi çalışmıyor",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P yönlendiricisi başlatılamadı",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P yönlendiricisinin önyükleme kaynağı yok",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P yönlendiricisinin önyükleme kaynakları geçersiz",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P yönlendiricisinin önyüklemesi başarısız",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P yönlendiricisinin kimliği okunamıyor",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P yönlendiricisinin taşıması yok",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P yönlendiricisinin depolaması kullanılamıyor",
+  "next.torrent.trackerI2pCause.routerFull": "I2P yönlendiricisi kapasitede",
+  "next.torrent.trackerI2pCause.namesFull": "I2P ad tablosu dolu",
+  "next.torrent.trackerI2pCause.portInUse":
+    "I2P datagram bağlantı noktası kullanımda",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P oturum ayarları kabul edilmedi",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Rastgele kaynak başarısız",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "Bu I2P rotasında UDP desteklenmiyor",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "I2P üzerinde HTTPS desteklenmiyor",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P datagramı çok büyük",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM köprüsüne ulaşılamıyor",
+  "next.torrent.trackerI2pCause.samError": "SAM köprüsü hatası",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Eklendi",
   "next.torrent.addTrackers": "İzleyici ekle",

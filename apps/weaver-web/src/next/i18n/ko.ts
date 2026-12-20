@@ -2874,6 +2874,41 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "트래커 오류",
   "next.torrent.tracker.UNREACHABLE": "연결할 수 없음",
   "next.torrent.tracker.UNSUPPORTED": "지원되지 않음",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "I2P에서 트래커에 연결하지 못함",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "트래커의 I2P 리스 세트를 사용할 수 없음",
+  "next.torrent.trackerI2pCause.noTunnels": "I2P 터널 없음",
+  "next.torrent.trackerI2pCause.nameUnknown": "알 수 없는 I2P 이름",
+  "next.torrent.trackerI2pCause.nameInvalid": "I2P 이름이 아님",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P 세션 시작 중",
+  "next.torrent.trackerI2pCause.noSession": "I2P 세션 없음",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P 라우터가 실행 중이 아님",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P 라우터를 시작하지 못함",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P 라우터에 부트스트랩 소스가 없음",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P 라우터의 부트스트랩 소스가 잘못됨",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P 라우터 부트스트랩 실패",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P 라우터 ID를 읽을 수 없음",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P 라우터에 전송 수단이 없음",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P 라우터 저장소를 사용할 수 없음",
+  "next.torrent.trackerI2pCause.routerFull": "I2P 라우터 용량 한도 도달",
+  "next.torrent.trackerI2pCause.namesFull": "I2P 이름 테이블이 가득 참",
+  "next.torrent.trackerI2pCause.portInUse": "I2P 데이터그램 포트 사용 중",
+  "next.torrent.trackerI2pCause.sessionSettings": "I2P 세션 설정이 거부됨",
+  "next.torrent.trackerI2pCause.randomUnavailable": "난수 소스 실패",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "이 I2P 경로에서는 UDP를 지원하지 않음",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "I2P에서는 HTTPS를 지원하지 않음",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P 데이터그램이 너무 큼",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM 브리지에 연결할 수 없음",
+  "next.torrent.trackerI2pCause.samError": "SAM 브리지 오류",
   "next.torrent.trackerSource.TORRENT": "토렌트",
   "next.torrent.trackerSource.OPERATOR": "추가됨",
   "next.torrent.addTrackers": "트래커 추가",

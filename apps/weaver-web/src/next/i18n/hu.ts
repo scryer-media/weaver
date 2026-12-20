@@ -2961,6 +2961,44 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Trackerhiba",
   "next.torrent.tracker.UNREACHABLE": "Nem elérhető",
   "next.torrent.tracker.UNSUPPORTED": "Nem támogatott",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "A tracker nem érhető el I2P-n",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "A tracker I2P lease setje nem használható",
+  "next.torrent.trackerI2pCause.noTunnels": "Nincs I2P-alagút",
+  "next.torrent.trackerI2pCause.nameUnknown": "Ismeretlen I2P-név",
+  "next.torrent.trackerI2pCause.nameInvalid": "Nem I2P-név",
+  "next.torrent.trackerI2pCause.sessionStarting": "Az I2P-munkamenet indul",
+  "next.torrent.trackerI2pCause.noSession": "Nincs I2P-munkamenet",
+  "next.torrent.trackerI2pCause.routerStopped": "Az I2P-útválasztó nem fut",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Az I2P-útválasztó nem tudott elindulni",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Az I2P-útválasztónak nincsenek indítóforrásai",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Az I2P-útválasztó indítóforrásai érvénytelenek",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Az I2P-útválasztó indítása sikertelen",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Az I2P-útválasztó identitása nem olvasható",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Az I2P-útválasztónak nincs átvitele",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Az I2P-útválasztó tárolója nem érhető el",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Az I2P-útválasztó a kapacitása határán",
+  "next.torrent.trackerI2pCause.namesFull": "Az I2P-névtábla megtelt",
+  "next.torrent.trackerI2pCause.portInUse": "Az I2P-datagramport foglalt",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Az I2P-munkamenet beállításai nem elfogadottak",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "A véletlenforrás hibát adott",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP nem támogatott ezen az I2P-útvonalon",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS nem támogatott I2P-n",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Túl nagy I2P-datagram",
+  "next.torrent.trackerI2pCause.samUnreachable": "A SAM-híd nem érhető el",
+  "next.torrent.trackerI2pCause.samError": "SAM-híd hiba",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Hozzáadott",
   "next.torrent.addTrackers": "Trackerek hozzáadása",

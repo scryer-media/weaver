@@ -2970,6 +2970,43 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Seurantapalvelimen virhe",
   "next.torrent.tracker.UNREACHABLE": "Ei tavoitettavissa",
   "next.torrent.tracker.UNSUPPORTED": "Ei tuettu",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Seurantapalvelinta ei tavoitettu I2P:ssä",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Seurantapalvelimen I2P-lease set ei kelpaa",
+  "next.torrent.trackerI2pCause.noTunnels": "Ei I2P-tunneleita",
+  "next.torrent.trackerI2pCause.nameUnknown": "Tuntematon I2P-nimi",
+  "next.torrent.trackerI2pCause.nameInvalid": "Ei I2P-nimi",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P-istunto käynnistyy",
+  "next.torrent.trackerI2pCause.noSession": "Ei I2P-istuntoa",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P-reititin ei ole käynnissä",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P-reitittimen käynnistys epäonnistui",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P-reitittimellä ei ole käynnistyslähteitä",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P-reitittimen käynnistyslähteet virheelliset",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P-reitittimen käynnistyshaku epäonnistui",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P-reitittimen identiteettiä ei voi lukea",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P-reitittimellä ei ole siirtotapaa",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P-reitittimen tallennustila ei käytettävissä",
+  "next.torrent.trackerI2pCause.routerFull": "I2P-reititin täynnä",
+  "next.torrent.trackerI2pCause.namesFull": "I2P-nimitaulu täynnä",
+  "next.torrent.trackerI2pCause.portInUse": "I2P-datagrammiportti varattu",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P-istunnon asetuksia ei hyväksytty",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "Satunnaislähde epäonnistui",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP:tä ei tueta tällä I2P-reitillä",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS:ää ei tueta I2P:ssä",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P-datagrammi liian suuri",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM-siltaa ei tavoiteta",
+  "next.torrent.trackerI2pCause.samError": "SAM-sillan virhe",
   "next.torrent.trackerSource.TORRENT": "Torrentti",
   "next.torrent.trackerSource.OPERATOR": "Lisätty",
   "next.torrent.addTrackers": "Lisää seurantapalvelimia",

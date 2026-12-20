@@ -2943,6 +2943,46 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "トラッカーエラー",
   "next.torrent.tracker.UNREACHABLE": "到達不能",
   "next.torrent.tracker.UNSUPPORTED": "非対応",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "I2P でトラッカーに到達できません",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "トラッカーの I2P リースセットを使用できません",
+  "next.torrent.trackerI2pCause.noTunnels": "I2P トンネルがありません",
+  "next.torrent.trackerI2pCause.nameUnknown": "不明な I2P 名",
+  "next.torrent.trackerI2pCause.nameInvalid": "I2P 名ではありません",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P セッションを開始中",
+  "next.torrent.trackerI2pCause.noSession": "I2P セッションがありません",
+  "next.torrent.trackerI2pCause.routerStopped":
+    "I2P ルーターが動作していません",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P ルーターを起動できませんでした",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P ルーターにブートストラップ元がありません",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P ルーターのブートストラップ元が無効です",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P ルーターのブートストラップに失敗しました",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P ルーターの ID を読み取れません",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P ルーターにトランスポートがありません",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P ルーターのストレージを利用できません",
+  "next.torrent.trackerI2pCause.routerFull": "I2P ルーターが上限に達しています",
+  "next.torrent.trackerI2pCause.namesFull": "I2P 名前テーブルが満杯です",
+  "next.torrent.trackerI2pCause.portInUse":
+    "I2P データグラムポートが使用中です",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P セッション設定が受け入れられません",
+  "next.torrent.trackerI2pCause.randomUnavailable": "乱数源に失敗しました",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "この I2P ルートでは UDP に対応していません",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "I2P では HTTPS に対応していません",
+  "next.torrent.trackerI2pCause.datagramTooLarge":
+    "I2P データグラムが大きすぎます",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM ブリッジに到達できません",
+  "next.torrent.trackerI2pCause.samError": "SAM ブリッジのエラー",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "追加",
   "next.torrent.addTrackers": "トラッカーを追加",

@@ -3042,6 +3042,42 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Eroare de tracker",
   "next.torrent.tracker.UNREACHABLE": "Inaccesibil",
   "next.torrent.tracker.UNSUPPORTED": "Neacceptat",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker neatins pe I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Lease set-ul I2P al trackerului inutilizabil",
+  "next.torrent.trackerI2pCause.noTunnels": "Niciun tunel I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Nume I2P necunoscut",
+  "next.torrent.trackerI2pCause.nameInvalid": "Nu este un nume I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Sesiunea I2P pornește",
+  "next.torrent.trackerI2pCause.noSession": "Nicio sesiune I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Routerul I2P nu rulează",
+  "next.torrent.trackerI2pCause.routerFailed": "Routerul I2P nu a putut porni",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Routerul I2P nu are surse de bootstrap",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Sursele de bootstrap ale routerului I2P sunt nevalide",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Bootstrap-ul routerului I2P a eșuat",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identitatea routerului I2P nu poate fi citită",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Routerul I2P nu are transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Stocarea routerului I2P indisponibilă",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Routerul I2P la capacitate maximă",
+  "next.torrent.trackerI2pCause.namesFull": "Tabelul de nume I2P plin",
+  "next.torrent.trackerI2pCause.portInUse":
+    "Portul de datagrame I2P este ocupat",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Setările sesiunii I2P nu sunt acceptate",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Sursa aleatorie a eșuat",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP neacceptat pe această rută I2P",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS neacceptat pe I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Datagramă I2P prea mare",
+  "next.torrent.trackerI2pCause.samUnreachable": "Puntea SAM inaccesibilă",
+  "next.torrent.trackerI2pCause.samError": "Eroare a punții SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Adăugat",
   "next.torrent.addTrackers": "Adaugă trackere",

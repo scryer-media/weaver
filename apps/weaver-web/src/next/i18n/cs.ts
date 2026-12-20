@@ -2955,6 +2955,44 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Chyba trackeru",
   "next.torrent.tracker.UNREACHABLE": "Nedosažitelné",
   "next.torrent.tracker.UNSUPPORTED": "Nepodporováno",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker přes I2P nedosažen",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "I2P lease set trackeru nelze použít",
+  "next.torrent.trackerI2pCause.noTunnels": "Žádné tunely I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Neznámý název I2P",
+  "next.torrent.trackerI2pCause.nameInvalid": "Není název I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Relace I2P se spouští",
+  "next.torrent.trackerI2pCause.noSession": "Žádná relace I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Směrovač I2P neběží",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Směrovač I2P se nepodařilo spustit",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Směrovač I2P nemá zdroje pro bootstrap",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Zdroje bootstrapu směrovače I2P jsou neplatné",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Bootstrap směrovače I2P selhal",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identitu směrovače I2P nelze přečíst",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Směrovač I2P nemá transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Úložiště směrovače I2P není dostupné",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Směrovač I2P je na hranici kapacity",
+  "next.torrent.trackerI2pCause.namesFull": "Tabulka názvů I2P je plná",
+  "next.torrent.trackerI2pCause.portInUse": "Port datagramů I2P je obsazen",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Nastavení relace I2P nebylo přijato",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Zdroj náhodnosti selhal",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP na této trase I2P není podporováno",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "HTTPS přes I2P není podporováno",
+  "next.torrent.trackerI2pCause.datagramTooLarge":
+    "Datagram I2P je příliš velký",
+  "next.torrent.trackerI2pCause.samUnreachable": "Most SAM je nedostupný",
+  "next.torrent.trackerI2pCause.samError": "Chyba mostu SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Přidán",
   "next.torrent.addTrackers": "Přidat trackery",

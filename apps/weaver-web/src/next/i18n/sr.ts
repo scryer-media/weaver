@@ -2962,6 +2962,43 @@ export const nextSr: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Грешка трекера",
   "next.torrent.tracker.UNREACHABLE": "Недоступан",
   "next.torrent.tracker.UNSUPPORTED": "Није подржано",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Трекер није досегнут преко I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "I2P lease set трекера није употребљив",
+  "next.torrent.trackerI2pCause.noTunnels": "Нема I2P тунела",
+  "next.torrent.trackerI2pCause.nameUnknown": "Непознат I2P назив",
+  "next.torrent.trackerI2pCause.nameInvalid": "Није I2P назив",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P сесија се покреће",
+  "next.torrent.trackerI2pCause.noSession": "Нема I2P сесије",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P рутер не ради",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P рутер није успео да се покрене",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P рутер нема изворе за покретање",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Извори за покретање I2P рутера су неважећи",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Покретање I2P рутера није успело",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Идентитет I2P рутера није читљив",
+  "next.torrent.trackerI2pCause.routerNoTransport": "I2P рутер нема пренос",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Складиште I2P рутера није доступно",
+  "next.torrent.trackerI2pCause.routerFull":
+    "I2P рутер је на граници капацитета",
+  "next.torrent.trackerI2pCause.namesFull": "Табела I2P назива је пуна",
+  "next.torrent.trackerI2pCause.portInUse": "I2P порт за датаграме је заузет",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Подешавања I2P сесије нису прихваћена",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "Извор случајности није успео",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP није подржан на овој I2P рути",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS није подржан на I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P датаграм је превелик",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM мост није доступан",
+  "next.torrent.trackerI2pCause.samError": "Грешка SAM моста",
   "next.torrent.trackerSource.TORRENT": "Торент",
   "next.torrent.trackerSource.OPERATOR": "Додат",
   "next.torrent.addTrackers": "Додај трекере",

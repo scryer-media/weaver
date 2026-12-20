@@ -2972,6 +2972,43 @@ export const nextPt: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Erro do rastreador",
   "next.torrent.tracker.UNREACHABLE": "Inacessível",
   "next.torrent.tracker.UNSUPPORTED": "Não suportado",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Rastreador não alcançado na I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Lease set I2P do rastreador inutilizável",
+  "next.torrent.trackerI2pCause.noTunnels": "Sem túneis I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Nome I2P desconhecido",
+  "next.torrent.trackerI2pCause.nameInvalid": "Não é um nome I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Sessão I2P iniciando",
+  "next.torrent.trackerI2pCause.noSession": "Sem sessão I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Roteador I2P parado",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Falha ao iniciar o roteador I2P",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Roteador I2P sem fontes de bootstrap",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Fontes de bootstrap do roteador I2P inválidas",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Falha no bootstrap do roteador I2P",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identidade do roteador I2P ilegível",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Roteador I2P sem transporte",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Armazenamento do roteador I2P indisponível",
+  "next.torrent.trackerI2pCause.routerFull": "Roteador I2P no limite",
+  "next.torrent.trackerI2pCause.namesFull": "Tabela de nomes I2P cheia",
+  "next.torrent.trackerI2pCause.portInUse": "Porta de datagramas I2P em uso",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Configurações de sessão I2P não aceitas",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Falha na fonte aleatória",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP não suportado nesta rota I2P",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS não suportado na I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge":
+    "Datagrama I2P grande demais",
+  "next.torrent.trackerI2pCause.samUnreachable": "Ponte SAM inacessível",
+  "next.torrent.trackerI2pCause.samError": "Erro da ponte SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Adicionado",
   "next.torrent.addTrackers": "Adicionar rastreadores",

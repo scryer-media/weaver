@@ -2880,6 +2880,40 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Tracker error",
   "next.torrent.tracker.UNREACHABLE": "Unreachable",
   "next.torrent.tracker.UNSUPPORTED": "Not supported",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker not reached on I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Tracker's I2P lease set not usable",
+  "next.torrent.trackerI2pCause.noTunnels": "No I2P tunnels",
+  "next.torrent.trackerI2pCause.nameUnknown": "Unknown I2P name",
+  "next.torrent.trackerI2pCause.nameInvalid": "Not an I2P name",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P session starting",
+  "next.torrent.trackerI2pCause.noSession": "No I2P session",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P router not running",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P router failed to start",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P router has no bootstrap sources",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P router bootstrap sources invalid",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P router bootstrap failed",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P router identity unreadable",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P router has no transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P router storage unavailable",
+  "next.torrent.trackerI2pCause.routerFull": "I2P router at capacity",
+  "next.torrent.trackerI2pCause.namesFull": "I2P name table full",
+  "next.torrent.trackerI2pCause.portInUse": "I2P datagram port in use",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P session settings not accepted",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Random source failed",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP not supported on this I2P route",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS not supported on I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P datagram too large",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM bridge unreachable",
+  "next.torrent.trackerI2pCause.samError": "SAM bridge error",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Added",
   "next.torrent.addTrackers": "Add trackers",

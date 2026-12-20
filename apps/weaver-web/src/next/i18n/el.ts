@@ -3024,6 +3024,49 @@ export const nextEl: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Σφάλμα tracker",
   "next.torrent.tracker.UNREACHABLE": "Μη προσβάσιμος",
   "next.torrent.tracker.UNSUPPORTED": "Δεν υποστηρίζεται",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Ο tracker δεν προσεγγίστηκε στο I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Το lease set I2P του tracker δεν μπορεί να χρησιμοποιηθεί",
+  "next.torrent.trackerI2pCause.noTunnels": "Καμία σήραγγα I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Άγνωστο όνομα I2P",
+  "next.torrent.trackerI2pCause.nameInvalid": "Δεν είναι όνομα I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Η συνεδρία I2P ξεκινά",
+  "next.torrent.trackerI2pCause.noSession": "Καμία συνεδρία I2P",
+  "next.torrent.trackerI2pCause.routerStopped":
+    "Ο δρομολογητής I2P δεν εκτελείται",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Ο δρομολογητής I2P απέτυχε να ξεκινήσει",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Ο δρομολογητής I2P δεν έχει πηγές εκκίνησης",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Μη έγκυρες πηγές εκκίνησης του δρομολογητή I2P",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Η εκκίνηση του δρομολογητή I2P απέτυχε",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Η ταυτότητα του δρομολογητή I2P δεν διαβάζεται",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Ο δρομολογητής I2P δεν έχει μεταφορά",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Ο χώρος αποθήκευσης του δρομολογητή I2P δεν είναι διαθέσιμος",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Ο δρομολογητής I2P είναι στο όριο",
+  "next.torrent.trackerI2pCause.namesFull":
+    "Ο πίνακας ονομάτων I2P είναι πλήρης",
+  "next.torrent.trackerI2pCause.portInUse":
+    "Η θύρα datagram I2P χρησιμοποιείται",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Οι ρυθμίσεις συνεδρίας I2P δεν έγιναν δεκτές",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "Η πηγή τυχαιότητας απέτυχε",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "Το UDP δεν υποστηρίζεται σε αυτή τη διαδρομή I2P",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "Το HTTPS δεν υποστηρίζεται στο I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Πολύ μεγάλο datagram I2P",
+  "next.torrent.trackerI2pCause.samUnreachable":
+    "Η γέφυρα SAM δεν είναι προσβάσιμη",
+  "next.torrent.trackerI2pCause.samError": "Σφάλμα γέφυρας SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Προστέθηκε",
   "next.torrent.addTrackers": "Προσθήκη tracker",

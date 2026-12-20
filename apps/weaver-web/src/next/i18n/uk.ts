@@ -3063,6 +3063,43 @@ export const nextUk: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Помилка трекера",
   "next.torrent.tracker.UNREACHABLE": "Недосяжний",
   "next.torrent.tracker.UNSUPPORTED": "Не підтримується",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Трекер не досягнуто через I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Lease set I2P трекера непридатний",
+  "next.torrent.trackerI2pCause.noTunnels": "Немає тунелів I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Невідоме ім’я I2P",
+  "next.torrent.trackerI2pCause.nameInvalid": "Не ім’я I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Сеанс I2P запускається",
+  "next.torrent.trackerI2pCause.noSession": "Немає сеансу I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Маршрутизатор I2P не працює",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Не вдалося запустити маршрутизатор I2P",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Маршрутизатор I2P не має джерел завантаження",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Джерела завантаження маршрутизатора I2P недійсні",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Початкове завантаження маршрутизатора I2P не вдалося",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Ідентичність маршрутизатора I2P не читається",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Маршрутизатор I2P не має транспорту",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Сховище маршрутизатора I2P недоступне",
+  "next.torrent.trackerI2pCause.routerFull": "Маршрутизатор I2P на межі",
+  "next.torrent.trackerI2pCause.namesFull": "Таблиця імен I2P заповнена",
+  "next.torrent.trackerI2pCause.portInUse": "Порт датаграм I2P зайнятий",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Налаштування сеансу I2P не прийнято",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Збій джерела випадковості",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP не підтримується на цьому маршруті I2P",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "HTTPS не підтримується в I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Завелика датаграма I2P",
+  "next.torrent.trackerI2pCause.samUnreachable": "Міст SAM недоступний",
+  "next.torrent.trackerI2pCause.samError": "Помилка мосту SAM",
   "next.torrent.trackerSource.TORRENT": "Торрент",
   "next.torrent.trackerSource.OPERATOR": "Додано",
   "next.torrent.addTrackers": "Додати трекери",

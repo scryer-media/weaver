@@ -28,6 +28,7 @@ import {
   fileFolders,
   torrentErrorText,
   resolvedByKey,
+  trackerMessage,
   trackerSourceKey,
   type SettingLevel,
   type TorrentActionError,
@@ -815,10 +816,10 @@ function TrackersBlock({
                     {t("next.torrent.trackerLeeches")} {count(tracker.leechers)}{" "}
                     · {t("next.torrent.peers")} {count(tracker.announcedPeers)}
                   </span>,
-                  ...(tracker.message
+                  ...(trackerMessage(t, tracker)
                     ? [
                         <span key="message" className="text-wv-tertiary">
-                          {tracker.message}
+                          {trackerMessage(t, tracker)}
                         </span>,
                       ]
                     : []),
@@ -900,9 +901,9 @@ function TrackersBlock({
               </span>
               <span
                 className="hidden min-w-0 truncate text-[12px] text-wv-tertiary sm:block"
-                title={tracker.message ?? undefined}
+                title={trackerMessage(t, tracker) ?? undefined}
               >
-                {tracker.message ?? ""}
+                {trackerMessage(t, tracker) ?? ""}
               </span>
               <span className="flex justify-end gap-2">
                 {rowActions(tracker)}

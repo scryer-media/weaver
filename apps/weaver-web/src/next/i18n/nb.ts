@@ -2920,6 +2920,40 @@ export const nextNb: LocaleDictionary = {
   "next.torrent.tracker.TRACKER_ERROR": "Sporerfeil",
   "next.torrent.tracker.UNREACHABLE": "Kan ikke nås",
   "next.torrent.tracker.UNSUPPORTED": "Støttes ikke",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Sporer ikke nådd via I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Sporerens I2P-lease set kan ikke brukes",
+  "next.torrent.trackerI2pCause.noTunnels": "Ingen I2P-tunneler",
+  "next.torrent.trackerI2pCause.nameUnknown": "Ukjent I2P-navn",
+  "next.torrent.trackerI2pCause.nameInvalid": "Ikke et I2P-navn",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P-økt starter",
+  "next.torrent.trackerI2pCause.noSession": "Ingen I2P-økt",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P-ruter kjører ikke",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P-ruter kunne ikke starte",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P-ruter har ingen bootstrap-kilder",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P-ruterens bootstrap-kilder er ugyldige",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P-ruterens bootstrap mislyktes",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P-ruterens identitet kan ikke leses",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P-ruter har ingen transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P-ruterens lagring er utilgjengelig",
+  "next.torrent.trackerI2pCause.routerFull": "I2P-ruter ved kapasitetsgrensen",
+  "next.torrent.trackerI2pCause.namesFull": "I2P-navnetabell full",
+  "next.torrent.trackerI2pCause.portInUse": "I2P-datagramport i bruk",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P-øktinnstillinger ikke godtatt",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Tilfeldighetskilde feilet",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP støttes ikke på denne I2P-ruten",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS støttes ikke på I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P-datagram for stort",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM-bro kan ikke nås",
+  "next.torrent.trackerI2pCause.samError": "SAM-bro-feil",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Lagt til",
   "next.torrent.addTrackers": "Legg til sporere",

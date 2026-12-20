@@ -13,8 +13,11 @@ import {
   TORRENT_STATED_REASONS,
   showsSeeding,
   torrentStateLabelKey,
+  trackerI2pCauseKey,
+  trackerMessage,
   trackerSourceKey,
   type TorrentData,
+  type TrackerI2pCause,
   type TorrentSummaryData,
 } from "../src/lib/torrents.ts";
 import {
@@ -504,4 +507,36 @@ test("a seeding torrent's goals read as how far it has come, by the seconds its 
   );
   assert.equal(seedingGoalProgress(torrent({}, { ratioGoal: 0 })).ratio, 100);
   assert.equal(seedingGoalProgress(torrent({ ratio: 3 }, {})).ratio, 100);
+});
+
+test("a tracker's I2P cause is worded from the dictionary, else its message shows", () => {
+  const keys = Object.values(trackerI2pCauseKey);
+  assert.equal(keys.length, 25);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(new Set(keys.map((key) => nextEn[key])).size, keys.length);
+  for (const [cause, key] of Object.entries(trackerI2pCauseKey)) {
+    assert.ok(nextEn[key], key);
+    assert.equal(
+      trackerMessage(t, {
+        i2pCause: cause as TrackerI2pCause,
+        message: "the router's words",
+      }),
+      nextEn[key],
+      cause,
+    );
+  }
+  assert.equal(
+    trackerMessage(t, { i2pCause: null, message: "tracker words" }),
+    "tracker words",
+  );
+  assert.equal(trackerMessage(t, { i2pCause: null, message: null }), null);
+  // A cause a newer server sends that the interface does not word keeps the
+  // message.
+  assert.equal(
+    trackerMessage(t, {
+      i2pCause: "SOMETHING_NEW" as TrackerI2pCause,
+      message: "router words",
+    }),
+    "router words",
+  );
 });
