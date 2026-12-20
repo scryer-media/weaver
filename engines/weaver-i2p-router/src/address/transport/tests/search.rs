@@ -1683,6 +1683,44 @@ async fn a_record_acknowledged_then_dropped_is_found_missing_and_sent_to_other_f
     );
 }
 
+/// The floodfill asked holds the record only once it was flooded to it, so
+/// the verification waits Java's 18 s at least, and asks a fresh floodfill
+/// before a stale one.
+#[tokio::test]
+async fn a_verification_waits_for_the_flood_and_asks_a_fresh_floodfill_first() {
+    let mut f = Fixture::new().await;
+    let old = MS - 3 * 60 * 60 * 1000 - 1000;
+    let stale: HashSet<_> = (11..21)
+        .map(|n| {
+            let record = Hop::signed(n, b"0.9.71", old).record;
+            let hash = record.hash();
+            f.dir.direct(record).unwrap();
+            hash
+        })
+        .collect();
+    let fresh: HashSet<_> = (8..11).map(|n| Hop::new(n).record.hash()).collect();
+    let stored = f.publish_acknowledged(33).await;
+    // Of the floodfills not sent it, the nearest is a stale one, and a fresh
+    // one is left.
+    let owner = f.addr.port.owner;
+    let rest: Vec<_> = stale
+        .iter()
+        .chain(&fresh)
+        .copied()
+        .filter(|hash| !stored.contains(hash))
+        .collect();
+    let ranked =
+        weaver_i2p_proto::routing::closest(owner.as_bytes(), u64::from(NOW), &rest, 16).unwrap();
+    assert!(stale.contains(&ranked[0]));
+    assert!(rest.iter().any(|hash| fresh.contains(hash)));
+    // Nothing is asked before the delay.
+    f.sim.advance(VERIFY_AFTER - Duration::from_secs(1));
+    f.addr.expire(f.env.now()).unwrap();
+    assert!(f.next().is_none());
+    let (router, ..) = f.verify_due();
+    assert!(fresh.contains(&router) && !stored.contains(&router));
+}
+
 #[tokio::test]
 async fn an_unanswered_verification_sends_the_record_again() {
     let mut f = Fixture::new().await;

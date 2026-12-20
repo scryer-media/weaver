@@ -605,8 +605,8 @@ struct Built {
 }
 
 impl Transport {
-    /// Ask one floodfill that was not sent the record for it, as i2pd's
-    /// and Java's store verification do.
+    /// Ask one floodfill that was not sent the record for it, as Java's
+    /// store verification does.
     pub(super) fn verify_next(
         &mut self,
         pool: &Pool,
@@ -634,8 +634,12 @@ impl Transport {
             .map_err(|_| Error::Unreachable)?;
         closest.extend(self.resolver.closest(target, seconds));
         closest.retain(|hash| !verify.stored.contains(hash));
-        let ranked = routing::closest(target.as_bytes(), seconds, &closest, 16)
+        let mut ranked = routing::closest(target.as_bytes(), seconds, &closest, 16)
             .map_err(|_| Error::Unreachable)?;
+        // As for a lookup, and as Java's choice of the floodfill to verify
+        // on: the silent and the stale go last.
+        let at = UnixSeconds(seconds);
+        ranked.sort_by_cached_key(|hash| dir.demoted(hash, now) || dir.stale(hash, at));
         // With no floodfill outside the stored set there is nothing to
         // learn now; with no path to one, try again shortly.
         let mut wait = VERIFY_EVERY;

@@ -157,10 +157,14 @@ const MAX_ASKED: usize = 8;
 /// above i2pd's 1.2 s plus 250 ms per hop of two 3-hop tunnels (2.7 s).
 const QUERY_FLOOR: Duration = Duration::from_secs(3);
 const QUERY_CAP: Duration = Duration::from_secs(10);
-// A floodfill acknowledges a store before it checks or floods the record,
-// so i2pd asks another floodfill for it 5 to 8 s later, then every 100 s.
-const VERIFY_AFTER: Duration = Duration::from_secs(5);
-const VERIFY_JITTER_MS: u32 = 3000;
+// The verification asks a floodfill that was not sent the record, which
+// holds it only once a floodfill that was has flooded it. Java asks such a
+// floodfill 18 to 27 s after the store (FloodfillVerifyStoreJob
+// START_DELAY, START_DELAY_RAND); i2pd asks after 5 to 8 s, but asks the
+// nearest floodfill, the one it stored to (Destination.cpp
+// HandlePublishVerificationTimer, RequestLeaseSet). Then every 100 s.
+const VERIFY_AFTER: Duration = Duration::from_secs(18);
+const VERIFY_JITTER_MS: u32 = 9000;
 const VERIFY_EVERY: Duration = Duration::from_secs(100);
 // At or above i2pd's 20 s minimum; three publishes in 90 s stay inside
 // Java's flood throttle of three per key in 90 s.
