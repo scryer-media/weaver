@@ -1747,6 +1747,16 @@ impl Directory {
     pub(crate) fn demoted(&self, hash: &RouterHash, now: Instant) -> bool {
         self.0.silence.demoted(hash, now)
     }
+    /// Whether `hash`'s record was published over three hours before
+    /// `now`, so a lookup asks it after fresher floodfills, as Java
+    /// (FloodfillPeerSelector.java:264). A router not held is not stale.
+    pub(crate) fn stale(&self, hash: &RouterHash, now: UnixSeconds) -> bool {
+        const STALE_MS: u64 = 3 * 60 * 60 * 1000;
+        self.0.slots.get(hash).is_some_and(|&slot| {
+            let published = self.0.columns.published_ms[slot as usize];
+            now.0.saturating_mul(1000).saturating_sub(published) > STALE_MS
+        })
+    }
     pub(crate) fn prune_silence(&mut self, now: Instant) {
         self.0.silence.prune(now);
     }

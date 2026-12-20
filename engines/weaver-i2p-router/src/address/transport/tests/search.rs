@@ -41,11 +41,17 @@ impl Hop {
 
     /// The same identity as `new(seed)`, publishing `version`.
     fn versioned(seed: u8, version: &[u8]) -> Self {
+        Self::signed(seed, version, MS)
+    }
+
+    /// The same identity as `new(seed)`, its record published at
+    /// `published_ms`.
+    fn signed(seed: u8, version: &[u8], published_ms: u64) -> Self {
         let key = X25519::new(&[seed; 32]).unwrap();
         let ri = LocalRouterInfo {
             encryption_key: &key.public_key().unwrap(),
             padding: &[seed; 32],
-            published_ms: MS,
+            published_ms,
             addresses: &[LocalAddress {
                 cost: 3,
                 transport: b"NTCP2",
@@ -1069,6 +1075,55 @@ async fn a_silent_floodfill_is_asked_last_until_it_answers_or_its_silence_ages()
     f.addr.expire(f.env.now()).unwrap();
     assert!(f.next().is_none());
     assert_eq!(f.dir.silence_held(), (0, 0));
+}
+
+#[tokio::test]
+async fn a_floodfill_whose_record_is_over_three_hours_old_is_asked_last() {
+    let mut f = Fixture::new().await;
+    let fresh: HashSet<_> = (8..11).map(|n| Hop::new(n).record.hash()).collect();
+    let old = MS - 3 * 60 * 60 * 1000 - 1000;
+    let stale: Vec<_> = (40..44)
+        .map(|n| Hop::signed(n, b"0.9.71", old).record)
+        .collect();
+    let stale_hashes: Vec<_> = stale.iter().map(Verified::hash).collect();
+    for record in stale {
+        f.dir.direct(record).unwrap();
+    }
+    // A record published just inside three hours is not stale.
+    let edge = Hop::signed(44, b"0.9.71", MS - 3 * 60 * 60 * 1000).record;
+    assert!(!f.dir.stale(&edge.hash(), UnixSeconds(u64::from(NOW))));
+    assert!(f.dir.stale(&stale_hashes[0], UnixSeconds(u64::from(NOW))));
+    // A target whose nearest floodfill is a stale one.
+    let all: Vec<_> = fresh.iter().chain(&stale_hashes).copied().collect();
+    let target = (60..=255)
+        .map(|n| DestHash::new([n; 32]))
+        .find(|target| {
+            let ranked =
+                weaver_i2p_proto::routing::closest(target.as_bytes(), u64::from(NOW), &all, 7)
+                    .unwrap();
+            stale_hashes.contains(&ranked[0])
+        })
+        .unwrap();
+    let (_results, _pump) = f.results();
+    f.launch(target);
+    let mut asked = Vec::new();
+    while let Some(batch) = f.addr.batches.get(&target) {
+        let tag = batch.tags[0];
+        let from = f.addr.lookups[&tag].router;
+        asked.push(from);
+        let reply = negative(target, from, &[]);
+        f.answer(tag, message(MessageType::DatabaseSearchReply, &reply))
+            .unwrap();
+        while f.next().is_some() {}
+    }
+    assert_eq!(asked.len(), 7);
+    // The three fresh floodfills are asked first, by distance; the stale
+    // ones after.
+    assert_eq!(asked[..3].iter().copied().collect::<HashSet<_>>(), fresh);
+    assert_eq!(
+        asked[3..].iter().copied().collect::<HashSet<_>>(),
+        stale_hashes.iter().copied().collect()
+    );
 }
 
 #[tokio::test]

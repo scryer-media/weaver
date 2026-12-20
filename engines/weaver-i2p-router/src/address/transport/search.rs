@@ -392,9 +392,11 @@ impl Transport {
             attempt.tried.clear();
         }
         ranked.retain(|hash| !attempt.tried.contains(hash));
-        // Recently silent floodfills go after the others, by distance.
+        // Recently silent floodfills, and those whose record is over three
+        // hours old, go after the others, by distance.
         if lookup {
-            ranked.sort_by_key(|hash| dir.demoted(hash, now));
+            let at = UnixSeconds(seconds);
+            ranked.sort_by_cached_key(|hash| dir.demoted(hash, now) || dir.stale(hash, at));
         }
         if lookup && ranked.is_empty() {
             // Before anything was sent, wait for floodfills to be known.
