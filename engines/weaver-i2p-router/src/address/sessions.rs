@@ -3337,6 +3337,39 @@ mod tests {
     }
 
     #[test]
+    fn datagrams_on_a_live_session_carry_no_lease_set() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(43);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        know(&mut a, &b);
+        let left = a.keys.hash;
+        let right = b.keys.hash;
+        // The opening carries the sender's lease set so the far end can
+        // answer it.
+        let open = a
+            .send(&mut env, right, Some(b"\0\0\0\x05query"), NOW)
+            .unwrap();
+        let got = b.receive(parse(&open), NOW).unwrap();
+        assert!(got.learned);
+        assert_eq!(got.data, [Bytes::from_static(b"\0\0\0\x05query")]);
+        let back = b
+            .send(&mut env, left, Some(b"\0\0\0\x05reply"), NOW)
+            .unwrap();
+        assert!(a.receive(parse(&back), NOW).unwrap().learned);
+        // Once the session is up, a datagram is only its payload until the
+        // lease set changes.
+        for (at, body) in [
+            (NOW, b"\0\0\0\x03one".as_slice()),
+            (NOW + 30, b"\0\0\0\x03two"),
+        ] {
+            let sent = a.send(&mut env, right, Some(body), at).unwrap();
+            let got = b.receive(parse(&sent), at).unwrap();
+            assert!(!got.learned);
+            assert_eq!(got.data, [Bytes::copy_from_slice(body)]);
+        }
+    }
+
+    #[test]
     fn lost_lease_update_retries_until_an_authenticated_ack() {
         let mut env = Simulation::new(UNIX_EPOCH).env(37);
         let mut a = party(&mut env, 1);
