@@ -378,7 +378,7 @@ pub struct UpnpDiscoverResponse {
 }
 
 /// What a search turned up: a device that answered, or why none did.
-pub type Discovered = Result<UpnpDiscoverResponse, String>;
+pub(crate) type Discovered = Result<UpnpDiscoverResponse, Unmapped>;
 
 /// A host a real gateway never uses for its URLs (libtorrent
 /// `invalid_upnp_host`): refusing it keeps a forged SSDP reply from pointing
@@ -455,7 +455,7 @@ pub(crate) fn host_ssdp_socket(from: Ipv4Addr) -> std::io::Result<tokio::net::Ud
 // How much of an SSDP answer that does not parse a log line carries.
 const SSDP_RESPONSE_LOG_BYTES: usize = 256;
 
-pub async fn discover_once(
+pub(crate) async fn discover_once(
     tx: &UnboundedSender<Discovered>,
     kind: &str,
     timeout: Duration,
@@ -549,7 +549,7 @@ fn soap_error_code(body: &str) -> Option<u32> {
 
 /// How a gateway refused a port mapping action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Refused {
+pub(crate) enum Refused {
     /// A SOAP fault with this UPnP error code.
     Upnp(u32),
     /// An HTTP error status with no SOAP fault.
@@ -574,6 +574,49 @@ impl std::fmt::Display for Refused {
             Self::Http(status) => write!(f, "HTTP {status}"),
         }
     }
+}
+
+/// Why a mapping stands unmapped. The text its report carries is this
+/// type's, written once as the report is sent.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Unmapped {
+    /// The gateway refused it past the most tries.
+    #[error("gave up")]
+    GaveUp,
+    /// The gateway refused it.
+    #[error("{0}")]
+    Refused(Refused),
+    /// The gateway was not reached, or its answer not read.
+    #[error("{0:#}")]
+    Gateway(anyhow::Error),
+    /// A search found no device.
+    #[error("no UPnP device answered the search")]
+    NoAnswer,
+    /// A search did not run.
+    #[error("{0:#}")]
+    Search(anyhow::Error),
+    /// There is nowhere to search from.
+    #[error("{0}")]
+    NoSearch(NoSearch),
+    /// The device found did not open.
+    #[error("{0:#}")]
+    Unopened(anyhow::Error),
+}
+
+/// Why there is nowhere on the route to search for a gateway from.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NoSearch {
+    /// The route has no interface to search on, in the route's words.
+    #[error("{0}")]
+    Interface(String),
+    /// The route's interface is a point-to-point link.
+    #[error(
+        "the route's interface {interface} is a point-to-point link: no network on it to search for a UPnP gateway"
+    )]
+    PointToPoint { interface: String },
+    /// The route's interface has an IPv6 address; SSDP searches over IPv4.
+    #[error("SSDP searches over IPv4 only, not from {0}")]
+    Ipv6(Ipv6Addr),
 }
 
 pub struct UpnpPortForwarderOptions {
@@ -639,7 +682,7 @@ pub struct UpnpPortForwarder {
     opts: UpnpPortForwarderOptions,
     /// The address on the route's interface the search goes out from, or
     /// why there is none to search from.
-    search_from: Result<Ipv4Addr, String>,
+    search_from: Result<Ipv4Addr, NoSearch>,
     client: Client,
     /// The session's clients, which give the socket each search goes out on.
     clients: std::sync::Arc<dyn HttpClients>,
@@ -647,16 +690,15 @@ pub struct UpnpPortForwarder {
 
 /// Where to search for a gateway on the route's interface: a
 /// point-to-point link has no network behind it to search.
-fn search_from(interface: &RouteInterface) -> Result<Ipv4Addr, String> {
+fn search_from(interface: &RouteInterface) -> Result<Ipv4Addr, NoSearch> {
     if interface.point_to_point {
-        return Err(format!(
-            "the route's interface {} is a point-to-point link: no network on it to search for a UPnP gateway",
-            interface.name
-        ));
+        return Err(NoSearch::PointToPoint {
+            interface: interface.name.clone(),
+        });
     }
     match interface.ip {
         IpAddr::V4(ip) => Ok(ip),
-        IpAddr::V6(ip) => Err(format!("SSDP searches over IPv4 only, not from {ip}")),
+        IpAddr::V6(ip) => Err(NoSearch::Ipv6(ip)),
     }
 }
 
@@ -679,7 +721,9 @@ impl UpnpPortForwarder {
         Ok(Self {
             mappings,
             opts: opts.unwrap_or_default(),
-            search_from: interface.and_then(|i| search_from(&i)),
+            search_from: interface
+                .map_err(NoSearch::Interface)
+                .and_then(|i| search_from(&i)),
             client,
             clients,
         })
@@ -693,14 +737,14 @@ impl UpnpPortForwarder {
             discover_interval.tick().await;
             let none = match &self.search_from {
                 Ok(from) => match self.search(&tx, *from).await {
-                    Ok(0) => "no UPnP device answered the search".to_owned(),
+                    Ok(0) => Unmapped::NoAnswer,
                     Ok(_) => continue,
                     Err(e) => {
                         debug!("failed to run SSDP/UPNP discovery: {e:#}");
-                        format!("{e:#}")
+                        Unmapped::Search(e)
                     }
                 },
-                Err(none) => none.clone(),
+                Err(none) => Unmapped::NoSearch(none.clone()),
             };
             if tx.send(Err(none)).is_err() {
                 return;
@@ -733,7 +777,7 @@ impl UpnpPortForwarder {
         reports: &PortMapReports,
         gateway: &Gateway,
         mapping: &GatewayMapping,
-        result: Result<(), String>,
+        result: Result<(), &Unmapped>,
     ) {
         match result {
             Ok(()) => reports.send(
@@ -742,7 +786,7 @@ impl UpnpPortForwarder {
                 gateway.external_ip,
                 None,
             ),
-            Err(e) => reports.failed(mapping.request, e),
+            Err(e) => reports.failed(mapping.request, e.to_string()),
         }
     }
 
@@ -858,7 +902,7 @@ impl UpnpPortForwarder {
         mapping.next_add = None;
         loop {
             if mapping.failcount > MAX_FAILCOUNT {
-                self.report(reports, gateway, mapping, Err("gave up".into()));
+                self.report(reports, gateway, mapping, Err(&Unmapped::GaveUp));
                 return Ok(());
             }
             let lease = if gateway.use_lease_duration {
@@ -885,8 +929,9 @@ impl UpnpPortForwarder {
             let (status, body) = match self.soap(gateway, "AddPortMapping", &arguments).await {
                 Ok(r) => r,
                 Err(e) => {
-                    self.report(reports, gateway, mapping, Err(format!("{e:#}")));
-                    return Err(e);
+                    let unmapped = Unmapped::Gateway(e);
+                    self.report(reports, gateway, mapping, Err(&unmapped));
+                    return Err(unmapped.into());
                 }
             };
             match Refused::of(status, &body) {
@@ -904,7 +949,8 @@ impl UpnpPortForwarder {
                     mapping.failcount += 1;
                 }
                 Some(refused) => {
-                    self.report(reports, gateway, mapping, Err(refused.to_string()));
+                    let unmapped = Unmapped::Refused(refused);
+                    self.report(reports, gateway, mapping, Err(&unmapped));
                     return Ok(());
                 }
                 None => {
@@ -965,9 +1011,10 @@ impl UpnpPortForwarder {
                 mapping.request.protocol.upnp_name(),
             );
             let error = match self.soap(gateway, "DeletePortMapping", &arguments).await {
-                Ok((status, body)) => Refused::of(status, &body).map(|refused| refused.to_string()),
-                Err(e) => Some(format!("{e:#}")),
+                Ok((status, body)) => Refused::of(status, &body).map(Unmapped::Refused),
+                Err(e) => Some(Unmapped::Gateway(e)),
             };
+            let error = error.map(|error| error.to_string());
             debug!(
                 protocol = ?mapping.request.protocol,
                 external_port,
@@ -1014,9 +1061,10 @@ impl UpnpPortForwarder {
     }
 
     /// Every mapping failed for `error`.
-    fn report_unmapped(&self, reports: &PortMapReports, error: &str) {
+    fn report_unmapped(&self, reports: &PortMapReports, error: &Unmapped) {
+        let error = error.to_string();
         for request in &self.mappings {
-            reports.failed(*request, error.to_owned());
+            reports.failed(*request, error.clone());
         }
     }
 
@@ -1069,7 +1117,7 @@ impl UpnpPortForwarder {
                         debug!(%location, "UPnP device did not open: {e:#}");
                         known.remove(&location);
                         if opening.is_empty() && gateways.is_empty() {
-                            self.report_unmapped(&reports, &format!("{e:#}"));
+                            self.report_unmapped(&reports, &Unmapped::Unopened(e));
                         }
                     }
                 },
@@ -1132,10 +1180,10 @@ pub(crate) mod tests {
     use url::Url;
 
     use super::{
-        Device, DeviceList, Discovered, MAX_RESPONSE_BODY, PortMapRequest, PortMapped,
-        PortmapProtocol, PortmapTransport, RootDesc, Service, ServiceList, UpnpDiscoverResponse,
-        UpnpPortForwarder, UpnpPortForwarderOptions, parse_upnp_discover_response,
-        xml_element_text,
+        Device, DeviceList, Discovered, MAX_RESPONSE_BODY, NoSearch, PortMapRequest, PortMapped,
+        PortmapProtocol, PortmapTransport, RootDesc, Service, ServiceList, Unmapped,
+        UpnpDiscoverResponse, UpnpPortForwarder, UpnpPortForwarderOptions,
+        parse_upnp_discover_response, search_from, xml_element_text,
     };
     use crate::route_interface::RouteInterface;
     use crate::test_support::Loopback;
@@ -1475,10 +1523,7 @@ pub(crate) mod tests {
 
         // Two searches find nothing: only the first is reported.
         for _ in 0..2 {
-            running
-                .found
-                .send(Err("no UPnP device answered the search".into()))
-                .unwrap();
+            running.found.send(Err(Unmapped::NoAnswer)).unwrap();
         }
         for protocol in [PortmapProtocol::Tcp, PortmapProtocol::Udp] {
             assert_eq!(
@@ -1517,10 +1562,7 @@ pub(crate) mod tests {
         // While a gateway is managed, a search that finds none says nothing
         // of the mappings it holds, and renewals the gateway grants as
         // before report nothing new: the removals are the next reports.
-        running
-            .found
-            .send(Err("no UPnP device answered the search".into()))
-            .unwrap();
+        running.found.send(Err(Unmapped::NoAnswer)).unwrap();
         tokio::time::advance(Duration::from_secs(2700)).await;
         for _ in 0..2 {
             assert_eq!(calls.recv().await.unwrap().action(), "AddPortMapping");
@@ -2219,5 +2261,65 @@ pub(crate) mod tests {
         ] {
             assert_eq!(Refused::of(status, body), expected, "{status} {body}");
         }
+    }
+
+    // Each cause a report carries reads as its report always read.
+    #[test]
+    fn an_unmapped_mappings_report_reads_as_its_cause_says() {
+        let chain =
+            || anyhow::anyhow!("connection refused").context("error sending AddPortMapping");
+        let chained = "error sending AddPortMapping: connection refused";
+        let cases = [
+            (Unmapped::GaveUp, "gave up"),
+            (Unmapped::Refused(Refused::Upnp(727)), "UPnP error 727"),
+            (
+                Unmapped::Refused(Refused::Http(StatusCode::INTERNAL_SERVER_ERROR)),
+                "HTTP 500 Internal Server Error",
+            ),
+            (Unmapped::Gateway(chain()), chained),
+            (Unmapped::NoAnswer, "no UPnP device answered the search"),
+            (Unmapped::Search(chain()), chained),
+            (
+                Unmapped::NoSearch(NoSearch::Interface("none".into())),
+                "none",
+            ),
+            (
+                Unmapped::NoSearch(NoSearch::PointToPoint {
+                    interface: "wg0".into(),
+                }),
+                "the route's interface wg0 is a point-to-point link: no network on it to search for a UPnP gateway",
+            ),
+            (
+                Unmapped::NoSearch(NoSearch::Ipv6("fe80::1".parse().unwrap())),
+                "SSDP searches over IPv4 only, not from fe80::1",
+            ),
+            (Unmapped::Unopened(chain()), chained),
+        ];
+        for (unmapped, text) in cases {
+            assert_eq!(unmapped.to_string(), text, "{unmapped:?}");
+        }
+    }
+
+    // Where a search goes out from is decided on the interface, by variant.
+    #[test]
+    fn a_search_has_nowhere_to_go_from_on_a_link_or_an_ipv6_address() {
+        let link = RouteInterface {
+            name: "wg0".into(),
+            ip: std::net::Ipv4Addr::new(10, 2, 0, 2).into(),
+            point_to_point: true,
+        };
+        assert_eq!(
+            search_from(&link),
+            Err(NoSearch::PointToPoint {
+                interface: "wg0".into()
+            })
+        );
+        let v6 = RouteInterface {
+            name: "en0".into(),
+            ip: "fe80::1".parse().unwrap(),
+            point_to_point: false,
+        };
+        assert!(matches!(search_from(&v6), Err(NoSearch::Ipv6(ip)) if ip.segments()[0] == 0xfe80));
+        assert_eq!(search_from(&loopback()), Ok(std::net::Ipv4Addr::LOCALHOST));
     }
 }
