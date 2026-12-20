@@ -8,7 +8,10 @@
 //! both.
 
 mod codec;
-mod id;
+mod counters;
+pub(crate) mod id;
+mod node;
 mod store;
 mod table;
 mod tokens;
+pub(crate) mod wire;

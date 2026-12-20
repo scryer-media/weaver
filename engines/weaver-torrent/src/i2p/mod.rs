@@ -18,7 +18,7 @@
 
 // Compiled for its tests until the session runs it.
 #[cfg(test)]
-mod dht;
+pub(crate) mod dht;
 #[cfg(test)]
 pub(crate) mod fake;
 pub(crate) mod http;
