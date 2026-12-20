@@ -332,7 +332,7 @@ async fn requests_past_the_bound_wait_for_a_place_in_order() {
     let mut late = std::pin::pin!(unconstrained(trackers.shared.register(soon)));
     assert!(futures::poll!(late.as_mut()).is_pending());
     tokio::time::advance(Duration::from_secs(5)).await;
-    assert!(matches!(late.await, Err(UdpFault::Unanswered)));
+    assert!(matches!(late.await, Err(UdpFault::NoPlace)));
 
     let host = host();
     let mut running = Box::pin(unconstrained(trackers.announce(
