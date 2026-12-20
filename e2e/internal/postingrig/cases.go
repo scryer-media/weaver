@@ -393,6 +393,10 @@ type fault struct {
 // article by then, and be waiting for the reply.
 const midArticle = "SENDING|AWAITING_REPLY"
 
+// backingOffOrUnreachable is a server backing off its redials, shown as
+// either hold.
+const backingOffOrUnreachable = "POSTING_HELD_SERVER_BACKING_OFF|POSTING_HELD_SERVER_UNREACHABLE"
+
 // serverErrors is the reason of a job whose article spent its lost sends on a
 // server that answered.
 const serverErrors = "SERVER_ERRORS_EXHAUSTED"
@@ -421,7 +425,11 @@ func faultCases() []Case {
 		// A dropped greeting sends nothing and leaves the connection open, so
 		// a control channel still gets in: to Weaver, a server that stalls.
 		{id: "stall-greeting", claim: "a stall at the greeting", command: "FAULT ADD greeting action=drop", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
-		{id: "stall-post", claim: "a stall at POST", command: "FAULT ADD command action=stall delay=10m cmd=POST", sticky: "uncharged", hold: "POSTING_HELD_SERVER_BACKING_OFF"},
+		// Each stalled POST costs the whole reply wait, which the gate's time
+		// scale leaves unscaled, while the unreachable bound is scaled: by
+		// the third fault the server is past it. The backoff then shows as
+		// unreachable, and before it for a few milliseconds only.
+		{id: "stall-post", claim: "a stall at POST", command: "FAULT ADD command action=stall delay=10m cmd=POST", sticky: "uncharged", hold: backingOffOrUnreachable},
 		{id: "stall-mid-article", claim: "a stall mid-article", command: "FAULT ADD article action=stall delay=10m bytes=4096", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: midArticle, waitsOut: true},
 		{id: "stall-before-reply", claim: "a stall before the reply", command: "FAULT ADD reply action=stall delay=10m store=no", sticky: "fail", reason: "LOST_SENDS_EXHAUSTED", stage: "AWAITING_REPLY", waitsOut: true},
 		{id: "interject-441", claim: "an unsolicited 441 mid-article", command: "FAULT ADD article action=interject reply=441 then=close bytes=4096", sticky: "fail", reason: "REJECTED", stage: midArticle, reply: 441, orCutOff: true, checkOnce: true},
@@ -469,7 +477,7 @@ func faultCases() []Case {
 			sticky.during = func(ctx context.Context, r *caseRun) error { return stickyUncharged(ctx, r, f.hold) }
 			out = append(out, Case{
 				ID: "fault-" + f.id + "-sticky", Group: "faults",
-				Claim: fmt.Sprintf("A sticky fault, %s, charges no article: the job shows %s and does not fail; once cleared it completes with an exact store and no duplicate.", f.claim, f.hold),
+				Claim: fmt.Sprintf("A sticky fault, %s, charges no article: the job shows %s and does not fail; once cleared it completes with an exact store and no duplicate.", f.claim, strings.ReplaceAll(f.hold, "|", " or ")),
 				Spec:  sticky,
 			})
 		case "posted":

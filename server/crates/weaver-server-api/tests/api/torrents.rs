@@ -1669,7 +1669,7 @@ async fn a_tracker_rule_keeps_the_client_its_torrents_name_themselves_as() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
     let rig = rig().await;
-    let fields = "id dht pex lsd encryption peerTcp peerUtp preferDownloading preferSeeding uploadCap { state value } forced";
+    let fields = "id webrtc dht pex lsd encryption peerTcp peerUtp preferDownloading preferSeeding uploadCap { state value } forced";
     let save = |id: &str, terms: &str| {
         format!(
             r#"mutation {{ saveTrackerRule({id} input: {{
@@ -1682,7 +1682,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
     let response = rig
         .execute(&save(
             "",
-            "dht: false, pex: false, lsd: true, encryption: PREFER, peerUtp: false, preferSeeding: UTP, uploadCap: { state: OFF }, forced: true",
+            "webrtc: false, dht: false, pex: false, lsd: true, encryption: PREFER, peerUtp: false, preferSeeding: UTP, uploadCap: { state: OFF }, forced: true",
         ))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
@@ -1691,7 +1691,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
     assert_eq!(
         saved["saveTrackerRule"][0],
         serde_json::json!({
-            "id": id, "dht": false, "pex": false, "lsd": true, "encryption": "ALLOWED",
+            "id": id, "webrtc": false, "dht": false, "pex": false, "lsd": true, "encryption": "ALLOWED",
             "peerTcp": null, "peerUtp": false, "preferDownloading": null, "preferSeeding": "UTP",
             "uploadCap": { "state": "OFF", "value": null }, "forced": true,
         })
@@ -1699,9 +1699,9 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
 
     for (terms, read) in [
         (
-            "dht: true, lsd: false, encryption: REQUIRE, peerTcp: false, preferDownloading: UTP, uploadCap: { state: SET, value: 4096 }",
+            "webrtc: true, dht: true, lsd: false, encryption: REQUIRE, peerTcp: false, preferDownloading: UTP, uploadCap: { state: SET, value: 4096 }",
             serde_json::json!({
-                "id": id, "dht": true, "pex": null, "lsd": false, "encryption": "REQUIRE",
+                "id": id, "webrtc": true, "dht": true, "pex": null, "lsd": false, "encryption": "REQUIRE",
                 "peerTcp": false, "peerUtp": null, "preferDownloading": "UTP", "preferSeeding": null,
                 "uploadCap": { "state": "SET", "value": 4096 }, "forced": false,
             }),
@@ -1709,7 +1709,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
         (
             "encryption: DISABLED",
             serde_json::json!({
-                "id": id, "dht": null, "pex": null, "lsd": null, "encryption": "DISABLED",
+                "id": id, "webrtc": null, "dht": null, "pex": null, "lsd": null, "encryption": "DISABLED",
                 "peerTcp": null, "peerUtp": null, "preferDownloading": null, "preferSeeding": null,
                 "uploadCap": { "state": "INHERIT", "value": null }, "forced": false,
             }),
@@ -1717,7 +1717,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
         (
             "",
             serde_json::json!({
-                "id": id, "dht": null, "pex": null, "lsd": null, "encryption": null,
+                "id": id, "webrtc": null, "dht": null, "pex": null, "lsd": null, "encryption": null,
                 "peerTcp": null, "peerUtp": null, "preferDownloading": null, "preferSeeding": null,
                 "uploadCap": { "state": "INHERIT", "value": null }, "forced": false,
             }),
@@ -1736,7 +1736,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
     // Both off is refused, on the rule's own fields or over the global
     // ones, and the rule stays as it was.
     let kept = serde_json::json!([{
-        "id": id, "dht": null, "pex": null, "lsd": null, "encryption": null,
+        "id": id, "webrtc": null, "dht": null, "pex": null, "lsd": null, "encryption": null,
         "peerTcp": null, "peerUtp": null, "preferDownloading": null, "preferSeeding": null,
         "uploadCap": { "state": "INHERIT", "value": null }, "forced": false,
     }]);

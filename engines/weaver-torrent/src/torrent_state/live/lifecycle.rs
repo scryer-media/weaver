@@ -66,6 +66,11 @@ impl TorrentStateLive {
         let networks = crate::session::Networks::of(
             paused.metadata.info.info().private,
             paused.shared.options.i2p.is_set(),
+        )
+        .with_rtc(
+            session.rtc.is_some()
+                && !paused.shared.options.disable_webrtc
+                && paused.shared.ssl.is_none(),
         );
         let pieces = PieceTracker::new(paused.chunk_tracker);
         let slots = pieces.slots().clone();
@@ -143,6 +148,7 @@ impl TorrentStateLive {
         state.shared.run.store(Some(Arc::new(RunGauges {
             peers: state.peers.stats.clone(),
             download: state.down_speed_estimator.clone(),
+            live: Arc::downgrade(&state),
         })));
         // The list a pause left is held to the filter as it is now. Under the
         // torrent's lock, as a filter change reads `live()` under it: the
@@ -533,6 +539,9 @@ impl TorrentStateLive {
         self.tasks.close();
         *self.shared.ending_run.lock() = Some(self.tasks.clone());
         self.cancellation_token.cancel();
+        if let Some(session) = self.shared.session.upgrade() {
+            session.finish_rtc(self.shared.info_hashes);
+        }
         // The blocks web seeds kept are not used, and count in this run.
         // One a closing connection keeps after this sees the run ended,
         // and drops itself.
@@ -594,7 +603,10 @@ impl TorrentStateLive {
             .context("fatal_errors_tx already taken")?;
         let res = anyhow::anyhow!("fatal error: {:?}", e);
         if tx.send(e).is_err() {
-            warn!(id=self.shared.id, info_hash=?self.shared.info_hash, "there's nowhere to send fatal error, receiver is dead");
+            warn!(
+                id = self.shared.id,
+                "there's nowhere to send fatal error, receiver is dead"
+            );
         }
         Err(res)
     }
@@ -608,7 +620,6 @@ impl TorrentStateLive {
         if refused {
             warn!(
                 id = self.shared.id,
-                info_hash = ?self.shared.info_hash,
                 "a write found no room, only uploading: {error:#}"
             );
             // An owner that wakes the torrent decides every refused write:

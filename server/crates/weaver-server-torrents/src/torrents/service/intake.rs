@@ -298,7 +298,7 @@ async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
 // pausing the torrent, or moving it to another route, aborts a running
 // fetch, which lets its trackers go with one `stopped`.
 pub enum Resolving {
-    Fetching(FetchTask),
+    Fetching(MagnetFetch),
     // The old fetch must release its claim before its I2P replacement
     // asks the same session for the same hash.
     Restarting,
@@ -310,12 +310,15 @@ pub enum Resolving {
     Adding,
 }
 
-pub struct FetchTask {
+pub struct MagnetFetch {
     task: tokio::task::AbortHandle,
-    ended: tokio::sync::watch::Receiver<()>,
+    pub(super) terms: PeerTerms,
+    // Closes when the fetch's task has ended, which releases the hash before
+    // a replacement fetch asks the same session for it.
+    pub(super) ended: tokio::sync::watch::Receiver<()>,
 }
 
-impl FetchTask {
+impl MagnetFetch {
     pub fn abort(&self) {
         self.task.abort();
     }
@@ -1293,6 +1296,7 @@ impl TorrentService {
         }
         let (end, ended) = tokio::sync::watch::channel(());
         let task = tokio::spawn(async move {
+            // Dropping the task releases the hash before a replacement fetch starts.
             let _end = end;
             service
                 .resolve_on(job_id, plan, uri, tracker_tiers, identity, terms)
@@ -1301,8 +1305,9 @@ impl TorrentService {
             // which reads the same table, or the add lets its trackers go.
             service.fetching(job_id, None).await;
         });
-        torrent.resolving = Some(Resolving::Fetching(FetchTask {
+        torrent.resolving = Some(Resolving::Fetching(MagnetFetch {
             task: task.abort_handle(),
+            terms,
             ended,
         }));
         self.keep(task);
@@ -2000,9 +2005,10 @@ impl TorrentService {
     }
 
     // Read the tracker rule, pin and tiers together with installing the
-    // task. An edit then either precedes this snapshot or sees a fetch.
+    // task. An edit then either precedes this snapshot or sees a fetch. A
+    // step in flight for it (an intent, a pin write) goes first.
     async fn resolve_link(&self, job_id: JobId, initial: Option<MagnetLink>) {
-        let mut live = self.inner.live.lock().await;
+        let mut live = self.live_for_edit(&[job_id]).await;
         let Some(torrent) = live.get_mut(&job_id) else {
             return;
         };
@@ -2013,9 +2019,7 @@ impl TorrentService {
         let settings = self.settings();
         let rule = torrent.rule(&rules);
         let scope = settings.scope(torrent.record.category_id, rule);
-        let plan = self
-            .pinned_live(torrent, self.inner.sessions.routes().plan(scope))
-            .await;
+        let (plan, pin) = self.pinned_live(torrent, self.inner.sessions.routes().plan(scope));
         torrent
             .route
             .set(Some(plan.key.clone()), &self.inner.route_loads);
@@ -2038,6 +2042,12 @@ impl TorrentService {
             identity,
             PeerTerms::of(&settings, rule),
         );
+        // Its pin is saved with the live list unlocked; an edit of it waits.
+        if torrent.record.pool_member != pin {
+            let _step = torrent.unlocked.begin();
+            drop(live);
+            self.save_route_pins(vec![(job_id, pin)], Vec::new()).await;
+        }
     }
 
     /// The bytes at `url` for a torrent added in `category`, fetched over

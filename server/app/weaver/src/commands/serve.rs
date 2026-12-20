@@ -175,7 +175,10 @@ pub(crate) async fn run(
     let runtime_handle = tokio::runtime::Handle::current();
     let proxy_policy = Arc::clone(&server_transfer_policy);
     let allowance = weaver_server_core::HardwareProfile::resolve(config.hardware_profile, &profile)
-        .tuning(&profile)
+        .tuning(
+            &profile,
+            weaver_server_core::Reservations::webrtc(config.torrent.webrtc),
+        )
         .i2p;
     let proxies = tokio::task::spawn_blocking(move || {
         weaver_server_core::proxies::ProxyRuntime::with_limits(
@@ -460,13 +463,15 @@ pub(crate) async fn run(
         let memory_handle = handle.clone();
         let machine = Arc::clone(&system_profile);
         env.memory = Arc::new(move || {
-            let profile = memory_handle
-                .hardware_profile_in_force()
-                .map(|in_force| in_force.active);
+            let in_force = memory_handle.hardware_profile_in_force();
             let machine = machine
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            RunMemory::of(profile, &machine)
+            RunMemory::of(
+                in_force.map(|in_force| in_force.active),
+                &machine,
+                in_force.is_some_and(|in_force| in_force.webrtc),
+            )
         });
         PostingService::start(db.clone(), env, enabled).await
     };

@@ -81,6 +81,15 @@ type weaverReleaseFlowSpec struct {
 	// and puts the instant a stage left in the clock's while-stopped file on
 	// the e2e clock before Weaver starts again.
 	ClockWhileStopped bool
+	// NoCorpus marks a flow that reads no file of the fixture corpus: it
+	// seeds nothing and makes its own payloads.
+	NoCorpus bool
+}
+
+// releaseFlowsNeedCorpus reports whether any of the flows reads the fixture
+// corpus. A run of flows that read none does not check or build it.
+func releaseFlowsNeedCorpus(specs []weaverReleaseFlowSpec) bool {
+	return slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return !spec.NoCorpus })
 }
 
 var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
@@ -122,6 +131,7 @@ var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
 	trackerReleaseFlow("tracker-ocelot", "private-tracker-ocelot", true, 180*time.Minute),
 	swarmPublicReleaseFlow(),
 	swarmI2PReleaseFlow(),
+	webTorrentReleaseFlow(),
 	torrentUploadReleaseFlow(),
 	encryptionKeyReleaseFlow(),
 	behaviorReleaseFlow("duplicate-and-queue-policy", 7*time.Minute),
@@ -373,8 +383,10 @@ func runWeaverReleaseGate(parent context.Context, mode string) error {
 	if err != nil {
 		return err
 	}
-	emitProgressEvent(progressEvent{Kind: "phase_note", Detail: "checking corpus"})
-	ensureFixtureProfiles("release-gate")
+	if releaseFlowsNeedCorpus(specs) {
+		emitProgressEvent(progressEvent{Kind: "phase_note", Detail: "checking corpus"})
+		ensureFixtureProfiles("release-gate")
+	}
 	runDir, err := newWeaverReleaseGateRunDir()
 	if err != nil {
 		return err
@@ -607,6 +619,11 @@ func assignWeaverReleaseNetworkSubnets(
 		}
 		if usesTrackerRig(phase.Flow) {
 			if err := writeTrackerFlowOverride(phase); err != nil {
+				return err
+			}
+		}
+		if phase.Flow == webTorrentFlow {
+			if err := prepareWebTorrentFlow(phase); err != nil {
 				return err
 			}
 		}
@@ -1084,7 +1101,9 @@ func (phase *weaverReleasePhase) env() map[string]string {
 			files = append(files, filepath.Join(e2eDir(), file))
 		}
 		env["COMPOSE_FILE"] = composeutil.ComposeFileValue(append(files, phase.ComposeOverride)...)
-		if phase.Spec.NetworkLayout == weaverNetworkLayoutDefault && phase.Flow != "proxy-routing" {
+		// The WebTorrent override also names its bridge and Weaver's
+		// bootstrap hosts, which a move would rewrite away.
+		if phase.Spec.NetworkLayout == weaverNetworkLayoutDefault && phase.Flow != "proxy-routing" && phase.Flow != webTorrentFlow {
 			// The override is the subnet alone, so stack-up may move it.
 			env[stackNetworkOverrideEnv] = phase.ComposeOverride
 		}
@@ -1299,7 +1318,7 @@ func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datas
 		case "adaptive-dispatch":
 			cmdAdaptiveDispatchTest()
 			return nil
-		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, swarmI2PFlowName, torrentUploadFlow:
+		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, swarmI2PFlowName, webTorrentFlow, torrentUploadFlow:
 			return runWeaverBrowserReleaseFlow(ctx, spec, datastore)
 		default:
 			return fmt.Errorf("release flow %s has no command runner", spec.Name)
@@ -1369,6 +1388,9 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	if isTrackerFlow(spec.Name) {
 		return runWeaverTrackerReleaseFlow(ctx, spec, datastore, artifactsDir)
 	}
+	if spec.Name == webTorrentFlow {
+		return runWebTorrentFlow(ctx, spec, datastore, artifactsDir)
+	}
 	if isSwarmFlow(spec.Name) {
 		return runWeaverSwarmReleaseFlow(ctx, spec, datastore, artifactsDir)
 	}
@@ -1383,6 +1405,15 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 			return err
 		}
 		return runWeaverBandwidthAndServerQuotasReleaseFlow(ctx, spec, datastore)
+	}
+	// The archives go to this phase's fixtures directory, the one its
+	// Playwright container mounts.
+	if spec.Name == nzbArchiveFlow {
+		if err := timeWeaverReleaseStage("nzb-archives", weaverReleaseStageLifecycle, func() error {
+			return buildNzbArchiveFixtures(ctx)
+		}); err != nil {
+			return fmt.Errorf("build NZB archive fixtures: %w", err)
+		}
 	}
 	if len(spec.SeedFixtures) > 0 {
 		if err := timeWeaverReleaseStage("seed", weaverReleaseStageLifecycle, func() error {

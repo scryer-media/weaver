@@ -34,7 +34,7 @@ use super::{Displace, EraseRank, NextCandidate};
 // keyed by `(host, handle)` takes every peer at one host.
 const LOWEST: PeerHandle =
     PeerHandle::Addr(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)));
-const HIGHEST: PeerHandle = PeerHandle::Rtc(crate::peer_handle::BookKey::new(u32::MAX, u32::MAX));
+const HIGHEST: PeerHandle = PeerHandle::Rtc(crate::peer_handle::RtcAddr::MAX);
 
 /// What every peer's rank and place in the sets was worked out against:
 /// the order's endpoints and start, whether we were finished, and whether

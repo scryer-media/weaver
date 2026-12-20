@@ -349,6 +349,8 @@ pub struct TrackerRule {
     // say. All three `Some(false)` holds the torrents to their trackers as
     // a private torrent is held.
     pub dht: Option<bool>,
+    // A rule may exclude WebSocket trackers but cannot enable them globally.
+    pub webrtc: Option<bool>,
     pub pex: Option<bool>,
     pub lsd: Option<bool>,
     // The encryption its torrents' connections are made under, over the
@@ -715,6 +717,19 @@ impl TrackerRules {
         &self,
         trackers: impl IntoIterator<Item = &'t str>,
     ) -> Option<RuleMatch<'_>> {
+        self.match_normalized(trackers.into_iter().filter_map(tracker_host))
+    }
+
+    /// Support reports retain the host but never a tracker's credentials.
+    pub fn rule_for_hosts<'t>(
+        &self,
+        hosts: impl IntoIterator<Item = &'t str>,
+    ) -> Option<&TrackerRule> {
+        self.match_normalized(hosts.into_iter().filter_map(normalize_tracker_host))
+            .map(|found| found.rule)
+    }
+
+    fn match_normalized(&self, hosts: impl Iterator<Item = String>) -> Option<RuleMatch<'_>> {
         // The closest pattern yet: its closeness, its rule's id and place.
         type Best<'s> = Option<(usize, u32, usize, &'s str)>;
         fn offer<'s>(
@@ -733,7 +748,7 @@ impl TrackerRules {
         }
         let mut best: Best<'_> = None;
         let mut wildcard = String::new();
-        for host in trackers.into_iter().filter_map(tracker_host) {
+        for host in hosts {
             if let Some((pattern, &place)) = self.by_pattern.get_key_value(host.as_str()) {
                 offer(&mut best, usize::MAX, self.list[place].id, place, pattern);
             }
@@ -785,7 +800,11 @@ impl std::ops::Deref for TrackerRules {
 // without a trailing dot. A udp URL's host is otherwise kept as written.
 pub fn tracker_host(url: &str) -> Option<String> {
     let url = url::Url::parse(url.trim()).ok()?;
-    let host = url::Url::parse(&format!("http://{}/", url.host_str()?)).ok()?;
+    normalize_tracker_host(url.host_str()?)
+}
+
+fn normalize_tracker_host(host: &str) -> Option<String> {
+    let host = url::Url::parse(&format!("http://{host}/")).ok()?;
     let host = host.host_str()?.trim_end_matches('.');
     (!host.is_empty()).then(|| host.to_owned())
 }
@@ -831,7 +850,8 @@ pub struct TorrentConfig {
     pub announce_port: Option<u16>,
     pub upnp: bool,
     pub encryption: TorrentEncryption,
-    pub max_active_downloads: u32,
+    // Torrents downloading at once; forced and seeding ones take no slot.
+    pub max_active_downloads: TorrentLimit,
     pub max_peers_total: u32,
     // Where each route's session keeps its DHT state. Absent means under
     // the data directory.
@@ -857,6 +877,11 @@ pub struct TorrentConfig {
     // The DHT's bootstrap nodes, `host:port` separated by commas, as
     // libtorrent's `dht_bootstrap_nodes` reads them.
     pub dht_bootstrap_nodes: String,
+    pub webrtc: bool,
+    // `host:port` entries separated by commas, tried in order: the next
+    // serves only when the one in use fails. Empty disables STUN, even
+    // when WebRTC is enabled.
+    pub stun_server: String,
     // Whether the sessions run a DHT node, local service discovery and
     // peer exchange at all (qBittorrent `DHTEnabled`, `LSDEnabled`,
     // `PeXEnabled`). Off, no session runs it and no tracker rule turns it
@@ -953,6 +978,12 @@ impl TorrentConfig {
         if let Err(error) = self.transports.checked() {
             errors.push(error);
         }
+        if !self.stun_server.is_empty() && !valid_stun_servers(&self.stun_server) {
+            errors.push(
+                "torrent.stun_server must be empty or up to 4 host:port entries separated by commas"
+                    .to_owned(),
+            );
+        }
         for node in self.dht_bootstrap_nodes() {
             let port = node
                 .rsplit_once(':')
@@ -979,6 +1010,35 @@ impl TorrentConfig {
     }
 }
 
+// The servers are tried in order, one at a time, so the list stays short.
+fn valid_stun_servers(servers: &str) -> bool {
+    let mut entries = servers.split(',').map(str::trim);
+    entries.clone().count() <= 4 && entries.all(valid_stun_server)
+}
+
+// Validate without resolving the host or accepting a URL, user info or path.
+fn valid_stun_server(server: &str) -> bool {
+    let Some((host, port)) = server.rsplit_once(':') else {
+        return false;
+    };
+    if !port.bytes().all(|b| b.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..)) {
+        return false;
+    }
+    if let Some(ip) = host.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')) {
+        return ip.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 impl Default for TorrentConfig {
     fn default() -> Self {
         Self {
@@ -988,7 +1048,7 @@ impl Default for TorrentConfig {
             announce_port: None,
             upnp: true,
             encryption: TorrentEncryption::Allowed,
-            max_active_downloads: 3,
+            max_active_downloads: TorrentLimit::Count(NonZeroU32::new(20).unwrap()),
             max_peers_total: 100,
             session_dir: None,
             unpack: false,
@@ -999,6 +1059,10 @@ impl Default for TorrentConfig {
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
             dht_bootstrap_nodes: weaver_torrent::dht::DHT_BOOTSTRAP.join(","),
+            webrtc: true,
+            stun_server:
+                "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+                    .to_owned(),
             dht: true,
             lsd: true,
             pex: true,

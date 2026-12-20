@@ -106,6 +106,6 @@ pub use rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenIte
 pub use runtime::affinity::{
     install_tokio_worker_affinity, pin_current_thread_for_hot_download_path,
 };
-pub use runtime::hardware_profile::{HardwareProfile, ProfileTuning};
+pub use runtime::hardware_profile::{HardwareProfile, ProfileTuning, Reservations};
 pub use runtime::tuning::{RuntimeTuner, TunedParameters};
 pub use weaver_server_auth::auth::{ApiKeyRow, AuthCredentials};

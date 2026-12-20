@@ -249,6 +249,28 @@ impl AnnounceShape {
         }
     }
 
+    /// A WebSocket handshake carries no HTTP announce compression or close headers.
+    pub(crate) fn upgrade_headers(
+        &self,
+        url: &url::Url,
+        agent: &str,
+        nonce: &str,
+    ) -> anyhow::Result<HeaderMap> {
+        let mut headers = HeaderMap::with_capacity(6);
+        if self.headers.contains(&Header::Host) {
+            headers.insert(header::HOST, host_header(url)?);
+        }
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        headers.insert(header::SEC_WEBSOCKET_KEY, HeaderValue::from_str(nonce)?);
+        headers.insert(
+            header::SEC_WEBSOCKET_VERSION,
+            HeaderValue::from_static("13"),
+        );
+        headers.insert(header::USER_AGENT, HeaderValue::from_str(agent)?);
+        Ok(headers)
+    }
+
     /// The headers a GET of `url` sets, in order. `named`, the host the
     /// URL names as written when `url` reads it by a destination's hash
     /// ([`crate::core::net::destination_host`]), is the host the `Host`
@@ -295,6 +317,17 @@ impl AnnounceShape {
         }
         Ok(headers)
     }
+}
+
+fn host_header(url: &url::Url) -> anyhow::Result<HeaderValue> {
+    let mut host = url
+        .host_str()
+        .context("the tracker URL has no host")?
+        .to_owned();
+    if let Some(port) = url.port() {
+        write!(host, ":{port}")?;
+    }
+    Ok(HeaderValue::from_str(&host)?)
 }
 
 /// `&name=`, or `name=` first.

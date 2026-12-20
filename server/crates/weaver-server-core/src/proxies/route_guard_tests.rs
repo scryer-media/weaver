@@ -268,7 +268,8 @@ const CLIENT_CRATES: &[(&str, &[&str])] = &[
         &["h3-quinn", "proxy-tunnels", "reqwest", "weaver-tunnel"],
     ),
     ("h3", &["h3-quinn", "proxy-tunnels", "weaver-tunnel"]),
-    ("tokio-tungstenite", &["axum", "weaver"]),
+    // The torrent engine frames an already upgraded, routed HTTP stream.
+    ("tokio-tungstenite", &["axum", "weaver", "weaver-torrent"]),
 ];
 
 // Crates that connect or resolve names their own way, none of which may enter

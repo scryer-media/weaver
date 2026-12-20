@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! A later presence of a torrent, under the same identity, sends a tracker
+//! A later presence of a torrent, under the same key, sends a tracker
 //! its `started` only once what an earlier presence still has out to that
 //! tracker has ended (see `TrackerComms::refresh_holds`).
 
@@ -38,10 +38,35 @@ fn counted(redundant: u64) -> TrackerCommsStats {
     }
 }
 
-/// A run announcing to `tiers` under the peer id of `byte`s, reading
-/// `stats`. Its announces have no real-time bound: one a test holds
-/// unanswered stays out until the test answers it or `stopped`'s bound
-/// ends it.
+#[tokio::test(start_paused = true)]
+async fn releasing_one_hold_does_not_recheck_every_other_tracker() {
+    let token = CancellationToken::new();
+    let stopped = StoppedAnnounces::new(DAY);
+    let tiers: Vec<_> = (0..128).map(|i| vec![http(&format!("t{i}")).url]).collect();
+    let task = run(tiers.clone(), &stopped, 2, &stats(), &token).await;
+    let owner = task.status.runs().pop().unwrap();
+    let holds: Vec<_> = tiers
+        .iter()
+        .map(|tier| stopped.hold(owner.peer(), &tier[0]))
+        .collect();
+    owner.refresh_holds(&mut owner.list.lock());
+    assert_eq!(stopped.waiting_runs(), tiers.len());
+    super::upkeep_tests::CHECKS.set(0);
+    for (tier, hold) in tiers.iter().zip(holds) {
+        drop(hold);
+        let mut list = owner.list.lock();
+        owner.refresh_holds(&mut list);
+        assert!(!list.entries[list.positions[&tier[0]]].held);
+    }
+    let visits = super::upkeep_tests::CHECKS.get();
+    assert!(visits <= tiers.len() * 4, "{visits} tracker checks");
+    token.cancel();
+}
+
+/// A run announcing to `tiers` under the peer id of `byte`s and the test
+/// identity's key, reading `stats`. Its announces have no real-time bound:
+/// one a test holds unanswered stays out until the test answers it or
+/// `stopped`'s bound ends it.
 async fn run(
     tiers: Vec<Vec<Url>>,
     stopped: &StoppedAnnounces,
@@ -49,10 +74,23 @@ async fn run(
     stats: &Arc<ManualStats>,
     token: &CancellationToken,
 ) -> TrackerTask {
+    run_as(tiers, stopped, byte, identity().tracker_key, stats, token).await
+}
+
+/// [`run`] under the tracker key `key`.
+async fn run_as(
+    tiers: Vec<Vec<Url>>,
+    stopped: &StoppedAnnounces,
+    byte: u8,
+    key: u32,
+    stats: &Arc<ManualStats>,
+    token: &CancellationToken,
+) -> TrackerTask {
     let udp_sock = crate::test_support::loopback_udp().await;
     let udp_client = UdpTrackerClient::new_with_socket(token.clone(), udp_sock, None);
     let mut identity = identity();
     identity.peer_id = Id20::new([byte; 20]);
+    identity.tracker_key = key;
     TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity,
@@ -329,8 +367,9 @@ async fn a_stopped_never_answered_holds_the_next_started_until_its_bound() {
     token.cancel();
 }
 
-// A presence under another peer id is another peer to the tracker: its
-// `started` does not wait for the `stopped` of the one before it.
+// A presence under another identity, a fresh peer id and key, is another
+// peer to the tracker: its `started` does not wait for the `stopped` of the
+// one before it.
 #[tokio::test]
 async fn a_started_under_another_identity_does_not_wait() {
     let (listener, url) = http_listener().await;
@@ -339,7 +378,8 @@ async fn a_started_under_another_identity_does_not_wait() {
     let stats = stats();
     let held_stop = stopped_unanswered(&stopped, &listener, &url, &stats, &token).await;
 
-    let mut other = run(vec![vec![url.clone()]], &stopped, 3, &stats, &token).await;
+    let key = identity().tracker_key + 1;
+    let mut other = run_as(vec![vec![url.clone()]], &stopped, 3, key, &stats, &token).await;
     let (conn, q) = asked(&mut other, &listener).await;
     assert_eq!(query_param(&q, "event"), Some("started"));
     assert_eq!(query_param(&q, "peer_id"), Some("%03".repeat(20).as_str()));
@@ -348,6 +388,37 @@ async fn a_started_under_another_identity_does_not_wait() {
 
     respond(held_stop, EMPTY).await;
     drop(other);
+    let (conn, q) = read_announce(&listener).await;
+    assert_eq!(query_param(&q, "event"), Some("stopped"));
+    respond(conn, EMPTY).await;
+    stopped.wait_idle().await;
+    token.cancel();
+}
+
+// A presence under another client's peer id but the same key, as a tracker
+// rule naming another client leaves it, is the same peer to a tracker that
+// keeps peers by key: its `started` waits for the `stopped` before it and
+// goes once that is answered.
+#[tokio::test]
+async fn a_started_under_another_peer_id_with_the_same_key_waits() {
+    let (listener, url) = http_listener().await;
+    let token = CancellationToken::new();
+    let stopped = StoppedAnnounces::new(DAY);
+    let stats = stats();
+    let held_stop = stopped_unanswered(&stopped, &listener, &url, &stats, &token).await;
+
+    let mut renamed = run(vec![vec![url.clone()]], &stopped, 3, &stats, &token).await;
+    held(&mut renamed, &stopped, 1).await;
+    heard_nothing(&listener);
+
+    respond(held_stop, EMPTY).await;
+    let (conn, q) = asked(&mut renamed, &listener).await;
+    assert_eq!(query_param(&q, "event"), Some("started"));
+    assert_eq!(query_param(&q, "peer_id"), Some("%03".repeat(20).as_str()));
+    answer(&mut renamed, &url, conn).await;
+    assert_eq!(stopped.outstanding(), 0);
+
+    drop(renamed);
     let (conn, q) = read_announce(&listener).await;
     assert_eq!(query_param(&q, "event"), Some("stopped"));
     respond(conn, EMPTY).await;
@@ -427,12 +498,14 @@ fn a_held_tracker_keeps_its_tier_and_other_tiers_announce() {
     let first = list.entries.iter().position(|e| e.tier == 0).unwrap();
     let held = list.entries[first].tracker.clone();
     list.entries[first].held = true;
+    list.changed(first);
     assert_eq!(
         due(&mut list, now, port, &stats),
         vec![(http("c"), STARTED)]
     );
 
     list.entries[first].held = false;
+    list.changed(first);
     assert_eq!(due(&mut list, now, port, &stats), vec![(held, STARTED)]);
     assert!(list.entries.iter().all(|e| e.fails == 0));
 }

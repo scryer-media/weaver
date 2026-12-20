@@ -1381,6 +1381,11 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         job_id: JobId,
         member: Option<u32>,
     ) -> Result<bool, StateError>;
+    fn set_torrent_route_pins(
+        &self,
+        pins: &[(JobId, Option<u32>)],
+        i2p: &[JobId],
+    ) -> Result<(), StateError>;
     fn clear_torrent_move_to(&self, job_id: JobId) -> Result<bool, StateError>;
     fn set_torrent_queue_positions(&self, positions: &[(JobId, i64)]) -> Result<(), StateError>;
     fn torrent_peers(&self, job_id: JobId) -> Result<ResumePeers, StateError>;
@@ -2042,6 +2047,38 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::I64(stored(job_id.0)?),
         ];
         self.set_torrent_column("pool_member", args)
+    }
+
+    // Publish one reconciliation pass together, including marks discovered
+    // just before a move. A pin can clear, an I2P mark only ever sets.
+    fn set_torrent_route_pins(
+        &self,
+        pins: &[(JobId, Option<u32>)],
+        i2p: &[JobId],
+    ) -> Result<(), StateError> {
+        if pins.is_empty() && i2p.is_empty() {
+            return Ok(());
+        }
+        let pins = pins
+            .iter()
+            .map(|&(id, member)| Ok((stored(id.0)?, SqlArg::OptI64(member.map(i64::from)))))
+            .collect::<Result<Vec<_>, StateError>>()?;
+        let marks = i2p
+            .iter()
+            .map(|id| Ok((stored(id.0)?, SqlArg::Bool(true))))
+            .collect::<Result<Vec<_>, StateError>>()?;
+        let columns = std::sync::Arc::new((pins, marks));
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "set_torrent_route_pins", |tx| {
+                let columns = std::sync::Arc::clone(&columns);
+                Box::pin(async move {
+                    update_column_tx(tx, "pool_member", &columns.0).await?;
+                    update_column_tx(tx, "i2p", &columns.1).await
+                })
+            })
+            .await
+        })
     }
 
     // The torrent moved where it was to move once complete, or will not.

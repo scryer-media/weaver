@@ -2550,17 +2550,34 @@ scope = "all"
 
 [[migration]]
 version = 165
-description = "built-in I2P router identity, settings and directory"
+description = "WebRTC permission per tracker rule"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0165_i2p_router/sqlite.sql"
+file = "migrations/0165_tracker_rule_webrtc/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0165_i2p_router/postgres.sql"
+file = "migrations/0165_tracker_rule_webrtc/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 166
+description = "built-in I2P router identity, settings and directory"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0166_i2p_router/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0166_i2p_router/postgres.sql"
 engine = "postgres"
 scope = "all"

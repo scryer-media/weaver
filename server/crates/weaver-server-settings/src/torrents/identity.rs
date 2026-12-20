@@ -4,7 +4,7 @@
 //! How a client names itself to peers and trackers.
 
 use weaver_torrent::core::Id20;
-use weaver_torrent::core::peer_id::url_random;
+use weaver_torrent::core::peer_id::{url_random, weaver_prefix as prefix_for};
 use weaver_torrent::tracker::AnnounceShape;
 use weaver_torrent::{Announcing, Completion, Identity, TrackerIds};
 
@@ -26,39 +26,6 @@ pub const IDENTITY: ClientIdentity = ClientIdentity::new(
     concat!("Weaver/", env!("CARGO_PKG_VERSION")),
     &AnnounceShape::WEAVER,
 );
-
-const DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-";
-
-/// The eight prefix bytes for a `major.minor.patch` version. Major and patch
-/// take one digit each from the Azureus alphabet, minor two decimal digits.
-const fn prefix_for(version: &str) -> [u8; 8] {
-    let bytes = version.as_bytes();
-    let mut parts = [0usize; 3];
-    let mut part = 0;
-    let mut at = 0;
-    while at < bytes.len() && part < 3 {
-        let byte = bytes[at];
-        if byte == b'.' {
-            part += 1;
-        } else if byte.is_ascii_digit() {
-            parts[part] = parts[part] * 10 + (byte - b'0') as usize;
-        } else {
-            break;
-        }
-        at += 1;
-    }
-    assert!(parts[0] < 64 && parts[1] < 100 && parts[2] < 64);
-    [
-        b'-',
-        b'W',
-        b'V',
-        DIGITS[parts[0]],
-        b'0' + (parts[1] / 10) as u8,
-        b'0' + (parts[1] % 10) as u8,
-        DIGITS[parts[2]],
-        b'-',
-    ]
-}
 
 impl ClientIdentity {
     pub const fn new(

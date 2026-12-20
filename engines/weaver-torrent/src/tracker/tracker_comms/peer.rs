@@ -18,16 +18,7 @@ pub(crate) enum TrackerPeer {
     /// src/http_tracker_connection.cpp:602-609, reads the `peers` string of
     /// an I2P announce 32 bytes at a time).
     I2p(DestHash),
-    /// A WebTorrent offer or answer a WebSocket tracker relays.
-    #[expect(dead_code, reason = "no WebSocket tracker answer is read yet")]
-    Rtc(RtcSignal),
 }
-
-/// The offer or answer a WebSocket tracker relays between two WebTorrent
-/// peers. It has no value yet: no WebSocket tracker is spoken to, so none
-/// is ever read (see [`crate::webtorrent`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum RtcSignal {}
 
 impl From<SocketAddr> for TrackerPeer {
     fn from(addr: SocketAddr) -> Self {
@@ -41,7 +32,6 @@ impl TrackerPeer {
         match self {
             Self::Addr(addr) => Some(super::AnnouncedPeer::Addr(addr)),
             Self::I2p(_) => Some(super::AnnouncedPeer::I2p),
-            Self::Rtc(signal) => match signal {},
         }
     }
 
@@ -50,7 +40,6 @@ impl TrackerPeer {
         match self {
             Self::Addr(addr) => Some(addr),
             Self::I2p(_) => None,
-            Self::Rtc(signal) => match signal {},
         }
     }
 }

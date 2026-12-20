@@ -103,6 +103,18 @@ pub struct Attached {
     pub(super) scope: TorrentScope,
 }
 
+impl Attached {
+    pub(super) async fn leave(self, moving: bool) {
+        if moving {
+            self.handle.hand_over();
+        }
+        let id = TorrentIdOrHash::Id(self.handle.id());
+        if let Err(error) = self.session.delete(id, false).await {
+            tracing::debug!(error = %error, "a torrent was already gone from its session");
+        }
+    }
+}
+
 // The leg of a scope's route a session runs on.
 pub(super) struct OnLeg {
     pub(super) network: Arc<NetworkRuntime>,
@@ -1243,7 +1255,7 @@ impl TorrentService {
             return;
         }
         if let Some(session) = self.inner.sessions.running_session(&plan).await {
-            self.read_sessions().await;
+            self.inner.sessions.read_attached(&plan.key).await;
             let Some(current) = self.join(job_id, session).await else {
                 return;
             };
@@ -1852,14 +1864,27 @@ impl TorrentService {
     // its pin written as it changes. It counts on a member at once, so the
     // next torrent placed sees it there.
     pub(super) async fn pinned(&self, job_id: JobId, plan: RoutePlan) -> RoutePlan {
-        let mut live = self.inner.live.lock().await;
+        let mut live = self.live_for_edit(&[job_id]).await;
         let Some(torrent) = live.get_mut(&job_id) else {
             return plan;
         };
-        self.pinned_live(torrent, plan).await
+        let (plan, pin) = self.pinned_live(torrent, plan);
+        if torrent.record.pool_member != pin {
+            let _step = torrent.unlocked.begin();
+            drop(live);
+            self.save_route_pins(vec![(job_id, pin)], Vec::new()).await;
+        }
+        plan
     }
 
-    pub(super) async fn pinned_live(&self, torrent: &mut Live, plan: RoutePlan) -> RoutePlan {
+    // The plan `torrent` runs on, placed as `pinned` places it, and the pin
+    // it takes. A pin that differs from its own is the caller's to save,
+    // with the live list unlocked (`save_route_pins`).
+    pub(super) fn pinned_live(
+        &self,
+        torrent: &mut Live,
+        plan: RoutePlan,
+    ) -> (RoutePlan, Option<u32>) {
         // Counted among the others: not on the route it reads as now.
         let own = torrent.route.key();
         let (plan, pin) = plan.place(own, torrent.record.pool_member, |key| {
@@ -1868,7 +1893,6 @@ impl TorrentService {
                 .of(key)
                 .saturating_sub(usize::from(own == Some(key)))
         });
-        self.pin(torrent, pin).await;
         // On a pool member it counts there at once. A pin kept while the
         // torrent runs on an exit with no pool counts nothing.
         if plan.member.is_some() {
@@ -1876,21 +1900,40 @@ impl TorrentService {
                 .route
                 .set(Some(plan.key.clone()), &self.inner.route_loads);
         }
-        plan
+        (plan, pin)
     }
 
-    // `torrent` is pinned to pool member `pin` from here, or to none.
-    pub(super) async fn pin(&self, torrent: &mut Live, pin: Option<u32>) {
-        if torrent.record.pool_member == pin {
+    // The caller holds the affected jobs' turns, never the live list.
+    // Publish pins only after commit so a failed write can be retried.
+    pub(super) async fn save_route_pins(&self, pins: Vec<(JobId, Option<u32>)>, i2p: Vec<JobId>) {
+        if pins.is_empty() && i2p.is_empty() {
             return;
         }
-        torrent.record.pool_member = pin;
-        let job_id = torrent.record.job_id;
-        if let Err(error) = self
-            .db(move |db| db.set_torrent_pool_member(job_id, pin))
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.route_pins.wait().await;
+        match self
+            .db(move |db| {
+                db.set_torrent_route_pins(&pins, &i2p)?;
+                Ok((pins, i2p))
+            })
             .await
         {
-            tracing::warn!(job_id = torrent.record.job_id.0, error = %error, "could not record the pool member a torrent is pinned to");
+            Ok((pins, i2p)) => {
+                let mut live = self.inner.live.lock().await;
+                for job_id in i2p {
+                    if let Some(torrent) = live.get_mut(&job_id) {
+                        torrent.i2p_pending = false;
+                    }
+                }
+                for (job_id, pin) in pins {
+                    if let Some(torrent) = live.get_mut(&job_id) {
+                        torrent.record.pool_member = pin;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "could not record torrent pool members and I2P marks")
+            }
         }
     }
 
@@ -2028,13 +2071,7 @@ impl TorrentService {
     // its files retained does not wait on the database or the next route.
     async fn leave_session(&self, torrent: &mut Live, moving: bool) {
         if let Some(attached) = torrent.attached.take() {
-            if moving {
-                attached.handle.hand_over();
-            }
-            let id = TorrentIdOrHash::Id(attached.handle.id());
-            if let Err(error) = attached.session.delete(id, false).await {
-                tracing::debug!(error = %error, "a torrent was already gone from its session");
-            }
+            attached.leave(moving).await;
         }
         torrent.engine = Engine::Absent;
         torrent.run_error = None;

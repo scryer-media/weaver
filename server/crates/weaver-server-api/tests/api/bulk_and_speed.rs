@@ -286,6 +286,45 @@ async fn update_jobs_nonexistent() {
 }
 
 #[tokio::test]
+async fn set_bandwidth_inherits_the_split_published_by_the_previous_writer() {
+    check_inherited_bandwidth(
+        "mutation { setBandwidth(input: { downloadBps: 2000 }) { downloadBps } }",
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn set_speed_limit_inherits_the_upload_and_split_published_by_the_previous_writer() {
+    check_inherited_bandwidth("mutation { setSpeedLimit(bytesPerSec: 2000) }", Some(3000)).await;
+}
+
+async fn check_inherited_bandwidth(query: &str, upload: Option<u64>) {
+    let h = TestHarness::new().await;
+    let prior = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+        .lock()
+        .await;
+    let mut bandwidth = h.config.read().await.bandwidth;
+    bandwidth.upload_bps = upload;
+    bandwidth.split = Some(weaver_server_core::bandwidth::BandwidthSplit { usenet_pct: 60 });
+    h.db.set_network_bandwidth(&bandwidth).unwrap();
+
+    // A request omitting the split arrives between commit and publication.
+    let mut edit = std::pin::pin!(h.execute(query));
+    std::future::poll_fn(|cx| {
+        assert!(edit.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    h.config.write().await.bandwidth = bandwidth;
+    drop(prior);
+    assert_no_errors(&edit.await);
+    bandwidth.download_bps = Some(2000);
+    assert_eq!(h.config.read().await.bandwidth, bandwidth);
+    assert_eq!(h.db.network_bandwidth().unwrap(), bandwidth);
+}
+
+#[tokio::test]
 async fn set_bandwidth_keeps_a_split_left_out_and_clears_one_set_to_null() {
     let h = TestHarness::new().await;
     let bandwidth = r#"{ networking { bandwidth { downloadBps split { usenetPct } } } }"#;

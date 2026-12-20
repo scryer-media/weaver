@@ -860,6 +860,50 @@ metric_families! {
         "Time the announces that ended took in all, since the session opened; divided by the announces it gives their mean. The wait for a turn among HTTP announces is not in it.");
     TORRENT_TRACKER_PEERS = ("weaver_torrent_session_tracker_peers_total", Counter,
         ["route", "kind"], "Peers the accepted announces named, since the session opened, known already or not.");
+    TORRENT_WEBRTC_EVENTS = ("weaver_torrent_webrtc_events_total", Counter,
+        ["route", "event"], "WebRTC counts that belong to no other WebRTC family, since the session opened: offers and answers sent, received, expired, answered or unmatched; setups started; driver starts and start failures; route losses; resends; peer address changes; send errors; blocked stream writes; setup timeouts after a valid pair and before nomination, in any stage; peer ids recorded as failed; and the admission and live endings of BitTorrent peers on WebRTC channels.");
+    TORRENT_WEBRTC_CONNECTION_ENDS = ("weaver_torrent_webrtc_connection_ends_total", Counter,
+        ["route", "reason"], "WebRTC setups and channels that ended, since the session opened, by reason. Each setup or channel ends once.");
+    TORRENT_WEBRTC_SETUP_TIMEOUTS = ("weaver_torrent_webrtc_setup_timeouts_total", Counter,
+        ["route", "stage"], "WebRTC setups that timed out, since the session opened, by the stage they had reached: no_candidate, ice, dtls or opening. They sum to the setup_timeout connection ends.");
+    TORRENT_WEBRTC_ICE_TIMEOUTS = ("weaver_torrent_webrtc_ice_timeouts_total", Counter,
+        ["route", "progress"], "WebRTC setups that timed out in the ice stage, since the session opened, by what ICE had received: silent (nothing), no_binding, error_only, request_only, or valid_pair (more than those). They sum to the ice setup timeouts.");
+    TORRENT_WEBRTC_SCTP_ENDS = ("weaver_torrent_webrtc_sctp_ends_total", Counter,
+        ["route", "cause", "phase"], "WebRTC setups and channels that ended on SCTP, since the session opened, by cause and by how far the channel got: before_open, before_bt_check (open, BitTorrent handshake not yet checked) or after_bt_check. They sum to the sctp connection ends.");
+    TORRENT_WEBRTC_PACKET_DROPS = ("weaver_torrent_webrtc_packet_drops_total", Counter,
+        ["route", "cause"], "WebRTC packets dropped, since the session opened, by cause.");
+    TORRENT_WEBRTC_SETUP_REFUSALS = ("weaver_torrent_webrtc_setup_refusals_total", Counter,
+        ["route", "reason"], "WebRTC setups not started, since the session opened, by what refused them: the torrent's, the process's or the accept queue's limit, a peer already engaged, or a peer whose recent setups failed.");
+    TORRENT_WEBRTC_CHANNELS_OPENED = ("weaver_torrent_webrtc_channels_opened_total", Counter,
+        ["route", "role"], "WebRTC data channels opened, since the session opened, by whether this side offered or answered.");
+    TORRENT_WEBRTC_STUN_EVENTS = ("weaver_torrent_webrtc_stun_events_total", Counter,
+        ["route", "event"], "STUN activity of the route's WebRTC sockets, since the session opened: server lookups that failed, probes sent and failed to send, bindings and invalid mappings learned, changes of the STUN server in use, and STUN requests, replies and revocations admitted or denied.");
+    TORRENT_TRACKER_WEBSOCKET_EVENTS = ("weaver_torrent_tracker_websocket_events_total", Counter,
+        ["route", "event"], "WebSocket tracker activity of the session, since it opened: connect attempts, upgrades, pings, how sockets ended, offers skipped by reason, answers dropped on a full queue, invalid descriptions, and messages that could not be read or assigned to a torrent.");
+    TORRENT_WEBRTC_CONNECTIONS = ("weaver_torrent_webrtc_connections", Gauge,
+        ["route", "state"], "Current WebRTC connections by state.");
+    TORRENT_WEBRTC_CANDIDATES = ("weaver_torrent_webrtc_candidates", Gauge,
+        ["route", "source"], "Current WebRTC address candidates by discovery source.");
+    TORRENT_WEBRTC_RESOURCES = ("weaver_torrent_webrtc_resources", Gauge,
+        ["route", "resource"], "WebRTC hashes, offers, queued links, tracker tasks, UDP sockets and peer ids remembered as failed, currently held by the route.");
+    TORRENT_WEBRTC_DATAGRAMS = ("weaver_torrent_webrtc_datagrams_total", Counter,
+        ["route", "direction"], "Valid-sized datagrams reaching WebRTC ingress or accepted for send by the routed socket.");
+    TORRENT_WEBRTC_UDP_BYTES = ("weaver_torrent_webrtc_udp_bytes_total", Counter,
+        ["route", "direction"], "WebRTC UDP payload bytes at ingress or accepted for send, including handshakes and retransmissions.");
+    TORRENT_WEBRTC_STREAM_BYTES = ("weaver_torrent_webrtc_stream_bytes_total", Counter,
+        ["route", "direction"], "Bytes read from or written to WebRTC data channels, including BitTorrent framing.");
+    TORRENT_WEBRTC_SETUP_DURATION = ("weaver_torrent_webrtc_setup_duration_seconds", Histogram,
+        ["route", "role"], "Time from the start of a WebRTC setup to its open data channel, since the session opened, by local role. Only setups that opened are observed.");
+    TORRENT_WEBRTC_BUDGET_BYTES = ("weaver_torrent_webrtc_budget_bytes", Gauge,
+        ["pool"], "Bytes currently reserved from each process-wide WebRTC pool.");
+    TORRENT_WEBRTC_BUDGET_LIMIT_BYTES = ("weaver_torrent_webrtc_budget_limit_bytes", Gauge,
+        ["pool"], "Byte limit of each process-wide WebRTC pool after hardware profile limits.");
+    TORRENT_WEBRTC_BUDGET_SLOTS = ("weaver_torrent_webrtc_budget_slots", Gauge,
+        ["pool"], "Slots currently reserved from each process-wide WebRTC pool.");
+    TORRENT_WEBRTC_BUDGET_LIMIT_SLOTS = ("weaver_torrent_webrtc_budget_limit_slots", Gauge,
+        ["pool"], "Maximum slots available in each process-wide WebRTC pool.");
+    TORRENT_WEBRTC_BUDGET_DENIALS = ("weaver_torrent_webrtc_budget_denials_total", Counter,
+        ["pool"], "Unsuccessful WebRTC reservations or growth attempts, including required headroom, across all routes.");
     TORRENT_DHT_QUERIES_SENT = ("weaver_torrent_dht_queries_sent_total", Counter,
         ["route", "type"], "DHT queries the session's node sent since it started, by what they ask. Absent while the session runs no DHT.");
     TORRENT_DHT_QUERY_RESULTS = ("weaver_torrent_dht_query_results_total", Counter,

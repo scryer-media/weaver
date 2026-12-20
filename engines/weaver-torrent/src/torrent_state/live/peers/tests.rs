@@ -11,6 +11,7 @@ mod connections;
 mod moving;
 mod one_entry;
 mod peer_list;
+mod rtc;
 mod super_seed;
 
 use std::time::Duration;

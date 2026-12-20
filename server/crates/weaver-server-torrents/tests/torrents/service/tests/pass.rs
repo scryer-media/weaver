@@ -153,7 +153,8 @@ async fn a_tick_over_torrents_in_every_state_leaves_what_it_left() {
     rig.db.enable_queue_scripts_for_test(rig.dir.path());
     rig.service.open().await.unwrap();
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
 
     let base = || request(AddSource::Metainfo(Vec::new()));
@@ -343,7 +344,8 @@ async fn an_idle_tick_takes_the_lock_once_and_writes_nothing() {
     let seed = add(&rig, "seed", 3, base()).await;
     complete(&rig, seed).await;
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
     // The first ticks write what the adds left.
     rig.service.tick().await;

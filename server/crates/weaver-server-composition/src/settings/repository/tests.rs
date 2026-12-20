@@ -103,7 +103,8 @@ fn saving_pinned_torrent_settings_leaves_the_port_row_as_it_was() {
     let mut db = Database::open_in_memory().unwrap();
     db.set_torrent_port_pin(Some(51_413));
     let mut torrent = db.load_config().unwrap().torrent;
-    torrent.max_active_downloads = 7;
+    torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::new(7).unwrap());
     db.save_torrent_config(&torrent).unwrap();
     assert_eq!(db.get_setting("torrent.base_port").unwrap(), None);
     assert_eq!(
@@ -280,7 +281,7 @@ fn config_roundtrip() {
             announce_port: Some(40_000),
             upnp: false,
             encryption: crate::settings::TorrentEncryption::Require,
-            max_active_downloads: 7,
+            max_active_downloads: crate::settings::TorrentLimit::Unlimited,
             max_peers_total: 120,
             session_dir: Some("/data/session".into()),
             unpack: false,
@@ -297,6 +298,8 @@ fn config_roundtrip() {
                 prefer_seeding: crate::settings::PeerTransport::Tcp,
             },
             dht_bootstrap_nodes: "router.example:6881,192.0.2.1:25401".to_owned(),
+            webrtc: true,
+            stun_server: String::new(),
             dht: false,
             lsd: true,
             pex: false,
@@ -606,6 +609,53 @@ fn clearing_the_global_seeding_policy_removes_it() {
 }
 
 #[test]
+fn tracker_rule_edit_returns_the_snapshot_without_a_second_list_read() {
+    let db = Database::open_in_memory().unwrap();
+    let mut expected = (0..129)
+        .map(|id| {
+            db.insert_tracker_rule(
+                &TrackerRule {
+                    name: format!("Rule {id}"),
+                    torrent_route: id % 2 == 0,
+                    host_patterns: vec![format!("a{id}.example"), format!("b{id}.example")],
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    expected[65].webrtc = Some(false);
+    let edit = expected[65].clone();
+    let before = db.datastore_takes();
+    let saved = db
+        .save_tracker_rule(Some(edit.id), edit, true, true, 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved, expected);
+    assert_eq!(
+        db.datastore_takes() - before,
+        2,
+        "one snapshot and one save"
+    );
+    assert_eq!(db.list_tracker_rules().unwrap(), expected);
+    assert_eq!(
+        db.tracker_rules_for_display(true, false, false).unwrap(),
+        expected
+    );
+    assert!(db.tracker_rule_exists(saved[128].id).unwrap());
+    assert!(!db.tracker_rule_exists(saved[128].id + 1).unwrap());
+    assert_eq!(
+        db.routed_tracker_rules().unwrap(),
+        expected
+            .iter()
+            .filter(|r| r.torrent_route)
+            .map(|r| (r.id, r.name.clone()))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn tracker_rules_crud() {
     use crate::settings::model::TrackerRule;
     use crate::settings::{
@@ -644,6 +694,7 @@ fn tracker_rules_crud() {
                 unpack: Some(false),
                 client: Some(Client::QBittorrent),
                 torrent_route: true,
+                webrtc: Some(false),
                 dht: Some(false),
                 pex: None,
                 lsd: Some(true),
@@ -670,6 +721,7 @@ fn tracker_rules_crud() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -705,6 +757,7 @@ fn tracker_rules_crud() {
         client: Some(Client::Weaver),
         torrent_route: false,
         dht: None,
+        webrtc: None,
         pex: Some(false),
         lsd: Some(false),
         encryption: Some(TorrentEncryption::Disabled),
@@ -746,6 +799,7 @@ fn a_kept_transmission_client_reads_as_weaver() {
                 client: Some(Client::QBittorrent),
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -807,6 +861,7 @@ fn a_tracker_rules_private_key_is_encrypted_at_rest() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -874,6 +929,106 @@ fn tracker_file(text: &str, subject: Option<&str>) -> crate::settings::tracker_f
     crate::settings::tracker_file::read(text.as_bytes(), None).unwrap()
 }
 
+#[test]
+fn tracker_file_refuses_oversized_merged_hosts_atomically() {
+    let db = Database::open_in_memory().unwrap();
+    let mut file = tracker_file("revision = \"1\"", None);
+    file.host_patterns = (0..TrackerRule::MAX_PATTERNS)
+        .map(|i| format!("t{i}.example"))
+        .collect();
+    let original = db.apply_tracker_file(&file, 1).unwrap();
+    let mut more = tracker_file("revision = \"2\"\n[required]\nwebrtc = false", None);
+    more.host_patterns = vec![file.host_patterns[0].clone(), "extra.example".into()];
+    assert!(db.apply_tracker_file(&more, 2).is_err());
+    assert_eq!(db.list_tracker_rules().unwrap(), [original]);
+}
+
+#[test]
+fn failed_torrent_save_rolls_back_webrtc_and_stun() {
+    let db = Database::open_in_memory().unwrap();
+    let mut original = db.load_config().unwrap().torrent;
+    original.announce_port = Some(6882);
+    db.save_torrent_config(&original).unwrap();
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "CREATE TRIGGER fail_clear_port BEFORE DELETE ON settings
+             WHEN OLD.key = 'torrent.announce_port'
+             BEGIN SELECT RAISE(ABORT, 'cannot clear port'); END",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    let mut changed = original.clone();
+    changed.webrtc = true;
+    changed.stun_server.clear();
+    changed.announce_port = None;
+    assert!(db.save_torrent_config(&changed).is_err());
+    assert_eq!(db.load_config().unwrap().torrent, original);
+}
+
+#[test]
+fn webrtc_settings_and_bound_rule_survive_reopening() {
+    let storage = tempfile::tempdir().unwrap();
+    let path = storage.path().join("settings.db");
+    verify_webrtc_reopen(|| Database::open(&path).unwrap());
+}
+
+#[tokio::test]
+async fn postgres_webrtc_settings_and_bound_rule_survive_reopening() {
+    use crate::persistence::{
+        connection::test_schema::{create_postgres_test_schema, execute_schema_ddl},
+        database_target::DatabaseTarget,
+    };
+    let Some((pool, schema, url)) = create_postgres_test_schema("webrtc").await else {
+        return;
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        verify_webrtc_reopen(|| {
+            Database::open_target(DatabaseTarget::PostgresUrl(url.clone())).unwrap()
+        });
+    })
+    .await;
+    execute_schema_ddl(&pool, format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
+    result.unwrap();
+}
+
+fn verify_webrtc_reopen(open: impl Fn() -> Database) {
+    let written = {
+        let db = open();
+        let mut torrent = db.load_config().unwrap().torrent;
+        assert!(torrent.webrtc);
+        assert_eq!(
+            torrent.stun_server,
+            "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+        );
+        torrent.webrtc = false;
+        torrent.stun_server.clear();
+        db.save_torrent_config(&torrent).unwrap();
+        let file = tracker_file("revision = \"1\"\n[required]\nwebrtc = false", None);
+        db.apply_tracker_file(&file, 1).unwrap()
+    };
+    let db = open();
+    let torrent = db.load_config().unwrap().torrent;
+    assert!(!torrent.webrtc);
+    assert!(torrent.stun_server.is_empty());
+    let mut rule = db.list_tracker_rules().unwrap().remove(0);
+    assert_eq!(rule, written);
+    assert_eq!(rule.webrtc, Some(false));
+    assert!(rule.bound.as_ref().unwrap().locks("webrtc"));
+    assert!(db.unbind_tracker_rule(rule.id, 2).unwrap());
+    rule.bound = None;
+    rule.webrtc = None;
+    let saved = db
+        .save_tracker_rule(Some(rule.id), rule, true, true, 3)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved[0].webrtc, None);
+}
+
 // A rule a tracker file filled refuses, on the ordinary save, a change to a
 // field the file locked, naming the field and the tracker; a change to any
 // other field saves, and the rule stays bound.
@@ -883,7 +1038,7 @@ fn a_bound_rule_refuses_a_change_to_a_locked_field() {
 
     let db = Database::open_in_memory().unwrap();
     let file = tracker_file(
-        "revision = \"1\"\n[required]\ndht = false\nencryption = \"require\"\n[recommended]\npex = false",
+        "revision = \"1\"\n[required]\ndht = false\nwebrtc = false\nencryption = \"require\"\n[recommended]\npex = false",
         Some("user-1"),
     );
     let rule = db.apply_tracker_file(&file, 10).unwrap();
@@ -891,7 +1046,8 @@ fn a_bound_rule_refuses_a_change_to_a_locked_field() {
     assert_eq!(bound.name, "Example Tracker");
     assert_eq!(bound.revision, "1");
     assert_eq!(bound.imported_at_ms, 10);
-    assert_eq!(bound.locked, ["dht", "encryption", "ssl"]);
+    assert_eq!(bound.locked, ["dht", "webrtc", "encryption", "ssl"]);
+    assert_eq!(rule.webrtc, Some(false));
     assert_eq!(
         (rule.dht, rule.pex, rule.encryption),
         (Some(false), Some(false), Some(TorrentEncryption::Require))
@@ -905,6 +1061,14 @@ fn a_bound_rule_refuses_a_change_to_a_locked_field() {
             ..rule.clone()
         };
     for (changed, keeps_ssl, field) in [
+        (
+            crate::settings::model::TrackerRule {
+                webrtc: Some(true),
+                ..unbound_input(&rule)
+            },
+            true,
+            "webrtc",
+        ),
         (
             crate::settings::model::TrackerRule {
                 dht: Some(true),
@@ -1143,6 +1307,7 @@ fn a_rule_holds_its_name_and_patterns_alone() {
         client: None,
         torrent_route: false,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,
@@ -1603,6 +1768,7 @@ fn a_removed_route_owner_takes_its_route_row() {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1672,6 +1838,7 @@ fn a_bound_rule_recommending_prefer_loads_and_saves_as_allowed() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: Some(TorrentEncryption::Allowed),

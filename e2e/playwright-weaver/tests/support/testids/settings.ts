@@ -112,6 +112,8 @@ export const settingsIds = {
   save: "settings-save",
   saving: "settings-saving",
   saved: "settings-saved",
+  // General: the desktop app's button that makes Weaver the default app.
+  makeDefaultApp: "settings-make-default-app",
 
   // Sign-in and Security.
   loginSubmit: "login-submit",

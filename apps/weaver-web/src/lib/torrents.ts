@@ -227,6 +227,8 @@ export interface TorrentTrackerData {
   leechers: number | null;
   /** The peers its last answer named. */
   announcedPeers: number | null;
+  lastAnnounceAt: string | null;
+  nextAnnounceAt: string | null;
 }
 
 /** The transport a peer connection runs over. */

@@ -52,6 +52,7 @@ func TestEveryHarnessStackNamesEveryNetworksBridge(t *testing.T) {
 		{"release-gate flow", []string{file("docker-compose.yml"), plainOverride}, []string{"default"}},
 		{"posting group", []string{file("docker-compose.yml"), file("docker-compose.posting.yml"), postingOverride}, []string{"default"}},
 		{"swarm flow", []string{file("docker-compose.yml"), file("docker-compose.swarm.yml"), swarm.ComposeOverride}, []string{"default", "swarm", "swarm-web"}},
+		{"WebTorrent flow", []string{file("docker-compose.yml"), file("docker-compose.webtorrent.yml"), swarm.ComposeOverride}, []string{"default", "wt"}},
 		{"I2P swarm flow", []string{file("docker-compose.yml"), file("docker-compose.swarm-i2p.yml"), swarm.ComposeOverride}, []string{"default", "swarm"}},
 		{"tracker flow", []string{file("docker-compose.yml"), file("docker-compose.private-tracker.yml"), plainOverride}, []string{"default"}},
 		{"tracker rig by hand", []string{file("docker-compose.private-tracker.yml")}, []string{"default"}},

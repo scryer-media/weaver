@@ -629,15 +629,12 @@ impl UdpTrackerClient {
     }
 }
 
-const RECV_RETRY_FIRST: Duration = Duration::from_millis(100);
 const RECV_RETRY_MAX: Duration = Duration::from_secs(30);
 
 // The wait after the `failures`th read in a row to fail: doubling from the
 // first, up to the most.
 fn recv_retry_wait(failures: u32) -> Duration {
-    RECV_RETRY_FIRST
-        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
-        .min(RECV_RETRY_MAX)
+    crate::core::net::datagram_retry_wait(failures, RECV_RETRY_MAX)
 }
 
 #[cfg(test)]

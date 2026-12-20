@@ -507,7 +507,7 @@ const TRACKER_ARGS: [&str; 9] = [
     "peer_id",
 ];
 
-fn has_tracker_query(query: &str) -> bool {
+pub(super) fn has_tracker_query(query: &str) -> bool {
     query.split('&').any(|arg| {
         let name = arg.split_once('=').map_or(arg, |(name, _)| name);
         TRACKER_ARGS.iter().any(|a| a.eq_ignore_ascii_case(name))
@@ -585,15 +585,15 @@ pub(crate) async fn addresses(
 /// handed, after the filter. A name the session's network resolves where it
 /// exits has no address here: only the name is checked (see
 /// [`NamedBy::may_ask_by_name`]), and the client hands it on. Its header
-/// names are written in `shape`'s case.
-async fn reach(
+/// names and content encodings come from the tracker request kind.
+pub(super) async fn reach(
     clients: &dyn HttpClients,
     url: &url::Url,
     named_by: NamedBy,
     family: Option<Family>,
     resolver: &dyn Resolver,
     reachable: &Reachable,
-    shape: &AnnounceShape,
+    kind: TrackerFetch<'_>,
 ) -> anyhow::Result<(reqwest::Client, Vec<IpAddr>)> {
     let (host, mut found) = addresses(url, resolver).await?;
     // No address: the name is resolved at the network's exit.
@@ -615,17 +615,25 @@ async fn reach(
         port: url.port_or_known_default().unwrap_or(0),
         addrs: &addrs,
     };
-    let client = clients.client(
-        Some(target),
-        &ClientShape::of(ClientUse::Tracker {
+    let purpose = match kind {
+        TrackerFetch::Announce(shape) => ClientUse::Tracker {
             title_case: shape.title_case,
-        }),
-    )?;
+        },
+        TrackerFetch::Upgrade(shape) => ClientUse::TrackerUpgrade {
+            title_case: shape.title_case,
+        },
+    };
+    let client = clients.client(Some(target), &ClientShape::of(purpose))?;
     Ok((client, addrs))
 }
 
+pub(super) enum TrackerFetch<'a> {
+    Announce(&'a AnnounceShape),
+    Upgrade(&'a AnnounceShape),
+}
+
 /// The most redirects one GET follows.
-const MAX_REDIRECTS: usize = 5;
+pub(super) const MAX_REDIRECTS: usize = 5;
 
 /// Whether a redirect came from a tracker at a public address, reached at
 /// one of `addrs` and answering from `endpoint`: the address it connected
@@ -731,7 +739,15 @@ pub(crate) async fn get(
         } else {
             let (client, addrs) = by(
                 || phases.found(began),
-                reach(clients, &url, named_by, family, resolver, reachable, shape),
+                reach(
+                    clients,
+                    &url,
+                    named_by,
+                    family,
+                    resolver,
+                    reachable,
+                    TrackerFetch::Announce(shape),
+                ),
             )
             .await?;
             let request = client.get(url.clone()).headers(headers_set);
@@ -1091,7 +1107,7 @@ mod tests {
                 None,
                 &resolver,
                 &reachable,
-                &AnnounceShape::WEAVER,
+                TrackerFetch::Announce(&AnnounceShape::WEAVER),
             )
             .await
             .unwrap();
@@ -1133,7 +1149,7 @@ mod tests {
                     None,
                     &at(ip),
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await
                 .err()
@@ -1157,7 +1173,7 @@ mod tests {
             None,
             &at("127.0.0.1"),
             &reachable,
-            &AnnounceShape::WEAVER,
+            TrackerFetch::Announce(&AnnounceShape::WEAVER),
         )
         .await
         .unwrap();
@@ -1176,7 +1192,7 @@ mod tests {
                 None,
                 &at_exit,
                 &reachable,
-                &AnnounceShape::WEAVER,
+                TrackerFetch::Announce(&AnnounceShape::WEAVER),
             )
             .await
             .unwrap();
@@ -1211,7 +1227,7 @@ mod tests {
                     None,
                     &at_exit,
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await;
                 let built = clients.0.lock().unwrap().clone();
@@ -1262,7 +1278,7 @@ mod tests {
                     None,
                     &at,
                     &reachable,
-                    &AnnounceShape::WEAVER,
+                    TrackerFetch::Announce(&AnnounceShape::WEAVER),
                 )
                 .await;
                 let built = !clients.0.lock().unwrap().is_empty();

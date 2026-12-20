@@ -403,7 +403,7 @@ impl QueueOrder {
 pub fn seat(
     standings: Vec<(i64, Queued)>,
     order: &mut QueueOrder,
-    max_active: u32,
+    mut slots: status::Slots,
     holds: &HoldSet,
 ) -> (Seats, QueueEnd) {
     let places: Vec<(i64, JobId)> = standings
@@ -415,7 +415,6 @@ pub fn seat(
         let (place, queued) = &standings[at as usize];
         (*place, queued.job_id)
     });
-    let mut slots = status::Slots::new(max_active);
     let mut turns = vec![
         Turn {
             active: false,
@@ -656,9 +655,9 @@ impl TorrentService {
             // torrent takes a download slot among them: the pass at the
             // load's end gives the turns, among all of them.
             let slots = if self.partial() {
-                0
+                status::Slots::none()
             } else {
-                settings.torrent.max_active_downloads
+                status::Slots::new(settings.torrent.max_active_downloads)
             };
             seat(standings, &mut order, slots, holds)
         };

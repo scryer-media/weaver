@@ -1816,6 +1816,9 @@ impl NetworkingMutation {
         let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
         let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
         let db = ctx.data::<Database>()?;
+        let _guard = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+            .lock()
+            .await;
         let bandwidth = input.into_bandwidth(config.read().await.bandwidth);
         handle
             .save_bandwidth(db, config, bandwidth)
@@ -1945,7 +1948,7 @@ impl NetworkingMutation {
                     .iter()
                     .any(|category| category.id == id),
                 core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
-                    db.list_tracker_rules()?.iter().any(|rule| rule.id == id)
+                    db.tracker_rule_exists(id)?
                 }
             };
             if !exists {

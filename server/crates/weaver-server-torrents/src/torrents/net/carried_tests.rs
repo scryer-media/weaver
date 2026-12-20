@@ -4,6 +4,7 @@
 use super::*;
 
 struct ControlledSocket {
+    stopped: tokio::sync::watch::Sender<bool>,
     sent: tokio::sync::mpsc::UnboundedSender<(Vec<u8>, SocketAddr)>,
     results: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<io::Result<()>>>,
     mtu: Option<u16>,
@@ -29,11 +30,11 @@ impl TunnelSocket for ControlledSocket {
     }
 
     fn is_closed(&self) -> bool {
-        false
+        *self.stopped.borrow()
     }
 
     async fn closed(&self) {
-        std::future::pending().await
+        let _ = self.stopped.subscribe().wait_for(|stopped| *stopped).await;
     }
 }
 
@@ -45,6 +46,7 @@ fn controlled(mtu: Option<u16>) -> (Arc<ControlledSocket>, Observed, SendResults
     let (results, received) = tokio::sync::mpsc::unbounded_channel();
     (
         Arc::new(ControlledSocket {
+            stopped: tokio::sync::watch::Sender::new(false),
             sent,
             results: tokio::sync::Mutex::new(received),
             mtu,
@@ -677,6 +679,43 @@ fn rebinds_to(answers: Vec<Rebound>) -> (Rebind, tokio::sync::mpsc::UnboundedRec
 }
 
 const PEER: ([u8; 4], u16) = ([198, 51, 100, 1], 7001);
+
+#[tokio::test]
+async fn a_carried_send_in_flight_reports_permanent_revocation() {
+    let (first, mut observed, results) = controlled(None);
+    let (rebind, _asked) = rebinds_to(vec![]);
+    let stage = Arc::new(Revocable::new(system_dialer()));
+    let mut socket = Carried::new(first.clone(), ([0, 0, 0, 0], 6881).into(), false);
+    socket.stage = Some(stage.clone());
+    let socket = socket.rebinding(rebind);
+    let mut pending = socket.send_to(b"waiting", PEER.into());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pending.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(observed.try_recv().unwrap().0, b"waiting");
+    stage.revoke();
+    first.stopped.send_replace(true);
+    results.send(Err(tunnel_stopped())).unwrap();
+    assert!(pending.await.is_err());
+}
+
+#[tokio::test]
+async fn a_carried_sender_refuses_a_revoked_stage_before_the_keeper_runs() {
+    let first = tunnel_end(6881);
+    let (rebind, _asked) = rebinds_to(vec![]);
+    let stage = Arc::new(Revocable::new(system_dialer()));
+    let mut socket = Carried::new(first.end, ([0, 0, 0, 0], 6881).into(), true);
+    socket.stage = Some(stage.clone());
+    let socket = socket.rebinding(rebind);
+    let mut sender = socket.send_handle().unwrap();
+    // The session can hold this sender across the reload. No yield here,
+    // so local acceptance cannot rely on the keeper having drained the FIFO.
+    stage.revoke();
+    assert!(matches!(
+        polled(&mut sender, b"stale", PEER.into(), &Arc::default()),
+        Poll::Ready(Err(_))
+    ));
+    socket.shutdown().await.unwrap();
+}
 
 // A socket of the session with no send queue, as the DHT's and the UDP
 // trackers' are: its tunnel stops while a receive waits, and the receive is

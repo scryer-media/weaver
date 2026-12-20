@@ -869,6 +869,7 @@ impl Harness {
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
         let checked = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(sock(addr)),
             reader,

@@ -60,7 +60,7 @@ async fn only_an_i2p_peer_is_dialled_and_only_with_a_destination() {
     for other in [
         PeerHandle::from(std::net::SocketAddr::from(([192, 0, 2, 1], 6881))),
         PeerHandle::WebSeed(0),
-        PeerHandle::Rtc(crate::peer_handle::BookKey::new(0, 0)),
+        PeerHandle::Rtc(std::net::SocketAddr::from(([1, 2, 3, 4], 6881)).into()),
     ] {
         assert!(!ours.may_dial(other, Transports::Any), "{other}");
         assert!(dial(&ours, other).await.unwrap().is_none());

@@ -2632,6 +2632,12 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.advanced": "Avancerat",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Anslut till WebTorrent-klienter via WebSocket-spårare.",
+  "next.torrents.stunServer": "STUN-server",
+  "next.torrents.stunServerHelp":
+    "Ange värd:port eller lämna fältet tomt för att stänga av STUN. Servern ser ruttens publika IP-adress.",
   "next.torrents.preferDownloading": "Föredra vid nedladdning",
   "next.torrents.preferSeeding": "Föredra vid distribution",
   "next.torrents.connectionsLimit": "Globala anslutningar",
@@ -2966,6 +2972,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.trackerUrl": "Spårar-URL",
   "next.torrent.trackerSource": "Källa",
   "next.torrent.trackerStatus": "Status",
+  "next.torrent.trackerInterval": "Intervall",
   "next.torrent.trackerLeeches": "Reciprokörer",
   "next.torrent.trackerMessage": "Meddelande",
   "next.torrent.reannounce": "Annonsera igen",

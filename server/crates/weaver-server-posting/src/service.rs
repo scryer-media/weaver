@@ -23,7 +23,7 @@ use weaver_posting::{
     PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal, decode_plan, encode_plan,
     par2_names, par3_names, plan_job, plan_renames,
 };
-use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+use weaver_server_base::runtime::hardware_profile::{HardwareProfile, Reservations};
 use weaver_server_base::runtime::system_profile::SystemProfile;
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::StateError;
@@ -64,13 +64,18 @@ pub struct RunMemory {
 impl RunMemory {
     // What `profile` gives a run on `machine`, or the Balanced profile's
     // share before a profile is in force: its posting buffer, and the
-    // repair workspace for PAR2 creation.
-    pub fn of(profile: Option<HardwareProfile>, machine: &SystemProfile) -> Self {
+    // repair workspace for PAR2 creation. `webrtc` is the WebRTC setting in
+    // force with the profile.
+    pub fn of(profile: Option<HardwareProfile>, machine: &SystemProfile, webrtc: bool) -> Self {
         let profile = profile.unwrap_or(HardwareProfile::Balanced);
         Self {
             buffer_bytes: buffer_bytes_for(profile),
-            par2_bytes: usize::try_from(profile.tuning(machine).repair_memory_bytes)
-                .unwrap_or(usize::MAX),
+            par2_bytes: usize::try_from(
+                profile
+                    .tuning(machine, Reservations::webrtc(webrtc))
+                    .repair_memory_bytes,
+            )
+            .unwrap_or(usize::MAX),
         }
     }
 }

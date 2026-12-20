@@ -137,6 +137,7 @@ impl Harness {
         let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
         let (meter, reader, writer) = crate::meter::Meter::wrap(reader, writer);
         let checked = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: PeerHandle::from(sock(addr)),
             reader,
@@ -169,6 +170,7 @@ impl Harness {
         let (meter, reader, writer) =
             crate::meter::Meter::wrap(Box::new(marked.clone()), Box::new(writer));
         let checked = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: PeerHandle::from(sock(addr)),
             reader,

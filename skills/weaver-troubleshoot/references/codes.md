@@ -177,7 +177,9 @@ DHT and local discovery), `FETCH_WAITING` (no peer named that may serve it).
 
 Tracker `status`: `NOT_CONTACTED`, `WORKING`, `NOT_WORKING`,
 `TRACKER_ERROR` (the tracker answered with an error; see `message`),
-`UNREACHABLE`, `DISABLED`, `UNSUPPORTED` (listed, never announced to: the
+`UNREACHABLE`, `DISABLED` (a WebSocket tracker this run does not use,
+for the reason `message` names, such as WebRTC off, an SSL or I2P torrent,
+or a route with no UDP), `UNSUPPORTED` (listed, never announced to: the
 route speaks no protocol for its URL, such as HTTPS to a tracker on I2P, or
 UDP to one over an external I2P router).
 `fails` counts failures in a row.

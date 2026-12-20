@@ -2636,6 +2636,12 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.advanced": "Gelişmiş",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "WebSocket izleyicileri üzerinden WebTorrent eşlerine bağlan.",
+  "next.torrents.stunServer": "STUN sunucusu",
+  "next.torrents.stunServerHelp":
+    "Sunucu:port girin veya STUN’u devre dışı bırakmak için boş bırakın. Sunucu, rotanın genel IP adresini görür.",
   "next.torrents.preferDownloading": "İndirirken tercih et",
   "next.torrents.preferSeeding": "Gönderirken tercih et",
   "next.torrents.connectionsLimit": "Genel bağlantılar",
@@ -2971,6 +2977,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrent.trackerUrl": "İzleyici URL'si",
   "next.torrent.trackerSource": "Kaynak",
   "next.torrent.trackerStatus": "Durum",
+  "next.torrent.trackerInterval": "Aralık",
   "next.torrent.trackerLeeches": "Çekenler",
   "next.torrent.trackerMessage": "İleti",
   "next.torrent.reannounce": "Yeniden duyur",

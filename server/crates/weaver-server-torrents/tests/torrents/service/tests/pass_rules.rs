@@ -316,7 +316,7 @@ fn a_torrent_takes_the_seat_the_pass_gave_it() {
     let (seats, _) = policy::seat(
         vec![(0, standing(1, false, false, false))],
         &mut order,
-        1,
+        one_slot(),
         &HoldSet::default(),
     );
     assert_eq!(
@@ -354,7 +354,12 @@ fn the_seats_follow_the_queue_order_by_place_then_job() {
         (0, standing(4, false, false, true)),
         (2, standing(5, false, true, false)),
     ];
-    let (seats, end) = policy::seat(standings.clone(), &mut order, 1, &HoldSet::default());
+    let (seats, end) = policy::seat(
+        standings.clone(),
+        &mut order,
+        one_slot(),
+        &HoldSet::default(),
+    );
     let turn = |active, rank| Turn { active, rank };
     let of = |job_id| seats.of(JobId(job_id)).unwrap().1;
     // Queue order: 4 (paused), 2, 3 (seed), 5 (forced), 1.
@@ -369,7 +374,7 @@ fn the_seats_follow_the_queue_order_by_place_then_job() {
         .iter()
         .map(|job_id| seats.of(JobId(*job_id)).unwrap().0)
         .collect();
-    let (turns, slots) = status::turns(&in_order, 1, &HoldSet::default());
+    let (turns, slots) = status::turns(&in_order, one_slot(), &HoldSet::default());
     assert_eq!(
         turns,
         [4, 2, 3, 5, 1]
@@ -499,4 +504,11 @@ fn limits_are_pushed_only_when_they_differ() {
         policy::limits_change(wanted, none),
         Some(Intent::Limits(wanted))
     );
+}
+
+// One download slot.
+fn one_slot() -> status::Slots {
+    status::Slots::new(crate::settings::TorrentLimit::Count(
+        std::num::NonZeroU32::MIN,
+    ))
 }

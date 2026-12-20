@@ -568,3 +568,33 @@ fn shortened_names_pass_the_builder() {
         }
     }
 }
+
+// Each duplicate of a name tries its candidates from where the one before
+// stopped, so many entries with one name try one candidate each.
+#[test]
+fn duplicates_of_one_name_do_not_search_from_the_start() {
+    let names: Vec<String> = std::iter::repeat_n("sample.bin".to_owned(), 2_000).collect();
+    let mut tries = 0usize;
+    let renamed = suffix_taken(&names, |_, n| {
+        tries += 1;
+        let mut name = "sample.bin".to_owned();
+        add_suffix(&mut name, n);
+        (name, RenameReasons::default())
+    });
+    assert_eq!(tries, names.len() - 1);
+    let given: Vec<&str> = renamed.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(given[0], "sample (2).bin");
+    assert_eq!(given[1_998], "sample (2000).bin");
+
+    // A taken candidate is still skipped.
+    let names: Vec<String> = ["a.bin", "a (2).bin", "a.bin", "a.bin"]
+        .map(str::to_owned)
+        .to_vec();
+    let renamed = suffix_taken(&names, |_, n| {
+        let mut name = "a.bin".to_owned();
+        add_suffix(&mut name, n);
+        (name, RenameReasons::default())
+    });
+    let given: Vec<&str> = renamed.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(given, ["a (3).bin", "a (4).bin"]);
+}

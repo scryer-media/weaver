@@ -480,7 +480,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
             });
         }
         self.live_mut("update peer holepunch support", |live| {
-            let holepunch = hs.m.ut_holepunch.is_some();
+            let holepunch = self.addr.dial_addr().is_some() && hs.m.ut_holepunch.is_some();
             if live.supports_holepunch != holepunch {
                 live.supports_holepunch = holepunch;
                 self.state.peers.pex_changed();
@@ -590,12 +590,13 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // into `peer_list::update_peer_port`).
         // A peer with no host of its own is dialled where it is listed once
         // it says it accepts connections (libtorrent `torrent_peer::connectable`).
-        if hs.port().is_some_and(|port| port != 0) {
+        if self.addr.is_redialable() && hs.port().is_some_and(|port| port != 0) {
             self.state
                 .peers
                 .told_listen_port(self.addr, self.connection);
         }
         if self.incoming
+            && self.addr.is_redialable()
             && let Some(port) = hs.port().filter(|&port| port != 0)
         {
             match self.addr.ip() {
@@ -640,9 +641,9 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // The most blocks the peer may have asked us for and not been sent
         // (libtorrent `bt_peer_connection::write_extensions`).
         handshake.reqq = Some(MAX_ALLOWED_IN_REQUEST_QUEUE);
-        // Every connection speaks it; we act on `connect` only over uTP
-        // (libtorrent `bt_peer_connection::write_extensions`).
-        handshake.m.ut_holepunch = Some(MY_EXTENDED_UT_HOLEPUNCH);
+        // A data channel can neither introduce a peer nor be introduced.
+        handshake.m.ut_holepunch = (self.addr.network() != Some(crate::peer_handle::Network::Rtc))
+            .then_some(MY_EXTENDED_UT_HOLEPUNCH);
         // We only upload (libtorrent `bt_peer_connection::write_extensions`).
         handshake.upload_only = self.state.is_upload_only().then_some(1);
         // Seconds since we last saw a complete copy, -1 for never

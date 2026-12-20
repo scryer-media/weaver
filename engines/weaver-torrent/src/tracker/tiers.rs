@@ -11,7 +11,7 @@ use url::Url;
 use crate::core::net::{NamedBy, destination_host, tracker_url};
 
 /// A tracker a torrent announces to, and who named it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Tracker {
     /// Where it is asked, as [`tracker_url`] reads its URL.
     pub url: Url,
@@ -22,6 +22,12 @@ pub struct Tracker {
     /// `Host` header. None for any other host, which `url` names as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+}
+
+impl std::fmt::Debug for Tracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&super::redacted_tracker_url(self.url.as_str()))
+    }
 }
 
 impl Tracker {

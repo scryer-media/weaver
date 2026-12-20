@@ -2679,6 +2679,12 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.advanced": "Avançado",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Conecte-se a pares WebTorrent por meio de rastreadores WebSocket.",
+  "next.torrents.stunServer": "Servidor STUN",
+  "next.torrents.stunServerHelp":
+    "Digite host:porta ou deixe em branco para desativar o STUN. O servidor vê o endereço IP público da rota.",
   "next.torrents.preferDownloading": "Preferir ao baixar",
   "next.torrents.preferSeeding": "Preferir ao semear",
   "next.torrents.connectionsLimit": "Conexões globais",
@@ -3019,6 +3025,7 @@ export const nextPt: LocaleDictionary = {
   "next.torrent.trackerUrl": "URL do rastreador",
   "next.torrent.trackerSource": "Origem",
   "next.torrent.trackerStatus": "Estado",
+  "next.torrent.trackerInterval": "Intervalo",
   "next.torrent.trackerLeeches": "Leechers",
   "next.torrent.trackerMessage": "Mensagem",
   "next.torrent.reannounce": "Reanunciar",

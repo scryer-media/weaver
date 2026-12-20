@@ -7,6 +7,7 @@
 
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use crate::torrents::metrics::SessionSeries;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,6 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 pub use weaver_torrent::IpRanges;
-#[cfg(test)]
 use weaver_torrent::SessionLimits;
 use weaver_torrent::dht::DhtPersistenceConfig;
 use weaver_torrent::network::{KernelSockets, Resolver};
@@ -65,6 +65,10 @@ pub const PEER_TIMEOUT: Duration = Duration::from_secs(120);
 const SLOTS_KEY: &str = "torrent.session_slots";
 const CHOSEN_SSL_PORT_KEY: &str = "torrent.chosen_ssl_port";
 
+mod placement;
+pub(crate) use placement::Placements;
+pub use placement::RouteTopology;
+
 /// A torrent scope's route as it stands: its exits in order, and the one
 /// this plan stands on. A torrent route is one leg; each rung of its ladder
 /// is an exit, and so is its direct fallback when it has one. A torrent runs
@@ -74,11 +78,7 @@ const CHOSEN_SSL_PORT_KEY: &str = "torrent.chosen_ssl_port";
 /// member's. A route a torrent may not run on is down, for the refusal.
 #[derive(Clone, Debug)]
 pub struct RoutePlan {
-    pub scope: TorrentScope,
-    pub policy: RoutingPolicy,
-    pub egress_id: u32,
-    /// The route's exits, in order. Never empty.
-    pub exits: Vec<ExitPlan>,
+    topology: Arc<RouteTopology>,
     /// The position of the exit this plan stands on: its leg's position on
     /// the scope's live route.
     pub exit: usize,
@@ -128,22 +128,16 @@ impl RoutePlan {
         exits: Vec<ExitPlan>,
     ) -> Self {
         assert!(!exits.is_empty(), "a torrent route has an exit");
-        let at = exits
-            .iter()
-            .position(|exit| exit.down.is_none())
-            .unwrap_or(0);
-        let exit = &exits[at];
+        let topology = Arc::new(RouteTopology::new(scope, policy, egress_id, exits));
+        let exit = &topology.exits[topology.first_up.unwrap_or(0)];
         Self {
-            scope,
-            policy,
-            egress_id,
             exit: exit.position,
             kind: exit.kind.clone(),
             key: exit.key.clone(),
             down: exit.down.clone(),
             names: exit.names,
             member: None,
-            exits,
+            topology,
         }
     }
 
@@ -151,14 +145,6 @@ impl RoutePlan {
     /// that exit is no pool.
     pub fn members(&self) -> &[MemberPlan] {
         &self.exits[self.exit].members
-    }
-
-    // The exit that runs the session of `key`: the exit's own, or one of
-    // its members'.
-    fn exit_of(&self, key: &RouteKey) -> Option<usize> {
-        self.exits.iter().position(|exit| {
-            exit.key == *key || exit.members.iter().any(|member| member.key == *key)
-        })
     }
 
     /// The plan a torrent on the session of `current` and pinned to pool
@@ -180,7 +166,21 @@ impl RoutePlan {
         pinned: Option<u32>,
         load: impl Fn(&RouteKey) -> usize,
     ) -> (RoutePlan, Option<u32>) {
-        let (at, member, pin) = self.stand(current, pinned, load);
+        let (at, member, pin) = self.stand(current, pinned, |at| {
+            // A one-off placement reads current loads. Members are in id
+            // order, so the first idle member wins every tie.
+            let mut best = None;
+            for &i in &self.pools[at].up {
+                let count = load(&self.exits[at].members[i].key);
+                if best.is_none_or(|(min, _)| count < min) {
+                    best = Some((count, i));
+                }
+                if count == 0 {
+                    break;
+                }
+            }
+            best.map(|(_, i)| i)
+        });
         (self.on(at, member), pin)
     }
 
@@ -190,37 +190,28 @@ impl RoutePlan {
         &self,
         current: Option<&RouteKey>,
         pinned: Option<u32>,
-        load: impl Fn(&RouteKey) -> usize,
+        least_loaded: impl FnOnce(usize) -> Option<usize>,
     ) -> (usize, Option<&MemberPlan>, Option<u32>) {
-        let on = current.and_then(|key| self.exit_of(key));
-        let up = |at: &usize| self.exits[*at].down.is_none();
+        let on = current.and_then(|key| self.by_key.get(key).copied());
         let at = on
-            .filter(up)
-            .or_else(|| (0..self.exits.len()).find(up))
+            .filter(|at| self.exits[*at].down.is_none())
+            .or(self.first_up)
             .or(on)
             .unwrap_or(0);
         let exit = &self.exits[at];
         if exit.members.is_empty() {
-            let kept = pinned.filter(|id| {
-                self.exits
-                    .iter()
-                    .any(|exit| exit.members.iter().any(|member| member.id == *id))
-            });
+            let kept = pinned.filter(|id| self.ids.contains(id));
             return (at, None, kept);
         }
+        let pool = &self.pools[at];
         let pinned = pinned
-            .and_then(|id| exit.members.iter().find(|member| member.id == id))
-            .or_else(|| {
-                current.and_then(|key| exit.members.iter().find(|member| member.key == *key))
-            });
-        let member_up = |member: &&MemberPlan| member.down.is_none();
-        let member = pinned.filter(member_up).or_else(|| {
-            exit.members
-                .iter()
-                .filter(member_up)
-                .min_by_key(|member| (load(&member.key), member.id))
-                .or(pinned)
-        });
+            .and_then(|id| pool.by_id.get(&id))
+            .or_else(|| current.and_then(|key| pool.by_key.get(key)))
+            .map(|&i| &exit.members[i]);
+        let member = pinned
+            .filter(|member| member.down.is_none())
+            .or_else(|| least_loaded(at).map(|i| &exit.members[i]))
+            .or(pinned);
         (at, member, member.map(|member| member.id))
     }
 
@@ -234,7 +225,7 @@ impl RoutePlan {
             down: member.map_or(&exit.down, |member| &member.down).clone(),
             names: member.map_or(exit.names, |member| member.names),
             member: member.map(|member| member.id),
-            ..self.clone()
+            topology: Arc::clone(&self.topology),
         }
     }
 
@@ -242,7 +233,7 @@ impl RoutePlan {
     /// pinned to pool member `pinned`, as on the exit `place` puts it on: its
     /// member's naming on a pool exit, the exit's otherwise.
     pub fn names_for(&self, current: Option<&RouteKey>, pinned: Option<u32>) -> Option<ResolvedBy> {
-        let (at, member, _) = self.stand(current, pinned, |_| 0);
+        let (at, member, _) = self.stand(current, pinned, |at| self.pools[at].up.first().copied());
         member.map_or(self.exits[at].names, |member| member.names)
     }
 
@@ -315,7 +306,8 @@ impl OpenLeg {
                 KernelSockets::new(kind.bind_device()).map_err(|error| format!("{error:#}"))?;
             (Arc::new(kernel), None)
         } else {
-            let sockets = LegSockets::new(Arc::clone(&dialer), &kind);
+            let stage = leg.as_ref().map(|leg| Arc::clone(&leg.stage));
+            let sockets = LegSockets::on_stage(Arc::clone(&dialer), &kind, stage);
             let tunnels = sockets.tunnels();
             (Arc::new(sockets), Some(tunnels))
         };
@@ -355,6 +347,8 @@ impl OpenLeg {
 /// Where routes come from.
 #[async_trait::async_trait]
 pub trait Routes: Send + Sync {
+    /// Set aside extra WebRTC ports where routes use a shared tunnel.
+    fn reserve_webrtc_ports(&self, _enabled: bool) {}
     fn plan(&self, scope: TorrentScope) -> RoutePlan;
     /// Why `plan`'s leg may carry nothing now, when it may not: its egress
     /// is down, gone, or out of quota. A route plans down for the same.
@@ -496,17 +490,17 @@ impl NetworkRoutes {
                 }
             })
             .collect();
-        let up: Vec<bool> = planned
+        // A failing exit cannot itself be the healthy alternative. One
+        // answer therefore applies to every failing exit on this route.
+        let alternative = planned
             .iter()
             .zip(&failing)
-            .map(|(exit, failing)| exit.down.is_none() && failing.is_none())
-            .collect();
-        for (at, exit) in planned.iter_mut().enumerate() {
-            if exit.down.is_none()
-                && let Some(reason) = &failing[at]
-                && up.iter().enumerate().any(|(other, up)| other != at && *up)
-            {
-                exit.down = Some(RouteFailure::leg_down(reason.clone()));
+            .any(|(exit, failing)| exit.down.is_none() && failing.is_none());
+        if alternative {
+            for (exit, failure) in planned.iter_mut().zip(failing) {
+                if exit.down.is_none() {
+                    exit.down = failure.map(RouteFailure::leg_down);
+                }
             }
         }
         planned
@@ -515,6 +509,10 @@ impl NetworkRoutes {
 
 #[async_trait::async_trait]
 impl Routes for NetworkRoutes {
+    fn reserve_webrtc_ports(&self, enabled: bool) {
+        self.network().reserve_webrtc_ports(enabled);
+    }
+
     fn plan(&self, scope: TorrentScope) -> RoutePlan {
         // The runtime holds every saved policy, loaded when it is built and
         // again on every reload after a save.
@@ -701,6 +699,8 @@ struct Opening {
     // node, local service discovery and peer exchange, each as the leg can
     // carry it.
     dht: bool,
+    // None while WebRTC is off. An empty value enables WebRTC without STUN.
+    webrtc_stun: Option<String>,
     lsd: bool,
     pex: bool,
 }
@@ -725,6 +725,7 @@ impl Opening {
             announce_port: torrent.announce_port.filter(|_| shape.listen),
             upnp: shape.listen && shape.upnp && torrent.upnp,
             dht: runs_dht(torrent, shape),
+            webrtc_stun: torrent.webrtc.then(|| torrent.stun_server.clone()),
             lsd: torrent.lsd && runs_local_discovery(shape),
             pex: torrent.pex,
         }
@@ -811,6 +812,11 @@ pub fn session_options(
     let (mode, _, _) = transports(torrent, shape);
     let limits = session_limits(torrent);
     let mut options = SessionOptions {
+        // A stream-only leg still returns a placeholder UDP tracker socket.
+        // A successful bind there says nothing about WebRTC availability.
+        webrtc: torrent.webrtc,
+        webrtc_datagrams: shape.datagrams,
+        stun_server: torrent.stun_server.clone(),
         dht: runs_dht(torrent, shape).then(|| DhtSessionConfig {
             bootstrap_addrs: Some(torrent.dht_bootstrap_nodes()),
             port: Some(port),
@@ -1150,6 +1156,9 @@ pub struct Sessions {
     env: SessionEnv,
     db: Database,
     slots: Arc<tokio::sync::Mutex<BTreeMap<RouteKey, Slot>>>,
+    // Updated under the slots lock. An action publishing metrics reads
+    // only these samples, never waiting for a route to open.
+    samples: Mutex<BTreeMap<RouteKey, SessionSeries>>,
     // Read and written under the slots' lock.
     on: AtomicBool,
     // The torrent settings, and the open sessions that take them as they
@@ -1179,6 +1188,7 @@ pub struct Sessions {
     // with the first session: the process has one descriptor limit and
     // one disk however many routes it runs.
     shared_limits: std::sync::OnceLock<SharedLimits>,
+    pub(super) webrtc_plan: Option<weaver_server_base::runtime::memory_plan::WebRtcPlan>,
 }
 
 impl Sessions {
@@ -1189,6 +1199,7 @@ impl Sessions {
             env,
             db,
             slots: Arc::default(),
+            samples: Mutex::default(),
             on: AtomicBool::new(true),
             config: Arc::default(),
             loading: Arc::default(),
@@ -1200,6 +1211,7 @@ impl Sessions {
             trackers_changed: weaver_torrent::TrackersChanged::default(),
             egress_limits_applied: tokio::sync::watch::Sender::new(0),
             shared_limits: std::sync::OnceLock::new(),
+            webrtc_plan: None,
         }
     }
 
@@ -1276,6 +1288,10 @@ impl Sessions {
     /// `outdated` until it opens again.
     pub fn set_config(&self, config: TorrentConfig) {
         let mut configured = self.configured();
+        // After initial configuration the intake switch can turn off
+        // while existing sessions still run through a wind-down.
+        let active = config.enabled || (configured.given != 0 && self.on());
+        self.routes.reserve_webrtc_ports(active && config.webrtc);
         configured.torrent = config;
         configured.given += 1;
         let given = configured.given;
@@ -1388,17 +1404,26 @@ impl Sessions {
             let mut slots = self.slots.lock().await;
             self.on.store(on, Ordering::Release);
             if on {
+                // A saved wind-down can resume while intake is disabled.
+                let configured = self.configured();
+                self.routes.reserve_webrtc_ports(configured.torrent.webrtc);
                 return;
             }
             self.close_all(std::mem::take(&mut *slots));
         }
         self.closing.all_stopped().await;
+        let _configured = self.configured();
+        if !self.on() {
+            self.routes.reserve_webrtc_ports(false);
+        }
     }
 
     // Close every session of `slots` off the open path: each stops with no
     // lock held, as its trackers hear `stopped`, and holds its ports until
     // it has.
     fn close_all(&self, slots: BTreeMap<RouteKey, Slot>) {
+        self.samples().clear();
+        self.configured().open.clear();
         for (key, slot) in slots {
             if let Slot::Open {
                 session, leg, maps, ..
@@ -1620,7 +1645,9 @@ impl Sessions {
                     plan.egress_id,
                     self.routes.egress_rates(plan.egress_id),
                 );
-                self.configured().add(&session);
+                self.configured().add(&plan.key, &session);
+                // A replacement never inherits the previous session's counters.
+                self.samples().remove(&plan.key);
                 if let Some(leg) = &leg {
                     self.watch(&plan.key, leg, &session);
                 }
@@ -1783,11 +1810,20 @@ impl Sessions {
         options.shared_limits = Some(
             self.shared_limits
                 .get_or_init(|| {
-                    SharedLimits::new(
+                    let shared = SharedLimits::new(
                         session_limits(&torrent),
                         options.connections_slack,
                         options.concurrent_init_limit.unwrap_or(1),
-                    )
+                    );
+                    match self.webrtc_plan {
+                        Some(plan) => shared.with_webrtc_budget(
+                            plan.packets,
+                            plan.window,
+                            plan.handshakes,
+                            plan.signalling,
+                        ),
+                        None => shared,
+                    }
                 })
                 .clone(),
         );
@@ -2026,6 +2062,8 @@ impl Sessions {
     /// and may open again at once: the session stops off the open path.
     pub async fn drop_route(&self, key: &RouteKey) {
         let mut slots = self.slots.lock().await;
+        self.samples().remove(key);
+        self.configured().open.remove(key);
         if let Some(Slot::Open {
             session, leg, maps, ..
         }) = slots.remove(key)
@@ -2044,31 +2082,56 @@ impl Sessions {
         slots.iter().map(|(key, slot)| view(key, slot)).collect()
     }
 
+    fn samples(&self) -> std::sync::MutexGuard<'_, BTreeMap<RouteKey, SessionSeries>> {
+        self.samples.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn series(&self) -> Vec<SessionSeries> {
+        self.samples().values().cloned().collect()
+    }
+
+    // Sample just the route being joined, once per opening or transition
+    // from held. Reusing a running session leaves the tick's sample intact.
+    pub(crate) async fn read_attached(&self, key: &RouteKey) {
+        let slots = self.slots.lock().await;
+        if let Some(slot) = slots.get(key) {
+            let running = slot.running().is_some();
+            if self
+                .samples()
+                .get(key)
+                .is_some_and(|row| row.open == running)
+            {
+                return;
+            }
+            let row = Self::sample(key, slot);
+            self.samples().insert(key.clone(), row);
+        }
+    }
+
+    fn sample(key: &RouteKey, slot: &Slot) -> SessionSeries {
+        match (slot, slot.held()) {
+            (Slot::Open { session, port, .. }, None) => {
+                SessionSeries::open(key.as_str(), session, *port)
+            }
+            _ => SessionSeries::held(key.as_str()),
+        }
+    }
+
     /// Each route's session as the exporter reads it: from its counters
-    /// while it runs, and as held while it does not. Kept in `read` under
+    /// while it runs, and as held while it does not. Kept under
     /// the sessions' lock, so of two readings the later kept is the later
     /// taken.
-    pub(crate) async fn read_into(
-        &self,
-        read: &Mutex<Vec<crate::torrents::metrics::SessionSeries>>,
-    ) {
-        use crate::torrents::metrics::SessionSeries;
+    pub(crate) async fn refresh_series(&self) {
         let slots = self.slots.lock().await;
         let sessions = slots
             .iter()
-            .map(|(key, slot)| match (slot, slot.held()) {
-                (Slot::Open { session, port, .. }, None) => {
-                    SessionSeries::open(key.as_str(), session, *port)
-                }
-                _ => SessionSeries::held(key.as_str()),
-            })
+            .map(|(key, slot)| (key.clone(), Self::sample(key, slot)))
             .collect();
-        *read.lock().unwrap_or_else(PoisonError::into_inner) = sessions;
+        *self.samples() = sessions;
     }
 
     pub async fn stop_all(&self) {
-        let slots = std::mem::take(&mut *self.slots.lock().await);
-        self.close_all(slots);
+        self.close_all(std::mem::take(&mut *self.slots.lock().await));
         self.closing.all_stopped().await;
     }
 }
@@ -2081,7 +2144,7 @@ fn lock(config: &Mutex<Configured>) -> std::sync::MutexGuard<'_, Configured> {
 #[derive(Default)]
 struct Configured {
     torrent: TorrentConfig,
-    open: Vec<Weak<Session>>,
+    open: BTreeMap<RouteKey, Weak<Session>>,
     // Settings given, counted.
     given: u64,
     // The blocklist last loaded, and where from.
@@ -2097,9 +2160,33 @@ type Blocked = (Option<Arc<IpRanges>>, Vec<String>, Arc<IpRanges>);
 
 impl Configured {
     // `session` opened, under settings that may have changed while it did.
-    fn add(&mut self, session: &Arc<Session>) {
-        self.open.push(Arc::downgrade(session));
-        self.lay_over();
+    fn add(&mut self, key: &RouteKey, session: &Arc<Session>) {
+        let torrent = self.torrent.clone();
+        let filter = self.filter_of(&torrent);
+        if Self::apply(session, &torrent, session_limits(&torrent), filter.as_ref()) {
+            self.open.insert(key.clone(), Arc::downgrade(session));
+        }
+    }
+
+    fn apply(
+        session: &Session,
+        torrent: &TorrentConfig,
+        limits: SessionLimits,
+        filter: Option<&IpFilter>,
+    ) -> bool {
+        if session.cancellation_token().is_cancelled() {
+            return false;
+        }
+        if session.limits() != limits {
+            session.set_limits(limits);
+        }
+        session.set_encryption(encryption_policy(torrent.encryption));
+        session.set_allow_multiple_connections_per_ip(torrent.allow_multiple_connections_per_ip);
+        session.set_dial_orders(torrent.transports.dial_orders());
+        if let Some(filter) = filter {
+            session.set_ip_filter(filter.clone());
+        }
+        true
     }
 
     // The IP filter `torrent` asks for: the blocklist it names with its
@@ -2136,28 +2223,13 @@ impl Configured {
     // connections per address and dial order and, once the blocklist they name is loaded,
     // to their IP filter; whether it is.
     fn lay_over(&mut self) -> bool {
-        let limits = session_limits(&self.torrent);
-        let encryption = encryption_policy(self.torrent.encryption);
         let torrent = self.torrent.clone();
         let filter = self.filter_of(&torrent);
-        self.open.retain(|session| {
-            session.upgrade().is_some_and(|session| {
-                let open = !session.cancellation_token().is_cancelled();
-                if open && session.limits() != limits {
-                    session.set_limits(limits);
-                }
-                if open {
-                    session.set_encryption(encryption);
-                    session.set_allow_multiple_connections_per_ip(
-                        torrent.allow_multiple_connections_per_ip,
-                    );
-                    session.set_dial_orders(torrent.transports.dial_orders());
-                }
-                if let Some(filter) = filter.as_ref().filter(|_| open) {
-                    session.set_ip_filter(filter.clone());
-                }
-                open
-            })
+        let limits = session_limits(&torrent);
+        self.open.retain(|_, session| {
+            session
+                .upgrade()
+                .is_some_and(|session| Self::apply(&session, &torrent, limits, filter.as_ref()))
         });
         filter.is_some()
     }
@@ -2345,7 +2417,89 @@ async fn close(key: &RouteKey, session: Arc<Session>, leg: Option<Arc<TorrentLeg
 /// last session's trackers hear `stopped` and its port mappings are removed.
 /// Each holds its listen ports until it has stopped.
 #[derive(Clone, Default)]
-struct Closing(Arc<Mutex<Vec<Stopping>>>);
+struct Closing(Arc<Mutex<Stops>>);
+
+// Several generations of a route may be draining their trackers together.
+// Index only the resources each one still holds.
+#[derive(Default)]
+struct Stops {
+    serial: u64,
+    active: BTreeMap<u64, Stopping>,
+    ports: BTreeSet<(u16, u64)>,
+    tables: BTreeSet<(RouteKey, u64)>,
+    moved: BTreeSet<u64>,
+    // Openers waiting for the same set of revoked legs share a signal.
+    barriers: BTreeMap<u64, tokio::sync::watch::Sender<bool>>,
+}
+
+impl Stops {
+    fn insert(&mut self, stopping: Stopping) -> u64 {
+        self.serial += 1;
+        let id = self.serial;
+        for port in &stopping.ports {
+            self.ports.insert((*port, id));
+        }
+        self.tables.insert((stopping.route.clone(), id));
+        if stopping.moved {
+            self.moved.insert(id);
+        }
+        self.active.insert(id, stopping);
+        id
+    }
+
+    fn moved_barrier(&mut self) -> Option<(RouteKey, tokio::sync::watch::Receiver<bool>)> {
+        let last = *self.moved.last()?;
+        let signal = self
+            .barriers
+            .entry(last)
+            .or_insert_with(|| tokio::sync::watch::channel(false).0);
+        Some((self.active[&last].route.clone(), signal.subscribe()))
+    }
+
+    fn finished(&mut self, id: u64) {
+        let Some(stopping) = self.active.remove(&id) else {
+            return;
+        };
+        self.tables.remove(&(stopping.route, id));
+        for port in stopping.ports {
+            self.ports.remove(&(port, id));
+        }
+        if self.moved.remove(&id) {
+            // A waiter only depends on legs present when it arrived.
+            while let Some((&last, _)) = self.barriers.first_key_value() {
+                if self.moved.first().is_some_and(|first| *first <= last) {
+                    break;
+                }
+                if let Some((_, signal)) = self.barriers.pop_first() {
+                    signal.send_replace(true);
+                }
+            }
+        }
+    }
+
+    fn holding(&self, ports: &[u16]) -> Vec<(RouteKey, tokio::sync::watch::Receiver<bool>)> {
+        let ids: BTreeSet<_> = ports
+            .iter()
+            .flat_map(|&port| self.ports.range((port, 0)..=(port, u64::MAX)))
+            .map(|&(_, id)| id)
+            .collect();
+        ids.into_iter()
+            .map(|id| {
+                let entry = &self.active[&id];
+                (entry.route.clone(), entry.stopped.clone())
+            })
+            .collect()
+    }
+}
+
+// Also release the indexes if the runtime drops a close task.
+struct ClosingTask(Closing, u64);
+
+impl Drop for ClosingTask {
+    fn drop(&mut self) {
+        self.0.lock().finished(self.1);
+    }
+}
 
 // The ports `session` listens on, and the external port whose mapping it
 // removes as it stops, `maps`: a gateway knows a mapping by that port alone.
@@ -2408,37 +2562,33 @@ impl Closing {
     ) {
         let (stopped, waiting) = tokio::sync::watch::channel(false);
         let (swarm_stopped, swarm) = tokio::sync::watch::channel(false);
-        self.lock().push(Stopping {
+        let id = self.lock().insert(Stopping {
             route: key.clone(),
             ports,
             moved,
             stopped: waiting,
             swarm,
         });
+        let task = ClosingTask(self.clone(), id);
         let closing = self.clone();
         let key = key.clone();
+        let table = (key.clone(), id);
         let swarm = session.swarm_stopped();
         tokio::spawn(async move {
             tokio::join!(close(&key, session, leg), async move {
                 swarm.await;
+                closing.lock().tables.remove(&table);
                 swarm_stopped.send_replace(true);
             });
+            drop(task);
             stopped.send_replace(true);
-            closing
-                .lock()
-                .retain(|stopping| !*stopping.stopped.borrow());
         });
     }
 
     // Resolves once no session stopping holds any of `ports`.
     async fn released(&self, plan: &RoutePlan, ports: impl Iterator<Item = u16>) {
         let ports: Vec<u16> = ports.filter(|port| *port != 0).collect();
-        let holding: Vec<_> = self
-            .lock()
-            .iter()
-            .filter(|stopping| stopping.ports.iter().any(|port| ports.contains(port)))
-            .map(|stopping| (stopping.route.clone(), stopping.stopped.clone()))
-            .collect();
+        let holding = self.lock().holding(&ports);
         for (holder, mut stopped) in holding {
             tracing::info!(
                 route = plan.key.as_str(),
@@ -2459,16 +2609,10 @@ impl Closing {
     // stopping: its peer streams, listeners and sockets are closed, and its
     // leg let go. Until then the old path's tunnels are in use, and a tunnel
     // the new path brings up with the same key would take the server's
-    // session for that key from under them, or wait on it. The wait is on
-    // each session's own stop, with no lock held.
+    // session for that key from under them, or wait on it.
     async fn moved_released(&self, plan: &RoutePlan) {
-        let holding: Vec<_> = self
-            .lock()
-            .iter()
-            .filter(|stopping| stopping.moved)
-            .map(|stopping| (stopping.route.clone(), stopping.stopped.clone()))
-            .collect();
-        for (holder, mut stopped) in holding {
+        let barrier = self.lock().moved_barrier();
+        if let Some((holder, mut stopped)) = barrier {
             tracing::info!(
                 route = plan.key.as_str(),
                 holder = holder.as_str(),
@@ -2486,12 +2630,14 @@ impl Closing {
     // swarm is waited on, not the trackers' `stopped`, so the route still
     // opens again at once.
     async fn table_released(&self, plan: &RoutePlan) {
-        let holding: Vec<_> = self
-            .lock()
-            .iter()
-            .filter(|stopping| stopping.route == plan.key)
-            .map(|stopping| stopping.swarm.clone())
-            .collect();
+        let holding: Vec<_> = {
+            let stops = self.lock();
+            stops
+                .tables
+                .range((plan.key.clone(), 0)..=(plan.key.clone(), u64::MAX))
+                .map(|(_, id)| stops.active[id].swarm.clone())
+                .collect()
+        };
         for mut swarm in holding {
             if *swarm.borrow() {
                 continue;
@@ -2508,7 +2654,8 @@ impl Closing {
     async fn all_stopped(&self) {
         let waiting: Vec<_> = self
             .lock()
-            .iter()
+            .active
+            .values()
             .map(|stopping| stopping.stopped.clone())
             .collect();
         for mut stopped in waiting {
@@ -2516,7 +2663,7 @@ impl Closing {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Stopping>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Stops> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

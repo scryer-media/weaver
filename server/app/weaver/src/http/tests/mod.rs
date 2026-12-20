@@ -1696,8 +1696,8 @@ fn sample_trackers() -> weaver_server_core::torrents::metrics::tracker::TrackerS
     let (http, udp) = (TrackerKind::Http as usize, TrackerKind::Udp as usize);
     trackers.announces[http][AnnounceEvent::Started as usize][TrackerResult::Ok as usize] = 70;
     trackers.announces[udp][AnnounceEvent::Periodic as usize][TrackerResult::Timeout as usize] = 71;
-    trackers.announce_nanos = [2_500_000_000, 30_000_000_000];
-    trackers.peers = [72, 73];
+    trackers.announce_nanos = [2_500_000_000, 30_000_000_000, 0];
+    trackers.peers = [72, 73, 0];
     trackers
 }
 
@@ -1749,6 +1749,9 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
     use weaver_server_core::torrents::metrics::{
         FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
         TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason, UtpStatsSnapshot,
+    };
+    use weaver_server_core::torrents::metrics::{
+        SetupRole, WebRtcFamily, WebRtcMetric, WebRtcPool,
     };
     use weaver_server_core::torrents::service::TorrentPieces;
     use weaver_server_core::torrents::{FetchPhase, TorrentState, TrackerStatus};
@@ -1933,6 +1936,103 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         swarm: sample_swarm(),
         trackers: sample_trackers(),
         dht_counts: sample_dht_counts(),
+        webrtc: vec![
+            (WebRtcMetric::Event("offers_sent"), 4),
+            (WebRtcMetric::Open, 2),
+            (WebRtcMetric::Stun, 1),
+            (WebRtcMetric::Resource("offers_pending"), 3),
+            (WebRtcMetric::DatagramsReceived, 7),
+            (WebRtcMetric::UdpBytesSent, 1234),
+            (WebRtcMetric::StreamBytesSent, 987),
+            (WebRtcMetric::OffererNanos, 1_500_000_000),
+            (
+                WebRtcMetric::Series(
+                    "setup_offerer_le_250ms",
+                    WebRtcFamily::SetupDuration {
+                        role: SetupRole::Offerer,
+                        bucket: Some(1),
+                    },
+                ),
+                2,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "setup_offerer_le_2500ms",
+                    WebRtcFamily::SetupDuration {
+                        role: SetupRole::Offerer,
+                        bucket: Some(4),
+                    },
+                ),
+                1,
+            ),
+            (
+                WebRtcMetric::Series("ended_sctp", WebRtcFamily::ConnectionEnd("sctp")),
+                5,
+            ),
+            (
+                WebRtcMetric::Series("setup_timeout_ice", WebRtcFamily::SetupTimeout("ice")),
+                3,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "setup_timeout_ice_silent",
+                    WebRtcFamily::IceTimeout("silent"),
+                ),
+                3,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "sctp_peer_abort_before_open",
+                    WebRtcFamily::SctpEnd {
+                        cause: "peer_abort",
+                        phase: "before_open",
+                    },
+                ),
+                5,
+            ),
+            (
+                WebRtcMetric::Series("drop_protocol", WebRtcFamily::PacketDrop("protocol")),
+                6,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "setup_torrent_limit",
+                    WebRtcFamily::SetupRefusal("torrent_limit"),
+                ),
+                8,
+            ),
+            (
+                WebRtcMetric::Series(
+                    "channels_opened_offerer",
+                    WebRtcFamily::ChannelsOpened(SetupRole::Offerer),
+                ),
+                3,
+            ),
+            (
+                WebRtcMetric::Series("stun_bindings", WebRtcFamily::StunEvent("bindings")),
+                9,
+            ),
+            (
+                WebRtcMetric::Series("tracker_upgrades", WebRtcFamily::TrackerSocket("upgrades")),
+                11,
+            ),
+        ],
+        webrtc_pools: vec![
+            WebRtcPool {
+                name: "receive",
+                in_slots: false,
+                used: 16384,
+                limit: 65536,
+                denials: 2,
+            },
+            WebRtcPool {
+                name: "offer",
+                in_slots: true,
+                used: 3,
+                limit: 16384,
+                denials: 0,
+            },
+        ],
         incoming: sample_incoming(),
         unchoke_slots_held: 87,
         network: sample_torrent_network(),
@@ -1957,6 +2057,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
             tcp: 4,
             utp: 2,
             i2p: 0,
+            rtc: 1,
             seeders: 3,
         },
         piece_steals: 8,

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -336,6 +337,51 @@ func (s *i2pSwarm) startedOn(ctx context.Context, mark int64, what string, fix *
 	return who, err
 }
 
+// completedAnswered waits until the I2P tracker has logged Weaver's
+// `completed` for fix, from Weaver's address, and Weaver has no announce
+// out to that tracker.
+func (s *i2pSwarm) completedAnswered(ctx context.Context, id int, fix *Fixture, weaver string) error {
+	return waitFor(ctx, "Weaver's completed answered by the I2P tracker", func() (bool, string, error) {
+		events, _, err := s.tracker.events(ctx, 0)
+		if err != nil {
+			return false, "", err
+		}
+		logged := false
+		for _, ev := range events {
+			if ev.Infohash == fix.V1Hash && ev.Event == "completed" && ev.IP == weaver {
+				logged = true
+				break
+			}
+		}
+		if !logged {
+			return false, "no completed logged", nil
+		}
+		trackers, err := s.w.trackers(id)
+		if err != nil {
+			return false, "", err
+		}
+		want := urlHost(s.announce)
+		for _, tr := range trackers {
+			if urlHost(tr.URL) == want {
+				if tr.Updating {
+					return false, "completed logged, its answer not yet in", nil
+				}
+				return true, "", nil
+			}
+		}
+		return false, fmt.Sprintf("Weaver lists no tracker %s", s.announce), nil
+	})
+}
+
+// urlHost is the host name of a tracker URL, however its port is written.
+func urlHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Hostname()
+}
+
 // takeFromQbt has qBittorrent seed a new torrent and Weaver fetch it, and
 // answers Weaver's torrent and both destinations.
 func (s *i2pSwarm) takeFromQbt(ctx context.Context, e *evidence, name string) (got *wTorrent, fix *Fixture, weaver, qbt string, err error) {
@@ -380,7 +426,13 @@ func checkI2PFromQbt(ctx context.Context, s *i2pSwarm, e *evidence) error {
 	e.json("weaver-peers.json", peers)
 	e.json("destinations.json", map[string]string{"weaver": weaver, "qbittorrent": qbt})
 	// Removing a torrent tells the tracker Weaver left, from the address it
-	// came with.
+	// came with. A tracker whose announce is still out when the torrent goes
+	// is owed no `stopped`, as in libtorrent (`can_announce` refuses while
+	// `updating`): the remove waits until the tracker has Weaver's
+	// `completed` and Weaver has its answer.
+	if err := s.completedAnswered(ctx, t.ID, fix, weaver); err != nil {
+		return err
+	}
 	mark, err := s.tracker.mark(ctx)
 	if err != nil {
 		return err

@@ -12,7 +12,7 @@ pub use weaver_server_disk::runtime::{file_cache, fs};
 pub use holds::load_holds_from_db;
 pub use weaver_server_settings::settings::holds;
 
-pub use hardware_profile::{HardwareProfile, MemoryShare, OverLimit, ProfileTuning};
+pub use hardware_profile::{HardwareProfile, MemoryShare, OverLimit, ProfileTuning, Reservations};
 pub use system_probe::{
     DiskMeasurement, StartupDiskGate, StartupDiskGateOpener, detect as detect_system_profile,
     detect_startup_profile, measure_disk_profile, startup_disk_measurement,

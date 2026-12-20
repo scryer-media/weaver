@@ -312,6 +312,8 @@ mod tests {
                 },
             )]),
             warnings: HashMap::new(),
+            before_budget: HashMap::new(),
+            webrtc_ports: false,
             socket_ledger: HashMap::new(),
             dns: Default::default(),
         }

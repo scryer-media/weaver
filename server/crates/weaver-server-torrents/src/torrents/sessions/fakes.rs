@@ -67,6 +67,7 @@ pub fn pool_ladder(pool: u32) -> LegPath {
 // or wait to open until the route answers.
 #[derive(Default)]
 pub struct FakeRoutes {
+    pub webrtc_ports: std::sync::atomic::AtomicBool,
     pub proxies: Mutex<BTreeMap<String, u32>>,
     pub last_naming: Mutex<Option<TorrentScope>>,
     // The scopes routed through a pool: the pool, and its members in order.
@@ -304,6 +305,10 @@ impl FakeRoutes {
 
 #[async_trait::async_trait]
 impl Routes for FakeRoutes {
+    fn reserve_webrtc_ports(&self, enabled: bool) {
+        self.webrtc_ports.store(enabled, Ordering::SeqCst);
+    }
+
     fn plan(&self, scope: TorrentScope) -> RoutePlan {
         let pool = self.pools.lock().unwrap().get(&scope_name(scope)).cloned();
         let proxy = self

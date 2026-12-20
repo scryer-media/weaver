@@ -575,6 +575,49 @@ async fn only_as_many_peers_as_there_are_upload_slots_are_unchoked() {
 }
 
 #[tokio::test]
+async fn a_data_channel_greeting_alone_is_no_interest() {
+    for prefix in [b"-WW", b"-WD", b"-WV"] {
+        let h = Harness::seeding("webtorrent_interest").await;
+        let (peer, rx) = h.peer("127.0.0.1:6881");
+        let mut greeting = handshake(false);
+        greeting.peer_id.0[..3].copy_from_slice(prefix);
+        (&peer)
+            .on_handshake(greeting, ConnectionKind::Rtc, false)
+            .unwrap();
+        assert_eq!(peer.live(|p| p.peer_interested), Some(false));
+        assert!(rx.is_empty());
+    }
+}
+
+// libtorrent `peer_connection::incoming_request` takes a request without
+// Interested as Interested; the choke still decides what is served.
+#[tokio::test]
+async fn a_choked_peer_that_asks_without_interest_is_interested_and_gets_no_block() {
+    tokio::time::pause();
+    for fast in [false, true] {
+        let h = Harness::seeding_with_slots("a_choked_request_is_interest", 1).await;
+        let (held, mut held_rx) = h.peer("127.0.0.1:6881");
+        let (asker, mut rx) = h.peer("127.0.0.2:6881");
+        let (held, asker) = (&held, &asker);
+        held.on_received_message(Message::Interested).await.unwrap();
+        assert_eq!(next_sent(&mut held_rx).await, Sent::Unchoke);
+        if fast {
+            h.speak_fast(asker);
+        }
+        asker
+            .on_received_message(Message::Request(request(0, 0)))
+            .await
+            .unwrap();
+        assert_eq!(asker.live(|p| p.peer_interested), Some(true));
+        assert!(h.choked(asker));
+        if fast {
+            assert_eq!(next_sent(&mut rx).await, Sent::Reject(0, 0));
+        }
+        assert!(rx.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn a_peer_that_asks_without_saying_it_is_interested_is_taken_to_be() {
     let h = Harness::seeding("a_request_is_interest").await;
     tokio::time::pause();

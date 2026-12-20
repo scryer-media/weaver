@@ -49,6 +49,7 @@ weaver-log-throttle = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+weaver-webrtc = { workspace = true }
 weaver-server-torrents = { path = ".", features = ["test-support"] }
 weaver-server-pipeline = { path = "../weaver-server-pipeline", features = ["pipeline-test-fixtures"] }
 weaver-server-orchestration = { path = "../weaver-server-orchestration", features = ["test-support"] }

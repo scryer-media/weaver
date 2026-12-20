@@ -5,7 +5,7 @@ use async_graphql::{Enum, InputObject, InputType, MaybeUndefined, OutputType, Si
 use serde::{Deserialize, Serialize};
 use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
-use weaver_server_core::runtime::hardware_profile::I2pMemory;
+use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
 use weaver_server_core::settings::{Leaf, Level};
 
@@ -70,8 +70,12 @@ pub struct HardwareProfileOption {
 }
 
 impl HardwareProfileOption {
-    fn resolve(profile: HardwareProfile, probe: &SystemProfile, memory: I2pMemory) -> Self {
-        let tuning = profile.tuning_with_i2p(probe, memory);
+    fn resolve(
+        profile: HardwareProfile,
+        probe: &SystemProfile,
+        reservations: Reservations,
+    ) -> Self {
+        let tuning = profile.tuning(probe, reservations);
         Self {
             profile: profile.into(),
             sevenz_decode_memory_bytes: tuning.sevenz_decode_memory_bytes,
@@ -107,7 +111,8 @@ pub struct HardwareProfileSettings {
 }
 
 impl HardwareProfileSettings {
-    // The whole answer, resolved against one probe of the machine.
+    // The whole answer, resolved against one probe of the machine, with the
+    // WebRTC setting the pipeline has in force (off before it reports one).
     pub(crate) fn resolve(
         selected: Option<HardwareProfile>,
         probe: &SystemProfile,
@@ -121,9 +126,11 @@ impl HardwareProfileSettings {
                 .proxy_runtime()
                 .map(|r| r.network.i2p_memory())
                 .unwrap_or_default();
+            let reservations =
+                Reservations::webrtc(in_force.is_some_and(|p| p.webrtc)).with_i2p(memory);
             available
                 .iter()
-                .map(|profile| HardwareProfileOption::resolve(*profile, probe, memory))
+                .map(|profile| HardwareProfileOption::resolve(*profile, probe, reservations))
                 .collect()
         } else {
             Vec::new()
@@ -1467,6 +1474,7 @@ pub struct TrackerRule {
     /// Whether its torrents look for peers on the DHT; absent inherits. A
     /// private torrent does not, whatever this says.
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     /// Whether its torrents exchange peers with their peers (PEX); absent
     /// inherits. A private torrent does not, whatever this says.
     pub pex: Option<bool>,
@@ -1512,7 +1520,7 @@ pub struct TrackerBinding {
     pub revision: String,
     /// When it was imported, in milliseconds since the epoch.
     pub imported_at: i64,
-    /// The fields the file locked: dht, pex, lsd, encryption, ssl.
+    /// The fields the file locked: dht, webrtc, pex, lsd, encryption, transports, ssl.
     pub locked: Vec<String>,
     /// The hosts the file covers, which the rule keeps while bound.
     pub host_patterns: Vec<String>,
@@ -1618,6 +1626,7 @@ impl From<weaver_server_core::settings::model::TrackerRule> for TrackerRule {
             client: rule.client.map(Into::into),
             torrent_route: rule.torrent_route,
             dht: rule.dht,
+            webrtc: rule.webrtc,
             pex: rule.pex,
             lsd: rule.lsd,
             encryption: rule.encryption.map(Into::into),
@@ -1648,6 +1657,7 @@ pub struct TrackerRuleInput {
     #[graphql(default)]
     pub torrent_route: bool,
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     pub pex: Option<bool>,
     pub lsd: Option<bool>,
     pub encryption: Option<TorrentEncryptionGql>,
@@ -1693,6 +1703,7 @@ impl TrackerRuleInput {
             client: self.client.map(Into::into),
             torrent_route: self.torrent_route,
             dht: self.dht,
+            webrtc: self.webrtc,
             pex: self.pex,
             lsd: self.lsd,
             encryption: self.encryption.map(Into::into),
@@ -1820,6 +1831,7 @@ pub struct TorrentSettings {
     pub announce_port: Option<u16>,
     pub upnp: bool,
     pub encryption: TorrentEncryptionGql,
+    /// Torrents downloading at once; 0 for no limit.
     pub max_active_downloads: u32,
     pub max_peers_total: u32,
     pub session_dir: Option<String>,
@@ -1843,6 +1855,10 @@ pub struct TorrentSettings {
     /// used.
     pub prefer_seeding: PeerTransportGql,
     pub dht_bootstrap_nodes: String,
+    /// Enable WebSocket trackers and WebRTC peers unless a rule opts out.
+    pub webrtc: bool,
+    /// One host:port, or empty to skip STUN.
+    pub stun_server: String,
     /// Whether the sessions run a DHT node. Off, no torrent uses the DHT,
     /// whatever its tracker rule says.
     pub dht: bool,
@@ -1876,7 +1892,10 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             announce_port: value.announce_port,
             upnp: value.upnp,
             encryption: value.encryption.into(),
-            max_active_downloads: value.max_active_downloads,
+            max_active_downloads: value
+                .max_active_downloads
+                .count()
+                .map_or(0, std::num::NonZeroU32::get),
             max_peers_total: value.max_peers_total,
             session_dir: value
                 .session_dir
@@ -1893,6 +1912,8 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             prefer_seeding: value.transports.prefer_seeding.into(),
             dht_bootstrap_nodes: value.dht_bootstrap_nodes.clone(),
             dht: value.dht,
+            webrtc: value.webrtc,
+            stun_server: value.stun_server.clone(),
             lsd: value.lsd,
             pex: value.pex,
             blocklist_enabled: value.blocklist_enabled,
@@ -1914,6 +1935,7 @@ pub struct TorrentSettingsInput {
     pub announce_port: MaybeUndefined<u16>,
     pub upnp: Option<bool>,
     pub encryption: Option<TorrentEncryptionGql>,
+    /// Torrents downloading at once; 0 for no limit.
     pub max_active_downloads: Option<u32>,
     pub max_peers_total: Option<u32>,
     pub session_dir: MaybeUndefined<String>,
@@ -1931,7 +1953,9 @@ pub struct TorrentSettingsInput {
     pub prefer_downloading: Option<PeerTransportGql>,
     pub prefer_seeding: Option<PeerTransportGql>,
     pub dht_bootstrap_nodes: Option<String>,
+    pub stun_server: Option<String>,
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     pub lsd: Option<bool>,
     pub pex: Option<bool>,
     pub blocklist_enabled: Option<bool>,
@@ -2011,7 +2035,8 @@ impl TorrentSettingsInput {
             torrent.encryption = encryption.into();
         }
         if let Some(limit) = self.max_active_downloads {
-            torrent.max_active_downloads = limit;
+            torrent.max_active_downloads =
+                weaver_server_core::settings::TorrentLimit::of(std::num::NonZeroU32::new(limit));
         }
         if let Some(limit) = self.max_peers_total {
             torrent.max_peers_total = limit;
@@ -2054,6 +2079,12 @@ impl TorrentSettingsInput {
         }
         if let Some(nodes) = &self.dht_bootstrap_nodes {
             torrent.dht_bootstrap_nodes.clone_from(nodes);
+        }
+        if let Some(webrtc) = self.webrtc {
+            torrent.webrtc = webrtc;
+        }
+        if let Some(server) = &self.stun_server {
+            torrent.stun_server.clone_from(server);
         }
         if let Some(dht) = self.dht {
             torrent.dht = dht;

@@ -313,21 +313,25 @@ pub(crate) fn posted_names(
 }
 
 // (e) over `names`: a name belongs to the first entry that has it; each
-// later one takes the first candidate `make(index, n)`, for n = 2, 3 and so
-// on, that no entry has. The entries renamed, with their new names and
-// reasons.
+// later one takes the first candidate `make(index, n)` that no entry has,
+// with n counting from 2 for a name's first duplicate and on from the
+// previous duplicate's for each later one, so a name shared by many entries
+// is not searched again from the start. The entries renamed, with their new
+// names and reasons.
 fn suffix_taken(
     names: &[String],
     mut make: impl FnMut(usize, u64) -> (String, RenameReasons),
 ) -> Vec<(usize, String, RenameReasons)> {
     let mut taken: HashSet<String> = names.iter().cloned().collect();
     let mut claimed: HashSet<&str> = HashSet::with_capacity(names.len());
+    let mut next: HashMap<&str, u64> = HashMap::new();
     let mut renamed = Vec::new();
     for (index, name) in names.iter().enumerate() {
         if claimed.insert(name.as_str()) {
             continue;
         }
-        let mut n = 2u64;
+        let cursor = next.entry(name.as_str()).or_insert(2);
+        let mut n = *cursor;
         let (free, why) = loop {
             let (candidate, why) = make(index, n);
             if !taken.contains(&candidate) {
@@ -335,6 +339,7 @@ fn suffix_taken(
             }
             n += 1;
         };
+        *cursor = n + 1;
         taken.insert(free.clone());
         renamed.push((index, free, why));
     }

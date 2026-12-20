@@ -1606,7 +1606,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 165);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 166);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3707,6 +3707,39 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(row, (None, false, false));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_165_existing_rules_inherit_webrtc() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-webrtc.db");
+        let pool = open_test_pool(&db_path).await;
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(164), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            pragma_column_count(&pool, "tracker_rules", &["webrtc"]).await,
+            0
+        );
+        sqlx::query(
+            "INSERT INTO tracker_rules (id, name, dht, created_at_ms, updated_at_ms)
+             VALUES (7, 'kept', 0, 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+        let pool = open_test_pool(&db_path).await;
+        let fields: (Option<bool>, Option<bool>) =
+            sqlx::query_as("SELECT dht, webrtc FROM tracker_rules WHERE id = 7")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(fields, (Some(false), None));
         pool.close().await;
     }
 

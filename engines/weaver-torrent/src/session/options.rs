@@ -199,6 +199,9 @@ pub struct AddTorrentOptions {
     /// `torrent_flags::disable_dht`). Off by default.
     #[serde(default)]
     pub disable_dht: bool,
+    /// Tracker policy may opt a torrent out of WebRTC on an enabled route.
+    #[serde(default)]
+    pub disable_webrtc: bool,
     /// Neither announce the torrent on the local network nor take peers
     /// found there (libtorrent `torrent_flags::disable_lsd`). Off by
     /// default.
@@ -390,6 +393,7 @@ impl Default for AddTorrentOptions {
             disable_v1_hashes: v1_hashes_disabled_by_default(),
             super_seeding: false,
             disable_dht: false,
+            disable_webrtc: false,
             disable_lsd: false,
             disable_pex: false,
             i2p: false,
@@ -520,17 +524,34 @@ pub struct SessionLimits {
 /// Setting a sharing session's limits sets them for all.
 #[derive(Clone)]
 pub struct SharedLimits {
+    pub(super) rtc: crate::webtorrent::Resources,
     pub(super) slots: Arc<ConnectionSlots>,
     pub(super) checks: Arc<tokio::sync::Semaphore>,
     pub(super) http_announces: HttpAnnounces,
 }
 
 impl SharedLimits {
+    /// Fit all exits to one machine allowance, in bytes. Each direction
+    /// gets a separate window. Each concurrent setup consumes 64 KiB.
+    pub fn with_webrtc_budget(
+        mut self,
+        packets: usize,
+        window: usize,
+        handshakes: usize,
+        signalling: usize,
+    ) -> Self {
+        self.rtc = crate::webtorrent::Resources::new(weaver_webrtc::budget::Budget::with_limits(
+            packets, window, handshakes, signalling,
+        ));
+        self
+    }
+
     /// Connections within `limits`, the slack past them as
     /// [`SessionOptions::connections_slack`], and `concurrent_checks`
     /// torrents hashing their files at once (at least one).
     pub fn new(limits: SessionLimits, connections_slack: usize, concurrent_checks: usize) -> Self {
         Self {
+            rtc: crate::webtorrent::PROCESS.clone(),
             slots: Arc::new(ConnectionSlots::new(
                 limits.connections_limit,
                 connections_slack,
@@ -611,6 +632,15 @@ impl IpFilter {
 }
 
 pub struct SessionOptions {
+    /// Enable WebSocket trackers and WebRTC on this route.
+    pub webrtc: bool,
+    /// Whether the route carries UDP, independently of uTP and DHT settings.
+    pub webrtc_datagrams: bool,
+    /// Routed STUN discovery: `host:port` entries separated by commas,
+    /// tried in order. Empty disables it.
+    pub stun_server: String,
+    #[cfg(test)]
+    pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
     /// DHT configuration. Set to None to disable DHT entirely.
     /// Defaults to DHT enabled with persistence.
     pub dht: Option<DhtSessionConfig>,
@@ -832,10 +862,22 @@ impl TrackersChanged {
 }
 
 impl SessionOptions {
+    /// A transient bind failure on a capable route leaves WebRTC enabled.
+    pub fn webrtc_available(&self) -> bool {
+        self.webrtc && self.webrtc_datagrams
+    }
+
     /// The default options of a session whose sockets `socket_factory`
     /// opens.
     pub fn new(socket_factory: Arc<dyn SocketFactory>) -> Self {
         Self {
+            #[cfg(test)]
+            rtc: None,
+            webrtc: false,
+            webrtc_datagrams: true,
+            stun_server:
+                "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+                    .into(),
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,
             disable_trackers: false,

@@ -391,7 +391,7 @@ func (r *caseRun) judgePosted(ctx context.Context, s spec, p *posted) {
 	if len(s.holds) > 0 {
 		var missing []string
 		for _, h := range s.holds {
-			if !r.holds[h] {
+			if !r.sawHold(h) {
 				missing = append(missing, h)
 			}
 		}

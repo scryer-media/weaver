@@ -4,19 +4,22 @@
 use super::*;
 
 use crate::HardwareProfileInForce;
-use crate::runtime::{HardwareProfile, ProfileTuning};
+use crate::runtime::{HardwareProfile, ProfileTuning, Reservations};
 
+// `webrtc` is whether the saved WebRTC setting is on, so its memory is
+// counted.
 pub(super) fn tune(
     shared: &SharedPipelineState,
     profile: HardwareProfile,
     probe: &SystemProfile,
+    webrtc: bool,
 ) -> ProfileTuning {
     let runtime = shared.proxy_runtime();
     let memory = runtime
         .as_ref()
         .map(|r| r.network.i2p_memory())
         .unwrap_or_default();
-    let tuning = profile.tuning_with_i2p(probe, memory);
+    let tuning = profile.tuning(probe, Reservations::webrtc(webrtc).with_i2p(memory));
     if let Some(runtime) = runtime {
         runtime.network.update_i2p_allowance(tuning.i2p);
     }
@@ -65,6 +68,12 @@ impl Pipeline {
         self.apply_hardware_profile_in_force();
     }
 
+    // Count WebRTC's memory in the tuning while the saved setting is on.
+    pub fn set_webrtc(&mut self, webrtc: bool) {
+        self.webrtc = webrtc;
+        self.apply_hardware_profile_in_force();
+    }
+
     // The scheduled profile when there is one this machine can honour, the
     // operator's choice otherwise.
     fn hardware_profile_in_force(&self) -> HardwareProfileInForce {
@@ -75,6 +84,7 @@ impl Pipeline {
         HardwareProfileInForce {
             active: scheduled.unwrap_or(self.configured_hardware_profile),
             scheduled,
+            webrtc: self.webrtc,
         }
     }
 
@@ -126,6 +136,7 @@ impl Pipeline {
             &self.shared_state,
             in_force.active,
             self.tuner.system_profile(),
+            in_force.webrtc,
         );
         crate::proxies::set_usenet_receive_bytes(tuning.wireguard_usenet_receive_bytes);
         if tuning == self.tuner.profile_tuning() {
@@ -156,6 +167,7 @@ impl Pipeline {
         info!(
             hardware_profile = in_force.active.as_str(),
             scheduled = in_force.scheduled.is_some(),
+            webrtc = in_force.webrtc,
             max_downloads = self.tuner.params().max_concurrent_downloads,
             decode_threads = self.tuner.params().decode_thread_count,
             extract_threads,

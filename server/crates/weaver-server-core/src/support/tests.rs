@@ -492,6 +492,24 @@ fn assert_torrent_redacted(report: &SupportReport, hash: [u8; 20]) {
 }
 
 #[test]
+fn webtorrent_support_reports_omit_signalling_credentials() {
+    let hash = [0x39; 20];
+    for scheme in ["ws", "wss"] {
+        let magnet = format!(
+            "magnet:?xt=urn:btih:{}&tr={scheme}%3A%2F%2Ftracker.example%2F{SENTINEL}%2Fannounce%3Fpasskey%3D{SENTINEL}",
+            hex::encode(hash)
+        );
+        let report = analyze_magnet(&magnet, &ENVIRONMENT, NOW).unwrap();
+        assert_torrent_redacted(&report, hash);
+        let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+        let row = &json["torrent"]["trackers"]["trackers"][0];
+        assert_eq!(row["scheme"], scheme);
+        assert_eq!(row["host"], "tracker.example");
+        assert!(report.text.contains("tracker.example"));
+    }
+}
+
+#[test]
 fn a_torrent_file_and_its_magnet_report_without_names() {
     let (metainfo, hash) = sentinel_torrent();
     let file = analyze_torrent_bytes(&metainfo, &ENVIRONMENT, NOW).unwrap();
@@ -735,6 +753,7 @@ fn held_torrent(
     };
     TorrentSupport {
         view,
+        webrtc: false,
         metainfo: metainfo.map(Into::into),
         counters: TorrentCounters {
             uploaded_bytes: 512,
@@ -848,6 +867,10 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
                 peers: vec![("established", 3), ("connecting", 2)],
                 connects: vec![("tcp", "v4", [7, 3, 1, 1, 2, 0])],
                 dht: None,
+                webrtc: vec![(
+                    crate::torrents::metrics::WebRtcMetric::Event("offers_sent"),
+                    3,
+                )],
                 ..SessionSeries::default()
             }],
         }),
@@ -911,6 +934,11 @@ fn a_held_torrent_reports_what_the_service_holds() {
     assert_eq!(metrics["torrent"]["trackers"][0]["interval_secs"], 1800);
     assert_eq!(metrics["session"]["listening"], true);
     assert_eq!(metrics["session"]["connects"][0][2][1], 3);
+    assert_eq!(
+        metrics["session"]["webrtc"][0],
+        serde_json::json!(["offers_sent", 3])
+    );
+    assert!(report.text.contains("webrtc offers_sent 3"));
     assert_eq!(metrics["events"][0][0], "added");
     assert_eq!(metrics["events"][0][1], 2);
     assert!(

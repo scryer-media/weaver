@@ -1020,6 +1020,17 @@ const HARDWARE_PROFILE_FIELDS: &str = "{ selected recommended available \
 #[tokio::test]
 async fn the_machine_is_offered_only_the_profiles_it_can_honour() {
     let h = TestHarness::new().await;
+    // The cards count the WebRTC memory the pipeline has in force, so wait
+    // for its report: WebRTC is on by default.
+    let mut revisions = h.handle.subscribe_job_changes();
+    loop {
+        revisions.mark_unchanged();
+        if let Some(in_force) = h.handle.hardware_profile_in_force() {
+            assert!(in_force.webrtc);
+            break;
+        }
+        revisions.changed().await.unwrap();
+    }
     let resp = h
         .execute(&format!("{{ hardwareProfile {HARDWARE_PROFILE_FIELDS} }}"))
         .await;
@@ -1055,8 +1066,9 @@ async fn the_machine_is_offered_only_the_profiles_it_can_honour() {
             {
                 "profile": "BALANCED",
                 // The table asks a gibibyte; the memory plan fits it under
-                // this machine's 8 GiB beside everything else it counts.
-                "sevenzDecodeMemoryBytes": 876_609_536_u64,
+                // this machine's 8 GiB beside everything else it counts,
+                // WebRTC included.
+                "sevenzDecodeMemoryBytes": 803_908_266_u64,
                 "decodeThreads": 4,
                 "extractThreads": 2,
                 "maxConcurrentDownloads": null,
@@ -1210,6 +1222,34 @@ async fn an_unpinned_torrent_port_reads_as_not_pinned() {
     assert_eq!(torrent["basePortPinned"], false);
 }
 
+#[tokio::test]
+async fn failed_combined_settings_save_leaves_disk_and_runtime_unchanged() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let h = TestHarness::new().await;
+    let before_disk = h.db.load_config().unwrap().torrent;
+    let before_live = h.config.read().await.torrent.clone();
+    let datastore = h.db.datastore();
+    SqlRuntime::run_in_transaction(&datastore, "test.reject_retention", |tx| {
+        Box::pin(async move {
+            tx.execute(
+                "CREATE TRIGGER reject_retention BEFORE INSERT ON settings
+             WHEN NEW.key = 'history_retention_days'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                &[],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    let response = h.execute(
+        "mutation { updateSettings(input: { torrent: { maxActiveDownloads: 39 }, historyRetentionDays: 14 }) { historyRetentionDays } }",
+    ).await;
+    assert_has_errors(&response);
+    assert_eq!(h.db.load_config().unwrap().torrent, before_disk);
+    assert_eq!(h.config.read().await.torrent, before_live);
+}
+
 // While the environment pins the listen port, it is the port read, and a
 // save that names that same port is taken without writing the saved port.
 #[tokio::test]
@@ -1237,7 +1277,25 @@ async fn a_pinned_torrent_port_reads_as_pinned_and_saves_unchanged() {
     assert_eq!(torrent["maxActiveDownloads"], 9);
     assert_eq!(h.db.get_setting("torrent.base_port").unwrap(), None);
     assert!(h.config.read().await.torrent.base_port_pinned);
-    assert_eq!(h.db.load_config().unwrap().torrent.max_active_downloads, 9);
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.max_active_downloads,
+        weaver_server_core::settings::TorrentLimit::Count(std::num::NonZeroU32::new(9).unwrap())
+    );
+    // Zero is no limit, read back as zero.
+    let unlimited = h
+        .execute(
+            "mutation { updateSettings(input: { torrent: { maxActiveDownloads: 0 } }) { torrent { maxActiveDownloads } } }",
+        )
+        .await;
+    assert_no_errors(&unlimited);
+    assert_eq!(
+        response_data(&unlimited)["updateSettings"]["torrent"]["maxActiveDownloads"],
+        0
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.max_active_downloads,
+        weaver_server_core::settings::TorrentLimit::Unlimited
+    );
 
     // A saved port is kept as it was.
     h.db.set_setting("torrent.base_port", "6881").unwrap();
@@ -1432,7 +1490,7 @@ async fn the_peer_source_switches_read_on_then_save_and_read_back() {
 #[tokio::test]
 async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse_out_of_range() {
     let h = TestHarness::new().await;
-    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
+    const FIELDS: &str = "connectionsLimit unchokeSlotsLimit connectionSpeed allowMultipleConnectionsPerIp peerTcp peerUtp preferDownloading preferSeeding webrtc stunServer dhtBootstrapNodes blocklistEnabled blocklist stopTrackerTimeoutSecs";
     let defaults = h
         .execute(&format!("{{ settings {{ torrent {{ {FIELDS} }} }} }}"))
         .await;
@@ -1444,6 +1502,11 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], false);
     assert_eq!(torrent["peerTcp"], true);
     assert_eq!(torrent["peerUtp"], true);
+    assert_eq!(torrent["webrtc"], true);
+    assert_eq!(
+        torrent["stunServer"],
+        "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+    );
     assert_eq!(torrent["preferDownloading"], "TCP");
     assert_eq!(torrent["preferSeeding"], "UTP");
     assert_eq!(
@@ -1459,6 +1522,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
             r#"mutation {{ updateSettings(input: {{ torrent: {{
                 connectionsLimit: null, unchokeSlotsLimit: 16, connectionSpeed: 60,
                 allowMultipleConnectionsPerIp: true, preferDownloading: UTP,
+                webrtc: false, stunServer: "",
                 dhtBootstrapNodes: " router.example:6881 ,, 192.0.2.9:25401", blocklistEnabled: true,
                 blocklist: " C:\\lists\\level1.p2p ", stopTrackerTimeoutSecs: 0
             }} }}) {{ torrent {{ {FIELDS} }} }} }}"#
@@ -1469,6 +1533,8 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
     assert!(torrent["connectionsLimit"].is_null(), "no limit");
     assert_eq!(torrent["unchokeSlotsLimit"], 16);
     assert_eq!(torrent["connectionSpeed"], 60);
+    assert_eq!(torrent["webrtc"], false);
+    assert_eq!(torrent["stunServer"], "");
     assert_eq!(torrent["allowMultipleConnectionsPerIp"], true);
     assert_eq!(torrent["preferDownloading"], "UTP");
     assert_eq!(torrent["preferSeeding"], "UTP");
@@ -1499,6 +1565,7 @@ async fn torrent_session_settings_default_to_libtorrents_then_persist_and_refuse
         "unchokeSlotsLimit: 0",
         "connectionSpeed: 0",
         r#"dhtBootstrapNodes: "router.example""#,
+        r#"stunServer: "user@host:3478""#,
         // TCP and uTP cannot both be off.
         "peerTcp: false, peerUtp: false",
     ] {

@@ -40,6 +40,8 @@ async-graphql = { workspace = true }
 base64 = { workspace = true }
 tempfile = { workspace = true }
 lzma-turbo = { workspace = true, features = ["enc"] }
+# The NZB archives the staging tests upload.
+zip = { workspace = true }
 # A tracker rule's certificate and key, made in-test.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 # The loopback NNTP and HTTP sources the speed test tests run against.

@@ -185,7 +185,7 @@ impl TorrentStateLocked {
             .as_mut()
             .map(|pt| pt.flush_have_pieces(flush_async))
         {
-            warn!(id=?shared.id, info_hash = ?shared.info_hash, "error flushing bitfield: {e:#}");
+            warn!(id=?shared.id, "error flushing bitfield: {e:#}");
         } else {
             trace!("flushed bitfield");
             self.unflushed_bitv_bytes = 0;
@@ -241,6 +241,8 @@ pub enum AddIncomingPeerResult {
 pub struct RunGauges {
     peers: Arc<AggregatePeerStatsAtomic>,
     download: Arc<SpeedEstimator>,
+    /// The run itself, which this record does not keep alive.
+    pub(crate) live: std::sync::Weak<TorrentStateLive>,
 }
 
 impl RunGauges {
@@ -449,6 +451,15 @@ enum Room {
 }
 
 impl TorrentStateLive {
+    pub(crate) fn rtc_permits(
+        &self,
+        peer: Option<crate::core::hash_id::Id20>,
+        addr: Option<std::net::SocketAddr>,
+    ) -> bool {
+        !addr.is_some_and(|a| self.peers.is_banned(a))
+            && !peer.is_some_and(|id| self.peers.has_peer_id(id))
+    }
+
     fn max_request_window(&self) -> usize {
         self.shared
             .options

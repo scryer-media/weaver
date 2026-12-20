@@ -104,6 +104,24 @@ pub(crate) fn captured_request<'a>(
     }
 }
 
+// The configured identity in the WebRTC isolation tests comes from a
+// synthetic loopback capture with qBittorrent-nox 5.3.0 and libtorrent 2.1.2.
+#[cfg(test)]
+pub(crate) fn captured_ws_identity(
+    mut id: crate::identity::Identity,
+) -> (crate::identity::Identity, crate::core::hash_id::Id20) {
+    use crate::core::hash_id::Id20;
+    id.shape = &SHAPE;
+    id.user_agent = USER_AGENT.into();
+    id.peer_id = Id20::new(*b"-qB5300-EHw4WXxkZX1c");
+    assert_eq!(&id.peer_id.0[..8], &PEER_ID_PREFIX);
+    id.tracker_key = 0x08F92CC0;
+    (
+        id,
+        Id20::new(*b"\xdb\x9c\xea\xfe75k\xa44q\x92v\x91 5\xba\x0e&!\t"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

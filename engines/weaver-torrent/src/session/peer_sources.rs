@@ -114,6 +114,14 @@ impl NetworkSet {
     pub(crate) const fn holds(self, network: Network) -> bool {
         self.0 & Self::bit(network) != 0
     }
+
+    /// The set with `network` in it when `held`, else without it.
+    pub(crate) const fn with(self, network: Network, held: bool) -> Self {
+        match held {
+            true => Self(self.0 | Self::bit(network)),
+            false => Self(self.0 & !Self::bit(network)),
+        }
+    }
 }
 
 /// The hosts a torrent reaches by URL, its trackers' and its web seeds'.
@@ -206,6 +214,14 @@ impl Networks {
             },
             (true, true) => Self::I2P,
         }
+    }
+
+    /// Data channels require a route endpoint and never cross onto I2P.
+    pub(crate) const fn with_rtc(mut self, enabled: bool) -> Self {
+        self.held = self
+            .held
+            .with(Network::Rtc, enabled && !self.held.holds(Network::I2p));
+        self
     }
 
     /// Whether it may hold a peer reached over `network`.
@@ -304,7 +320,9 @@ impl AddTorrentOptions {
 /// no metadata_size and rejected a request, or it showed the extension bit
 /// and sent no extended handshake within the BitTorrent handshake's bound;
 /// the last two stay connected and may show later that they can serve it
-/// (`MetadataFetch::unable` in `peer_info_reader`).
+/// (`MetadataFetch::unable` in `peer_info_reader`). A WebSocket tracker is
+/// one tracker among the others: an announce it accepted is an answer that
+/// named no peer, and one listed but not used is skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchPhase {
     /// Its own trackers, until one answers or every one fails, and then
@@ -323,7 +341,7 @@ impl FetchPhase {
     /// the peers the fetch found unable to serve the metadata, with
     /// discovery to go on to or not. The trackers are done once one
     /// answered or every one failed, and settled once every peer an answer
-    /// named is unable; a fetch with no tracker is done at once.
+    /// named is unable; a fetch with no tracker in use is done at once.
     pub(super) fn of(
         table: &[TrackerAnnounce],
         unable: &HashSet<SocketAddr>,
@@ -485,6 +503,7 @@ impl Session {
                     naming: t.shared().naming.clone(),
                     tiers: t.shared().tracker_tiers(),
                     force_interval: t.shared().options.force_tracker_interval,
+                    peer_limit: t.shared().options.peer_limit,
                     networks: t.networks(),
                     running,
                     caller: t.shared().caller(),
@@ -521,7 +540,9 @@ impl Session {
         );
         let hosts = networks.trackers();
         for tier in &mut tiers {
-            tier.retain(|t| hosts.reaches(&t.url));
+            // Preserve an I2P torrent's WebSocket rows to show why the
+            // protocol is unavailable. They never enter the announce walk.
+            tier.retain(|t| hosts.reaches(&t.url) || (hosts == Hosts::I2p && t.is_websocket()));
         }
         tiers.retain(|tier| !tier.is_empty());
         tiers
@@ -589,6 +610,7 @@ impl Session {
         let naming = &trackers.naming;
         let stats = PeerRxTorrentInfo {
             info_hashes,
+            peer_limit: trackers.peer_limit.or(self.peer_limit),
             session: Arc::downgrade(self),
             torrent: Default::default(),
         };
@@ -613,7 +635,17 @@ impl Session {
                     .map(|i2p| Arc::clone(i2p) as Arc<dyn AnnounceContribution>)
                     .into_iter()
                     .collect(),
-            ),
+            )
+            .with_rtc(if trackers.networks.holds(Network::I2p) {
+                Err(crate::rtc::Unavailable::I2p)
+            } else if ssl.is_some() {
+                Err(crate::rtc::Unavailable::Ssl)
+            } else {
+                self.rtc
+                    .clone()
+                    .filter(|_| trackers.networks.holds(Network::Rtc))
+                    .ok_or(self.rtc_unavailable)
+            }),
             i2p_caller: trackers.caller,
         });
         let task = TrackerComms::start_with_tiers(TrackerSetup {
@@ -680,11 +712,34 @@ impl PeerRxTorrentInfo {
 }
 
 impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
+    fn peers_wanted(&self) -> usize {
+        let Some(session) = self.session.upgrade() else {
+            return 0;
+        };
+        let room = session.connection_slots.free();
+        match self.torrent() {
+            Some(torrent) => match torrent.live() {
+                Some(live) => room.min(live.peers_wanted()),
+                None if torrent.is_paused() => 0,
+                None => {
+                    let shared = torrent.shared();
+                    room.min(
+                        shared
+                            .peer_limit()
+                            .saturating_sub(shared.fetch_connections.len()),
+                    )
+                }
+            },
+            // A magnet's own fetch precedes the managed torrent.
+            None => room.min(self.peer_limit.unwrap_or(usize::MAX)),
+        }
+    }
+
     fn get(&self) -> crate::tracker::TrackerCommsStats {
         let mt = match self.torrent() {
             Some(mt) => mt,
             None => {
-                trace!(info_hashes=?self.info_hashes, "can't find torrent in the session, using default stats");
+                trace!("can't find torrent in the session, using default stats");
                 return Default::default();
             }
         };
@@ -875,6 +930,14 @@ mod networks_tests {
                 ),
             ]
         );
+        for private in [false, true] {
+            for i2p in [false, true] {
+                for enabled in [false, true] {
+                    let row = Networks::of(private, i2p).with_rtc(enabled);
+                    assert_eq!(row.holds(Network::Rtc), enabled && !i2p);
+                }
+            }
+        }
         assert_eq!(Networks::of(false, false), Networks::PUBLIC);
         assert_eq!(Networks::of(true, false), Networks::PRIVATE);
         assert_eq!(Networks::of(true, true), Networks::I2P);

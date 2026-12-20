@@ -426,6 +426,7 @@ impl Ender {
 /// A live connection as it ended, for the session's counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveEnd {
+    pub transport: Transport,
     pub direction: Direction,
     pub had: PeerHad,
     pub took: UploadTaken,
@@ -464,6 +465,7 @@ pub struct SwarmStats {
     pex_encrypted_skipped: AtomicU64,
     // By direction, what the peer had, then reason.
     live_ends: [[Tally<{ CloseReason::COUNT }>; PeerHad::COUNT]; Direction::COUNT],
+    rtc_live_ends: Tally<{ CloseReason::COUNT }>,
     // By direction, then what the peer had: milliseconds live.
     live_millis: [Tally<{ PeerHad::COUNT }>; Direction::COUNT],
     // By what the peer took, then who ended it.
@@ -472,8 +474,33 @@ pub struct SwarmStats {
 }
 
 impl SwarmStats {
+    /// End of the BitTorrent session, independent of the later SCTP shutdown.
+    pub(crate) fn rtc_ends(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        let counts = read(&self.rtc_live_ends);
+        CloseReason::ALL.iter().map(move |&reason| {
+            let name = match reason {
+                CloseReason::Closed => "bt_live_closed",
+                CloseReason::PeerClosed => "bt_live_peer_closed",
+                CloseReason::Timeout => "bt_live_timeout",
+                CloseReason::ConnectFailed => "bt_live_connect_failed",
+                CloseReason::NotAllowed => "bt_live_not_allowed",
+                CloseReason::Io => "bt_live_io",
+                CloseReason::Encryption => "bt_live_encryption",
+                CloseReason::WrongInfoHash => "bt_live_wrong_info_hash",
+                CloseReason::Ourselves => "bt_live_ourselves",
+                CloseReason::Protocol => "bt_live_protocol",
+                CloseReason::Disk => "bt_live_disk",
+                CloseReason::Other => "bt_live_other",
+            };
+            (name, counts[reason as usize])
+        })
+    }
+
     /// A live connection ended for `reason`.
     pub fn live_ended(&self, end: LiveEnd, reason: CloseReason) {
+        if end.transport == Transport::Rtc {
+            add(&self.rtc_live_ends, reason as usize, 1);
+        }
         let (direction, had) = (end.direction as usize, end.had as usize);
         add(&self.live_ends[direction][had], reason as usize, 1);
         let millis = u64::try_from(end.lived.as_millis()).unwrap_or(u64::MAX);
@@ -761,6 +788,7 @@ mod tests {
         let (reader, writer) = halves(ours);
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
@@ -921,13 +949,25 @@ mod tests {
 
         let stats = SwarmStats::default();
         let end = LiveEnd {
+            transport: super::Transport::Tcp,
             direction: Direction::In,
             had: PeerHad::Seed,
             took: UploadTaken::NotInterested,
             lived: Duration::from_millis(1500),
         };
         stats.live_ended(end, CloseReason::PeerClosed);
-        stats.live_ended(end, CloseReason::PeerClosed);
+        stats.live_ended(
+            LiveEnd {
+                transport: super::Transport::Rtc,
+                ..end
+            },
+            CloseReason::PeerClosed,
+        );
+        assert!(
+            stats
+                .rtc_ends()
+                .any(|entry| entry == ("bt_live_peer_closed", 1))
+        );
         stats.upload_busy(Duration::from_micros(250));
         let read = stats.snapshot();
         let (dir, had) = (Direction::In as usize, PeerHad::Seed as usize);
@@ -1023,6 +1063,7 @@ mod tests {
         let (meter, reader, writer) = Meter::wrap(reader, writer);
         const KEY: &[u8] = b"an rc4 key for the test";
         let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
             peer: crate::peer_handle::PeerHandle::from(
                 "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),

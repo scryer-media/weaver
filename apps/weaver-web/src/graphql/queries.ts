@@ -1842,6 +1842,8 @@ const TORRENT_SETTINGS_FIELDS = `
       allowMultipleConnectionsPerIp
       peerTcp
       peerUtp
+      webrtc
+      stunServer
       preferDownloading
       preferSeeding
       dhtBootstrapNodes
@@ -1897,6 +1899,7 @@ const TRACKER_RULE_FIELDS = `
     encryption
     peerTcp
     peerUtp
+    webrtc
     preferDownloading
     preferSeeding
     uploadCap {
@@ -2178,6 +2181,8 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
         seeders
         leechers
         announcedPeers
+        lastAnnounceAt
+        nextAnnounceAt
       }
     }
   }

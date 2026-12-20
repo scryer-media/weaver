@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::runtime::hardware_profile::HardwareProfile;
+use crate::runtime::hardware_profile::{HardwareProfile, Reservations};
 use crate::runtime::system_profile::*;
 
 use super::*;
@@ -74,7 +74,7 @@ fn a_1792_mib_pod_on_efficient_plans_half_of_its_limit() {
         HardwareProfile::recommended(&pod),
         HardwareProfile::Efficient
     );
-    let tuning = HardwareProfile::Efficient.tuning(&pod);
+    let tuning = HardwareProfile::Efficient.tuning(&pod, Reservations::webrtc(true));
     let plan = tuning.memory_plan;
 
     assert_eq!(plan.memory_bytes, 1792 * MIB);
@@ -91,7 +91,9 @@ fn a_1792_mib_pod_on_efficient_plans_half_of_its_limit() {
 fn every_offered_profile_plans_at_most_half_of_memory() {
     for machine in machines() {
         for profile in HardwareProfile::available(&machine) {
-            let plan = profile.tuning(&machine).memory_plan;
+            let plan = profile
+                .tuning(&machine, Reservations::webrtc(true))
+                .memory_plan;
             assert!(
                 plan.planned_bytes() <= plan.limit_bytes() || plan.at_floor(),
                 "{profile:?} on {:?}: {plan:?}",
@@ -109,7 +111,9 @@ fn from_one_and_a_half_gibibytes_the_plan_fits_without_its_floors() {
             continue;
         }
         for profile in HardwareProfile::available(&machine) {
-            let plan = profile.tuning(&machine).memory_plan;
+            let plan = profile
+                .tuning(&machine, Reservations::webrtc(true))
+                .memory_plan;
             assert!(
                 plan.planned_bytes() <= plan.limit_bytes() && !plan.at_floor(),
                 "{profile:?} on {:?}: {plan:?}",
@@ -125,8 +129,11 @@ fn from_one_and_a_half_gibibytes_the_plan_fits_without_its_floors() {
 fn the_plan_never_raises_a_limit() {
     for machine in machines() {
         for profile in HardwareProfile::ALL {
-            let tuning = profile.tuning(&machine);
-            let named = profile.tuning(&host(16, 1024 * GIB, None, StorageClass::Ssd));
+            let tuning = profile.tuning(&machine, Reservations::webrtc(true));
+            let named = profile.tuning(
+                &host(16, 1024 * GIB, None, StorageClass::Ssd),
+                Reservations::webrtc(true),
+            );
             assert!(tuning.sevenz_decode_memory_bytes <= named.sevenz_decode_memory_bytes);
             assert!(tuning.decode_window_bytes <= named.decode_window_bytes);
             assert!(tuning.decode_window_bytes <= tuning.sevenz_decode_memory_bytes);
@@ -151,7 +158,7 @@ fn a_large_machine_keeps_every_value_its_profile_names() {
                 (HardwareProfile::Balanced, GIB, GIB),
                 (HardwareProfile::Performance, 4 * GIB, 4 * GIB),
             ] {
-                let tuning = profile.tuning(&machine);
+                let tuning = profile.tuning(&machine, Reservations::webrtc(true));
                 assert_eq!(tuning.sevenz_decode_memory_bytes, archive, "{profile:?}");
                 assert_eq!(tuning.decode_window_bytes, window, "{profile:?}");
                 assert_eq!(
@@ -194,7 +201,9 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
                 "{profile:?} at {memory_gib} GiB"
             );
             assert_eq!(
-                profile.tuning(&machine).repair_memory_bytes,
+                profile
+                    .tuning(&machine, Reservations::webrtc(true))
+                    .repair_memory_bytes,
                 granted,
                 "{profile:?} at {memory_gib} GiB"
             );
@@ -210,7 +219,7 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
         (16, HardwareProfile::Performance),
     ] {
         let machine = host(8, memory_gib * GIB, None, StorageClass::Ssd);
-        let tuning = profile.tuning(&machine);
+        let tuning = profile.tuning(&machine, Reservations::webrtc(true));
         let share = tuning.par3_memory.of(memory_gib * GIB);
         assert!(
             tuning.repair_memory_bytes < share,
@@ -220,12 +229,93 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
     }
 }
 
+#[test]
+fn webrtc_capacity_is_included_once_across_all_routes() {
+    for (cores, mib) in [(1, 512), (2, 1792), (8, 8192)] {
+        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageClass::Ssd);
+        let plan = HardwareProfile::recommended(&pod)
+            .tuning(&pod, Reservations::webrtc(true))
+            .memory_plan;
+        let other = plan.decode_backlog_bytes
+            + plan.waiting_for_disk_bytes
+            + plan.holds_resident_bytes
+            + plan.nntp_read_bytes;
+        assert!(
+            plan.counted_bytes() > other,
+            "missing WebRTC allowance for {mib} MiB"
+        );
+        assert_eq!(plan.counted_bytes() - other, plan.webrtc.bytes());
+        assert!(plan.webrtc.bytes() <= (mib / 16 + 8) * MIB);
+        assert_eq!(plan.webrtc.handshakes, cores * (2 << 20));
+        assert!(plan.webrtc.window >= plan.webrtc.handshakes);
+        assert_eq!(
+            plan.webrtc,
+            HardwareProfile::Efficient
+                .tuning(&pod, Reservations::webrtc(true))
+                .memory_plan
+                .webrtc
+        );
+    }
+}
+
+// With WebRTC off the plan counts none of its memory, keeps its sizes, and
+// gives the room to the fitted limits.
+#[test]
+fn webrtc_off_counts_no_webrtc_memory() {
+    for (cores, mib) in [(1, 512), (2, 1792), (8, 8192)] {
+        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageClass::Ssd);
+        let asked = Asked {
+            archive_bytes: 2 * GIB,
+            window_bytes: GIB,
+            repair_bytes: GIB,
+            repair_slots: 2,
+            holds_cap_bytes: None,
+            i2p_bytes: 0,
+        };
+        let on = MemoryPlan::fit(&pod, mib * MIB, asked, true);
+        let off = MemoryPlan::fit(&pod, mib * MIB, asked, false);
+        assert!(on.webrtc_counted);
+        assert!(!off.webrtc_counted);
+        assert_eq!(off.webrtc, on.webrtc);
+        assert_eq!(on.counted_bytes() - off.counted_bytes(), on.webrtc.bytes());
+        assert!(off.fitted_bytes() >= on.fitted_bytes(), "{mib} MiB");
+    }
+}
+
+// A profile's tuning with WebRTC off counts none of its memory and gives the
+// room to the fitted limits; on a host where the plan shrinks them, at least
+// one grows. Everything the plan does not fit stays the same.
+#[test]
+fn tuning_with_webrtc_off_gives_its_room_to_the_other_budgets() {
+    let pod = host(2, 16 * GIB, Some(1792 * MIB), StorageClass::Ssd);
+    let mut grew = false;
+    for profile in HardwareProfile::available(&pod) {
+        let on = profile.tuning(&pod, Reservations::webrtc(true));
+        let off = profile.tuning(&pod, Reservations::webrtc(false));
+        assert!(!off.memory_plan.webrtc_counted);
+        assert_eq!(
+            on.memory_plan.counted_bytes() - off.memory_plan.counted_bytes(),
+            on.memory_plan.webrtc.bytes()
+        );
+        assert_eq!(off.memory_plan.webrtc, on.memory_plan.webrtc);
+        assert!(off.sevenz_decode_memory_bytes >= on.sevenz_decode_memory_bytes);
+        assert!(off.repair_memory_bytes >= on.repair_memory_bytes);
+        assert!(off.decode_window_bytes >= on.decode_window_bytes);
+        grew |= off.memory_plan.fitted_bytes() > on.memory_plan.fitted_bytes();
+        assert_eq!(off.extract_threads, on.extract_threads);
+        assert_eq!(off.decode_threads, on.decode_threads);
+    }
+    assert!(grew);
+}
+
 // The plan counts the holds' resident limit the pipeline derives, and the
 // NNTP budget the engine sizes from the same memory.
 #[test]
 fn the_plan_counts_the_limits_sized_elsewhere_as_they_are() {
     let pod = host(4, 8 * GIB, Some(1792 * MIB), StorageClass::Hdd);
-    let plan = HardwareProfile::Efficient.tuning(&pod).memory_plan;
+    let plan = HardwareProfile::Efficient
+        .tuning(&pod, Reservations::webrtc(true))
+        .memory_plan;
     assert_eq!(
         plan.holds_resident_bytes,
         holds_resident_default_bytes(Some(1792 * MIB), Some(256 * MIB))
@@ -272,7 +362,7 @@ fn the_router_ceiling_is_fitted_with_the_others() {
 
     for machine in machines() {
         for profile in HardwareProfile::available(&machine) {
-            let disabled = profile.tuning(&machine);
+            let disabled = profile.tuning(&machine, Reservations::default());
             assert_eq!(disabled.memory_plan.i2p_bytes, 0);
             for choice in [
                 I2pMemory::Automatic,
@@ -280,7 +370,7 @@ fn the_router_ceiling_is_fitted_with_the_others() {
                 I2pMemory::Manual(512),
                 I2pMemory::Manual(2048),
             ] {
-                let tuning = profile.tuning_with_i2p(&machine, choice);
+                let tuning = profile.tuning(&machine, Reservations::default().with_i2p(choice));
                 let plan = tuning.memory_plan;
                 let asked = choice.bytes(disabled.i2p);
                 assert_eq!(tuning.i2p_memory, choice);
@@ -325,13 +415,19 @@ fn a_large_machine_gives_the_router_its_ask() {
 
     let machine = host(16, 64 * GIB, None, StorageClass::Ssd);
     for profile in HardwareProfile::ALL {
-        let disabled = profile.tuning(&machine);
-        let automatic = profile.tuning_with_i2p(&machine, I2pMemory::Automatic);
+        let disabled = profile.tuning(&machine, Reservations::default());
+        let automatic = profile.tuning(
+            &machine,
+            Reservations::default().with_i2p(I2pMemory::Automatic),
+        );
         assert_eq!(
             automatic.memory_plan.i2p_bytes,
             u64::from(disabled.i2p.profile_mib) * MIB
         );
-        let manual = profile.tuning_with_i2p(&machine, I2pMemory::Manual(1024));
+        let manual = profile.tuning(
+            &machine,
+            Reservations::default().with_i2p(I2pMemory::Manual(1024)),
+        );
         assert_eq!(manual.memory_plan.i2p_bytes, 1024 * MIB);
         assert_eq!(manual.i2p.ceiling_mib(1024), 1024);
         for tuning in [automatic, manual] {
@@ -368,8 +464,11 @@ fn on_a_small_machine_the_router_shrinks_with_the_others() {
     let (archive, window, repair) = (512 * MIB, 256 * MIB, 2 * GIB / 16);
     for (memory_gib, mib) in [(1, 512), (1, 2048), (2, 512), (2, 2048)] {
         let machine = host(4, memory_gib * GIB, None, StorageClass::Ssd);
-        let disabled = HardwareProfile::Efficient.tuning(&machine);
-        let tuning = HardwareProfile::Efficient.tuning_with_i2p(&machine, I2pMemory::Manual(mib));
+        let disabled = HardwareProfile::Efficient.tuning(&machine, Reservations::default());
+        let tuning = HardwareProfile::Efficient.tuning(
+            &machine,
+            Reservations::default().with_i2p(I2pMemory::Manual(mib)),
+        );
         let plan = tuning.memory_plan;
         let floors = (ARCHIVE_FLOOR_BYTES, WINDOW_FLOOR_BYTES, REPAIR_FLOOR_BYTES);
         let fitted = (plan.archive_bytes, plan.window_bytes, plan.repair_bytes);
@@ -407,8 +506,11 @@ fn a_disabled_router_leaves_the_plan_as_it_was() {
 
     for machine in machines() {
         for profile in HardwareProfile::available(&machine) {
-            let disabled = profile.tuning_with_i2p(&machine, I2pMemory::Disabled);
-            assert_eq!(disabled, profile.tuning(&machine));
+            let disabled = profile.tuning(
+                &machine,
+                Reservations::default().with_i2p(I2pMemory::Disabled),
+            );
+            assert_eq!(disabled, profile.tuning(&machine, Reservations::default()));
             assert_eq!(disabled.memory_plan.i2p_bytes, 0);
             assert_eq!(disabled.i2p.held_mib, None);
             assert_eq!(disabled.i2p.memory_mib, disabled.i2p.profile_mib);
@@ -422,7 +524,7 @@ fn a_small_pod_can_fund_the_router_and_both_repairs_at_their_floor() {
 
     let pod = host(4, 8 * GIB, Some(1536 * MIB), StorageClass::Ssd);
     let plan = HardwareProfile::Efficient
-        .tuning_with_i2p(&pod, I2pMemory::Automatic)
+        .tuning(&pod, Reservations::default().with_i2p(I2pMemory::Automatic))
         .memory_plan;
     assert_eq!(plan.i2p_bytes, 64 * MIB);
     assert_eq!(plan.repair_slots, 2);
@@ -509,14 +611,18 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
             i2p_bytes: 0,
         };
         let (decode, waiting, holds, nntp, archive, window, repair) = expected;
+        // WebRTC off: its sizes are kept and none of its memory is counted.
+        let plan = MemoryPlan::fit(&machine, memory, asked, false);
         assert_eq!(
-            MemoryPlan::fit(&machine, memory, asked),
+            plan,
             MemoryPlan {
                 memory_bytes: memory,
                 decode_backlog_bytes: decode,
                 waiting_for_disk_bytes: waiting,
                 holds_resident_bytes: holds,
                 nntp_read_bytes: nntp,
+                webrtc: plan.webrtc,
+                webrtc_counted: false,
                 i2p_bytes: 0,
                 archive_bytes: archive,
                 window_bytes: window,

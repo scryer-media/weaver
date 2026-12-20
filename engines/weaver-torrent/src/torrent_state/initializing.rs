@@ -385,11 +385,10 @@ impl TorrentStateInitializing {
         if is_broken {
             warn!(
                 id = ?self.shared.id,
-                info_hash = ?self.shared.info_hash,
                 "data corrupted, ignoring fastresume data"
             );
             if let Err(e) = bitv_factory.clear(self.shared.id.into()).await {
-                warn!(id=?self.shared.id, info_hash = ?self.shared.info_hash, "error clearing bitfield: {e:#}");
+                warn!(id=?self.shared.id, "error clearing bitfield: {e:#}");
             }
             self.checked_bytes.store(0, Ordering::Relaxed);
             return None;
@@ -503,7 +502,7 @@ impl TorrentStateInitializing {
     ) -> anyhow::Result<Box<dyn BitV>> {
         let have_pieces = if full {
             if let Err(e) = bitv_factory.clear(id).await {
-                warn!(id=?self.shared.id, info_hash = ?self.shared.info_hash, error=?e, "error clearing bitfield");
+                warn!(id=?self.shared.id, error=?e, "error clearing bitfield");
             }
             None
         } else {
@@ -656,16 +655,13 @@ impl TorrentStateInitializing {
             ),
         };
 
-        let selected_bytes = compute_selected_bytes(
-            self.metadata.lengths(),
-            |idx| {
-                self.only_files
-                    .as_ref()
-                    .map(|o| o.contains(&idx))
-                    .unwrap_or(true)
-            },
-            &self.metadata.file_infos,
-        );
+        let selected = self
+            .only_files
+            .as_deref()
+            .map(|files| crate::session::selected_files(files, self.metadata.file_infos.len()));
+        let wanted = |idx: usize| selected.as_ref().is_none_or(|files| files[idx]);
+        let selected_bytes =
+            compute_selected_bytes(self.metadata.lengths(), wanted, &self.metadata.file_infos);
 
         let mut chunk_tracker = ChunkTracker::new(
             have_pieces.into_dyn(),
@@ -706,26 +702,21 @@ impl TorrentStateInitializing {
             .spawner
             .block_in_place_with_semaphore(|| {
                 for (idx, fi) in self.metadata.file_infos.iter().enumerate() {
-                    if self
-                        .only_files
-                        .as_ref()
-                        .map(|v| v.contains(&idx))
-                        .unwrap_or(true)
-                    {
+                    if wanted(idx) {
                         let now = Instant::now();
                         if fi.attrs.padding {
                             continue;
                         }
                         if let Err(err) = self.files.ensure_file_length(idx, fi.len) {
                             warn!(
-                                id=?self.shared.id, info_hash = ?self.shared.info_hash,
-                                "Error setting length for file {:?} to {}: {:#?}",
-                                fi.relative_filename, fi.len, err
+                                id = self.shared.id, file = idx, bytes = fi.len,
+                                kind = ?err.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
+                                "error setting file length"
                             );
                         } else {
                             trace!(
-                                "Set length for file {:?} to {} in {:?}",
-                                fi.relative_filename,
+                                "Set length for file {} to {} in {:?}",
+                                idx,
                                 BinarySize(fi.len),
                                 now.elapsed()
                             );

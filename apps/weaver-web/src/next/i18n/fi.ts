@@ -2674,6 +2674,12 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.advanced": "Lisäasetukset",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Muodosta yhteys WebTorrent-vertaisiin WebSocket-seurantapalvelinten kautta.",
+  "next.torrents.stunServer": "STUN-palvelin",
+  "next.torrents.stunServerHelp":
+    "Anna osoite muodossa isäntä:portti tai poista STUN käytöstä jättämällä kenttä tyhjäksi. Palvelin näkee reitin julkisen IP-osoitteen.",
   "next.torrents.preferDownloading": "Suosi ladattaessa",
   "next.torrents.preferSeeding": "Suosi jaettaessa",
   "next.torrents.connectionsLimit": "Yhteyksiä kaikkiaan",
@@ -3017,6 +3023,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.trackerUrl": "Seurantapalvelimen URL",
   "next.torrent.trackerSource": "Lähde",
   "next.torrent.trackerStatus": "Tila",
+  "next.torrent.trackerInterval": "Väli",
   "next.torrent.trackerLeeches": "Lataajat",
   "next.torrent.trackerMessage": "Viesti",
   "next.torrent.reannounce": "Ilmoita uudelleen",

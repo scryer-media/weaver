@@ -1,0 +1,92 @@
+# The swarm uses the retired 6to4 relay range on a non-forwarding bridge.
+# Private, loopback and benchmarking addresses are invalid ICE candidates.
+# Only Weaver also joins the normal gate network for its API and NNTP.
+networks:
+  wt:
+    internal: true
+    ipam:
+      config:
+        - subnet: 192.88.99.0/28
+
+# Supply cached images with E2E_WEBTORRENT_IMAGE and E2E_WEBTORRENT_QBT_IMAGE.
+# The Node 24 image has /test as its npm project. The fixture uses WebTorrent
+# 3.0.21, its node-datachannel N-API build and bittorrent-tracker 11.2.3.
+# The qBittorrent image provides qbittorrent-nox 5.3.1 on PATH, built with
+# WebTorrent-enabled libtorrent 2.1.3. Both need sh, mkfifo and sha256sum;
+# the qBittorrent image also needs grep.
+# No peer receives a host data directory or a published port.
+x-node: &node
+  image: ${E2E_WEBTORRENT_IMAGE:-localhost/wt191-webtorrent:3.0.21}
+  pull_policy: never
+  working_dir: /test
+  volumes:
+    - ./services/webtorrent:/test/rig:ro
+
+x-qbt: &qbt
+  image: ${E2E_WEBTORRENT_QBT_IMAGE:-localhost/plan191-qbt:5.3.1-lt213}
+  pull_policy: never
+  volumes:
+    - ./services/webtorrent:/test/rig:ro
+
+services:
+  weaver:
+    networks:
+      default: {}
+      wt:
+        ipv4_address: 192.88.99.2
+    environment:
+      WEAVER_E2E_LOCAL_TRACKERS: "1"
+  wt-tracker:
+    <<: *node
+    networks:
+      wt:
+        ipv4_address: 192.88.99.3
+    entrypoint: ["node", "/test/rig/tracker.mjs"]
+  wt-js-seed:
+    <<: *node
+    networks:
+      wt:
+        ipv4_address: 192.88.99.4
+    entrypoint: ["sh", "/test/rig/peer.sh", "js", "seed"]
+  wt-qbt-fetch:
+    <<: *qbt
+    networks:
+      wt:
+        ipv4_address: 192.88.99.5
+    entrypoint: ["sh", "/test/rig/peer.sh", "qbt", "fetch"]
+  wt-qbt-seed:
+    <<: *qbt
+    networks:
+      wt:
+        ipv4_address: 192.88.99.6
+    entrypoint: ["sh", "/test/rig/peer.sh", "qbt", "seed"]
+  wt-js-fetch:
+    <<: *node
+    networks:
+      wt:
+        ipv4_address: 192.88.99.7
+    entrypoint: ["sh", "/test/rig/peer.sh", "js", "fetch"]
+  wt-js-late-seed:
+    <<: *node
+    networks:
+      wt:
+        ipv4_address: 192.88.99.8
+    entrypoint: ["sh", "/test/rig/peer.sh", "js", "seed"]
+  wt-qbt-early-fetch:
+    <<: *qbt
+    networks:
+      wt:
+        ipv4_address: 192.88.99.9
+    entrypoint: ["sh", "/test/rig/peer.sh", "qbt", "fetch"]
+  wt-qbt-late-seed:
+    <<: *qbt
+    networks:
+      wt:
+        ipv4_address: 192.88.99.10
+    entrypoint: ["sh", "/test/rig/peer.sh", "qbt", "seed"]
+  wt-js-early-fetch:
+    <<: *node
+    networks:
+      wt:
+        ipv4_address: 192.88.99.11
+    entrypoint: ["sh", "/test/rig/peer.sh", "js", "fetch"]

@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
@@ -20,10 +20,9 @@ use crate::crate_version;
 use crate::torrent_state::stats::TorrentTotals;
 use crate::tracker::{AnnounceShape, Leg};
 
-/// How a torrent names itself to its peers and trackers. A torrent keeps one
-/// for as long as it is kept: every run, session and tracker task of it goes
-/// by the same peer id and tracker key, and sends each tracker back the
-/// `tracker id` it last gave.
+/// Every run and route keeps the same torrent-specific peer id suffix and
+/// tracker key. WebRTC always uses the Weaver prefix. Other transports use
+/// the configured profile. Each HTTP tracker keeps its own returned id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     /// Its peer id in handshakes and announces.
@@ -146,7 +145,21 @@ impl std::fmt::Debug for Completion {
 /// one. Kept as [`TrackerIds`] is; the session the torrent is added to takes
 /// it, and a run that is a start forgets it.
 #[derive(Clone, Default)]
-pub struct Announcing(Arc<Mutex<Option<Handed>>>);
+pub struct Announcing(Arc<Mutex<History>>);
+
+#[derive(Default)]
+struct History {
+    handed: Option<Handed>,
+    closing: HashMap<(Id20, Url), Arc<SocketExit>>,
+}
+
+/// A move waits for its own stop write or, on failure, the old stream's
+/// destruction. A started reply can arrive after the handover snapshot.
+#[derive(Default)]
+pub(crate) struct SocketExit {
+    pub done: tokio_util::sync::CancellationToken,
+    pub started: AtomicBool,
+}
 
 /// The trackers that answered `started` under each hash, over each leg,
 /// with the corrupt and redundant bytes the torrent had counted when it was
@@ -165,10 +178,38 @@ struct Handed {
 }
 
 impl Announcing {
+    pub(crate) fn closing_sockets(
+        &self,
+        sockets: impl Iterator<Item = ((Id20, Url), Arc<SocketExit>)>,
+    ) {
+        let mut state = self.0.lock();
+        state.closing.retain(|_, exit| !exit.done.is_cancelled());
+        state.closing.extend(sockets);
+    }
+
+    pub(crate) async fn wait_for_socket(&self, hash: Id20, url: &Url) -> bool {
+        let key = (hash, url.clone());
+        loop {
+            let done = {
+                let mut state = self.0.lock();
+                let Some(exit) = state.closing.get(&key) else {
+                    return false;
+                };
+                if exit.done.is_cancelled() {
+                    let started = state.handed.is_some() && exit.started.load(Ordering::Acquire);
+                    state.closing.remove(&key);
+                    return started;
+                }
+                exit.done.clone()
+            };
+            done.cancelled().await;
+        }
+    }
+
     /// A route move takes the torrent from its session: its announces
     /// counted from `from`, and `started` answered `started`.
     pub(crate) fn hand_over(&self, from: TorrentTotals, started: Started) {
-        *self.0.lock() = Some(Handed {
+        self.0.lock().handed = Some(Handed {
             from: Some(from),
             started,
         });
@@ -177,20 +218,20 @@ impl Announcing {
     /// The torrent left its session by any other way than a move, or joins
     /// the next one paused: its next announces are a start.
     pub(crate) fn forget(&self) {
-        *self.0.lock() = None;
+        self.0.lock().handed = None;
     }
 
     /// What the announces of the session taking the torrent count from,
     /// if a move handed it over.
     pub(crate) fn take_from(&self) -> Option<TorrentTotals> {
-        self.0.lock().as_mut().and_then(|h| h.from.take())
+        self.0.lock().handed.as_mut().and_then(|h| h.from.take())
     }
 
     /// The trackers that answered `started` under `info_hash` before the
     /// move, over each leg, taken by the announces that go on under it.
     pub(crate) fn take_started(&self, info_hash: Id20) -> HashMap<(Url, Leg), (u64, u64)> {
         let mut handed = self.0.lock();
-        let Some(handed) = handed.as_mut() else {
+        let Some(handed) = handed.handed.as_mut() else {
             return HashMap::new();
         };
         let mut taken = HashMap::new();
@@ -216,7 +257,7 @@ impl Eq for Announcing {}
 impl std::fmt::Debug for Announcing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Announcing")
-            .field(&self.0.lock().as_ref().map(|h| h.started.len()))
+            .field(&self.0.lock().handed.as_ref().map(|h| h.started.len()))
             .finish()
     }
 }

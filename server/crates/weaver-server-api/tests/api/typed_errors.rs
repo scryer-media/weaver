@@ -168,8 +168,13 @@ async fn another_torrent_port_while_it_is_pinned_is_env_pinned() {
     );
     let torrent = h.config.read().await.torrent.clone();
     assert_eq!(torrent.base_port, 51_413);
-    assert_eq!(torrent.max_active_downloads, 3);
-    assert_eq!(h.db.load_config().unwrap().torrent.max_active_downloads, 3);
+    let default =
+        weaver_server_core::settings::TorrentLimit::Count(std::num::NonZeroU32::new(20).unwrap());
+    assert_eq!(torrent.max_active_downloads, default);
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.max_active_downloads,
+        default
+    );
 }
 
 #[tokio::test]

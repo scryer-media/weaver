@@ -5,7 +5,7 @@ use std::env;
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::hardware_profile::{HardwareProfile, ProfileTuning};
+use crate::runtime::hardware_profile::{HardwareProfile, ProfileTuning, Reservations};
 use crate::runtime::system_profile::{FilesystemType, StorageClass, SystemProfile};
 
 // IOPS threshold for "fast" storage (SSD/NVMe). Above this, disk is not the
@@ -40,14 +40,20 @@ impl RuntimeTuner {
     // Create with initial parameters derived from system profile.
     // `total_connections` is the sum of all configured server connections —
     // the tuner will never exceed this since the pool can't open more.
-    pub fn new(profile: SystemProfile) -> Self {
-        Self::with_connection_limit(profile, usize::MAX)
+    pub fn new(profile: SystemProfile, webrtc: bool) -> Self {
+        Self::with_connection_limit(profile, usize::MAX, webrtc)
     }
 
     // Create with an explicit connection limit (from config), under the
-    // profile this machine is recommended.
-    pub fn with_connection_limit(profile: SystemProfile, total_connections: usize) -> Self {
-        let tuning = HardwareProfile::recommended(&profile).tuning(&profile);
+    // profile this machine is recommended, counting WebRTC's memory when
+    // `webrtc` is on.
+    pub fn with_connection_limit(
+        profile: SystemProfile,
+        total_connections: usize,
+        webrtc: bool,
+    ) -> Self {
+        let tuning =
+            HardwareProfile::recommended(&profile).tuning(&profile, Reservations::webrtc(webrtc));
         Self::with_profile_tuning(profile, total_connections, tuning)
     }
 

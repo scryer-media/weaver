@@ -2623,6 +2623,12 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.advanced": "Avanceret",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Opret forbindelse til WebTorrent-peers via WebSocket-trackere.",
+  "next.torrents.stunServer": "STUN-server",
+  "next.torrents.stunServerHelp":
+    "Angiv vært:port eller lad feltet være tomt for at slå STUN fra. Serveren kan se rutens offentlige IP-adresse.",
   "next.torrents.preferDownloading": "Foretræk under download",
   "next.torrents.preferSeeding": "Foretræk under seeding",
   "next.torrents.connectionsLimit": "Globale forbindelser",
@@ -2960,6 +2966,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrent.trackerUrl": "Tracker-URL",
   "next.torrent.trackerSource": "Kilde",
   "next.torrent.trackerStatus": "Status",
+  "next.torrent.trackerInterval": "Interval",
   "next.torrent.trackerLeeches": "Leechere",
   "next.torrent.trackerMessage": "Besked",
   "next.torrent.reannounce": "Genannoncér",

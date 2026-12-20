@@ -36,6 +36,7 @@ members = [
     "engines/weaver-graph",
     "engines/weaver-objects",
     "engines/weaver-torrent",
+    "engines/weaver-webrtc",
     "engines/weaver-utp",
     "engines/weaver-dnssec",
     "engines/weaver-i2p-proto",
@@ -94,6 +95,7 @@ quick-xml = { version = "0.42", default-features = false }
 bitvec = { version = "1.1", default-features = false, features = ["std"] }
 # The torrent session.
 weaver-torrent = { path = "engines/weaver-torrent" }
+weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 anyhow = "1"
@@ -257,7 +259,7 @@ par3-rs = { version = "0.9.3", default-features = false }
 # 0.16.9 verifies RAR5 BLAKE2sp with wider vector rotates on AVX-512VL and
 # SVE2. 0.16.11 shares reedsolomon-rs 0.6 with par2-rs and par3-rs, so the
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
-unrar-rs = { version = "0.16.13", default-features = false, features = ["crypto-aws-lc"] }
+unrar-rs = { version = "0.16.14", default-features = false, features = ["crypto-aws-lc"] }
 
 [profile.dev]
 debug = 0

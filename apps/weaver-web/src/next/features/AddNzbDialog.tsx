@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { submissionStatusCanForceRetry } from "@/next/features/duplicates/duplicate-presentation";
 import {
+  entryName,
   useUploadNzb,
   type UploadNzbEntry,
 } from "@/next/features/upload/use-upload-nzb";
@@ -48,7 +49,22 @@ function uploadExtensions(extension: string): string[] {
   ];
 }
 
-const NZB_FILE_EXTENSIONS = uploadExtensions(".nzb");
+// Archives the daemon opens to stage each NZB inside on its own.
+const NZB_ARCHIVE_EXTENSIONS = [
+  ".zip",
+  ".tar",
+  ".tar.gz",
+  ".tgz",
+  ".tar.bz2",
+  ".tbz2",
+  ".tar.xz",
+  ".txz",
+  ".7z",
+];
+const NZB_FILE_EXTENSIONS = [
+  ...uploadExtensions(".nzb"),
+  ...NZB_ARCHIVE_EXTENSIONS,
+];
 const ADD_FILE_EXTENSIONS = [
   ...NZB_FILE_EXTENSIONS,
   ...uploadExtensions(".torrent"),
@@ -285,14 +301,16 @@ export function AddNzbDialog({
               {upload.entries.map((entry) => (
                 <div
                   key={entry.localId}
+                  data-testid={torrentIds.addEntry(entryName(entry))}
+                  data-state={entry.status}
                   className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-hairline px-4 sm:px-6 py-3"
                 >
                   <div className="flex min-w-0 flex-[1_1_260px] flex-col gap-1">
                     <span
-                      title={entry.file.name}
+                      title={entryName(entry)}
                       className="truncate text-[13px] text-wv-fg"
                     >
-                      {entry.displayName ?? entry.file.name}
+                      {entry.displayName ?? entryName(entry)}
                     </span>
                     {entry.error === undefined ? null : (
                       <span className="text-[11.5px] text-wv-error-text">
@@ -309,7 +327,9 @@ export function AddNzbDialog({
                     )}
                   </span>
                   <span className="w-[72px] flex-none text-right font-wv-mono text-[11.5px] text-wv-muted">
-                    {formatSize(entry.file.size)}
+                    {entry.archiveId === undefined
+                      ? formatSize(entry.file.size)
+                      : null}
                   </span>
                   <button
                     type="button"
@@ -428,9 +448,9 @@ export function AddNzbDialog({
                 <span
                   key={entry.localId}
                   className="truncate"
-                  title={entry.file.name}
+                  title={entryName(entry)}
                 >
-                  {entry.displayName ?? entry.file.name}
+                  {entry.displayName ?? entryName(entry)}
                 </span>
               ))}
               {blocked.length > 6 ? (
@@ -528,6 +548,8 @@ function PhoneAddBody({
             return (
               <div
                 key={entry.localId}
+                data-testid={torrentIds.addEntry(entryName(entry))}
+                data-state={entry.status}
                 className="flex min-h-[64px] items-center gap-3 py-2 pr-1 pl-4"
               >
                 <Icon
@@ -537,13 +559,18 @@ function PhoneAddBody({
                 />
                 <div className="flex min-w-0 flex-1 flex-col gap-[2px]">
                   <span
-                    title={entry.file.name}
+                    title={entryName(entry)}
                     className="font-wv-mono text-[14px] leading-5 font-medium text-wv-fg [overflow-wrap:anywhere]"
                   >
-                    {entry.displayName ?? entry.file.name}
+                    {entry.displayName ?? entryName(entry)}
                   </span>
                   <span className="font-wv-mono text-[12.5px] leading-[18px] text-wv-muted">
-                    {[entry.kind ?? null, formatSize(entry.file.size)]
+                    {[
+                      entry.kind ?? null,
+                      entry.archiveId === undefined
+                        ? formatSize(entry.file.size)
+                        : null,
+                    ]
                       .filter((part) => part !== null)
                       .join(" · ")}
                     {entry.status === "staged" && !blocked ? null : (

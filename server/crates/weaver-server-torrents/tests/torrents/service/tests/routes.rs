@@ -178,6 +178,7 @@ async fn a_torrent_url_is_asked_for_as_the_client_its_rule_names() {
             client: Some(Client::QBittorrent),
             torrent_route: false,
             dht: None,
+            webrtc: None,
             pex: None,
             lsd: None,
             encryption: None,
@@ -542,6 +543,7 @@ async fn url_route(category: Option<&str>, matched: bool) {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1734,6 +1736,7 @@ async fn a_tracker_rules_route_carries_its_torrents_ahead_of_their_categorys() {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1780,6 +1783,7 @@ async fn a_tracker_rules_route_carries_its_torrents_ahead_of_their_categorys() {
             &TrackerRule {
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1924,6 +1928,31 @@ async fn add_plain(service: &TorrentService, name: &str, seed: u8) -> JobId {
         .add_opened(request(AddSource::Metainfo(plain(name, seed))))
         .await
         .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pool_move_releases_the_live_list_before_writing_pins() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let jobs = [
+        add_plain(&rig.service, "first", 1).await,
+        add_plain(&rig.service, "second", 2).await,
+    ];
+    rig.routes.route_pool(TorrentScope::Default, POOL, &[2, 1]);
+    let (reached, at) = tokio::sync::oneshot::channel();
+    let (go_on, released) = tokio::sync::oneshot::channel();
+    rig.service.inner.holds.route_pins.set(reached, released);
+    let service = rig.service.clone();
+    let pass = tokio::spawn(async move { service.follow_routes().await });
+    at.await.unwrap();
+    assert!(
+        rig.service.inner.live.try_lock().is_ok(),
+        "pin persistence holds the live list"
+    );
+    go_on.send(()).unwrap();
+    pass.await.unwrap();
+    assert_eq!(pins(&rig.service, &rig.db, &jobs).await, [Some(1), Some(2)]);
+    rig.service.stop().await;
 }
 
 // Torrents on a pool route go to the member with the fewest, the lowest id
@@ -2429,6 +2458,45 @@ async fn stored_pins(service: &TorrentService, db: &Database, jobs: &[JobId]) ->
             pin
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_route_write_keeps_i2p_and_retries_the_mark() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job = add_plain(&rig.service, "pinned", 7).await;
+    let first = handle_of(&rig.service, job).await;
+    first.replace_trackers(vec![vec![weaver_torrent::tracker::Tracker::operator(
+        weaver_torrent::Url::parse("http://tracker.i2p/announce").unwrap(),
+    )]]);
+    first.replace_trackers(Vec::new());
+    assert!(first.is_i2p());
+
+    let execute = |sql: &'static str| {
+        let store = rig.db.datastore();
+        rig.db
+            .run_sql_blocking(async move {
+                SqlRuntime::execute(store.write_exec(), sql, &[]).await?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    execute(
+        "CREATE TRIGGER reject_mark BEFORE UPDATE OF i2p ON torrents BEGIN SELECT RAISE(ABORT, 'retry'); END",
+    );
+    rig.routes.route(TorrentScope::Default, 9);
+    rig.service.follow_routes().await;
+    let moved = handle_of(&rig.service, job).await;
+    assert!(!Arc::ptr_eq(&first, &moved));
+    assert!(moved.is_i2p());
+    assert!(!rig.db.get_torrent(job).unwrap().unwrap().i2p);
+
+    execute("DROP TRIGGER reject_mark");
+    rig.service.follow_routes().await;
+    assert!(rig.db.get_torrent(job).unwrap().unwrap().i2p);
+    assert!(Arc::ptr_eq(&moved, &handle_of(&rig.service, job).await));
+    rig.service.stop().await;
 }
 
 // A torrent on I2P moved to another route stays on I2P there, with the

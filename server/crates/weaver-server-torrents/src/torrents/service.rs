@@ -35,7 +35,7 @@ use crate::settings::{Client, Config, Leaf, TorrentEncryption, TransportRule};
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Heard as IntakeHeard;
 use crate::torrents::layout::PieceLayout;
-use crate::torrents::metrics::{Counters, Published, SessionSeries, TorrentMetrics};
+use crate::torrents::metrics::{Counters, Published, TorrentMetrics};
 use crate::torrents::rate::limit_kind;
 use crate::torrents::sessions::{
     NetworkRoutes, RouteKey, SessionEnv, SessionError, Sessions, encryption_policy,
@@ -97,7 +97,7 @@ pub(in crate::torrents) use retire::{delete_written, deletion, listed_files};
 pub use settings::{
     Categories, DHT, ENCRYPTION, Field, INACTIVE_GOAL, LSD, PEX, Presence, RATIO_GOAL, SCOPE,
     SEED_TIME_COUNTING, SEED_TIME_GOAL, SEEDING_ACTION, ScheduleSeeding, SeedingLevels,
-    TorrentSettings, UNPACK, UPLOAD_CAP, WindDown,
+    TorrentSettings, UNPACK, UPLOAD_CAP, WEBRTC, WindDown,
 };
 pub use tick::TorrentRoute;
 pub use views::{
@@ -161,6 +161,7 @@ pub const CHECKPOINT_PIECES: u32 = 16;
 struct PeerTerms {
     client: Client,
     disable_dht: bool,
+    disable_webrtc: bool,
     disable_pex: bool,
     disable_lsd: bool,
     encryption: Option<TorrentEncryption>,
@@ -179,6 +180,7 @@ impl PeerTerms {
         Self {
             client: rule.and_then(|rule| rule.client).unwrap_or_default(),
             disable_dht: off(&DHT),
+            disable_webrtc: off(&WEBRTC),
             disable_pex: off(&PEX),
             disable_lsd: off(&LSD),
             encryption: settings.levels(&ENCRYPTION, None, None, rule).resolve(),
@@ -196,6 +198,7 @@ impl PeerTerms {
     // `options` under these terms.
     fn apply(self, options: &mut AddTorrentOptions) {
         options.disable_dht = self.disable_dht;
+        options.disable_webrtc = self.disable_webrtc;
         options.disable_pex = self.disable_pex;
         options.disable_lsd = self.disable_lsd;
         options.peer_opts = (self.encryption.is_some() || self.dial_orders.is_some()).then(|| {
@@ -394,7 +397,8 @@ impl TorrentService {
         crashed: weaver_server_base::runtime::panic_trap::CrashMarks,
     ) -> Result<Self, String> {
         let routes = NetworkRoutes::new(Arc::clone(proxies), ROUTE_TIMEOUT);
-        let sessions = Sessions::new(Arc::new(routes), SessionEnv::of(config), db.clone());
+        let mut sessions = Sessions::new(Arc::new(routes), SessionEnv::of(config), db.clone());
+        sessions.webrtc_plan = Some(pipeline.tuner.profile_tuning().memory_plan.webrtc);
         // An e2e run may move the wall clock on by an offset; otherwise the
         // system clock.
         let clock: Arc<dyn Clock> = match weaver_server_base::e2e_clock::torrent_clock() {
@@ -1011,10 +1015,6 @@ pub struct Inner {
     // them: a publish of some torrents puts theirs in place. Held while the
     // published torrents are written.
     published_at: Mutex<HashMap<JobId, usize>>,
-    // Each route's session as last read. The tick reads them, and turning
-    // torrents on or off, under the sessions' lock each takes anyway: a
-    // publish from an action never waits on a session that is opening.
-    sessions_read: Mutex<Vec<SessionSeries>>,
     pub counters: Counters,
     // The place in the download queue the next torrent added takes: past
     // every one kept (libtorrent puts a new torrent last in the queue).
@@ -1158,7 +1158,6 @@ impl TorrentService {
                 releases: Default::default(),
                 published: watch::channel(Arc::default()).0,
                 published_at: Mutex::default(),
-                sessions_read: Mutex::default(),
                 counters: Counters::default(),
                 next_queue_position: AtomicI64::new(0),
                 // An empty queue: every slot free.
@@ -1938,6 +1937,8 @@ pub struct Holds {
     pub tracker_commit: Hold,
     // A batch pause or resume, its torrents claimed, before its write.
     pub intents: Hold,
+    // A change of pool membership, immediately before persistence.
+    pub route_pins: Hold,
     // A move of placed files that will check the torrent again, once the
     // move is over and before any piece is forgotten.
     pub move_check: Hold,

@@ -5,8 +5,9 @@ import fs from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./helpers";
 import { operationResponse } from "./support/graphql-operations";
+import { cancelArchiveJobs } from "./support/setup/archive-jobs";
 import { confirmDialog, saveSettings, tableRow } from "./support/settings-locators";
-import { settingsIds, testIds } from "./support/testids";
+import { settingsIds, testIds, torrentIds } from "./support/testids";
 
 const field = testIds.field;
 
@@ -224,4 +225,55 @@ test("RSS feed CRUD and classified sync errors are visible behavior", async ({ c
   await expect(feedRow.getByTestId(settingsIds.rssFeedState)).toHaveText(feedError);
 
   await removeFeed(page, feedName);
+});
+
+// Built by the harness before the run: one archive of each type the Add
+// dialog opens, each holding NZBs (one in a folder) beside loose files.
+const archiveFixturesRoot = "/work/fixtures/nzb-archives";
+type ArchiveFixture = { archive: string; nzbs: string[]; loose: string[] };
+
+test("the Add dialog lists the NZBs inside zip, tar and 7z archives and adds each as its own job", async ({ cleanPage: page, request }) => {
+  const { archives } = JSON.parse(fs.readFileSync(`${archiveFixturesRoot}/manifest.json`, "utf8")) as { archives: ArchiveFixture[] };
+  const nzbCount = archives.reduce((sum, fixture) => sum + fixture.nzbs.length, 0);
+  await page.goto("/");
+  await page.getByTestId(torrentIds.addOpen).click();
+  const dialog = page.getByTestId(testIds.dialog("add"));
+  const chooser = page.waitForEvent("filechooser");
+  await dialog.getByTestId(torrentIds.addDrop).click();
+  await (await chooser).setFiles(archives.map((fixture) => `${archiveFixturesRoot}/${fixture.archive}`));
+
+  // Every NZB in every archive is a staged row of its own; the archives and
+  // the files beside the NZBs are not rows.
+  for (const fixture of archives) {
+    for (const nzb of fixture.nzbs) {
+      await expect(dialog.getByTestId(torrentIds.addEntry(nzb)), `${nzb} from ${fixture.archive} should be staged`)
+        .toHaveAttribute("data-state", "staged");
+    }
+  }
+  for (const fixture of archives) {
+    await expect(dialog.getByTestId(torrentIds.addEntry(fixture.archive)), `${fixture.archive} should not be a row`).toHaveCount(0);
+    for (const loose of fixture.loose) {
+      await expect(dialog.getByTestId(torrentIds.addEntry(loose)), `${loose} from ${fixture.archive} should not be a row`).toHaveCount(0);
+    }
+  }
+
+  // Added paused: no server holds their articles.
+  const paused = dialog.getByTestId(torrentIds.addPaused);
+  await paused.click();
+  await expect(paused).toHaveAttribute("aria-checked", "true");
+  const submitted = operationResponse(page, "SubmitStagedNzbs");
+  await dialog.getByTestId(torrentIds.addSubmit).click();
+  const answer = (await (await submitted).json()) as {
+    data: { submitStagedNzbs: { acceptedCount: number; results: Array<{ accepted: boolean; item: { id: number } | null }> } };
+  };
+  await expect(dialog).toBeHidden();
+
+  // Secondary evidence: one accepted job per NZB, which the test then cancels.
+  const ids = answer.data.submitStagedNzbs.results.flatMap((result) => (result.item ? [result.item.id] : []));
+  try {
+    expect(answer.data.submitStagedNzbs.acceptedCount, JSON.stringify(answer)).toBe(nzbCount);
+    expect(ids, JSON.stringify(answer)).toHaveLength(nzbCount);
+  } finally {
+    await cancelArchiveJobs(request, ids);
+  }
 });

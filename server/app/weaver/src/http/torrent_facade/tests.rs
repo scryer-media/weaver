@@ -1805,6 +1805,7 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -3106,16 +3107,38 @@ async fn a_control_key_moves_only_under_the_save_folders() {
 }
 
 #[tokio::test]
+async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
+    let rig = rig().await;
+    with_control_key(&rig);
+    let form = format!(
+        "json={}",
+        url_encode(r#"{"webtorrent_stun_server":"relay.example:3478"}"#)
+    );
+    let reply = rig
+        .post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    for key in [READER, CONTROLLER, ADMIN] {
+        let reply = rig
+            .send(
+                Request::get("/api/v2/app/preferences")
+                    .header("x-api-key", key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(reply.json()["webtorrent_stun_server"], "relay.example:3478");
+    }
+}
+
+#[tokio::test]
 async fn preferences_read_and_apply_the_mapped_keys() {
     let rig = rig().await;
     let before = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(before["temp_path_enabled"], false);
     assert_eq!(before["dl_limit"], 0);
     assert_eq!(before["encryption"], 0);
-    assert_eq!(
-        before["max_active_downloads"],
-        TorrentConfig::default().max_active_downloads
-    );
+    assert_eq!(before["max_active_downloads"], 20);
     assert_eq!(
         before["max_connec_per_torrent"],
         TorrentConfig::default().max_peers_total
@@ -3129,6 +3152,11 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         before["dht_bootstrap_nodes"],
         "dht.transmissionbt.com:6881,dht.libtorrent.org:25401"
     );
+    assert_eq!(
+        before["webtorrent_stun_server"],
+        "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+    );
+    assert!(before.get("webrtc").is_none());
     assert_eq!(before["ip_filter_enabled"], false);
     assert_eq!(before["ip_filter_path"], "");
     assert_eq!(before["stop_tracker_timeout"], 5);
@@ -3150,7 +3178,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(after["max_active_downloads"], 7);
     assert_eq!(after["listen_port"], before["listen_port"]);
 
-    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
+    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
     assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
     let after = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(
@@ -3173,6 +3201,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     );
     assert_eq!(after["enable_multi_connections_from_same_ip"], true);
     assert_eq!(after["dht_bootstrap_nodes"], "router.example:6881");
+    assert_eq!(after["webtorrent_stun_server"], "stun.example:3478");
     assert_eq!(after["ip_filter_enabled"], true);
     assert_eq!(after["ip_filter_path"], "/var/lib/weaver/level1.p2p");
     let saved = rig.config.read().await.torrent.clone();
@@ -3222,25 +3251,45 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         assert_eq!(rig.config.read().await.torrent.transports, before);
     }
 
-    // qBittorrent's zero or less is no limit for connections and upload
+    // Zero or less is no limit for active downloads, connections and upload
     // slots, and a negative stop tracker timeout is none.
-    let json = r#"{"max_connec":-1,"max_uploads":0,"stop_tracker_timeout":-1}"#;
-    assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
-    let after = rig.get("/api/v2/app/preferences").await.json();
-    assert_eq!(after["max_connec"], -1);
-    assert_eq!(after["max_uploads"], -1);
-    assert_eq!(after["stop_tracker_timeout"], 0);
+    for downloads in [0, -1] {
+        rig.config.write().await.torrent.max_active_downloads =
+            TorrentLimit::Count(std::num::NonZeroU32::new(2).unwrap());
+        let json = format!(
+            r#"{{"max_active_downloads":{downloads},"max_connec":-1,"max_uploads":0,"stop_tracker_timeout":-1}}"#
+        );
+        assert_eq!(rig.set_preferences(&json).await, StatusCode::OK);
+        let after = rig.get("/api/v2/app/preferences").await.json();
+        assert_eq!(after["max_active_downloads"], -1);
+        assert_eq!(after["max_connec"], -1);
+        assert_eq!(after["max_uploads"], -1);
+        assert_eq!(after["stop_tracker_timeout"], 0);
+        let saved = rig.config.read().await.torrent.clone();
+        assert_eq!(saved.max_active_downloads, TorrentLimit::Unlimited);
+        assert_eq!(saved.connections_limit, TorrentLimit::Unlimited);
+        assert_eq!(saved.unchoke_slots_limit, TorrentLimit::Unlimited);
+    }
     let saved = rig.config.read().await.torrent.clone();
-    assert_eq!(saved.connections_limit, TorrentLimit::Unlimited);
-    assert_eq!(saved.unchoke_slots_limit, TorrentLimit::Unlimited);
+
+    for invalid in [
+        r#"{"webtorrent_stun_server":42}"#,
+        r#"{"webtorrent_stun_server":"stun://host:3478"}"#,
+    ] {
+        assert_eq!(rig.set_preferences(invalid).await, StatusCode::BAD_REQUEST);
+        assert_eq!(rig.config.read().await.torrent, saved);
+    }
+    assert_eq!(
+        rig.set_preferences(r#"{"webtorrent_stun_server":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert!(rig.config.read().await.torrent.stun_server.is_empty());
+    let saved = rig.config.read().await.torrent.clone();
 
     // Every other count is one at least, and a request with one that is not
     // takes nothing.
-    for key in [
-        "max_active_downloads",
-        "max_connec_per_torrent",
-        "connection_speed",
-    ] {
+    for key in ["max_connec_per_torrent", "connection_speed"] {
         for value in [0, -1] {
             let json = format!(r#"{{"{key}":{value},"dl_limit":4096,"max_uploads":3}}"#);
             assert_eq!(
@@ -6673,6 +6722,78 @@ async fn every_torrent_stopped_or_started_here_ends_a_timed_pause() {
             "{path}"
         );
     }
+}
+
+#[tokio::test]
+async fn preferences_and_bans_rollback_combined_preferences_on_failure() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let rig = rig().await;
+    let before = rig.db.load_config().unwrap();
+    let config = rig.config.read().await.clone();
+    let store = rig.db.datastore();
+    SqlRuntime::run_in_transaction(&store, "test.reject_share_limit", |tx| {
+        Box::pin(async move {
+            tx.execute(
+                "CREATE TRIGGER reject_share_limit BEFORE INSERT ON settings
+                 WHEN NEW.key LIKE 'seeding.%'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                &[],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    let status = rig
+        .set_preferences(r#"{"webtorrent_stun_server":"","max_ratio":1.5,"dl_limit":6789}"#)
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let disk = rig.db.load_config().unwrap();
+    assert_eq!(disk.torrent, before.torrent);
+    assert_eq!(disk.bandwidth, before.bandwidth);
+    assert_eq!(disk.seeding, before.seeding);
+    let live = rig.config.read().await;
+    assert_eq!(live.torrent, config.torrent);
+    assert_eq!(live.bandwidth, config.bandwidth);
+    assert_eq!(live.seeding, config.seeding);
+}
+
+#[tokio::test]
+async fn preferences_and_bans_keep_config_readable_while_persisting() {
+    let rig = rig().await;
+    // Hold the same mutation guard GraphQL holds between its commit and publication.
+    let updating = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+        .lock()
+        .await;
+    let snapshot = rig.config.read().await;
+    let mut changed = snapshot.torrent.clone();
+    changed.webrtc = !changed.webrtc;
+    rig.db.save_torrent_config(&changed).unwrap();
+    let ips = ["192.0.2.10".parse().unwrap()];
+    let mut banning = std::pin::pin!(ban_session_wide(&rig.context, &ips));
+    std::future::poll_fn(|cx| {
+        assert!(banning.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(
+        rig.config.try_read().is_ok(),
+        "queued a write before saving"
+    );
+    drop(snapshot);
+    rig.config.write().await.torrent = changed.clone();
+    drop(updating);
+    banning.await.unwrap();
+    assert_eq!(
+        rig.set_preferences(r#"{"webtorrent_stun_server":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    let disk = rig.db.load_config().unwrap().torrent;
+    assert_eq!(disk.webrtc, changed.webrtc);
+    assert!(disk.banned_ips.contains(&ips[0].to_string()));
+    assert!(disk.stun_server.is_empty());
+    assert_eq!(rig.config.read().await.torrent.banned_ips, disk.banned_ips);
 }
 
 // The global share limits are written as qBittorrent's `setPreferences`

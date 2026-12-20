@@ -61,7 +61,10 @@ pub(crate) async fn run(
     let runtime_handle = tokio::runtime::Handle::current();
     let proxy_policy = std::sync::Arc::clone(&server_transfer_policy);
     let allowance = weaver_server_core::HardwareProfile::resolve(config.hardware_profile, &profile)
-        .tuning(&profile)
+        .tuning(
+            &profile,
+            weaver_server_core::Reservations::webrtc(config.torrent.webrtc),
+        )
         .i2p;
     let proxies = tokio::task::spawn_blocking(move || {
         weaver_server_core::proxies::ProxyRuntime::with_limits(

@@ -31,11 +31,11 @@ use crate::jobs::types::{
 };
 use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
 use weaver_server_core::ingest::{
-    FetchedNzb, Kind, ORIGINAL_TITLE_METADATA_KEY, SubmissionDuplicateOutcome, SubmissionOptions,
-    SubmitNzbError, SubmittedJob, classify, fetch_nzb_from_url, materialize_semantic_promotion,
-    normalize_archive_password_candidate, submit_nzb_bytes_with_options,
-    submit_staged_nzb_zstd_with_options, submit_staged_prepared_nzb_with_options,
-    submit_uploaded_nzb_reader_with_options,
+    ArchiveReadError, FetchedNzb, Kind, ORIGINAL_TITLE_METADATA_KEY, SubmissionDuplicateOutcome,
+    SubmissionOptions, SubmitNzbError, SubmittedJob, classify, fetch_nzb_from_url,
+    is_nzb_archive_name, materialize_semantic_promotion, normalize_archive_password_candidate,
+    read_nzbs_from_archive, submit_nzb_bytes_with_options, submit_staged_nzb_zstd_with_options,
+    submit_staged_prepared_nzb_with_options, submit_uploaded_nzb_reader_with_options,
 };
 use weaver_server_core::jobs::Protocol;
 use weaver_server_core::jobs::class::{AddRefusal, RefusalReason, Submission};
@@ -223,6 +223,21 @@ impl JobsMutation {
                 ));
             }
         };
+        let upload_name = filename
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| upload.filename.clone());
+        if is_nzb_archive_name(&upload_name) {
+            let scan_before_parse = scan_before_parse(ctx).await?;
+            return Ok(stage_nzb_archive(
+                manager,
+                caller_identity,
+                upload_name,
+                upload,
+                scan_before_parse,
+            )
+            .await);
+        }
         // A torrent is not staged: it is added whole, through `submit`. While
         // torrents take no new ones it is refused here, for every client, so
         // its row says so before anything is submitted.
@@ -248,31 +263,7 @@ impl JobsMutation {
             });
         }
 
-        let db = ctx.data::<Database>()?.clone();
-        let scan_before_parse =
-            spawn_blocking_with(
-                move || {
-                    let settings = db.post_processing_settings()?;
-                    Ok::<_, weaver_server_core::StateError>(
-                settings.execution_enabled
-                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
-                    && weaver_server_core::post_processing::listing::list_scripts(
-                        &db.post_processing_script_directory()?,
-                    )
-                    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
-                    .scripts
-                    .iter()
-                    .any(|script| {
-                        script
-                            .manifest
-                            .kinds()
-                            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
-                    }),
-            )
-                },
-                state_error,
-            )
-            .await?;
+        let scan_before_parse = scan_before_parse(ctx).await?;
         match manager
             .stage_upload(caller_identity, upload, input.filename, scan_before_parse)
             .await
@@ -286,6 +277,7 @@ impl JobsMutation {
                 total_files: staged.total_files,
                 total_bytes: staged.total_bytes,
                 error: None,
+                members: Vec::new(),
             }),
             Err(error) => Ok(rejected_stage_upload_result(filename, error.to_string())),
         }
@@ -1407,6 +1399,109 @@ fn magnet_within_bound(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+// Whether a staged NZB is kept unparsed until submit, because a scan script
+// chooses what it becomes.
+async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
+    let db = ctx.data::<Database>()?.clone();
+    spawn_blocking_with(
+        move || {
+            let settings = db.post_processing_settings()?;
+            Ok::<_, weaver_server_core::StateError>(
+                settings.execution_enabled
+                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
+                    && weaver_server_core::post_processing::listing::list_scripts(
+                        &db.post_processing_script_directory()?,
+                    )
+                    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
+                    .scripts
+                    .iter()
+                    .any(|script| {
+                        script
+                            .manifest
+                            .kinds()
+                            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
+                    }),
+            )
+        },
+        state_error,
+    )
+    .await
+}
+
+// Stages each NZB a zip, tar or 7z upload holds on its own, read under the
+// watch folder's archive bounds. A member that cannot be staged, and a
+// problem reading the archive, are rows of their own.
+async fn stage_nzb_archive(
+    manager: &StagedUploadManager,
+    owner: CallerIdentity,
+    archive_name: String,
+    upload: UploadValue,
+    scan_before_parse: bool,
+) -> StagedNzbUploadResult {
+    let read_name = archive_name.clone();
+    let content = upload.content;
+    let read = tokio::task::spawn_blocking(move || {
+        read_nzbs_from_archive(&read_name, std::io::Cursor::new(content))
+    })
+    .await;
+    let output = match read {
+        Ok(Ok(output)) => output,
+        Ok(Err(ArchiveReadError::Permanent(reason) | ArchiveReadError::Transient(reason))) => {
+            return rejected_stage_upload_result(Some(archive_name), reason);
+        }
+        Err(error) => {
+            return rejected_stage_upload_result(
+                Some(archive_name),
+                format!("archive read failed: {error}"),
+            );
+        }
+    };
+    let mut members = Vec::with_capacity(output.nzbs.len() + output.permanent_errors.len());
+    for nzb in output.nzbs {
+        let member = UploadValue {
+            filename: nzb.filename.clone(),
+            content_type: None,
+            content: nzb.bytes.into(),
+        };
+        members.push(
+            match manager
+                .stage_upload(owner.clone(), member, None, scan_before_parse)
+                .await
+            {
+                Ok(staged) => StagedNzbUploadResult {
+                    kind: SubmissionKind::Nzb,
+                    accepted: true,
+                    staged_upload_id: Some(staged.staged_upload_id),
+                    filename: Some(staged.filename),
+                    display_name: Some(staged.display_name),
+                    total_files: staged.total_files,
+                    total_bytes: staged.total_bytes,
+                    error: None,
+                    members: Vec::new(),
+                },
+                Err(error) => rejected_stage_upload_result(Some(nzb.filename), error.to_string()),
+            },
+        );
+    }
+    members.extend(
+        output
+            .permanent_errors
+            .into_iter()
+            .map(|reason| rejected_stage_upload_result(Some(archive_name.clone()), reason)),
+    );
+    StagedNzbUploadResult {
+        kind: SubmissionKind::Nzb,
+        accepted: members.iter().any(|member| member.accepted),
+        staged_upload_id: None,
+        filename: Some(archive_name.clone()),
+        display_name: Some(archive_name),
+        total_files: None,
+        total_bytes: None,
+        error: None,
+        members,
+    }
+}
+
 fn rejected_stage_upload_result(filename: Option<String>, error: String) -> StagedNzbUploadResult {
     StagedNzbUploadResult {
         kind: SubmissionKind::Nzb,
@@ -1417,6 +1512,7 @@ fn rejected_stage_upload_result(filename: Option<String>, error: String) -> Stag
         total_files: None,
         total_bytes: None,
         error: Some(error),
+        members: Vec::new(),
     }
 }
 

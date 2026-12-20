@@ -2669,6 +2669,12 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.advanced": "Speciális",
   "next.torrents.peerTcp": "TCP",
   "next.torrents.peerUtp": "uTP",
+  "next.torrents.webrtc": "WebRTC",
+  "next.torrents.webrtcHelp":
+    "Csatlakozás a WebTorrent-partnerekhez WebSocket-trackereken keresztül.",
+  "next.torrents.stunServer": "STUN-kiszolgáló",
+  "next.torrents.stunServerHelp":
+    "Adja meg a címet gépnév:port formátumban, vagy hagyja üresen a STUN kikapcsolásához. A kiszolgáló látja az útvonal nyilvános IP-címét.",
   "next.torrents.preferDownloading": "Előnyben letöltés közben",
   "next.torrents.preferSeeding": "Előnyben seedelés közben",
   "next.torrents.connectionsLimit": "Globális kapcsolatok",
@@ -3009,6 +3015,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.trackerUrl": "Tracker URL",
   "next.torrent.trackerSource": "Forrás",
   "next.torrent.trackerStatus": "Állapot",
+  "next.torrent.trackerInterval": "Időköz",
   "next.torrent.trackerLeeches": "Leecherek",
   "next.torrent.trackerMessage": "Üzenet",
   "next.torrent.reannounce": "Újrabejelentés",

@@ -312,14 +312,26 @@ func (r *caseRun) waitJob(ctx context.Context, want ...string) error {
 	})
 }
 
-// waitHold waits until the job shows the hold code.
+// sawHold reports whether the job has shown `code`, or one of its
+// alternatives when it is written "A|B".
+func (r *caseRun) sawHold(code string) bool {
+	for _, alt := range strings.Split(code, "|") {
+		if r.holds[alt] {
+			return true
+		}
+	}
+	return false
+}
+
+// waitHold waits until the job shows the hold code, or one of its
+// alternatives when it is written "A|B".
 func (r *caseRun) waitHold(ctx context.Context, code string) error {
 	return r.waitFor(ctx, fmt.Sprintf("upload %d to show %s", r.jobID, code), func() (bool, string, error) {
 		job, err := r.pollJob(ctx)
 		if err != nil {
 			return false, "", err
 		}
-		if r.holds[code] {
+		if r.sawHold(code) {
 			return true, "", nil
 		}
 		if isSettled(job.Status) {

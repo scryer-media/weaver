@@ -120,6 +120,31 @@ impl I2pMemory {
     }
 }
 
+/// The memory the saved settings reserve beside a profile's own limits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reservations {
+    /// Whether the saved WebRTC setting is on: its memory is counted only
+    /// then.
+    pub webrtc: bool,
+    /// The saved choice for the embedded I2P router.
+    pub i2p: I2pMemory,
+}
+
+impl Reservations {
+    /// WebRTC's memory counted as `on` says, and no embedded router.
+    pub const fn webrtc(on: bool) -> Self {
+        Self {
+            webrtc: on,
+            i2p: I2pMemory::Disabled,
+        }
+    }
+
+    /// The same, with the embedded router's choice `i2p`.
+    pub const fn with_i2p(self, i2p: I2pMemory) -> Self {
+        Self { i2p, ..self }
+    }
+}
+
 // Everything a profile decides, resolved against the machine it runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProfileTuning {
@@ -369,11 +394,24 @@ impl HardwareProfile {
     // The profiles this machine can honour, least demanding first. Efficient
     // has no requirements, so this is never empty.
     pub fn available(probe: &SystemProfile) -> Vec<Self> {
+        Self::available_on(probe, cfg!(target_os = "android"))
+    }
+
+    // A saved or scheduled profile must obey the same policy as the picker.
+    fn allowed_on(self, android: bool) -> bool {
+        !android || self == Self::Efficient
+    }
+
+    fn available_on(probe: &SystemProfile, android: bool) -> Vec<Self> {
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
         TABLE
             .iter()
-            .filter(|row| memory >= row.min_memory_bytes && cores >= row.min_cores)
+            .filter(|row| {
+                row.profile.allowed_on(android)
+                    && memory >= row.min_memory_bytes
+                    && cores >= row.min_cores
+            })
             .map(|row| row.profile)
             .collect()
     }
@@ -396,6 +434,13 @@ impl HardwareProfile {
     // Why this machine cannot offer a profile, phrased for an operator who
     // asked for it anyway. `None` when the profile is available.
     pub fn unmet_requirement(self, probe: &SystemProfile) -> Option<String> {
+        self.requirement_on(probe, cfg!(target_os = "android"))
+    }
+
+    fn requirement_on(self, probe: &SystemProfile, android: bool) -> Option<String> {
+        if !self.allowed_on(android) {
+            return Some("Android always uses the Efficient hardware profile".into());
+        }
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
@@ -429,11 +474,28 @@ impl HardwareProfile {
     // help here: the decoder narrows itself to a couple of workers on that
     // shape whatever it is offered, so the wider counts below are spent only
     // on the archives that can use them.
-    pub fn tuning(self, probe: &SystemProfile) -> ProfileTuning {
-        self.tuning_with_i2p(probe, I2pMemory::Disabled)
+    //
+    // `reservations` is what the saved settings reserve beside the profile's
+    // own limits: WebRTC's memory, counted only while its setting is on and
+    // otherwise left to the other budgets, and the embedded I2P router's
+    // ceiling.
+    pub fn tuning(self, probe: &SystemProfile, reservations: Reservations) -> ProfileTuning {
+        let profile = if self.allowed_on(cfg!(target_os = "android")) {
+            self
+        } else {
+            Self::Efficient
+        };
+        profile.tuning_for_machine(probe, reservations)
     }
 
-    pub fn tuning_with_i2p(self, probe: &SystemProfile, router: I2pMemory) -> ProfileTuning {
+    fn tuning_for_machine(
+        self,
+        probe: &SystemProfile,
+        Reservations {
+            webrtc,
+            i2p: router,
+        }: Reservations,
+    ) -> ProfileTuning {
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
@@ -454,6 +516,7 @@ impl HardwareProfile {
                 holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
                 i2p_bytes: router.bytes(i2p),
             },
+            webrtc,
         );
         // A ceiling below the ask only lowers the router's other limits.
         let i2p = if memory_plan.i2p_bytes < router.bytes(i2p) {

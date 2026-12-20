@@ -98,6 +98,9 @@ pub struct Configuration {
     pub pools: HashMap<u32, ProxyPool>,
     pub policies: HashMap<String, RoutingPolicy>,
     pub warnings: HashMap<(String, usize), String>,
+    // Preserve unrelated DNS and egress warnings when the socket allowance changes.
+    before_budget: HashMap<(String, usize), Option<String>>,
+    webrtc_ports: bool,
     // How the routes share each WireGuard session's bytes.
     pub socket_ledger: HashMap<SessionPath, TunnelSockets>,
     // The saved DNS server lists and profiles.
@@ -107,6 +110,8 @@ impl Configuration {
     fn load(db: &NetDb) -> Result<Self, String> {
         let mut configuration = Self {
             warnings: HashMap::new(),
+            before_budget: HashMap::new(),
+            webrtc_ports: false,
             socket_ledger: HashMap::new(),
             consumer_labels: ProxyRuntime::consumer_labels(db).map_err(|e| e.to_string())?,
             consumers: ProxyRuntime::load_consumers(db)
@@ -286,6 +291,16 @@ impl Configuration {
     // to a full tunnel leaves one, says so with the totals and what usenet
     // is held to.
     pub fn warn_over_budget(&mut self) {
+        for (slot, prior) in self.before_budget.drain() {
+            match prior {
+                Some(text) => {
+                    self.warnings.insert(slot, text);
+                }
+                None => {
+                    self.warnings.remove(&slot);
+                }
+            }
+        }
         let mut over = Vec::new();
         for (slot, path) in self.leg_sessions() {
             let Some(tunnel) = self.socket_ledger.get(&path).filter(|t| t.over_budget()) else {
@@ -294,7 +309,20 @@ impl Configuration {
             over.push((slot, tunnel.over_budget_warning()));
         }
         for (slot, warning) in over {
+            self.before_budget
+                .entry(slot.clone())
+                .or_insert_with(|| self.warnings.get(&slot).cloned());
             self.warn(slot, warning);
+        }
+    }
+
+    fn set_webrtc_ports(&mut self, enabled: bool) {
+        if self.webrtc_ports != enabled {
+            self.webrtc_ports = enabled;
+            for tunnel in self.socket_ledger.values_mut() {
+                tunnel.webrtc = enabled;
+            }
+            self.warn_over_budget();
         }
     }
     pub fn ledger(&self, connections: &HashMap<u32, u16>) -> HashMap<SessionPath, TunnelSockets> {
@@ -316,7 +344,11 @@ impl Configuration {
                 _ => true,
             })
             .collect();
-        socket_ledger(&routes, &self.profiles, &self.pools, connections)
+        let mut ledger = socket_ledger(&routes, &self.profiles, &self.pools, connections);
+        for tunnel in ledger.values_mut() {
+            tunnel.webrtc = self.webrtc_ports;
+        }
+        ledger
     }
     // The bytes a WireGuard session holds its sockets to. A session no
     // route counts on, such as one a probe opens, keeps the reserve and
@@ -1996,10 +2028,34 @@ impl NetworkRuntime {
         config.egresses.insert(egress.id, egress);
         self.apply_configuration(config)
     }
-    pub fn apply_configuration(&self, next: Configuration) -> Result<(), String> {
+    /// Refit live tunnels in place. A change in port allowance never
+    /// revokes a route or opens a new session.
+    pub fn reserve_webrtc_ports(&self, enabled: bool) {
+        let mut config = self.configuration.write().expect("network configuration");
+        if config.webrtc_ports == enabled {
+            return;
+        }
+        config.set_webrtc_ports(enabled);
+        self.rebudget_sessions(&config);
+        for route in self.live_routes() {
+            let key = route.consumer.key();
+            for (position, leg) in route
+                .legs
+                .write()
+                .expect("route legs")
+                .iter_mut()
+                .enumerate()
+            {
+                leg.warning = config.leg_warning(&key, position).cloned();
+            }
+        }
+    }
+
+    pub fn apply_configuration(&self, mut next: Configuration) -> Result<(), String> {
         let bootstrap_dns = builtin_dns(&next.profiles).map_err(|e| e.to_string())?;
         // Route lookups must see configuration and compiled paths from the same reload.
         let mut configuration = self.configuration.write().expect("network configuration");
+        next.set_webrtc_ports(configuration.webrtc_ports);
         let mut staging = Self {
             embedded: self.embedded.clone(),
             router_sockets: self.router_sockets.clone(),

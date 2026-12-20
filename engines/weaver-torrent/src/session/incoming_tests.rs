@@ -555,6 +555,7 @@ fn incoming(
     let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
     let addr: std::net::SocketAddr = addr.parse().unwrap();
     let checked = super::CheckedIncomingConnection {
+        opened_by_peer: true,
         kind: crate::stream_connect::ConnectionKind::Tcp,
         peer: crate::peer_handle::PeerHandle::from(addr),
         reader,
@@ -1694,6 +1695,7 @@ async fn a_fetch_with_its_queue_full_or_ended_refuses_the_next_connection() {
         .unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(super::FETCH_INCOMING_QUEUE);
     let magnet = super::FetchingMagnet {
+        networks: super::Networks::PUBLIC,
         peer_id: super::Id20::new([1; 20]),
         peer_opts: Default::default(),
         incoming: tx,
@@ -1764,6 +1766,7 @@ async fn a_hybrids_known_add_and_its_magnet_today() {
     let magnet = || {
         let (incoming, _) = tokio::sync::mpsc::channel(1);
         Some(Arc::new(super::FetchingMagnet {
+            networks: super::Networks::PUBLIC,
             peer_id: super::Id20::new([1; 20]),
             peer_opts: Default::default(),
             incoming,
@@ -4556,6 +4559,7 @@ async fn a_peer_handed_to_a_fetch_that_let_go_is_refused_by_its_checking_torrent
     let (tx, rx) = tokio::sync::mpsc::channel(super::FETCH_INCOMING_QUEUE);
     drop(rx);
     let magnet = super::FetchingMagnet {
+        networks: super::Networks::PUBLIC,
         peer_id: handle.shared.peer_id,
         peer_opts: Default::default(),
         incoming: tx,

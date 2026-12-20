@@ -124,3 +124,16 @@ Each file's leading comment gives its purpose and a variables example.
   proxies, DNS, RSS, torrents, quota reset, adopting a certificate, global
   settings other than the posting switch. Give the web UI area instead.
   Posting jobs, defaults and profiles are `weaver-posting`.
+
+For WebTorrent peer connections, direct the operator to **Settings →
+Torrents**. WebRTC starts on. It allows WebSocket trackers to introduce
+peers, and the switch there turns it off. A tracker rule can turn it off
+for matching torrents. Private torrents use only their own trackers. I2P
+and SSL torrents do not use WebRTC.
+
+The STUN server learns the route’s public IP address when WebRTC runs.
+The default is `stun.cloudflare.com:3478`, then `stun.l.google.com:19302`,
+then `global.stun.twilio.com:3478`. One server is used at a time, and the
+next only when it fails. Enter up to four `host:port` entries separated by
+commas, or leave the field empty to disable STUN. These settings are outside the
+writes offered by this skill.

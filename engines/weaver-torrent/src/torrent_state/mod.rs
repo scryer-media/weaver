@@ -174,6 +174,7 @@ pub(crate) struct ManagedTorrentOptions {
     pub sequential: AtomicBool,
     /// [`AddTorrentOptions::disable_dht`](crate::AddTorrentOptions::disable_dht).
     pub disable_dht: bool,
+    pub disable_webrtc: bool,
     /// [`AddTorrentOptions::disable_lsd`](crate::AddTorrentOptions::disable_lsd).
     pub disable_lsd: bool,
     /// [`AddTorrentOptions::disable_pex`](crate::AddTorrentOptions::disable_pex).
@@ -618,7 +619,15 @@ impl ManagedTorrent {
     /// The torrent's row of the networks table: what kinds of peer it may
     /// hold, and where it may look for them.
     pub(crate) fn networks(&self) -> crate::session::Networks {
-        crate::session::Networks::of(self.is_private(), self.shared.options.i2p.is_set())
+        crate::session::Networks::of(self.is_private(), self.shared.options.i2p.is_set()).with_rtc(
+            !self.shared.options.disable_webrtc
+                && self.shared.ssl.is_none()
+                && self
+                    .shared
+                    .session
+                    .upgrade()
+                    .is_some_and(|s| s.rtc.is_some()),
+        )
     }
 
     /// Where the torrent looks for peers beside its trackers: where its
@@ -1027,6 +1036,12 @@ impl ManagedTorrent {
         self.shared.run.load_full()
     }
 
+    /// The running run, read without the torrent's lock. It is still given
+    /// while a pause is ending the run, until the run holds nothing.
+    pub(crate) fn running(&self) -> Option<Arc<TorrentStateLive>> {
+        self.shared.run.load().as_ref()?.live.upgrade()
+    }
+
     /// The torrent's files moved while it runs: its reads take the turns of
     /// the volume they are on now, from here on. Nothing to do for a
     /// torrent not running; its next run asks for the turns when it starts.
@@ -1100,7 +1115,6 @@ impl ManagedTorrent {
                 if let Err(err) = live.pause() {
                     warn!(
                         id = self.shared.id,
-                        info_hash = ?self.shared.info_hash,
                         "error pausing live torrent during fatal error handling: {err:#}",
                     );
                 }
@@ -1109,14 +1123,12 @@ impl ManagedTorrent {
             ManagedTorrentState::Error(e) => {
                 warn!(
                     id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
                     "bug: torrent already was in error state when trying to stop it. Previous error was: {e:#}",
                 );
             }
             ManagedTorrentState::None => {
                 warn!(
                     id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
                     "bug: torrent encountered in None state during fatal error handling"
                 )
             }
@@ -1445,12 +1457,22 @@ impl ManagedTorrent {
             return;
         }
         debug!("a tracker on I2P put the torrent on I2P");
+        if let Some(status) = self.tracker_status() {
+            status.end_rtc_for_i2p();
+        }
+        if let Some(session) = self.shared.session.upgrade() {
+            session.end_rtc(self.shared.info_hashes);
+        }
         self.shared.fetch_connections.clear();
-        if let Some(session) = self.shared.session.upgrade()
-            && let Some(held) = self.shared.held_trackers.lock().as_ref()
-        {
-            held.status
-                .replace(session.announce_tiers(self.shared.tracker_tiers(), self.networks()));
+        let held = self
+            .shared
+            .held_trackers
+            .lock()
+            .as_ref()
+            .map(|task| task.status.clone());
+        if let (Some(session), Some(status)) = (self.shared.session.upgrade(), held) {
+            status.end_rtc_for_i2p();
+            status.replace(session.announce_tiers(self.shared.tracker_tiers(), self.networks()));
         }
         if let Some(live) = self.live() {
             live.moved_to_i2p();
@@ -1537,19 +1559,17 @@ impl ManagedTorrent {
     }
 
     /// A route move is about to take the torrent out of this session to add
-    /// it to another under its identity. A move is not a start: its
-    /// announcing trackers are sent no `stopped` as it leaves, and the
-    /// session it is added to goes on from where its announces stand, its
+    /// it to another under its identity. Only WebSocket trackers hear
+    /// `stopped` on the old route. The new session continues with its
     /// counters running on and no `started` sent again to a tracker that
     /// answered one. A torrent not announcing hands nothing over: its next
     /// run is a start. Call it just before removing the torrent from this
     /// session.
     pub fn hand_over(&self) {
+        // WebSocket stops read the torrent's counters. Release the state
+        // lock first so those reads cannot block behind a waiting writer.
         let started = self
-            .locked
-            .read()
-            .trackers
-            .as_ref()
+            .tracker_status()
             .and_then(|trackers| trackers.hand_over());
         match started {
             Some(started) => {
@@ -2051,7 +2071,6 @@ fn spawn_fatal_errors_receiver(
 ) {
     let span = state.shared.span.clone();
     let id = state.shared.id;
-    let info_hash = state.shared.info_hash;
     let state = Arc::downgrade(state);
     spawn_with_cancel::<&'static str>(
         debug_span!(parent: span, "fatal_errors_receiver"),
@@ -2067,7 +2086,6 @@ fn spawn_fatal_errors_receiver(
             } else {
                 warn!(
                     ?id,
-                    ?info_hash,
                     "tried to stop the torrent with error, but couldn't upgrade the arc"
                 );
             }

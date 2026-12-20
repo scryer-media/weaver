@@ -262,7 +262,7 @@ pub(super) struct TcpDialer {
 impl PeerTransport for TcpDialer {
     // An address alone is dialled over TCP.
     fn may_dial(&self, to: PeerHandle, transports: Transports) -> bool {
-        self.enabled && transports != Transports::Utp && to.addr().is_some()
+        self.enabled && transports != Transports::Utp && to.dial_addr().is_some()
     }
 
     fn look(&self) -> TcpRoom {
@@ -271,7 +271,7 @@ impl PeerTransport for TcpDialer {
 
     fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
         Box::pin(async move {
-            let Some(addr) = to.addr() else {
+            let Some(addr) = to.dial_addr() else {
                 return Ok(None);
             };
             let (read, write) = tally
@@ -348,7 +348,7 @@ impl PeerTransport for UtpDialer {
     // A dial to an address may go over uTP when the socket is bound, or a
     // dial may bind it again; a holepunched peer is dialed over it alone.
     fn may_dial(&self, to: PeerHandle, _: Transports) -> bool {
-        to.addr().is_some() && (self.ready() || self.rebind.is_some())
+        to.dial_addr().is_some() && (self.ready() || self.rebind.is_some())
     }
 
     fn ready(&self) -> bool {
@@ -357,7 +357,7 @@ impl PeerTransport for UtpDialer {
 
     fn dial<'a>(&'a self, to: PeerHandle, tally: Tally<'a>) -> BoxFuture<'a, Result<Option<Link>>> {
         Box::pin(async move {
-            let Some(addr) = to.addr() else {
+            let Some(addr) = to.dial_addr() else {
                 return Ok(None);
             };
             let Some(socket) = self.socket().await else {
