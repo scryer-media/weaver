@@ -43,6 +43,10 @@ pub enum HopFault {
     // The hop before a proxy could not reach that proxy's endpoint.
     #[error("the hop before it could not reach {target}: {reply}")]
     HopBefore { target: String, reply: Reply },
+    // A destination that did not answer in time through proxy `proxy`;
+    // `target` is shown as `fault::authority` shows it.
+    #[error("{target} did not answer in time through proxy {proxy}")]
+    Unanswered { target: String, proxy: u32 },
     #[error("HTTP proxy rejected CONNECT to {target} with HTTP {status}")]
     Rejected { target: String, status: u16 },
     #[error("{}", crate::dns::INVALID)]

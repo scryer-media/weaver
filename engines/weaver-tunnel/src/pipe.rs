@@ -1000,10 +1000,10 @@ fn unanswered(target: &Target, destination: &str, proxy: u32) -> DialError {
         },
         _ => DialError::Destination(io::Error::new(
             io::ErrorKind::TimedOut,
-            format!(
-                "{} did not answer in time through proxy {proxy}",
-                fault::authority(destination, target.port)
-            ),
+            crate::HopFault::Unanswered {
+                target: fault::authority(destination, target.port),
+                proxy,
+            },
         )),
     }
 }

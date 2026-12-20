@@ -517,6 +517,9 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
         },
         HopFault::ProxyUnreachable { target, reply, .. }
         | HopFault::HopBefore { target, reply } => reached(target.clone(), *reply),
+        HopFault::Unanswered { .. } => ProxyFault::TimedOut {
+            seconds: seconds(wait),
+        },
         HopFault::Rejected {
             target,
             status: 403,

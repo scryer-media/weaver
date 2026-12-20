@@ -5286,3 +5286,45 @@ fn an_error_naming_an_i2p_destination_shows_only_its_kind() {
     assert_eq!(crate::i2p::shown("tracker.i2p"), "tracker.i2p");
     assert_eq!(fault::authority("tracker.i2p", 80), "tracker.i2p:80");
 }
+
+// A destination that did not answer in time through a proxy is a typed
+// fault, read as a timeout of the stage's wait; when the destination is
+// the next proxy's endpoint, it is that proxy's hop before, gone silent.
+#[test]
+fn an_unanswered_destination_is_carried_as_its_fault() {
+    let target = Target {
+        host: "example.org".to_owned(),
+        port: 443,
+        purpose: Purpose::Probe,
+        addresses: Vec::new(),
+    };
+    let error = unanswered(&target, "example.org", 3);
+    let DialError::Destination(source) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(source.kind(), io::ErrorKind::TimedOut);
+    assert!(
+        matches!(
+            source.get_ref().and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+            Some(crate::HopFault::Unanswered { target, proxy: 3 }) if target == "example.org:443"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.fault(Duration::from_secs(10)),
+        ProxyFault::TimedOut { seconds: 10 }
+    );
+
+    let endpoint = Target {
+        purpose: Purpose::ProxyEndpoint {
+            proxy: 2,
+            carrying: None,
+        },
+        ..target
+    };
+    let hop = unanswered(&endpoint, "example.org", 3);
+    assert!(
+        matches!(&hop, DialError::Hop { proxy: 2, source } if crate::transport::is_silent_hop_before(source)),
+        "{hop:?}"
+    );
+}
