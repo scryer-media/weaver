@@ -22,7 +22,7 @@ pub use availability::{
 pub use model::{
     ContentLayout, FilePriority, Infohash, KeptIntent, TorrentCounters, TorrentFile, TorrentInsert,
     TorrentIntent, TorrentRecord, TorrentSource, TorrentState, TorrentTracker, TrackerEntry,
-    TrackerStatus, UnpackCause, UnpackEnd, UnpackResult, UnpackedFile,
+    TrackerI2pCause, TrackerStatus, UnpackCause, UnpackEnd, UnpackResult, UnpackedFile,
 };
 pub use weaver_torrent::analysis;
 pub use weaver_torrent::network::DestHash;

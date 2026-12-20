@@ -19,8 +19,8 @@ use weaver_server_core::torrents::sessions::{PortMapped, PortmapProtocol, Portma
 use weaver_server_core::torrents::status::{self, Stated};
 use weaver_server_core::torrents::{
     ConnectionKind, Encryption, FetchPhase, FilePriority, NamedBy, PeerInfo, PeerSourceFlag,
-    TorrentState, TorrentTracker, TorrentVersion, TrackerStatus, UnpackCause, UnpackEnd,
-    UnpackResult, UnpackedFile, redacted_tracker_url,
+    TorrentState, TorrentTracker, TorrentVersion, TrackerI2pCause, TrackerStatus, UnpackCause,
+    UnpackEnd, UnpackResult, UnpackedFile, redacted_tracker_url,
 };
 
 use crate::auth::{AdminGuard, graphql_error};
@@ -124,6 +124,99 @@ pub enum TrackerStatusGql {
     /// protocol for its URL, such as HTTPS to a tracker on I2P, or UDP to
     /// one over an external I2P router.
     Unsupported,
+}
+
+/// Why the last announce to a tracker on I2P failed, as the torrent's I2P
+/// router answered it: one value per thing to do about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentTrackerI2pCause")]
+pub enum TrackerI2pCauseGql {
+    /// The tracker was not found on I2P, or did not answer: it is offline,
+    /// or not yet published.
+    TrackerUnreached,
+    /// The tracker's lease set is of a type, or has keys, the router does
+    /// not use, or failed verification.
+    TrackerIncompatible,
+    /// The router has no tunnels to look the tracker up through.
+    NoTunnels,
+    /// The router knows no destination by the tracker's name.
+    NameUnknown,
+    /// The tracker's host is not an I2P name.
+    NameInvalid,
+    /// The route's I2P session is still opening.
+    SessionStarting,
+    /// No I2P session is up on the route.
+    NoSession,
+    /// The I2P router is not running, stopped, or is stopping.
+    RouterStopped,
+    /// The I2P router failed to start, or to take new settings.
+    RouterFailed,
+    /// The I2P router cannot start: it has no bootstrap sources.
+    RouterNeedsSources,
+    /// The I2P router cannot start: its bootstrap sources are invalid.
+    RouterInvalidSources,
+    /// The I2P router cannot start: bootstrapping failed.
+    RouterBootstrapFailed,
+    /// The I2P router cannot start: its identity cannot be read.
+    RouterUnreadableIdentity,
+    /// The I2P router cannot start: it has no transport to use.
+    RouterNoTransport,
+    /// The I2P router cannot start: its storage is unavailable.
+    RouterStorage,
+    /// The I2P router has no room for another stream, lookup, garlic
+    /// session or peer record.
+    RouterFull,
+    /// The I2P router's name table is full.
+    NamesFull,
+    /// The datagram port the tracker's requests use is bound already.
+    PortInUse,
+    /// The I2P router does not take the session's settings.
+    SessionSettings,
+    /// The random source failed.
+    RandomUnavailable,
+    /// The route's I2P router does not do UDP to a tracker.
+    UdpUnsupported,
+    /// HTTPS to a tracker on I2P is not supported.
+    HttpsUnsupported,
+    /// A request was past the largest datagram the session sends.
+    DatagramTooLarge,
+    /// The external router's SAM bridge could not be reached, or its
+    /// connection failed.
+    SamUnreachable,
+    /// The external router's SAM bridge refused, or broke its protocol.
+    SamError,
+}
+
+impl From<TrackerI2pCause> for TrackerI2pCauseGql {
+    fn from(cause: TrackerI2pCause) -> Self {
+        match cause {
+            TrackerI2pCause::TrackerUnreached => Self::TrackerUnreached,
+            TrackerI2pCause::TrackerIncompatible => Self::TrackerIncompatible,
+            TrackerI2pCause::NoTunnels => Self::NoTunnels,
+            TrackerI2pCause::NameUnknown => Self::NameUnknown,
+            TrackerI2pCause::NameInvalid => Self::NameInvalid,
+            TrackerI2pCause::SessionStarting => Self::SessionStarting,
+            TrackerI2pCause::NoSession => Self::NoSession,
+            TrackerI2pCause::RouterStopped => Self::RouterStopped,
+            TrackerI2pCause::RouterFailed => Self::RouterFailed,
+            TrackerI2pCause::RouterNeedsSources => Self::RouterNeedsSources,
+            TrackerI2pCause::RouterInvalidSources => Self::RouterInvalidSources,
+            TrackerI2pCause::RouterBootstrapFailed => Self::RouterBootstrapFailed,
+            TrackerI2pCause::RouterUnreadableIdentity => Self::RouterUnreadableIdentity,
+            TrackerI2pCause::RouterNoTransport => Self::RouterNoTransport,
+            TrackerI2pCause::RouterStorage => Self::RouterStorage,
+            TrackerI2pCause::RouterFull => Self::RouterFull,
+            TrackerI2pCause::NamesFull => Self::NamesFull,
+            TrackerI2pCause::PortInUse => Self::PortInUse,
+            TrackerI2pCause::SessionSettings => Self::SessionSettings,
+            TrackerI2pCause::RandomUnavailable => Self::RandomUnavailable,
+            TrackerI2pCause::UdpUnsupported => Self::UdpUnsupported,
+            TrackerI2pCause::HttpsUnsupported => Self::HttpsUnsupported,
+            TrackerI2pCause::DatagramTooLarge => Self::DatagramTooLarge,
+            TrackerI2pCause::SamUnreachable => Self::SamUnreachable,
+            TrackerI2pCause::SamError => Self::SamError,
+        }
+    }
 }
 
 impl From<TrackerStatus> for TrackerStatusGql {
@@ -699,6 +792,8 @@ pub struct TorrentTrackerGql {
     pub updating: bool,
     /// What it said in its last answer, when it said anything.
     pub message: Option<String>,
+    #[graphql(skip)]
+    pub i2p_cause: Option<TrackerI2pCause>,
     /// The seeds it last counted.
     pub seeders: Option<u32>,
     /// The leechers it last counted.
@@ -728,6 +823,7 @@ impl From<TorrentTracker> for TorrentTrackerGql {
             status: tracker.status.into(),
             updating: tracker.updating,
             message: tracker.message,
+            i2p_cause: tracker.i2p_cause,
             seeders: tracker.seeders,
             leechers: tracker.leechers,
             completed_downloads: tracker.downloaded,
@@ -751,6 +847,12 @@ impl TorrentTrackerGql {
         } else {
             redacted_tracker_url(&self.url)
         })
+    }
+    /// Why its last announce failed, when the torrent's I2P router
+    /// answered the failure; null for any other outcome.
+    #[graphql(name = "i2pCause")]
+    async fn i2p_cause(&self) -> Option<TrackerI2pCauseGql> {
+        self.i2p_cause.map(Into::into)
     }
 }
 

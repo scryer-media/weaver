@@ -9642,6 +9642,122 @@ type TorrentTracker {
 	its scheme, host and port to one that only reads.
 	"""
 	url: String!
+	"""
+	Why its last announce failed, when the torrent's I2P router
+	answered the failure; null for any other outcome.
+	"""
+	i2pCause: TorrentTrackerI2pCause
+}
+
+"""
+Why the last announce to a tracker on I2P failed, as the torrent's I2P
+router answered it: one value per thing to do about it.
+"""
+enum TorrentTrackerI2pCause {
+	"""
+	The tracker was not found on I2P, or did not answer: it is offline,
+	or not yet published.
+	"""
+	TRACKER_UNREACHED
+	"""
+	The tracker's lease set is of a type, or has keys, the router does
+	not use, or failed verification.
+	"""
+	TRACKER_INCOMPATIBLE
+	"""
+	The router has no tunnels to look the tracker up through.
+	"""
+	NO_TUNNELS
+	"""
+	The router knows no destination by the tracker's name.
+	"""
+	NAME_UNKNOWN
+	"""
+	The tracker's host is not an I2P name.
+	"""
+	NAME_INVALID
+	"""
+	The route's I2P session is still opening.
+	"""
+	SESSION_STARTING
+	"""
+	No I2P session is up on the route.
+	"""
+	NO_SESSION
+	"""
+	The I2P router is not running, stopped, or is stopping.
+	"""
+	ROUTER_STOPPED
+	"""
+	The I2P router failed to start, or to take new settings.
+	"""
+	ROUTER_FAILED
+	"""
+	The I2P router cannot start: it has no bootstrap sources.
+	"""
+	ROUTER_NEEDS_SOURCES
+	"""
+	The I2P router cannot start: its bootstrap sources are invalid.
+	"""
+	ROUTER_INVALID_SOURCES
+	"""
+	The I2P router cannot start: bootstrapping failed.
+	"""
+	ROUTER_BOOTSTRAP_FAILED
+	"""
+	The I2P router cannot start: its identity cannot be read.
+	"""
+	ROUTER_UNREADABLE_IDENTITY
+	"""
+	The I2P router cannot start: it has no transport to use.
+	"""
+	ROUTER_NO_TRANSPORT
+	"""
+	The I2P router cannot start: its storage is unavailable.
+	"""
+	ROUTER_STORAGE
+	"""
+	The I2P router has no room for another stream, lookup, garlic
+	session or peer record.
+	"""
+	ROUTER_FULL
+	"""
+	The I2P router's name table is full.
+	"""
+	NAMES_FULL
+	"""
+	The datagram port the tracker's requests use is bound already.
+	"""
+	PORT_IN_USE
+	"""
+	The I2P router does not take the session's settings.
+	"""
+	SESSION_SETTINGS
+	"""
+	The random source failed.
+	"""
+	RANDOM_UNAVAILABLE
+	"""
+	The route's I2P router does not do UDP to a tracker.
+	"""
+	UDP_UNSUPPORTED
+	"""
+	HTTPS to a tracker on I2P is not supported.
+	"""
+	HTTPS_UNSUPPORTED
+	"""
+	A request was past the largest datagram the session sends.
+	"""
+	DATAGRAM_TOO_LARGE
+	"""
+	The external router's SAM bridge could not be reached, or its
+	connection failed.
+	"""
+	SAM_UNREACHABLE
+	"""
+	The external router's SAM bridge refused, or broke its protocol.
+	"""
+	SAM_ERROR
 }
 
 """
