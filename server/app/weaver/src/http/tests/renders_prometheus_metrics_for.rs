@@ -1667,6 +1667,7 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!(r#"weaver_torrent_i2p_dht_dropped_total{{{ROUTE},reason="taken"}} 0"#),
         format!("weaver_torrent_i2p_dht_lookups_total{{{ROUTE}}} 13"),
         format!("weaver_torrent_i2p_dht_peers_found_total{{{ROUTE}}} 14"),
+        format!(r#"weaver_torrent_i2p_dht_bind_failures_total{{{ROUTE},reason="port_taken"}} 19"#),
         format!(
             r#"weaver_torrent_incoming_connections_total{{{ROUTE},transport="tcp",result="accepted"}} 85"#
         ),

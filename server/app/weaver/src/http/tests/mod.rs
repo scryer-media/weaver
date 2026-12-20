@@ -1747,7 +1747,9 @@ fn sample_dht_counts() -> weaver_server_core::torrents::metrics::dht::DhtSnapsho
 
 fn sample_i2p_dht() -> weaver_server_core::torrents::metrics::i2p_dht::I2pDhtSnapshot {
     use weaver_server_core::torrents::metrics::dht::DhtQuery;
-    use weaver_server_core::torrents::metrics::i2p_dht::{I2pDhtDropped, I2pDhtSnapshot};
+    use weaver_server_core::torrents::metrics::i2p_dht::{
+        I2pDhtBindFailed, I2pDhtDropped, I2pDhtSnapshot,
+    };
 
     let mut i2p_dht = I2pDhtSnapshot {
         nodes: 12,
@@ -1759,6 +1761,7 @@ fn sample_i2p_dht() -> weaver_server_core::torrents::metrics::i2p_dht::I2pDhtSna
     i2p_dht.answered[DhtQuery::Ping as usize] = 16;
     i2p_dht.received[DhtQuery::AnnouncePeer as usize] = 17;
     i2p_dht.dropped[I2pDhtDropped::RawQuery as usize] = 18;
+    i2p_dht.bind_failed[I2pDhtBindFailed::PortTaken as usize] = 19;
     i2p_dht
 }
 

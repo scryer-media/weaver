@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::*;
 use crate::i2p::dht::codec::Message;
 use crate::i2p::dht::id::testing::node_with_id;
+use crate::i2p::dht::lookups::Holds;
 use crate::i2p::dht::wire::{DhtDatagrams, LegDht};
 use crate::i2p::fake::{FakeDht, FakeI2p, SentDht};
 
@@ -60,13 +61,25 @@ async fn harness() -> Harness {
 }
 
 async fn harness_with(random: Random) -> Harness {
+    harness_paced(random, Pace::SIZED).await
+}
+
+/// Four walks at once, each begun as soon as a place is free.
+const FEW: Pace = Pace {
+    walks: 4,
+    burst: 4,
+    every: Duration::from_millis(1),
+    pending: PENDING,
+};
+
+async fn harness_paced(random: Random, pace: Pace) -> Harness {
     let endpoint = FakeI2p::default().endpoint(1);
     let far = endpoint.dht();
     let own = node_with_id(id(&[0x00], 0x00), PORT, 0xee);
     let leg = LegDht::new(Arc::clone(&endpoint) as Arc<dyn crate::network::I2pLeg>);
     let ports = leg.bind(own.port).await.unwrap();
     assert_eq!(far.bound(), Some(PORT));
-    let node = start(ports, own, random);
+    let node = start_paced(ports, own, random, pace);
     Harness {
         far,
         node,
@@ -119,6 +132,11 @@ impl Harness {
         self.ask(peer, tid(n), &Ask::Ping);
         self.reply_to(peer).await;
     }
+}
+
+/// A torrent that always holds `holds`.
+fn holding(holds: Holds) -> Holding {
+    Arc::new(move || holds)
 }
 
 fn decoded(sent: &SentDht) -> Message<'_> {
@@ -323,8 +341,11 @@ async fn a_lookup_walks_nearest_first_and_announces_to_the_nodes_that_gave_token
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
         info_hash,
-        noseed: true,
-        announce: Some(true),
+        announce: true,
+        holding: Some(holding(Holds {
+            finished: true,
+            seed: true,
+        })),
         found,
     });
     let sent = h.query_to(&far_a).await;
@@ -407,8 +428,8 @@ async fn an_unanswered_query_moves_the_walk_on_after_its_wait() {
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
         info_hash,
-        noseed: false,
-        announce: None,
+        announce: false,
+        holding: None,
         found,
     });
     let started = Instant::now();
@@ -437,8 +458,8 @@ async fn a_lookup_on_an_empty_table_finds_nothing_and_sends_nothing() {
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
         info_hash: Id20::new([1; 20]),
-        noseed: false,
-        announce: Some(false),
+        announce: true,
+        holding: None,
         found,
     });
     assert_eq!(found_rx.await.unwrap(), Found::default());
@@ -593,8 +614,8 @@ async fn a_lookup_the_random_source_fails_ends_failed_and_sends_nothing() {
     let (found, found_rx) = oneshot::channel();
     let _queued = h.node.lookup(Lookup {
         info_hash: Id20::new(id(&[0xf0], 0)),
-        noseed: false,
-        announce: Some(false),
+        announce: true,
+        holding: None,
         found,
     });
     let found = found_rx.await.unwrap();
@@ -616,16 +637,17 @@ fn asks_for(sent: &SentDht) -> Id20 {
     }
 }
 
-// More torrents look up at once than may walk: the first WALKS walk at
+// More torrents look up at once than may walk: the first ones walk at
 // once, the rest wait their turn, and each walks as a place comes free,
 // first come first served. A lookup waiting is not answered for waiting:
 // its answer comes when its own walk ends, however long it waited.
 #[tokio::test(start_paused = true)]
 async fn lookups_past_the_walks_wait_their_turn_in_order() {
-    let mut h = harness().await;
+    let mut h = harness_paced(counting(), FEW).await;
+    let walks = FEW.walks;
     let a = node_with_id(id(&[0xc0], 1), 9000, 1);
     h.enter(&a, 1).await;
-    let count = WALKS + 8;
+    let count = walks + 8;
     let info_hash = |n: usize| Id20::new([u8::try_from(n + 1).unwrap(); 20]);
     let mut answers = Vec::new();
     let mut places = Vec::new();
@@ -633,14 +655,14 @@ async fn lookups_past_the_walks_wait_their_turn_in_order() {
         let (found, answer) = oneshot::channel();
         places.push(h.node.lookup(Lookup {
             info_hash: info_hash(n),
-            noseed: false,
-            announce: None,
+            announce: false,
+            holding: None,
             found,
         }));
         answers.push(answer);
     }
     let mut asked = std::collections::VecDeque::new();
-    for n in 0..WALKS {
+    for n in 0..walks {
         let sent = h.query_to(&a).await;
         assert_eq!(asks_for(&sent), info_hash(n));
         asked.push_back(sent);
@@ -667,9 +689,9 @@ async fn lookups_past_the_walks_wait_their_turn_in_order() {
         assert_eq!(found.outcome, Outcome::Answered);
         assert_eq!(found.peers, vec![peer]);
         // The place it freed goes to the first still waiting.
-        if n + WALKS < count {
+        if n + walks < count {
             let sent = h.query_to(&a).await;
-            assert_eq!(asks_for(&sent), info_hash(n + WALKS));
+            assert_eq!(asks_for(&sent), info_hash(n + walks));
             asked.push_back(sent);
         }
     }
@@ -682,27 +704,28 @@ async fn lookups_past_the_walks_wait_their_turn_in_order() {
 // never walks, and the next one waiting walks in its place.
 #[tokio::test(start_paused = true)]
 async fn a_lookup_whose_asker_went_leaves_the_queue() {
-    let mut h = harness().await;
+    let mut h = harness_paced(counting(), FEW).await;
+    let walks = FEW.walks;
     let a = node_with_id(id(&[0xc0], 1), 9000, 1);
     h.enter(&a, 1).await;
     let info_hash = |n: usize| Id20::new([u8::try_from(n + 1).unwrap(); 20]);
     let mut kept = Vec::new();
     let mut gone = None;
-    for n in 0..WALKS + 2 {
+    for n in 0..walks + 2 {
         let (found, answer) = oneshot::channel();
         let place = h.node.lookup(Lookup {
             info_hash: info_hash(n),
-            noseed: false,
-            announce: None,
+            announce: false,
+            holding: None,
             found,
         });
-        match n == WALKS {
+        match n == walks {
             true => gone = Some((place, answer)),
             false => kept.push((place, answer)),
         }
     }
     let mut first = None;
-    for n in 0..WALKS {
+    for n in 0..walks {
         let sent = h.query_to(&a).await;
         assert_eq!(asks_for(&sent), info_hash(n));
         first.get_or_insert(sent);
@@ -718,6 +741,140 @@ async fn a_lookup_whose_asker_went_leaves_the_queue() {
         },
     );
     let next = h.query_to(&a).await;
-    assert_eq!(asks_for(&next), info_hash(WALKS + 1));
-    assert_eq!(h.node.stats().lookups, WALKS as u64 + 1);
+    assert_eq!(asks_for(&next), info_hash(walks + 1));
+    assert_eq!(h.node.stats().lookups, walks as u64 + 1);
+}
+
+// What a torrent holds is read as its walk begins, not as it queues: one
+// that became a seed while it waited for a place asks for no seeds, and
+// announces as a seed.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_reads_what_its_torrent_holds_as_its_walk_begins() {
+    let mut h = harness_paced(counting(), FEW).await;
+    let walks = FEW.walks;
+    let a = node_with_id(id(&[0xc0], 1), 9000, 1);
+    h.enter(&a, 1).await;
+    let info_hash = |n: usize| Id20::new([u8::try_from(n + 1).unwrap(); 20]);
+    let mut walking = Vec::new();
+    for n in 0..walks {
+        let (found, answer) = oneshot::channel();
+        let place = h.node.lookup(Lookup {
+            info_hash: info_hash(n),
+            announce: false,
+            holding: None,
+            found,
+        });
+        walking.push((place, answer));
+    }
+    let seed = Arc::new(AtomicBool::new(false));
+    let reads: Holding = {
+        let seed = Arc::clone(&seed);
+        Arc::new(move || {
+            let seed = seed.load(Ordering::Relaxed);
+            Holds {
+                finished: seed,
+                seed,
+            }
+        })
+    };
+    let (found, _answer) = oneshot::channel();
+    let _waiting = h.node.lookup(Lookup {
+        info_hash: info_hash(walks),
+        announce: true,
+        holding: Some(reads),
+        found,
+    });
+    let mut first = None;
+    for n in 0..walks {
+        let sent = h.query_to(&a).await;
+        assert_eq!(asks_for(&sent), info_hash(n));
+        first.get_or_insert(sent);
+    }
+    // It becomes a seed while it waits; the first walk then ends.
+    seed.store(true, Ordering::Relaxed);
+    let peers = Answer::Peers {
+        token: b"token-a!",
+        values: &[DestHash::new([0x31; 32])],
+    };
+    h.answer(&a, &decoded(&first.unwrap()).tid.to_vec(), &peers);
+    let next = h.query_to(&a).await;
+    let Body::Query { query, .. } = decoded(&next).body else {
+        panic!("not a query");
+    };
+    assert_eq!(
+        query,
+        Query::GetPeers {
+            info_hash: info_hash(walks),
+            noseed: true
+        }
+    );
+    h.answer(&a, &decoded(&next).tid.to_vec(), &peers);
+    let announce = h.far.next().await;
+    assert_eq!(announce.protocol(), 18);
+    let Body::Query { query, .. } = decoded(&announce).body else {
+        panic!("not a query");
+    };
+    assert_eq!(
+        query,
+        Query::AnnouncePeer {
+            info_hash: info_hash(walks),
+            token: b"token-a!",
+            seed: true
+        }
+    );
+    drop(walking);
+}
+
+// The sizing: every one of 10,000 torrents begins its walk within its
+// 19-minute interval, and the caps never hold back a start the pace
+// allows, so a walk always finds a query place.
+#[test]
+fn the_pace_begins_ten_thousand_walks_within_the_interval() {
+    assert_eq!(START_EVERY, Duration::from_millis(114));
+    assert!(START_EVERY * TORRENTS <= AGAIN);
+    // Walks begun within a walk's longest, 325 s.
+    assert_eq!(WALK_LONGEST, Duration::from_secs(325));
+    assert_eq!(WALKS, 16 + 2851);
+    assert!(START_EVERY * u32::try_from(WALKS).unwrap() >= WALK_LONGEST);
+    // Announces of walks ended within an announce's 75 s wait.
+    assert_eq!(ANNOUNCES, 4 * (16 + 3509));
+    assert_eq!(PENDING, WALKS + 1 + PINGS + ANNOUNCES);
+    // A torrent waiting holds one queue entry, whatever the pace.
+    assert_eq!(std::mem::size_of::<(u64, Lookup)>(), 56);
+}
+
+// Walks begin 16 at once, then one each 114 ms: the 17th and 18th torrent
+// ask their first node a pace apart, and none sooner.
+#[tokio::test(start_paused = true)]
+async fn walks_past_the_burst_begin_one_each_start_every() {
+    let mut h = harness().await;
+    let a = node_with_id(id(&[0xc0], 1), 9000, 1);
+    h.enter(&a, 1).await;
+    let info_hash = |n: usize| Id20::new([u8::try_from(n + 1).unwrap(); 20]);
+    let burst = usize::try_from(BURST).unwrap();
+    let mut places = Vec::new();
+    for n in 0..burst + 2 {
+        let (found, answer) = oneshot::channel();
+        let place = h.node.lookup(Lookup {
+            info_hash: info_hash(n),
+            announce: false,
+            holding: None,
+            found,
+        });
+        places.push((place, answer));
+    }
+    let began = Instant::now();
+    for n in 0..burst {
+        let sent = h.query_to(&a).await;
+        assert_eq!(asks_for(&sent), info_hash(n));
+    }
+    assert_eq!(Instant::now(), began);
+    assert!(h.far.try_next().is_none());
+    for n in burst..burst + 2 {
+        let sent = h.query_to(&a).await;
+        assert_eq!(asks_for(&sent), info_hash(n));
+        let paces = u32::try_from(n + 1 - burst).unwrap();
+        assert_eq!(Instant::now() - began, START_EVERY * paces);
+    }
+    drop(places);
 }

@@ -44,8 +44,27 @@ counted! {
     }
 }
 
-/// The I2P DHT node's counts at one moment. Each array is indexed by the
-/// enum named, in its order.
+counted! {
+    /// Why the I2P leg bound no ports for a DHT node, so none started.
+    I2pDhtBindFailed {
+        /// The leg's session is not up, still opening, or ended.
+        NoSession => "no_session",
+        /// The port drawn, or the one after it, is bound already.
+        PortTaken => "port_taken",
+        /// The router has no room for another port.
+        Busy => "busy",
+        /// The leg does not take a kind the DHT needs.
+        Unsupported => "unsupported",
+        /// The router failed otherwise.
+        Router => "router",
+        /// The route below the leg failed.
+        Route => "route",
+    }
+}
+
+/// The I2P DHT's counts at one moment: those of the node running now, all
+/// zero while none runs, and the leg's binds that started none. Each array
+/// is indexed by the enum named, in its order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct I2pDhtSnapshot {
     /// Nodes in its routing table.
@@ -63,4 +82,7 @@ pub struct I2pDhtSnapshot {
     pub lookups: u64,
     /// The peers its lookups found.
     pub peers_found: u64,
+    /// The binds that started no node, by [`I2pDhtBindFailed`], since the
+    /// leg's DHT was made.
+    pub bind_failed: [u64; I2pDhtBindFailed::COUNT],
 }

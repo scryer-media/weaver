@@ -3972,7 +3972,12 @@ impl TrackerProtocol for UdpTracker {
             return match fault {
                 UdpFault::Refused(_) => Some(TrackerResult::Refused),
                 UdpFault::Unparsed => Some(TrackerResult::BadReply),
-                UdpFault::Unanswered => Some(TrackerResult::Timeout),
+                // The tracker gave no answer in time, to this request or to
+                // the connect it waited on; one whose connect failed got
+                // none either.
+                UdpFault::Unanswered | UdpFault::ConnectPending | UdpFault::ConnectFailed => {
+                    Some(TrackerResult::Timeout)
+                }
                 // Nothing was sent: the tracker was not slow, the session's
                 // own requests were at their bound, as with `Busy`.
                 UdpFault::Bind(_)

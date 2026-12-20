@@ -10,6 +10,7 @@ use tokio::time::Instant;
 
 use super::*;
 use crate::i2p::dht::codec::{Answer, Query};
+use crate::i2p::dht::id::CompactNode;
 use crate::i2p::dht::testing::{answer, enter, next_ask, query, remote};
 use crate::i2p::fake::{FakeDht, FakeEndpoint, FakeI2p, SentDht};
 
@@ -271,6 +272,77 @@ async fn lookups_end_when_the_random_source_fails() {
     assert_eq!(peers.next().await, None);
     assert!(rig.dht.running().is_none());
     assert_eq!(rig.far.bound(), None);
+}
+
+/// `from` asks the node at `ours` for the peers of `info_hash()`, with
+/// transaction `n`: the peers the reply names.
+async fn peers_for(far: &mut FakeDht, from: &CompactNode, n: u8) -> Vec<DestHash> {
+    use crate::i2p::dht::codec::{self, Ask, Body, Tid};
+    use crate::i2p::dht::wire::Carry;
+    let ask = Ask::GetPeers {
+        info_hash: &info_hash(),
+        noseed: false,
+    };
+    let get = codec::query(&Tid([n; 8]), &from.id, &ask);
+    far.deliver(from.hash, from.port.get(), Carry::Repliable, &get);
+    let reply = far.next().await;
+    assert_eq!((reply.to, reply.protocol()), (from.hash, 18));
+    match codec::decode(&reply.payload).unwrap().body {
+        Body::Response(response) => response.values,
+        other => panic!("not a reply: {other:?}"),
+    }
+}
+
+// A torrent that announced takes its own entry off the node when it stops,
+// as i2psnark does (DHTTracker.java:96-101): a node that asks for its peers
+// afterwards is not handed our destination. Nothing goes on the wire for
+// it: KRPC has no un-announce.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_torrent_is_no_longer_handed_out_as_a_peer() {
+    let mut rig = rig(true);
+    let running = rig.look(true, None);
+    let node = rig.node().await;
+    rig.enter(&node).await;
+    let ask = rig.next_ask().await;
+    rig.answer_peers(&ask, &[]);
+    let announce = rig.next_ask().await;
+    assert!(matches!(query(&announce), Query::AnnouncePeer { .. }));
+    let ours = rig.endpoint.hash().unwrap();
+    let two = remote(2);
+    assert_eq!(peers_for(&mut rig.far, &two, 2).await, vec![ours]);
+    running.task.abort();
+    let _ = running.task.await;
+    assert_eq!(peers_for(&mut rig.far, &two, 3).await, Vec::new());
+    assert!(rig.far.try_next().is_none());
+    drop(node);
+}
+
+// A bind the leg refuses starts no node, and is counted by its typed cause;
+// the next lookup binds again and starts one.
+#[tokio::test(start_paused = true)]
+async fn a_refused_bind_is_counted_by_its_cause_and_tried_again() {
+    use crate::session_stats::i2p_dht::I2pDhtBindFailed;
+    use weaver_tunnel::i2p::session::{Fault, Table};
+    let rig = rig(true);
+    rig.far.refuse_binds(Some(Fault::Busy(Table::Ports)));
+    let running = rig.look(true, None);
+    let counted = loop {
+        let counted = rig.dht.counted();
+        if counted.bind_failed[I2pDhtBindFailed::PortTaken as usize] == 1 {
+            break counted;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert!(rig.dht.running().is_none());
+    assert_eq!(counted.bind_failed.iter().sum::<u64>(), 1);
+    assert_eq!(rig.far.bound(), None);
+    rig.far.refuse_binds(None);
+    // No node answered: the next lookup runs within the retry's wait.
+    tokio::time::advance(RETRY + Duration::from_secs(RETRY_SPREAD)).await;
+    let node = rig.node().await;
+    assert_eq!(rig.far.bound(), Some(node.port().get()));
+    assert_eq!(rig.dht.counted().bind_failed.iter().sum::<u64>(), 1);
+    running.task.abort();
 }
 
 mod legs;

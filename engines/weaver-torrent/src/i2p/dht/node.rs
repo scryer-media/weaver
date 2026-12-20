@@ -25,8 +25,15 @@
 //!   node, by a pong (KRPC.java:1339-1356; TorrentsDHT.cpp:688-705).
 //!
 //! Asking:
-//! - At most [`WALKS`] torrents' lookups walk at once; the rest wait in the
-//!   node's queue, first come first served, and none is turned away.
+//! - Torrents' walks begin [`BURST`] at once, then one each [`START_EVERY`]
+//!   (114 ms): [`TORRENTS`] (10,000) begin within [`AGAIN`] (19 minutes),
+//!   so each torrent is looked up within its interval with all of them
+//!   waiting. Neither reference caps its walks: each torrent walks on its
+//!   own timer, i2psnark every 5 to 7 minutes (TrackerClient.java:470-490),
+//!   i2pd every 880 to 1010 s (TorrentsTunnel.cpp:1105-1120). The rest
+//!   wait in the node's queue, first come first served, and none is turned
+//!   away. At most [`WALKS`] walk at once: as many as begin in a walk's
+//!   longest, so the cap never holds back a start the pace allows.
 //! - A get_peers walk asks one node at a time, nearest first, at most 22
 //!   (i2pd `DHT_MAX_NUM_GET_PEERS_ATTEMPTS`, TorrentsDHT.h; i2psnark asks
 //!   up to 30, KRPC.java:341), each given 25 s (i2pd
@@ -77,19 +84,89 @@ use super::counters::Stats;
 use super::counters::{Counters, Dropped, Method};
 use super::draw::{self, Undrawn};
 use super::id::{CompactNode, ID_LEN, NodeId, QueryPort};
+use super::lookups::{AGAIN, Holding};
 use super::store::PeerStore;
 use super::table::{self, K, RoutingTable, shrink_map, shrink_vec};
 use super::tokens::Tokens;
 use super::wire::{Carry, DhtPorts, Inbound};
 
-/// The most queries waiting for a reply at once: walks, their announces
-/// and pings. [`WALKS`] walks each wait on one query and then announce to
-/// 4 nodes; pings take at most [`PINGS`].
-pub(crate) const PENDING: usize = 128;
+/// The torrents a node is sized for: each torrent's walk begins within
+/// [`AGAIN`] of its last ending with all of them waiting at once.
+pub(crate) const TORRENTS: u32 = 10_000;
 
-/// The most torrent lookups walking at once. Those past it wait their turn
-/// in the node's queue, first come first served.
-pub(crate) const WALKS: usize = 16;
+/// How many walks may begin together before the pace holds the rest.
+pub(crate) const BURST: u32 = 16;
+
+/// After [`BURST`], one walk begins each of these at most: [`AGAIN`]
+/// shared by [`TORRENTS`], 1140 s / 10,000 = 114 ms. In any span `t` at
+/// most `BURST + t / START_EVERY` walks begin.
+pub(crate) const START_EVERY: Duration = AGAIN.checked_div(TORRENTS).unwrap();
+
+/// A get_peers walk's longest: no query begins after [`GET_PEERS_TIME`],
+/// and the last is given [`GET_PEERS_WAIT`]: 325 s.
+const WALK_LONGEST: Duration = GET_PEERS_TIME.saturating_add(GET_PEERS_WAIT);
+
+/// The most torrent walks at once: those begun within a walk's longest,
+/// `BURST + 325 s / 114 ms` = 16 + 2851 = 2867. The pace, not this cap,
+/// sets when a walk begins; the cap bounds the walks' memory.
+pub(crate) const WALKS: usize = BURST as usize + spans(WALK_LONGEST);
+
+/// The most announces waiting for a pong: 4 for each walk ended within an
+/// announce's wait, those begun within a walk's longest and that wait,
+/// `4 * (16 + 400 s / 114 ms)` = 4 * 3525 = 14,100.
+const ANNOUNCES: usize =
+    ANNOUNCE_TO * (BURST as usize + spans(WALK_LONGEST.saturating_add(QUERY_WAIT)));
+
+/// The most queries waiting for a reply at once: one for each walk and the
+/// explore, the pings and the announces, so a walk never finds no room.
+pub(crate) const PENDING: usize = WALKS + 1 + PINGS + ANNOUNCES;
+
+/// How many [`START_EVERY`] fit in `span`, rounded up.
+const fn spans(span: Duration) -> usize {
+    span.as_nanos().div_ceil(START_EVERY.as_nanos()) as usize
+}
+
+/// How a node's walks begin: `burst` at once, then one each `every`, at
+/// most `walks` at once, with at most `pending` queries waiting.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pace {
+    walks: usize,
+    burst: u32,
+    every: Duration,
+    pending: usize,
+}
+
+impl Pace {
+    /// The pace for [`TORRENTS`].
+    pub(crate) const SIZED: Self = Self {
+        walks: WALKS,
+        burst: BURST,
+        every: START_EVERY,
+        pending: PENDING,
+    };
+}
+
+/// When the next walk may begin: a bucket of `burst` starts, one more each
+/// `every` (a generic cell rate check).
+struct Starts {
+    pace: Pace,
+    /// When the bucket is full again.
+    full: Instant,
+}
+
+impl Starts {
+    /// When a walk may begin, if not at `now`.
+    fn held(&self, now: Instant) -> Option<Instant> {
+        let window = self.pace.every * self.pace.burst.saturating_sub(1);
+        let at = self.full.checked_sub(window)?;
+        (at > now).then_some(at)
+    }
+
+    /// A walk begins at `now`.
+    fn take(&mut self, now: Instant) {
+        self.full = self.full.max(now) + self.pace.every;
+    }
+}
 
 /// The most pings waiting at once, for nodes peers named.
 pub(crate) const PINGS: usize = 32;
@@ -141,15 +218,16 @@ pub(crate) enum Outcome {
 /// A torrent's lookup.
 pub(crate) struct Lookup {
     pub info_hash: Id20,
-    /// Seeds are not wanted: the torrent is complete.
-    pub noseed: bool,
-    /// Announce the torrent once the walk ends, as a seed or not. `None`
-    /// for a lookup that announces nothing.
-    pub announce: Option<bool>,
+    /// Announce the torrent once the walk ends.
+    pub announce: bool,
+    /// What the torrent holds, read as its walk begins, not as it queues:
+    /// whether it wants seeds, and whether it announces as one. Nothing
+    /// held when none.
+    pub holding: Option<Holding>,
     pub found: oneshot::Sender<Found>,
 }
 
-/// The lookups waiting for one of the [`WALKS`] places, first come first
+/// The lookups waiting for one of the walk places, first come first
 /// served, shared by a node and its handle. Each entry is one lookup asked
 /// and not yet begun, of constant size: a torrent asks for one lookup of
 /// an info hash at a time and waits for its answer, and an entry whose
@@ -165,6 +243,9 @@ struct Queue {
 struct Waiting {
     lookups: BTreeMap<u64, Lookup>,
     next: u64,
+    /// Torrents that stopped, whose own entry the node drops before its
+    /// next turn. One entry per torrent stopped since that turn.
+    stopped: Vec<Id20>,
 }
 
 /// A lookup's place in its node's queue. Dropped while the lookup still
@@ -179,6 +260,16 @@ impl Drop for Queued {
     fn drop(&mut self) {
         self.queue.waiting.lock().lookups.remove(&self.place);
     }
+}
+
+/// What woke the node.
+enum Turn {
+    Inbound(Inbound),
+    Command(Command),
+    /// A lookup joined the queue, or a walk ended, with a place free.
+    Waiting,
+    /// A deadline, a clean or an explore is due.
+    Tick,
 }
 
 enum Command {
@@ -202,7 +293,7 @@ pub(crate) struct NodeHandle {
 }
 
 impl NodeHandle {
-    /// Queues a lookup; it walks once one of the [`WALKS`] places is its,
+    /// Queues a lookup; it walks once one of the walk places is its,
     /// and `found` is answered when the walk ends. Holding the place keeps
     /// it queued.
     pub(crate) fn lookup(&self, lookup: Lookup) -> Queued {
@@ -232,6 +323,14 @@ impl NodeHandle {
         let (tx, rx) = oneshot::channel();
         self.commands.send(Command::Held(tx)).await.unwrap();
         rx.await.unwrap()
+    }
+
+    /// The torrent of `info_hash` stopped: our own entry for it is dropped
+    /// from the node's store before the node next answers anyone, as
+    /// i2psnark's `DHTTracker.unannounce` drops it (DHTTracker.java:96-101).
+    /// Nothing goes on the wire: KRPC has no un-announce.
+    pub(crate) fn unannounce(&self, info_hash: Id20) {
+        self.queue.waiting.lock().stopped.push(info_hash);
     }
 
     /// A peer named its node at `port`.
@@ -282,6 +381,16 @@ impl NodeHandle {
 
 /// Starts a node as `own` on `ports`.
 pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) -> NodeHandle {
+    start_paced(ports, own, random, Pace::SIZED)
+}
+
+/// Starts a node as `own` on `ports`, its walks beginning at `pace`.
+pub(crate) fn start_paced(
+    ports: Box<dyn DhtPorts>,
+    own: CompactNode,
+    random: Random,
+    pace: Pace,
+) -> NodeHandle {
     let stop = CancellationToken::new();
     let counters = Arc::new(Counters::default());
     let ports: Arc<dyn DhtPorts> = Arc::from(ports);
@@ -313,6 +422,8 @@ pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) 
         queue: Arc::clone(&queue),
         walks: HashMap::new(),
         peer_walks: 0,
+        starts: Starts { pace, full: now },
+        paced: None,
         next_walk: 0,
         explores: Vec::new(),
         exploring: false,
@@ -471,8 +582,11 @@ struct Node {
     deadlines: BTreeSet<(Instant, Tid)>,
     queue: Arc<Queue>,
     walks: HashMap<u64, Walk>,
-    /// The walks of torrents' lookups, at most [`WALKS`].
+    /// The walks of torrents' lookups, at most the pace's.
     peer_walks: usize,
+    starts: Starts,
+    /// The pace holds the next walk until then.
+    paced: Option<Instant>,
     next_walk: u64,
     /// Buckets due a find_node walk, one walked at a time.
     explores: Vec<[u8; ID_LEN]>,
@@ -487,7 +601,7 @@ struct Node {
 /// Why a query was not sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NotSent {
-    /// [`PENDING`] queries wait already.
+    /// The pace's most queries wait already.
     Full,
     /// The node is ours.
     Own,
@@ -506,19 +620,43 @@ impl Node {
         let queue = Arc::clone(&self.queue);
         loop {
             let wake = self.wake();
-            let room = self.peer_walks < WALKS;
-            tokio::select! {
+            let room = self.peer_walks < self.starts.pace.walks && self.paced.is_none();
+            let turn = tokio::select! {
                 datagram = inbound.recv() => match datagram {
-                    Some(datagram) => self.inbound(datagram, Instant::now()),
+                    Some(datagram) => Turn::Inbound(datagram),
                     None => return Ok(()),
                 },
                 command = commands.recv() => match command {
-                    Some(command) => self.command(command, Instant::now()),
+                    Some(command) => Turn::Command(command),
                     None => return Ok(()),
                 },
-                () = queue.ready.notified(), if room => self.begin_waiting(Instant::now()),
-                () = tokio::time::sleep_until(wake) => self.tick(Instant::now()),
+                () = queue.ready.notified(), if room => Turn::Waiting,
+                () = tokio::time::sleep_until(wake) => Turn::Tick,
+            };
+            // A torrent that stopped before this turn is no longer ours to
+            // hand out in it.
+            self.forget_stopped();
+            let now = Instant::now();
+            match turn {
+                Turn::Inbound(datagram) => self.inbound(datagram, now),
+                Turn::Command(command) => self.command(command, now),
+                Turn::Waiting => self.begin_waiting(now),
+                Turn::Tick => self.tick(now),
             }
+        }
+    }
+
+    /// Drops our own entry of each torrent that stopped.
+    fn forget_stopped(&mut self) {
+        let stopped = {
+            let mut waiting = self.queue.waiting.lock();
+            if waiting.stopped.is_empty() {
+                return;
+            }
+            std::mem::take(&mut waiting.stopped)
+        };
+        for info_hash in &stopped {
+            self.store.remove(info_hash, &self.own.hash);
         }
     }
 
@@ -558,6 +696,9 @@ impl Node {
 
     fn wake(&self) -> Instant {
         let mut wake = self.next_clean.min(self.next_explore);
+        if let Some(paced) = self.paced {
+            wake = wake.min(paced);
+        }
         if let Some(&(deadline, _)) = self.deadlines.first() {
             wake = wake.min(deadline);
         }
@@ -598,6 +739,10 @@ impl Node {
             }
             self.explore(now);
         }
+        if self.paced.is_some_and(|paced| paced <= now) {
+            self.paced = None;
+            self.begin_waiting(now);
+        }
     }
 
     fn unanswered(&mut self, pending: Pending, now: Instant) {
@@ -618,9 +763,17 @@ impl Node {
     }
 
     /// Begins the lookups waiting, first come first served, while a place
-    /// is free. One whose asker went is passed over.
+    /// is free and the pace allows. One whose asker went is passed over.
     fn begin_waiting(&mut self, now: Instant) {
-        while self.peer_walks < WALKS {
+        while self.peer_walks < self.starts.pace.walks {
+            // With no node to ask a lookup walks nothing, and is answered
+            // at once.
+            if !self.table.is_empty()
+                && let Some(at) = self.starts.held(now)
+            {
+                self.paced = Some(at);
+                return;
+            }
             let Some((_, lookup)) = self.queue.waiting.lock().lookups.pop_first() else {
                 return;
             };
@@ -632,15 +785,21 @@ impl Node {
 
     fn begin(&mut self, lookup: Lookup, now: Instant) {
         self.counters.lookup();
+        let holds = lookup
+            .holding
+            .as_ref()
+            .map(|holding| holding())
+            .unwrap_or_default();
+        let (noseed, announce) = (holds.finished, lookup.announce.then_some(holds.seed));
         // The torrent is ours to hand out as any announced to us, as both
         // references keep it (i2psnark TrackerClient.java:436-439; i2pd
         // TorrentsDHT.cpp:1270-1289).
-        if let Some(seed) = lookup.announce {
+        if let Some(seed) = announce {
             self.store
                 .announce(lookup.info_hash, self.own.hash, seed, now);
         }
         if self.table.is_empty() {
-            let peers = self.held(&lookup.info_hash, lookup.noseed, Vec::new(), now);
+            let peers = self.held(&lookup.info_hash, noseed, Vec::new(), now);
             self.counters.peers_found(peers.len());
             let _ = lookup.found.send(Found {
                 peers,
@@ -649,12 +808,13 @@ impl Node {
             return;
         }
         self.peer_walks += 1;
+        self.starts.take(now);
         let target = lookup.info_hash.0;
         self.walk(
             Goal::Peers {
                 info_hash: lookup.info_hash,
-                noseed: lookup.noseed,
-                announce: lookup.announce,
+                noseed,
+                announce,
                 found: lookup.found,
             },
             target,
@@ -863,7 +1023,7 @@ impl Node {
         wait: Duration,
         now: Instant,
     ) -> Result<Tid, NotSent> {
-        if self.pending.len() >= PENDING {
+        if self.pending.len() >= self.starts.pace.pending {
             return Err(NotSent::Full);
         }
         if to.hash == self.own.hash {

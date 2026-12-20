@@ -11,7 +11,9 @@
 // names a tracker, a peer or a torrent.
 
 use weaver_server_core::torrents::metrics::dht::{DhtIgnored, DhtQuery, DhtQueryEnd};
-use weaver_server_core::torrents::metrics::i2p_dht::{I2pDhtDropped, I2pDhtSnapshot};
+use weaver_server_core::torrents::metrics::i2p_dht::{
+    I2pDhtBindFailed, I2pDhtDropped, I2pDhtSnapshot,
+};
 use weaver_server_core::torrents::metrics::incoming::{
     Already, EncryptionEnd, FromAddress, Held, IncomingEnd, PortOrder,
 };
@@ -409,7 +411,7 @@ fn dht(out: &mut Encoder, routes: &[SessionSeries]) {
     }
 }
 
-// The I2P DHT node on each open route's I2P leg, while one runs there.
+// The I2P DHT on each open route's I2P leg, while the leg carries one.
 fn i2p_dht(out: &mut Encoder, routes: &[SessionSeries]) {
     let running = || {
         routes
@@ -464,5 +466,14 @@ fn i2p_dht(out: &mut Encoder, routes: &[SessionSeries]) {
             &[("route", route)],
             counts.peers_found,
         );
+    }
+    for (route, counts) in running() {
+        for why in I2pDhtBindFailed::ALL {
+            out.sample(
+                &f::TORRENT_I2P_DHT_BIND_FAILURES,
+                &[("route", route), ("reason", why.as_str())],
+                counts.bind_failed[*why as usize],
+            );
+        }
     }
 }

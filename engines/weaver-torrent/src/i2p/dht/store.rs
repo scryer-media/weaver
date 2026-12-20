@@ -96,6 +96,21 @@ impl PeerStore {
         Stored::Added
     }
 
+    /// Takes `hash` off the peers of `info_hash`, and the info hash once
+    /// none is left.
+    pub(crate) fn remove(&mut self, info_hash: &Id20, hash: &DestHash) {
+        let hash_map::Entry::Occupied(mut held) = self.torrents.entry(*info_hash) else {
+            return;
+        };
+        let peers = held.get_mut();
+        let before = peers.len();
+        peers.retain(|p| p.hash != *hash);
+        self.total -= before - peers.len();
+        if peers.is_empty() {
+            held.remove();
+        }
+    }
+
     /// The peers held for `info_hash`, at most [`PEERS_PER_TORRENT`].
     pub(crate) fn count(&self, info_hash: &Id20) -> usize {
         self.torrents.get(info_hash).map_or(0, Vec::len)

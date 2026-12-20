@@ -26,6 +26,7 @@
 //!   nothing falls back to a fixed value.
 
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -34,10 +35,13 @@ use futures::stream::BoxStream;
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
 use weaver_tunnel::i2p::I2pLeg;
+use weaver_tunnel::i2p::session::{Fault, Table};
+use weaver_tunnel::pipe::DialError;
 
 use crate::core::hash_id::Id20;
 use crate::i2p::Local;
 use crate::network::DestHash;
+use crate::session_stats::i2p_dht::{I2pDhtBindFailed, I2pDhtSnapshot};
 use crate::tracker::tracker_comms_udp::{Random, RandomFailed};
 
 use super::draw;
@@ -85,6 +89,8 @@ pub(crate) struct I2pDht {
     node: Mutex<Option<(u64, Weak<NodeHandle>)>>,
     /// Held while a node starts: one start at a time.
     starting: tokio::sync::Mutex<()>,
+    /// The binds that started no node, by cause.
+    bind_failed: [AtomicU64; I2pDhtBindFailed::COUNT],
 }
 
 impl I2pDht {
@@ -99,6 +105,7 @@ impl I2pDht {
             random,
             node: Mutex::new(None),
             starting: tokio::sync::Mutex::new(()),
+            bind_failed: Default::default(),
         }
     }
 
@@ -139,8 +146,17 @@ impl I2pDht {
             return Ok(None);
         };
         let id = NodeId::generate(&local.hash, port, &self.random)?;
-        let Ok(ports) = datagrams.bind(port).await else {
-            return Ok(None);
+        let ports = match datagrams.bind(port).await {
+            Ok(ports) => ports,
+            Err(error) => {
+                let cause = bind_failed(&error);
+                self.bind_failed[cause as usize].fetch_add(1, Ordering::Relaxed);
+                tracing::debug!(
+                    cause = cause.as_str(),
+                    "the route's I2P leg bound no DHT ports; the next lookup tries again"
+                );
+                return Ok(None);
+            }
         };
         let own = CompactNode {
             id,
@@ -150,6 +166,20 @@ impl I2pDht {
         let node = Arc::new(node::start(ports, own, Arc::clone(&self.random)));
         *self.node.lock() = Some((local.generation, Arc::downgrade(&node)));
         Ok(Some(node))
+    }
+
+    /// What the DHT counted: the running node's counts, zero while none
+    /// runs, and the binds that started none.
+    pub(crate) fn counted(&self) -> I2pDhtSnapshot {
+        let mut counted = self
+            .running()
+            .map(|node| node.counted())
+            .unwrap_or_default();
+        counted.bind_failed = self
+            .bind_failed
+            .each_ref()
+            .map(|count| count.load(Ordering::Relaxed));
+        counted
     }
 
     /// The peers lookups of `info_hash` find, on the schedule above,
@@ -178,6 +208,36 @@ impl I2pDht {
     }
 }
 
+/// Why a bind started no node, by the leg's typed answer.
+fn bind_failed(error: &DialError) -> I2pDhtBindFailed {
+    match error {
+        DialError::I2p(fault) => match fault {
+            Fault::NotReady | Fault::NoSession(_) | Fault::Lost(_) => I2pDhtBindFailed::NoSession,
+            Fault::Busy(Table::Ports) => I2pDhtBindFailed::PortTaken,
+            Fault::Busy(Table::Address | Table::Sessions | Table::Records | Table::Names) => {
+                I2pDhtBindFailed::Busy
+            }
+            Fault::Unsupported(_) => I2pDhtBindFailed::Unsupported,
+            Fault::Unreached(_)
+            | Fault::Name(_)
+            | Fault::Settings
+            | Fault::Random
+            | Fault::DatagramTooLarge { .. }
+            | Fault::Router(_) => I2pDhtBindFailed::Router,
+        },
+        DialError::Skipped(_)
+        | DialError::AtCapacity(_)
+        | DialError::SessionBudget
+        | DialError::Bind(_)
+        | DialError::Egress(_)
+        | DialError::Hop { .. }
+        | DialError::Destination(_)
+        | DialError::Refused(_)
+        | DialError::Timeout { .. }
+        | DialError::Fatal(_) => I2pDhtBindFailed::Route,
+    }
+}
+
 /// One torrent's lookups of one info hash.
 struct Looking {
     dht: Arc<I2pDht>,
@@ -187,6 +247,20 @@ struct Looking {
     /// The node, held between lookups so it runs while the torrent does.
     node: Option<Arc<NodeHandle>>,
     next: Next,
+}
+
+// A torrent that announced and stops takes its own entry out of the node
+// it announced on, as i2psnark does at stop (TrackerClient.java:831-835).
+// A node under an earlier destination went with that destination.
+impl Drop for Looking {
+    fn drop(&mut self) {
+        if !self.announce {
+            return;
+        }
+        if let Some(node) = self.node.take().or_else(|| self.dht.running()) {
+            node.unannounce(self.info_hash);
+        }
+    }
 }
 
 /// When a torrent's next lookup runs.
@@ -245,18 +319,13 @@ impl Looking {
         let Some(node) = &self.node else {
             return Ok(Found::default());
         };
-        let holds = self
-            .holding
-            .as_ref()
-            .map(|holding| holding())
-            .unwrap_or_default();
         let (found, answer) = oneshot::channel();
         // Its place in the queue is held until the answer comes, so a
         // torrent that stops leaves the queue.
         let _queued = node.lookup(Lookup {
             info_hash: self.info_hash,
-            noseed: holds.finished,
-            announce: self.announce.then_some(holds.seed),
+            announce: self.announce,
+            holding: self.holding.clone(),
             found,
         });
         Ok(answer.await.unwrap_or_default())

@@ -1081,10 +1081,11 @@ impl Session {
         self.dht.as_ref()
     }
 
-    /// What the I2P DHT node on the session's leg counted since it started;
-    /// none while no node runs there.
+    /// What the I2P DHT on the session's leg counted; none while the leg
+    /// carries no DHT.
     pub fn i2p_dht_counted(&self) -> Option<crate::session_stats::i2p_dht::I2pDhtSnapshot> {
-        Some(self.connector.i2p()?.dht().running()?.counted())
+        let dht = self.connector.i2p()?.dht();
+        dht.carries().then(|| dht.counted())
     }
 
     /// Resolves once [`Session::stop`] has stopped the session's swarm: its

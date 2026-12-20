@@ -101,3 +101,23 @@ fn peers_expire_and_their_room_is_given_back() {
     assert_eq!(store.len(), 0);
     assert_eq!(store.torrents(), 0);
 }
+
+// A peer taken off a torrent leaves its others and the total as they were
+// less one; the torrent goes with its last peer, and taking off one not
+// held changes nothing.
+#[test]
+fn a_peer_taken_off_leaves_the_rest_and_its_torrent_goes_with_the_last() {
+    let now = Instant::now();
+    let mut store = PeerStore::default();
+    store.announce(ih(1), peer(1), false, now);
+    store.announce(ih(1), peer(2), false, now);
+    store.announce(ih(2), peer(1), false, now);
+    store.remove(&ih(1), &peer(1));
+    assert_eq!(store.len(), 2);
+    assert_eq!(store.peers(&ih(1), &peer(9), false, 0, now), vec![peer(2)]);
+    store.remove(&ih(1), &peer(2));
+    store.remove(&ih(3), &peer(1));
+    store.remove(&ih(2), &peer(7));
+    assert_eq!((store.len(), store.torrents()), (1, 1));
+    assert_eq!(store.count(&ih(1)), 0);
+}

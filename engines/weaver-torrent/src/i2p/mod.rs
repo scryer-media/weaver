@@ -213,7 +213,8 @@ impl AnnounceContribution for I2pTransport {
     fn handle(&self, peer: TrackerPeer) -> Option<PeerHandle> {
         match peer {
             TrackerPeer::I2p(hash) => self.intern(hash),
-            _ => None,
+            // An address is the IP transports' to take.
+            TrackerPeer::Addr(_) => None,
         }
     }
 

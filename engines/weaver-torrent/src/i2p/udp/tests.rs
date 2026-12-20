@@ -256,6 +256,35 @@ async fn a_silent_tracker_hears_the_same_request_every_15_s() {
     assert_eq!(trackers.pending(), 0);
 }
 
+// A request that waits on another's connect to the same tracker says why it
+// got no answer: its time ran out while that connect waited, or that
+// connect failed.
+#[tokio::test(start_paused = true)]
+async fn a_request_waiting_on_another_connect_says_which_failed() {
+    let (_endpoint, mut datagrams, trackers) = setup();
+    let first = announce(&trackers, 0);
+    // The first request holds the tracker's connection while its connect
+    // waits for a reply.
+    let _connect = datagrams.next().await;
+    let short = {
+        let trackers = Arc::clone(&trackers);
+        tokio::spawn(async move {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            trackers.announce(&host(), 6969, fields(0), deadline).await
+        })
+    };
+    assert!(matches!(
+        short.await.unwrap(),
+        Err(UdpFault::ConnectPending)
+    ));
+    let waiting = announce(&trackers, 0);
+    assert!(matches!(first.await.unwrap(), Err(UdpFault::Unanswered)));
+    assert!(matches!(
+        waiting.await.unwrap(),
+        Err(UdpFault::ConnectFailed)
+    ));
+}
+
 // A reply from another destination, or under an id no request waits on,
 // is passed over.
 #[tokio::test(start_paused = true)]
@@ -286,7 +315,7 @@ async fn an_error_reply_is_a_refusal_and_ends_the_connection() {
     error.extend_from_slice(b"unregistered torrent\0");
     datagrams.reply(TRACKER, 6969, &error);
     match running.await.unwrap() {
-        Err(UdpFault::Refused(text)) => assert_eq!(text, "unregistered torrent"),
+        Err(UdpFault::Refused(text)) => assert_eq!(text.to_string(), "unregistered torrent"),
         other => panic!("{other:?}"),
     }
 

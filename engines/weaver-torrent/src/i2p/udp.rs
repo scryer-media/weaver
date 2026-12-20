@@ -100,17 +100,24 @@ pub enum UdpFault {
     /// sent.
     #[error("the system's random source failed")]
     Random,
-    /// No reply came in the announce's time, or the connect it waited on
-    /// failed.
+    /// No reply came in the announce's time.
     #[error("the tracker did not answer")]
     Unanswered,
+    /// The announce's time ran out while another request's connect to the
+    /// same tracker waited for its reply.
+    #[error("the tracker did not answer the connect another request made in time")]
+    ConnectPending,
+    /// The connect another request made to the same tracker, which this
+    /// one waited on, failed.
+    #[error("the connect another request made to the tracker failed")]
+    ConnectFailed,
     /// As many requests as are kept waited for replies until the
     /// announce's time ran out: nothing was sent.
     #[error("no place to wait for a UDP tracker reply on I2P came free in time")]
     NoPlace,
-    /// The tracker's error reply, its text redacted.
+    /// The tracker's error reply.
     #[error("tracker returned failure: {0}")]
-    Refused(String),
+    Refused(TrackerMessage),
     /// A reply that is not one to the request.
     #[error("the tracker's reply was not one to the request")]
     Unparsed,
@@ -127,6 +134,8 @@ impl UdpFault {
             | Self::Busy
             | Self::Random
             | Self::Unanswered
+            | Self::ConnectPending
+            | Self::ConnectFailed
             | Self::NoPlace
             | Self::Refused(_)
             | Self::Unparsed => None,
@@ -263,13 +272,13 @@ impl UdpTrackers {
         let seen = tracker.ended.load(Ordering::Acquire);
         let mut conn = tokio::time::timeout_at(deadline, tracker.conn.lock())
             .await
-            .map_err(|_| UdpFault::Unanswered)?;
+            .map_err(|_| UdpFault::ConnectPending)?;
         let now = Instant::now();
         if let Some(id) = conn.valid(now) {
             return Ok(id);
         }
         if tracker.ended.load(Ordering::Acquire) != seen {
-            return Err(UdpFault::Unanswered);
+            return Err(UdpFault::ConnectFailed);
         }
         let until = now + deadline.saturating_duration_since(now) * 3 / 4;
         let reply = self
@@ -484,16 +493,30 @@ fn word(payload: &[u8], at: usize) -> Option<u32> {
 fn checked(payload: &[u8], expected: u32) -> Result<(), UdpFault> {
     match word(payload, 0) {
         Some(action) if action == expected => Ok(()),
-        Some(ACTION_ERROR) => Err(UdpFault::Refused(refusal(
+        Some(ACTION_ERROR) => Err(UdpFault::Refused(TrackerMessage::read(
             payload.get(8..).unwrap_or_default(),
         ))),
         _ => Err(UdpFault::Unparsed),
     }
 }
 
-fn refusal(text: &[u8]) -> String {
-    let text = text.split(|b| *b == 0).next().unwrap_or_default();
-    crate::tracker::redacted_tracker_text(&String::from_utf8_lossy(text))
+/// A tracker's own text in an error reply, redacted as it is read: shown
+/// to the operator, never decided on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackerMessage(Box<str>);
+
+impl TrackerMessage {
+    /// The text up to the first NUL, redacted.
+    fn read(text: &[u8]) -> Self {
+        let text = text.split(|b| *b == 0).next().unwrap_or_default();
+        Self(crate::tracker::redacted_tracker_text(&String::from_utf8_lossy(text)).into())
+    }
+}
+
+impl std::fmt::Display for TrackerMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// A connect reply's connection id and its lifetime.

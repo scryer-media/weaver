@@ -133,6 +133,7 @@ pub(crate) struct FakeDht {
     queries: mpsc::UnboundedSender<Received>,
     replies: mpsc::UnboundedSender<Received>,
     bound: Arc<Mutex<Option<u16>>>,
+    refusing: Arc<Mutex<Option<Fault>>>,
 }
 
 // The endpoint's side of the DHT ports: what they send to, the queue of
@@ -143,6 +144,8 @@ struct DhtWire {
     queries: Replies,
     replies: Replies,
     bound: Arc<Mutex<Option<u16>>>,
+    /// The router's answer to a bind of the query port, while one is set.
+    refusing: Arc<Mutex<Option<Fault>>>,
 }
 
 impl FakeDht {
@@ -169,6 +172,12 @@ impl FakeDht {
             from_port,
             payload: bytes::Bytes::copy_from_slice(payload),
         });
+    }
+
+    /// Each bind of the query port fails with `fault` from now on, or
+    /// binds again for none.
+    pub fn refuse_binds(&self, fault: Option<Fault>) {
+        *self.refusing.lock() = fault;
     }
 
     /// The query port bound, while the ports are held.
@@ -277,17 +286,20 @@ impl FakeEndpoint {
         let (queries, queries_rx) = mpsc::unbounded_channel();
         let (replies, replies_rx) = mpsc::unbounded_channel();
         let bound = Arc::new(Mutex::new(None));
+        let refusing = Arc::new(Mutex::new(None));
         *self.dht.lock() = Some(DhtWire {
             sent: sent_tx,
             queries: Arc::new(tokio::sync::Mutex::new(queries_rx)),
             replies: Arc::new(tokio::sync::Mutex::new(replies_rx)),
             bound: Arc::clone(&bound),
+            refusing: Arc::clone(&refusing),
         });
         FakeDht {
             sent,
             queries,
             replies,
             bound,
+            refusing,
         }
     }
 
@@ -376,6 +388,11 @@ impl I2pLeg for FakeEndpoint {
                 .bound
                 .lock()
                 .is_some_and(|bound| bound.checked_add(1) == Some(port));
+            if let Some(fault) = *wire.refusing.lock()
+                && query
+            {
+                return Err(DialError::I2p(fault));
+            }
             if query || (after && takes == DatagramKinds::NONE.with(DatagramKind::Raw)) {
                 return Ok(Box::new(FakeDhtPort::new(wire, port, query)));
             }

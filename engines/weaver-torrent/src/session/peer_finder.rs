@@ -789,8 +789,8 @@ mod tests {
             .await
             .unwrap();
         let dht = Arc::clone(session.connector.i2p().unwrap().dht());
-        // No node runs yet: nothing to count.
-        assert_eq!(session.i2p_dht_counted(), None);
+        // No node runs yet: all zero.
+        assert_eq!(session.i2p_dht_counted(), Some(Default::default()));
         let info_hash = crate::dht::Id20::new([1; 20]);
         let identity = session.identity().clone();
         let mut peers = super::after_trackers(

@@ -95,6 +95,7 @@ impl Counters {
             dropped: self.dropped.each_ref().map(read),
             lookups: read(&self.lookups),
             peers_found: read(&self.peers_found),
+            bind_failed: Default::default(),
         }
     }
 }
