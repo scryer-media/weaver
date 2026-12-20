@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     Env,
+    budget::{Room, Storage, ordered_bytes, table_bytes},
     events::{DatagramLoss, DialEnd},
     streaming::{Dispatch, Outbound, Streams},
     tunnels::TunnelId,
@@ -20,7 +21,7 @@ use crate::{
 };
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     future::Future,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
@@ -274,58 +275,102 @@ pub(crate) const DIAL_BYTES: usize = (size_of::<u64>() + size_of::<Dial>()) * 8 
     + 128;
 
 // A destination being looked up: the dials and the deferred traffic that
-// wait for its lease set, and whether its lookup has gone out.
+// wait for its lease set, and whether its lookup has gone out. An entry
+// whose lookup has not gone out holds at least one live dial and its turn.
 #[derive(Default)]
 struct Looking {
-    dials: Vec<u64>,
+    dials: BTreeSet<u64>,
     refresh: Option<Refresh>,
     sent: bool,
+    turn: Option<(Caller, u64)>,
 }
 
 /// Destinations waiting for a free lookup, served round robin across the
-/// callers that asked for them, each caller's in arrival order. Push and
-/// pop are O(1).
+/// callers that asked for them, each caller's in arrival order. A turn is
+/// keyed by the dial that queued it, so it leaves when that destination's
+/// last dial ends. Push, pop and remove are O(log n).
 #[derive(Default)]
 struct Turns {
-    // Each caller's peers in the order its lookups were asked for. A
-    // queue exists only while it holds a peer.
-    queues: HashMap<Caller, VecDeque<DestHash>>,
-    // Callers with a queue, in the order they take their next turn.
+    // Each caller's peers by the id of the dial that queued them, which is
+    // the order they were asked for. A caller has an entry, possibly
+    // emptied by removals, exactly while it is in `order`.
+    queues: HashMap<Caller, BTreeMap<u64, DestHash>>,
+    // Callers with an entry, in the order they take their next turn.
     order: VecDeque<Caller>,
+    room: Room,
+    queued: usize,
 }
 
 impl Turns {
-    fn push(&mut self, caller: Caller, peer: DestHash) {
-        let queue = self.queues.entry(caller).or_default();
-        if queue.is_empty() {
-            self.order.push_back(caller);
-        }
-        queue.push_back(peer);
+    fn push(&mut self, caller: Caller, key: u64, peer: DestHash) {
+        let queue = match self.queues.entry(caller) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                self.order.push_back(caller);
+                entry.insert(BTreeMap::new())
+            }
+        };
+        queue.insert(key, peer);
+        self.queued += 1;
+        self.room.grown(&self.queues);
     }
 
     /// The next caller's oldest peer, so each caller with lookups waiting
     /// takes one turn in the window before any takes a second.
     fn pop(&mut self) -> Option<DestHash> {
-        let caller = self.order.pop_front()?;
-        let queue = self.queues.get_mut(&caller)?;
-        let peer = queue.pop_front();
-        if queue.is_empty() {
-            self.queues.remove(&caller);
-            self.shrink();
-        } else {
-            queue.shrink_to(queue.len().max(1) * 2);
-            self.order.push_back(caller);
+        while let Some(caller) = self.order.pop_front() {
+            let queue = self.queues.get_mut(&caller)?;
+            let Some((_, peer)) = queue.pop_first() else {
+                self.queues.remove(&caller);
+                self.shrink();
+                continue;
+            };
+            self.queued -= 1;
+            if queue.is_empty() {
+                self.queues.remove(&caller);
+                self.shrink();
+            } else {
+                self.order.push_back(caller);
+            }
+            return Some(peer);
         }
-        peer
+        None
+    }
+
+    // Takes back the turn `key` of `caller`; its caller keeps its place in
+    // the order, and an emptied queue goes at its next turn.
+    fn remove(&mut self, (caller, key): (Caller, u64)) {
+        if let Some(queue) = self.queues.get_mut(&caller)
+            && queue.remove(&key).is_some()
+        {
+            self.queued -= 1;
+        }
+    }
+
+    // Heap bytes held, with room for one more caller and turn when `adds`.
+    fn bytes(&self, adds: bool) -> usize {
+        let (room, order) = if adds {
+            let order = self.order.capacity();
+            let grown = if self.order.len() < order {
+                order
+            } else {
+                (order * 2).max(4)
+            };
+            (self.room.after_insert(&self.queues), grown)
+        } else {
+            (self.room.held(), self.order.capacity())
+        };
+        let queues = self.queues.len() + usize::from(adds);
+        table_bytes::<(Caller, BTreeMap<u64, DestHash>)>(room)
+            + queues * ordered_bytes::<(u64, DestHash)>(1)
+            + ordered_bytes::<(u64, DestHash)>(self.queued + usize::from(adds))
+            + order * size_of::<Caller>()
     }
 
     // Tables give memory back once at most a quarter of them is in use.
     fn shrink(&mut self) {
-        let used = self.queues.len();
-        if self.queues.capacity() > 4 * used.max(4) {
-            self.queues.shrink_to(used * 2);
-        }
-        if self.order.capacity() > 4 * self.order.len().max(4) {
+        self.room.shrink(&mut self.queues);
+        if self.order.is_empty() || self.order.capacity() > 4 * self.order.len().max(4) {
             self.order.shrink_to(self.order.len() * 2);
         }
     }
@@ -377,6 +422,11 @@ pub(super) struct Pump<E> {
     by_stream: HashMap<u32, u64>,
     looking: HashMap<DestHash, Looking>,
     turns: Turns,
+    // The room `looking` holds, the dials its entries hold, and the Control
+    // bytes held for both tables and the turns.
+    looking_room: Room,
+    looking_dials: usize,
+    lookup_tables: Storage,
     lookups: usize,
     deferred: usize,
     deferred_datagrams: usize,
@@ -494,6 +544,9 @@ impl<E: Env + Sync> Pump<E> {
                 by_stream: HashMap::new(),
                 looking: HashMap::new(),
                 turns: Turns::default(),
+                looking_room: Room::default(),
+                looking_dials: 0,
+                lookup_tables: Storage::default(),
                 lookups: 0,
                 deferred: 0,
                 deferred_datagrams: 0,
@@ -575,7 +628,68 @@ impl<E: Env + Sync> Pump<E> {
         if let Some((stream, _)) = &dial.stream {
             self.by_stream.remove(stream);
         }
+        self.stop_waiting(dial.peer, id);
         Some(dial)
+    }
+
+    // Takes dial `id` out of its destination's wait. A lookup not yet sent
+    // goes with its last dial, turn and all; one already out stays for its
+    // answer.
+    fn stop_waiting(&mut self, peer: DestHash, id: u64) {
+        let Some(looking) = self.looking.get_mut(&peer) else {
+            return;
+        };
+        if !looking.dials.remove(&id) {
+            return;
+        }
+        self.looking_dials -= 1;
+        if looking.dials.is_empty() && !looking.sent {
+            if let Some(turn) = looking.turn {
+                self.turns.remove(turn);
+            }
+            self.looking.remove(&peer);
+        }
+        self.give_back_lookups();
+    }
+
+    // Heap bytes the waiting lookups hold: the destination table at its
+    // room, each destination's dial set, and the turns. With `adding`, room
+    // for `peer`'s entry when it is new, and for one more dial on it, which
+    // queues a turn on a new entry.
+    fn lookup_bytes(&self, adding: Option<(DestHash, bool)>) -> usize {
+        let (new, dial) = adding.map_or((false, false), |(peer, dial)| {
+            (!self.looking.contains_key(&peer), dial)
+        });
+        let room = if new {
+            self.looking_room.after_insert(&self.looking)
+        } else {
+            self.looking_room.held()
+        };
+        let entries = self.looking.len() + usize::from(new);
+        table_bytes::<(DestHash, Looking)>(room)
+            + entries * ordered_bytes::<u64>(1)
+            + ordered_bytes::<u64>(self.looking_dials + usize::from(dial))
+            + self.turns.bytes(new && dial)
+    }
+
+    // Charges what `adding` adds before it is added.
+    fn room_to_wait(&mut self, peer: DestHash, dial: bool) -> bool {
+        let want = self.lookup_bytes(Some((peer, dial)));
+        want <= self.lookup_tables.bytes()
+            || self
+                .lookup_tables
+                .settle(&self.budget, Class::Control, want)
+                .is_ok()
+    }
+
+    fn give_back_lookups(&mut self) {
+        self.looking_room.shrink(&mut self.looking);
+        let want = self.lookup_bytes(None);
+        if want < self.lookup_tables.bytes() {
+            let _ = self
+                .lookup_tables
+                .settle(&self.budget, Class::Control, want);
+        }
     }
 
     fn answer(&mut self, id: u64, end: DialEnd, result: Result<Opened>) {
@@ -636,11 +750,7 @@ impl<E: Env + Sync> Pump<E> {
             let Some(looking) = self.looking.get_mut(&peer).filter(|l| !l.sent) else {
                 continue;
             };
-            // Every dial for it may have ended while it waited.
-            if !looking.dials.iter().any(|id| self.dials.contains_key(id)) {
-                self.looking.remove(&peer);
-                continue;
-            }
+            looking.turn = None;
             looking.sent = true;
             self.lookups += 1;
             self.output
@@ -648,6 +758,7 @@ impl<E: Env + Sync> Pump<E> {
                 .await
                 .map_err(|_| Error::Down)?;
         }
+        self.give_back_lookups();
         Ok(())
     }
 
@@ -772,11 +883,20 @@ impl<E: Env + Sync> Pump<E> {
                     self.crypto.as_mut().unwrap().cache.protect(peer);
                     self.dial(dest, id);
                 } else {
+                    // Charged first: a refused charge leaves the tables as
+                    // they were.
+                    if !self.room_to_wait(peer, true) {
+                        self.answer(id, DialEnd::Full, Err(Error::Busy));
+                        return Ok(());
+                    }
                     let looking = self.looking.entry(peer).or_default();
                     if looking.dials.is_empty() && looking.refresh.is_none() {
-                        self.turns.push(caller, peer);
+                        self.turns.push(caller, id, peer);
+                        looking.turn = Some((caller, id));
                     }
-                    looking.dials.push(id);
+                    looking.dials.insert(id);
+                    self.looking_dials += 1;
+                    self.looking_room.grown(&self.looking);
                     self.send_lookups().await?;
                 }
             }
@@ -893,8 +1013,10 @@ impl<E: Env + Sync> Pump<E> {
                 if self.lookups >= self.budget.lookups_per_address() {
                     return Ok(false);
                 }
-                // Its dials wait in the queue; send it now instead. The
-                // queue skips it when it comes up.
+                // Its dials wait in the queue; send it now instead.
+                if let Some(turn) = looking.turn.take() {
+                    self.turns.remove(turn);
+                }
                 looking.sent = true;
                 self.lookups += 1;
                 self.output
@@ -912,6 +1034,9 @@ impl<E: Env + Sync> Pump<E> {
         if self.lookups >= self.budget.lookups_per_address() {
             return Ok(false);
         }
+        if !self.room_to_wait(peer, false) {
+            return Ok(false);
+        }
         self.output
             .send(Out::Lookup(peer))
             .await
@@ -925,6 +1050,7 @@ impl<E: Env + Sync> Pump<E> {
                 ..Looking::default()
             },
         );
+        self.looking_room.grown(&self.looking);
         Ok(true)
     }
 
@@ -1225,6 +1351,8 @@ impl<E: Env + Sync> Pump<E> {
                     return Ok(());
                 }
                 let looking = self.looking.remove(&peer).unwrap();
+                self.looking_dials -= looking.dials.len();
+                self.give_back_lookups();
                 self.lookups -= 1;
                 self.send_lookups().await?;
                 let dials = looking.dials;

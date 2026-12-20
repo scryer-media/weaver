@@ -2932,6 +2932,57 @@ async fn the_transient_slots_and_reserve_are_held_from_the_first_stream_to_the_l
 }
 
 #[tokio::test]
+async fn an_open_that_fails_after_its_slots_gives_them_back() {
+    let mut pair = Pair::new();
+    let before = pair.budget.used(Class::Control);
+    let fill = pair
+        .budget
+        .charge(
+            Class::Streams,
+            pair.budget.general_limit(Class::Streams) - pair.budget.used(Class::Streams),
+        )
+        .unwrap();
+    assert!(
+        pair.a
+            .open(&mut pair.env, pair.remote.clone(), 0, 0)
+            .is_err()
+    );
+    assert!(pair.a.transient.is_none() && pair.a.reserve.is_empty());
+    assert_eq!(pair.budget.used(Class::Control), before);
+    drop(fill);
+    assert!(
+        pair.a
+            .open(&mut pair.env, pair.remote.clone(), 0, 0)
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn an_incoming_syn_that_fails_after_its_slots_gives_them_back() {
+    let mut pair = Pair::new();
+    pair.b.listen(8080).unwrap();
+    let (_, _left) = pair
+        .a
+        .open(&mut pair.env, pair.remote.clone(), 3211, 8080)
+        .unwrap();
+    let syn = pair.a.output(&mut pair.env).await.unwrap().unwrap();
+    let before = pair.budget.used(Class::Control);
+    let fill = pair
+        .budget
+        .charge(
+            Class::Streams,
+            pair.budget.general_limit(Class::Streams) - pair.budget.used(Class::Streams),
+        )
+        .unwrap();
+    let from = pair.a.local.hash();
+    assert!(pair.b.input(&mut pair.env, from, syn.data).await.is_err());
+    assert_eq!(pair.b.stream_count(), 0);
+    assert!(pair.b.transient.is_none() && pair.b.reserve.is_empty());
+    assert_eq!(pair.budget.used(Class::Control), before);
+    drop(fill);
+}
+
+#[tokio::test]
 async fn a_lookup_is_charged_while_streams_wait_on_it_and_a_refused_one_closes_no_stream() {
     let mut pair = Pair::new();
     let (mut left, _right) = pair.connect().await;

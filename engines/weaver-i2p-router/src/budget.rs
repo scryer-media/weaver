@@ -435,6 +435,22 @@ impl Room {
         }
     }
 
+    /// The room `map` holds after one more insert at most: its room now, or
+    /// what it grows to when it has none left.
+    pub(crate) fn after_insert<K, V>(&self, map: &std::collections::HashMap<K, V>) -> usize {
+        let room = self.0.max(map.capacity());
+        if map.len() < map.capacity() {
+            room
+        } else {
+            room.max(grown_table(map.capacity()))
+        }
+    }
+
+    /// The room the map holds now.
+    pub(crate) const fn held(&self) -> usize {
+        self.0
+    }
+
     /// Heap bytes the room holds past what `len` entries of `T` need.
     pub(crate) const fn spare<T>(&self, len: usize) -> usize {
         table_bytes::<T>(self.0).saturating_sub(table_bytes::<T>(len))

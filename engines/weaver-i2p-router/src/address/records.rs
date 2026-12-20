@@ -441,8 +441,7 @@ impl Cache {
             self.protect(expected);
             return Ok(dest);
         }
-        let old = self.remove(expected);
-        let charge = self.charge(budget, record.row.held(), old, true)?;
+        let charge = self.charge(budget, expected, record.row.held(), true)?;
         let destination = record.row.destination.clone();
         self.install(expected, Peer::from_row(record.row, true, charge));
         Ok(destination)
@@ -476,8 +475,7 @@ impl Cache {
                 return Ok(());
             }
         }
-        let old = self.remove(hash);
-        let charge = self.charge(budget, Peer::held(record), old, local)?;
+        let charge = self.charge(budget, hash, Peer::held(record), local)?;
         self.install(
             hash,
             Peer::from_row(Row::of(record, expires), local, charge),
@@ -485,35 +483,48 @@ impl Cache {
         Ok(())
     }
 
-    // The charge for a row of `need` bytes, within the address's limit
-    // read now: the replaced row's charge when it is large enough, so a
-    // competing destination cannot take the released space in between,
-    // else from the class, ending unpinned rows for room (a row not this
-    // address's own only for one that is not either).
+    // The charge for `hash`'s new row of `need` bytes, within the
+    // address's limit read now. Its old row's charge is used, topped up
+    // from the class when short, so a competing destination cannot take the
+    // released space in between; unpinned rows other than `hash` end for
+    // room (a row not this address's own only for one that is not either).
+    // The old row goes only once the charge is in hand, so a refusal keeps
+    // it.
     fn charge(
         &mut self,
         budget: &Budget,
+        hash: DestHash,
         need: usize,
-        old: Option<Charge>,
         local: bool,
     ) -> Result<Charge> {
         let limit = budget.lease_rows_per_address();
-        let mut charge = old.filter(|charge| charge.bytes() >= need);
-        loop {
-            if let Some(charge) = charge.take() {
-                return Ok(charge);
-            }
-            if self.rows.len() < limit
-                && let Ok(charge) = budget.charge(Class::Directory, need)
+        let held = self.rows.get(&hash).map_or(0, |peer| peer.charge.bytes());
+        let short = need.saturating_sub(held);
+        let mut more = None;
+        while short != 0 && more.is_none() {
+            let others = self.rows.len() - usize::from(self.rows.contains_key(&hash));
+            if others < limit
+                && let Ok(charge) = budget.charge(Class::Directory, short)
             {
-                return Ok(charge);
+                more = Some(charge);
+                break;
             }
-            match self.order.first() {
-                Some(&((protected, _), oldest)) if local || !protected => {
-                    charge = self.remove(oldest).filter(|charge| charge.bytes() >= need);
+            let oldest = self.order.iter().copied().find(|&(_, peer)| peer != hash);
+            match oldest {
+                Some(((protected, _), oldest)) if local || !protected => {
+                    more = self.remove(oldest).filter(|charge| charge.bytes() >= short);
                 }
                 Some(_) | None => return Err(Error::Records),
             }
+        }
+        if let Some(peer) = self.rows.get_mut(&hash)
+            && let Some(more) = more.take()
+        {
+            peer.charge.merge(more).map_err(|_| Error::Records)?;
+        }
+        match self.remove(hash) {
+            Some(old) => Ok(old),
+            None => more.ok_or(Error::Records),
         }
     }
 
@@ -786,4 +797,53 @@ fn a_peer_record_is_charged_what_it_holds() {
     let mut cache = Cache::new();
     cache.accept(&budget, target, validated, now).unwrap();
     assert_eq!(budget.used(Class::Directory), before - wire.len() + row);
+}
+
+// A newer record that cannot be charged leaves the row it would replace,
+// pinned or not, as it was.
+#[test]
+fn a_refused_replacement_keeps_the_row_it_would_replace() {
+    let mut env = crate::sim::Simulation::new(std::time::UNIX_EPOCH).env(77);
+    let now = 1_800_000_000;
+    let budget = Budget::new(64).unwrap();
+    let keys = Keys::generate(&mut env).unwrap();
+    let leases = |count: u32, expires| -> Vec<Lease> {
+        (0..count)
+            .map(|tunnel| Lease {
+                gateway: crate::RouterHash::new([2 + tunnel as u8; 32]),
+                tunnel: 5 + tunnel,
+                expires,
+            })
+            .collect()
+    };
+    for pinned in [false, true] {
+        let mut cache = Cache::new();
+        let old = keys.sign(&leases(1, now + 600), now).unwrap();
+        let old = lease::LeaseSet::parse(&old).unwrap().verify(now).unwrap();
+        let hash = old.hash();
+        cache.learn(&budget, &old, now, true).unwrap();
+        if pinned {
+            assert!(cache.pin(hash));
+        }
+        let newer = keys.sign(&leases(8, now + 700), now + 1).unwrap();
+        let newer = lease::LeaseSet::parse(&newer).unwrap().verify(now).unwrap();
+        assert!(Peer::held(&newer) > Peer::held(&old));
+        let free = budget.general_limit(Class::Directory) - budget.used(Class::Directory);
+        let fill = budget.charge(Class::Directory, free).unwrap();
+        let used = budget.used(Class::Directory);
+        assert!(matches!(
+            cache.learn(&budget, &newer, now, true),
+            Err(Error::Records)
+        ));
+        assert_eq!(budget.used(Class::Directory), used);
+        let row = cache.get(hash, now).unwrap();
+        assert_eq!((row.published, row.expires), (now, now + 600));
+        assert_eq!(cache.pinned(&hash), pinned);
+        drop(fill);
+        cache.learn(&budget, &newer, now, true).unwrap();
+        let row = cache.get(hash, now).unwrap();
+        assert_eq!((row.published, row.expires), (now + 1, now + 700));
+        assert_eq!(cache.rows.len(), 1);
+        assert_eq!(budget.used(Class::Directory), Peer::held(&newer));
+    }
 }

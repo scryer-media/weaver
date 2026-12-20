@@ -363,6 +363,30 @@ pub struct Streams {
     _charge: Charge,
 }
 
+// `Streams` while a stream joins: drops by giving back the slots
+// `hold_slots` charged if no stream holds them.
+struct Slots<'a>(&'a mut Streams);
+
+impl std::ops::Deref for Slots<'_> {
+    type Target = Streams;
+
+    fn deref(&self) -> &Streams {
+        self.0
+    }
+}
+
+impl std::ops::DerefMut for Slots<'_> {
+    fn deref_mut(&mut self) -> &mut Streams {
+        self.0
+    }
+}
+
+impl Drop for Slots<'_> {
+    fn drop(&mut self) {
+        self.0.release_slots();
+    }
+}
+
 impl Streams {
     pub fn new(
         local: Bytes,
@@ -513,14 +537,14 @@ impl Streams {
             return Err(at_limit());
         }
         let verifier = Verifier::destination(&peer)?;
-        self.hold_slots()?;
-        let mut flow = self.allocate(env, verifier, from_port, to_port)?;
-        self.join(&mut flow)?;
+        let mut this = self.hold_slots()?;
+        let mut flow = this.allocate(env, verifier, from_port, to_port)?;
+        this.join(&mut flow)?;
         let id = flow.id;
         let handle = flow.mail.open();
-        self.unreported.insert(id);
-        self.flows.insert(id, Box::new(flow));
-        self.ready.push(id);
+        this.unreported.insert(id);
+        this.flows.insert(id, Box::new(flow));
+        this.ready.push(id);
         Ok((id, handle))
     }
 
@@ -893,30 +917,32 @@ impl Streams {
                 return Ok(());
             }
             let signer = received.signer.ok_or(Error::Peer)?;
-            self.hold_slots()?;
-            let mut flow = self.allocate(env, signer, to, from)?;
+            let mut this = self.hold_slots()?;
+            let mut flow = this.allocate(env, signer, to, from)?;
             flow.tx.span = span;
-            flow.input(packet, now, &self.budget)?;
-            self.join(&mut flow)?;
+            flow.input(packet, now, &this.budget)?;
+            this.join(&mut flow)?;
             let id = flow.id;
             flow.backlog = Some((now, id));
-            self.counts.stream(StreamEvent::IncomingAccepted);
-            self.backlog.insert((now, id));
-            self.incoming.insert((peer, remote), id);
-            self.flows.insert(id, Box::new(flow));
-            self.ready.push(id);
+            this.counts.stream(StreamEvent::IncomingAccepted);
+            this.backlog.insert((now, id));
+            this.incoming.insert((peer, remote), id);
+            this.flows.insert(id, Box::new(flow));
+            this.ready.push(id);
         }
         Ok(())
     }
 
     // Charges the transient slots and the reserve when the address's first
-    // stream joins.
-    fn hold_slots(&mut self) -> Result<()> {
-        self.hold_transient()?;
-        if self.reserve.is_empty() {
-            self.reserve = Arc::new(Reserve::new(&self.budget)?);
+    // stream joins. The guard gives them back when it drops unless a stream
+    // was inserted through it, so a join that fails partway holds nothing.
+    fn hold_slots(&mut self) -> Result<Slots<'_>> {
+        let mut slots = Slots(self);
+        slots.hold_transient()?;
+        if slots.reserve.is_empty() {
+            slots.reserve = Arc::new(Reserve::new(&slots.budget)?);
         }
-        Ok(())
+        Ok(slots)
     }
 
     fn hold_transient(&mut self) -> Result<()> {

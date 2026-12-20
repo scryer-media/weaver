@@ -288,7 +288,9 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
         replies.push(f.dial(peer).await);
     }
     let held = f.budget.used(Class::Control) - before;
-    assert_eq!(held, limit * DIAL_BYTES);
+    let tables = f.pump.lookup_tables.bytes();
+    assert_eq!(tables, f.pump.lookup_bytes(None));
+    assert_eq!(held, limit * DIAL_BYTES + tables);
     assert!(DIAL_BYTES <= 1024);
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));
     assert!(f.port.out.try_recv().is_err());
@@ -298,7 +300,12 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
     f.pump.expire_dials(f.pump.env.as_ref().unwrap().now());
     assert!(f.pump.dials.is_empty());
     assert!(f.pump.deadlines.is_empty());
-    assert_eq!(f.budget.used(Class::Control), before);
+    // The lookup still out keeps its entry, with no dial, until answered.
+    assert!(f.pump.looking[&peer].dials.is_empty());
+    assert_eq!(
+        f.budget.used(Class::Control),
+        before + f.pump.lookup_tables.bytes()
+    );
     for rx in replies {
         assert!(matches!(rx.await, Ok(Err(Error::Open(Unreached::NoReply)))));
     }
@@ -309,6 +316,7 @@ async fn stalled_lookup_coalesces_dials_and_expiry_returns_every_slot() {
         .await
         .unwrap();
     assert!(f.pump.looking.is_empty());
+    assert_eq!(f.budget.used(Class::Control), before);
     let retry = f.dial(peer).await;
     assert!(matches!(f.port.out.try_recv(),Ok(Out::Lookup(h)) if h==peer));
     f.pump
@@ -363,6 +371,77 @@ async fn lookups_beyond_the_window_wait_in_order() {
         Ok(Err(Error::Unreachable))
     ));
     assert_eq!(f.pump.lookups, window);
+}
+
+// A dial that ends while its lookup waits takes its destination's entry
+// and turn with it, or only itself from a lookup already out; the tables
+// stay as large as the live dials, and their charge follows them.
+#[tokio::test]
+async fn a_dial_that_ends_while_its_lookup_waits_leaves_no_entry_or_turn() {
+    let mut f = Fixture::new().await;
+    let window = f.budget.lookups_per_address();
+    let peer = |n: usize| {
+        let mut hash = [9; 32];
+        hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        DestHash::new(hash)
+    };
+    let start = f.budget.used(Class::Control);
+    let mut held = Vec::new();
+    for n in 0..window {
+        held.push(f.dial(peer(n)).await);
+        // The transport takes each lookup as it goes out.
+        while f.port.out.try_recv().is_ok() {}
+    }
+    assert_eq!(f.pump.lookups, window);
+    let cycle = async |f: &mut Fixture, peer: DestHash| {
+        drop(f.dial(peer).await);
+        let id = f.pump.gone.next().await.unwrap();
+        f.pump.end(id);
+    };
+    cycle(&mut f, peer(window)).await;
+    cycle(&mut f, peer(0)).await;
+    let after_one = f.budget.used(Class::Control);
+    for n in 1..500 {
+        cycle(&mut f, peer(window + n)).await;
+        cycle(&mut f, peer(0)).await;
+    }
+    assert!(f.port.out.try_recv().is_err());
+    assert_eq!(f.pump.looking.len(), window);
+    assert_eq!(f.pump.looking[&peer(0)].dials.len(), 1);
+    assert_eq!(f.pump.turns.queued, 0);
+    assert!(f.pump.turns.queues.len() <= 1);
+    assert_eq!(f.budget.used(Class::Control), after_one);
+    assert_eq!(f.pump.lookup_tables.bytes(), f.pump.lookup_bytes(None));
+    // The answers end the lookups out; the tables give their bytes back.
+    for n in 0..window {
+        f.pump
+            .event(Input::Lookup(peer(n), Err(Error::Unreachable)))
+            .await
+            .unwrap();
+    }
+    for caller in held {
+        assert!(matches!(caller.await, Ok(Err(Error::Unreachable))));
+    }
+    assert!(f.pump.looking.is_empty() && f.pump.turns.queues.is_empty());
+    assert_eq!(f.pump.lookup_tables.bytes(), 0);
+    assert_eq!(f.budget.used(Class::Control), start);
+}
+
+// A dial whose lookup tables cannot be charged is refused, and nothing of
+// it is left in them.
+#[tokio::test]
+async fn a_dial_whose_lookup_entry_cannot_be_charged_is_refused_and_leaves_nothing() {
+    let mut f = Fixture::new().await;
+    let peer = DestHash::new([5; 32]);
+    let free = f.budget.general_limit(Class::Control) - f.budget.used(Class::Control);
+    let fill = f.budget.charge(Class::Control, free - DIAL_BYTES).unwrap();
+    assert!(matches!(f.dial(peer).await.await, Ok(Err(Error::Busy))));
+    assert!(f.pump.dials.is_empty() && f.pump.looking.is_empty());
+    assert!(f.pump.turns.queues.is_empty());
+    assert!(f.port.out.try_recv().is_err());
+    drop(fill);
+    let _caller = f.dial(peer).await;
+    assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == peer));
 }
 
 #[tokio::test]
@@ -1388,8 +1467,15 @@ async fn an_address_that_grew_and_went_quiet_holds_its_idle_bytes_again() {
     f.pump.crypto.as_mut().unwrap().expire(NOW + 3600);
     drop(waiting);
     // The router takes what the address queued: the SYNs, the resets and
-    // the lookup.
+    // the lookup, which is answered.
     while f.port.out.try_recv().is_ok() {}
+    f.pump
+        .event(Input::Lookup(
+            DestHash::new([4; 32]),
+            Err(Error::Unreachable),
+        ))
+        .await
+        .unwrap();
     assert_eq!(f.pump.streams.stream_count(), 0);
     assert_eq!(used(&f), idle);
     assert_eq!(f.pump.crypto.as_ref().unwrap().held_bytes(), 0);
@@ -1408,15 +1494,25 @@ fn waiting_lookups_take_turns_across_callers() {
     let (a, b) = (Caller::of_index(1), Caller::of_index(2));
     let mut turns = Turns::default();
     for n in 1..=3 {
-        turns.push(a, peer(n));
+        turns.push(a, n, peer(n));
     }
-    turns.push(b, peer(11));
-    turns.push(b, peer(12));
+    turns.push(b, 11, peer(11));
+    turns.push(b, 12, peer(12));
     let order: Vec<_> = std::iter::from_fn(|| turns.pop()).collect();
     assert_eq!(order, [1, 11, 2, 12, 3].map(peer));
     assert!(turns.queues.is_empty() && turns.order.is_empty());
+    // A removed turn is skipped, and its emptied caller goes at its turn.
+    turns.push(a, 1, peer(1));
+    turns.push(b, 2, peer(2));
+    turns.push(a, 3, peer(3));
+    turns.remove((b, 2));
+    turns.remove((a, 1));
+    assert_eq!(turns.queued, 1);
+    let order: Vec<_> = std::iter::from_fn(|| turns.pop()).collect();
+    assert_eq!(order, [peer(3)]);
+    assert!(turns.queues.is_empty() && turns.order.is_empty());
     for n in 0..4096 {
-        turns.push(Caller::of_index(n), peer(1));
+        turns.push(Caller::of_index(n), n as u64, peer(1));
     }
     assert_eq!(turns.queues.len(), 4096);
     while turns.pop().is_some() {}
