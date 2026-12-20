@@ -415,6 +415,67 @@ async fn batching_preserves_seeded_packet_order_and_link_charges() {
     }
 }
 
+// A sealed packet that finds Links short waits under a Control charge of
+// its own size, and is dropped as lost when Control cannot hold it either.
+#[tokio::test]
+async fn a_sealed_packet_waiting_for_links_is_charged_to_control() {
+    for control in [true, false] {
+        let mut f = Fixture::with_budget(Budget::configured(64).unwrap()).await;
+        let keys = Keys::generate(&mut f.sim.env(311)).unwrap();
+        let wire = keys.sign(&lease(NOW + 600), NOW).unwrap();
+        let record = weaver_i2p_proto::lease::LeaseSet::parse(&wire)
+            .unwrap()
+            .verify(NOW)
+            .unwrap();
+        f.pump
+            .crypto
+            .as_mut()
+            .unwrap()
+            .cache
+            .insert(&f.budget, &record, NOW)
+            .unwrap();
+        let _caller = f.dial(keys.hash).await;
+        let (item, path) = f.pump.next_stream().await.unwrap().unwrap();
+        let links = f
+            .budget
+            .charge(Class::Links, f.budget.free(Class::Links))
+            .unwrap();
+        let held = (!control).then(|| {
+            f.budget
+                .charge(Class::Control, f.budget.free(Class::Control))
+                .unwrap()
+        });
+        let packet = Pump::seal(
+            f.pump.crypto.as_mut().unwrap(),
+            f.pump.env.as_mut().unwrap(),
+            NOW,
+            item.peer,
+            Some(item),
+            path,
+        )
+        .unwrap();
+        let len = packet.wire.len();
+        let idle = f.budget.used(Class::Control);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut send = Box::pin(f.pump.enqueue(packet));
+        let first = send.as_mut().poll(&mut cx);
+        if control {
+            assert!(first.is_pending());
+            assert_eq!(f.budget.used(Class::Control), idle + len);
+            drop(links);
+            send.await.unwrap();
+            assert_eq!(f.budget.used(Class::Control), idle);
+            assert!(matches!(f.port.out.try_recv(), Ok(Out::Packet(..))));
+        } else {
+            assert!(matches!(first, std::task::Poll::Ready(Ok(()))));
+            drop(send);
+            assert_eq!(f.budget.used(Class::Control), idle);
+            assert!(f.port.out.try_recv().is_err());
+            drop((links, held));
+        }
+    }
+}
+
 #[tokio::test]
 async fn paced_packets_require_the_exact_current_signed_lease() {
     let mut f = Fixture::new().await;

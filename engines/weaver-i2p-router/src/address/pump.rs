@@ -103,11 +103,28 @@ impl Port {
 type Segment = (Outbound, Option<Dispatch>);
 type Segments = std::vec::IntoIter<Segment>;
 const CRYPTO_SCRATCH: usize = crate::budget::WORKER_SCRATCH;
-// Pump mailboxes and one blocked seal, lookup retry metadata, and the
-// driver's retained per-hop FIFO slots. Wire bytes have separate permits.
-pub(super) const PUMP_BYTES: usize = 64 * 1024
-    + 2 * (64 + MAX_QUANTITY as usize * size_of::<TunnelId>())
-    + PENDING * (2048 + FIFO_SLACK * size_of::<transport::Outgoing>());
+// What the pump holds from its start: the first block each mailbox
+// allocates when it is made, and the empty offer. A sealed packet waiting
+// for Links, the offers the transport publishes and the driver's per-hop
+// FIFO slots are charged as they are held. Wire bytes have their own
+// charges.
+pub(super) const PUMP_BYTES: usize =
+    mailbox_block::<Input>() + mailbox_block::<Out>() + 2 * size_of::<usize>() + size_of::<Offer>();
+
+// One block of a tokio mailbox: its header and its slots.
+const fn mailbox_block<T>() -> usize {
+    let slots = if usize::BITS == 64 { 32 } else { 16 };
+    4 * size_of::<usize>() + slots * size_of::<T>()
+}
+
+/// What a published offer holds: the shared offer, its attached list,
+/// its ids and its grants.
+pub(super) const fn offer_bytes(ids: usize, grants: usize) -> usize {
+    4 * size_of::<usize>()
+        + size_of::<Offer>()
+        + 2 * ids * size_of::<TunnelId>()
+        + grants * size_of::<(TunnelId, u64)>()
+}
 
 struct Sealed {
     ready: Vec<Out>,
@@ -854,14 +871,23 @@ impl<E: Env + Sync> Pump<E> {
     }
 
     async fn enqueue(&mut self, packet: Delivery) -> Result<()> {
-        let charge = self
-            .crypto
-            .as_ref()
-            .unwrap()
-            .budget
-            .wait_address_packet(packet.wire.len())
-            .await
-            .map_err(|_| Error::Busy)?;
+        let budget = &self.crypto.as_ref().unwrap().budget;
+        let len = packet.wire.len();
+        let charge = match budget.address_packet(len) {
+            Ok(charge) => charge,
+            Err(_) => {
+                // A sealed packet waits for Links bytes under a Control
+                // charge of its own size. Without one it is dropped as
+                // lost: stream retransmission resends it.
+                let Ok(_held) = budget.charge(Class::Control, len) else {
+                    return Ok(());
+                };
+                budget
+                    .wait_address_packet(len)
+                    .await
+                    .map_err(|_| Error::Busy)?
+            }
+        };
         self.output
             .send(Out::Packet(packet, charge))
             .await

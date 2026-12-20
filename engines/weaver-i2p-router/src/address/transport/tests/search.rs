@@ -183,6 +183,7 @@ impl Fixture {
         );
         let mut addr = requests.next(sim.env(128)).await.unwrap();
         let mut pool = Pool::new(RouterHash::new([1; 32]), generation, budget.clone(), 8).unwrap();
+        let control = budget.clone();
         let mut dir = Directory::new(budget).unwrap();
         for n in 8..11 {
             dir.direct(Hop::new(n).record).unwrap();
@@ -192,7 +193,14 @@ impl Fixture {
         let inbound = hop.establish(&mut pool, &mut env, owner, None);
         let outbound = hop.establish(&mut pool, &mut env, owner, Some(inbound));
         assert!(addr.attach(&pool, &env, &[outbound], &[inbound]).is_err());
+        assert_eq!(addr.offer.bytes(), 0);
+        let before = control.used(Class::Control);
         addr.attach(&pool, &env, &[inbound], &[outbound]).unwrap();
+        // The offer and the path lists are charged as they are published.
+        let grants = addr.port.outbound.borrow().grants.len();
+        let held = pump::offer_bytes(1, grants) + 2 * size_of::<TunnelId>();
+        assert_eq!(addr.offer.bytes(), held);
+        assert_eq!(control.used(Class::Control), before + held);
         let first = addr.next(&pool, &mut dir, &mut env).await.unwrap();
         assert!(matches!(first.delivery, Delivery::Router(_)));
         assert_eq!(addr.published.as_ref().unwrap().tokens.len(), PARALLEL);
