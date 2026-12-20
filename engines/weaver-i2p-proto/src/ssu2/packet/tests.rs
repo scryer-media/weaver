@@ -405,9 +405,12 @@ fn a_compressed_record_holds_only_its_own_bytes() {
     }
     noise.truncate(crate::ROUTER_INFO_MAX);
     let cases: [&[u8]; 3] = [&[7], &[8; crate::ROUTER_INFO_MAX], &noise];
-    for (case, len) in cases.into_iter().zip([21, 48, 3095]) {
+    // The compressed length is the deflate backend's own; what is pinned is
+    // that the buffer holds that and no more.
+    for case in cases {
         let gzip = gzip_record(case).unwrap();
-        assert_eq!((gzip.len(), gzip.capacity()), (len, len));
+        assert_eq!(gzip.len(), gzip.capacity());
+        assert!(gzip.len() <= case.len() + 64, "{}", gzip.len());
         let mut back = Vec::new();
         flate2::read::GzDecoder::new(&gzip[..])
             .read_to_end(&mut back)
