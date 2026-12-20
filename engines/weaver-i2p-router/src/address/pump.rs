@@ -1060,8 +1060,7 @@ impl<E: Env + Sync> Pump<E> {
                 let now = seconds(self.env.as_ref().unwrap())?;
                 let result = wire.and_then(|record| {
                     let crypto = self.crypto.as_mut().unwrap();
-                    let limit = crypto.budget.lease_rows_per_address();
-                    crypto.cache.accept(peer, *record, now, limit)
+                    crypto.cache.accept(&crypto.budget, peer, *record, now)
                 });
                 if matches!(result, Err(Error::Down)) {
                     return Err(Error::Down);

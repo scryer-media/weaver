@@ -494,10 +494,7 @@ async fn expired_dispatch_coalesces_lookup_without_replaying_the_old_segment() {
     assert!(f.port.out.try_recv().is_err());
     let now = NOW + 60;
     let wire = keys.sign(&lease(now + 600), now).unwrap();
-    let charge = f
-        .budget
-        .charge(Class::Directory, records::PEER_BYTES)
-        .unwrap();
+    let charge = f.budget.charge(Class::Directory, wire.len()).unwrap();
     let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
     f.pump
         .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
@@ -549,10 +546,7 @@ async fn a_stream_near_the_lease_end_refreshes_before_it() {
     assert!(f.port.out.try_recv().is_err());
     let now = NOW + 10;
     let wire = keys.sign(&lease(now + 600), now).unwrap();
-    let charge = f
-        .budget
-        .charge(Class::Directory, records::PEER_BYTES)
-        .unwrap();
+    let charge = f.budget.charge(Class::Directory, wire.len()).unwrap();
     let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
     f.pump
         .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))
@@ -618,10 +612,7 @@ async fn expired_lease_refreshes_once_and_deferred_send_survives_control_pressur
     assert!(f.port.out.try_recv().is_err());
     let now = NOW + 60;
     let wire = keys.sign(&lease(now + 600), now).unwrap();
-    let charge = f
-        .budget
-        .charge(Class::Directory, records::PEER_BYTES)
-        .unwrap();
+    let charge = f.budget.charge(Class::Directory, wire.len()).unwrap();
     let checked = Validated::verify(keys.hash, &wire, now, charge).unwrap();
     let hold = f
         .budget
@@ -1096,10 +1087,7 @@ mod datagram_ports {
         send(&mut f, keys.hash, 7000, Sender::Hashed).await;
         assert!(matches!(f.port.out.try_recv(), Ok(Out::Lookup(h)) if h == keys.hash));
         let wire = keys.sign(&lease(NOW + 600), NOW).unwrap();
-        let charge = f
-            .budget
-            .charge(Class::Directory, records::PEER_BYTES)
-            .unwrap();
+        let charge = f.budget.charge(Class::Directory, wire.len()).unwrap();
         let checked = Validated::verify(keys.hash, &wire, NOW, charge).unwrap();
         f.pump
             .event(Input::Lookup(keys.hash, Ok(Box::new(checked))))

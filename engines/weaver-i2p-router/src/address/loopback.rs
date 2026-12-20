@@ -123,7 +123,7 @@ impl Control {
                         self.workers
                             .run_wait(Generation(1), 16384, move || {
                                 let charge = budget
-                                    .charge(Class::Directory, records::PEER_BYTES)
+                                    .charge(Class::Directory, wire.len())
                                     .map_err(|_| Error::Busy)?;
                                 records::Validated::verify(peer, &wire, now, charge)
                                     .map(Box::new)

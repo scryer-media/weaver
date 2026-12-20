@@ -285,10 +285,9 @@ impl Resolver {
         if self.jobs.len() >= max_jobs(budget) {
             return Err(Error::Busy);
         }
+        // The record's wire bytes, held until its row is charged in the
+        // cache.
         let charge = budget
-            .address_record(super::super::records::PEER_BYTES)
-            .map_err(|_| Error::Records)?;
-        let scratch = budget
             .address_record(record.len())
             .map_err(|_| Error::Records)?;
         let workers = workers.clone();
@@ -302,7 +301,6 @@ impl Resolver {
             // bounded lookup retry as any other failed sibling.
             let checked = workers
                 .run(generation, 16 * 1024, move || {
-                    let _scratch = scratch;
                     Validated::verify(target, &wire, now, charge).map(Box::new)
                 })
                 .await;

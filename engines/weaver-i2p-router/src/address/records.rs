@@ -79,11 +79,14 @@ impl Keys {
     }
 }
 
-/// A charged, authenticated address record. Only these fields cross the
-/// worker boundary. The router directory never receives a copy.
+/// An authenticated address record. Only these fields cross the worker
+/// boundary. The router directory never receives a copy. Until its row is
+/// charged in the cache, it holds the charge for the record's wire bytes,
+/// which its fields do not pass.
 pub(super) struct Validated {
     target: DestHash,
-    peer: Peer,
+    row: Row,
+    _wire: Charge,
 }
 
 impl Validated {
@@ -118,9 +121,46 @@ impl Validated {
             return Err(Refusal::Invalid);
         }
         let expires = Peer::expiry(&verified, now).map_err(|_| Refusal::Expired)?;
-        let peer = Peer::from_record(&verified, expires, true, charge);
-        Ok(Self { target, peer })
+        Ok(Self {
+            target,
+            row: Row::of(&verified, expires),
+            _wire: charge,
+        })
     }
+}
+
+/// What a peer record keeps of its lease set.
+struct Row {
+    destination: Bytes,
+    keys: Box<[Key]>,
+    preferred: Key,
+    leases: Box<[Lease]>,
+    published: u32,
+    expires: u32,
+}
+
+impl Row {
+    fn of(record: &lease::Verified<'_>, expires: u32) -> Self {
+        Self {
+            destination: Bytes::copy_from_slice(record.destination()),
+            keys: record.keys().collect(),
+            preferred: record.preferred(),
+            leases: record.leases().collect(),
+            published: record.published(),
+            expires,
+        }
+    }
+
+    // The bytes the row holds in the cache.
+    fn held(&self) -> usize {
+        held(self.destination.len(), self.keys.len(), self.leases.len())
+    }
+}
+
+// The bytes a row holds with a destination of `destination` bytes, and
+// `keys` keys and `leases` leases.
+fn held(destination: usize, keys: usize, leases: usize) -> usize {
+    ROW_BYTES + destination + keys * size_of::<Key>() + leases * size_of::<Lease>()
 }
 
 /// How long before its last lease ends a destination in use is looked up
@@ -165,28 +205,23 @@ impl Peer {
         Ok(expires)
     }
 
-    fn from_record(
-        record: &lease::Verified<'_>,
-        expires: u32,
-        local: bool,
-        mut charge: Charge,
-    ) -> Self {
-        // A row is charged at its largest until it is built, then keeps
-        // what it holds.
-        if let Some(spare) = charge.bytes().checked_sub(Self::held(record))
+    // A row is charged what it holds: a charge reused from a larger row
+    // gives back the rest.
+    fn from_row(row: Row, local: bool, mut charge: Charge) -> Self {
+        if let Some(spare) = charge.bytes().checked_sub(row.held())
             && let Ok(spare) = charge.take(spare)
         {
             drop(spare);
         }
         Self {
-            destination: Bytes::copy_from_slice(record.destination()),
-            keys: record.keys().collect(),
-            preferred: record.preferred(),
-            leases: record.leases().collect(),
-            published: record.published(),
-            expires,
+            destination: row.destination,
+            keys: row.keys,
+            preferred: row.preferred,
+            leases: row.leases,
+            published: row.published,
+            expires: row.expires,
             used: 0,
-            due: expires,
+            due: row.expires,
             local,
             kept: false,
             asked: 0,
@@ -196,10 +231,11 @@ impl Peer {
 
     // The bytes a row for `record` holds.
     fn held(record: &lease::Verified<'_>) -> usize {
-        ROW_BYTES
-            + record.destination().len()
-            + record.keys().count() * size_of::<Key>()
-            + record.leases().count() * size_of::<Lease>()
+        held(
+            record.destination().len(),
+            record.keys().count(),
+            record.leases().count(),
+        )
     }
 
     fn rank(&self) -> (bool, u64) {
@@ -235,7 +271,7 @@ fn pick(leases: &[Lease], now: u32, draw: u32, turn: u8) -> Option<Lease> {
 }
 
 // Public destination, up to eight keys, sixteen leases and table backing:
-// what a row is charged until it is built.
+// the most a row holds, by which an address's row limit is read.
 pub(crate) const PEER_BYTES: usize = 2304;
 // A row without its destination, keys and leases: the row, its table
 // entry with the table's spare eighth, and its two index entries with
@@ -306,17 +342,6 @@ impl Cache {
             self.order.insert((peer.rank(), hash));
         }
         true
-    }
-
-    // Make room for one more solicited row: below the limit none is
-    // needed, else the first unpinned row leaves.
-    fn room(&mut self, limit: usize) -> Result<()> {
-        if self.rows.len() < limit {
-            return Ok(());
-        }
-        let &(_, oldest) = self.order.first().ok_or(Error::Records)?;
-        drop(self.remove(oldest));
-        Ok(())
     }
 
     pub fn deadline(&self) -> Option<u32> {
@@ -394,28 +419,28 @@ impl Cache {
 
     pub fn accept(
         &mut self,
+        budget: &Budget,
         expected: DestHash,
         record: Validated,
         now: u32,
-        limit: usize,
     ) -> Result<Bytes> {
         if expected != record.target {
             return Err(Error::Open(Unreached::Refused(Refusal::Invalid)));
         }
-        if record.peer.expires <= now {
+        if record.row.expires <= now {
             return Err(Error::Open(Unreached::Refused(Refusal::Expired)));
         }
         if let Some(old) = self.get(expected, now)
-            && old.published >= record.peer.published
+            && old.published >= record.row.published
         {
             let dest = old.destination.clone();
             self.protect(expected);
             return Ok(dest);
         }
-        drop(self.remove(expected));
-        self.room(limit)?;
-        let destination = record.peer.destination.clone();
-        self.install(expected, record.peer);
+        let old = self.remove(expected);
+        let charge = self.charge(budget, record.row.held(), old, true)?;
+        let destination = record.row.destination.clone();
+        self.install(expected, Peer::from_row(record.row, true, charge));
         Ok(destination)
     }
 
@@ -447,19 +472,37 @@ impl Cache {
                 return Ok(());
             }
         }
-        // Reuse the charge across a renewal or replacement. A competing
-        // destination cannot take the released space in between.
-        let need = Peer::held(record);
+        let old = self.remove(hash);
+        let charge = self.charge(budget, Peer::held(record), old, local)?;
+        self.install(
+            hash,
+            Peer::from_row(Row::of(record, expires), local, charge),
+        );
+        Ok(())
+    }
+
+    // The charge for a row of `need` bytes, within the address's limit
+    // read now: the replaced row's charge when it is large enough, so a
+    // competing destination cannot take the released space in between,
+    // else from the class, ending unpinned rows for room (a row not this
+    // address's own only for one that is not either).
+    fn charge(
+        &mut self,
+        budget: &Budget,
+        need: usize,
+        old: Option<Charge>,
+        local: bool,
+    ) -> Result<Charge> {
         let limit = budget.lease_rows_per_address();
-        let mut charge = self.remove(hash).filter(|charge| charge.bytes() >= need);
-        let charge = loop {
+        let mut charge = old.filter(|charge| charge.bytes() >= need);
+        loop {
             if let Some(charge) = charge.take() {
-                break charge;
+                return Ok(charge);
             }
             if self.rows.len() < limit
                 && let Ok(charge) = budget.address_record(need)
             {
-                break charge;
+                return Ok(charge);
             }
             match self.order.first() {
                 Some(&((protected, _), oldest)) if local || !protected => {
@@ -467,9 +510,7 @@ impl Cache {
                 }
                 Some(_) | None => return Err(Error::Records),
             }
-        };
-        self.install(hash, Peer::from_record(record, expires, local, charge));
-        Ok(())
+        }
     }
 
     fn install(&mut self, hash: DestHash, mut peer: Peer) {
@@ -525,7 +566,10 @@ fn indexed_cache_preserves_eviction_and_expiry_order_at_capacity() {
             let charge = budget.address_record(PEER_BYTES).unwrap();
             let end = now + 1 + i % 29;
             let local = i % 5 == 0;
-            cache.install(hash(i), Peer::from_record(&record, end, local, charge));
+            cache.install(
+                hash(i),
+                Peer::from_row(Row::of(&record, end), local, charge),
+            );
             order.insert((local, cache.tick, hash(i)));
             expiry.insert((end, hash(i)));
         }
@@ -721,17 +765,21 @@ fn a_peer_record_is_charged_what_it_holds() {
     let record = lease::LeaseSet::parse(&wire).unwrap().verify(now).unwrap();
     cache.learn(&budget, &record, now, false).unwrap();
     let row = budget.used(Class::Directory) - before;
-    eprintln!("IDLE peer record {row} bytes; most {PEER_BYTES}");
     assert_eq!(row, Peer::held(&record));
     assert!(row * 2 < PEER_BYTES);
-    // A validated lookup reply is trimmed the same way once built.
+    // A validated lookup reply holds its wire bytes' charge until its row
+    // is charged what it holds, in the cache.
     let wire = signed(&mut env, now, 2);
     let target = lease::LeaseSet::parse(&wire)
         .unwrap()
         .verify(now)
         .unwrap()
         .hash();
-    let charge = budget.address_record(PEER_BYTES).unwrap();
+    let charge = budget.address_record(wire.len()).unwrap();
     let validated = Validated::verify(target, &wire, now, charge).unwrap();
-    assert_eq!(validated.peer.charge.bytes(), row);
+    assert_eq!(validated.row.held(), row);
+    let before = budget.used(Class::Directory);
+    let mut cache = Cache::new();
+    cache.accept(&budget, target, validated, now).unwrap();
+    assert_eq!(budget.used(Class::Directory), before - wire.len() + row);
 }
