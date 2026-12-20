@@ -5358,6 +5358,8 @@ fn a_blocking_lookups_dial_failure_is_carried_whole() {
 
 #[test]
 fn an_unanswered_destination_is_carried_as_its_fault() {
+    use crate::resolution::record::{LookupCause, LookupFailure};
+
     let target = Target {
         host: "example.org".to_owned(),
         port: 443,
@@ -5380,6 +5382,7 @@ fn an_unanswered_destination_is_carried_as_its_fault() {
         error.fault(Duration::from_secs(10)),
         ProxyFault::TimedOut { seconds: 10 }
     );
+    assert_eq!(error.lookup_failure(), LookupFailure::TimedOut);
 
     let endpoint = Target {
         purpose: Purpose::ProxyEndpoint {
