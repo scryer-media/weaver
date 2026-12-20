@@ -268,10 +268,30 @@ impl Session {
                         } else {
                             dht_config.port
                         };
-                        let socket = datagram_sockets
+                        let bound = datagram_sockets
                             .bind_udp(dht_listen_addr(port, None, opts.ipv4_only))
-                            .await
-                            .context("error binding DHT socket through socket factory")?;
+                            .await;
+                        // A listener port no one asked for is the one the
+                        // system gave TCP: the same number may be held, or
+                        // reserved, for UDP. The DHT then binds the port it
+                        // asked for, as it does when nothing shares.
+                        let socket = match bound {
+                            Err(error) if port != dht_config.port => {
+                                tracing::debug!(
+                                    "the DHT could not bind the listener's port for UDP ({error}); \
+                                     it binds its own"
+                                );
+                                datagram_sockets
+                                    .bind_udp(dht_listen_addr(
+                                        dht_config.port,
+                                        None,
+                                        opts.ipv4_only,
+                                    ))
+                                    .await
+                            }
+                            bound => bound,
+                        }
+                        .context("error binding DHT socket through socket factory")?;
                         if share {
                             let (rtc, dht) = crate::webtorrent::Shared::over_dht(socket);
                             rtc_socket = Some(rtc);

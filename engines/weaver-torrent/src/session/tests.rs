@@ -878,6 +878,9 @@ async fn the_session_maps_tcp_and_udp_only_for_the_sockets_it_listens_on() {
 struct NotingAsks {
     kernel: Arc<dyn crate::network::SocketFactory>,
     first_utp_port_held: bool,
+    // Refuse a datagram socket on any given port, as Windows refuses one
+    // in a range it reserves for UDP.
+    udp_ports_refused: bool,
     asked: std::sync::Mutex<Vec<usize>>,
     tcp_ports: std::sync::Mutex<Vec<u16>>,
     utp_ports: std::sync::Mutex<Vec<u16>>,
@@ -886,9 +889,14 @@ struct NotingAsks {
 
 impl NotingAsks {
     fn new(first_utp_port_held: bool) -> Arc<Self> {
+        Self::refusing(first_utp_port_held, false)
+    }
+
+    fn refusing(first_utp_port_held: bool, udp_ports_refused: bool) -> Arc<Self> {
         Arc::new(Self {
             kernel: crate::test_support::socket_factory(),
             first_utp_port_held,
+            udp_ports_refused,
             asked: Default::default(),
             tcp_ports: Default::default(),
             utp_ports: Default::default(),
@@ -936,6 +944,11 @@ impl crate::network::SocketFactory for NotingAsks {
     ) -> crate::network::BoxFuture<'a, std::io::Result<Arc<dyn crate::network::DatagramSocket>>>
     {
         self.udp_binds.lock().unwrap().push(addr);
+        if self.udp_ports_refused && addr.port() != 0 {
+            return Box::pin(async {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            });
+        }
         self.kernel.bind_udp(addr)
     }
 
@@ -990,6 +1003,48 @@ async fn a_sessions_utp_socket_asks_for_a_window_per_connection() {
             .all(|&ask| ask == 7 * crate::udp_options::STREAM_WINDOW),
         "{asked:?}"
     );
+}
+
+// A TCP-only session with WebRTC asks for the listener's port for its DHT
+// and WebRTC socket. That port is one the system gave TCP, so the same
+// number may be refused for UDP; the DHT then binds the port it asked for.
+#[tokio::test]
+async fn the_dht_binds_its_own_port_when_udp_refuses_the_listeners() {
+    let dir = TempDir::new().unwrap();
+    let sockets = NotingAsks::refusing(false, true);
+    let session = Session::new_with_opts(
+        dir.path().into(),
+        SessionOptions {
+            dht: Some(crate::DhtSessionConfig {
+                bootstrap_addrs: Some(Vec::new()),
+                port: Some(0),
+                persistence: None,
+            }),
+            persistence: None,
+            disable_trackers: true,
+            disable_local_service_discovery: true,
+            ipv4_only: true,
+            webrtc: true,
+            webrtc_datagrams: true,
+            listen: Some(crate::ListenerOptions {
+                mode: crate::ListenerMode::TcpOnly,
+                listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                ..Default::default()
+            }),
+            ..SessionOptions::new(sockets.clone())
+        },
+    )
+    .await
+    .unwrap();
+    let listening = session.listen_addr().unwrap().port();
+    let unspecified = |port| std::net::SocketAddr::from((std::net::Ipv4Addr::UNSPECIFIED, port));
+    let binds = sockets.udp_binds.lock().unwrap().clone();
+    assert_eq!(
+        binds[..2],
+        [unspecified(listening), unspecified(0)],
+        "{binds:?}"
+    );
+    assert_ne!(session.get_dht().unwrap().listen_addr().port(), listening);
 }
 
 // The DHT on the port uTP listens on runs over uTP's one socket: the
