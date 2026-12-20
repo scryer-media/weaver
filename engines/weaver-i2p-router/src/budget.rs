@@ -411,16 +411,17 @@ impl Budget {
         }
     }
 
-    /// Leave room for active sessions, inbound replies and the other
-    /// direction of establishment even at the smallest memory setting.
-    pub(crate) fn handshake(&self, bytes: usize, inbound: bool) -> Result<Charge, Error> {
+    /// Begin a handshake that holds `bytes`, while what is left free still
+    /// covers the worker steps of handshakes already begun. Nothing is
+    /// held for them.
+    pub(crate) fn handshake(&self, bytes: usize) -> Result<Charge, Error> {
         let class = Class::Control;
         let pool = &self.pools[class as usize];
-        let reserve = if inbound { 1024 * 1024 } else { 512 * 1024 };
+        let headroom = crate::worker::STEPS_BYTES;
         let mut permits = pool
             .permits
             .owned()
-            .try_acquire_many_owned((bytes + reserve) as u32)
+            .try_acquire_many_owned((bytes + headroom) as u32)
             .map_err(|_| pool.refused(class))?;
         let part = permits.split(bytes).ok_or_else(|| pool.refused(class))?;
         Ok(pool.issued(part))

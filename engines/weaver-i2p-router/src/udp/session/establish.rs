@@ -292,12 +292,7 @@ impl Core {
                 .charge(Class::Control, super::LINK_INDEX_BYTES)?,
             inbound,
         };
-        Ok((
-            self.shared
-                .budget
-                .handshake(32 * 1024, slot.inbound.is_some())?,
-            slot,
-        ))
+        Ok((self.shared.budget.handshake(32 * 1024)?, slot))
     }
     fn schedule(&mut self, addr: SocketAddr, f: Flight) {
         self.inbound_flights += usize::from(f._charge.1.inbound.is_some());

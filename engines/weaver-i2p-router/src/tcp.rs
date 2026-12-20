@@ -442,7 +442,7 @@ impl Tcp {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Busy)?;
-        let charge = self.shared.budget.handshake(64 * 1024, inbound)?;
+        let charge = self.shared.budget.handshake(64 * 1024)?;
         let mut limiter = self.admission.lock().map_err(|_| Error::Worker)?;
         if inbound {
             limiter.inbound(now)?

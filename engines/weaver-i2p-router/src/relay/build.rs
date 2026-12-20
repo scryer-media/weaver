@@ -81,7 +81,7 @@ impl Relay {
         let memory = self
             .shared
             .budget
-            .handshake(4352 + size_of::<Checked>() + 512, true)?;
+            .handshake(4352 + size_of::<Checked>() + 512)?;
         self.starts.push_back((now + Duration::from_secs(1), from));
         *self.starting.entry(from).or_default() += 1;
         let local = self.local;
