@@ -407,4 +407,14 @@ async fn a_dropped_recv_takes_nothing_and_the_next_one_gets_the_datagram() {
     assert_eq!((got.kind, got.from_port), (DatagramKind::Raw, 9));
     assert_eq!(got.peer, DestHash::new([2; 32]));
     assert_eq!(got.payload.as_ref(), b"hello");
+    // A read waiting as the address closes says Down, and so does the next.
+    let mut waiting = Box::pin(port.recv());
+    assert!(waiting.as_mut().now_or_never().is_none());
+    address.close();
+    assert!(matches!(waiting.await, Err(Error::Down)));
+    assert!(matches!(port.recv().await, Err(Error::Down)));
+    assert!(matches!(
+        port.send(DestHash::new([2; 32]), 9, Sender::Raw, b"x"),
+        Err(Error::Closed)
+    ));
 }

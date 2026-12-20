@@ -207,10 +207,13 @@ impl DatagramPort {
 
     pub async fn recv(&self) -> Result<Received> {
         let mut incoming = self.incoming.lock().await;
+        // A datagram taken as the address closes is handed over: nothing is
+        // sent for it, as `send` checks the address. The next call meets
+        // the close first and says Down.
         tokio::select! {
             biased;
             _=self.owner.closed()=>Err(Error::Down),
-            item=incoming.recv()=>{self.owner.check()?;item.ok_or(Error::Down)},
+            item=incoming.recv()=>item.ok_or(Error::Down),
         }
     }
 }
