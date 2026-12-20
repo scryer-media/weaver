@@ -200,10 +200,13 @@ pub(super) fn bind(
     matched.then(|| ri.hash()).ok_or(Error::Identity)
 }
 
-fn same_source(published: IpAddr, actual: IpAddr) -> bool {
-    match (published, actual) {
+/// Whether `actual` may be a source of a router publishing `published`:
+/// IPv4 exactly, IPv6 by its /64, both after canonical form (an IPv4-mapped
+/// IPv6 address is its IPv4 address). NTCP2 and SSU2 share this rule.
+pub(crate) fn same_source(published: IpAddr, actual: IpAddr) -> bool {
+    match (published.to_canonical(), actual.to_canonical()) {
         (IpAddr::V6(p), IpAddr::V6(a)) => p.octets()[..8] == a.octets()[..8],
-        _ => published == actual,
+        (published, actual) => published == actual,
     }
 }
 
