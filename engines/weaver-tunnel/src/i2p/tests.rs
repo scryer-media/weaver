@@ -807,6 +807,61 @@ fn replies_are_read_as_libtorrent_reads_them() {
     }
 }
 
+// A failed STREAM CONNECT says what the bridge answered of the open; any
+// other failure is the bridge's, and only a refused request leaves the
+// connection in step.
+#[test]
+fn a_failed_open_names_the_bridges_cause() {
+    use super::sam::SamError;
+    use weaver_i2p_proto::session::{Protocol, RouterFault, Unreached};
+    let router = |fault| Fault::Router(fault);
+    for (error, open, refusal) in [
+        (
+            SamError::Refused(SamResult::LeasesetNotFound),
+            Fault::Unreached(Unreached::NotFound),
+            true,
+        ),
+        (
+            SamError::Refused(SamResult::NoVersion),
+            router(RouterFault::Sam(SamResult::NoVersion)),
+            true,
+        ),
+        (
+            SamError::Destination(DestinationError::Malformed),
+            router(RouterFault::Protocol(Protocol::NotADestination)),
+            true,
+        ),
+        (
+            SamError::CommandTooLong,
+            Fault::Name(NameFault::TooLong),
+            true,
+        ),
+        (
+            SamError::Closed,
+            router(RouterFault::Protocol(Protocol::Closed)),
+            false,
+        ),
+        (
+            SamError::Io(std::io::ErrorKind::ConnectionReset.into()),
+            router(RouterFault::Transport(std::io::ErrorKind::ConnectionReset)),
+            false,
+        ),
+        (
+            SamError::TooLong,
+            router(RouterFault::Protocol(Protocol::LineTooLong)),
+            false,
+        ),
+        (
+            SamError::Malformed,
+            router(RouterFault::Protocol(Protocol::Malformed)),
+            false,
+        ),
+    ] {
+        assert_eq!(error.open_fault(), open, "{error}");
+        assert_eq!(error.is_refusal(), refusal, "{error}");
+    }
+}
+
 #[test]
 fn an_accepted_peer_line_is_its_first_word() {
     let peer = destination(4);

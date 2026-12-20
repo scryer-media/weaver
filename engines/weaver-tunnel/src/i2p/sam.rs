@@ -82,16 +82,21 @@ impl SamError {
     pub(crate) fn open_fault(&self) -> Fault {
         match self {
             Self::Refused(result) => result.open_fault(),
-            other => other.fault(),
+            Self::Closed
+            | Self::Io(_)
+            | Self::TooLong
+            | Self::Malformed
+            | Self::CommandTooLong
+            | Self::Destination(_) => self.fault(),
         }
     }
     // Whether only the request failed, leaving the connection in step:
     // anything else leaves it unusable.
     pub(crate) fn is_refusal(&self) -> bool {
-        matches!(
-            self,
-            Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong
-        )
+        match self {
+            Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong => true,
+            Self::Closed | Self::Io(_) | Self::TooLong | Self::Malformed => false,
+        }
     }
 }
 
