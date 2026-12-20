@@ -2069,37 +2069,37 @@ impl TrackerStatus {
         InFlight {
             status: self,
             url,
-            last: None,
+            ended: false,
         }
     }
 }
 
-/// An announce waiting for its answer. Dropping it ends the announce in the
-/// table: with the outcome given to [`InFlight::finish`], or with none when
-/// the announce was abandoned (the tracker task was dropped, or the tracker
-/// removed).
+/// An announce waiting for its answer. One that ends is written to the
+/// table by [`TrackerComms::publish_ended`], in the same write as the
+/// tracker's failures; dropping it before then ends the announce with no
+/// outcome (the tracker task was dropped, or the tracker removed).
 struct InFlight<'a> {
     status: &'a TrackerStatus,
     url: String,
-    last: Option<LastAnnounce>,
+    ended: bool,
 }
 
 impl InFlight<'_> {
-    fn finish(mut self, last: LastAnnounce) {
-        self.last = Some(last);
+    /// The table already shows how the announce ended.
+    fn ended(mut self) {
+        self.ended = true;
     }
 }
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        let last = self.last.take();
+        if self.ended {
+            return;
+        }
         self.status.0.announces.send_modify(|announces| {
             let row = self.status.0.rows.lock().at.get(&self.url).copied();
             if let Some(a) = row.map(|i| &mut announces[i]) {
                 a.in_flight = false;
-                if last.is_some() {
-                    a.last = last;
-                }
             }
         });
     }
@@ -3207,6 +3207,35 @@ impl TrackerComms {
         });
     }
 
+    /// The announce to `tracker`, which the list holds at `at_list`, ended
+    /// with `last`: its outcome, its row no longer in flight, and the
+    /// failures and next announce [`Self::publish_answered`] writes go to
+    /// the table in one write, so no reader sees one without the others.
+    fn publish_ended(
+        &self,
+        now: Instant,
+        at: SystemTime,
+        tracker: &SupportedTracker,
+        at_list: Option<usize>,
+        last: LastAnnounce,
+    ) {
+        let mut list = self.list.lock();
+        self.status.0.announces.send_if_modified(|announces| {
+            let mut index = self.status.0.rows.lock();
+            let answered = at_list.map(|i| (tracker, i));
+            let modified = write_answered(
+                announces, &mut index, self.run, &mut list, answered, now, at,
+            );
+            let Some(&row) = index.at.get(tracker.url().as_str()) else {
+                return modified;
+            };
+            let row = &mut announces[row];
+            row.in_flight = false;
+            row.last = Some(last);
+            true
+        });
+    }
+
     /// Announces under this hash until dropped: whatever the tracker list
     /// says is due, then waits for an answer, for the next tracker to come
     /// due, or for the torrent to become a seed.
@@ -3425,8 +3454,8 @@ impl TrackerComms {
                 (Err(AnnounceError::from(&e)), Vec::new(), at_list)
             }
         };
-        self.publish_answered(now, at, at_list.map(|i| (&tracker, i)));
-        in_flight.finish(LastAnnounce { at, result });
+        self.publish_ended(now, at, &tracker, at_list, LastAnnounce { at, result });
+        in_flight.ended();
         (tracker, peers)
     }
 
