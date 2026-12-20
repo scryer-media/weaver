@@ -870,7 +870,8 @@ impl UpnpPortForwarder {
                 // 501 for it): ask for a random one.
                 Some(718 | 501) if mapping.failcount < MAX_PORT_CONFLICTS => {
                     use rand::RngExt;
-                    mapping.external_port = 40000 + rand::rng().random_range(0..10000u16);
+                    mapping.external_port =
+                        40000 + crate::random::system().random_range(0..10000u16);
                     mapping.failcount += 1;
                 }
                 Some(code) => {

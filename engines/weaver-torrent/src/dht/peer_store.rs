@@ -15,7 +15,6 @@ use std::{
 use crate::bencode::ByteBufOwned;
 use crate::core::{compact_ip::CompactSocketAddr, hash_id::Id20};
 use parking_lot::{Mutex, RwLock};
-use rand::Rng;
 use tokio::time::Instant;
 use tracing::trace;
 
@@ -78,7 +77,7 @@ impl WriteKeys {
 
 fn random_key() -> [u8; 4] {
     let mut key = [0u8; 4];
-    rand::rng().fill_bytes(&mut key);
+    crate::random::fill(&mut key);
     key
 }
 
@@ -205,7 +204,7 @@ impl PeerStore {
         let Some(peers) = swarms.get(&info_hash) else {
             return Vec::new();
         };
-        let mut rng = rand::rng();
+        let mut rng = crate::random::system();
         let mut family = |v6: bool, most: usize| {
             peers
                 .iter()

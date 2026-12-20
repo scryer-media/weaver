@@ -81,6 +81,7 @@ mod piece_pads;
 mod piece_priority;
 mod piece_tracker;
 mod port_mapper;
+mod random;
 mod read_buf;
 mod reply;
 pub mod route_interface;

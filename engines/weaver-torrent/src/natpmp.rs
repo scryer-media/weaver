@@ -115,9 +115,8 @@ struct Mapping {
 
 impl Mapping {
     fn new(request: PortMapRequest) -> Self {
-        use rand::Rng;
         let mut nonce = [0; 12];
-        rand::rng().fill_bytes(&mut nonce);
+        crate::random::fill(&mut nonce);
         Self {
             request,
             external_port: request.external_port,

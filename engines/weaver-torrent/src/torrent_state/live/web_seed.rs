@@ -271,7 +271,7 @@ impl WebSeeds {
     /// shuffles them), each once.
     pub fn new(seeds: impl IntoIterator<Item = WebSeed>) -> Self {
         let mut seeds: Vec<WebSeed> = seeds.into_iter().collect();
-        seeds.shuffle(&mut rand::rng());
+        seeds.shuffle(&mut crate::random::system());
         let registry = Self::default();
         for seed in seeds {
             registry.add(seed);
@@ -1214,7 +1214,7 @@ impl<'a> WebSeedConnection<'a> {
         handler.on_connected(Duration::ZERO);
         handler
             .on_handshake(
-                Handshake::new(self.layout.info_hash, Id20::new(rand::random())),
+                Handshake::new(self.layout.info_hash, Id20::new(crate::random::draw())),
                 ConnectionKind::Tcp,
                 false,
             )

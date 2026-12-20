@@ -2635,7 +2635,7 @@ impl TrackerComms {
         let unsupported = unsupported(&tiers, &protocols);
         let mut tiers = supported_tiers(tiers, &protocols);
         for trackers in &mut tiers {
-            trackers.shuffle(&mut rand::rng());
+            trackers.shuffle(&mut crate::random::system());
         }
         tracing::trace!(?tiers);
 

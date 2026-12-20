@@ -631,7 +631,7 @@ impl ResumePeers {
         }
         let room = RESUME_PEERS.saturating_sub(saved.len());
         kept.truncate(room);
-        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut rand::rng());
+        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut crate::random::system());
         let left = room - kept.len();
         kept.extend(never.into_iter().take(left));
         picks.extend(kept.iter().map(|(addr, _)| *addr));
@@ -1947,7 +1947,7 @@ impl PeerStates {
             && match our_port.cmp(&other.port()) {
                 std::cmp::Ordering::Less => false,
                 std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Equal => rand::random(),
+                std::cmp::Ordering::Equal => crate::random::draw(),
             };
         if keep {
             self.with_peer(other.into(), Peer::disconnect);

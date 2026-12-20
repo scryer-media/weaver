@@ -125,7 +125,7 @@ impl PeerStates {
         replace: Option<ValidPieceIndex>,
         lengths: &Lengths,
     ) {
-        let Some(new) = self.super_seed_pick(handle, lengths, &mut rand::rng()) else {
+        let Some(new) = self.super_seed_pick(handle, lengths, &mut crate::random::system()) else {
             return;
         };
         self.with_live_mut(handle, "super_seed", |live| {

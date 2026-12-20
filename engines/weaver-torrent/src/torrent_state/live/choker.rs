@@ -361,7 +361,7 @@ impl Choker {
                 if live.peer_interested && (live.is_choked() || previous.contains(&key)) {
                     let rank = OptimisticRank {
                         last_optimistic_unchoke: peer.last_optimistic_unchoke,
-                        draw: rand::random(),
+                        draw: crate::random::draw(),
                     };
                     candidates.push((rank, key, at));
                 }

@@ -1310,7 +1310,7 @@ impl Requests {
         } else {
             Instant::now()
         };
-        let wait = 20 + rand::RngExt::random_range(&mut rand::rng(), 0..=50);
+        let wait = 20 + rand::RngExt::random_range(&mut crate::random::system(), 0..=50);
         self.state.lock().limit = from + Duration::from_secs(wait);
         self.changed.notify_one();
     }

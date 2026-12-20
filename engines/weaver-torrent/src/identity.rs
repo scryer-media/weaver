@@ -239,7 +239,7 @@ impl Identity {
         url_random(&mut peer_id[8..]);
         Self {
             peer_id: Id20::new(peer_id),
-            tracker_key: rand::random(),
+            tracker_key: crate::random::draw(),
             version: self.version.clone(),
             user_agent: self.user_agent.clone(),
             tracker_ids: TrackerIds::default(),
@@ -255,7 +255,7 @@ impl Default for Identity {
     fn default() -> Self {
         Self {
             peer_id: generate_azereus_style(*b"WV", crate_version!()),
-            tracker_key: rand::random(),
+            tracker_key: crate::random::draw(),
             version: crate::client_name_and_version().to_owned(),
             user_agent: crate::client_name_and_version().to_owned(),
             tracker_ids: TrackerIds::default(),
