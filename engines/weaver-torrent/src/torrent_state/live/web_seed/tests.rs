@@ -2838,7 +2838,9 @@ impl Seeded {
     }
 
     // Once the run's `started` announce is answered, so none is in flight
-    // as time moves.
+    // as time moves. A row a run follows on from carries the last run's
+    // answer: after an unpause, wait first for the tracker to hear the new
+    // `started`.
     async fn announced(&self) -> anyhow::Result<()> {
         self.handle.wait_until_initialized().await?;
         loop {
@@ -3063,6 +3065,10 @@ async fn a_pause_drops_a_kept_block() -> anyhow::Result<()> {
         }
     );
     s.session.unpause(&s.handle).await?;
+    // The new run's `started`, heard and then answered: until it goes out,
+    // the run's row shows the last run's answer, and the block finished
+    // first would owe `completed` to the next regular announce.
+    heard_event(&mut s.heard, "started").await;
     s.announced().await?;
     tokio::time::advance(URLSEED_WAIT_RETRY).await;
     let announced = heard_event(&mut s.heard, "completed").await;
