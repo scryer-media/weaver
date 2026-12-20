@@ -4,7 +4,10 @@
 use super::*;
 use crate::i2p::contract::{I2pNetwork, LegUnderTest};
 use weaver_i2p_proto::DestHash;
+use weaver_i2p_proto::session::Unsupported;
 use weaver_i2p_router::address::loopback::Network;
+
+const RAW: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Raw);
 
 crate::i2p_leg_contract!(Harness::new());
 
@@ -210,7 +213,7 @@ async fn the_leg_names_its_own_state_apart_from_the_routers() {
             .await
             .err()
             .expect("a shut leg opened"),
-        I2pLeg::bind_datagrams(&leg, 6881)
+        I2pLeg::bind_datagrams(&leg, 6881, RAW)
             .await
             .err()
             .expect("a shut leg bound a port"),
@@ -260,8 +263,8 @@ async fn a_datagram_port_bound_twice_is_busy_as_the_router_says_it() {
     let network = Network::new();
     let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
     leg.prepare().await.unwrap();
-    let _bound = I2pLeg::bind_datagrams(&leg, 6881).await.unwrap();
-    let Err(error) = I2pLeg::bind_datagrams(&leg, 6881).await else {
+    let _bound = I2pLeg::bind_datagrams(&leg, 6881, RAW).await.unwrap();
+    let Err(error) = I2pLeg::bind_datagrams(&leg, 6881, RAW).await else {
         panic!("a bound port was bound again")
     };
     assert!(
@@ -273,6 +276,38 @@ async fn a_datagram_port_bound_twice_is_busy_as_the_router_says_it() {
         failed(Error::Listener(ListenerCause::PortTaken)),
         DialError::I2p(Fault::Busy(Table::Ports))
     ));
+}
+
+// A DHT node binds its query port for Datagram1 and the next for raw
+// replies; a kind no port receives is refused by name, and an empty set
+// as the router refuses it.
+#[tokio::test]
+async fn a_datagram_port_takes_only_kinds_the_router_receives() {
+    let network = Network::new();
+    let leg = BuiltInLeg::new(network.handle(), I2pSessionOptions::default()).unwrap();
+    leg.prepare().await.unwrap();
+    let signed = DatagramKinds::NONE.with(DatagramKind::Datagram1);
+    let _queries = I2pLeg::bind_datagrams(&leg, 6881, signed).await.unwrap();
+    let _replies = I2pLeg::bind_datagrams(&leg, 6882, RAW).await.unwrap();
+    for (takes, kind) in [
+        (RAW.with(DatagramKind::Datagram2), DatagramKind::Datagram2),
+        (
+            signed.with(DatagramKind::Datagram3),
+            DatagramKind::Datagram3,
+        ),
+    ] {
+        let Err(error) = I2pLeg::bind_datagrams(&leg, 6883, takes).await else {
+            panic!("{kind:?} was bound")
+        };
+        assert!(
+            matches!(error, DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(k))) if k == kind),
+            "{error}"
+        );
+    }
+    let Err(error) = I2pLeg::bind_datagrams(&leg, 6883, DatagramKinds::NONE).await else {
+        panic!("a port that takes nothing was bound")
+    };
+    assert!(matches!(error, DialError::I2p(Fault::Settings)), "{error}");
 }
 
 #[tokio::test]

@@ -501,9 +501,16 @@ impl I2pLeg for BuiltInLeg {
         }))
     }
 
-    async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: DatagramKinds,
+    ) -> Result<Box<dyn I2pDatagrams>, DialError> {
+        if let Some(kind) = takes.beyond(router_address::RECEIVES) {
+            return Err(super::unsupported_kind(kind));
+        }
         let (address, users) = self.current().await.map_err(Gone::no_session)?;
-        let bound = address.bind_datagrams(port).await.map_err(failed)?;
+        let bound = address.bind_datagrams(port, takes).await.map_err(failed)?;
         Ok(Box::new(Datagrams {
             leg: self.clone(),
             port: bound,

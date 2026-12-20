@@ -36,7 +36,7 @@ mod sessions;
 pub(crate) use pump::DIAL_BYTES;
 pub(crate) use records::PEER_BYTES;
 pub(crate) mod transport;
-pub use datagrams::{DatagramPort, MAX_PAYLOAD, PORTS, Received, Sender};
+pub use datagrams::{DatagramPort, MAX_PAYLOAD, PORTS, RECEIVES, Received, Sender};
 
 #[cfg(feature = "test-support")]
 pub mod bridge;
@@ -243,6 +243,7 @@ pub(crate) enum Command {
     },
     BindDatagrams {
         port: u16,
+        takes: weaver_i2p_proto::session::DatagramKinds,
         incoming: mpsc::Sender<Received>,
         reply: oneshot::Sender<Result<()>>,
     },

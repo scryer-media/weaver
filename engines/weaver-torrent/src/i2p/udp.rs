@@ -40,7 +40,7 @@ use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, debug_span};
 
-use weaver_tunnel::i2p::session::{Fault, Received, Sender};
+use weaver_tunnel::i2p::session::{DatagramKind, DatagramKinds, Fault, Received, Sender};
 use weaver_tunnel::i2p::{I2pDatagrams, I2pLeg, Peer};
 use weaver_tunnel::pipe::DialError;
 
@@ -320,7 +320,7 @@ impl UdpTrackers {
         let port: Arc<dyn I2pDatagrams> = Arc::from(
             self.shared
                 .leg
-                .bind_datagrams(PORT)
+                .bind_datagrams(PORT, DatagramKinds::NONE.with(DatagramKind::Raw))
                 .await
                 .map_err(UdpFault::Bind)?,
         );

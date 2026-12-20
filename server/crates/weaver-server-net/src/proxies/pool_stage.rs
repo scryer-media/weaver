@@ -1240,9 +1240,10 @@ impl I2pLeg for PinnedI2p {
     async fn bind_datagrams(
         &self,
         port: u16,
+        takes: weaver_tunnel::i2p::session::DatagramKinds,
     ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
         self.pin.state.current(&self.pin.member)?;
-        self.leg.bind_datagrams(port).await
+        self.leg.bind_datagrams(port, takes).await
     }
 }
 impl Drop for PoolStage {

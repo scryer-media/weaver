@@ -172,9 +172,10 @@ impl crate::i2p::I2pLeg for HopI2p {
     async fn bind_datagrams(
         &self,
         port: u16,
+        takes: crate::i2p::session::DatagramKinds,
     ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
         self.hop.prepare().await?;
-        self.leg.bind_datagrams(port).await
+        self.leg.bind_datagrams(port, takes).await
     }
 }
 
@@ -259,8 +260,9 @@ impl crate::i2p::I2pLeg for RungI2p {
     async fn bind_datagrams(
         &self,
         port: u16,
+        takes: crate::i2p::session::DatagramKinds,
     ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
-        self.leg.bind_datagrams(port).await
+        self.leg.bind_datagrams(port, takes).await
     }
 }
 

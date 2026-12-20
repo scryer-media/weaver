@@ -3,6 +3,9 @@
 
 use super::*;
 
+const RAW: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Raw);
+const SIGNED: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Datagram1);
+
 fn raw(to_port: u16, payload: &[u8]) -> Bytes {
     datagram::wrap(Kind::Raw, 6969, to_port, payload).unwrap()
 }
@@ -74,20 +77,23 @@ fn a_port_binds_once_within_the_cap_and_frees_when_dropped() {
     let mut receivers = Vec::new();
     for port in 1..=PORTS as u16 {
         let (tx, rx) = mpsc::channel(1);
-        ports.bind(port, tx, &mut outbox).unwrap();
+        ports.bind(port, RAW, tx, &mut outbox).unwrap();
         receivers.push(rx);
     }
     let (tx, _rx) = mpsc::channel(1);
     assert_eq!(
-        ports.bind(1, tx.clone(), &mut outbox),
+        ports.bind(1, RAW, tx.clone(), &mut outbox),
         Err(Error::Listener(ListenerCause::PortTaken))
     );
-    assert_eq!(ports.bind(99, tx.clone(), &mut outbox), Err(Error::Busy));
+    assert_eq!(
+        ports.bind(99, RAW, tx.clone(), &mut outbox),
+        Err(Error::Busy)
+    );
     assert_eq!(events(&mut outbox), [Event::Bound; PORTS]);
     drop(receivers.remove(0));
     assert!(!ports.sends_from(1, &mut outbox));
     assert_eq!(events(&mut outbox), [Event::Unbound]);
-    ports.bind(1, tx, &mut outbox).unwrap();
+    ports.bind(1, RAW, tx, &mut outbox).unwrap();
     assert_eq!(ports.bound(), PORTS);
 }
 
@@ -98,7 +104,7 @@ fn a_raw_datagram_reaches_only_its_port_within_the_queue_and_budget() {
     let mut ports = Ports::default();
     let queue = budget.datagrams_per_address();
     let (tx, mut rx) = mpsc::channel(queue);
-    ports.bind(7000, tx, &mut outbox).unwrap();
+    ports.bind(7000, RAW, tx, &mut outbox).unwrap();
     outbox.take();
     let peer = DestHash::new([5; 32]);
     let envelope = |to_port| datagram::unwrap(&raw(to_port, b"reply")).unwrap();
@@ -148,7 +154,7 @@ fn a_port_holds_unread_datagrams_up_to_the_address_share_at_each_delivery() {
     let mut outbox = Outbox::default();
     let mut ports = Ports::default();
     let (tx, mut rx) = mpsc::channel(budget.datagrams_per_address());
-    ports.bind(7000, tx, &mut outbox).unwrap();
+    ports.bind(7000, RAW, tx, &mut outbox).unwrap();
     // A second address halves the share the port was bound with.
     let _first = budget.address();
     let _second = budget.address();
@@ -202,4 +208,37 @@ fn counts_are_reported_once_per_interval_and_only_when_they_moved() {
     );
     ports.report(start + EVERY * 3, &mut outbox);
     assert!(outbox.take().is_empty());
+}
+
+#[test]
+fn a_port_receives_only_the_kinds_it_was_bound_for() {
+    let budget = Budget::new(64).unwrap();
+    let mut outbox = Outbox::default();
+    let mut ports = Ports::default();
+    let (tx, mut queries) = mpsc::channel(budget.datagrams_per_address());
+    ports.bind(7000, SIGNED, tx, &mut outbox).unwrap();
+    let (tx, mut replies) = mpsc::channel(budget.datagrams_per_address());
+    ports.bind(7001, RAW, tx, &mut outbox).unwrap();
+    let peer = DestHash::new([5; 32]);
+    let used = budget.used(Class::Streams);
+    ports.deliver(
+        peer,
+        datagram::unwrap(&raw(7000, b"reply")).unwrap(),
+        &budget,
+        &mut outbox,
+    );
+    assert!(queries.try_recv().is_err());
+    assert_eq!(ports.unreported(DatagramLoss::Unexpected), 1);
+    assert_eq!(budget.used(Class::Streams), used);
+    ports.deliver(
+        peer,
+        datagram::unwrap(&raw(7001, b"reply")).unwrap(),
+        &budget,
+        &mut outbox,
+    );
+    let got = replies.try_recv().unwrap();
+    assert_eq!(
+        (got.kind, &got.payload[..]),
+        (DatagramKind::Raw, &b"reply"[..])
+    );
 }

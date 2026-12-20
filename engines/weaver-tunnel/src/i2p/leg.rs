@@ -3,7 +3,7 @@
 
 use tokio::sync::watch;
 use weaver_i2p_proto::session::{
-    Caller, Capabilities, DatagramKind, Fault, Received, Sender, Unsupported,
+    Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Received, Sender, Unsupported,
 };
 
 use super::{DestHash, Destination, I2pTunnelProvider, SessionState};
@@ -84,13 +84,22 @@ pub trait I2pLeg: Send + Sync {
     /// Listens at the session's destination. Each accepted stream comes with
     /// the hash of the peer's destination.
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError>;
-    /// Binds `port` of the session's destination for datagrams.
-    async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError>;
+    /// Binds `port` of the session's destination for datagrams of the
+    /// kinds in `takes`: the port receives no other kind. A UDP tracker's
+    /// port takes raw datagrams; a DHT node's query port takes Datagram1
+    /// and the port after it raw. A kind the leg does not receive is
+    /// refused as [`Unsupported::Datagrams`] of that kind.
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: DatagramKinds,
+    ) -> Result<Box<dyn I2pDatagrams>, DialError>;
 }
 
 /// A port of the session's destination, bound for datagrams: it sends
-/// repliable datagrams and takes raw ones. Dropping it unbinds the port.
-/// What it sends and takes is the route's, as an opened stream is.
+/// any kind the leg sends and takes the kinds it was bound for. Dropping
+/// it unbinds the port. What it sends and takes is the route's, as an
+/// opened stream is.
 #[async_trait::async_trait]
 pub trait I2pDatagrams: Send + Sync {
     /// The port it is bound at, the from-port of what it sends.
@@ -104,15 +113,19 @@ pub trait I2pDatagrams: Send + Sync {
         sender: Sender,
         payload: &[u8],
     ) -> Result<DestHash, DialError>;
-    /// The next raw datagram sent to this port. One reader at a time.
+    /// The next datagram sent to this port, of a kind it was bound for.
+    /// One reader at a time.
     async fn recv(&self) -> Result<Received, DialError>;
 }
 
 /// What a leg that carries no datagrams answers a bind.
 pub fn unsupported_datagrams() -> DialError {
-    DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(
-        DatagramKind::Raw,
-    )))
+    unsupported_kind(DatagramKind::Raw)
+}
+
+/// What a leg answers a bind for `kind`, which it does not receive.
+pub fn unsupported_kind(kind: DatagramKind) -> DialError {
+    DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(kind)))
 }
 
 // A bare provider has no hop: what it opens is its own, and a failure is
@@ -142,8 +155,15 @@ impl I2pLeg for I2pTunnelProvider {
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Inbound::listen(self, 0, false).await
     }
-    // A SAM session here is opened for streams alone.
-    async fn bind_datagrams(&self, _port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
-        Err(unsupported_datagrams())
+    // A SAM session here is opened for streams alone: the first kind asked
+    // for is refused by name.
+    async fn bind_datagrams(
+        &self,
+        _port: u16,
+        takes: DatagramKinds,
+    ) -> Result<Box<dyn I2pDatagrams>, DialError> {
+        Err(takes
+            .beyond(DatagramKinds::NONE)
+            .map_or_else(unsupported_datagrams, unsupported_kind))
     }
 }

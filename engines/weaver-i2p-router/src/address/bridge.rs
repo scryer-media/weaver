@@ -29,6 +29,7 @@ pub enum Operation {
     },
     BindDatagrams {
         port: u16,
+        takes: weaver_i2p_proto::session::DatagramKinds,
         incoming: mpsc::Sender<Received>,
         reply: oneshot::Sender<Result<()>>,
     },
@@ -90,10 +91,12 @@ impl Session {
             Command::Listen { incoming, reply } => Operation::Listen { incoming, reply },
             Command::BindDatagrams {
                 port,
+                takes,
                 incoming,
                 reply,
             } => Operation::BindDatagrams {
                 port,
+                takes,
                 incoming,
                 reply,
             },

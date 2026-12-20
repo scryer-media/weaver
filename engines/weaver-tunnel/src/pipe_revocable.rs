@@ -354,6 +354,7 @@ impl crate::i2p::I2pLeg for RevocableI2p {
     async fn bind_datagrams(
         &self,
         port: u16,
+        takes: crate::i2p::session::DatagramKinds,
     ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
         let revoked = || DialError::Skipped(crate::Skip::LegRevoked);
         if self.held.is_revoked() {
@@ -362,7 +363,7 @@ impl crate::i2p::I2pLeg for RevocableI2p {
         let inner = tokio::select! {
             biased;
             _ = self.held.streams.cancelled() => return Err(revoked()),
-            bound = self.leg.bind_datagrams(port) => bound?,
+            bound = self.leg.bind_datagrams(port, takes) => bound?,
         };
         Ok(Box::new(RevocableI2pDatagrams {
             inner,

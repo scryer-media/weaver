@@ -628,11 +628,12 @@ impl<E: Env + Sync> Pump<E> {
             }
             Command::BindDatagrams {
                 port,
+                takes,
                 incoming,
                 reply,
             } => {
                 let crypto = self.crypto.as_mut().unwrap();
-                let _ = reply.send(self.ports.bind(port, incoming, &mut crypto.events));
+                let _ = reply.send(self.ports.bind(port, takes, incoming, &mut crypto.events));
             }
             Command::SendDatagram(item) => {
                 let crypto = self.crypto.as_mut().unwrap();

@@ -261,7 +261,11 @@ impl I2pLeg for FakeEndpoint {
         self.stream_to(hash_of(peer)?, port).await.map(dialed)
     }
 
-    async fn bind_datagrams(&self, port: u16) -> Result<Box<dyn I2pDatagrams>, DialError> {
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        _takes: weaver_tunnel::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn I2pDatagrams>, DialError> {
         self.binds.fetch_add(1, Ordering::Relaxed);
         let Some((sent, replies)) = self.datagrams.lock().clone() else {
             return Err(weaver_tunnel::i2p::unsupported_datagrams());

@@ -217,6 +217,7 @@ impl I2pLeg for Provider {
     async fn bind_datagrams(
         &self,
         port: u16,
+        takes: weaver_tunnel::i2p::session::DatagramKinds,
     ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
         if self.0.closed.load(Ordering::Acquire) {
             return Err(DialError::I2p(Unavailable::Closed.fault()));
@@ -224,7 +225,7 @@ impl I2pLeg for Provider {
         self.leg()
             .await
             .map_err(|cause| DialError::I2p(cause.fault()))?
-            .bind_datagrams(port)
+            .bind_datagrams(port, takes)
             .await
     }
 }

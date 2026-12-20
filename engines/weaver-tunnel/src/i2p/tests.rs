@@ -732,19 +732,30 @@ async fn datagrams_are_refused() {
 // never carried by an external router.
 #[tokio::test]
 async fn the_seam_refuses_a_datagram_port_typed() {
-    use weaver_i2p_proto::session::{DatagramKind, Unsupported};
+    use weaver_i2p_proto::session::{DatagramKind, DatagramKinds, Unsupported};
 
     let bridge = SamBridgeDouble::new();
     let leg = leg(&bridge);
     leg.prepare().await.unwrap();
     let asked = bridge.state(|state| (state.connects().len(), state.commands().len()));
-    let refused = I2pLeg::bind_datagrams(&leg, 6880).await.err();
+    let raw = DatagramKinds::NONE.with(DatagramKind::Raw);
+    let refused = I2pLeg::bind_datagrams(&leg, 6880, raw).await.err();
     assert!(matches!(
         refused,
         Some(DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(
             DatagramKind::Raw
         ))))
     ));
+    // Nor does it take Datagram1, for a DHT: the kind asked for is named.
+    let signed = DatagramKinds::NONE.with(DatagramKind::Datagram1);
+    let refused = I2pLeg::bind_datagrams(&leg, 6880, signed).await.err();
+    assert!(matches!(
+        refused,
+        Some(DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(
+            DatagramKind::Datagram1
+        ))))
+    ));
+    assert!(!leg.capabilities().datagrams.has(DatagramKind::Datagram1));
     assert_eq!(
         bridge.state(|state| (state.connects().len(), state.commands().len())),
         asked

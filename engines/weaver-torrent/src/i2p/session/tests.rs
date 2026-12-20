@@ -165,6 +165,7 @@ impl I2pLeg for FakeLeg {
     async fn bind_datagrams(
         &self,
         _port: u16,
+        _takes: weaver_tunnel::i2p::session::DatagramKinds,
     ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, weaver_tunnel::pipe::DialError> {
         Err(weaver_tunnel::i2p::unsupported_datagrams())
     }

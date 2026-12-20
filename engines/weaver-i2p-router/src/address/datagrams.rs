@@ -2,13 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Datagram ports on a destination, for a UDP tracker client (proposal
-//! 160). A port sends repliable datagrams, Datagram2 (19) or Datagram3
-//! (20), and takes raw datagrams (18) only: a tracker answers every
-//! request raw, to the port the request came from. Datagram1 (17) is
-//! dropped. As in i2psnark's `UDPTrackerClient`, which registers its reply
-//! port for raw datagrams alone and sends connects as Datagram2 and the
-//! rest as Datagram3, and as i2pd's `DatagramDestination`, which hands a
-//! raw datagram to the receiver bound to its to-port.
+//! 160) and the DHT. A port sends Datagram1 (17), Datagram2 (19) or
+//! Datagram3 (20), and takes the kinds it was bound for, raw (18) or
+//! Datagram1: a tracker answers every request raw, to the port the request
+//! came from; a DHT node takes queries as Datagram1 on one port and
+//! answers raw on the next. Datagram1 is dropped until it is routed. As in
+//! i2psnark's `UDPTrackerClient`, which registers its reply port for raw
+//! datagrams alone and sends connects as Datagram2 and the rest as
+//! Datagram3, and as i2pd's `DatagramDestination`, which hands a datagram
+//! to the receiver bound to its to-port for its kind.
 
 use super::{AddressHandle, Command, Error, ListenerCause, Result, admission};
 use crate::{
@@ -21,7 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use weaver_i2p_proto::{
     datagram::{self, Datagram1, Datagram2, Datagram3, Kind},
-    session::DatagramKind,
+    session::{DatagramKind, DatagramKinds},
     streaming::Local,
 };
 
@@ -30,6 +32,10 @@ pub const PORTS: usize = 4;
 /// The largest payload sent. Proposal 160 asks for datagrams under 4 KB;
 /// a scrape of 74 torrents is 1.5 KB.
 pub const MAX_PAYLOAD: usize = 4096;
+/// The kinds a port can be bound to take.
+pub const RECEIVES: DatagramKinds = DatagramKinds::NONE
+    .with(DatagramKind::Raw)
+    .with(DatagramKind::Datagram1);
 const EVERY: Duration = Duration::from_secs(10);
 
 /// How a datagram names its sender to the destination it goes to.
@@ -113,11 +119,13 @@ impl Outgoing {
 }
 
 impl AddressHandle {
-    /// Binds `port` for datagrams. Port 0 is refused: a tracker answers to
-    /// the port a request came from.
-    pub async fn bind_datagrams(&self, port: u16) -> Result<DatagramPort> {
+    /// Binds `port` for datagrams of the kinds in `takes`; it receives no
+    /// other kind. Port 0 is refused: a tracker answers to the port a
+    /// request came from. So is a set that is empty or holds a kind
+    /// outside [`RECEIVES`].
+    pub async fn bind_datagrams(&self, port: u16, takes: DatagramKinds) -> Result<DatagramPort> {
         self.check()?;
-        if port == 0 {
+        if port == 0 || takes.is_empty() || takes.beyond(RECEIVES).is_some() {
             return Err(Error::Settings);
         }
         let (reply, rx) = tokio::sync::oneshot::channel();
@@ -127,6 +135,7 @@ impl AddressHandle {
         self.tx
             .try_send(Command::BindDatagrams {
                 port,
+                takes,
                 incoming,
                 reply,
             })
@@ -209,6 +218,7 @@ pub(super) fn split(data: &mut Vec<Bytes>) -> Vec<Inbound> {
 
 struct Bound {
     port: u16,
+    takes: DatagramKinds,
     incoming: mpsc::Sender<Received>,
 }
 
@@ -235,6 +245,7 @@ impl Ports {
     pub(super) fn bind(
         &mut self,
         port: u16,
+        takes: DatagramKinds,
         incoming: mpsc::Sender<Received>,
         events: &mut Outbox,
     ) -> Result<()> {
@@ -245,7 +256,11 @@ impl Ports {
         if self.bound.len() >= PORTS {
             return Err(Error::Busy);
         }
-        self.bound.push(Bound { port, incoming });
+        self.bound.push(Bound {
+            port,
+            takes,
+            incoming,
+        });
         events.emit(RouterEvent::Datagram(Event::Bound));
         Ok(())
     }
@@ -265,7 +280,8 @@ impl Ports {
         *count = count.saturating_add(1);
     }
 
-    /// Hands a raw datagram to the port it was sent to.
+    /// Hands a datagram to the port it was sent to, if that port takes its
+    /// kind.
     pub(super) fn deliver(
         &mut self,
         peer: DestHash,
@@ -285,6 +301,10 @@ impl Ports {
             events.emit(RouterEvent::Datagram(Event::Unbound));
             return self.lost(DatagramLoss::Unbound);
         }
+        let kind = envelope.kind.seam();
+        if !self.bound[at].takes.has(kind) {
+            return self.lost(DatagramLoss::Unexpected);
+        }
         let incoming = &self.bound[at].incoming;
         if incoming.max_capacity() - incoming.capacity() >= budget.datagrams_per_address() {
             return self.lost(DatagramLoss::Full);
@@ -293,7 +313,7 @@ impl Ports {
             return self.lost(DatagramLoss::Budget);
         };
         let item = Received {
-            kind: envelope.kind.seam(),
+            kind,
             peer,
             from_port: envelope.from_port,
             payload: envelope.body.into(),

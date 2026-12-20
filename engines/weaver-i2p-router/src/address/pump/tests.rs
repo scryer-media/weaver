@@ -954,6 +954,7 @@ mod datagram_ports {
     use crate::address::{Received, Sender};
     use crate::events::{Datagram as Moved, DatagramLoss, Event};
     use weaver_i2p_proto::datagram::{self, Datagram1, Datagram2, Datagram3, Kind};
+    use weaver_i2p_proto::session::{DatagramKind, DatagramKinds};
 
     async fn bind(f: &mut Fixture, port: u16) -> mpsc::Receiver<Received> {
         let (incoming, rx) = mpsc::channel(f.budget.datagrams_per_address());
@@ -962,6 +963,7 @@ mod datagram_ports {
             .command(
                 Command::BindDatagrams {
                     port,
+                    takes: DatagramKinds::NONE.with(DatagramKind::Raw),
                     incoming,
                     reply,
                 },
