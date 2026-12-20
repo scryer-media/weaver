@@ -1733,6 +1733,31 @@ async fn test_a_torrent_added_again_waits_for_the_stopped_of_its_removal() -> an
     Ok(())
 }
 
+// A torrent resumed once its session has begun to stop stays paused: the
+// stop has paused its torrents and waits on their trackers' `stopped`, so
+// its tracker hears no `started` from a session going away.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_torrent_resumed_as_its_session_stops_stays_paused() -> anyhow::Result<()> {
+    setup_test_logging();
+    let t = TestTorrent::new("test_resume_while_stopping", 4096, 1024).await?;
+    let (url, mut heard, tracker) = forwarding_tracker().await?;
+    let out = TempDir::with_prefix("test_resume_while_stopping_out")?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
+    let handle = seed_answered(&session, &t, &url, fixed_identity(b'r'), &mut heard).await?;
+    session.pause(&handle).await?;
+    let (conn, query) = next_heard(&mut heard).await?;
+    assert_eq!(param(&query, "event"), Some("stopped"));
+    respond(conn, "d8:intervali1800e5:peers0:e").await?;
+    session.stop().await;
+
+    assert!(session.unpause(&handle).await.is_err());
+    assert!(handle.is_paused());
+    session.stopped_announces().wait_idle().await;
+    heard_nothing_after_stop(&session, &mut heard).await;
+    tracker.abort();
+    Ok(())
+}
+
 // Added again under another identity, a fresh peer id and key, a torrent is
 // another peer to its tracker: its `started` does not wait for the removed
 // one's `stopped`.
