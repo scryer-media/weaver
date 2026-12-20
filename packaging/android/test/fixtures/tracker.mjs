@@ -17,8 +17,9 @@ dgram.Socket.prototype.bind = function (port, _host, ...rest) {
   return bind.call(this, port, "127.0.0.1", ...rest);
 };
 
+const repoRoot = new URL("../../../../", import.meta.url);
 const { startTracker } = await import(
-  new URL("../../../../e2e/playwright-weaver/tests/support/torrent-tracker-server.mjs", import.meta.url)
+  new URL("e2e/playwright-weaver/tests/support/torrent-tracker-server.mjs", repoRoot)
 );
 const tracker = await startTracker({
   httpPort: Number(process.argv[2] ?? 18080),
