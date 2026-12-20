@@ -275,7 +275,7 @@ impl Socks5Front {
         {
             Ok(result) => result,
             Err(_) => Err(TunnelError::Dial {
-                host: host.to_owned(),
+                host: crate::i2p::shown(host),
                 port,
                 cause: crate::error::DialCause::TunnelSilent,
             }),

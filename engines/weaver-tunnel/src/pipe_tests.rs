@@ -5228,3 +5228,61 @@ async fn a_lookup_asked_past_the_hop_that_runs_out_stays_the_names() {
     assert_eq!(http.failing_hop(), None);
     assert_eq!(turns.taken(), Vec::new());
 }
+
+// A `.b32.i2p` name encodes its destination's hash: no error a dial to one
+// can end in writes it, in Display or Debug. A named `.i2p` host is shown as
+// given.
+#[test]
+fn an_error_naming_an_i2p_destination_shows_only_its_kind() {
+    let name = "ukeu3k5oycgaauneqgtnvselmt4yemvoilkln7jpvamvfx7dnkdq.b32.i2p";
+    let hash = &name[..52];
+    let whole = "A".repeat(crate::i2p::FULL_DESTINATION);
+    let at = |host: &str, purpose| Target {
+        host: host.to_owned(),
+        port: 80,
+        purpose,
+        addresses: Vec::new(),
+    };
+    let endpoint = Purpose::ProxyEndpoint {
+        proxy: 2,
+        carrying: None,
+    };
+    let (upper, dotted, suffixed) = (
+        name.to_uppercase(),
+        format!("{name}."),
+        format!("{whole}.i2p"),
+    );
+    for host in [
+        name,
+        upper.as_str(),
+        dotted.as_str(),
+        whole.as_str(),
+        suffixed.as_str(),
+    ] {
+        let errors = [
+            unanswered(&at(host, Purpose::Probe), host, 1),
+            unanswered(&at(host, endpoint.clone()), host, 1),
+            Naming::ProxyOnly { suffix: ".onion" }
+                .admit(&at(host, Purpose::Probe))
+                .unwrap_err(),
+            Refusing("no names").refuse(host).unwrap_err(),
+            DialError::Hop {
+                proxy: 1,
+                source: crate::transport::hop_before(host, 80, Reply::Silent),
+            },
+        ];
+        for error in errors {
+            for said in [error.to_string(), format!("{error:?}")] {
+                assert!(!said.to_lowercase().contains(hash), "{said}");
+                assert!(!said.contains(&whole[..64]), "{said}");
+            }
+            assert!(
+                error.to_string().contains(crate::i2p::DESTINATION_SHOWN),
+                "{error}"
+            );
+        }
+        assert_eq!(crate::i2p::shown(host), crate::i2p::DESTINATION_SHOWN);
+    }
+    assert_eq!(crate::i2p::shown("tracker.i2p"), "tracker.i2p");
+    assert_eq!(fault::authority("tracker.i2p", 80), "tracker.i2p:80");
+}

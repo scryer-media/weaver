@@ -35,7 +35,7 @@ pub use provider::{
     SESSION_RETRY_FIRST, SamBridge, SessionState,
 };
 pub(crate) use provider::{
-    BRIDGE_UNREACHABLE, SESSION_CREATING, SESSION_FAILED, no_datagrams, shown,
+    BRIDGE_UNREACHABLE, DESTINATION_SHOWN, SESSION_CREATING, SESSION_FAILED, no_datagrams, shown,
 };
 pub use sam::{MAX_COMMAND, MAX_LINE, SamResult};
 pub use weaver_i2p_proto::session;

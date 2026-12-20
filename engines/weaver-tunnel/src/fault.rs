@@ -358,8 +358,10 @@ impl fmt::Display for ProxyFault {
     }
 }
 
-// A host and port as a person types them: an IPv6 address goes in brackets.
+// A host and port as a person types them: an IPv6 address goes in brackets,
+// and an I2P destination by its kind, never its name.
 pub fn authority(host: &str, port: u16) -> String {
+    let host = crate::i2p::shown(host);
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else {

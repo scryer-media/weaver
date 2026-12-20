@@ -156,7 +156,7 @@ impl Destination {
     }
 }
 
-// A destination is not secret, but it is long; logs name its hash's start.
+// A destination is never written: a log names its kind.
 impl std::fmt::Debug for Destination {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Destination({:?})", self.hash)

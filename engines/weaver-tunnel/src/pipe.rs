@@ -268,7 +268,7 @@ impl Naming {
             return Ok(());
         }
         let refused = OutsideNaming {
-            host: target.host.clone(),
+            host: crate::i2p::shown(&target.host),
             suffix,
         };
         record::failed(&target.host, LookupFailure::Other, || refused.to_string());
@@ -309,7 +309,7 @@ impl Naming {
             Ok(resolved) => resolved.inspect_err(|error| record::failed_saying(host, error))?,
             Err(_) => {
                 let timed_out = ResolveTimedOut {
-                    host: host.to_owned(),
+                    host: crate::i2p::shown(host),
                 };
                 record::failed(host, LookupFailure::TimedOut, || timed_out.to_string());
                 return Err(DialError::Destination(io::Error::new(
@@ -1463,7 +1463,7 @@ impl Dialer for Egress {
                 DialError::Destination(io::Error::new(
                     io::ErrorKind::TimedOut,
                     ResolveTimedOut {
-                        host: host.to_owned(),
+                        host: crate::i2p::shown(host),
                     },
                 ))
             })??;
@@ -2197,14 +2197,6 @@ impl SessionHop {
         self.dial_to(SessionDial::I2p(open, None), started, Duration::ZERO)
             .await
     }
-    // `destination` as an error through this hop names it: an I2P leg's
-    // whole destination by what it is, never by its base64.
-    fn shown(&self, destination: &str) -> String {
-        match self.naming {
-            Naming::ProxyOnly { .. } => crate::i2p::shown(destination),
-            _ => destination.to_owned(),
-        }
-    }
     // Both kinds of dial use the remaining hop budget, excluding any
     // lookup time covered by the separate resolution budget.
     async fn dial_to(
@@ -2325,7 +2317,7 @@ impl SessionHop {
             Err(error) => {
                 let error = if waited {
                     match target {
-                        Some(target) if !i2p => unanswered(target, &self.shown(tried), self.id),
+                        Some(target) if !i2p => unanswered(target, tried, self.id),
                         // The open was sent and no answer came back in time.
                         _ => DialError::I2p(weaver_i2p_proto::session::Fault::Unreached(
                             weaver_i2p_proto::session::Unreached::Unanswered,
@@ -2865,7 +2857,7 @@ pub async fn as_named_by<'a>(
                 .collect();
             if kept.is_empty() {
                 return Err(DialError::Skipped(Skip::NoneOfCheckedAddresses {
-                    host: target.host.to_string(),
+                    host: crate::i2p::shown(&target.host),
                 }));
             }
             kept

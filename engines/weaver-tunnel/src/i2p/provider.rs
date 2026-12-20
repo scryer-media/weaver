@@ -229,7 +229,6 @@ struct Lookup {
     reply: oneshot::Sender<Result<Destination, SamError>>,
 }
 
-// What `error` says, without the engine's own prefix.
 fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -240,16 +239,25 @@ pub(crate) fn no_datagrams() -> TunnelError {
     HopFault::I2pNoDatagrams.configuration()
 }
 
-// `host` as an error names it: a whole destination by what it is, never by
-// its base64.
+// `host` as an error or a log names it. A named I2P host is a name the
+// operator gave, shown as given. A destination, whole in base64 or as the
+// hash its `.b32.i2p` name encodes, is shown only by what it is.
 pub(crate) fn shown(host: &str) -> String {
-    let bare = strip_suffix_ignore_case(host, ".i2p").unwrap_or(host);
-    if bare.len() < FULL_DESTINATION {
-        host.into()
+    let host_part = host.strip_suffix('.').unwrap_or(host);
+    let destination = strip_suffix_ignore_case(host_part, ".b32.i2p").is_some()
+        || strip_suffix_ignore_case(host_part, ".i2p")
+            .unwrap_or(host_part)
+            .len()
+            >= FULL_DESTINATION;
+    if destination {
+        DESTINATION_SHOWN.into()
     } else {
-        "an I2P destination".into()
+        host.into()
     }
 }
+
+// What an error says in place of a destination.
+pub(crate) const DESTINATION_SHOWN: &str = "an I2P destination";
 
 impl I2pTunnelProvider {
     /// A leg that reaches `bridge` through `transport`: the hop beneath it,
