@@ -2434,11 +2434,11 @@ mod tests {
     #[test]
     #[ignore = "measurement: opens over 40,000 sessions"]
     fn connected_peers_one_address_reaches_at_256_and_512_mib() {
-        assert_eq!(reach(256, usize::MAX, 63), (6810, Refused::Sessions));
-        assert_eq!(reach(256, 0, 64), (1785, Refused::Sessions));
-        assert_eq!(reach(512, usize::MAX, 66), (14707, Refused::Sessions));
-        assert_eq!(reach(512, 0, 67), (3855, Refused::Backing));
-        assert_eq!(reach(512, 10_000, 70), (11234, Refused::Sessions));
+        assert_eq!(reach(256, usize::MAX, 63), (7441, Refused::Sessions));
+        assert_eq!(reach(256, 0, 64), (1950, Refused::Backing));
+        assert_eq!(reach(512, usize::MAX, 66), (15979, Refused::Sessions));
+        assert_eq!(reach(512, 0, 67), (4188, Refused::Backing));
+        assert_eq!(reach(512, 10_000, 70), (11567, Refused::Backing));
     }
 
     fn fill_replay_period(a: &mut Crypto, now: u32) {

@@ -112,7 +112,7 @@ pub(super) const PUMP_BYTES: usize =
     mailbox_block::<Input>() + mailbox_block::<Out>() + 2 * size_of::<usize>() + size_of::<Offer>();
 
 // One block of a tokio mailbox: its header and its slots.
-const fn mailbox_block<T>() -> usize {
+pub(super) const fn mailbox_block<T>() -> usize {
     let slots = if usize::BITS == 64 { 32 } else { 16 };
     4 * size_of::<usize>() + slots * size_of::<T>()
 }

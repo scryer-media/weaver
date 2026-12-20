@@ -18,6 +18,9 @@ use weaver_i2p_proto::session::Caller;
 
 pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
+// What an open address holds in Control from its open: the first block of
+// its command mailbox, allocated with the channel.
+const ENDPOINT_BYTES: usize = pump::mailbox_block::<Command>();
 const OPEN_TIMEOUT: Duration = Duration::from_secs(120);
 // The pump answers every dial, lookup and SYN together, with its cause
 // by this deadline from when it takes the dial: the lookup's bound, then
@@ -327,7 +330,7 @@ impl RouterHandle {
             .map_err(|_| Error::Busy)?;
         let charge = Arc::new(
             self.budget
-                .charge(Class::Control, 16384)
+                .charge(Class::Control, ENDPOINT_BYTES)
                 .map_err(|_| Error::Busy)?,
         );
         let (tx, commands) = mpsc::channel(PENDING);
