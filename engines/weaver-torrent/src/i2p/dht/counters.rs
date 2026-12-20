@@ -131,6 +131,7 @@ impl Counters {
         self.dropped[cause.index()].fetch_add(1, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     pub(crate) fn stats(&self) -> Stats {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         Stats {
@@ -146,6 +147,7 @@ impl Counters {
 }
 
 /// A node's counts at one moment.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stats {
     sent: [u64; Method::ALL.len()],
@@ -160,6 +162,7 @@ pub(crate) struct Stats {
     dropped: [u64; Dropped::ALL.len()],
 }
 
+#[cfg(test)]
 impl Stats {
     pub(crate) fn sent(&self, method: Method) -> u64 {
         self.sent[method.index()]

@@ -261,6 +261,7 @@ impl RoutingTable {
     }
 
     /// The held node with `id`, if any.
+    #[cfg(test)]
     pub(crate) fn get(&self, id: &NodeId) -> Option<&CompactNode> {
         let bucket = self.buckets.get(self.index(id.as_bytes()))?;
         bucket

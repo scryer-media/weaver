@@ -1854,10 +1854,12 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
     let everywhere = Discovery {
         dht: true,
         lsd: true,
+        i2p_dht: true,
     };
     let nowhere = Discovery {
         dht: false,
         lsd: false,
+        i2p_dht: false,
     };
 
     let public = add("public", false, AddTorrentOptions::default()).await;
@@ -1876,7 +1878,8 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
         no_dht.discovery(),
         Discovery {
             dht: false,
-            lsd: true
+            lsd: true,
+            i2p_dht: false,
         }
     );
     assert!(no_dht.speaks_pex());
@@ -1893,7 +1896,8 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
         no_lsd.discovery(),
         Discovery {
             dht: true,
-            lsd: false
+            lsd: false,
+            i2p_dht: true,
         }
     );
     assert!(no_lsd.speaks_pex());
@@ -1946,6 +1950,7 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
             &identity,
             tokio::sync::watch::channel(()).1,
             t.discovery(),
+            false,
         )
     };
     assert!(peers(&public).is_some());

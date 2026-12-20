@@ -53,6 +53,7 @@ pub(crate) struct Tokens {
 }
 
 impl Tokens {
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.issued.len()
     }

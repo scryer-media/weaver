@@ -217,7 +217,8 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
         handle.discovery(),
         weaver_torrent::Discovery {
             dht: false,
-            lsd: false
+            lsd: false,
+            i2p_dht: false,
         }
     );
     assert!(!handle.speaks_pex());
@@ -331,7 +332,8 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
         handle.discovery(),
         Discovery {
             dht: false,
-            lsd: true
+            lsd: true,
+            i2p_dht: false,
         }
     );
     assert!(!handle.speaks_pex());
@@ -357,7 +359,8 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
         again.discovery(),
         Discovery {
             dht: true,
-            lsd: false
+            lsd: false,
+            i2p_dht: true,
         }
     );
     assert!(again.speaks_pex());

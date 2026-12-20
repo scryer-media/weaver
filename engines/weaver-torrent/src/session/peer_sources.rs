@@ -90,6 +90,10 @@ pub(crate) struct Networks {
     /// src/i2p_pex.cpp:427-434 adds the extension to a torrent on I2P that
     /// is not private).
     i2p_pex: bool,
+    /// It may look on the I2P DHT, and speak its extension, while on I2P.
+    /// i2psnark and i2pd look on it for every torrent that is not private
+    /// (TrackerClient.java:438, 722; i2pd adds no check of its own).
+    i2p_dht: bool,
 }
 
 /// A set of the networks a peer is reached over, one bit for each.
@@ -165,6 +169,7 @@ impl Networks {
         lsd: true,
         pex: true,
         i2p_pex: false,
+        i2p_dht: true,
     };
 
     /// A private torrent (BEP 27): peers at IP addresses, from its own
@@ -176,6 +181,7 @@ impl Networks {
         dht: false,
         lsd: false,
         pex: false,
+        i2p_dht: false,
         ..Self::PUBLIC
     };
 
@@ -184,8 +190,9 @@ impl Networks {
     /// the DHT nor takes the DHT's peers for it (src/torrent.cpp:744, 2952),
     /// sends it to no local network (2810), and adds no peer exchange to it
     /// (src/ut_pex.cpp:635-636). A private one exchanges no peers on I2P
-    /// either (v2.1.2 src/i2p_pex.cpp:427-434); [`Self::of`] gives the
-    /// public one its I2P peer exchange.
+    /// either (v2.1.2 src/i2p_pex.cpp:427-434), and never looks on the I2P
+    /// DHT; [`Self::of`] gives the public one its I2P peer exchange and the
+    /// I2P DHT.
     pub(crate) const I2P: Self = Self {
         held: NetworkSet::of(Network::I2p),
         trackers: Hosts::I2p,
@@ -202,6 +209,7 @@ impl Networks {
             (false, true) => Self {
                 session_trackers: true,
                 i2p_pex: true,
+                i2p_dht: true,
                 ..Self::I2P
             },
             (true, true) => Self::I2P,
@@ -235,7 +243,14 @@ impl Networks {
         Discovery {
             dht: self.dht && !disable_dht,
             lsd: self.lsd && !disable_lsd,
+            i2p_dht: self.i2p_dht && !disable_dht,
         }
+    }
+
+    /// Whether it looks on the I2P DHT and speaks its extension now: its
+    /// row allows it, it is on I2P, and it was not added without the DHT.
+    pub(crate) const fn speaks_i2p_dht(&self, disable_dht: bool) -> bool {
+        self.i2p_dht && self.holds(Network::I2p) && !disable_dht
     }
 
     /// Whether it speaks peer exchange: its row allows it, the session runs
@@ -265,6 +280,9 @@ impl Networks {
 pub struct Discovery {
     pub dht: bool,
     pub lsd: bool,
+    /// The I2P DHT, once the torrent is on I2P; `disable_dht` turns it off
+    /// too.
+    pub i2p_dht: bool,
 }
 
 impl Discovery {
@@ -419,6 +437,19 @@ pub(super) async fn follow_fetch(
     }
 }
 
+/// What `t` holds while it runs, read at each I2P DHT lookup; nothing
+/// while it does not run.
+fn holding(t: &ManagedTorrentHandle) -> crate::i2p::dht::lookups::Holding {
+    let t = Arc::downgrade(t);
+    Arc::new(move || {
+        let live = t.upgrade().and_then(|t| t.live());
+        live.map_or_else(Default::default, |live| crate::i2p::dht::lookups::Holds {
+            finished: live.is_finished(),
+            seed: live.is_seed(),
+        })
+    })
+}
+
 /// The tiers a torrent announces to: its own tiers in order, then each of
 /// `extra`, which the operator named, as a tier of its own, unless the
 /// torrent is private (or taken to be, as a magnet is until its metadata
@@ -480,6 +511,7 @@ impl Session {
                 dht_announce: t.shared().dht_announce.subscribe(),
                 initial_peers: t.shared().options.initial_peers.clone(),
                 i2p: Some(t.shared().options.i2p.subscribe()),
+                holding: Some(holding(t)),
                 trackers: TrackerAsk {
                     identity: &t.shared().identity(),
                     naming: t.shared().naming.clone(),
@@ -836,7 +868,7 @@ mod networks_tests {
             )
         };
         let found: Vec<_> = rows.iter().map(|(name, n)| (*name, read(*n))).collect();
-        let d = |dht, lsd| super::Discovery { dht, lsd };
+        let d = |dht, lsd, i2p_dht| super::Discovery { dht, lsd, i2p_dht };
         assert_eq!(
             found,
             [
@@ -847,7 +879,7 @@ mod networks_tests {
                         Hosts::Ip,
                         Hosts::Ip,
                         true,
-                        d(true, true),
+                        d(true, true, true),
                         true
                     )
                 ),
@@ -858,7 +890,7 @@ mod networks_tests {
                         Hosts::Ip,
                         Hosts::Ip,
                         false,
-                        d(false, false),
+                        d(false, false, false),
                         false
                     )
                 ),
@@ -869,7 +901,7 @@ mod networks_tests {
                         Hosts::I2p,
                         Hosts::I2p,
                         false,
-                        d(false, false),
+                        d(false, false, false),
                         false
                     )
                 ),
@@ -883,7 +915,15 @@ mod networks_tests {
         assert!(public_i2p.session_trackers());
         assert_eq!(public_i2p.trackers(), Hosts::I2p);
         assert_eq!(public_i2p.web_seeds(), Hosts::I2p);
-        assert_eq!(public_i2p.discovery(false, false), d(false, false));
+        assert_eq!(public_i2p.discovery(false, false), d(false, false, true));
+        assert_eq!(public_i2p.discovery(true, false), d(false, false, false));
+        // The I2P DHT: the public I2P row alone, and only while the DHT is
+        // on.
+        assert!(public_i2p.speaks_i2p_dht(false));
+        assert!(!public_i2p.speaks_i2p_dht(true));
+        for row in [Networks::PUBLIC, Networks::PRIVATE, Networks::I2P] {
+            assert!(!row.speaks_i2p_dht(false), "{row:?}");
+        }
         assert!(!public_i2p.speaks_pex(true, false));
         // I2P peer exchange: the public I2P row alone, and only while peer
         // exchange is on.
@@ -898,9 +938,9 @@ mod networks_tests {
     #[test]
     fn per_torrent_flags_turn_off_only_their_own_source() {
         let p = Networks::PUBLIC;
-        let d = |dht, lsd| super::Discovery { dht, lsd };
-        assert_eq!(p.discovery(true, false), d(false, true));
-        assert_eq!(p.discovery(false, true), d(true, false));
+        let d = |dht, lsd, i2p_dht| super::Discovery { dht, lsd, i2p_dht };
+        assert_eq!(p.discovery(true, false), d(false, true, false));
+        assert_eq!(p.discovery(false, true), d(true, false, true));
         assert!(!p.speaks_pex(false, false));
         assert!(!p.speaks_pex(true, true));
     }

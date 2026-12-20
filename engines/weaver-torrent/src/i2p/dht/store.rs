@@ -53,10 +53,12 @@ pub(crate) struct PeerStore {
 }
 
 impl PeerStore {
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.total
     }
 
+    #[cfg(test)]
     pub(crate) fn torrents(&self) -> usize {
         self.torrents.len()
     }

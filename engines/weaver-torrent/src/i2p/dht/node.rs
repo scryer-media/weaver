@@ -69,7 +69,9 @@ use crate::network::DestHash;
 use crate::tracker::tracker_comms_udp::Random;
 
 use super::codec::{self, Answer, Ask, Body, Query, Response, Tid};
-use super::counters::{Counters, Dropped, Method, Stats};
+#[cfg(test)]
+use super::counters::Stats;
+use super::counters::{Counters, Dropped, Method};
 use super::id::{CompactNode, ID_LEN, NodeId, QueryPort};
 use super::store::PeerStore;
 use super::table::{self, K, RoutingTable};
@@ -142,6 +144,7 @@ enum Command {
 /// A running node. Dropping it stops the node and gives back all it held.
 pub(crate) struct NodeHandle {
     commands: mpsc::Sender<Command>,
+    #[cfg(test)]
     counters: Arc<Counters>,
     own: CompactNode,
     _stop: DropGuard,
@@ -165,6 +168,7 @@ impl NodeHandle {
         let _ = self.commands.try_send(Command::Ping { hash, port });
     }
 
+    #[cfg(test)]
     pub(crate) fn stats(&self) -> Stats {
         self.counters.stats()
     }
@@ -221,6 +225,7 @@ pub(crate) fn start(ports: Box<dyn DhtPorts>, own: CompactNode, random: Random) 
     );
     NodeHandle {
         commands: commands_tx,
+        #[cfg(test)]
         counters,
         own,
         _stop: stop.drop_guard(),
@@ -452,8 +457,20 @@ impl Node {
                     .values()
                     .filter(|walk| matches!(walk.goal, Goal::Peers { .. }))
                     .count();
+                // The torrent is ours to hand out as any announced to us,
+                // as both references keep it (i2psnark
+                // TrackerClient.java:436-439; i2pd TorrentsDHT.cpp:1270-1289).
+                if let Some(seed) = lookup.announce {
+                    self.store
+                        .announce(lookup.info_hash, self.own.hash, seed, now);
+                }
                 if walking >= WALKS || self.table.is_empty() {
-                    let _ = lookup.found.send(Found::default());
+                    let peers = self.held(&lookup.info_hash, lookup.noseed, Vec::new(), now);
+                    self.counters.peers_found(peers.len());
+                    let _ = lookup.found.send(Found {
+                        peers,
+                        answered: false,
+                    });
                     return;
                 }
                 let target = lookup.info_hash.0;
@@ -582,13 +599,14 @@ impl Node {
             }
             Goal::Peers {
                 info_hash,
+                noseed,
                 announce,
                 found,
-                ..
             } => {
-                self.counters.peers_found(walk.peers.len());
+                let peers = self.held(&info_hash, noseed, walk.peers, now);
+                self.counters.peers_found(peers.len());
                 let _ = found.send(Found {
-                    peers: walk.peers,
+                    peers,
                     answered: !walk.heard.is_empty(),
                 });
                 let Some(seed) = announce else {
@@ -609,6 +627,23 @@ impl Node {
                 }
             }
         }
+    }
+
+    /// `found`, then the peers announced to us for `info_hash` it does
+    /// not name, ourselves left out.
+    fn held(
+        &self,
+        info_hash: &Id20,
+        noseed: bool,
+        mut found: Vec<DestHash>,
+        now: Instant,
+    ) -> Vec<DestHash> {
+        for peer in self.store.peers(info_hash, &self.own.hash, noseed, 0, now) {
+            if !found.contains(&peer) {
+                found.push(peer);
+            }
+        }
+        found
     }
 
     /// Sends a query to `to`: an announce raw to the port after its query

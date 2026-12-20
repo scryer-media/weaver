@@ -116,6 +116,8 @@ impl MessageKind {
             Message::Extended(extended) => match extended {
                 ExtendedMessage::Handshake(_) => Self::ExtendedHandshake,
                 ExtendedMessage::UtPex(_) | ExtendedMessage::I2pPex(_) => Self::Pex,
+                // The I2P DHT's PORT message.
+                ExtendedMessage::I2pDht(_) => Self::Port,
                 ExtendedMessage::UtMetadata(_) => Self::Metadata,
                 ExtendedMessage::UtHolepunch(_) => Self::Holepunch,
                 ExtendedMessage::UploadOnly(_) => Self::UploadOnly,

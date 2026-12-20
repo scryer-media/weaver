@@ -7,11 +7,14 @@
 //! datagrams, nodes named by destination hash and query port, ids bound to
 //! both.
 
-mod codec;
+pub(crate) mod codec;
 mod counters;
 pub(crate) mod id;
-mod node;
+pub(crate) mod lookups;
+pub(crate) mod node;
 mod store;
 mod table;
+#[cfg(test)]
+pub(crate) mod testing;
 mod tokens;
 pub(crate) mod wire;

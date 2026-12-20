@@ -16,8 +16,6 @@
 //!   over ut_pex, never holepunched, outside the IP filter and the
 //!   per-host limits) is its [`crate::peer_handle::Standing`] row.
 
-// Compiled for its tests until the session runs it.
-#[cfg(test)]
 pub(crate) mod dht;
 #[cfg(test)]
 pub(crate) mod fake;
@@ -63,6 +61,7 @@ pub(crate) struct I2pTransport {
     book: Arc<PeerBook>,
     local: watch::Receiver<Option<Local>>,
     udp: udp::UdpTrackers,
+    dht: Arc<dht::lookups::I2pDht>,
 }
 
 impl std::fmt::Debug for I2pTransport {
@@ -76,13 +75,32 @@ impl std::fmt::Debug for I2pTransport {
 impl I2pTransport {
     pub fn new(leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>, book: Arc<PeerBook>) -> Self {
         let udp = udp::UdpTrackers::new(Arc::clone(&leg));
-        let session = I2pSession::new(leg);
+        let session = I2pSession::new(Arc::clone(&leg));
         let local = session.local();
+        let dht = Arc::new(dht::lookups::I2pDht::new(
+            leg,
+            local.clone(),
+            crate::tracker::tracker_comms_udp::system_random(),
+        ));
         Self {
             session,
             book,
             local,
             udp,
+            dht,
+        }
+    }
+
+    /// The leg's DHT.
+    pub(crate) fn dht(&self) -> &Arc<dht::lookups::I2pDht> {
+        &self.dht
+    }
+
+    /// The destination hash of the I2P peer `peer`, as the book holds it.
+    pub(crate) fn hash_of(&self, peer: PeerHandle) -> Option<DestHash> {
+        match self.book.endpoint(peer)? {
+            Endpoint::I2p(hash) => Some(hash),
+            Endpoint::Rtc(_) => None,
         }
     }
 

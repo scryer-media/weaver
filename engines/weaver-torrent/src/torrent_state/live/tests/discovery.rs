@@ -316,7 +316,8 @@ async fn a_private_torrent_added_with_every_discovery_on_does_none() {
         h.handle().discovery(),
         crate::session::Discovery {
             dht: false,
-            lsd: false
+            lsd: false,
+            i2p_dht: false,
         }
     );
 }
