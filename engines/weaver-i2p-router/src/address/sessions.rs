@@ -1672,7 +1672,12 @@ impl Crypto {
                     terminated = true;
                     continue;
                 }
-                _ => continue,
+                Block::DateTime(_)
+                | Block::Options(_)
+                | Block::NextKey(_)
+                | Block::MessageNumber(_)
+                | Block::Padding(_)
+                | Block::Unknown(..) => continue,
             };
             if expired(msg.expiration_ms, ms) {
                 return Err(Dropped::new(Discard::Expired));
@@ -1690,7 +1695,22 @@ impl Crypto {
                     data.push(plain.slice_ref(msg.payload))
                 }
                 MessageType::DeliveryStatus => {}
-                _ => return Err(Dropped::new(Discard::Unexpected)),
+                // A second lease set and an oversized payload too.
+                MessageType::DatabaseStore
+                | MessageType::Data
+                | MessageType::DatabaseLookup
+                | MessageType::DatabaseSearchReply
+                | MessageType::Garlic
+                | MessageType::TunnelData
+                | MessageType::TunnelGateway
+                | MessageType::TunnelBuild
+                | MessageType::TunnelBuildReply
+                | MessageType::VariableTunnelBuild
+                | MessageType::VariableTunnelBuildReply
+                | MessageType::ShortTunnelBuild
+                | MessageType::OutboundTunnelBuildReply => {
+                    return Err(Dropped::new(Discard::Unexpected));
+                }
             }
         }
         let peer = known

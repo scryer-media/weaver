@@ -329,7 +329,22 @@ impl Scheduler {
             Ok(Decision::Repeat(_, Some(_), _)) => true,
             Ok(Decision::Fresh(packet, Some(_))) => packet.kind.is_data(),
             Ok(Decision::Repeat(_, None, _) | Decision::Fresh(_, None) | Decision::Wait(_))
-            | Err(_) => false,
+            // An error sends nothing, whatever its cause.
+            | Err(
+                Error::Packet(_)
+                | Error::Budget(_)
+                | Error::Full
+                | Error::Held
+                | Error::Ended
+                | Error::Worker
+                | Error::Closed
+                | Error::Listening
+                | Error::Unknown
+                | Error::Peer
+                | Error::Sequence
+                | Error::Timeout
+                | Error::Clock,
+            ) => false,
         };
         if sent {
             hold(&mut self.held, flow.limit(limits::Limit::Sending, now));
@@ -343,7 +358,21 @@ impl Scheduler {
                 }
                 // Nothing left on a path: an error sends nothing, whatever its cause.
                 Ok(Decision::Fresh(_, _) | Decision::Repeat(_, None, _) | Decision::Wait(_))
-                | Err(_) => {}
+                | Err(
+                    Error::Packet(_)
+                    | Error::Budget(_)
+                    | Error::Full
+                    | Error::Held
+                    | Error::Ended
+                    | Error::Worker
+                    | Error::Closed
+                    | Error::Listening
+                    | Error::Unknown
+                    | Error::Peer
+                    | Error::Sequence
+                    | Error::Timeout
+                    | Error::Clock,
+                ) => {}
             }
             if limits.due(now) {
                 let meters = pacing.limits_view(&flow.lane);

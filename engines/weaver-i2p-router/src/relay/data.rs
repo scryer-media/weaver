@@ -268,12 +268,15 @@ impl Data {
         let mut result = Vec::new();
         for fragment in tunnel::parse(body)? {
             if let Fragment::First { delivery, .. } = fragment {
-                match delivery {
-                    Delivery::Router(hash) if hash != ZERO => {}
-                    Delivery::Local => {}
-                    Delivery::Tunnel { gateway, id }
-                        if gateway != ZERO && (gateway != self.local || id != receive_id) => {}
-                    _ => return Err(Error::Delivery),
+                let refused = match delivery {
+                    Delivery::Router(hash) => hash == ZERO,
+                    Delivery::Local => false,
+                    Delivery::Tunnel { gateway, id } => {
+                        gateway == ZERO || (gateway == self.local && id == receive_id)
+                    }
+                };
+                if refused {
+                    return Err(Error::Delivery);
                 }
             }
             let joined;
@@ -283,7 +286,7 @@ impl Data {
                     id: None,
                     data,
                 } => (delivery, data),
-                _ => {
+                Fragment::First { id: Some(_), .. } | Fragment::Follow { .. } => {
                     let Some(complete) =
                         self.fragments
                             .accept(&self.budget, receive_id, env.now(), fragment)?
