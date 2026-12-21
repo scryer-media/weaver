@@ -306,6 +306,7 @@ const CATEGORY_FIELDS = `
       state
       value
     }
+    contentLayout
   }
   ${SEEDING_POLICY_FIELDS}
 `;
@@ -1858,6 +1859,7 @@ const TORRENT_SETTINGS_FIELDS = `
       filterTrackers
       sslEnabled
       sslPort
+      contentLayout
     }
   }
   ${SEEDING_POLICY_FIELDS}

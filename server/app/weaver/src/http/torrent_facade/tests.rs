@@ -1772,6 +1772,7 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
             upload_cap: None,
             complete_dir: rig._dir.path().join("complete"),
             categories: vec![CategoryConfig {
+                content_layout: None,
                 upload_cap: Default::default(),
                 id: 7,
                 name: "tv".into(),
@@ -3129,6 +3130,43 @@ async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
             .await;
         assert_eq!(reply.json()["webtorrent_stun_server"], "relay.example:3478");
     }
+}
+
+// qBittorrent `torrent_content_layout`. Unset reads as `Subfolder`, and that
+// name written back leaves it unset; a layout set is saved and read back.
+#[tokio::test]
+async fn the_content_layout_is_read_and_set_as_qbittorrent_names_it() {
+    let rig = rig().await;
+    let layout = || async {
+        rig.get("/api/v2/app/preferences").await.json()["torrent_content_layout"].clone()
+    };
+    assert_eq!(layout().await, "Subfolder");
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"Subfolder"}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.db.load_config().unwrap().torrent.content_layout, None);
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"NoSubfolder"}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.content_layout,
+        Some(ContentLayout::NoSubfolder)
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.content_layout,
+        Some(ContentLayout::NoSubfolder)
+    );
+    assert_eq!(layout().await, "NoSubfolder");
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"Flat"}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(layout().await, "NoSubfolder");
 }
 
 #[tokio::test]

@@ -58,6 +58,7 @@ impl CategoriesMutation {
             torrent_route: fields.torrent_route,
             unpack: fields.unpack,
             upload_cap: fields.upload_cap,
+            content_layout: fields.content_layout,
             ..CategoryConfig::named(name.clone())
         };
         let added = match make_category(&held, config, db, category)
@@ -139,6 +140,7 @@ impl CategoriesMutation {
                     torrent_route: fields.torrent_route,
                     unpack: fields.unpack,
                     upload_cap: fields.upload_cap,
+                    content_layout: fields.content_layout,
                 })
             },
         )
@@ -274,6 +276,7 @@ mod tests {
                             .push(weaver_server_core::categories::CategoryConfig {
                                 seeding: None,
                                 upload_cap: Default::default(),
+                                content_layout: None,
                                 torrent_route: false,
                                 unpack: None,
                                 id: 1,

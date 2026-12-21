@@ -992,6 +992,7 @@ name = "tv"
             filter_trackers: true,
             ssl_enabled: true,
             ssl_port: Some(4_433),
+            content_layout: Some(ContentLayout::NoSubfolder),
         };
 
         let reparsed: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();

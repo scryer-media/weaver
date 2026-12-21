@@ -2701,6 +2701,11 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.dhtBootstrapNodes": "Nós de inicialização DHT",
   "next.torrents.unpack": "Descompactar",
   "next.torrents.unpackInherit": "Herdar",
+  "next.torrents.contentLayout": "Content layout",
+  "next.torrents.layoutWeaver": "Weaver folder",
+  "next.torrents.layoutOriginal": "Original",
+  "next.torrents.layoutSubfolder": "Create subfolder",
+  "next.torrents.layoutNoSubfolder": "Don't create subfolder",
   "next.torrents.portInvalid": "Uma porta vai de 1 a 65535.",
   "next.torrents.saveFailed":
     "Não foi possível salvar as configurações de torrents.",

@@ -2745,6 +2745,11 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.dhtBootstrapNodes": "Κόμβοι εκκίνησης DHT",
   "next.torrents.unpack": "Αποσυμπίεση",
   "next.torrents.unpackInherit": "Κληρονομείται",
+  "next.torrents.contentLayout": "Content layout",
+  "next.torrents.layoutWeaver": "Weaver folder",
+  "next.torrents.layoutOriginal": "Original",
+  "next.torrents.layoutSubfolder": "Create subfolder",
+  "next.torrents.layoutNoSubfolder": "Don't create subfolder",
   "next.torrents.portInvalid": "Μια θύρα είναι από 1 έως 65535.",
   "next.torrents.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση των ρυθμίσεων torrent.",

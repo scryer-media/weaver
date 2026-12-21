@@ -3,7 +3,9 @@
 
 use async_graphql::{InputObject, MaybeUndefined, SimpleObject};
 
-use crate::settings::types::{LeafGql, LeafInput, SeedingPolicyInput, SeedingPolicySettings};
+use crate::settings::types::{
+    LeafGql, LeafInput, SeedingPolicyInput, SeedingPolicySettings, TorrentContentLayoutGql,
+};
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct Category {
@@ -20,6 +22,9 @@ pub struct Category {
     pub unpack: Option<bool>,
     /// The upload cap its torrents take in place of the global one.
     pub upload_cap: LeafGql<u64>,
+    /// How its torrents' files are laid out when their add does not say;
+    /// null inherits the global layout.
+    pub content_layout: Option<TorrentContentLayoutGql>,
 }
 
 impl From<&weaver_server_core::categories::CategoryConfig> for Category {
@@ -33,6 +38,7 @@ impl From<&weaver_server_core::categories::CategoryConfig> for Category {
             torrent_route: c.torrent_route,
             unpack: c.unpack,
             upload_cap: LeafGql::of(c.upload_cap),
+            content_layout: c.content_layout.map(Into::into),
         }
     }
 }
@@ -50,6 +56,8 @@ pub struct CategoryInput {
     pub unpack: MaybeUndefined<bool>,
     /// Left out keeps the category's cap.
     pub upload_cap: Option<LeafInput<u64>>,
+    /// Left out keeps the category's layout; null makes it inherit.
+    pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
 }
 
 /// The torrent settings a category input leaves on its category.
@@ -58,6 +66,7 @@ pub(crate) struct CategoryTorrentFields {
     pub torrent_route: bool,
     pub unpack: Option<bool>,
     pub upload_cap: weaver_server_core::settings::Leaf<u64>,
+    pub content_layout: Option<weaver_server_core::settings::model::ContentLayout>,
 }
 
 impl CategoryInput {
@@ -86,11 +95,17 @@ impl CategoryInput {
             None => current.map_or_else(Default::default, |category| category.upload_cap),
             Some(cap) => cap.into_leaf()?,
         };
+        let content_layout = match self.content_layout {
+            MaybeUndefined::Undefined => current.and_then(|category| category.content_layout),
+            MaybeUndefined::Null => None,
+            MaybeUndefined::Value(layout) => Some(layout.into()),
+        };
         Ok(CategoryTorrentFields {
             seeding,
             torrent_route,
             unpack,
             upload_cap,
+            content_layout,
         })
     }
 }

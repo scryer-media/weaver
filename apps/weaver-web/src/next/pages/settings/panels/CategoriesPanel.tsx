@@ -12,7 +12,15 @@ import {
   UPDATE_CATEGORY_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
-import { UNPACK_CHOICES, unpackChoice, unpackOf } from "@/lib/torrents";
+import {
+  UNPACK_CHOICES,
+  contentLayoutOptions,
+  layoutChoice,
+  layoutOf,
+  type TorrentContentLayout,
+  unpackChoice,
+  unpackOf,
+} from "@/lib/torrents";
 import { Square } from "../../../components/chrome";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Toggle } from "../../../components/controls";
@@ -60,6 +68,8 @@ interface Category {
   torrentRoute?: boolean;
   /** Whether the category's torrents have their archives extracted; null inherits. */
   unpack?: boolean | null;
+  /** How its torrents' files are laid out; null inherits. */
+  contentLayout?: TorrentContentLayout | null;
 }
 
 interface CategoryForm {
@@ -70,6 +80,7 @@ interface CategoryForm {
   torrentRoute: boolean;
   unpack: boolean | null;
   uploadCap: Leaf<number>;
+  contentLayout: TorrentContentLayout | null;
 }
 
 const NEW_CATEGORY: CategoryForm = {
@@ -80,6 +91,7 @@ const NEW_CATEGORY: CategoryForm = {
   torrentRoute: false,
   unpack: null,
   uploadCap: INHERIT,
+  contentLayout: null,
 };
 
 const formOf = (category: Category): CategoryForm => ({
@@ -90,6 +102,7 @@ const formOf = (category: Category): CategoryForm => ({
   torrentRoute: category.torrentRoute ?? false,
   unpack: category.unpack ?? null,
   uploadCap: leafFrom(category.uploadCap),
+  contentLayout: category.contentLayout ?? null,
 });
 
 /** The terms as the input takes them, comparable with others; terms that all inherit are none. */
@@ -169,6 +182,9 @@ export function CategoriesPanel() {
         ? { torrentRoute: form.torrentRoute }
         : {}),
       ...(form.unpack !== opened.unpack ? { unpack: form.unpack } : {}),
+      ...(form.contentLayout !== opened.contentLayout
+        ? { contentLayout: form.contentLayout }
+        : {}),
       ...(JSON.stringify(form.uploadCap) !== JSON.stringify(opened.uploadCap)
         ? { uploadCap: leafInput(form.uploadCap) }
         : {}),
@@ -387,6 +403,24 @@ export function CategoriesPanel() {
                           setForm((current) => ({
                             ...current,
                             unpack: unpackOf(choice),
+                          })),
+                      },
+                    },
+                    {
+                      id: "contentLayout",
+                      label: t("next.torrents.contentLayout"),
+                      keywords: "content layout subfolder folder original",
+                      control: {
+                        kind: "select",
+                        value: layoutChoice(form.contentLayout),
+                        options: contentLayoutOptions(
+                          t,
+                          "next.torrents.unpackInherit",
+                        ),
+                        onChange: (choice) =>
+                          setForm((current) => ({
+                            ...current,
+                            contentLayout: layoutOf(choice),
                           })),
                       },
                     },

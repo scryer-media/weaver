@@ -459,6 +459,116 @@ async fn a_torrent_laid_out_without_its_folder_has_the_files_in_the_save_path() 
     rig.service.stop().await;
 }
 
+// The layout an add takes is its own, else its category's, else the global
+// one, settled once as it is added and kept with it. With none set the
+// torrent keeps none, and its files go in a folder claimed for it under
+// its category's directory, as before any of them existed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_layout_is_the_adds_then_its_categorys_then_the_global_one() {
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let add = |name: &str, category: Option<&str>, layout: Option<ContentLayout>| {
+        let category = category.map(str::to_owned);
+        let metainfo = metainfo(name, &[("a.bin", b"data".as_slice())], 16_384, true);
+        let service = &rig.service;
+        async move {
+            service
+                .add_opened(AddRequest {
+                    category,
+                    paused: true,
+                    placement: Placement {
+                        layout,
+                        ..Placement::default()
+                    },
+                    ..request(AddSource::Metainfo(metainfo))
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let stored = |job_id: JobId| rig.db.get_torrent(job_id).unwrap().unwrap();
+
+    let unset = add("unset", Some("tv"), None).await;
+    let record = stored(unset);
+    assert_eq!(record.content_layout, None);
+    assert_eq!(record.files_dir, None);
+    assert_eq!(
+        record.storage_dir.as_deref(),
+        Some(
+            rig.dir
+                .path()
+                .join("complete/tv/unset")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+
+    let mut settings = rig.service.settings();
+    settings.torrent.content_layout = Some(ContentLayout::NoSubfolder);
+    settings
+        .categories
+        .edit(|list| list[0].content_layout = Some(ContentLayout::Original));
+    rig.service.set_settings(settings).await;
+
+    let global = add("global", None, None).await;
+    let category = add("category", Some("tv"), None).await;
+    let own = add("own", Some("tv"), Some(ContentLayout::Subfolder)).await;
+    assert_eq!(
+        [global, category, own].map(|job_id| stored(job_id).content_layout),
+        [
+            Some(ContentLayout::NoSubfolder),
+            Some(ContentLayout::Original),
+            Some(ContentLayout::Subfolder),
+        ]
+    );
+    rig.service.stop().await;
+}
+
+// A single file under `Original` or `NoSubfolder`, added with no save path,
+// goes straight into its category's directory, and a copy of it already
+// there is taken as its own: the check as it is added finds every piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_single_file_already_in_its_category_folder_is_found_whole() {
+    let data: Vec<u8> = (0..65_536u32).map(|at| (at % 239) as u8).collect();
+    let metainfo = metainfo("film.mkv", &[("film.mkv", data.as_slice())], 16_384, true);
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut settings = rig.service.settings();
+    settings
+        .categories
+        .edit(|list| list[0].content_layout = Some(ContentLayout::Original));
+    rig.service.set_settings(settings).await;
+    let folder = rig.dir.path().join("complete/tv");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("film.mkv"), &data).unwrap();
+
+    let handle = queue();
+    let mut changes = handle.state().subscribe_job_changes();
+    rig.service.publish_to(handle);
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            ..request(AddSource::Metainfo(metainfo))
+        })
+        .await
+        .unwrap();
+    let view = seeding_view(&rig.service, &mut changes, job_id).await;
+    let total = data.len() as u64;
+    assert_eq!(
+        (view.have_bytes, view.downloaded_bytes, view.progress),
+        (total, 0, 1.0)
+    );
+    assert_eq!(
+        view.files_dir.as_deref(),
+        Some(folder.to_string_lossy().as_ref())
+    );
+    assert_eq!(std::fs::read(folder.join("film.mkv")).unwrap(), data);
+    rig.service.stop().await;
+}
+
 // qBittorrent `TorrentImpl::setSavePath`, libtorrent `torrent::move_storage`:
 // files that sat straight in their save path move straight into the new
 // one, the torrent's save path and files directory follow them, and it

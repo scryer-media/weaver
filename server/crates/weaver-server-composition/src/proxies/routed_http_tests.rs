@@ -1034,6 +1034,7 @@ async fn a_leg_changed_mid_dial(fetch: impl AsyncFnOnce(&ProxyRuntime) -> Result
     let moved_to = StandIn::new(Proxying::To(addr), &[]);
     let db = with_proxies(&[1, 2, 3]);
     db.insert_category(&weaver_server_settings::categories::CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         id: 1,
         name: "tv".into(),

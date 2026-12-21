@@ -1819,6 +1819,40 @@ impl From<PeerTransportGql> for weaver_server_core::settings::PeerTransport {
     }
 }
 
+/// How a torrent's files are laid out in the folder they go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentContentLayout")]
+pub enum TorrentContentLayoutGql {
+    /// As the torrent lists them: a single file sits alone, several sit in
+    /// the torrent's folder.
+    Original,
+    /// In a folder of the torrent's own, however it lists them.
+    Subfolder,
+    /// Without the torrent's folder.
+    NoSubfolder,
+}
+
+impl From<weaver_server_core::settings::model::ContentLayout> for TorrentContentLayoutGql {
+    fn from(value: weaver_server_core::settings::model::ContentLayout) -> Self {
+        use weaver_server_core::settings::model::ContentLayout;
+        match value {
+            ContentLayout::Original => Self::Original,
+            ContentLayout::Subfolder => Self::Subfolder,
+            ContentLayout::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
+impl From<TorrentContentLayoutGql> for weaver_server_core::settings::model::ContentLayout {
+    fn from(value: TorrentContentLayoutGql) -> Self {
+        match value {
+            TorrentContentLayoutGql::Original => Self::Original,
+            TorrentContentLayoutGql::Subfolder => Self::Subfolder,
+            TorrentContentLayoutGql::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct TorrentSettings {
     pub enabled: bool,
@@ -1881,6 +1915,10 @@ pub struct TorrentSettings {
     /// The first route's SSL port; each further route takes the next.
     /// Absent, one is chosen at random and kept.
     pub ssl_port: Option<u16>,
+    /// How an added torrent's files are laid out when neither the add nor
+    /// its category says. Null puts each torrent in a folder Weaver makes
+    /// for it.
+    pub content_layout: Option<TorrentContentLayoutGql>,
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
@@ -1924,6 +1962,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             filter_trackers: value.filter_trackers,
             ssl_enabled: value.ssl_enabled,
             ssl_port: value.ssl_port,
+            content_layout: value.content_layout.map(Into::into),
         }
     }
 }
@@ -1969,6 +2008,8 @@ pub struct TorrentSettingsInput {
     pub ssl_enabled: Option<bool>,
     /// Null leaves the port to be chosen at random and kept.
     pub ssl_port: MaybeUndefined<u16>,
+    /// Null puts each torrent in a folder Weaver makes for it.
+    pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2118,6 +2159,9 @@ impl TorrentSettingsInput {
         }
         if !self.ssl_port.is_undefined() {
             torrent.ssl_port = self.ssl_port.value().copied();
+        }
+        if !self.content_layout.is_undefined() {
+            torrent.content_layout = self.content_layout.value().copied().map(Into::into);
         }
     }
 }

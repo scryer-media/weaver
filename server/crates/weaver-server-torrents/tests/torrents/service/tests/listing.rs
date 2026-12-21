@@ -683,6 +683,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
     use crate::torrents::service::metainfo_is_private;
     const SEEDED: u64 = 3000;
     let category = |id: u32, name: &str| CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         id,
         name: name.into(),

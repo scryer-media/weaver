@@ -13,7 +13,7 @@ This skill sends only `name`, `destDir` and `aliases`.
 | `name` | String! | – | required | Trimmed; empty is refused. Unique, ignoring letter case. Without `destDir` it must be one safe folder name (below). |
 | `destDir` | String | null | **cleared** | The category's own folder. Empty = none. Not checked: Weaver trusts it as admin input. |
 | `aliases` | String! | `""` | → `""` | Comma-separated patterns, `*` and `?` wildcards, letter case ignored. |
-| `seeding`, `torrentRoute`, `unpack`, `uploadCap` | – | inherit / off | kept | Torrent settings. Out of scope: never send them. |
+| `seeding`, `torrentRoute`, `unpack`, `uploadCap`, `contentLayout` | – | inherit / off | kept | Torrent settings. Out of scope: never send them. |
 
 Update replaces name, folder and aliases: send all three, from
 `ListCategories`, changing only what was agreed.

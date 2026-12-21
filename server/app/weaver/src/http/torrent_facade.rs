@@ -4044,6 +4044,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "temp_path_enabled": false,
         "temp_path": "",
         "auto_tmm_enabled": false,
+        "torrent_content_layout": content_layout_name(torrent.content_layout),
         "queueing_enabled": true,
         // An add without `addToTopOfQueue` goes to the bottom.
         "add_to_top_of_queue": false,
@@ -4102,6 +4103,13 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
             ("up_limit", bandwidth.upload_bps),
         ],
     )
+}
+
+// The global content layout as qBittorrent names it. Unset, each torrent
+// goes in a folder of its own, which is `Subfolder` for an add with no save
+// path, so it reads as that.
+fn content_layout_name(layout: Option<ContentLayout>) -> &'static str {
+    layout.unwrap_or(ContentLayout::Subfolder).as_str()
 }
 
 // A limit as qBittorrent reports one, -1 for none.
@@ -4234,6 +4242,18 @@ fn torrent_preferences(
     }
     if let Some(block) = flag("block_peers_on_privileged_ports") {
         torrent.block_privileged_ports = block;
+    }
+    // qBittorrent's `torrent_content_layout`. The name read back for an
+    // unset layout leaves it unset, so a client that writes back what it
+    // read changes nothing.
+    if let Some(layout) = changes.get("torrent_content_layout") {
+        let layout = layout
+            .as_str()
+            .and_then(ContentLayout::parse)
+            .ok_or_else(|| out_of_range("torrent_content_layout"))?;
+        if layout.as_str() != content_layout_name(torrent.content_layout) {
+            torrent.content_layout = Some(layout);
+        }
     }
     torrent.checked().map_err(|errors| errors.join("\n"))
 }

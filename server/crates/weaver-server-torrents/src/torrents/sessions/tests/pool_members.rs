@@ -158,6 +158,7 @@ fn on_pool_network(
         .unwrap();
     }
     db.insert_category(&CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         id: 1,
         name: "tv".into(),

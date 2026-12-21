@@ -504,6 +504,7 @@ fn preserves_existing_servers() {
         complete_dir: None,
         servers: vec![existing_server()],
         categories: vec![CategoryConfig {
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,

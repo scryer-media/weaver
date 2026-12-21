@@ -240,7 +240,16 @@ fn placement_as(
     {
         return Err(AddError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()));
     }
-    Ok(placement)
+    // The layout the add names, else its category's, else the global one;
+    // none of them leaves it as weaver's own.
+    let layout = placement
+        .layout
+        .or_else(|| category.and_then(|category| category.content_layout))
+        .or(settings.torrent.content_layout);
+    Ok(Placement {
+        layout,
+        ..placement
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

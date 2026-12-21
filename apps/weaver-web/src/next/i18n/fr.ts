@@ -2731,6 +2731,11 @@ export const nextFr: LocaleDictionary = {
   "next.torrents.dhtBootstrapNodes": "Nœuds d'amorçage DHT",
   "next.torrents.unpack": "Décompresser",
   "next.torrents.unpackInherit": "Hériter",
+  "next.torrents.contentLayout": "Disposition du contenu",
+  "next.torrents.layoutWeaver": "Dossier Weaver",
+  "next.torrents.layoutOriginal": "Originale",
+  "next.torrents.layoutSubfolder": "Créer un sous-dossier",
+  "next.torrents.layoutNoSubfolder": "Ne pas créer de sous-dossier",
   "next.torrents.portInvalid": "Un port va de 1 à 65535.",
   "next.torrents.saveFailed":
     "Impossible d’enregistrer les réglages des torrents.",

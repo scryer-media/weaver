@@ -13,9 +13,9 @@ use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
-    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction,
-    SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
+    Config, ContentLayout, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig,
+    PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting,
+    SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -239,6 +239,12 @@ impl SettingsEdit {
             (
                 "torrent.banned_ips",
                 (!torrent.banned_ips.is_empty()).then(|| torrent.banned_ips.join("\n")),
+            ),
+            (
+                "torrent.content_layout",
+                torrent
+                    .content_layout
+                    .map(|layout| layout.as_str().to_owned()),
             ),
         ] {
             self.optional(key, value);
@@ -834,6 +840,9 @@ fn torrent_config_from_settings(
         ssl_enabled: parsed_setting(settings, "torrent.ssl_enabled")
             .unwrap_or(defaults.ssl_enabled),
         ssl_port: parsed_setting(settings, "torrent.ssl_port"),
+        content_layout: settings
+            .get("torrent.content_layout")
+            .and_then(|v| ContentLayout::parse(v)),
     }
 }
 

@@ -158,6 +158,7 @@ fn sample_config() -> Config {
         servers: vec![],
         categories: vec![
             CategoryConfig {
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,
@@ -168,6 +169,7 @@ fn sample_config() -> Config {
                 aliases: String::new(),
             },
             CategoryConfig {
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,

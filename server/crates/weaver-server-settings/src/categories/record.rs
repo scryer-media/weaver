@@ -2,12 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::categories::CategoryConfig;
+use crate::settings::model::ContentLayout;
 use crate::settings::{Leaf, SeedingPolicy};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow};
 
 pub const CATEGORY_COLUMNS: &str =
-    "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap";
+    "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CategoryRecord {
@@ -19,6 +20,7 @@ pub struct CategoryRecord {
     pub torrent_route: bool,
     pub unpack: Option<bool>,
     pub upload_cap: Leaf<u64>,
+    pub content_layout: Option<ContentLayout>,
 }
 
 impl CategoryRecord {
@@ -32,6 +34,7 @@ impl CategoryRecord {
             torrent_route: self.torrent_route,
             unpack: self.unpack,
             upload_cap: self.upload_cap,
+            content_layout: self.content_layout,
         }
     }
 
@@ -45,6 +48,7 @@ impl CategoryRecord {
             torrent_route: category.torrent_route,
             unpack: category.unpack,
             upload_cap: category.upload_cap,
+            content_layout: category.content_layout,
         }
     }
 
@@ -74,6 +78,14 @@ impl CategoryRecord {
                     ))
                 })?
             },
+            content_layout: row
+                .opt_text("content_layout")?
+                .map(|text| {
+                    ContentLayout::parse(&text).ok_or_else(|| {
+                        StateError::Database(format!("category content layout {text} is not valid"))
+                    })
+                })
+                .transpose()?,
         })
     }
 
@@ -92,6 +104,7 @@ impl CategoryRecord {
             SqlArg::Bool(self.torrent_route),
             SqlArg::OptBool(self.unpack),
             SqlArg::OptText(self.upload_cap.to_text()),
+            SqlArg::OptText(self.content_layout.map(|layout| layout.as_str().to_owned())),
         ])
     }
 }

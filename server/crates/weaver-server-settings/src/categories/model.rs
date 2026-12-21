@@ -34,6 +34,10 @@ pub struct CategoryConfig {
     // one.
     #[serde(default, skip_serializing_if = "crate::settings::Leaf::is_inherit")]
     pub upload_cap: crate::settings::Leaf<u64>,
+    // How the category's torrents lay out their files when the add does not
+    // say; `None` inherits the global setting.
+    #[serde(default)]
+    pub content_layout: Option<crate::settings::model::ContentLayout>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -218,6 +222,7 @@ impl CategoryConfig {
             torrent_route: false,
             unpack: None,
             upload_cap: Default::default(),
+            content_layout: None,
         }
     }
 }
@@ -273,6 +278,7 @@ mod tests {
     #[test]
     fn configured_category_resolution_returns_the_canonical_record() {
         let categories = vec![CategoryConfig {
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,
@@ -302,6 +308,7 @@ mod tests {
     fn submission_resolution_canonicalizes_and_rejects_unsafe_fallbacks() {
         let categories = vec![
             CategoryConfig {
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,
@@ -312,6 +319,7 @@ mod tests {
                 aliases: "film*".to_string(),
             },
             CategoryConfig {
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,
@@ -348,6 +356,7 @@ mod tests {
         assert!(resolve_submission_category(&categories, Some("../../outside")).is_err());
 
         let unsafe_without_override = vec![CategoryConfig {
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,
@@ -374,6 +383,7 @@ mod tests {
         let complete = at("data/complete");
         let categories = [
             CategoryConfig {
+                content_layout: None,
                 id: 1,
                 name: "tv".into(),
                 dest_dir: Some(at("media/tv").to_string_lossy().into_owned()),
@@ -384,6 +394,7 @@ mod tests {
                 upload_cap: Default::default(),
             },
             CategoryConfig {
+                content_layout: None,
                 id: 2,
                 name: "movies".into(),
                 dest_dir: None,

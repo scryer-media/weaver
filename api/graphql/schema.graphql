@@ -516,6 +516,11 @@ type Category {
 	The upload cap its torrents take in place of the global one.
 	"""
 	uploadCap: BpsLeaf!
+	"""
+	How its torrents' files are laid out when their add does not say;
+	null inherits the global layout.
+	"""
+	contentLayout: TorrentContentLayout
 }
 
 input CategoryInput {
@@ -529,6 +534,10 @@ input CategoryInput {
 	Left out keeps the category's cap.
 	"""
 	uploadCap: BpsLeafInput
+	"""
+	Left out keeps the category's layout; null makes it inherit.
+	"""
+	contentLayout: TorrentContentLayout
 }
 
 """
@@ -8395,6 +8404,25 @@ enum TorrentClient {
 }
 
 """
+How a torrent's files are laid out in the folder they go to.
+"""
+enum TorrentContentLayout {
+	"""
+	As the torrent lists them: a single file sits alone, several sit in
+	the torrent's folder.
+	"""
+	ORIGINAL
+	"""
+	In a folder of the torrent's own, however it lists them.
+	"""
+	SUBFOLDER
+	"""
+	Without the torrent's folder.
+	"""
+	NO_SUBFOLDER
+}
+
+"""
 Which hashes a made torrent carries.
 """
 enum TorrentCreateFormat {
@@ -9416,6 +9444,12 @@ type TorrentSettings {
 	Absent, one is chosen at random and kept.
 	"""
 	sslPort: Int
+	"""
+	How an added torrent's files are laid out when neither the add nor
+	its category says. Null puts each torrent in a folder Weaver makes
+	for it.
+	"""
+	contentLayout: TorrentContentLayout
 }
 
 input TorrentSettingsInput {
@@ -9472,6 +9506,10 @@ input TorrentSettingsInput {
 	Null leaves the port to be chosen at random and kept.
 	"""
 	sslPort: Int
+	"""
+	Null puts each torrent in a folder Weaver makes for it.
+	"""
+	contentLayout: TorrentContentLayout
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

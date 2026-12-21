@@ -881,6 +881,7 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         upload_cap: None,
         complete_dir: PathBuf::from("/complete"),
         categories: vec![CategoryConfig {
+            content_layout: None,
             upload_cap: Default::default(),
             id: 1,
             name: "tv".into(),
@@ -1075,6 +1076,7 @@ fn the_upload_cap_comes_from_the_first_level_that_sets_it() {
 #[test]
 fn a_category_by_its_id_is_the_first_of_that_id_in_the_list() {
     let category = |id: u32, name: &str| CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         id,
         name: name.to_owned(),
@@ -1118,6 +1120,7 @@ fn a_category_by_its_id_is_the_first_of_that_id_in_the_list() {
 #[test]
 fn a_torrents_route_is_its_rules_then_its_categorys_then_the_default() {
     let category = |id, torrent_route| CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         id,
         name: format!("c{id}"),

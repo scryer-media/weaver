@@ -1735,6 +1735,76 @@ async fn the_ssl_listener_keeps_its_port() {
     assert_eq!(h.db.load_config().unwrap().torrent.ssl_port, None);
 }
 
+// The global content layout is unset until set, and null unsets it again;
+// a category keeps its own, null inheriting.
+#[tokio::test]
+async fn the_content_layout_is_saved_globally_and_per_category() {
+    let h = TestHarness::new().await;
+    let read = h
+        .execute("{ settings { torrent { contentLayout } } }")
+        .await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read)["settings"]["torrent"]["contentLayout"],
+        serde_json::Value::Null
+    );
+    let saved = h
+        .execute(
+            r#"mutation { updateSettings(input: { torrent: { contentLayout: NO_SUBFOLDER } }) { torrent { contentLayout } } }"#,
+        )
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["contentLayout"],
+        "NO_SUBFOLDER"
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.content_layout,
+        Some(weaver_server_core::settings::model::ContentLayout::NoSubfolder)
+    );
+    let cleared = h
+        .execute(
+            r#"mutation { updateSettings(input: { torrent: { contentLayout: null } }) { torrent { contentLayout } } }"#,
+        )
+        .await;
+    assert_no_errors(&cleared);
+    assert_eq!(h.db.load_config().unwrap().torrent.content_layout, None);
+
+    let added = h
+        .execute(
+            r#"mutation { addCategory(input: { name: "films", contentLayout: ORIGINAL }) { id contentLayout } }"#,
+        )
+        .await;
+    assert_no_errors(&added);
+    let category = &response_data(&added)["addCategory"];
+    assert_eq!(category["contentLayout"], "ORIGINAL");
+    let id = category["id"].as_u64().unwrap();
+    let kept = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films" }}) {{ contentLayout }} }}"#
+        ))
+        .await;
+    assert_no_errors(&kept);
+    assert_eq!(
+        response_data(&kept)["updateCategory"]["contentLayout"],
+        "ORIGINAL"
+    );
+    let inherits = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", contentLayout: null }}) {{ contentLayout }} }}"#
+        ))
+        .await;
+    assert_no_errors(&inherits);
+    let stored = h.db.load_config().unwrap().categories;
+    assert_eq!(
+        stored
+            .iter()
+            .find(|category| u64::from(category.id) == id)
+            .map(|category| category.content_layout),
+        Some(None)
+    );
+}
+
 // A request on a server started with `WEAVER_TORRENTS` turned off.
 fn without_torrents(query: &str) -> async_graphql::Request {
     local_request(query).data(weaver_server_core::torrents::TorrentAvailability::UNAVAILABLE)

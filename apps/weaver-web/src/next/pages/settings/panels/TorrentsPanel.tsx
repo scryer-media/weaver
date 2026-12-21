@@ -20,6 +20,10 @@ import {
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import {
   UNPACK_CHOICES,
+  contentLayoutOptions,
+  layoutChoice,
+  layoutOf,
+  type TorrentContentLayout,
   routeExposureText,
   routeReasonText,
   type TorrentRouteReason,
@@ -2050,6 +2054,8 @@ interface TorrentConnection {
   sslEnabled: boolean;
   /** Null while the sessions choose one at random and keep it. */
   sslPort: number | null;
+  /** Null puts each torrent in a folder Weaver makes for it. */
+  contentLayout: TorrentContentLayout | null;
 }
 
 /** The torrent settings as read: the form's, and what the daemon reports. */
@@ -2108,6 +2114,7 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   filterTrackers: false,
   sslEnabled: false,
   sslPort: null,
+  contentLayout: null,
 };
 
 /** The SSL port an operator's own starts from. */
@@ -2772,6 +2779,21 @@ export function TorrentsPanel() {
                     kind: "toggle",
                     value: values.torrent.unpack,
                     onChange: (unpack) => patchTorrent({ unpack }),
+                  },
+                },
+                {
+                  id: "contentLayout",
+                  label: t("next.torrents.contentLayout"),
+                  keywords: "content layout subfolder folder original",
+                  control: {
+                    kind: "select",
+                    value: layoutChoice(values.torrent.contentLayout),
+                    options: contentLayoutOptions(
+                      t,
+                      "next.torrents.layoutWeaver",
+                    ),
+                    onChange: (choice) =>
+                      patchTorrent({ contentLayout: layoutOf(choice) }),
                   },
                 },
               ],

@@ -2357,6 +2357,7 @@ async fn a_restart_finds_the_staging_directory_the_job_chose() {
     set_categories(
         &pipeline,
         vec![weaver_server_settings::categories::CategoryConfig {
+            content_layout: None,
             id: 0,
             name: "movies".to_string(),
             dest_dir: Some(movies.display().to_string()),

@@ -2818,6 +2818,7 @@ async fn postgres_runtime_smoke_when_configured() {
             tls_ca_cert: Some(PathBuf::from("/tmp/ca.pem")),
         }],
         categories: vec![CategoryConfig {
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,

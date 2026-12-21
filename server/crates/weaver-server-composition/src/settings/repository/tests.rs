@@ -275,6 +275,7 @@ fn config_roundtrip() {
             action: Leaf::Set(crate::settings::SeedingAction::Remove),
         }),
         torrent: crate::settings::TorrentConfig {
+            content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,
             base_port_pinned: false,
@@ -344,6 +345,7 @@ fn config_roundtrip() {
             tls_ca_cert: None,
         }],
         categories: vec![CategoryConfig {
+            content_layout: Some(crate::settings::model::ContentLayout::Original),
             upload_cap: Default::default(),
             seeding: Some(crate::settings::SeedingPolicy {
                 ratio_goal: Leaf::Set(1.0),
@@ -508,6 +510,7 @@ fn category_crud() {
     let db = Database::open_in_memory().unwrap();
 
     let cat = CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         seeding: None,
         torrent_route: false,
@@ -545,6 +548,7 @@ fn next_category_id_empty() {
 fn a_database_without_torrent_settings_loads_the_defaults() {
     let db = Database::open_in_memory().unwrap();
     db.insert_category(&CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         id: 1,
         name: "TV".to_string(),
@@ -1741,6 +1745,7 @@ fn route_rows(db: &Database) -> Vec<String> {
 fn a_removed_route_owner_takes_its_route_row() {
     let db = Database::open_in_memory().unwrap();
     let category = |id: u32| CategoryConfig {
+        content_layout: None,
         upload_cap: Default::default(),
         seeding: None,
         torrent_route: true,
