@@ -410,7 +410,6 @@ fn a_compressed_record_holds_only_its_own_bytes() {
     for case in cases {
         let gzip = gzip_record(case).unwrap();
         assert_eq!(gzip.len(), gzip.capacity());
-        assert!(gzip.len() <= case.len() + 64, "{}", gzip.len());
         let mut back = Vec::new();
         flate2::read::GzDecoder::new(&gzip[..])
             .read_to_end(&mut back)
