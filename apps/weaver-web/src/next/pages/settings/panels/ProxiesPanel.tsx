@@ -3,6 +3,8 @@
 
 import { useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { torrentsAvailable } from "@/next/data/torrents-shown";
+import { useTorrentsState } from "@/next/data/use-torrents-shown";
 import { useMutation, useQuery } from "urql";
 import {
   DELETE_PROXY_MUTATION,
@@ -367,6 +369,16 @@ function proxyInput(form: ProxyForm) {
 /** The built-in I2P router's own settings page. */
 const I2P_ROUTER_PAGE = "/settings/torrents/i2p";
 
+/**
+ * Opens the router's page, which is there only while the server has
+ * torrents; `null` while it has none, where nothing leads to it.
+ */
+function useOpenRouter(): (() => void) | null {
+  const navigate = useNavigate();
+  const there = torrentsAvailable(useTorrentsState());
+  return there ? () => void navigate(I2P_ROUTER_PAGE) : null;
+}
+
 export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
   const t = useTranslate();
   const [{ data, fetching }, reexecute] = useQuery<{
@@ -375,8 +387,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
     query: PROXY_PROFILES_QUERY,
   });
   const [editingId, setEditingId] = useState<number | "new" | null>(null);
-  const navigate = useNavigate();
-  const openRouter = () => void navigate(I2P_ROUTER_PAGE);
+  const openRouter = useOpenRouter();
   const [testingId, setTestingId] = useState<number | null>(null);
   const [removing, setRemoving] = useState<ProxyProfile | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -547,7 +558,12 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
       })),
     },
     // Trust, identity and history outlive the last proxy using this router.
-    {
+    ...(openRouter ? [routerBlock(openRouter)] : []),
+    accounts.block,
+  ];
+
+  function routerBlock(open: () => void) {
+    return {
       kind: "custom" as const,
       id: "i2p-router",
       title: t("next.i2p.shared"),
@@ -561,15 +577,14 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
           <SecondaryButton
             testId={testIds.tableAction("i2p-router")}
             icon="edit"
-            onClick={openRouter}
+            onClick={open}
           >
             {t("next.common.edit")}
           </SecondaryButton>
         </div>
       ),
-    },
-    accounts.block,
-  ];
+    };
+  }
 
   return (
     <>
@@ -588,7 +603,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
           onChanged={changed}
           onBuiltIn={() => {
             setEditingId(null);
-            openRouter();
+            openRouter?.();
           }}
           onShowAccounts={() => {
             setEditingId(null);
@@ -671,7 +686,7 @@ export function ProxyEditorFor({
     query: PROXY_PROFILES_QUERY,
   });
   const { origins } = useProxyOrigins();
-  const navigate = useNavigate();
+  const openRouter = useOpenRouter();
   const profile = data?.proxyProfiles.find((candidate) => candidate.id === id);
   return profile ? (
     <ProxyEditor
@@ -681,7 +696,7 @@ export function ProxyEditorFor({
       onClose={onClose}
       onBuiltIn={() => {
         onClose();
-        void navigate(I2P_ROUTER_PAGE);
+        openRouter?.();
       }}
       onChanged={() => {
         void reexecute({ requestPolicy: "network-only" });
