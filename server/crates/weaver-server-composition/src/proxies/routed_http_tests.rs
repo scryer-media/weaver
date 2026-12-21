@@ -1345,7 +1345,12 @@ impl Warnings {
     // Hears this thread's WARN events until the guard drops.
     fn hear() -> (Self, Hearing) {
         static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        SET.get_or_init(|| tracing::subscriber::set_global_default(Capture).unwrap());
+        // Another subscriber in its place would hear nothing here, and a
+        // test that no warning names a secret would pass unheard: stop.
+        SET.get_or_init(|| {
+            tracing::subscriber::set_global_default(Capture)
+                .expect("Capture is this test binary's only global subscriber")
+        });
         let warnings = Self::default();
         HEARING.with(|hearing| *hearing.borrow_mut() = Some(warnings.clone()));
         (warnings, Hearing)
