@@ -485,6 +485,12 @@ impl Tcp {
         self.local.send_replace(signed);
     }
 
+    /// The record sent in outgoing handshakes.
+    #[cfg(test)]
+    pub(crate) fn sent_record(&self) -> Bytes {
+        self.local.borrow().clone()
+    }
+
     /// When the admission queues and replay sets next give memory back.
     pub(crate) fn admission_deadline(&self) -> Option<Instant> {
         self.admission.lock().ok()?.deadline()

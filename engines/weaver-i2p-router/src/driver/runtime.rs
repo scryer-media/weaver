@@ -274,10 +274,38 @@ impl Active<'_> {
             self.tcp.admission_deadline(),
             (!self.relay.draining()).then_some(self.retry.at).flatten(),
             include_save.then(|| self.run.next_save()),
+            (!self.reachable).then_some(self.hidden_at),
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Signs the hidden record again once it is due, and hands it to the
+    /// transports while the router is hidden. It is awaited before the
+    /// turn dials, so no handshake carries a record past its age.
+    async fn refresh_hidden(
+        &mut self,
+        env: &impl Env,
+        hubs: &mut [Option<network::Network>; 2],
+        now: Instant,
+    ) {
+        if self.reachable || now < self.hidden_at {
+            return;
+        }
+        self.hidden_at = now + super::HIDDEN_RETRY;
+        let Ok(signing) = self.run.hidden(env) else {
+            return;
+        };
+        let Ok(signed) = signing.await else {
+            return;
+        };
+        self.hidden_at = now + super::HIDDEN_REFRESH;
+        self.hidden = signed.clone();
+        self.tcp.refresh(signed.clone());
+        for net in hubs.iter_mut().flatten() {
+            net.hub.refresh(signed.clone());
+        }
     }
 
     pub(crate) fn timer_woke(&mut self) {
@@ -577,6 +605,9 @@ impl Active<'_> {
             });
             if stopping && self.relay.stopped() {
                 return Ok(());
+            }
+            if !stopping {
+                self.refresh_hidden(env, &mut input.hubs, now).await;
             }
             let mut dial = Vec::new();
             if !stopping {

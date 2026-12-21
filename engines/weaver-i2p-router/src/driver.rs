@@ -35,6 +35,12 @@ use tokio::sync::watch;
 
 pub(crate) const MIN_KNOWN: usize = 50;
 
+/// A hidden router signs the record it sends in handshakes again this often,
+/// as i2pd does: peers refuse one published an hour ago or more.
+const HIDDEN_REFRESH: Duration = Duration::from_secs(30 * 60);
+/// A signing that failed is tried again after this.
+const HIDDEN_RETRY: Duration = Duration::from_secs(60);
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("invalid router settings or route capabilities")]
@@ -91,6 +97,8 @@ pub(crate) struct Active<'a> {
     incoming_udp: Option<crate::udp::Hub>,
     tier: Option<u8>,
     hidden: bytes::Bytes,
+    /// When the hidden record is signed again.
+    hidden_at: Instant,
     reachable: bool,
     tunnels: crate::tunnels::Pool,
     /// TunnelData already seen at this router's own inbound endpoints.
@@ -274,6 +282,7 @@ impl Router {
             incoming_udp,
             tier,
             hidden,
+            hidden_at: env.now() + HIDDEN_REFRESH,
             reachable: false,
             addresses: None,
             tunnels,

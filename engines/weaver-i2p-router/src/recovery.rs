@@ -210,6 +210,15 @@ fn wall(env: &impl Env) -> Result<u64> {
     env.wall_millis().ok_or(Error::Clock)
 }
 
+fn families(caps: &Capabilities) -> Result<&'static [u8]> {
+    match (caps.ipv4.is_some(), caps.ipv6.is_some()) {
+        (true, true) => Ok(b"46"),
+        (true, false) => Ok(b"4"),
+        (false, true) => Ok(b"6"),
+        _ => Err(Error::Route),
+    }
+}
+
 #[cfg(test)]
 use std::time::UNIX_EPOCH;
 
@@ -258,12 +267,7 @@ impl Recovery {
         {
             return Err(Error::Route);
         }
-        let families: &[u8] = match (current.ipv4.is_some(), current.ipv6.is_some()) {
-            (true, true) => b"46",
-            (true, false) => b"4",
-            (false, true) => b"6",
-            _ => return Err(Error::Route),
-        };
+        let families = families(&current)?;
         let control = self.0.budget.charge(Class::Control, IDENTITY_BYTES)?;
         let _writer = self.0.writer.lock().await;
         check(&caps, generation)?;
@@ -382,6 +386,33 @@ impl Running {
                     let gzip = weaver_i2p_proto::ssu2::packet::gzip_record(&signed)
                         .map_err(|_| Error::Compress)?;
                     Ok(Publication { signed, gzip, caps })
+                })
+                .await
+                .map_err(|_| Error::Worker)?;
+            if result.generation != generation {
+                return Err(Error::Stale);
+            }
+            result.value
+        }))
+    }
+
+    /// Signs the record a hidden router sends in its handshakes again, with
+    /// the current time, off the async runtime.
+    pub(crate) fn hidden(
+        &self,
+        env: &impl Env,
+    ) -> Result<crate::BoxFuture<'static, Result<Bytes>>> {
+        self.check()?;
+        let id = self.identity.clone();
+        let caps = self.caps.borrow().clone();
+        let families = families(&caps)?;
+        let ms = wall(env)?;
+        let workers = self.shared.workers.clone();
+        let generation = self.generation;
+        Ok(Box::pin(async move {
+            let result = workers
+                .run(generation, 8192, move || {
+                    identity::sign(&id, ms, families, Some(&caps))
                 })
                 .await
                 .map_err(|_| Error::Worker)?;

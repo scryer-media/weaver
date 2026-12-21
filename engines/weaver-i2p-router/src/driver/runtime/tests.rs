@@ -1004,6 +1004,52 @@ async fn driver_yields_by_time_and_work_and_coalesces_idle_maintenance() {
 }
 
 #[tokio::test]
+async fn hidden_router_signs_its_handshake_record_again_every_half_hour() {
+    let (sim, mut clock, _net, mut configured) =
+        configured_fixture(Arc::new(Held::default()), false);
+    let mut active = configured
+        .activate(
+            &mut clock,
+            Demand {
+                downloading: 1,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let published = |record: Bytes| {
+        Verified::parse(record, tcp::wall(&clock).unwrap())
+            .unwrap()
+            .published_ms()
+    };
+    let mut hubs = [None, None];
+    let first = published(active.hidden.clone());
+    assert_eq!(published(active.tcp.sent_record()), first);
+
+    // Not due yet: the record stays as signed.
+    sim.advance(super::super::HIDDEN_REFRESH - Duration::from_secs(1));
+    active.refresh_hidden(&clock, &mut hubs, clock.now()).await;
+    assert_eq!(published(active.hidden.clone()), first);
+
+    sim.advance(Duration::from_secs(1));
+    active.refresh_hidden(&clock, &mut hubs, clock.now()).await;
+    let second = published(active.hidden.clone());
+    assert_eq!(
+        second,
+        first + u64::try_from(super::super::HIDDEN_REFRESH.as_millis()).unwrap()
+    );
+    assert_eq!(published(active.tcp.sent_record()), second);
+
+    // A reachable router publishes instead, so the hidden record waits.
+    active.reachable = true;
+    sim.advance(super::super::HIDDEN_REFRESH);
+    active.refresh_hidden(&clock, &mut hubs, clock.now()).await;
+    assert_eq!(published(active.hidden.clone()), second);
+}
+
+#[tokio::test]
 async fn idle_paths_park_until_a_record_or_demand_arrives() {
     let (mut clock, _net, mut configured) = fixture(Arc::new(Held::default()));
     let mut active = configured
