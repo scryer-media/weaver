@@ -8,7 +8,8 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow};
 
 pub const CATEGORY_COLUMNS: &str =
-    "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout";
+    "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout, \
+     incomplete_dir";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CategoryRecord {
@@ -21,6 +22,7 @@ pub struct CategoryRecord {
     pub unpack: Option<bool>,
     pub upload_cap: Leaf<u64>,
     pub content_layout: Option<ContentLayout>,
+    pub incomplete_dir: Option<String>,
 }
 
 impl CategoryRecord {
@@ -35,6 +37,7 @@ impl CategoryRecord {
             unpack: self.unpack,
             upload_cap: self.upload_cap,
             content_layout: self.content_layout,
+            incomplete_dir: self.incomplete_dir,
         }
     }
 
@@ -49,6 +52,7 @@ impl CategoryRecord {
             unpack: category.unpack,
             upload_cap: category.upload_cap,
             content_layout: category.content_layout,
+            incomplete_dir: category.incomplete_dir.clone(),
         }
     }
 
@@ -86,6 +90,7 @@ impl CategoryRecord {
                     })
                 })
                 .transpose()?,
+            incomplete_dir: row.opt_text("incomplete_dir")?,
         })
     }
 
@@ -105,6 +110,7 @@ impl CategoryRecord {
             SqlArg::OptBool(self.unpack),
             SqlArg::OptText(self.upload_cap.to_text()),
             SqlArg::OptText(self.content_layout.map(|layout| layout.as_str().to_owned())),
+            SqlArg::OptText(self.incomplete_dir),
         ])
     }
 }

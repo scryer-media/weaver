@@ -2712,6 +2712,7 @@ export const nextIt: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Originale",
   "next.torrents.layoutSubfolder": "Crea sottocartella",
   "next.torrents.layoutNoSubfolder": "Non creare sottocartella",
+  "next.torrents.incompleteDir": "Cartella incompleti",
   "next.torrents.portInvalid": "Una porta va da 1 a 65535.",
   "next.torrents.saveFailed":
     "Impossibile salvare le impostazioni dei torrent.",

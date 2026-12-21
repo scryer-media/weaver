@@ -2799,6 +2799,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "Порт — це число від 1 до 65535.",
   "next.torrents.saveFailed": "Не вдалося зберегти налаштування торрентів.",
   "next.torrents.trackerRules": "Правила трекерів",

@@ -2621,6 +2621,7 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "A port is 1 to 65535.",
   "next.torrents.saveFailed": "Could not save the torrent settings.",
   "next.torrents.trackerRules": "Tracker rules",

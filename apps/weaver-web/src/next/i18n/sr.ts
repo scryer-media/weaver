@@ -2699,6 +2699,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "Порт је од 1 до 65535.",
   "next.torrents.saveFailed": "Подешавања торената нису могла да се сачувају.",
   "next.torrents.trackerRules": "Правила трекера",

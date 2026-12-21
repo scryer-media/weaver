@@ -246,6 +246,13 @@ impl SettingsEdit {
                     .content_layout
                     .map(|layout| layout.as_str().to_owned()),
             ),
+            (
+                "torrent.incomplete_dir",
+                torrent
+                    .incomplete_dir
+                    .as_deref()
+                    .map(|dir| dir.to_string_lossy().into_owned()),
+            ),
         ] {
             self.optional(key, value);
         }
@@ -843,6 +850,9 @@ fn torrent_config_from_settings(
         content_layout: settings
             .get("torrent.content_layout")
             .and_then(|v| ContentLayout::parse(v)),
+        incomplete_dir: settings
+            .get("torrent.incomplete_dir")
+            .map(std::path::PathBuf::from),
     }
 }
 

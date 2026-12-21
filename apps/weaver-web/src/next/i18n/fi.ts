@@ -2703,6 +2703,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "Portti on 1–65535.",
   "next.torrents.saveFailed": "Torrent-asetuksia ei voitu tallentaa.",
   "next.torrents.trackerRules": "Seurantapalvelinsäännöt",

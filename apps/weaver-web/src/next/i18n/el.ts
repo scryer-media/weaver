@@ -2750,6 +2750,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "Μια θύρα είναι από 1 έως 65535.",
   "next.torrents.saveFailed":
     "Δεν ήταν δυνατή η αποθήκευση των ρυθμίσεων torrent.",

@@ -70,6 +70,8 @@ interface Category {
   unpack?: boolean | null;
   /** How its torrents' files are laid out; null inherits. */
   contentLayout?: TorrentContentLayout | null;
+  /** Where its torrents download before they move; null inherits. */
+  incompleteDir?: string | null;
 }
 
 interface CategoryForm {
@@ -81,6 +83,7 @@ interface CategoryForm {
   unpack: boolean | null;
   uploadCap: Leaf<number>;
   contentLayout: TorrentContentLayout | null;
+  incompleteDir: string;
 }
 
 const NEW_CATEGORY: CategoryForm = {
@@ -92,6 +95,7 @@ const NEW_CATEGORY: CategoryForm = {
   unpack: null,
   uploadCap: INHERIT,
   contentLayout: null,
+  incompleteDir: "",
 };
 
 const formOf = (category: Category): CategoryForm => ({
@@ -103,6 +107,7 @@ const formOf = (category: Category): CategoryForm => ({
   unpack: category.unpack ?? null,
   uploadCap: leafFrom(category.uploadCap),
   contentLayout: category.contentLayout ?? null,
+  incompleteDir: category.incompleteDir ?? "",
 });
 
 /** The terms as the input takes them, comparable with others; terms that all inherit are none. */
@@ -184,6 +189,9 @@ export function CategoriesPanel() {
       ...(form.unpack !== opened.unpack ? { unpack: form.unpack } : {}),
       ...(form.contentLayout !== opened.contentLayout
         ? { contentLayout: form.contentLayout }
+        : {}),
+      ...(form.incompleteDir.trim() !== opened.incompleteDir.trim()
+        ? { incompleteDir: form.incompleteDir.trim() || null }
         : {}),
       ...(JSON.stringify(form.uploadCap) !== JSON.stringify(opened.uploadCap)
         ? { uploadCap: leafInput(form.uploadCap) }
@@ -421,6 +429,20 @@ export function CategoriesPanel() {
                           setForm((current) => ({
                             ...current,
                             contentLayout: layoutOf(choice),
+                          })),
+                      },
+                    },
+                    {
+                      id: "incompleteDir",
+                      label: t("next.torrents.incompleteDir"),
+                      keywords: "incomplete temp download path folder",
+                      control: {
+                        kind: "path",
+                        value: form.incompleteDir,
+                        onChange: (next) =>
+                          setForm((current) => ({
+                            ...current,
+                            incompleteDir: next,
                           })),
                       },
                     },

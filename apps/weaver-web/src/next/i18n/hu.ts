@@ -2696,6 +2696,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "A port 1 és 65535 között lehet.",
   "next.torrents.saveFailed": "Nem sikerült menteni a torrentbeállításokat.",
   "next.torrents.trackerRules": "Trackerszabályok",

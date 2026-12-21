@@ -37,6 +37,7 @@ async fn two_volume_job(
     .await;
     pipeline.volume_buffers.set_figure(figure, u64::MAX);
     pipeline.config.write().await.categories = vec![crate::categories::CategoryConfig {
+        incomplete_dir: None,
         content_layout: None,
         id: 0,
         name: "movies".to_string(),

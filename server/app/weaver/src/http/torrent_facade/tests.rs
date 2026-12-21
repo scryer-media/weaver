@@ -1048,6 +1048,7 @@ fn an_add_reads_where_the_files_are_and_how_they_are_laid_out() {
     assert_eq!(
         placed,
         Placement {
+            no_download_path: false,
             save_path: Some("/data/seed".into()),
             layout: Some(ContentLayout::Subfolder),
             download_path: Some("/data/incomplete".into()),
@@ -1772,6 +1773,7 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
             upload_cap: None,
             complete_dir: rig._dir.path().join("complete"),
             categories: vec![CategoryConfig {
+                incomplete_dir: None,
                 content_layout: None,
                 upload_cap: Default::default(),
                 id: 7,
@@ -3167,6 +3169,149 @@ async fn the_content_layout_is_read_and_set_as_qbittorrent_names_it() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(layout().await, "NoSubfolder");
+}
+
+// qBittorrent's `temp_path_enabled` and `temp_path` are the folder added
+// torrents download in: read as saved, set by an admin key, turned off as
+// none, and refused relative or turned on with no path. A lesser key may
+// write back what it read, and no more. An add with `useDownloadPath` false
+// downloads where it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_incomplete_folder_is_qbittorrents_temp_path() {
+    let (rig, complete, _tv) = rig_with_a_control_key().await;
+    let incomplete = rig._dir.path().join("incomplete");
+    let read = || async {
+        let preferences = rig.get("/api/v2/app/preferences").await.json();
+        (
+            preferences["temp_path_enabled"].clone(),
+            preferences["temp_path"].clone(),
+        )
+    };
+    assert_eq!(read().await, (json!(false), json!("")));
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":true}"#).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":true,"temp_path":"incomplete"}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let set = json!({
+        "temp_path_enabled": true,
+        "temp_path": incomplete.to_string_lossy(),
+    })
+    .to_string();
+    assert_eq!(rig.set_preferences(&set).await, StatusCode::OK);
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.incomplete_dir,
+        Some(incomplete.clone())
+    );
+    assert_eq!(
+        read().await,
+        (json!(true), json!(incomplete.to_string_lossy()))
+    );
+    let as_control = |json: &str| {
+        let form = format!("json={}", url_encode(json));
+        let rig = &rig;
+        async move {
+            rig.post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+                .await
+        }
+    };
+    assert_eq!(as_control(&set).await.status, StatusCode::OK);
+    assert_eq!(
+        as_control(r#"{"temp_path_enabled":false}"#).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    let kept = rig
+        .add_file(
+            &metainfo("kept.mkv", 3000, false),
+            &[("useDownloadPath", "false")],
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    let fetched = rig.add_file(&metainfo("fetched.mkv", 3000, false), &[]).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    let listed = rig.torrents().await;
+    let saved = |name: &str| {
+        let torrent = listed
+            .iter()
+            .find(|torrent| torrent["name"] == name)
+            .unwrap();
+        PathBuf::from(torrent["save_path"].as_str().unwrap())
+    };
+    assert!(saved("kept.mkv").starts_with(&complete), "{listed:?}");
+    assert!(saved("fetched.mkv").starts_with(&incomplete), "{listed:?}");
+
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":false,"temp_path":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.db.load_config().unwrap().torrent.incomplete_dir, None);
+    assert_eq!(read().await, (json!(false), json!("")));
+}
+
+// qBittorrent `createCategory` and `editCategory` take a category's download
+// path as `downloadPathEnabled` and `downloadPath`, and `categories` lists
+// it as `download_path`: null where it takes the global one. Enabled with
+// no path is the global one; a relative path is refused; naming neither
+// keeps it.
+#[tokio::test]
+async fn a_categorys_download_path_is_created_edited_and_listed() {
+    let rig = rig().await;
+    let folder = rig._dir.path().join("tv-incomplete");
+    let folder_text = folder.to_string_lossy().into_owned();
+    let created = rig
+        .post(
+            "/api/v2/torrents/createCategory",
+            &format!(
+                "category=tv&downloadPathEnabled=true&downloadPath={}",
+                url_encode(&folder_text)
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let listed = || async {
+        rig.get("/api/v2/torrents/categories").await.json()["tv"]["download_path"].clone()
+    };
+    assert_eq!(listed().await, json!(folder_text));
+    let edit = |form: &str| {
+        let form = format!("category=tv{form}");
+        let rig = &rig;
+        async move { rig.post("/api/v2/torrents/editCategory", &form).await }
+    };
+    assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(
+        edit("&downloadPathEnabled=true&downloadPath=relative")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(
+        edit("&downloadPathEnabled=true&downloadPath=").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, Value::Null);
+    assert_eq!(
+        edit(&format!(
+            "&downloadPathEnabled=true&downloadPath={}",
+            url_encode(&folder_text)
+        ))
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        edit("&downloadPathEnabled=false").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, Value::Null);
+    assert_eq!(rig.db.load_config().unwrap().categories[0].incomplete_dir, None);
 }
 
 #[tokio::test]

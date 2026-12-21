@@ -1793,6 +1793,27 @@ async fn give_back(dir: &str, job_id: JobId) {
     }
 }
 
+// Removes the folder weaver made for a torrent to download in, `dir`, once
+// it holds nothing but the marker naming the torrent's job. A folder the
+// marker does not prove that job's stays, empty or not: a download path an
+// add named is the caller's. Off the runtime.
+pub(super) async fn drop_download_dir(dir: String, job_id: JobId) {
+    let path = PathBuf::from(&dir);
+    let removed = tokio::task::spawn_blocking(move || {
+        use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
+        if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
+            return Ok(false);
+        }
+        remove_emptied_output_dir(&path, job_id)
+    })
+    .await;
+    match removed {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
+        Err(error) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
+    }
+}
+
 // A downloading torrent's progress, speed and ETA, as the queue reads a
 // job's. One that has stalled short of complete is still downloading, at no
 // speed, and keeps what it has.

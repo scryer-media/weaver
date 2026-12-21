@@ -275,6 +275,7 @@ fn config_roundtrip() {
             action: Leaf::Set(crate::settings::SeedingAction::Remove),
         }),
         torrent: crate::settings::TorrentConfig {
+            incomplete_dir: Some(std::env::temp_dir().join("weaver-incomplete")),
             content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,
@@ -345,6 +346,7 @@ fn config_roundtrip() {
             tls_ca_cert: None,
         }],
         categories: vec![CategoryConfig {
+            incomplete_dir: Some("/srv/incomplete/tv".to_owned()),
             content_layout: Some(crate::settings::model::ContentLayout::Original),
             upload_cap: Default::default(),
             seeding: Some(crate::settings::SeedingPolicy {
@@ -510,6 +512,7 @@ fn category_crud() {
     let db = Database::open_in_memory().unwrap();
 
     let cat = CategoryConfig {
+        incomplete_dir: None,
         content_layout: None,
         upload_cap: Default::default(),
         seeding: None,
@@ -548,6 +551,7 @@ fn next_category_id_empty() {
 fn a_database_without_torrent_settings_loads_the_defaults() {
     let db = Database::open_in_memory().unwrap();
     db.insert_category(&CategoryConfig {
+        incomplete_dir: None,
         content_layout: None,
         upload_cap: Default::default(),
         id: 1,
@@ -1745,6 +1749,7 @@ fn route_rows(db: &Database) -> Vec<String> {
 fn a_removed_route_owner_takes_its_route_row() {
     let db = Database::open_in_memory().unwrap();
     let category = |id: u32| CategoryConfig {
+        incomplete_dir: None,
         content_layout: None,
         upload_cap: Default::default(),
         seeding: None,

@@ -677,6 +677,12 @@ impl TorrentService {
         let mut of = self.written_of(&torrent);
         of.made = made;
         let written = read_written(of).await;
+        // Where it downloads before it moves under its save path.
+        let download_dir = torrent
+            .record
+            .move_to
+            .as_ref()
+            .and(torrent.record.save_path.clone());
         // The job's outcome: complete, or cut short. Its unpacking's never
         // changes it.
         let status = if torrent.complete() {
@@ -715,10 +721,14 @@ impl TorrentService {
                 delete_written(&written.deletion);
                 written
             });
-            deleted.await.unwrap_or_else(|error| {
+            let written = deleted.await.unwrap_or_else(|error| {
                 tracing::warn!(job_id = job_id.0, error = %error, "could not delete a torrent's files");
                 Wrote::default()
-            })
+            });
+            if let Some(dir) = download_dir {
+                super::drop_download_dir(dir, job_id).await;
+            }
+            written
         } else {
             written
         };

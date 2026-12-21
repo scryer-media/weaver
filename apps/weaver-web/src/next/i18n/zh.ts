@@ -2460,6 +2460,7 @@ export const nextZh: LocaleDictionary = {
   "next.torrents.layoutOriginal": "原始",
   "next.torrents.layoutSubfolder": "创建子文件夹",
   "next.torrents.layoutNoSubfolder": "不创建子文件夹",
+  "next.torrents.incompleteDir": "未完成文件夹",
   "next.torrents.portInvalid": "端口范围为 1 到 65535。",
   "next.torrents.saveFailed": "无法保存 Torrent 设置。",
   "next.torrents.trackerRules": "Tracker 规则",

@@ -2056,6 +2056,8 @@ interface TorrentConnection {
   sslPort: number | null;
   /** Null puts each torrent in a folder Weaver makes for it. */
   contentLayout: TorrentContentLayout | null;
+  /** Where added torrents download before they move; null downloads in place. */
+  incompleteDir: string | null;
 }
 
 /** The torrent settings as read: the form's, and what the daemon reports. */
@@ -2115,6 +2117,7 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   sslEnabled: false,
   sslPort: null,
   contentLayout: null,
+  incompleteDir: null,
 };
 
 /** The SSL port an operator's own starts from. */
@@ -2794,6 +2797,20 @@ export function TorrentsPanel() {
                     ),
                     onChange: (choice) =>
                       patchTorrent({ contentLayout: layoutOf(choice) }),
+                  },
+                },
+                {
+                  id: "incompleteDir",
+                  label: t("next.torrents.incompleteDir"),
+                  keywords: "incomplete temp download path folder",
+                  control: {
+                    kind: "path",
+                    value: values.torrent.incompleteDir ?? "",
+                    onChange: (next) =>
+                      typeTorrent({
+                        incompleteDir: next.trim() === "" ? null : next,
+                      }),
+                    onCommit: commitTyped,
                   },
                 },
               ],

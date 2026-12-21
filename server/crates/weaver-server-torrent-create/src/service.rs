@@ -1031,6 +1031,7 @@ fn seeding_add(source_path: &str, bytes: Vec<u8>, tags: Vec<String>) -> AddReque
             layout: Some(ContentLayout::Original),
             download_path: None,
             seed_mode: true,
+            no_download_path: false,
         },
         tags,
     }

@@ -2651,6 +2651,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "En port er 1 til 65535.",
   "next.torrents.saveFailed": "Torrentindstillingerne kunne ikke gemmes.",
   "next.torrents.trackerRules": "Trackerregler",

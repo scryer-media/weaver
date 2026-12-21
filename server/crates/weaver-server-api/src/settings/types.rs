@@ -1919,6 +1919,10 @@ pub struct TorrentSettings {
     /// its category says. Null puts each torrent in a folder Weaver makes
     /// for it.
     pub content_layout: Option<TorrentContentLayoutGql>,
+    /// The folder an added torrent downloads in when neither the add nor
+    /// its category names one, each in a folder of its own, moved where it
+    /// goes once complete. Null downloads where it goes.
+    pub incomplete_dir: Option<String>,
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
@@ -1963,6 +1967,10 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             ssl_enabled: value.ssl_enabled,
             ssl_port: value.ssl_port,
             content_layout: value.content_layout.map(Into::into),
+            incomplete_dir: value
+                .incomplete_dir
+                .as_ref()
+                .map(|dir| dir.display().to_string()),
         }
     }
 }
@@ -2010,6 +2018,8 @@ pub struct TorrentSettingsInput {
     pub ssl_port: MaybeUndefined<u16>,
     /// Null puts each torrent in a folder Weaver makes for it.
     pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
+    /// An absolute path; null or empty for none.
+    pub incomplete_dir: MaybeUndefined<String>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2162,6 +2172,12 @@ impl TorrentSettingsInput {
         }
         if !self.content_layout.is_undefined() {
             torrent.content_layout = self.content_layout.value().copied().map(Into::into);
+        }
+        match &self.incomplete_dir {
+            MaybeUndefined::Undefined => {}
+            MaybeUndefined::Null => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) if dir.trim().is_empty() => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) => torrent.incomplete_dir = Some(dir.trim().into()),
         }
     }
 }

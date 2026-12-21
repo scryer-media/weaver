@@ -956,6 +956,10 @@ pub struct TorrentConfig {
     // How an added torrent's files are laid out when neither the add nor its
     // category says. Absent, a torrent goes in a folder Weaver makes for it.
     pub content_layout: Option<ContentLayout>,
+    // The folder an added torrent downloads in when neither the add nor its
+    // category names one: each in a folder of its own there, moved where it
+    // goes once complete. Absent, it downloads where it goes.
+    pub incomplete_dir: Option<PathBuf>,
 }
 
 impl TorrentConfig {
@@ -1012,6 +1016,9 @@ impl TorrentConfig {
             .map(str::trim)
             .filter(|blocklist| !blocklist.is_empty())
             .map(str::to_owned);
+        self.incomplete_dir = self
+            .incomplete_dir
+            .filter(|dir| !dir.as_os_str().is_empty());
         self.validate()?;
         Ok(self)
     }
@@ -1038,6 +1045,13 @@ impl TorrentConfig {
                     "torrent.dht_bootstrap_nodes: {node} is not host:port"
                 ));
             }
+        }
+        if self
+            .incomplete_dir
+            .as_ref()
+            .is_some_and(|dir| !dir.is_absolute())
+        {
+            errors.push("torrent.incomplete_dir must be an absolute path".to_owned());
         }
         for entry in &self.banned_ips {
             if banned_range(entry).is_none() {
@@ -1121,6 +1135,7 @@ impl Default for TorrentConfig {
             ssl_enabled: false,
             ssl_port: None,
             content_layout: None,
+            incomplete_dir: None,
         }
     }
 }

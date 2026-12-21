@@ -2804,6 +2804,7 @@ export const nextPl: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "Port to liczba od 1 do 65535.",
   "next.torrents.saveFailed": "Nie udało się zapisać ustawień torrentów.",
   "next.torrents.trackerRules": "Reguły trackerów",

@@ -3517,13 +3517,14 @@ fn placement(params: &Params) -> Placement {
             }
         }),
     };
+    let use_download_path = params.flag_value("useDownloadPath");
     Placement {
         save_path: path("savepath"),
         layout,
-        download_path: path("downloadPath")
-            .filter(|_| params.flag_value("useDownloadPath").unwrap_or(true)),
+        download_path: path("downloadPath").filter(|_| use_download_path.unwrap_or(true)),
         seed_mode: params.flag("seedMode").unwrap_or(false)
             || params.flag("skip_checking").unwrap_or(false),
+        no_download_path: use_download_path == Some(false),
     }
 }
 
@@ -4041,8 +4042,12 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
     let fields = json!({
         "dht": dht,
         "save_path": config.complete_dir(),
-        "temp_path_enabled": false,
-        "temp_path": "",
+        "temp_path_enabled": torrent.incomplete_dir.is_some(),
+        "temp_path": torrent
+            .incomplete_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         "auto_tmm_enabled": false,
         "torrent_content_layout": content_layout_name(torrent.content_layout),
         "queueing_enabled": true,
@@ -4255,6 +4260,39 @@ fn torrent_preferences(
             torrent.content_layout = Some(layout);
         }
     }
+    // qBittorrent's `temp_path_enabled` and `temp_path`: the folder an
+    // added torrent downloads in. Turned off it is none; a path written
+    // while it stays off is not kept, and one turned on needs a path.
+    let enabled = match changes.get("temp_path_enabled") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_bool()
+                .ok_or_else(|| out_of_range("temp_path_enabled"))?,
+        ),
+    };
+    let path = match changes.get("temp_path") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .map(str::trim)
+                .ok_or_else(|| out_of_range("temp_path"))?,
+        ),
+    };
+    match (enabled, path) {
+        (Some(false), _) => torrent.incomplete_dir = None,
+        (Some(true), Some(path)) if !path.is_empty() => {
+            torrent.incomplete_dir = Some(path.into());
+        }
+        (Some(true), _) if torrent.incomplete_dir.is_none() => {
+            return Err(out_of_range("temp_path"));
+        }
+        (None, Some(path)) if !path.is_empty() && torrent.incomplete_dir.is_some() => {
+            torrent.incomplete_dir = Some(path.into());
+        }
+        _ => {}
+    }
     torrent.checked().map_err(|errors| errors.join("\n"))
 }
 
@@ -4378,6 +4416,11 @@ async fn set_preferences(
         Ok(changed) => changed,
         Err(error) => return text(StatusCode::BAD_REQUEST, error),
     };
+    // The folder torrents download in is an admin's, as a category's
+    // folder is: a lesser key may write back only what it read.
+    if torrent.incomplete_dir != config.torrent.incomplete_dir && !scope.is_admin() {
+        return forbidden();
+    }
     // The global seeding terms are saved as the web's settings save them.
     let torrent = (torrent != config.torrent).then_some(torrent);
     let seeding = seeding.filter(|policy| config.seeding != Some(*policy));
@@ -4493,7 +4536,10 @@ pub(super) fn categories(config: &Config) -> Value {
                 json!({
                     "name": category.name,
                     "savePath": category_dir(config, category).to_string_lossy(),
-                    "download_path": Value::Null,
+                    "download_path": category
+                        .incomplete_dir
+                        .as_deref()
+                        .map_or(Value::Null, |dir| json!(dir)),
                     "ratio_limit": ratio,
                     "seeding_time_limit": minutes(seeding.seed_time_goal_minutes),
                     "inactive_seeding_time_limit": minutes(seeding.inactive_goal_minutes),
@@ -4508,9 +4554,10 @@ pub(super) fn categories(config: &Config) -> Value {
 
 // The parameters of `createCategory` and `editCategory` past the name. In
 // Weaver a category's folder and goals are an administrator's to set.
-const CATEGORY_OPTIONS: [&str; 7] = [
+const CATEGORY_OPTIONS: [&str; 8] = [
     "savePath",
     "downloadPathEnabled",
+    "downloadPath",
     "ratioLimit",
     "seedingTimeLimit",
     "inactiveSeedingTimeLimit",
@@ -4518,15 +4565,24 @@ const CATEGORY_OPTIONS: [&str; 7] = [
     "shareLimitAction",
 ];
 
-// A category's folder and seeding goals with the options the request sets
-// applied: an empty `savePath` is the category's default folder, a
-// relative one is under the complete folder.
+// What `category_options` reads of a category.
+struct CategoryOptions {
+    dest_dir: Option<String>,
+    seeding: Option<SeedingPolicy>,
+    incomplete_dir: Option<String>,
+}
+
+// A category's folder, download folder and seeding goals with the options
+// the request sets applied: an empty `savePath` is the category's default
+// folder, a relative one is under the complete folder. `downloadPathEnabled`
+// true with an empty `downloadPath` downloads in the global folder, as one
+// not enabled does; a path named must be absolute. Neither named keeps it.
 fn category_options(
     config: &Config,
     params: &Params,
     scope: CallerScope,
     current: Option<&CategoryConfig>,
-) -> Result<(Option<String>, Option<SeedingPolicy>), Box<Response>> {
+) -> Result<CategoryOptions, Box<Response>> {
     if CATEGORY_OPTIONS
         .iter()
         .any(|name| params.get(name).is_some())
@@ -4534,9 +4590,21 @@ fn category_options(
     {
         return Err(Box::new(forbidden()));
     }
-    if params.flag("downloadPathEnabled") == Some(true) {
-        return Err(Box::new(unavailable("A download path")));
-    }
+    let incomplete_dir = match (
+        params.flag("downloadPathEnabled"),
+        params.get("downloadPath").map(str::trim),
+    ) {
+        (Some(false), _) => None,
+        (Some(true), None | Some("")) => None,
+        (Some(true), Some(path)) if Path::new(path).is_absolute() => Some(path.to_owned()),
+        (Some(true), Some(_)) => {
+            return Err(Box::new(text(
+                StatusCode::BAD_REQUEST,
+                "downloadPath must be an absolute path",
+            )));
+        }
+        (None, _) => current.and_then(|category| category.incomplete_dir.clone()),
+    };
     let dest_dir = match params.get("savePath").map(str::trim) {
         None => current.and_then(|category| category.dest_dir.clone()),
         Some("") => None,
@@ -4549,7 +4617,11 @@ fn category_options(
         ),
     };
     let seeding = share_policy(params, current.and_then(|category| category.seeding), true)?;
-    Ok((dest_dir, seeding))
+    Ok(CategoryOptions {
+        dest_dir,
+        seeding,
+        incomplete_dir,
+    })
 }
 
 // qBittorrent `createCategoryAction`.
@@ -4567,7 +4639,7 @@ async fn create_category(
     };
     let inner = &ctx.inner;
     let held = category_writes().await;
-    let (dest_dir, seeding) = {
+    let options = {
         let config = inner.config.read().await;
         if config
             .categories
@@ -4582,8 +4654,9 @@ async fn create_category(
         }
     };
     let category = CategoryConfig {
-        dest_dir,
-        seeding,
+        dest_dir: options.dest_dir,
+        seeding: options.seeding,
+        incomplete_dir: options.incomplete_dir,
         ..CategoryConfig::named(name)
     };
     match make_category(&held, &inner.config, &inner.db, category).await {
@@ -4618,9 +4691,10 @@ async fn edit_category(
             return text(StatusCode::NOT_FOUND, "Category does not exist");
         };
         match category_options(&config, params, scope, Some(current)) {
-            Ok((dest_dir, seeding)) => CategoryConfig {
-                dest_dir,
-                seeding,
+            Ok(options) => CategoryConfig {
+                dest_dir: options.dest_dir,
+                seeding: options.seeding,
+                incomplete_dir: options.incomplete_dir,
                 ..current.clone()
             },
             Err(response) => return *response,

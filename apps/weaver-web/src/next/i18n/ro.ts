@@ -2772,6 +2772,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Incomplete folder",
   "next.torrents.portInvalid": "Un port este între 1 și 65535.",
   "next.torrents.saveFailed": "Setările torrentelor nu au putut fi salvate.",
   "next.torrents.trackerRules": "Reguli de tracker",

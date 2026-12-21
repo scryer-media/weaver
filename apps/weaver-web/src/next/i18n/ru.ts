@@ -2755,6 +2755,7 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Create subfolder",
   "next.torrents.layoutNoSubfolder": "Don't create subfolder",
+  "next.torrents.incompleteDir": "Папка незавершённых",
   "next.torrents.portInvalid": "Порт — от 1 до 65535.",
   "next.torrents.saveFailed": "Не удалось сохранить настройки торрентов.",
   "next.torrents.trackerRules": "Правила трекеров",

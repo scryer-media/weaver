@@ -2679,6 +2679,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.layoutOriginal": "オリジナル",
   "next.torrents.layoutSubfolder": "サブフォルダーを作成",
   "next.torrents.layoutNoSubfolder": "サブフォルダーを作成しない",
+  "next.torrents.incompleteDir": "未完了フォルダー",
   "next.torrents.portInvalid": "ポートは 1〜65535 です。",
   "next.torrents.saveFailed": "Torrent 設定を保存できませんでした。",
   "next.torrents.trackerRules": "トラッカールール",

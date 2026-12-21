@@ -1805,6 +1805,81 @@ async fn the_content_layout_is_saved_globally_and_per_category() {
     );
 }
 
+// The folder torrents download in is saved globally and per category as
+// an absolute path; a relative one is refused, and empty or null is none
+// (for a category, the global one).
+#[tokio::test]
+async fn the_incomplete_folder_is_saved_globally_and_per_category() {
+    let h = TestHarness::new().await;
+    let folder = std::env::temp_dir().join("weaver-incomplete");
+    let literal = serde_json::to_string(&folder.to_string_lossy()).unwrap();
+    let refused = h
+        .execute(r#"mutation { updateSettings(input: { torrent: { incompleteDir: "incomplete" } }) { torrent { incompleteDir } } }"#)
+        .await;
+    assert_eq!(error_code(&refused).as_deref(), Some("INVALID_INPUT"));
+    assert_eq!(h.db.load_config().unwrap().torrent.incomplete_dir, None);
+    let saved = h
+        .execute(&format!(
+            r#"mutation {{ updateSettings(input: {{ torrent: {{ incompleteDir: {literal} }} }}) {{ torrent {{ incompleteDir }} }} }}"#
+        ))
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"]["incompleteDir"],
+        serde_json::json!(folder.to_string_lossy())
+    );
+    assert_eq!(
+        h.db.load_config().unwrap().torrent.incomplete_dir,
+        Some(folder.clone())
+    );
+    let cleared = h
+        .execute(r#"mutation { updateSettings(input: { torrent: { incompleteDir: "" } }) { torrent { incompleteDir } } }"#)
+        .await;
+    assert_no_errors(&cleared);
+    assert_eq!(h.db.load_config().unwrap().torrent.incomplete_dir, None);
+
+    let refused = h
+        .execute(r#"mutation { addCategory(input: { name: "films", incompleteDir: "relative" }) { id } }"#)
+        .await;
+    assert_eq!(error_code(&refused).as_deref(), Some("INVALID_INPUT"));
+    let added = h
+        .execute(&format!(
+            r#"mutation {{ addCategory(input: {{ name: "films", incompleteDir: {literal} }}) {{ id incompleteDir }} }}"#
+        ))
+        .await;
+    assert_no_errors(&added);
+    let category = &response_data(&added)["addCategory"];
+    assert_eq!(
+        category["incompleteDir"],
+        serde_json::json!(folder.to_string_lossy())
+    );
+    let id = category["id"].as_u64().unwrap();
+    let kept = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films" }}) {{ incompleteDir }} }}"#
+        ))
+        .await;
+    assert_no_errors(&kept);
+    assert_eq!(
+        response_data(&kept)["updateCategory"]["incompleteDir"],
+        serde_json::json!(folder.to_string_lossy())
+    );
+    let inherits = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", incompleteDir: null }}) {{ incompleteDir }} }}"#
+        ))
+        .await;
+    assert_no_errors(&inherits);
+    let stored = h.db.load_config().unwrap().categories;
+    assert_eq!(
+        stored
+            .iter()
+            .find(|category| u64::from(category.id) == id)
+            .map(|category| category.incomplete_dir.clone()),
+        Some(None)
+    );
+}
+
 // A request on a server started with `WEAVER_TORRENTS` turned off.
 fn without_torrents(query: &str) -> async_graphql::Request {
     local_request(query).data(weaver_server_core::torrents::TorrentAvailability::UNAVAILABLE)

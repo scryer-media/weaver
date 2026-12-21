@@ -2715,6 +2715,7 @@ export const nextEs: LocaleDictionary = {
   "next.torrents.layoutOriginal": "Original",
   "next.torrents.layoutSubfolder": "Crear subcarpeta",
   "next.torrents.layoutNoSubfolder": "No crear subcarpeta",
+  "next.torrents.incompleteDir": "Carpeta de incompletos",
   "next.torrents.portInvalid": "Un puerto va de 1 a 65535.",
   "next.torrents.saveFailed": "No se pudieron guardar los ajustes de torrents.",
   "next.torrents.trackerRules": "Reglas de tracker",

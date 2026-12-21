@@ -38,6 +38,10 @@ pub struct CategoryConfig {
     // say; `None` inherits the global setting.
     #[serde(default)]
     pub content_layout: Option<crate::settings::model::ContentLayout>,
+    // The folder the category's torrents download in when the add names
+    // none; `None` inherits the global setting.
+    #[serde(default)]
+    pub incomplete_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -223,6 +227,7 @@ impl CategoryConfig {
             unpack: None,
             upload_cap: Default::default(),
             content_layout: None,
+            incomplete_dir: None,
         }
     }
 }
@@ -278,6 +283,7 @@ mod tests {
     #[test]
     fn configured_category_resolution_returns_the_canonical_record() {
         let categories = vec![CategoryConfig {
+            incomplete_dir: None,
             content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
@@ -308,6 +314,7 @@ mod tests {
     fn submission_resolution_canonicalizes_and_rejects_unsafe_fallbacks() {
         let categories = vec![
             CategoryConfig {
+                incomplete_dir: None,
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -319,6 +326,7 @@ mod tests {
                 aliases: "film*".to_string(),
             },
             CategoryConfig {
+                incomplete_dir: None,
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -356,6 +364,7 @@ mod tests {
         assert!(resolve_submission_category(&categories, Some("../../outside")).is_err());
 
         let unsafe_without_override = vec![CategoryConfig {
+            incomplete_dir: None,
             content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
@@ -383,6 +392,7 @@ mod tests {
         let complete = at("data/complete");
         let categories = [
             CategoryConfig {
+                incomplete_dir: None,
                 content_layout: None,
                 id: 1,
                 name: "tv".into(),
@@ -394,6 +404,7 @@ mod tests {
                 upload_cap: Default::default(),
             },
             CategoryConfig {
+                incomplete_dir: None,
                 content_layout: None,
                 id: 2,
                 name: "movies".into(),

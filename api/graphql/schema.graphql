@@ -521,6 +521,11 @@ type Category {
 	null inherits the global layout.
 	"""
 	contentLayout: TorrentContentLayout
+	"""
+	The folder its torrents download in when their add names none;
+	null inherits the global one.
+	"""
+	incompleteDir: String
 }
 
 input CategoryInput {
@@ -538,6 +543,11 @@ input CategoryInput {
 	Left out keeps the category's layout; null makes it inherit.
 	"""
 	contentLayout: TorrentContentLayout
+	"""
+	An absolute path. Left out keeps the category's folder; null or
+	empty makes it inherit.
+	"""
+	incompleteDir: String
 }
 
 """
@@ -9450,6 +9460,12 @@ type TorrentSettings {
 	for it.
 	"""
 	contentLayout: TorrentContentLayout
+	"""
+	The folder an added torrent downloads in when neither the add nor
+	its category names one, each in a folder of its own, moved where it
+	goes once complete. Null downloads where it goes.
+	"""
+	incompleteDir: String
 }
 
 input TorrentSettingsInput {
@@ -9510,6 +9526,10 @@ input TorrentSettingsInput {
 	Null puts each torrent in a folder Weaver makes for it.
 	"""
 	contentLayout: TorrentContentLayout
+	"""
+	An absolute path; null or empty for none.
+	"""
+	incompleteDir: String
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

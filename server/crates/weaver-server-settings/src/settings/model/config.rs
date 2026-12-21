@@ -993,6 +993,7 @@ name = "tv"
             ssl_enabled: true,
             ssl_port: Some(4_433),
             content_layout: Some(ContentLayout::NoSubfolder),
+            incomplete_dir: Some(std::env::temp_dir().join("weaver-incomplete")),
         };
 
         let reparsed: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();

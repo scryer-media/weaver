@@ -307,6 +307,7 @@ const CATEGORY_FIELDS = `
       value
     }
     contentLayout
+    incompleteDir
   }
   ${SEEDING_POLICY_FIELDS}
 `;
@@ -1860,6 +1861,7 @@ const TORRENT_SETTINGS_FIELDS = `
       sslEnabled
       sslPort
       contentLayout
+      incompleteDir
     }
   }
   ${SEEDING_POLICY_FIELDS}

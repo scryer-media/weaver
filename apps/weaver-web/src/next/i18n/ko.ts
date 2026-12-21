@@ -2618,6 +2618,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.layoutOriginal": "원본",
   "next.torrents.layoutSubfolder": "하위 폴더 만들기",
   "next.torrents.layoutNoSubfolder": "하위 폴더 만들지 않기",
+  "next.torrents.incompleteDir": "미완료 폴더",
   "next.torrents.portInvalid": "포트는 1~65535입니다.",
   "next.torrents.saveFailed": "토렌트 설정을 저장하지 못했습니다.",
   "next.torrents.trackerRules": "트래커 규칙",
