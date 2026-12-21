@@ -115,8 +115,8 @@ const PanelPage = memo(function PanelPage({
 }: {
   entry: PanelDefinition;
 }) {
-  // The grouped screens, Networking and Scripts, hold credentials for other
-  // things and never the Weaver login.
+  // The grouped screens, Networking, Torrents and Scripts, hold credentials
+  // for other things, if any, and never the Weaver login.
   return (
     <PasswordManagersKeptOut value={entry.group !== undefined}>
       <entry.Component />
@@ -169,7 +169,7 @@ export function SettingsScreen({
 }) {
   const t = useTranslate();
   // The panels there are: without the torrents' own on a server that has no
-  // torrents, where its address is one no panel answers.
+  // torrents, where their addresses are ones no panel answers.
   const torrents = useTorrentsState();
   const panels = useMemo(
     () => settingsPanels(torrentsAvailable(torrents)),
@@ -177,7 +177,7 @@ export function SettingsScreen({
   );
   const slugs = useMemo(() => panels.map((entry) => entry.slug), [panels]);
   const panel = findPanel(slug, panels);
-  // A direct visit to the torrents' own panel waits, drawing nothing, for the
+  // A direct visit to a torrents' own panel waits, drawing nothing, for the
   // server's answer instead of saying there is no such panel and then
   // drawing it.
   const awaited =

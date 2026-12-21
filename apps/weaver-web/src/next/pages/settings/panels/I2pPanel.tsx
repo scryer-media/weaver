@@ -3,6 +3,7 @@
 
 import { useRef, useState } from "react";
 import { useClient, useQuery } from "urql";
+import { PROXY_PROFILES_QUERY } from "@/graphql/proxies";
 import {
   I2P_CLEAR_HISTORY_MUTATION,
   I2P_CLEAR_ROUTERS_MUTATION,
@@ -27,20 +28,23 @@ import {
   type I2pStatus,
 } from "@/lib/i2p";
 import type { ProxyProfile } from "@/lib/proxies";
-import { SectionHeader } from "@/next/components/chrome";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import {
   DangerButton,
   PrimaryButton,
   SecondaryButton,
 } from "@/next/components/controls";
-import { Dialog } from "@/next/components/Dialog";
 import { formatSize } from "@/next/data/format";
 import { useVisibleInterval } from "@/next/data/timers";
 import { useProxyNameProfiles } from "@/next/features/networking/dns-choices";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds } from "@/next/testids";
-import { FieldRows, type FieldSpec } from "../framework";
+import {
+  SettingsBlocks,
+  type FieldSpec,
+  type SettingsBlock,
+  type SettingsCustomModel,
+} from "../framework";
 import { I2pNames, I2pStarterList } from "./I2pStarterList";
 
 function RouterStatus({ status }: { status: I2pStatus }) {
@@ -129,14 +133,17 @@ export function useChangeFollower(
     });
 }
 
-export function I2pRouterSettings({
-  profiles,
-  onClose,
-}: {
-  profiles: ProxyProfile[];
-  onClose: () => void;
-}) {
+/**
+ * The built-in I2P router's own page: its status, its settings, its starter
+ * list, its local names and its maintenance actions. A router this build
+ * cannot run shows its status and the names alone.
+ */
+export function I2pPanel() {
   const t = useTranslate();
+  const [profilesRead] = useQuery<{ proxyProfiles: ProxyProfile[] }>({
+    query: PROXY_PROFILES_QUERY,
+  });
+  const profiles = profilesRead.data?.proxyProfiles ?? [];
   const [status, refresh] = useQuery<{ i2pRouterStatus: I2pStatus }>({
     query: I2P_STATUS_QUERY,
     requestPolicy: "network-only",
@@ -155,19 +162,12 @@ export function I2pRouterSettings({
   }
   const refreshStatus = () => refresh({ requestPolicy: "network-only" });
   const track = useChangeFollower(refreshStatus);
-  return (
-    <Dialog
-      open
-      title={`I2P · ${t("next.proxies.i2pModeBuiltIn")}`}
-      width={620}
-      testId={testIds.dialog("i2p-router")}
-      onDismiss={onClose}
-      footer={
-        <SecondaryButton onClick={onClose}>
-          {t("next.networking.close")}
-        </SecondaryButton>
-      }
-    >
+  const statusBlock: SettingsCustomModel = {
+    kind: "custom",
+    id: "i2p-status",
+    title: t("next.i2p.status"),
+    searchText: `I2P ${t("next.i2p.routers")} TCP UDP ${t("next.system.memory")}`,
+    body: (
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
         {status.error ? (
           t("next.networking.loadFailed")
@@ -178,29 +178,56 @@ export function I2pRouterSettings({
         )}
         <SecondaryButton
           size="compact"
+          testId={testIds.tableAction("i2p-refresh")}
           onClick={refreshStatus}
           disabled={status.fetching}
         >
           {t("action.refresh")}
         </SecondaryButton>
       </div>
-      {supported === false ? (
-        <>
-          <SectionHeader label={t("next.i2p.names")} sticky={false} />
-          <I2pNames onChanged={track} />
-        </>
-      ) : initial ? (
-        <RouterForm profiles={profiles} initial={initial} track={track} />
-      ) : supported === undefined ? null : read.error ? (
-        <SecondaryButton
-          onClick={() => reload({ requestPolicy: "network-only" })}
-        >
-          {t("next.networking.retry")}
-        </SecondaryButton>
+    ),
+  };
+  if (supported === false) {
+    return (
+      <SettingsBlocks
+        blocks={[
+          statusBlock,
+          {
+            kind: "custom",
+            id: "i2p-names",
+            title: t("next.i2p.names"),
+            searchText: `I2P ${t("next.i2p.names")}`,
+            body: <I2pNames onChanged={track} />,
+          },
+        ]}
+      />
+    );
+  }
+  if (initial) {
+    return (
+      <RouterForm
+        profiles={profiles}
+        initial={initial}
+        track={track}
+        statusBlock={statusBlock}
+      />
+    );
+  }
+  return (
+    <>
+      <SettingsBlocks blocks={[statusBlock]} />
+      {supported === undefined ? null : read.error ? (
+        <div className="px-4 py-3 sm:px-6">
+          <SecondaryButton
+            onClick={() => reload({ requestPolicy: "network-only" })}
+          >
+            {t("next.networking.retry")}
+          </SecondaryButton>
+        </div>
       ) : (
         <p className="px-4 py-3 sm:px-6">{t("next.settings.loadingBody")}</p>
       )}
-    </Dialog>
+    </>
   );
 }
 
@@ -208,10 +235,12 @@ function RouterForm({
   profiles,
   initial,
   track,
+  statusBlock,
 }: {
   profiles: ProxyProfile[];
   initial: I2pSettings;
   track: () => Promise<I2pChangeOutcome>;
+  statusBlock: SettingsBlock;
 }) {
   const t = useTranslate();
   const dns = useProxyNameProfiles();
@@ -392,7 +421,7 @@ function RouterForm({
     ];
   };
   const r = draft.relay;
-  const fields: FieldSpec[] = [
+  const resources: FieldSpec[] = [
     ...rate("inboundKib", "inheritInbound", t("next.bandwidth.downloadLimit")),
     ...rate("outboundKib", "inheritOutbound", t("next.bandwidth.uploadLimit")),
     ...resource(
@@ -420,6 +449,8 @@ function RouterForm({
         }),
       },
     },
+  ];
+  const addresses: FieldSpec[] = [
     toggle("ipv4", "IPv4", draft.ipv4, (ipv4) => edit({ ipv4 })),
     toggle("ipv6", "IPv6", draft.ipv6, (ipv6) => edit({ ipv6 })),
     toggle(
@@ -476,6 +507,8 @@ function RouterForm({
           }),
         ]
       : []),
+  ];
+  const relay: FieldSpec[] = [
     toggle("relay", t("next.i2p.relay"), !!r, (enabled) =>
       edit({
         relay: enabled
@@ -490,7 +523,7 @@ function RouterForm({
     ),
   ];
   if (r)
-    fields.push(
+    relay.push(
       {
         id: "relayFamily",
         label: "IP",
@@ -534,40 +567,55 @@ function RouterForm({
         "ms",
       ),
     );
+  const blocks = (
+    sections: readonly [string, string, FieldSpec[]][],
+  ): SettingsBlock[] =>
+    sections.map(([id, label, fields]) => ({
+      kind: "section",
+      id,
+      title: label,
+      fields,
+    }));
   return (
     <>
-      <SectionHeader label={t("next.i2p.shared")} sticky={false} />
+      <SettingsBlocks blocks={[statusBlock]} />
       <fieldset disabled={fetching} className="min-w-0 flex-none">
-        <FieldRows
-          fields={[
-            {
-              id: "routerDns",
-              label: "DNS · HTTPS",
-              control: {
-                kind: "select",
-                value: String(draft.dnsProfileId ?? ""),
-                options: [
-                  { value: "", label: "—" },
-                  ...choices.map(({ id, name }) => ({
-                    value: String(id),
-                    label: name,
-                  })),
-                  ...(unknown
-                    ? [
-                        {
-                          value: String(selected),
-                          label: t("next.proxies.dnsProfileNumber", {
-                            id: selected,
-                          }),
-                        },
-                      ]
-                    : []),
-                ],
-                onChange: (value) =>
-                  edit({ dnsProfileId: value ? Number(value) : null }),
-              },
-            },
-          ]}
+        <SettingsBlocks
+          blocks={blocks([
+            [
+              "i2p-settings",
+              t("next.i2p.shared"),
+              [
+                {
+                  id: "routerDns",
+                  label: "DNS · HTTPS",
+                  control: {
+                    kind: "select",
+                    value: String(draft.dnsProfileId ?? ""),
+                    options: [
+                      { value: "", label: "—" },
+                      ...choices.map(({ id, name }) => ({
+                        value: String(id),
+                        label: name,
+                      })),
+                      ...(unknown
+                        ? [
+                            {
+                              value: String(selected),
+                              label: t("next.proxies.dnsProfileNumber", {
+                                id: selected,
+                              }),
+                            },
+                          ]
+                        : []),
+                    ],
+                    onChange: (value) =>
+                      edit({ dnsProfileId: value ? Number(value) : null }),
+                  },
+                },
+              ],
+            ],
+          ])}
         />
         {dns && choices.length === 0 && (
           <p
@@ -577,15 +625,13 @@ function RouterForm({
             {t("next.dns.nameProfiles.title")} · {t("next.rail.noneConfigured")}
           </p>
         )}
-        <details>
-          <summary
-            data-testid={testIds.tableAction("i2p-limits")}
-            className="cursor-pointer px-4 py-2 text-[13px] sm:px-6"
-          >
-            {t("next.bandwidth.limits")} · IP · {t("next.i2p.relay")}
-          </summary>
-          <FieldRows fields={fields} />
-        </details>
+        <SettingsBlocks
+          blocks={blocks([
+            ["i2p-resources", t("next.i2p.resources"), resources],
+            ["i2p-addresses", t("next.i2p.network"), addresses],
+            ["i2p-relay", t("next.i2p.relay"), relay],
+          ])}
+        />
         <div className="flex flex-wrap items-center justify-end gap-3 px-4 py-3 text-[13px] sm:px-6">
           {error && (
             <p role="alert" className="text-wv-error-text">
@@ -615,29 +661,58 @@ function RouterForm({
           </PrimaryButton>
         </div>
       </fieldset>
-      <SectionHeader label={t("next.i2p.list")} sticky={false} />
-      <I2pStarterList
-        dnsProfileId={
-          !unknown && !mismatch && saved.dnsProfileId === selected
-            ? selected
-            : null
-        }
-        onChanged={() => {
-          setRevision((n) => n + 1);
-          return track();
-        }}
+      <SettingsBlocks
+        blocks={[
+          {
+            kind: "custom",
+            id: "i2p-list",
+            title: t("next.i2p.list"),
+            searchText: `I2P ${t("next.i2p.list")} HTTPS SU3`,
+            body: (
+              <I2pStarterList
+                dnsProfileId={
+                  !unknown && !mismatch && saved.dnsProfileId === selected
+                    ? selected
+                    : null
+                }
+                onChanged={() => {
+                  setRevision((n) => n + 1);
+                  return track();
+                }}
+              />
+            ),
+          },
+          {
+            kind: "custom",
+            id: "i2p-names",
+            title: t("next.i2p.names"),
+            searchText: `I2P ${t("next.i2p.names")}`,
+            body: (
+              <>
+                <div className="px-4 py-3 sm:px-6">
+                  <SecondaryButton
+                    testId={testIds.tableAction("i2p-names")}
+                    expanded={showNames}
+                    onClick={() => setShowNames(!showNames)}
+                  >
+                    {showNames
+                      ? t("next.networking.close")
+                      : t("next.common.edit")}
+                  </SecondaryButton>
+                </div>
+                {showNames && <I2pNames key={revision} onChanged={track} />}
+              </>
+            ),
+          },
+          {
+            kind: "custom",
+            id: "i2p-maintenance",
+            title: t("next.i2p.maintenance"),
+            searchText: `I2P ${t("next.i2p.clearRouters")} ${t("next.i2p.clearHistory")} ${t("next.i2p.resetIdentity")}`,
+            body: <Maintenance onChanged={track} />,
+          },
+        ]}
       />
-      <SectionHeader label={t("next.i2p.names")} sticky={false} />
-      <div className="px-4 py-3 sm:px-6">
-        <SecondaryButton
-          expanded={showNames}
-          onClick={() => setShowNames(!showNames)}
-        >
-          {showNames ? t("next.networking.close") : t("next.common.edit")}
-        </SecondaryButton>
-      </div>
-      {showNames && <I2pNames key={revision} onChanged={track} />}
-      <Maintenance onChanged={track} />
     </>
   );
 }
@@ -679,7 +754,7 @@ function Maintenance({
     setResult(outcome === "done" ? t("next.settings.saved") : "");
   };
   return (
-    <div className="flex flex-wrap gap-2 border-t border-wv-hairline px-4 py-4 sm:px-6">
+    <div className="flex flex-wrap gap-2 px-4 py-4 sm:px-6">
       {actions.map(({ label }, index) => (
         <DangerButton
           key={label}

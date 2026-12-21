@@ -126,7 +126,7 @@ Each file's leading comment gives its purpose and a variables example.
   Posting jobs, defaults and profiles are `weaver-posting`.
 
 For WebTorrent peer connections, direct the operator to **Settings →
-Torrents**. WebRTC starts on. It allows WebSocket trackers to introduce
+Torrents → General**. WebRTC starts on. It allows WebSocket trackers to introduce
 peers, and the switch there turns it off. A tracker rule can turn it off
 for matching torrents. Private torrents use only their own trackers. I2P
 and SSL torrents do not use WebRTC.

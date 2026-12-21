@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { Client, Provider, fetchExchange } from "urql";
 import { TranslateContext } from "@/lib/context/translate-context";
 import { nextEn } from "@/next/i18n/en";
-import { useChangeFollower } from "@/next/pages/settings/panels/I2pRouterSettings";
+import { useChangeFollower } from "@/next/pages/settings/panels/I2pPanel";
 import { I2pStarterList } from "@/next/pages/settings/panels/I2pStarterList";
 import { useState } from "react";
 import "@/next/theme.css";

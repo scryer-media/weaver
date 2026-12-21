@@ -14,6 +14,8 @@ import { choose, confirmDialog } from "./support/settings-locators";
 import { withTorrentsOn } from "./support/setup/torrent-switch";
 import { postingIds, testIds } from "./support/testids";
 
+const I2P_PAGE = "/settings/torrents/i2p";
+
 // A list replaces global trust. Only run against a disposable, unconfigured daemon.
 test("built-in I2P binds trust to the reviewed file and saved DNS profile", async ({ cleanPage: page, request }) => {
   test.skip(process.env.E2E_WEAVER_EMPTY_I2P !== "1", "Requires a fresh, isolated Weaver database");
@@ -46,11 +48,14 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await choose(page, proxy, field("proxyDnsProfile"), String(profileId));
     proxyId = await saveEditor(page, proxy, "SaveProxyProfile", "saveProxyProfile");
 
-    const router = page.getByTestId(testIds.dialog("i2p-router"));
-    const action = (id: string) => router.getByTestId(testIds.tableAction(id));
-    const file = router.getByTestId(field("i2p-list"));
+    // Saving a built-in proxy opens the router's own page.
+    await expect(page).toHaveURL(new RegExp(I2P_PAGE + "$"));
+    const section = (id: string) => page.getByTestId(testIds.section(id));
+    const list = section("i2p-list");
+    const action = (id: string) => page.getByTestId(testIds.tableAction(id));
+    const file = list.getByTestId(field("i2p-list"));
     const accept = action("i2p-accept");
-    const empty = router.getByTestId(testIds.tableEmpty("i2p-sources"));
+    const empty = list.getByTestId(testIds.tableEmpty("i2p-sources"));
     await expect(empty, "first use has no trusted sources").toBeVisible();
     const review = async (source: string) => {
       const buffer = Buffer.from(JSON.stringify({
@@ -59,20 +64,22 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
       }));
       const digest = createHash("sha256").update(buffer).digest("hex");
       await file.setInputFiles({ name: "starter.json", mimeType: "application/json", buffer });
-      await expect(router.getByTestId(field("i2p-digest")), "digest covers exactly the uploaded bytes").toContainText(digest); // copy-is-claim: the displayed hash identifies the review
+      await expect(list.getByTestId(field("i2p-digest")), "digest covers exactly the uploaded bytes").toContainText(digest); // copy-is-claim: the displayed hash identifies the review
       await expect(accept, "a new digest needs fresh consent").toBeDisabled();
-      await router.getByTestId(field("i2p-trust")).click();
+      await list.getByTestId(field("i2p-trust")).click();
     };
     await review("https://first.invalid/");
     await expect(accept, "consent alone cannot substitute for a saved DNS profile").toBeDisabled();
-    await choose(page, router, field("routerDns"), String(profileId));
+    const settings = section("i2p-settings");
+    const resources = section("i2p-resources");
+    const addresses = section("i2p-addresses");
+    await choose(page, settings, field("routerDns"), String(profileId));
     await expect(accept, "an unsaved DNS draft cannot enable bootstrap").toBeDisabled();
-    await action("i2p-limits").click();
-    const memory = router.getByTestId(field("memoryMib"));
-    const auto = router.getByTestId(field("autoMemory"));
-    const relay = router.getByTestId(field("relay"));
+    const memory = resources.getByTestId(field("memoryMib"));
+    const auto = resources.getByTestId(field("autoMemory"));
+    const relay = section("i2p-relay").getByTestId(field("relay"));
     await expect(relay, "a fresh router is client-only").not.toBeChecked();
-    await choose(page, router, field("reachability"), "FIREWALLED");
+    await choose(page, addresses, field("reachability"), "FIREWALLED");
     if (before.i2pRouterSettings.autoMemory) {
       await expect(memory, "automatic memory follows the hardware profile").toHaveCount(0);
       await auto.click();
@@ -94,12 +101,10 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await committed;
     await expect(action("i2p-sources"), "the accepted list is active").toBeVisible();
     await page.reload();
-    await page.getByTestId(testIds.tableAction("i2p-router")).click();
-    await action("i2p-limits").click();
     await expect(memory, "the shared memory limit survived a reload").toHaveValue(changed);
     await expect(relay, "a firewalled client stays out of transit service").not.toBeChecked();
-    await expect(router.getByTestId(testIds.selected(field("reachability"), "FIREWALLED")), "the saved reachability policy survived a reload").toBeVisible();
-    await expect(router.getByTestId(testIds.selected(field("routerDns"), String(profileId))), "the DNS binding survived a reload").toBeVisible();
+    await expect(addresses.getByTestId(testIds.selected(field("reachability"), "FIREWALLED")), "the saved reachability policy survived a reload").toBeVisible();
+    await expect(settings.getByTestId(testIds.selected(field("routerDns"), String(profileId))), "the DNS binding survived a reload").toBeVisible();
     await memory.fill(String(before.i2pRouterSettings.memoryMib));
     await memory.blur();
     await expect(action("i2p-save"), "a new memory limit can be saved").toBeEnabled();
@@ -113,10 +118,10 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await resumed;
     await expect(action("i2p-save"), "automatic mode was saved").toBeDisabled();
     await action("i2p-sources").click();
-    await expect(router.getByTestId(testIds.row("i2p-saved-sources", "1")), "the saved list holds source #1").toBeVisible();
-    await expect(router.getByTestId(testIds.row("i2p-saved-sources", "2")), "the saved list holds exactly one source").toHaveCount(0);
-    await expect(router, "only the confirmed source was saved").toContainText("https://second.invalid/"); // copy-is-claim: stored source URL
-    await expect(router).not.toContainText("https://first.invalid/"); // copy-is-claim: superseded source URL
+    await expect(list.getByTestId(testIds.row("i2p-saved-sources", "1")), "the saved list holds source #1").toBeVisible();
+    await expect(list.getByTestId(testIds.row("i2p-saved-sources", "2")), "the saved list holds exactly one source").toHaveCount(0);
+    await expect(list, "only the confirmed source was saved").toContainText("https://second.invalid/"); // copy-is-claim: stored source URL
+    await expect(list).not.toContainText("https://first.invalid/"); // copy-is-claim: superseded source URL
     await action("i2p-revoke").click();
     await confirmDialog(page, "i2p-revoke");
     await expect(empty, "revocation removes bootstrap trust").toBeVisible();
@@ -163,40 +168,40 @@ test("a local SU3 replaces proposed HTTPS sources without a DNS profile", async 
   const digest = createHash("sha256").update(buffer).digest("hex");
   // Fixture setup only.
   await graphql(request, "mutation { finishFirstRunSetup { pending } }");
-  const router = page.getByTestId(testIds.dialog("i2p-router"));
-  const action = (id: string) => router.getByTestId(testIds.tableAction(id));
-  const open = page.getByTestId(testIds.tableAction("i2p-router"));
+  const list = page.getByTestId(testIds.section("i2p-list"));
+  const action = (id: string) => list.getByTestId(testIds.tableAction(id));
   const accept = action("i2p-accept");
   try {
+    // The built-in router row's Edit opens the router's own page.
     await page.goto(PROXIES_PAGE);
-    await open.click();
-    await router.getByTestId(testIds.field("i2p-list")).setInputFiles({
+    await page.getByTestId(testIds.tableAction("i2p-router")).click();
+    await expect(page).toHaveURL(new RegExp(I2P_PAGE + "$"));
+    await list.getByTestId(testIds.field("i2p-list")).setInputFiles({
       name: "proposal.json", mimeType: "application/json",
       buffer: Buffer.from(JSON.stringify({
         version: 1, sources: ["https://unused.invalid/"], names: [], signers: [{ name: signer, modulusBase64 }],
       })),
     });
-    await expect(router.getByTestId(testIds.row("i2p-proposal-sources", "1")), "the proposal lists source #1").toBeVisible();
-    await expect(router.getByTestId(testIds.row("i2p-proposal-sources", "2")), "the proposal lists exactly one source").toHaveCount(0);
+    await expect(list.getByTestId(testIds.row("i2p-proposal-sources", "1")), "the proposal lists source #1").toBeVisible();
+    await expect(list.getByTestId(testIds.row("i2p-proposal-sources", "2")), "the proposal lists exactly one source").toHaveCount(0);
     await action("i2p-edit-sources").click();
-    await router.getByTestId(testIds.field("i2p-su3")).setInputFiles({
+    await list.getByTestId(testIds.field("i2p-su3")).setInputFiles({
       name: "local.su3", mimeType: "application/octet-stream", buffer,
     });
-    await expect(router, "the new review identifies the selected file").toContainText(digest); // copy-is-claim: digest of the upload
+    await expect(list, "the new review identifies the selected file").toContainText(digest); // copy-is-claim: digest of the upload
     await expect(accept, "upload requires explicit trust").toBeDisabled();
-    await router.getByTestId(testIds.field("i2p-trust")).click();
+    await list.getByTestId(testIds.field("i2p-trust")).click();
     const committed = operationResponse(page, "AcceptI2pList");
     await accept.click();
     await committed;
     await expect(action("i2p-sources"), "the upload was accepted").toBeVisible();
     await page.reload();
-    await open.click();
     await action("i2p-sources").click();
-    await expect(router, "the same upload survived a reload").toContainText(digest); // copy-is-claim: digest of the saved file
-    await expect(router).not.toContainText("https://unused.invalid/"); // copy-is-claim: the HTTPS proposal was replaced
+    await expect(list, "the same upload survived a reload").toContainText(digest); // copy-is-claim: digest of the saved file
+    await expect(list).not.toContainText("https://unused.invalid/"); // copy-is-claim: the HTTPS proposal was replaced
     await action("i2p-revoke").click();
     await confirmDialog(page, "i2p-revoke");
-    await expect(router.getByTestId(testIds.tableEmpty("i2p-sources")), "the local trust was removed").toBeVisible();
+    await expect(list.getByTestId(testIds.tableEmpty("i2p-sources")), "the local trust was removed").toBeVisible();
   } finally {
     await graphql(request, "mutation { replaceI2pBootstrap(input:{sources:[],signers:[]}) }");
   }
