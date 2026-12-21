@@ -54,6 +54,26 @@ under `Movies`.
 Changing `destDir` or `name` only changes the setting: no file already on
 disk is moved.
 
+## Where its torrents download
+
+Read only: this skill never sends `incompleteDir` or `incompleteOff`. A
+torrent whose add names no download folder downloads in its category's
+incomplete folder, then moves to its folder (above). "Its folder" below:
+it downloads there and does not move. With the global incomplete folder
+`/srv/incomplete`:
+
+| `incompleteOff` | `incompleteDir` | Downloads in | With no global folder |
+|---|---|---|---|
+| false | null | `/srv/incomplete` | its folder |
+| true | – | its folder | its folder |
+| false | `""` | `/srv/incomplete/<name>` | its folder |
+| false | `shows/hd` | `/srv/incomplete/shows/hd` | its folder |
+| false | `/mnt/fast/tv` | `/mnt/fast/tv` | `/mnt/fast/tv` |
+
+`<name>` is the category name made one safe folder name. A relative
+folder with `..`, or a name that gives no folder name, is refused with
+`INVALID_INPUT`.
+
 ## Removing a category
 
 Never through this skill. The operator does it: **Settings → Categories** →

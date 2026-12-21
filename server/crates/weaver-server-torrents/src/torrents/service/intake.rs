@@ -41,7 +41,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
 use weaver_server_auth::auth::CallerScope;
-use weaver_server_settings::categories::{CategoryConfig, IncompleteFolder};
+use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
 };
@@ -1103,10 +1103,13 @@ impl TorrentService {
         if placement.download_path.is_some() || placement.no_download_path || placement.seed_mode {
             return Ok(None);
         }
-        let incomplete = match category.map(|category| &category.incomplete) {
-            Some(IncompleteFolder::Off) => None,
-            Some(IncompleteFolder::Folder(dir)) => Some(PathBuf::from(dir)),
-            Some(IncompleteFolder::Inherit) | None => settings.torrent.incomplete_dir.clone(),
+        let global = settings.torrent.incomplete_dir.as_deref();
+        let incomplete = match category {
+            Some(category) => category
+                .incomplete
+                .resolve(&category.name, global)
+                .map_err(|error| AddError::Invalid(error.to_string()))?,
+            None => global.map(Path::to_path_buf),
         };
         let Some(incomplete) = incomplete else {
             return Ok(None);

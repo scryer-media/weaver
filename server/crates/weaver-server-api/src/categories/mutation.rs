@@ -47,7 +47,7 @@ impl CategoriesMutation {
         }
         let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
         validate_category_name(&name, dest_dir.as_deref())?;
-        let fields = input.torrent_fields(None)?;
+        let fields = input.torrent_fields(&name, None)?;
 
         // Made by the one owner of making a category, which a torrent add
         // that names a new one makes it through too.
@@ -131,7 +131,7 @@ impl CategoriesMutation {
                     ));
                 }
 
-                let fields = input.torrent_fields(Some(current))?;
+                let fields = input.torrent_fields(&name, Some(current))?;
                 Ok(weaver_server_core::categories::CategoryConfig {
                     id,
                     name: name.clone(),

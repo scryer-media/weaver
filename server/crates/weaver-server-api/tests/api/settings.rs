@@ -1838,9 +1838,11 @@ async fn the_slow_torrent_settings_are_saved_and_read() {
     );
 }
 
-// The folder torrents download in is saved globally and per category as
-// an absolute path; a relative one is refused, and empty or null is none
-// (for a category, the global one).
+// The folder torrents download in is saved globally as an absolute path,
+// a relative one refused and empty or null none. A category's is saved as
+// qBittorrent's category download path: an absolute path, a relative one
+// under the global folder, empty for a folder named for the category, null
+// for the global one; one that would leave the global folder is refused.
 #[tokio::test]
 async fn the_incomplete_folder_is_saved_globally_and_per_category() {
     let h = TestHarness::new().await;
@@ -1872,9 +1874,42 @@ async fn the_incomplete_folder_is_saved_globally_and_per_category() {
     assert_eq!(h.db.load_config().unwrap().torrent.incomplete_dir, None);
 
     let refused = h
-        .execute(r#"mutation { addCategory(input: { name: "films", incompleteDir: "relative" }) { id } }"#)
+        .execute(r#"mutation { addCategory(input: { name: "films", incompleteDir: "../outside" }) { id } }"#)
         .await;
     assert_eq!(error_code(&refused).as_deref(), Some("INVALID_INPUT"));
+    let relative = h
+        .execute(r#"mutation { addCategory(input: { name: "shows", incompleteDir: "shows/hd" }) { incompleteDir } }"#)
+        .await;
+    assert_no_errors(&relative);
+    assert_eq!(
+        response_data(&relative)["addCategory"]["incompleteDir"],
+        serde_json::json!("shows/hd")
+    );
+    let named = h
+        .execute(r#"mutation { addCategory(input: { name: "music", incompleteDir: "" }) { incompleteDir incompleteOff } }"#)
+        .await;
+    assert_no_errors(&named);
+    assert_eq!(
+        response_data(&named)["addCategory"],
+        serde_json::json!({ "incompleteDir": "", "incompleteOff": false })
+    );
+    let stored = h.db.load_config().unwrap().categories;
+    let stored_of = |name: &str| {
+        stored
+            .iter()
+            .find(|category| category.name == name)
+            .map(|category| category.incomplete.clone())
+    };
+    assert_eq!(
+        stored_of("shows"),
+        Some(weaver_server_core::categories::IncompleteFolder::Folder(
+            "shows/hd".into()
+        ))
+    );
+    assert_eq!(
+        stored_of("music"),
+        Some(weaver_server_core::categories::IncompleteFolder::Named)
+    );
     let added = h
         .execute(&format!(
             r#"mutation {{ addCategory(input: {{ name: "films", incompleteDir: {literal} }}) {{ id incompleteDir }} }}"#

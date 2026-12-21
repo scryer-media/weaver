@@ -4563,6 +4563,7 @@ pub(super) fn categories(config: &Config) -> Value {
                     "download_path": match &category.incomplete {
                         IncompleteFolder::Inherit => Value::Null,
                         IncompleteFolder::Off => json!(false),
+                        IncompleteFolder::Named => json!(""),
                         IncompleteFolder::Folder(dir) => json!(dir),
                     },
                     "ratio_limit": ratio,
@@ -4601,11 +4602,15 @@ struct CategoryOptions {
 // the request sets applied: an empty `savePath` is the category's default
 // folder, a relative one is under the complete folder. `downloadPathEnabled`
 // false turns the download folder off for the category, true with a
-// `downloadPath` gives it its own (an absolute path), and true with none, or
-// an empty value, has it take the global one. Left out keeps it, and a value
-// that is not `true` or `false` is refused, as qBittorrent's are.
+// `downloadPath` gives it that one (an absolute path as it is, a relative one
+// under the global download folder), true with none or an empty one a folder
+// named for the category under the global one, and an empty value has it take
+// the global one (qBittorrent `editCategoryAction`, `categoryDownloadPath`).
+// Left out keeps it, a value that is not `true` or `false` is refused, as
+// qBittorrent's are, and so is a path that would leave the global folder.
 fn category_options(
     config: &Config,
+    name: &str,
     params: &Params,
     scope: CallerScope,
     current: Option<&CategoryConfig>,
@@ -4630,20 +4635,24 @@ fn category_options(
             }
         },
     };
-    let incomplete = match (enabled, params.get("downloadPath").map(str::trim)) {
-        (None, _) => current.map_or_else(Default::default, |category| category.incomplete.clone()),
-        (Some(None), _) | (Some(Some(true)), None | Some("")) => IncompleteFolder::Inherit,
-        (Some(Some(false)), _) => IncompleteFolder::Off,
-        (Some(Some(true)), Some(path)) if Path::new(path).is_absolute() => {
-            IncompleteFolder::Folder(path.to_owned())
-        }
-        (Some(Some(true)), Some(_)) => {
-            return Err(Box::new(text(
-                StatusCode::BAD_REQUEST,
-                "downloadPath must be an absolute path",
-            )));
-        }
+    let incomplete = match enabled {
+        None => current.map_or_else(Default::default, |category| category.incomplete.clone()),
+        Some(None) => IncompleteFolder::Inherit,
+        Some(Some(false)) => IncompleteFolder::Off,
+        Some(Some(true)) => IncompleteFolder::stored(
+            Some(
+                params
+                    .get("downloadPath")
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            false,
+        ),
     };
+    if let Err(error) = incomplete.check(name) {
+        return Err(Box::new(text(StatusCode::BAD_REQUEST, error.to_string())));
+    }
     let dest_dir = match params.get("savePath").map(str::trim) {
         None => current.and_then(|category| category.dest_dir.clone()),
         Some("") => None,
@@ -4687,7 +4696,7 @@ async fn create_category(
         {
             return text(StatusCode::CONFLICT, "Unable to create category");
         }
-        match category_options(&config, params, scope, None) {
+        match category_options(&config, &name, params, scope, None) {
             Ok(options) => options,
             Err(response) => return *response,
         }
@@ -4729,7 +4738,7 @@ async fn edit_category(
         else {
             return text(StatusCode::NOT_FOUND, "Category does not exist");
         };
-        match category_options(&config, params, scope, Some(current)) {
+        match category_options(&config, &current.name, params, scope, Some(current)) {
             Ok(options) => CategoryConfig {
                 dest_dir: options.dest_dir,
                 seeding: options.seeding,

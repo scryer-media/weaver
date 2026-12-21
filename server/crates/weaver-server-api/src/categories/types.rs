@@ -25,8 +25,10 @@ pub struct Category {
     /// How its torrents' files are laid out when their add does not say;
     /// null inherits the global layout.
     pub content_layout: Option<TorrentContentLayoutGql>,
-    /// The folder its torrents download in when their add names none;
-    /// null when it has none of its own.
+    /// The folder its torrents download in when their add names none: an
+    /// absolute path as it is, a relative one under the global incomplete
+    /// folder, and empty for a folder named for the category there; null
+    /// when it has none of its own.
     pub incomplete_dir: Option<String>,
     /// Whether its torrents download in no incomplete folder, whatever the
     /// global one; it wins over a folder.
@@ -66,8 +68,9 @@ pub struct CategoryInput {
     pub upload_cap: Option<LeafInput<u64>>,
     /// Left out keeps the category's layout; null makes it inherit.
     pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
-    /// An absolute path. Left out keeps the category's folder; null or
-    /// empty makes it inherit.
+    /// An absolute path, a path under the global incomplete folder, or
+    /// empty for a folder named for the category there. Left out keeps the
+    /// category's folder; null makes it inherit.
     pub incomplete_dir: MaybeUndefined<String>,
     /// Whether its torrents download in no incomplete folder. Left out
     /// keeps the category's choice; true wins over a folder.
@@ -85,10 +88,11 @@ pub(crate) struct CategoryTorrentFields {
 }
 
 impl CategoryInput {
-    // The torrent settings this input leaves on a category that had
-    // `current`.
+    // The torrent settings this input leaves on the category `name` that
+    // had `current`.
     pub(crate) fn torrent_fields(
         &self,
+        name: &str,
         current: Option<&weaver_server_core::categories::CategoryConfig>,
     ) -> async_graphql::Result<CategoryTorrentFields> {
         let seeding = match self.seeding {
@@ -120,7 +124,7 @@ impl CategoryInput {
                 current.and_then(|category| category.incomplete.dir().map(str::to_owned))
             }
             MaybeUndefined::Null => None,
-            MaybeUndefined::Value(dir) => incomplete_dir(dir)?,
+            MaybeUndefined::Value(dir) => Some(dir.trim().to_owned()),
         };
         let incomplete_off = self
             .incomplete_off
@@ -129,6 +133,9 @@ impl CategoryInput {
             incomplete_dir,
             incomplete_off,
         );
+        incomplete
+            .check(name)
+            .map_err(|error| crate::auth::graphql_error("INVALID_INPUT", error.to_string()))?;
         Ok(CategoryTorrentFields {
             seeding,
             torrent_route,
@@ -138,20 +145,4 @@ impl CategoryInput {
             incomplete,
         })
     }
-}
-
-/// A folder torrents download in, as an input names it: blank is none, and
-/// one named must be an absolute path.
-pub(crate) fn incomplete_dir(dir: &str) -> async_graphql::Result<Option<String>> {
-    let dir = dir.trim();
-    if dir.is_empty() {
-        return Ok(None);
-    }
-    if !std::path::Path::new(dir).is_absolute() {
-        return Err(crate::auth::graphql_error(
-            "INVALID_INPUT",
-            "the incomplete folder must be an absolute path",
-        ));
-    }
-    Ok(Some(dir.to_owned()))
 }
