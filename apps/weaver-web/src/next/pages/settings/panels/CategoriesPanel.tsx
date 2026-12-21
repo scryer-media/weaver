@@ -6,7 +6,7 @@ import { Link } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
   ADD_CATEGORY_MUTATION,
-  CATEGORIES_QUERY,
+  CATEGORY_EDITOR_QUERY,
   REMOVE_CATEGORY_MUTATION,
   SETTINGS_QUERY,
   UPDATE_CATEGORY_MUTATION,
@@ -117,7 +117,7 @@ const seedingValue = (policy: SeedingPolicy) =>
 export function CategoriesPanel() {
   const t = useTranslate();
   const [{ data, fetching }, reexecute] = useQuery<{ categories: Category[] }>({
-    query: CATEGORIES_QUERY,
+    query: CATEGORY_EDITOR_QUERY,
   });
   // The rails and pickers elsewhere read the shared copy, which this panel's own query does not reach.
   const { refreshCategories } = useNextData("refreshCategories");

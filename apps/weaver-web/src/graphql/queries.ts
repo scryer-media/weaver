@@ -306,8 +306,6 @@ const CATEGORY_FIELDS = `
       state
       value
     }
-    contentLayout
-    incompleteDir
   }
   ${SEEDING_POLICY_FIELDS}
 `;
@@ -1743,6 +1741,18 @@ export const CATEGORIES_QUERY = gql`
   query Categories {
     categories {
       ...CategoryFields
+    }
+  }
+  ${CATEGORY_FIELDS}
+`;
+
+// The category editor's list: every category with where its torrents are placed.
+export const CATEGORY_EDITOR_QUERY = gql`
+  query CategoryEditor {
+    categories {
+      ...CategoryFields
+      contentLayout
+      incompleteDir
     }
   }
   ${CATEGORY_FIELDS}
