@@ -787,7 +787,7 @@ pub fn judge(
         // The time ran out before the attempt's dial went through: in the
         // lookup, the proxy, the tunnel or the connect.
         Err(AttemptError::TimedOut { .. }) => failed(Arc::new(DialError::Timeout {
-            stage: format!("{label} route"),
+            stage: weaver_tunnel::pipe::TimedOut::Stage(format!("{label} route")),
         })),
     }
 }

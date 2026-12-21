@@ -74,7 +74,9 @@ use crate::{
     transport::{ConnectFailure, Reply, TransportProxy},
 };
 
-// What a lookup or an egress says when it fails, and `fault` reads back.
+// The words a lookup or an egress failure shows. Readers tell the failures
+// apart by their types (`ResolutionFailed`, `ResolveTimedOut`, `NoRouteVia`),
+// never by these words.
 pub(crate) const NO_ADDRESS_RESOLVED: &str = "no address resolved for the destination";
 pub(crate) const RESOLVE_TIMED_OUT: &str = "name resolution timed out";
 pub(crate) const NO_ROUTE_VIA: &str = "no route via ";
@@ -733,9 +735,26 @@ pub enum DialError {
     #[error("{0}")]
     I2p(weaver_i2p_proto::session::Fault),
     #[error("{stage} timed out")]
-    Timeout { stage: String },
+    Timeout { stage: TimedOut },
     #[error("{0}")]
     Fatal(TunnelError),
+}
+
+// What ran out of time: a stage of the path, as it describes itself, or a
+// pool member's session preparation ahead of a dial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimedOut {
+    Stage(String),
+    Preparation { member: u32 },
+}
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stage(stage) => f.write_str(stage),
+            Self::Preparation { member } => write!(f, "pool member {member} preparation"),
+        }
+    }
 }
 
 // The reason a dial gives when the WireGuard session budget has no session
@@ -1561,7 +1580,7 @@ impl TransportHop {
     ) -> Result<(), DialError> {
         let deadline = tokio::time::Instant::now() + budget;
         let timed_out = || DialError::Timeout {
-            stage: self.describe(),
+            stage: TimedOut::Stage(self.describe()),
         };
         tokio::time::timeout_at(deadline, self.spec.greet(stream))
             .await
@@ -1724,7 +1743,7 @@ impl Dialer for TransportHop {
                     && !self.failure.alive() =>
             {
                 let error = DialError::Timeout {
-                    stage: self.describe(),
+                    stage: TimedOut::Stage(self.describe()),
                 };
                 self.failure.note(&error, self.timeout);
                 Err(error)
@@ -2163,7 +2182,7 @@ impl SessionHop {
                 source,
             },
             None => DialError::Timeout {
-                stage: self.describe(),
+                stage: TimedOut::Stage(self.describe()),
             },
         }
     }
@@ -2182,7 +2201,7 @@ impl SessionHop {
         tokio::time::timeout(self.inner.budget(), self.inner.prepare())
             .await
             .map_err(|_| DialError::Timeout {
-                stage: self.inner.describe(),
+                stage: TimedOut::Stage(self.inner.describe()),
             })?
     }
 }

@@ -303,7 +303,7 @@ fn a_wait_that_ran_out_is_named_with_its_seconds() {
         ProxyFault::TimedOut { seconds: 8 }
     );
     let timeout = DialError::Timeout {
-        stage: "proxy 7".into(),
+        stage: crate::pipe::TimedOut::Stage("proxy 7".into()),
     };
     assert_eq!(timeout.fault(WAIT), ProxyFault::TimedOut { seconds: 30 });
 }

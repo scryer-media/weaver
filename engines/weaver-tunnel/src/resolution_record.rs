@@ -325,7 +325,10 @@ impl Recording {
                     Vec::new(),
                     Some(LookupError {
                         failure: LookupFailure::TimedOut,
-                        detail: format!("{}: {host}", crate::pipe::RESOLVE_TIMED_OUT),
+                        detail: crate::pipe::ResolveTimedOut {
+                            host: crate::i2p::shown(host),
+                        }
+                        .to_string(),
                     }),
                 ),
             };

@@ -478,7 +478,9 @@ mod tests {
             },
             DialError::Destination(io()),
             DialError::Refused(io()),
-            DialError::Timeout { stage: "x".into() },
+            DialError::Timeout {
+                stage: crate::pipe::TimedOut::Stage("x".into()),
+            },
             DialError::Fatal(crate::TunnelError::Configuration(crate::ConfigFault::NoDns)),
         ];
         let mut results: Vec<DialResult> = errors

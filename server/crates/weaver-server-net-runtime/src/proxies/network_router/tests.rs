@@ -464,7 +464,7 @@ async fn a_failed_dial_keeps_its_cause_to_the_router() {
         ),
         (
             DialError::Timeout {
-                stage: "connect".into(),
+                stage: weaver_tunnel::pipe::TimedOut::Stage("connect".into()),
             },
             RouteFault::TimedOut,
         ),

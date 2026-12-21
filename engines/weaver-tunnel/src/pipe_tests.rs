@@ -1425,7 +1425,7 @@ fn only_a_full_tunnel_or_session_budget_is_a_capacity_refusal() {
         DialError::Skipped(crate::Skip::LegRevoked),
         DialError::Skipped(crate::Skip::RungsUnavailable),
         DialError::Timeout {
-            stage: "network route".into(),
+            stage: crate::pipe::TimedOut::Stage("network route".into()),
         },
         DialError::Egress(io::Error::other("down")),
         DialError::Refused(io::Error::from(io::ErrorKind::ConnectionRefused)),
@@ -5162,7 +5162,9 @@ async fn a_lookup_through_a_proxy_gone_quiet_is_the_hops_once_it_is_not_known_al
     tokio::time::advance(LIVE_WINDOW).await;
     let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
     match &error {
-        DialError::Timeout { stage } => assert_eq!(stage, &http.describe()),
+        DialError::Timeout { stage } => {
+            assert_eq!(stage, &crate::pipe::TimedOut::Stage(http.describe()))
+        }
         other => panic!("expected the hop's timeout, got {other:?}"),
     }
     assert!(error.is_path_evidence());
@@ -5186,7 +5188,7 @@ async fn a_lookup_through_a_proxy_quiet_from_the_start_is_the_hops() {
     let ladder = Fallback::new(vec![http.clone()]);
     let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
     assert!(
-        matches!(&error, DialError::Timeout { stage } if stage == &http.describe()),
+        matches!(&error, DialError::Timeout { stage: crate::pipe::TimedOut::Stage(stage) } if stage == &http.describe()),
         "{error:?}"
     );
     assert!(!ladder.allows_rung(0, false));

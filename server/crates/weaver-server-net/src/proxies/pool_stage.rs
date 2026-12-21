@@ -177,7 +177,7 @@ impl Member {
             Err(_) => {
                 self.dialer.retire_idle().await;
                 Err(DialError::Timeout {
-                    stage: format!("pool member {} preparation", self.id),
+                    stage: weaver_tunnel::pipe::TimedOut::Preparation { member: self.id },
                 })
             }
         }
@@ -230,7 +230,7 @@ impl Member {
         let result = tokio::time::timeout(self.dialer.budget().min(ADDRESS_ATTEMPT_LIMIT), open())
             .await
             .map_err(|_| DialError::Timeout {
-                stage: format!("pool member {}", self.id),
+                stage: weaver_tunnel::pipe::TimedOut::Stage(format!("pool member {}", self.id)),
             })?;
         if let Err(DialError::Fatal(error)) = &result {
             self.block(error);
@@ -643,8 +643,12 @@ impl PoolState {
                                 }
                             }
                             Err(error) => {
-                                if matches!(&error, DialError::Timeout { stage } if !stage.ends_with("preparation"))
-                                {
+                                if matches!(
+                                    &error,
+                                    DialError::Timeout {
+                                        stage: weaver_tunnel::pipe::TimedOut::Stage(_)
+                                    }
+                                ) {
                                     slow.push(id);
                                 } else if error.is_evidence() {
                                     self.record(&member, |plan| {

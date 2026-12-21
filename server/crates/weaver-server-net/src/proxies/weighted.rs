@@ -961,7 +961,7 @@ impl Dialer for Weighted {
             .await
             .unwrap_or_else(|_| {
                 Err(DialError::Timeout {
-                    stage: "route leg".into(),
+                    stage: weaver_tunnel::pipe::TimedOut::Stage("route leg".into()),
                 })
             });
         match dialed {
