@@ -2567,34 +2567,51 @@ scope = "all"
 
 [[migration]]
 version = 166
-description = "built-in I2P router identity, settings and directory"
+description = "history attribute duplicate checks seek one index"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0166_i2p_router/sqlite.sql"
+file = "migrations/0166_history_attribute_duplicates/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0166_i2p_router/postgres.sql"
+file = "migrations/0166_history_attribute_duplicates/postgres.sql"
 engine = "postgres"
 scope = "all"
 
 [[migration]]
 version = 167
-description = "I2P DHT nodes kept across restarts"
+description = "built-in I2P router identity, settings and directory"
 checksum_algo = "blake3"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0167_i2p_dht_nodes/sqlite.sql"
+file = "migrations/0167_i2p_router/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0167_i2p_dht_nodes/postgres.sql"
+file = "migrations/0167_i2p_router/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 168
+description = "I2P DHT nodes kept across restarts"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0168_i2p_dht_nodes/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0168_i2p_dht_nodes/postgres.sql"
 engine = "postgres"
 scope = "all"

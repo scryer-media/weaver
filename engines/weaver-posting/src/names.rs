@@ -36,6 +36,11 @@
 //    on before its extension, the first no other entry has, held to (c) or
 //    (d) again. Set names are unique among files and empty files, and
 //    apart among empty folders; posted names among the posted files.
+//    A file's set name that is a folder's (an empty folder's, or a folder
+//    another entry sits in) is never its own: the file is renamed, and the
+//    folder keeps its name. A posted name that is a recovery file's is
+//    never a payload file's. Posted names are told apart as the posted
+//    NZB's hash entries tell them apart, without spaces at their ends.
 //
 // In 7z mode only (a), (b) and (e) apply, and posted names are not posted.
 // Under Names and Full obfuscation (d) measures the derived name that is
@@ -48,6 +53,7 @@ use par3_rs::paths::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES, PathRule, validate_com
 use weaver_nntp::post_article::{
     MAX_HEADER_LINE_OCTETS, PostPart, header_line_octets, ybegin_line_octets,
 };
+use weaver_nzb::post_check::hash_name;
 
 use crate::geometry::FileParts;
 use crate::identity::{FileRef, IdentityPlan};
@@ -207,6 +213,8 @@ pub(crate) struct Lines<'a> {
     pub line_length: usize,
     // Files the job posts: the payload and the recovery files.
     pub total_files: u32,
+    // The recovery files' posted names.
+    pub recovery: &'a [String],
 }
 
 // Which rules apply past (a) and (b).
@@ -228,8 +236,13 @@ impl Rules<'_> {
 
 // The set names of entries read as `raws`, under (a), (b), with `par3` (c),
 // and (e), and why each was changed. `raws` are in byte order, no two the
-// same.
-pub(crate) fn clean_names(raws: &[&[u8]], par3: bool) -> (Vec<String>, Vec<RenameReasons>) {
+// same. With `folders`, the names are files': a name that is one of
+// `folders`, or a folder of it or of another name, is held by that folder.
+pub(crate) fn clean_names(
+    raws: &[&[u8]],
+    par3: bool,
+    folders: Option<&[String]>,
+) -> (Vec<String>, Vec<RenameReasons>) {
     let mut names = Vec::with_capacity(raws.len());
     let mut reasons = Vec::with_capacity(raws.len());
     for raw in raws {
@@ -239,7 +252,14 @@ pub(crate) fn clean_names(raws: &[&[u8]], par3: bool) -> (Vec<String>, Vec<Renam
         names.push(parts.join("/"));
         reasons.push(why);
     }
-    let renamed = suffix_taken(&names, |index, n| {
+    let mut held = HashSet::new();
+    if let Some(folders) = folders {
+        for name in names.iter().chain(folders) {
+            held.extend(parents(name).map(str::to_owned));
+        }
+        held.extend(folders.iter().cloned());
+    }
+    let renamed = suffix_taken(&names, &held, as_is, |index, n| {
         let mut parts: Vec<String> = names[index].split('/').map(str::to_owned).collect();
         let last = parts.last_mut().expect("a name has a part");
         let keep = add_suffix(last, n);
@@ -265,6 +285,12 @@ pub(crate) fn posted_names(
     sizes: &[u64],
     lines: Option<Lines<'_>>,
 ) -> (Vec<String>, Vec<RenameReasons>) {
+    let held: HashSet<String> = lines
+        .map(|lines| lines.recovery)
+        .unwrap_or_default()
+        .iter()
+        .map(|name| hash_name(name).to_owned())
+        .collect();
     let mut names = Vec::with_capacity(raws.len());
     let mut reasons = Vec::with_capacity(raws.len());
     for (raw, &size) in raws.iter().zip(sizes) {
@@ -277,7 +303,7 @@ pub(crate) fn posted_names(
         names.push(name);
         reasons.push(why);
     }
-    let renamed = suffix_taken(&names, |index, n| {
+    let renamed = suffix_taken(&names, &held, hash_name, |index, n| {
         let mut name = names[index].clone();
         let keep = add_suffix(&mut name, n);
         let mut why = reasons[index];
@@ -288,16 +314,16 @@ pub(crate) fn posted_names(
         (name, why)
     });
     // A name the first file holds as read, in another folder, is the same
-    // name; any other is one cleaning made the same.
+    // name; any other is one cleaning made the same, or a recovery file's.
     let mut holders: HashMap<&str, usize> = HashMap::with_capacity(names.len());
     for (index, name) in names.iter().enumerate() {
-        holders.entry(name.as_str()).or_insert(index);
+        holders.entry(hash_name(name)).or_insert(index);
     }
     let renamed: Vec<(usize, String, RenameReasons)> = renamed
         .into_iter()
         .map(|(index, name, why)| {
-            let holder = holders[names[index].as_str()];
-            let reason = if last_part(raws[holder]) == last_part(raws[index]) {
+            let holder = holders[hash_name(&names[index])];
+            let reason = if holder != index && last_part(raws[holder]) == last_part(raws[index]) {
                 RenameReason::SameNameInAnotherFolder
             } else {
                 RenameReason::DuplicateAfterCleaning
@@ -312,38 +338,52 @@ pub(crate) fn posted_names(
     (names, reasons)
 }
 
-// (e) over `names`: a name belongs to the first entry that has it; each
-// later one takes the first candidate `make(index, n)` that no entry has,
-// with n counting from 2 for a name's first duplicate and on from the
+// (e) over `names`, each compared as `key` gives it: a name belongs to the
+// first entry that has it, unless `held` (keys) holds it; each other one
+// takes the first candidate `make(index, n)` that no entry and nothing held
+// has, with n counting from 2 for a name's first duplicate and on from the
 // previous duplicate's for each later one, so a name shared by many entries
 // is not searched again from the start. The entries renamed, with their new
 // names and reasons.
 fn suffix_taken(
     names: &[String],
+    held: &HashSet<String>,
+    key: fn(&str) -> &str,
     mut make: impl FnMut(usize, u64) -> (String, RenameReasons),
 ) -> Vec<(usize, String, RenameReasons)> {
-    let mut taken: HashSet<String> = names.iter().cloned().collect();
+    let mut taken: HashSet<String> = names.iter().map(|name| key(name).to_owned()).collect();
+    taken.extend(held.iter().cloned());
     let mut claimed: HashSet<&str> = HashSet::with_capacity(names.len());
     let mut next: HashMap<&str, u64> = HashMap::new();
     let mut renamed = Vec::new();
     for (index, name) in names.iter().enumerate() {
-        if claimed.insert(name.as_str()) {
+        let name = key(name);
+        if !held.contains(name) && claimed.insert(name) {
             continue;
         }
-        let cursor = next.entry(name.as_str()).or_insert(2);
+        let cursor = next.entry(name).or_insert(2);
         let mut n = *cursor;
         let (free, why) = loop {
             let (candidate, why) = make(index, n);
-            if !taken.contains(&candidate) {
+            if !taken.contains(key(&candidate)) {
                 break (candidate, why);
             }
             n += 1;
         };
         *cursor = n + 1;
-        taken.insert(free.clone());
+        taken.insert(key(&free).to_owned());
         renamed.push((index, free, why));
     }
     renamed
+}
+
+fn as_is(name: &str) -> &str {
+    name
+}
+
+// The folders `name` sits in: each of its leading parts, joined.
+fn parents(name: &str) -> impl Iterator<Item = &str> {
+    name.match_indices('/').map(move |(at, _)| &name[..at])
 }
 
 // ` (n)` added to `part` before its extension. The bytes at its end a
@@ -388,7 +428,9 @@ pub(crate) fn name_walked(walked: &mut Walked, rules: Rules<'_>) -> Renames {
     let mut order: Vec<usize> = (0..files + raw.empty_files.len()).collect();
     order.sort_unstable_by(|a, b| raw_of(*a).cmp(raw_of(*b)));
     let raws: Vec<&[u8]> = order.iter().map(|&at| raw_of(at)).collect();
-    let (names, reasons) = clean_names(&raws, rules.par3);
+    let dirs: Vec<&[u8]> = raw.empty_dirs.iter().map(Vec::as_slice).collect();
+    let (dir_names, dir_reasons) = clean_names(&dirs, rules.par3, None);
+    let (names, reasons) = clean_names(&raws, rules.par3, Some(&dir_names));
     let mut file_names = vec![(String::new(), RenameReasons::default()); files];
     let mut empty_names = vec![(String::new(), RenameReasons::default()); raw.empty_files.len()];
     for ((at, name), why) in order.iter().zip(names).zip(reasons) {
@@ -410,8 +452,6 @@ pub(crate) fn name_walked(walked: &mut Walked, rules: Rules<'_>) -> Renames {
     for ((at, name), why) in file_order.iter().zip(posted).zip(posted_reasons) {
         file_posted[*at] = (name, why);
     }
-    let dirs: Vec<&[u8]> = raw.empty_dirs.iter().map(Vec::as_slice).collect();
-    let (dir_names, dir_reasons) = clean_names(&dirs, rules.par3);
 
     let mut renames = Renames::default();
     let mut named: Vec<_> = std::mem::take(&mut walked.files)

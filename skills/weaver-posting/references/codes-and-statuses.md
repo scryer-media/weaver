@@ -207,7 +207,7 @@ applies.
 | `CONTROL_CHARACTER` | Each control character became `_`. |
 | `NOT_ALLOWED_IN_PAR3` | With PAR3 in a `DIRECT` job, in the set name only: each of `\`, `:`, `?`, `*`, `"`, `<`, `>` and `\|` became `_`, a trailing space or dot went, a Windows device name such as `CON` gained a leading `_`, or a part over 255 bytes was shortened. A PAR2 set made beside it records the same set name. The posted name keeps them. |
 | `TOO_LONG` | The posted name was shortened so its `=ybegin` and `Subject` lines fit in 998 octets, the extension kept. |
-| `DUPLICATE_AFTER_CLEANING` | Its cleaned name was another entry's: ` (2)`, ` (3)` and so on was added before its extension. |
+| `DUPLICATE_AFTER_CLEANING` | Its cleaned name was another entry's, a folder's, or a recovery file's, or differed from another posted name only by spaces at its ends: ` (2)`, ` (3)` and so on was added before its extension. |
 | `SAME_NAME_IN_ANOTHER_FOLDER` | A file in another folder has the same bare name: ` (2)`, ` (3)` and so on was added before the extension of its posted name. |
 
 ## Left out

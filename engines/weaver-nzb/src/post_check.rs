@@ -228,7 +228,7 @@ pub fn par2_pin_tags(pins: &[(&str, [u8; 32])]) -> Vec<(String, String)> {
 
 // A file's name as a hash entry carries it: trimmed as the parser trims a
 // meta value.
-fn hash_name(name: &str) -> &str {
+pub fn hash_name(name: &str) -> &str {
     name.trim()
 }
 

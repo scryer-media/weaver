@@ -1088,6 +1088,12 @@ impl Session {
         dht.carries().then(|| dht.counted())
     }
 
+    /// Whether [`Session::stop`] has begun: from then on no torrent of the
+    /// session goes live.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.swarm.is_cancelled()
+    }
+
     /// Resolves once [`Session::stop`] has stopped the session's swarm: its
     /// listeners, DHT and local discovery are gone, and its DHT has written
     /// its table for the last time. Never before the stop begins. The

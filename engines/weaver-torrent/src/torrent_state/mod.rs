@@ -1318,6 +1318,14 @@ impl ManagedTorrent {
                         t.shared.not_going_live();
                         return Ok(());
                     }
+                    // A session that has begun to stop has paused its
+                    // torrents and waits on their trackers' `stopped`: a run
+                    // started now would never be stopped, and its trackers
+                    // would hear `started` from a session going away.
+                    if session.is_stopping() {
+                        t.shared.not_going_live();
+                        bail!("the session is stopping");
+                    }
                     // The run takes the peer source the session makes for
                     // it now, as it starts, over the tracker task the
                     // torrent held, if it held one.
@@ -1402,6 +1410,9 @@ impl ManagedTorrent {
             .upgrade()
             .context("session is dead, cannot start torrent")?;
         let mut g = self.locked.write();
+        if !start_paused && session.is_stopping() {
+            bail!("the session is stopping");
+        }
         g.paused = start_paused;
         let cancellation_token = session.cancellation_token().child_token();
 

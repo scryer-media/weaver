@@ -416,10 +416,14 @@ impl Snapshot {
         for job_id in gone {
             moved |= rows.take(job_id, next, stamp);
         }
-        if every {
-            self.unready.store(false, Ordering::Release);
-        }
+        let readied = every && self.unready.swap(false, Ordering::AcqRel);
         self.settle(rows, moved);
+        // The rows becoming every torrent's is news to those waiting on
+        // the revision even when no row moved: they are woken, and the
+        // revision stays.
+        if readied && !moved {
+            self.revision.send_modify(|_| {});
+        }
     }
 
     // The rows of some torrents, read as a publish of every torrent reads

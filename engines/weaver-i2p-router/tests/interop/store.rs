@@ -25,7 +25,7 @@ use weaver_server_db::persistence::{
 use weaver_tunnel::i2p::contract::linked_router::{self as linked, RouterStore as _};
 
 const SCHEMA: &str = include_str!(
-    "../../../../server/crates/weaver-server-migrations/src/db/migrations/0166_i2p_router/sqlite.sql"
+    "../../../../server/crates/weaver-server-migrations/src/db/migrations/0167_i2p_router/sqlite.sql"
 );
 
 #[derive(Clone)]

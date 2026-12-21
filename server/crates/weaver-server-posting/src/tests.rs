@@ -3107,6 +3107,59 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
     service.shutdown().await;
 }
 
+// A job cancelled after it was picked keeps its cancel when its saved
+// state then fails to decode; one still queued fails as unreadable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_after_the_pick_is_not_overwritten_as_unreadable() {
+    use weaver_posting::PLAN_FORMAT_VERSION;
+
+    let instance = Instance::new(memory_db(), None);
+    let db = instance.db.clone();
+    let [cancelled, queued] = blocking(move || {
+        let store = PostingStore::new(db);
+        store.save_defaults(&defaults()).unwrap();
+        [0, 1].map(|_| {
+            store
+                .create(NewUploadJob {
+                    kind: UploadKind::Usenet,
+                    name: "job".to_owned(),
+                    created_at: 0,
+                    profile_name: None,
+                    base_dir: "/in".to_owned(),
+                    total_bytes: 1,
+                    total_articles: 1,
+                    staging_bytes: 0,
+                    plan_format: PLAN_FORMAT_VERSION,
+                    plan: vec![0xff; 16],
+                    tags: Vec::new(),
+                    servers: Vec::new(),
+                })
+                .unwrap()
+        })
+    })
+    .await;
+    // No runner: the settles below are the only ones.
+    let service = PostingService::start(instance.db.clone(), instance.env(), false).await;
+    service.cancel(cancelled).await.unwrap();
+    let inner = Arc::clone(&service.inner);
+    blocking(move || {
+        for id in [cancelled, queued] {
+            crate::runner::settle_unreadable(&inner, id, "unreadable".to_owned()).unwrap();
+        }
+    })
+    .await;
+    let row = wait_for(&service, cancelled, |row| row.status.settled()).await;
+    assert_eq!(row.status, UploadStatus::Cancelled);
+    assert_eq!(row.error_code, None);
+    let row = wait_for(&service, queued, |row| row.status.settled()).await;
+    assert_eq!(row.status, UploadStatus::Failed);
+    assert_eq!(
+        row.error_code.as_deref(),
+        Some(codes::POSTING_STATE_UNREADABLE)
+    );
+    service.shutdown().await;
+}
+
 // A job that started before, whose checkpoint no longer decodes, fails as
 // unreadable with the staging its plan names deleted. A file the plan does
 // not name stays.

@@ -8,10 +8,10 @@ use weaver_i2p_router::{Family, RouteKey, SourceId, relay};
 use zeroize::Zeroizing;
 
 const SQLITE: &str = include_str!(
-    "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_router/sqlite.sql"
+    "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/sqlite.sql"
 );
 const POSTGRES: &str = include_str!(
-    "../../../../weaver-server-migrations/src/db/migrations/0166_i2p_router/postgres.sql"
+    "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/postgres.sql"
 );
 
 mod names;
