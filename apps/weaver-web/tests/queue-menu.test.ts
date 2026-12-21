@@ -85,6 +85,7 @@ function rowMenu(
       torrent: job.torrent,
       torrentsOn,
       postProcessing: job.status === "POST_PROCESSING",
+      category: "",
     },
     OPTIONS,
     LABELS,

@@ -1077,6 +1077,7 @@ export function DownloadsPage() {
     contextMenu.open({
       at,
       label: t("bulk.selected", { count: pickedCount }),
+      heading: t("bulk.selected", { count: pickedCount }),
       entries: queueSelectionMenu(
         { busy: bulkBusy, copyMagnet: torrentsOn && !allMatching },
         { priorities: priorityOptions, categories: categoryOptions },
@@ -1105,6 +1106,7 @@ export function DownloadsPage() {
     contextMenu.open({
       at,
       label: t("next.menu.actionsFor", { name }),
+      heading: name,
       entries: queueRowMenu(
         {
           paused: statusToken(job.status) === "paused",
@@ -1112,6 +1114,7 @@ export function DownloadsPage() {
           torrentsOn,
           // Only while scripts run: a job waiting for a script slot reports itself as queued.
           postProcessing: job.status === "POST_PROCESSING",
+          category: job.category ?? "",
         },
         { priorities: priorityOptions, categories: categoryOptions },
         {

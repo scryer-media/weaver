@@ -38,6 +38,8 @@ export interface QueueRowFacts {
   torrentsOn: boolean;
   /** The job's scripts are running, so they can be stopped. */
   postProcessing: boolean;
+  /** The category the job is in, as the category options name it. */
+  category: string;
 }
 
 export interface QueueRowLabels extends SharedLabels {
@@ -103,6 +105,7 @@ export function queueRowMenu(
       id: "category",
       label: labels.category,
       icon: "categories",
+      current: facts.category,
       options: options.categories,
       onSelect: handlers.onCategory,
     },
@@ -111,7 +114,7 @@ export function queueRowMenu(
       kind: "action",
       id: "open",
       label: labels.open,
-      icon: "open",
+      icon: "go",
       onSelect: handlers.onOpen,
     },
     {
@@ -127,7 +130,7 @@ export function queueRowMenu(
       kind: "action",
       id: "copy-magnet",
       label: labels.copyMagnet,
-      icon: "copy",
+      icon: "pasteLink",
       onSelect: handlers.onCopyMagnet,
     });
   }
@@ -203,7 +206,7 @@ export function queueSelectionMenu(
       kind: "action",
       id: "copy-magnet",
       label: labels.copyMagnet,
-      icon: "copy",
+      icon: "pasteLink",
       disabled,
       onSelect: handlers.onCopyMagnet,
     });

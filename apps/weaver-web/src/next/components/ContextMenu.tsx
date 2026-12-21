@@ -38,6 +38,8 @@ export type ContextMenuEntry =
       label: string;
       icon?: IconName;
       disabled?: boolean;
+      /** The value held now: its option is ticked, and named on the row. */
+      current?: string;
       options: readonly { value: string; label: string }[];
       onSelect: (value: string) => void;
     }
@@ -48,6 +50,8 @@ type ChoiceEntry = Extract<ContextMenuEntry, { kind: "choice" }>;
 export interface ContextMenuRequest {
   at: MenuPoint;
   label: string;
+  /** What the menu is of, shown at its head: a row's name, or how many are picked. */
+  heading?: string;
   entries: readonly ContextMenuEntry[];
 }
 
@@ -91,21 +95,30 @@ export function useContextMenu(): {
 
 /** Over everything the page draws, an open dialog included. */
 const SURFACE =
-  "fixed top-0 left-0 z-[60] flex max-h-[calc(100dvh-16px)] w-max min-w-[180px] max-w-[min(320px,calc(100vw-16px))] flex-col overflow-y-auto border border-wv-control bg-wv-chrome shadow-wv-menu outline-none wv-touch:rounded-wv-control wv-touch:py-1";
+  "wv-menu-in fixed top-0 left-0 z-[60] flex max-h-[calc(100dvh-16px)] w-max min-w-[212px] max-w-[min(320px,calc(100vw-16px))] flex-col overflow-y-auto overscroll-contain border border-wv-line-strong bg-wv-chrome p-1 shadow-wv-popup outline-none wv-touch:min-w-[240px] wv-touch:rounded-wv-control wv-touch:p-1.5";
 
 const ROW =
-  "flex flex-none items-center gap-[10px] px-3 py-[9px] text-left text-[12.5px] focus-visible:outline-offset-[-2px] wv-touch:min-h-12 wv-touch:gap-3 wv-touch:px-4 wv-touch:text-[14px]";
+  "group flex h-8 flex-none items-center gap-[10px] px-[10px] text-left text-[12.5px] outline-none wv-touch:h-12 wv-touch:gap-3 wv-touch:rounded-wv-chip wv-touch:px-3 wv-touch:text-[14px]";
 
+// The highlight follows focus, and the mouse takes focus with it, so a row
+// under the pointer and one reached by a key are never both lit.
 function rowClass(danger: boolean, disabled: boolean): string {
   return cn(
     ROW,
     disabled
       ? "cursor-default text-wv-disabled"
-      : cn(
-          "cursor-pointer hover:bg-wv-menu-hover focus-visible:bg-wv-menu-hover aria-expanded:bg-wv-menu-hover",
-          danger ? "text-wv-error-text" : "text-wv-secondary",
-        ),
+      : danger
+        ? "cursor-pointer text-wv-error-text focus:bg-wv-danger-bg"
+        : "cursor-pointer text-wv-secondary focus:bg-wv-menu-hover focus:text-wv-strong aria-expanded:bg-wv-menu-hover aria-expanded:text-wv-strong",
   );
+}
+
+/** How long the pointer rests on another row before an open flyout gives way to it. */
+const FLYOUT_REST_MS = 140;
+
+/** The corner a menu grows from: the one nearest what it was opened at. */
+function origin(right: boolean, bottom: boolean): string {
+  return `${bottom ? "bottom" : "top"} ${right ? "right" : "left"}`;
 }
 
 function viewport() {
@@ -194,6 +207,7 @@ function OpenMenu({
     );
     node.style.left = `${place.x}px`;
     node.style.top = `${place.y}px`;
+    node.style.transformOrigin = origin(place.x < at.x - 1, place.y < at.y - 1);
     focusFirst(node);
     return () => {
       const focused = document.activeElement;
@@ -208,6 +222,24 @@ function OpenMenu({
         opener.current.focus({ preventScroll: true });
     };
   }, [at]);
+
+  // The way to a flyout crosses the rows under its own: one of them takes
+  // over only once the pointer rests on it.
+  const rest = useRef<number | null>(null);
+  const keepFlyout = () => {
+    if (rest.current !== null) window.clearTimeout(rest.current);
+    rest.current = null;
+  };
+  useEffect(() => keepFlyout, []);
+  const hoverFlyout = (next: Flyout | null) => {
+    keepFlyout();
+    if (flyout === null) {
+      if (next !== null) setFlyout(next);
+      return;
+    }
+    if (next?.entry.id === flyout.entry.id) return;
+    rest.current = window.setTimeout(() => setFlyout(next), FLYOUT_REST_MS);
+  };
 
   const leaveFlyout = (open: Flyout) => {
     open.row.focus({ preventScroll: true });
@@ -305,7 +337,7 @@ function OpenMenu({
           <div
             key={`separator-${index}`}
             role="separator"
-            className="h-px flex-none bg-wv-hairline wv-touch:my-1"
+            className="-mx-1 my-1 h-px flex-none bg-wv-hairline wv-touch:-mx-1.5"
           />
         );
       case "action":
@@ -320,16 +352,24 @@ function OpenMenu({
             onPointerMove={(event) => {
               if (event.pointerType !== "mouse") return;
               if (!entry.disabled) focusHovered(event);
-              if (flyout !== null) setFlyout(null);
+              if (flyout !== null && rest.current === null) hoverFlyout(null);
             }}
+            onPointerLeave={keepFlyout}
             className={rowClass(entry.danger === true, entry.disabled === true)}
           >
-            <EntryLabel entry={entry} icons={icons} />
+            <EntryLabel
+              entry={entry}
+              icons={icons}
+              danger={entry.danger === true}
+            />
           </button>
         );
       case "choice": {
         const disabled = entry.disabled === true || entry.options.length === 0;
         const expanded = flyout?.entry.id === entry.id;
+        const held = entry.options.find(
+          (option) => option.value === entry.current,
+        )?.label;
         return (
           <button
             key={entry.id}
@@ -339,27 +379,37 @@ function OpenMenu({
             aria-expanded={expanded}
             data-testid={jobIds.contextMenuItem(entry.id)}
             disabled={disabled}
-            onClick={(event) =>
+            onClick={(event) => {
+              keepFlyout();
               setFlyout({
                 entry,
                 row: event.currentTarget,
                 enter: event.detail === 0,
-              })
-            }
+              });
+            }}
             onPointerMove={(event) => {
               if (event.pointerType !== "mouse") return;
               if (disabled) {
-                if (flyout !== null) setFlyout(null);
+                if (flyout !== null && rest.current === null) hoverFlyout(null);
                 return;
               }
               focusHovered(event);
-              if (!expanded)
-                setFlyout({ entry, row: event.currentTarget, enter: false });
+              if (expanded) keepFlyout();
+              else if (rest.current === null)
+                hoverFlyout({ entry, row: event.currentTarget, enter: false });
             }}
+            onPointerLeave={keepFlyout}
             className={rowClass(false, disabled)}
           >
             <EntryLabel entry={entry} icons={icons} />
-            <Icon name="next" className="ml-auto flex-none" />
+            <span className="ml-auto flex min-w-0 flex-none items-center gap-[6px] pl-4">
+              {held === undefined ? null : (
+                <span className="max-w-[96px] truncate font-wv-mono text-[11px] text-wv-faint">
+                  {held}
+                </span>
+              )}
+              <Icon name="next" size={13} className="flex-none text-wv-faint" />
+            </span>
           </button>
         );
       }
@@ -390,12 +440,25 @@ function OpenMenu({
           if (!side.current?.contains(document.activeElement)) setFlyout(null);
         }}
       >
+        {request.heading === undefined ? null : (
+          <>
+            <div
+              aria-hidden="true"
+              className="flex-none truncate px-[10px] pt-[6px] pb-[7px] text-[11.5px] text-wv-muted wv-touch:px-3 wv-touch:text-[13px]"
+            >
+              {request.heading}
+            </div>
+            <div className="-mx-1 mb-1 h-px flex-none bg-wv-hairline wv-touch:-mx-1.5" />
+          </>
+        )}
         {request.entries.map(renderEntry)}
       </div>
       {flyout === null ? null : (
         <FlyoutMenu
           key={flyout.entry.id}
           flyout={flyout}
+          beside={top}
+          onStay={keepFlyout}
           menu={side}
           onChoose={(value) => choose(() => flyout.entry.onSelect(value))}
         />
@@ -409,15 +472,26 @@ function OpenMenu({
 function EntryLabel({
   entry,
   icons,
+  danger = false,
 }: {
   entry: { label: string; icon?: IconName };
   icons: boolean;
+  danger?: boolean;
 }) {
   return (
     <>
       {icons ? (
-        <span aria-hidden="true" className="flex w-[14px] flex-none">
-          {entry.icon === undefined ? null : <Icon name={entry.icon} />}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "flex w-[15px] flex-none",
+            !danger &&
+              "text-wv-faint group-focus:text-wv-fg group-disabled:text-wv-disabled group-aria-expanded:text-wv-fg",
+          )}
+        >
+          {entry.icon === undefined ? null : (
+            <Icon name={entry.icon} size={15} />
+          )}
         </span>
       ) : null}
       <span className="min-w-0 truncate">{entry.label}</span>
@@ -425,12 +499,23 @@ function EntryLabel({
   );
 }
 
+/** How far a flyout sits over the menu it opens from. */
+const FLYOUT_OVERLAP_PX = 3;
+/** The padding above a menu's first row. */
+const FLYOUT_INSET_PX = 4;
+
 function FlyoutMenu({
   flyout,
+  beside,
+  onStay,
   menu,
   onChoose,
 }: {
   flyout: Flyout;
+  /** The menu it opens from. */
+  beside: RefObject<HTMLDivElement | null>;
+  /** The pointer is in it, so it stays. */
+  onStay: () => void;
   menu: RefObject<HTMLDivElement | null>;
   onChoose: (value: string) => void;
 }) {
@@ -438,14 +523,36 @@ function FlyoutMenu({
   useLayoutEffect(() => {
     const node = menu.current;
     if (node === null) return;
+    // Read from the layout, not from what is drawn: the menu may still be
+    // growing into place.
+    const parent = beside.current;
+    const box = row.getBoundingClientRect();
+    const from =
+      parent === null
+        ? box
+        : {
+            left: parent.offsetLeft,
+            right: parent.offsetLeft + parent.offsetWidth,
+            top:
+              parent.offsetTop +
+              parent.clientTop +
+              row.offsetTop -
+              parent.scrollTop,
+          };
+    // Over the menu's edge by a little, with its first option level with the row.
     const place = placeFlyout(
-      row.getBoundingClientRect(),
+      {
+        left: from.left + FLYOUT_OVERLAP_PX,
+        right: from.right - FLYOUT_OVERLAP_PX,
+        top: from.top - node.clientTop - FLYOUT_INSET_PX,
+      },
       { width: node.offsetWidth, height: node.offsetHeight },
       viewport(),
     );
     node.style.left = `${place.x}px`;
     node.style.top = `${place.y}px`;
-  }, [menu, row]);
+    node.style.transformOrigin = origin(place.x < from.left, false);
+  }, [beside, menu, row]);
   useLayoutEffect(() => {
     if (flyout.enter && menu.current !== null) focusFirst(menu.current);
   }, [flyout, menu]);
@@ -456,7 +563,8 @@ function FlyoutMenu({
       role="menu"
       tabIndex={-1}
       aria-label={entry.label}
-      className={SURFACE}
+      onPointerEnter={onStay}
+      className={cn(SURFACE, "min-w-[168px]")}
     >
       {entry.options.map((option) => (
         <button
@@ -468,8 +576,16 @@ function FlyoutMenu({
           onPointerMove={(event) => {
             if (event.pointerType === "mouse") focusHovered(event);
           }}
+          aria-current={option.value === entry.current ? "true" : undefined}
           className={rowClass(false, false)}
         >
+          {entry.current === undefined ? null : (
+            <span aria-hidden="true" className="flex w-[15px] flex-none">
+              {option.value === entry.current ? (
+                <Icon name="ticked" size={15} className="text-wv-accent" />
+              ) : null}
+            </span>
+          )}
           <span className="min-w-0 truncate">{option.label}</span>
         </button>
       ))}

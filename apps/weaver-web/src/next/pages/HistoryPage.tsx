@@ -805,6 +805,7 @@ export function HistoryPage() {
       contextMenu.open({
         at,
         label: t("bulk.selected", { count: picked.size }),
+        heading: t("bulk.selected", { count: picked.size }),
         entries: historySelectionMenu(
           { archives: archivableIds.length > 0, busy: actionsBusy },
           labels,
@@ -817,6 +818,7 @@ export function HistoryPage() {
     contextMenu.open({
       at,
       label: t("next.menu.actionsFor", { name }),
+      heading: name,
       entries: historyRowMenu(
         {
           locked: lockedIds.has(id),

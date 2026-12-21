@@ -57,7 +57,7 @@ export function historyRowMenu(
     kind: "action",
     id: "open",
     label: labels.open,
-    icon: "open",
+    icon: "go",
     onSelect: handlers.open,
   };
   const copyName: ContextMenuEntry = {
