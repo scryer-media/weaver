@@ -30,6 +30,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use sevenz_turbo::encoder_options::AesEncoderOptions;
 use sevenz_turbo::{
     ArchiveEntry, ArchiveWriter, BlockIv, PlannedEntry, SourceReader, StreamedBlock, stream_block,
 };
@@ -68,6 +69,8 @@ pub(crate) struct ArchiveWork<'a, 's> {
     pub(crate) progress: Option<ArchiveProgress>,
     // The archive once whole, for the recovery workers.
     pub(crate) written: &'a OnceLock<WalkedFile>,
+    // The AES coder, when the archive is encrypted.
+    pub(crate) aes: Option<&'a AesEncoderOptions>,
 }
 
 fn lock<'g, 's>(staging: &'g Mutex<&'s mut Staging>) -> std::sync::MutexGuard<'g, &'s mut Staging> {
@@ -305,7 +308,7 @@ fn build<C: Clock>(
         // A member cut short is coded again from its start.
         file.set_len(at).map_err(staging)?;
         file.seek(SeekFrom::Start(at)).map_err(staging)?;
-        let methods = Arc::new(lzma2_methods(lzma2_plan(member.size, cores())));
+        let methods = Arc::new(lzma2_methods(lzma2_plan(member.size, cores()), work.aes));
         let mut reader = InputReader::new(member, cancel);
         let iv = BlockIv::Seeded {
             seed: archive.iv_seed,
@@ -369,9 +372,10 @@ fn build<C: Clock>(
         parts: Rc::clone(&shipping),
     };
     let configure = |writer: &mut ArchiveWriter<Tee<'_>>| {
-        writer.set_content_methods(stored_methods());
+        writer.set_content_methods(stored_methods(work.aes));
         writer.set_store_header(true);
-        writer.set_encrypt_header(false);
+        // Encrypted, the end header is too, so the names are hidden.
+        writer.set_encrypt_header(work.aes.is_some());
         writer.set_aes_iv_seed(Some(archive.iv_seed));
     };
     let (mut writer, open) = match saved.writer.take() {
@@ -380,7 +384,7 @@ fn build<C: Clock>(
             let done = writer_saved.entries.len();
             let checkpoint = writer_saved.checkpoint(archive.iv_seed).map_err(seven)?;
             let mut writer =
-                ArchiveWriter::resume(tee, stored_methods(), checkpoint).map_err(seven)?;
+                ArchiveWriter::resume(tee, stored_methods(work.aes), checkpoint).map_err(seven)?;
             configure(&mut writer);
             saved.writer = Some(writer_saved);
             (writer, (done, open))

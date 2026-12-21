@@ -28,6 +28,13 @@ pub struct PostingQuery;
 
 #[Object]
 impl PostingQuery {
+    /// A fresh archive password: 32 letters and digits from the system's
+    /// randomness. Nothing is kept.
+    #[graphql(guard = "ControlGuard")]
+    async fn new_archive_password(&self) -> Result<String> {
+        weaver_server_core::posting::new_archive_password().map_err(posting_error)
+    }
+
     /// Whether the creator can offer I2P without exposing proxy settings.
     #[graphql(name = "i2pTorrentAvailable", guard = "ControlGuard")]
     async fn i2p_torrent_available(&self, ctx: &Context<'_>) -> Result<bool> {

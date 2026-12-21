@@ -19,6 +19,7 @@ import {
   fieldLayer,
   inputsFolder,
   jobInput,
+  passwordReady,
   pathName,
   layerInput,
   layerOf,
@@ -214,4 +215,47 @@ test("a connection test result stands only while the fields it tested hold", () 
     connectionTestKey({ ...server }, { ...posting }, true),
     byPosting,
   );
+});
+
+test("a job input sends its archive password only for a 7z job", () => {
+  const draft = {
+    name: "x",
+    inputs: ["/d/a"],
+    profile: null,
+    overrides: EMPTY_LAYER,
+    servers: null,
+    password: { generate: false, text: "s3cret pass", inNzb: false },
+  };
+  assert.deepEqual(jobInput(draft, true), {
+    name: "x",
+    baseDir: "/d",
+    inputs: ["/d/a"],
+    archivePassword: "s3cret pass",
+    passwordInNzb: false,
+  });
+  assert.equal("archivePassword" in jobInput(draft), false);
+  assert.equal(
+    "archivePassword" in jobInput({ ...draft, password: null }, true),
+    false,
+  );
+});
+
+test("a password is ready at 1 to 128 characters, or with none", () => {
+  const draft = {
+    name: "x",
+    inputs: ["/d/a"],
+    profile: null,
+    overrides: EMPTY_LAYER,
+    servers: null,
+  };
+  const at = (text: string) =>
+    passwordReady({
+      ...draft,
+      password: { generate: false, text, inNzb: true },
+    });
+  assert.equal(passwordReady(draft), true);
+  assert.equal(at(""), false);
+  assert.equal(at("a"), true);
+  assert.equal(at("é".repeat(128)), true);
+  assert.equal(at("x".repeat(129)), false);
 });

@@ -100,6 +100,14 @@ export const postingIds = {
   jobResume: "upload-job-resume",
   jobCancel: "upload-job-cancel",
   jobNzb: "upload-job-nzb",
+  // A 7z job's archive password: on the new job's form, and in a job's
+  // inspector. The form's toggles are fields named `posting-encrypt`,
+  // `posting-generate-password` and `posting-password-in-nzb`.
+  password: "upload-password",
+  passwordShow: "upload-password-show",
+  passwordCopy: "upload-password-copy",
+  jobPassword: "upload-job-password",
+  jobPasswordPlace: "upload-job-password-place",
   jobRemove: "upload-job-remove",
   cancelDialog: "upload-cancel",
   removeDialog: "upload-remove",

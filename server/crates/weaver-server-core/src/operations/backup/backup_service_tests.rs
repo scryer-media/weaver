@@ -1576,6 +1576,7 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
             plan: vec![1],
             tags: vec!["posted".into()],
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     posting.start(job, 2, "/old/data/intermediate").unwrap();

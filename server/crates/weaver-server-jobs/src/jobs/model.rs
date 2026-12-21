@@ -623,6 +623,15 @@ pub const POSTING_STATE_UNREADABLE: &str = "POSTING_STATE_UNREADABLE";
 pub const POSTING_NZB_FAILED: &str = "POSTING_NZB_FAILED";
 /// The job's state could not be saved during its run; the job is paused.
 pub const POSTING_SAVE_FAILED: &str = "POSTING_SAVE_FAILED";
+/// A 7z job's archive password cannot be used. The error's reason says why:
+/// `EMPTY`, `TOO_LONG`, `CONTROL_CHARACTER`, or `NEEDS_7Z` for a job that
+/// posts its files as they are.
+pub const POSTING_PASSWORD_INVALID: &str = "POSTING_PASSWORD_INVALID";
+/// An archive password is not stored while the instance's encryption key is
+/// held in memory only.
+pub const POSTING_PASSWORD_NEEDS_KEY: &str = "POSTING_PASSWORD_NEEDS_KEY";
+/// A job's archive is encrypted and its password is gone.
+pub const POSTING_PASSWORD_MISSING: &str = "POSTING_PASSWORD_MISSING";
 /// No posting job has that id.
 pub const POSTING_JOB_NOT_FOUND: &str = "POSTING_JOB_NOT_FOUND";
 /// The job is not in a state the request applies to.

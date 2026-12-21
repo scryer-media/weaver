@@ -100,6 +100,8 @@ export const UPLOAD_JOB_QUERY = gql`
       nzbLength
       nzbIncomplete
       tags
+      hasArchivePassword
+      passwordInNzb
       postingServers {
         serverId
         host
@@ -198,6 +200,21 @@ export const CREATE_POSTING_JOB_MUTATION = gql`
     createPostingJob(input: $input) {
       id
       status
+    }
+  }
+`;
+
+export const NEW_ARCHIVE_PASSWORD_QUERY = gql`
+  query NewArchivePassword {
+    newArchivePassword
+  }
+`;
+
+export const UPLOAD_JOB_PASSWORD_QUERY = gql`
+  query UploadJobPassword($id: Int!) {
+    uploadJob(id: $id) {
+      id
+      archivePassword
     }
   }
 `;

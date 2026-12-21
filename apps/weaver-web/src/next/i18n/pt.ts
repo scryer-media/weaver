@@ -3877,6 +3877,22 @@ export const nextPt: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 e PAR3",
   "next.posting.packaging.DIRECT": "Direto",
   "next.posting.packaging.SEVEN_Z": "Arquivo 7z",
+  "next.posting.encrypt": "Encriptar com uma palavra-passe",
+  "next.posting.generatePassword": "Gerar uma palavra-passe",
+  "next.posting.archivePassword": "Palavra-passe do arquivo",
+  "next.posting.passwordInNzb": "Pôr a palavra-passe no NZB",
+  "next.posting.passwordInNzbShort": "Palavra-passe no NZB",
+  "next.posting.showPassword": "Mostrar palavra-passe",
+  "next.posting.hidePassword": "Ocultar palavra-passe",
+  "next.posting.copyPassword": "Copiar palavra-passe",
+  "next.posting.refusal.EMPTY": "Escreva uma palavra-passe ou gere uma.",
+  "next.posting.refusal.TOO_LONG":
+    "A palavra-passe tem mais de 128 caracteres.",
+  "next.posting.refusal.CONTROL_CHARACTER":
+    "A palavra-passe contém um carácter de controlo.",
+  "next.posting.refusal.NEEDS_7Z": "Uma palavra-passe requer empacotamento 7z.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "O Weaver não tem uma chave de encriptação guardada, por isso não pode guardar a palavra-passe.",
   "next.posting.field.packaging": "Empacotamento",
   "next.posting.field.compress": "Comprimir",
   "next.posting.planArchive": "Arquivo",

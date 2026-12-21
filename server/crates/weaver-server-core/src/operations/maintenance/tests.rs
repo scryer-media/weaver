@@ -264,6 +264,7 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
             plan: vec![1],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     store

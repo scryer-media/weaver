@@ -19,9 +19,9 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    ArchiveError, Clock, JobError, JobPlan, JobSeed, LeftOut, PLAN_FORMAT_VERSION, PostCancel,
-    PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal, decode_plan, encode_plan,
-    par2_names, par3_names, plan_job, plan_renames,
+    ArchiveError, Clock, JobError, JobPlan, JobSeed, LeftOut, PLAN_FORMAT_VERSION, Packaging,
+    PostCancel, PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal, decode_plan,
+    encode_plan, par2_names, par3_names, plan_job, plan_renames,
 };
 use weaver_server_base::runtime::hardware_profile::{HardwareProfile, Reservations};
 use weaver_server_base::runtime::system_profile::SystemProfile;
@@ -30,7 +30,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_jobs::jobs::model as codes;
 use weaver_server_posting_store::{
-    JobFailure, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore,
+    JobFailure, JobPassword, LastTry, NewUploadJob, PostingProfile, PostingSettings, PostingStore,
     RecoverySetting, ResolvedSettings, RunTotals, ServerChoiceError, Settle, StoreError,
     UploadCounters, UploadJobRow, UploadKind, UploadStatus, check_layer, check_servers, check_tags,
     resolve,
@@ -173,6 +173,79 @@ fn fresh_seed() -> Result<[u8; 32], String> {
     Ok(seed)
 }
 
+// The longest archive password, in characters.
+pub const MAX_PASSWORD_CHARS: usize = 128;
+// The length of a password Weaver makes, and its characters.
+pub const GENERATED_PASSWORD_CHARS: usize = 32;
+const PASSWORD_ALPHABET: &[u8; 62] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+// Why an archive password was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordRefusal {
+    Empty,
+    TooLong,
+    ControlCharacter,
+    // The job posts its files as they are: there is no archive to encrypt.
+    NeedsSevenZ,
+}
+
+impl PasswordRefusal {
+    // The stable reason a caller decides on.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Empty => "EMPTY",
+            Self::TooLong => "TOO_LONG",
+            Self::ControlCharacter => "CONTROL_CHARACTER",
+            Self::NeedsSevenZ => "NEEDS_7Z",
+        }
+    }
+}
+
+// Refuse a password that is empty, over `MAX_PASSWORD_CHARS`, or holds a
+// control character.
+pub fn check_password(text: &str) -> Result<(), PasswordRefusal> {
+    if text.is_empty() {
+        return Err(PasswordRefusal::Empty);
+    }
+    if text.chars().count() > MAX_PASSWORD_CHARS {
+        return Err(PasswordRefusal::TooLong);
+    }
+    if text.chars().any(char::is_control) {
+        return Err(PasswordRefusal::ControlCharacter);
+    }
+    Ok(())
+}
+
+// A fresh archive password: `GENERATED_PASSWORD_CHARS` letters and digits
+// from the system's randomness, each equally likely.
+pub fn new_archive_password() -> Result<String, PostingError> {
+    password_from(|bytes| getrandom::fill(bytes).map_err(|error| error.to_string()))
+        .map_err(PostingError::PasswordRandomness)
+}
+
+// A password drawn from `fill`: a byte past the last whole multiple of the
+// alphabet is dropped, so no character is likelier than another.
+pub(crate) fn password_from(
+    mut fill: impl FnMut(&mut [u8]) -> Result<(), String>,
+) -> Result<String, String> {
+    let limit = (256 / PASSWORD_ALPHABET.len() * PASSWORD_ALPHABET.len()) as u8;
+    let mut out = String::with_capacity(GENERATED_PASSWORD_CHARS);
+    let mut bytes = [0u8; 64];
+    while out.len() < GENERATED_PASSWORD_CHARS {
+        fill(&mut bytes)?;
+        for &byte in bytes.iter().filter(|&&byte| byte < limit) {
+            if out.len() == GENERATED_PASSWORD_CHARS {
+                break;
+            }
+            out.push(char::from(
+                PASSWORD_ALPHABET[usize::from(byte) % PASSWORD_ALPHABET.len()],
+            ));
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PostingError {
     #[error("posting is switched off")]
@@ -203,6 +276,10 @@ pub enum PostingError {
     Task(String),
     #[error("no system randomness for the job's seed: {0}")]
     Seed(String),
+    #[error("the archive password cannot be used: {}", .0.reason())]
+    Password(PasswordRefusal),
+    #[error("no system randomness for a password: {0}")]
+    PasswordRandomness(String),
 }
 
 impl PostingError {
@@ -216,14 +293,28 @@ impl PostingError {
             Self::ProfileNotFound(_) => codes::POSTING_PROFILE_NOT_FOUND,
             Self::JobNotFound(_) => codes::POSTING_JOB_NOT_FOUND,
             Self::JobState { .. } => codes::POSTING_JOB_STATE,
+            Self::Password(_) => codes::POSTING_PASSWORD_INVALID,
+            Self::Store(StoreError::PasswordNeedsKey) => codes::POSTING_PASSWORD_NEEDS_KEY,
             Self::Store(StoreError::TooManyProfiles) => codes::POSTING_TOO_MANY_PROFILES,
             Self::Store(StoreError::ProfileName(_)) => codes::POSTING_SETTINGS_INVALID,
             Self::Store(StoreError::Tags(_)) => codes::POSTING_PLAN_INVALID,
             Self::Servers(_) | Self::Store(StoreError::Servers(_)) => {
                 codes::POSTING_SERVERS_INVALID
             }
-            Self::Store(_) | Self::State(_) | Self::Task(_) | Self::Seed(_) => return None,
+            Self::Store(_)
+            | Self::State(_)
+            | Self::Task(_)
+            | Self::Seed(_)
+            | Self::PasswordRandomness(_) => return None,
         })
+    }
+
+    // Why an archive password was refused, when it was.
+    pub fn password_refused(&self) -> Option<PasswordRefusal> {
+        match self {
+            Self::Password(refusal) => Some(*refusal),
+            _ => None,
+        }
     }
 
     // Why a list of chosen servers was refused, when it was.
@@ -248,6 +339,8 @@ pub struct CreateRequest {
     // profile's: none for the profile's choice, and an empty list for every
     // server that may post.
     pub servers: Option<Vec<u32>>,
+    // The password its 7z archive is encrypted with, and where it is given.
+    pub password: Option<JobPassword>,
 }
 
 // What a job would be, before it is made.
@@ -744,7 +837,7 @@ impl PostingService {
                 &request.name,
                 &request.base_dir,
                 &request.inputs,
-                settings.job_settings(JobSeed([0; 32]), date),
+                job_settings(&request, &settings, JobSeed([0; 32]), date)?,
             )
             .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
             check_par3_memory(&inner, &plan)?;
@@ -797,7 +890,7 @@ impl PostingService {
                 &request.name,
                 &request.base_dir,
                 &request.inputs,
-                settings.job_settings(seed, clock.unix_time().as_secs()),
+                job_settings(&request, &settings, seed, clock.unix_time().as_secs())?,
             )
             .map_err(|error| PostingError::PlanInvalid(error.to_string()))?;
             check_par3_memory(&inner, &plan)?;
@@ -818,6 +911,7 @@ impl PostingService {
                 plan: encoded,
                 tags: request.tags.clone(),
                 servers,
+                password: request.password.clone(),
             })?;
             inner.refresh_activity(&control);
             drop(control);
@@ -1106,6 +1200,25 @@ fn resolved(inner: &Inner, request: &CreateRequest) -> Result<Chosen, PostingErr
     })
 }
 
+// The engine's settings for `request`: its archive encrypted when it was
+// given a password, which only a 7z job takes.
+fn job_settings(
+    request: &CreateRequest,
+    settings: &ResolvedSettings,
+    seed: JobSeed,
+    date: u64,
+) -> Result<weaver_posting::JobSettings, PostingError> {
+    let mut job = settings.job_settings(seed, date);
+    if let Some(password) = &request.password {
+        check_password(&password.text).map_err(PostingError::Password)?;
+        match &mut job.packaging {
+            Packaging::SevenZ(sevenz) => sevenz.encrypt = true,
+            Packaging::Direct => return Err(PostingError::Password(PasswordRefusal::NeedsSevenZ)),
+        }
+    }
+    Ok(job)
+}
+
 // Refuse a layer whose values cannot post, or that asks for PAR3 alone.
 fn check_settings(layer: &PostingSettings) -> Result<(), PostingError> {
     check_layer(layer).map_err(|error| PostingError::SettingsInvalid(error.to_string()))?;
@@ -1229,6 +1342,7 @@ pub(crate) fn failure(error: &JobError) -> (String, String) {
         JobError::Archive(ArchiveError::Read { .. }) => codes::POSTING_INPUT_UNREADABLE,
         JobError::Archive(_) => codes::POSTING_ARCHIVE_FAILED,
         JobError::ArchiveChanged { .. } => codes::POSTING_ARCHIVE_CHANGED,
+        JobError::PasswordMissing => codes::POSTING_PASSWORD_MISSING,
         JobError::Post(PostJobError::StateSaveFailed(_)) => codes::POSTING_SAVE_FAILED,
         JobError::Post(PostJobError::ServersRefused {
             refusal: ServerRefusal::Account,

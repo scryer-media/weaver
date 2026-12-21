@@ -289,6 +289,9 @@ pub struct PostJob {
     pub check: bool,
     pub check_delay: Duration,
     pub limits: PostLimits,
+    // The NZB's `password` head meta: the archive's password, when the job
+    // asked for it there.
+    pub nzb_password: Option<String>,
 }
 
 impl PostJob {
@@ -311,6 +314,7 @@ impl PostJob {
             check: true,
             check_delay: DEFAULT_CHECK_DELAY,
             limits: PostLimits::default(),
+            nzb_password: None,
         }
     }
 }
@@ -946,6 +950,7 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             meta: NzbMeta {
                 title: job.title.clone(),
                 tags,
+                password: job.nzb_password.clone(),
                 ..NzbMeta::default()
             },
             files: nzb_files,
@@ -1038,6 +1043,7 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
             meta: NzbMeta {
                 title: job.title.clone(),
                 tags,
+                password: job.nzb_password.clone(),
                 ..NzbMeta::default()
             },
             files: nzb_files,
@@ -1045,7 +1051,7 @@ impl<'a, L: PostingLanes, C: Clock> Run<'a, L, C> {
         let manifest = PostedManifest {
             files: manifest,
             groups: job.groups.clone(),
-            password_in_nzb: None,
+            password_in_nzb: job.nzb_password.clone(),
         };
         let bytes = write_nzb(&nzb).map_err(PostJobError::NzbUnwritable)?;
         let faults = check_posted_nzb(&bytes, &manifest);

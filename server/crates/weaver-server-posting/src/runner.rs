@@ -15,9 +15,9 @@ use std::sync::atomic::Ordering;
 use tokio::sync::watch;
 use weaver_nntp::NntpClient;
 use weaver_posting::{
-    CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, JobContext, JobError, JobPlan,
-    PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeSink, RunOptions,
-    decode_plan, run_job,
+    ArchivePassword, CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, JobContext, JobError,
+    JobPlan, PLAN_FORMATS_READ, PostCheckpoint, PostJobError, PostingBuffer, ResumeSink,
+    RunOptions, decode_plan, run_job,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{OnDemandSpace, StorageCapacity, StorageRoot};
@@ -50,6 +50,9 @@ struct Ready {
     plan: JobPlan,
     // The last checkpoint saved, if any.
     checkpoint: Option<PostCheckpoint>,
+    // The password its archive is encrypted with; none when it is not, or
+    // when the password is gone, which fails the run.
+    password: Option<ArchivePassword>,
     base: UploadCounters,
     // The job never started before: nothing under its id on disk is its.
     first: bool,
@@ -907,6 +910,19 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
             return Ok(Pick::Again);
         }
     };
+    // Read by the job's key, only for an archive that needs it.
+    let password = match &plan.archive {
+        Some(archive) if archive.encrypted => {
+            inner
+                .store
+                .archive_password(id)?
+                .map(|password| ArchivePassword {
+                    in_nzb: password.place.in_nzb(),
+                    text: password.text,
+                })
+        }
+        _ => None,
+    };
     let (base, staging, recorded) = row
         .map(|row| (row.counters, row.staging_dir, row.staging_bytes))
         .unwrap_or_default();
@@ -925,6 +941,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
         id,
         plan,
         checkpoint,
+        password,
         base,
         first: staging.is_none(),
         need,
@@ -1039,6 +1056,7 @@ fn execute(
     let Ready {
         mut plan,
         checkpoint,
+        password,
         first,
         connections,
         ..
@@ -1064,6 +1082,7 @@ fn execute(
     }
     let mut options = RunOptions::new(folders.staging.clone(), par2_bytes);
     options.resume_from = checkpoint;
+    options.archive_password = password;
     options.resume_sink = Some(sink(Arc::clone(inner), Arc::clone(live)));
     let context = JobContext {
         lanes,

@@ -68,7 +68,10 @@ fn with_recovery(obfuscation: Obfuscation, recovery: Recovery) -> JobSettings {
 }
 
 fn sevenz(mut settings: JobSettings) -> JobSettings {
-    settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     settings
 }
 

@@ -19,7 +19,7 @@ use weaver_server_core::settings::SharedConfig;
 
 use crate::auth::{graphql_error, invalid_input};
 use types::{PostingJobInputGql, TorrentJobInputGql};
-use weaver_server_core::posting::store::UploadKind;
+use weaver_server_core::posting::store::{JobPassword, PasswordPlace, UploadKind};
 use weaver_server_core::torrent_create::codes::TORRENTS_DISABLED;
 use weaver_server_core::torrent_create::{
     TorrentCreateError, TorrentCreateService, TorrentRequest,
@@ -58,6 +58,10 @@ fn posting_error(error: PostingError) -> async_graphql::Error {
         Some(code) => graphql_error(code, error.to_string()),
         None => graphql_error("INTERNAL", error.to_string()),
     };
+    // A refused archive password says why in `reason`.
+    if let Some(refusal) = error.password_refused() {
+        return graphql.extend_with(|_, extensions| extensions.set("reason", refusal.reason()));
+    }
     // A refused server choice says why in `reason`, and names the server in
     // `serverId` when it names one.
     match refused {
@@ -180,6 +184,13 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
         overrides: input.overrides.map(Into::into).unwrap_or_default(),
         tags: input.tags,
         servers: input.servers,
+        password: input.archive_password.map(|text| JobPassword {
+            text,
+            place: match input.password_in_nzb {
+                true => PasswordPlace::InNzb,
+                false => PasswordPlace::Apart,
+            },
+        }),
     })
 }
 

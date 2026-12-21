@@ -34,8 +34,9 @@ mod staging;
 pub mod walk;
 
 pub use archive::{
-    ArchiveCheckpoint, ArchiveError, LZMA2_LEVEL, Lzma2Plan, Packaging, SavedBlock, SavedEntry,
-    SavedProgress, SavedWriter, SevenZSettings, archive_name, lzma2_block_bytes, lzma2_plan,
+    ArchiveCheckpoint, ArchiveError, ArchivePassword, LZMA2_LEVEL, Lzma2Plan, Packaging,
+    SavedBlock, SavedEntry, SavedProgress, SavedWriter, SevenZSettings, archive_name,
+    lzma2_block_bytes, lzma2_plan,
 };
 pub use buffer::{OverBudget, PostingBuffer, Reservation};
 pub use cancel::{PostCancel, StopSignal, Stopped};

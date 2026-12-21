@@ -187,6 +187,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("upload_job_state", ResetOnRestore, RequireEmpty),
     table!("upload_torrents", ResetOnRestore, RequireEmpty),
     table!("upload_torrent_texts", ResetOnRestore, RequireEmpty),
+    table!("upload_job_passwords", ResetOnRestore, RequireEmpty),
     table!("posting_profiles", Export, Replace),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.

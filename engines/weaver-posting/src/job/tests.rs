@@ -22,6 +22,7 @@ mod obfuscation;
 mod par3;
 mod resume;
 mod sevenz;
+mod sevenz_password;
 
 // A folder of the test's own, removed when the test ends.
 pub(crate) struct Dir(pub(crate) PathBuf);

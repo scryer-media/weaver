@@ -178,7 +178,10 @@ fn a_par3_plan_records_empty_entries_in_direct_mode_only() {
         );
     }
     let mut sevenz = par3_settings(Recovery::Par3);
-    sevenz.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    sevenz.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     let plan = plan_set(&root.0, sevenz);
     assert!(plan.packs_empty_entries());
     assert!(!plan.par3_records_empty_entries());
@@ -327,7 +330,10 @@ fn a_sevenz_job_posts_a_par3_set_over_its_archive() {
     let out = dir("out");
     make_set(&root.0);
     let mut job_settings = par3_settings(Recovery::Par3);
-    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: true });
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: true,
+        encrypt: false,
+    });
     let plan = plan_set(&root.0, job_settings);
     let harness = Harness::new(Script::default(), 2);
     let posted = run(&harness, &plan, &options(&staging.0))
@@ -369,7 +375,10 @@ fn a_sevenz_par3_set_keeps_the_geometry_of_its_upper_bound() {
     let out = dir("out");
     make_set(&root.0);
     let mut job_settings = par3_settings(Recovery::Par3);
-    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     let mut plan = plan_set(&root.0, job_settings);
     let planned = par3_shape_for(MIN_ARTICLE_BYTES, 65_529, 8).unwrap();
     assert_eq!((planned.cohorts, planned.recovery_blocks), (2, 8));
@@ -424,7 +433,10 @@ fn a_sevenz_archive_past_its_planned_par3_blocks_fails_as_a_plan_error() {
     let staging = dir("staging");
     make_set(&root.0);
     let mut job_settings = par3_settings(Recovery::Par3);
-    job_settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    job_settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     let mut plan = plan_set(&root.0, job_settings);
     plan.par3 = Some(par3_shape_for(MIN_ARTICLE_BYTES, 1, 1).unwrap());
     let harness = Harness::new(Script::default(), 2);

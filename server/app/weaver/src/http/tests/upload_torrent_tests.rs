@@ -76,6 +76,7 @@ fn created_job(
                 plan: vec![0],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             },
             TorrentOptions {
                 source_path: "/in/show".to_owned(),

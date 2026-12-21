@@ -59,6 +59,8 @@ operator, and never retry the same input.
 | `POSTING_SERVERS_INVALID` | `PostingPlan`, `CreatePostingJob`, `SavePostingProfile`: `servers`, or the profile's, has an id with no server (`reason` `SERVER_UNKNOWN`), an id twice (`SERVER_REPEATED`), or over 50 ids (`TOO_MANY_SERVERS`); `serverId` names the id | Ask which servers to use. For a profile naming a deleted server, save the profile without it (operator's yes). |
 | `POSTING_PROFILE_NOT_FOUND` | `profile` names no saved profile | Re-read `PostingProfiles`. |
 | `POSTING_TOO_MANY_PROFILES` | `SavePostingProfile`: 200 profiles exist | The operator deletes one first. |
+| `POSTING_PASSWORD_INVALID` | `archivePassword` cannot be used; `reason` says why: `EMPTY`, `TOO_LONG` (over 128 characters), `CONTROL_CHARACTER`, or `NEEDS_7Z` (the job's packaging is `DIRECT`) | Fix the password, or set `packaging` to `SEVEN_Z`. |
+| `POSTING_PASSWORD_NEEDS_KEY` | An archive password is not stored while the instance's encryption key is held in memory only | Stop. The operator configures a key store or `WEAVER_ENCRYPTION_KEY`. |
 | `POSTING_JOB_NOT_FOUND` | No upload job has that id | Re-read `UploadJobs`. |
 | `POSTING_JOB_STATE` | The job is not in a state the action takes (table above) | Re-read `UploadJob`; report its status. |
 | `TORRENTS_DISABLED` | `TorrentCreatePlan`, `CreateTorrentJob`, `ResumeUploadJob` of a torrent job: torrents are off | Stop. Turning torrents on is `weaver-configure`, with the operator's yes. |
@@ -92,6 +94,7 @@ operator, and never retry the same input.
 | `POSTING_STAGING_FAILED` | The staging folder, or a file in it, could not be written. |
 | `POSTING_RECOVERY_FAILED` | The recovery set could not be made. |
 | `POSTING_ARCHIVE_FAILED` | A 7z job's archive could not be made. |
+| `POSTING_PASSWORD_MISSING` | A 7z job's archive is encrypted and its stored password is gone. |
 | `POSTING_ARCHIVE_CHANGED` | A 7z job's archive, rebuilt on resume, differs from the one its posted articles came from; nothing more of it is posted. |
 | `POSTING_POST_FAILED` | The servers did not take the job's articles. `errorReason` says why (table below); `failedTry` gives the last try of the part that was not delivered. |
 | `POSTING_STATE_UNREADABLE` | The job's saved state could not be read back. |

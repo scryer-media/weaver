@@ -18,19 +18,22 @@ use crate::driver::read_log::reads_of;
 use crate::driver::tests::Server;
 use crate::sevenz::tests::{on_chunk, set_no_room, teed_of};
 
-fn sevenz_settings(compress: bool) -> JobSettings {
+pub(super) fn sevenz_settings(compress: bool) -> JobSettings {
     let mut settings = settings(Obfuscation::None);
-    settings.packaging = Packaging::SevenZ(SevenZSettings { compress });
+    settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress,
+        encrypt: false,
+    });
     settings
 }
 
-fn plan_set(root: &Path, settings: JobSettings) -> JobPlan {
+pub(super) fn plan_set(root: &Path, settings: JobSettings) -> JobPlan {
     plan_job("set", root, &[PathBuf::from("set")], settings).unwrap()
 }
 
 // The 14.2 set, with a JPEG past one stored chunk, which a sniff stores,
 // and a text file, which it compresses.
-fn mixed_set(root: &Path) -> Vec<(String, Vec<u8>)> {
+pub(super) fn mixed_set(root: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files = make_set(root);
     let mut photo = vec![0xff, 0xd8, 0xff, 0xe0];
     photo.extend(bytes(3 * 1024 * 1024 + 77, 15));
@@ -48,7 +51,12 @@ fn mixed_set(root: &Path) -> Vec<(String, Vec<u8>)> {
 // Each entry of the archive at `path`: a file's bytes, or `None` for a
 // folder.
 pub(super) fn entries(path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
-    let mut reader = ArchiveReader::open(path, Password::empty()).expect("the archive opens");
+    entries_under(path, Password::empty())
+}
+
+// Each entry of the archive at `path`, opened with `password`.
+pub(super) fn entries_under(path: &Path, password: Password) -> BTreeMap<String, Option<Vec<u8>>> {
+    let mut reader = ArchiveReader::open(path, password).expect("the archive opens");
     let mut out = BTreeMap::new();
     reader
         .for_each_entries(|entry, data| {
@@ -68,7 +76,7 @@ pub(super) fn entries(path: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
 
 // What the set's archive holds: every file, the empty file and the empty
 // folder.
-fn expected_entries(files: &[(String, Vec<u8>)]) -> BTreeMap<String, Option<Vec<u8>>> {
+pub(super) fn expected_entries(files: &[(String, Vec<u8>)]) -> BTreeMap<String, Option<Vec<u8>>> {
     let mut expected: BTreeMap<String, Option<Vec<u8>>> = files
         .iter()
         .map(|(name, data)| (name.clone(), Some(data.clone())))
@@ -80,11 +88,17 @@ fn expected_entries(files: &[(String, Vec<u8>)]) -> BTreeMap<String, Option<Vec<
 
 // `7zz t` on the archive, when 7-Zip is on the PATH.
 fn seven_zip_tests(path: &Path) {
-    match std::process::Command::new("7zz")
-        .arg("t")
-        .arg(path)
-        .output()
-    {
+    seven_zip_tests_under(path, None);
+}
+
+// `7zz t` on the archive with `password`, when 7-Zip is on the PATH.
+pub(super) fn seven_zip_tests_under(path: &Path, password: Option<&str>) {
+    let mut command = std::process::Command::new("7zz");
+    command.arg("t");
+    if let Some(password) = password {
+        command.arg(format!("-p{password}"));
+    }
+    match command.arg(path).output() {
         Ok(output) => assert!(
             output.status.success(),
             "7zz t: {}",
@@ -95,7 +109,7 @@ fn seven_zip_tests(path: &Path) {
     }
 }
 
-fn index_of(plan: &JobPlan, name: &str) -> usize {
+pub(super) fn index_of(plan: &JobPlan, name: &str) -> usize {
     plan.files
         .iter()
         .position(|file| file.name == name)
@@ -392,7 +406,9 @@ fn a_large_compressed_member_is_not_held() {
 pub(super) fn reference_nzb(plan: &JobPlan) -> Vec<u8> {
     let staging = dir("staging");
     let harness = Harness::new(Script::default(), 3);
-    run(&harness, plan, &options(&staging.0))
+    let mut options = options(&staging.0);
+    options.archive_password = test_password(plan);
+    run(&harness, plan, &options)
         .outcome
         .expect("the uninterrupted job is posted")
         .nzb
@@ -412,6 +428,7 @@ pub(super) fn resume_and_compare(
     let saved = Arc::new(Saved::default());
     let mut options = resumable(staging, &saved);
     options.resume_from = state;
+    options.archive_password = test_password(plan);
     let reads = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&reads);
     options.archive_progress = Some(Arc::new(move |_| {
@@ -610,7 +627,7 @@ impl Stop {
 }
 
 // Where a stopped run's archive worker waits for its stop.
-enum StopPoint {
+pub(super) enum StopPoint {
     // When it has finished input `index`.
     Finished(usize),
     // After its first stored chunk.
@@ -620,7 +637,7 @@ enum StopPoint {
 // Run `plan` with staging kept and a save each chance, and stop it at
 // `point` once a checkpoint's archive meets `until`. Returns the server and
 // the last checkpoint.
-fn stopped_in_archive(
+pub(super) fn stopped_in_archive(
     plan: &JobPlan,
     staging: &Path,
     point: StopPoint,
@@ -629,6 +646,7 @@ fn stopped_in_archive(
     let stop = Stop::new();
     let harness = Harness::new(Script::default(), 1);
     let mut options = options(staging);
+    options.archive_password = test_password(plan);
     options.resume_sink = Some(stop.sink());
     options.checkpoint_window = 4;
     options.checkpoint_interval = Duration::ZERO;
@@ -668,6 +686,21 @@ fn stopped_in_archive(
 
 // The resumed run's NZB opens: the archive rebuilt from every article the
 // server holds is the inputs.
+// The password the tests write an encrypted archive under.
+pub(super) const TEST_PASSWORD: &str = "correct horse battery staple";
+
+// The run's password for `plan`: the test password when its archive is
+// encrypted, named in the NZB.
+pub(super) fn test_password(plan: &JobPlan) -> Option<crate::archive::ArchivePassword> {
+    plan.archive
+        .as_ref()
+        .filter(|archive| archive.encrypted)
+        .map(|_| crate::archive::ArchivePassword {
+            text: TEST_PASSWORD.to_owned(),
+            in_nzb: true,
+        })
+}
+
 fn assert_opens(server: &Server, nzb: &[u8], files: &[(String, Vec<u8>)]) {
     let out = dir("out");
     rebuild(nzb, &server.lock(), &out.0, false);
