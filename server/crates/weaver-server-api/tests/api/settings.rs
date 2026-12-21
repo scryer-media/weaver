@@ -1805,6 +1805,39 @@ async fn the_content_layout_is_saved_globally_and_per_category() {
     );
 }
 
+// Slow torrents are counted until turned off, at 2 KiB/s and 60 seconds;
+// each field is saved on its own and a field left out is kept.
+#[tokio::test]
+async fn the_slow_torrent_settings_are_saved_and_read() {
+    let h = TestHarness::new().await;
+    const FIELDS: &str = "torrent { dontCountSlowTorrents slowDownloadRateKib slowInactiveSecs }";
+    let read = h.execute(&format!("{{ settings {{ {FIELDS} }} }}")).await;
+    assert_no_errors(&read);
+    assert_eq!(
+        response_data(&read)["settings"]["torrent"],
+        serde_json::json!({ "dontCountSlowTorrents": false, "slowDownloadRateKib": 2, "slowInactiveSecs": 60 })
+    );
+    let saved = h
+        .execute(&format!(
+            "mutation {{ updateSettings(input: {{ torrent: {{ dontCountSlowTorrents: true, slowDownloadRateKib: 8 }} }}) {{ {FIELDS} }} }}"
+        ))
+        .await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"],
+        serde_json::json!({ "dontCountSlowTorrents": true, "slowDownloadRateKib": 8, "slowInactiveSecs": 60 })
+    );
+    let torrent = h.db.load_config().unwrap().torrent;
+    assert_eq!(
+        (
+            torrent.dont_count_slow_torrents,
+            torrent.slow_download_rate_kib,
+            torrent.slow_inactive_secs
+        ),
+        (true, 8, 60)
+    );
+}
+
 // The folder torrents download in is saved globally and per category as
 // an absolute path; a relative one is refused, and empty or null is none
 // (for a category, the global one).

@@ -1923,6 +1923,14 @@ pub struct TorrentSettings {
     /// its category names one, each in a folder of its own, moved where it
     /// goes once complete. Null downloads where it goes.
     pub incomplete_dir: Option<String>,
+    /// Whether a torrent left slow takes no download slot: it runs on, and
+    /// the next queued one starts.
+    pub dont_count_slow_torrents: bool,
+    /// The download rate, in KiB/s, a running torrent stays under to be
+    /// slow.
+    pub slow_download_rate_kib: u32,
+    /// How long, in seconds, it stays under that rate before it is slow.
+    pub slow_inactive_secs: u32,
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
@@ -1971,6 +1979,9 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
                 .incomplete_dir
                 .as_ref()
                 .map(|dir| dir.display().to_string()),
+            dont_count_slow_torrents: value.dont_count_slow_torrents,
+            slow_download_rate_kib: value.slow_download_rate_kib,
+            slow_inactive_secs: value.slow_inactive_secs,
         }
     }
 }
@@ -2020,6 +2031,11 @@ pub struct TorrentSettingsInput {
     pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
     /// An absolute path; null or empty for none.
     pub incomplete_dir: MaybeUndefined<String>,
+    pub dont_count_slow_torrents: Option<bool>,
+    /// KiB/s.
+    pub slow_download_rate_kib: Option<u32>,
+    /// Seconds.
+    pub slow_inactive_secs: Option<u32>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2178,6 +2194,15 @@ impl TorrentSettingsInput {
             MaybeUndefined::Null => torrent.incomplete_dir = None,
             MaybeUndefined::Value(dir) if dir.trim().is_empty() => torrent.incomplete_dir = None,
             MaybeUndefined::Value(dir) => torrent.incomplete_dir = Some(dir.trim().into()),
+        }
+        if let Some(ignore) = self.dont_count_slow_torrents {
+            torrent.dont_count_slow_torrents = ignore;
+        }
+        if let Some(kib) = self.slow_download_rate_kib {
+            torrent.slow_download_rate_kib = kib;
+        }
+        if let Some(secs) = self.slow_inactive_secs {
+            torrent.slow_inactive_secs = secs;
         }
     }
 }

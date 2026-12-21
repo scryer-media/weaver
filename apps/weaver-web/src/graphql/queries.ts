@@ -1873,6 +1873,9 @@ const TORRENT_SETTINGS_FIELDS = `
       sslPort
       contentLayout
       incompleteDir
+      dontCountSlowTorrents
+      slowDownloadRateKib
+      slowInactiveSecs
     }
   }
   ${SEEDING_POLICY_FIELDS}

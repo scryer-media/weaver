@@ -190,6 +190,18 @@ impl SettingsEdit {
             ("torrent.dht", torrent.dht.to_string()),
             ("torrent.lsd", torrent.lsd.to_string()),
             ("torrent.pex", torrent.pex.to_string()),
+            (
+                "torrent.dont_count_slow_torrents",
+                torrent.dont_count_slow_torrents.to_string(),
+            ),
+            (
+                "torrent.slow_download_rate_kib",
+                torrent.slow_download_rate_kib.to_string(),
+            ),
+            (
+                "torrent.slow_inactive_secs",
+                torrent.slow_inactive_secs.to_string(),
+            ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
             (
@@ -853,6 +865,12 @@ fn torrent_config_from_settings(
         incomplete_dir: settings
             .get("torrent.incomplete_dir")
             .map(std::path::PathBuf::from),
+        dont_count_slow_torrents: parsed_setting(settings, "torrent.dont_count_slow_torrents")
+            .unwrap_or(defaults.dont_count_slow_torrents),
+        slow_download_rate_kib: parsed_setting(settings, "torrent.slow_download_rate_kib")
+            .unwrap_or(defaults.slow_download_rate_kib),
+        slow_inactive_secs: parsed_setting(settings, "torrent.slow_inactive_secs")
+            .unwrap_or(defaults.slow_inactive_secs),
     }
 }
 

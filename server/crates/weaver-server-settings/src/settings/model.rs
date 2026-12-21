@@ -960,9 +960,30 @@ pub struct TorrentConfig {
     // category names one: each in a folder of its own there, moved where it
     // goes once complete. Absent, it downloads where it goes.
     pub incomplete_dir: Option<PathBuf>,
+    // Whether a torrent left slow takes no download slot: it runs on, and
+    // the next queued one starts (libtorrent `dont_count_slow_torrents`).
+    pub dont_count_slow_torrents: bool,
+    // The download rate, in KiB/s, a running torrent stays under to be slow
+    // (libtorrent `inactive_down_rate`).
+    pub slow_download_rate_kib: u32,
+    // How long, in seconds, it stays under that rate before it is slow
+    // (libtorrent `auto_manage_startup`'s inactivity timer).
+    pub slow_inactive_secs: u32,
 }
 
 impl TorrentConfig {
+    // The download rate under which a running torrent is slow, in bytes
+    // per second.
+    pub fn slow_download_rate(&self) -> u64 {
+        u64::from(self.slow_download_rate_kib) * 1024
+    }
+
+    // How long a running torrent stays under that rate before it is slow,
+    // in milliseconds.
+    pub fn slow_inactive_ms(&self) -> i64 {
+        i64::from(self.slow_inactive_secs) * 1000
+    }
+
     // The bootstrap nodes as the DHT takes them (libtorrent
     // `session_impl::update_dht_bootstrap_nodes`, `parse_comma_separated_string_port`).
     pub fn dht_bootstrap_nodes(&self) -> Vec<String> {
@@ -1136,6 +1157,10 @@ impl Default for TorrentConfig {
             ssl_port: None,
             content_layout: None,
             incomplete_dir: None,
+            // qBittorrent's defaults: off, 2 KiB/s, a minute.
+            dont_count_slow_torrents: false,
+            slow_download_rate_kib: 2,
+            slow_inactive_secs: 60,
         }
     }
 }

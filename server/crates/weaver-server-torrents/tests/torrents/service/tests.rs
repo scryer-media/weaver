@@ -72,6 +72,7 @@ mod routes;
 mod scale_bench;
 mod scripts;
 mod settings;
+mod slow;
 mod trackers;
 mod unpacking;
 mod views;

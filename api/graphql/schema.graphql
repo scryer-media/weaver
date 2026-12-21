@@ -9476,6 +9476,20 @@ type TorrentSettings {
 	goes once complete. Null downloads where it goes.
 	"""
 	incompleteDir: String
+	"""
+	Whether a torrent left slow takes no download slot: it runs on, and
+	the next queued one starts.
+	"""
+	dontCountSlowTorrents: Boolean!
+	"""
+	The download rate, in KiB/s, a running torrent stays under to be
+	slow.
+	"""
+	slowDownloadRateKib: Int!
+	"""
+	How long, in seconds, it stays under that rate before it is slow.
+	"""
+	slowInactiveSecs: Int!
 }
 
 input TorrentSettingsInput {
@@ -9540,6 +9554,15 @@ input TorrentSettingsInput {
 	An absolute path; null or empty for none.
 	"""
 	incompleteDir: String
+	dontCountSlowTorrents: Boolean
+	"""
+	KiB/s.
+	"""
+	slowDownloadRateKib: Int
+	"""
+	Seconds.
+	"""
+	slowInactiveSecs: Int
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

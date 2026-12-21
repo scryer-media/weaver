@@ -530,6 +530,9 @@ pub fn queued(settings: &TorrentSettings, rules: &live::Rules, torrent: &Live, n
         // One whose files are missing runs nowhere, so takes no slot.
         paused: !torrent.resumed() || torrent.files_missing,
         runs_through_schedule,
+        // Marked only while slow torrents take no slot; a mark left from
+        // before they did counts for nothing.
+        slow: settings.torrent.dont_count_slow_torrents && torrent.slow(),
     }
 }
 
@@ -543,6 +546,11 @@ fn take_turn(torrent: &mut Live, queued: &Queued, turn: status::Turn, holds: &Ho
         .then(|| holds.reason_for(queued.target()))
         .flatten();
     torrent.queued = !turn.active && torrent.resumed() && torrent.paused_by.is_none();
+    // Paused, queued or held, it is slow no more, and its timer starts
+    // again from its next start.
+    if !turn.active || torrent.paused_by.is_some() || !torrent.resumed() {
+        torrent.clear_slow();
+    }
 }
 
 // A torrent's files under `layout`: the names they go by, `renamed`'s

@@ -4054,6 +4054,12 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         // An add without `addToTopOfQueue` goes to the bottom.
         "add_to_top_of_queue": false,
         "max_active_downloads": limit(torrent.max_active_downloads),
+        "dont_count_slow_torrents": torrent.dont_count_slow_torrents,
+        "slow_torrent_dl_rate_threshold": torrent.slow_download_rate_kib,
+        // Weaver keeps no seed queue, so no upload threshold: qBittorrent's
+        // default.
+        "slow_torrent_ul_rate_threshold": 2,
+        "slow_torrent_inactive_timer": torrent.slow_inactive_secs,
         "max_active_uploads": -1,
         "max_active_torrents": -1,
         "listen_port": torrent.base_port,
@@ -4162,6 +4168,24 @@ fn torrent_preferences(
     // Weaver has no seed queue, so only the download limit has a home.
     if let Some(downloads) = limit("max_active_downloads")? {
         torrent.max_active_downloads = downloads;
+    }
+    // Slow torrents (qBittorrent `IgnoreSlowTorrentsForQueueing`): the
+    // download rate in KiB/s and the timer in seconds. The upload
+    // threshold has no home and is taken and kept nowhere.
+    let unsigned = |name: &str| -> Result<Option<u32>, String> {
+        number(name)?
+            .map(|value| u32::try_from(value).map_err(|_| out_of_range(name)))
+            .transpose()
+    };
+    if let Some(ignore) = flag("dont_count_slow_torrents") {
+        torrent.dont_count_slow_torrents = ignore;
+    }
+    if let Some(kib) = unsigned("slow_torrent_dl_rate_threshold")? {
+        torrent.slow_download_rate_kib = kib;
+    }
+    unsigned("slow_torrent_ul_rate_threshold")?;
+    if let Some(secs) = unsigned("slow_torrent_inactive_timer")? {
+        torrent.slow_inactive_secs = secs;
     }
     if let Some(peers) = count("max_connec_per_torrent")? {
         torrent.max_peers_total = peers.get();

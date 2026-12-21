@@ -3343,6 +3343,57 @@ async fn a_categorys_download_path_is_created_edited_and_listed() {
     );
 }
 
+// qBittorrent's slow torrent keys: off, 2 KiB/s and 60 seconds until
+// set; the upload threshold reads as qBittorrent's default and a write of
+// it is taken and kept nowhere; a negative value is refused whole.
+#[tokio::test]
+async fn slow_torrent_preferences_read_and_apply_in_qbittorrents_units() {
+    let rig = rig().await;
+    let before = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(
+        [
+            &before["dont_count_slow_torrents"],
+            &before["slow_torrent_dl_rate_threshold"],
+            &before["slow_torrent_ul_rate_threshold"],
+            &before["slow_torrent_inactive_timer"],
+        ],
+        [&json!(false), &json!(2), &json!(2), &json!(60)]
+    );
+    let json = r#"{"dont_count_slow_torrents":true,"slow_torrent_dl_rate_threshold":8,"slow_torrent_ul_rate_threshold":40,"slow_torrent_inactive_timer":120}"#;
+    assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
+    let saved = rig.config.read().await.torrent.clone();
+    assert_eq!(
+        (
+            saved.dont_count_slow_torrents,
+            saved.slow_download_rate_kib,
+            saved.slow_inactive_secs
+        ),
+        (true, 8, 120)
+    );
+    let after = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(
+        [
+            &after["dont_count_slow_torrents"],
+            &after["slow_torrent_dl_rate_threshold"],
+            &after["slow_torrent_ul_rate_threshold"],
+            &after["slow_torrent_inactive_timer"],
+        ],
+        [&json!(true), &json!(8), &json!(2), &json!(120)]
+    );
+    for refused in [
+        r#"{"slow_torrent_dl_rate_threshold":-1}"#,
+        r#"{"slow_torrent_inactive_timer":-1}"#,
+        r#"{"slow_torrent_ul_rate_threshold":-1,"dont_count_slow_torrents":false}"#,
+    ] {
+        assert_eq!(
+            rig.set_preferences(refused).await,
+            StatusCode::BAD_REQUEST,
+            "{refused}"
+        );
+    }
+    assert_eq!(rig.config.read().await.torrent, saved);
+}
+
 #[tokio::test]
 async fn preferences_read_and_apply_the_mapped_keys() {
     let rig = rig().await;

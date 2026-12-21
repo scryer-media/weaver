@@ -1213,17 +1213,17 @@ async fn a_reannounce_reaches_the_tracker_now() {
 // An announce a tracker heard: its event, the torrent's key and peer id,
 // and the counters it carried.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Heard {
-    event: Option<String>,
+pub(super) struct Heard {
+    pub(super) event: Option<String>,
     key: String,
     peer_id: String,
-    downloaded: u64,
-    uploaded: u64,
-    left: u64,
+    pub(super) downloaded: u64,
+    pub(super) uploaded: u64,
+    pub(super) left: u64,
 }
 
 impl Heard {
-    fn of(query: &str) -> Self {
+    pub(super) fn of(query: &str) -> Self {
         let field = |name: &str| {
             query
                 .split('&')
@@ -1241,14 +1241,14 @@ impl Heard {
         }
     }
 
-    fn identity(&self) -> (&str, &str) {
+    pub(super) fn identity(&self) -> (&str, &str) {
         (&self.key, &self.peer_id)
     }
 }
 
 // A tracker on loopback that names `peers` to every announce and hands the
 // test each announce in the order it read them.
-async fn heard_tracker(
+pub(super) async fn heard_tracker(
     peers: &[std::net::SocketAddrV4],
 ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Heard>) {
     heard_tracker_naming(Arc::new(std::sync::Mutex::new(peers.to_vec()))).await
@@ -1303,7 +1303,7 @@ async fn heard_tracker_naming(
 
 // Once the torrent's session has the answer to its `started`: a tracker is
 // owed `stopped` only once it accepted `started`.
-async fn started_accepted(service: &TorrentService, job_id: JobId) {
+pub(super) async fn started_accepted(service: &TorrentService, job_id: JobId) {
     trackers_once(service, job_id, |announces| {
         announces.iter().any(|announce| {
             announce
@@ -1372,7 +1372,7 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
 }
 
 // The next announce heard that carries an event.
-async fn next_event(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Heard {
+pub(super) async fn next_event(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Heard {
     loop {
         let heard = announces.recv().await.unwrap();
         if heard.event.is_some() {
