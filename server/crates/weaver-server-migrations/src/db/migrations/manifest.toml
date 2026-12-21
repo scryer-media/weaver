@@ -2564,3 +2564,20 @@ kind = "sql"
 file = "migrations/0165_tracker_rule_webrtc/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 166
+description = "history attribute duplicate checks seek one index"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0166_history_attribute_duplicates/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0166_history_attribute_duplicates/postgres.sql"
+engine = "postgres"
+scope = "all"
