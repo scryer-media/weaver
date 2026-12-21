@@ -4020,4 +4020,9 @@ export const nextRu: LocaleDictionary = {
   "next.downloads.left.many": "Осталось {{count}} загрузок",
   "next.downloads.left.other": "Осталось {{count}} загрузок",
   "next.appearance.customProgress": "Свои",
+  "next.menu.open": "Открыть",
+  "next.menu.copyName": "Копировать имя",
+  "next.menu.nameCopied": "Имя скопировано",
+  "next.menu.copyFailed": "Не удалось скопировать",
+  "next.menu.actionsFor": "Действия: {{name}}",
 };

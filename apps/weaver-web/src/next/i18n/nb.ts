@@ -3899,4 +3899,9 @@ export const nextNb: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} nedlasting igjen",
   "next.downloads.left.other": "{{count}} nedlastinger igjen",
   "next.appearance.customProgress": "Egendefinert",
+  "next.menu.open": "Åpne",
+  "next.menu.copyName": "Kopier navn",
+  "next.menu.nameCopied": "Navn kopiert",
+  "next.menu.copyFailed": "Kunne ikke kopiere",
+  "next.menu.actionsFor": "Handlinger for {{name}}",
 };

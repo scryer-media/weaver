@@ -3668,4 +3668,9 @@ export const nextZhTw: LocaleDictionary = {
   "next.downloads.left.one": "還剩 {{count}} 個下載",
   "next.downloads.left.other": "還剩 {{count}} 個下載",
   "next.appearance.customProgress": "自訂",
+  "next.menu.open": "開啟",
+  "next.menu.copyName": "複製名稱",
+  "next.menu.nameCopied": "已複製名稱",
+  "next.menu.copyFailed": "無法複製",
+  "next.menu.actionsFor": "{{name}} 的動作",
 };

@@ -2,7 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useShortPhone } from "@/lib/android-layout";
-import { memo, useCallback, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
@@ -17,6 +24,7 @@ import {
   normalizeGraphqlTimestamp,
   type JobProtocol,
 } from "@/lib/job-types";
+import { copyText } from "@/lib/clipboard";
 import { saveBlobAsDownload } from "@/lib/download";
 import { cn } from "@/lib/utils";
 import { statusToken } from "@/lib/status-tokens";
@@ -30,6 +38,7 @@ import {
 } from "../components/chrome";
 import { BulkBar, BulkButton, BulkCluster } from "../components/BulkBar";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useContextMenu, type MenuPoint } from "../components/ContextMenu";
 import { ArchivePasswordDialog } from "../components/ArchivePassword";
 import { Pagination } from "../components/Pagination";
 import { PhonePanel, PhoneRow, PhoneSearch } from "../components/phone-panel";
@@ -110,6 +119,11 @@ import {
   rowArchives,
   type HistoryRowOperation,
 } from "../data/history-archive";
+import {
+  historyRowMenu,
+  historySelectionMenu,
+  type HistoryMenuLabels,
+} from "../data/history-menu";
 import { useArchiveHistory } from "../data/use-archive-history";
 import { useHistoryLiveRefresh } from "../data/use-history-live-refresh";
 
@@ -209,6 +223,12 @@ interface HistoryRow {
 interface ConfirmTargets {
   ids: number[];
   note: string;
+}
+
+/** The entries a redownload or a reprocess waits on a password for. */
+interface RetryTargets {
+  action: "redownload" | "reprocess";
+  ids: readonly number[];
 }
 
 interface HistoryPageResponse {
@@ -312,9 +332,7 @@ export function HistoryPage() {
     null,
   );
   const [archiveError, setArchiveError] = useState<string | null>(null);
-  const [retryAction, setRetryAction] = useState<
-    "redownload" | "reprocess" | null
-  >(null);
+  const [retry, setRetry] = useState<RetryTargets | null>(null);
   const [report, setReport, reportId] = useReport();
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -548,16 +566,18 @@ export function HistoryPage() {
     });
   };
 
-  const runOnPicked = async (
+  // The bulk actions and a row's own run this, with the picked ids or the row's.
+  const runOnEntries = async (
+    ids: readonly number[],
     kind: "requeued" | "rerun",
     run: (id: number) => Promise<{ error?: unknown }>,
   ) => {
-    const ids = [...picked];
     setBusy(true);
     const results = await Promise.all(ids.map((id) => run(id)));
     const failures = results.filter((result) => result.error).length;
     setBusy(false);
-    setPicked(new Set());
+    const ran = new Set(ids);
+    setPicked((current) => new Set([...current].filter((id) => !ran.has(id))));
     setReport(
       failures === 0
         ? countLabel(t, `next.completed.bulk.${kind}`, ids.length, {
@@ -624,31 +644,52 @@ export function HistoryPage() {
 
   const actionsBusy = busy || deletes.accepting;
 
+  const askDelete = (ids: number[], note: string) => {
+    setDeleteError(null);
+    setConfirmDelete({ ids, note });
+  };
+  const askArchive = (ids: number[], note: string) => {
+    setArchiveError(null);
+    setConfirmArchive({ ids, note });
+  };
+  const rerunScripts = (ids: readonly number[]) =>
+    void runOnEntries(ids, "rerun", (id) => rerunPostProcessing({ jobId: id }));
+
+  // What the bulk bar's buttons do, and the menu of the picked rows with them.
+  const onPicked = {
+    redownload: () => setRetry({ action: "redownload", ids: [...picked] }),
+    reprocess: () => setRetry({ action: "reprocess", ids: [...picked] }),
+    rerunScripts: () => rerunScripts([...picked]),
+    archive: () =>
+      askArchive(
+        archivableIds,
+        t("bulk.selected", { count: archivableIds.length }),
+      ),
+    delete: () =>
+      askDelete([...picked], t("bulk.selected", { count: picked.size })),
+  };
+
   // One set of actions, shown in the tab row where it fits and in its own bar where it does not.
   const retryActions = (
     <>
       <BulkButton
         icon="redownload"
         disabled={actionsBusy}
-        onClick={() => {
-          setRetryAction("redownload");
-        }}
+        onClick={onPicked.redownload}
       >
         {t("next.completed.redownload")}
       </BulkButton>
       <BulkButton
         icon="reprocess"
         disabled={actionsBusy}
-        onClick={() => setRetryAction("reprocess")}
+        onClick={onPicked.reprocess}
       >
         {t("next.job.reprocess")}
       </BulkButton>
       <BulkButton
         icon="postProcessing"
         disabled={actionsBusy}
-        onClick={() => {
-          void runOnPicked("rerun", (id) => rerunPostProcessing({ jobId: id }));
-        }}
+        onClick={onPicked.rerunScripts}
       >
         {t("next.completed.rerunScripts")}
       </BulkButton>
@@ -662,13 +703,7 @@ export function HistoryPage() {
         tone="danger"
         testId={jobIds.historyArchive}
         disabled={actionsBusy || archivableIds.length === 0}
-        onClick={() => {
-          setArchiveError(null);
-          setConfirmArchive({
-            ids: archivableIds,
-            note: t("bulk.selected", { count: archivableIds.length }),
-          });
-        }}
+        onClick={onPicked.archive}
       >
         {t("next.historyArchive.action")}
       </BulkButton>
@@ -676,13 +711,7 @@ export function HistoryPage() {
         icon="remove"
         tone="danger"
         disabled={actionsBusy}
-        onClick={() => {
-          setDeleteError(null);
-          setConfirmDelete({
-            ids: [...picked],
-            note: t("bulk.selected", { count: picked.size }),
-          });
-        }}
+        onClick={onPicked.delete}
       >
         {t("action.delete")}
       </BulkButton>
@@ -757,6 +786,75 @@ export function HistoryPage() {
     listedIds,
     !fetching && data !== undefined && pageError === undefined,
   );
+
+  const contextMenu = useContextMenu();
+  const openRowMenu = (id: number, at: MenuPoint) => {
+    const row = rows.find((entry) => entry.id === id);
+    if (row === undefined) return;
+    const labels: HistoryMenuLabels = {
+      open: t("next.menu.open"),
+      redownload: t("next.completed.redownload"),
+      reprocess: t("next.job.reprocess"),
+      rerunScripts: t("next.completed.rerunScripts"),
+      copyName: t("next.menu.copyName"),
+      archive: t("next.historyArchive.action"),
+      delete: t("action.delete"),
+    };
+    // A picked row among others stands for all of them; any other row for itself.
+    if (picked.size > 1 && picked.has(id)) {
+      contextMenu.open({
+        at,
+        label: t("bulk.selected", { count: picked.size }),
+        heading: t("bulk.selected", { count: picked.size }),
+        entries: historySelectionMenu(
+          { archives: archivableIds.length > 0, busy: actionsBusy },
+          labels,
+          onPicked,
+        ),
+      });
+      return;
+    }
+    const name = formatJobReleaseName(row);
+    contextMenu.open({
+      at,
+      label: t("next.menu.actionsFor", { name }),
+      heading: name,
+      entries: historyRowMenu(
+        {
+          locked: lockedIds.has(id),
+          usenet: (row.protocol ?? "NZB") === "NZB",
+          archives: rowArchives(row),
+          deletes: rowDeletes(row),
+          busy: actionsBusy,
+        },
+        labels,
+        {
+          open: () => (touch ? pane.open(id) : void navigate(`/jobs/${id}`)),
+          redownload: () => setRetry({ action: "redownload", ids: [id] }),
+          reprocess: () => setRetry({ action: "reprocess", ids: [id] }),
+          rerunScripts: () => rerunScripts([id]),
+          copyName: () =>
+            void copyText(name).then((taken) =>
+              setReport(
+                t(taken ? "next.menu.nameCopied" : "next.menu.copyFailed"),
+              ),
+            ),
+          archive: () => askArchive([id], name),
+          delete: () => askDelete([id], name),
+        },
+      ),
+    });
+  };
+  // The cards reach the menu through this, so they keep one handler while the
+  // rows and the ticks under it move.
+  const openRowMenuRef = useRef(openRowMenu);
+  useLayoutEffect(() => {
+    openRowMenuRef.current = openRowMenu;
+  });
+  const onCardMenu = useCallback(
+    (id: number, at: MenuPoint) => openRowMenuRef.current(id, at),
+    [],
+  );
   const tabs = [
     { id: "all" as const, label: t("history.filterAll"), count: counts.all },
     {
@@ -816,28 +914,14 @@ export function HistoryPage() {
                   tone="danger"
                   disabled={actionsBusy || archivableIds.length === 0}
                   testId={jobIds.historyArchive}
-                  onClick={() => {
-                    setArchiveError(null);
-                    setConfirmArchive({
-                      ids: archivableIds,
-                      note: t("bulk.selected", {
-                        count: archivableIds.length,
-                      }),
-                    });
-                  }}
+                  onClick={onPicked.archive}
                 />
                 <PhoneIconButton
                   icon="remove"
                   label={t("action.delete")}
                   tone="danger"
                   disabled={actionsBusy}
-                  onClick={() => {
-                    setDeleteError(null);
-                    setConfirmDelete({
-                      ids: [...picked],
-                      note: t("bulk.selected", { count: picked.size }),
-                    });
-                  }}
+                  onClick={onPicked.delete}
                 />
                 <PhoneIconButton
                   icon="moreActions"
@@ -1207,6 +1291,7 @@ export function HistoryPage() {
                     locked={lockedIds.has(row.id)}
                     onPick={togglePicked}
                     onOpen={pane.open}
+                    onMenu={onCardMenu}
                   />
                 ))}
               </section>
@@ -1239,6 +1324,7 @@ export function HistoryPage() {
                       columns={COLUMNS}
                       selected={picked.has(row.id)}
                       onClick={() => navigate(`/jobs/${row.id}`)}
+                      onMenu={(at) => openRowMenu(row.id, at)}
                       title={[
                         formatJobReleaseName(row),
                         row.error,
@@ -1328,13 +1414,9 @@ export function HistoryPage() {
                             danger
                             disabled={actionsBusy}
                             testId={jobIds.historyRowArchive(row.id)}
-                            onClick={() => {
-                              setArchiveError(null);
-                              setConfirmArchive({
-                                ids: [row.id],
-                                note: formatJobReleaseName(row),
-                              });
-                            }}
+                            onClick={() =>
+                              askArchive([row.id], formatJobReleaseName(row))
+                            }
                           />
                         ) : null}
                         {rowDeletes(row) ? (
@@ -1344,13 +1426,9 @@ export function HistoryPage() {
                             danger
                             disabled={actionsBusy}
                             testId={jobIds.historyRowDelete(row.id)}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setConfirmDelete({
-                                ids: [row.id],
-                                note: formatJobReleaseName(row),
-                              });
-                            }}
+                            onClick={() =>
+                              askDelete([row.id], formatJobReleaseName(row))
+                            }
                           />
                         ) : null}
                       </div>
@@ -1396,21 +1474,25 @@ export function HistoryPage() {
         </Dialog>
       ) : null}
 
-      {retryAction ? (
+      {retry ? (
         <ArchivePasswordDialog
           title={t(
-            retryAction === "redownload"
+            retry.action === "redownload"
               ? "next.completed.redownload"
               : "next.job.reprocess",
           )}
           busy={actionsBusy}
-          onDismiss={() => setRetryAction(null)}
+          onDismiss={() => setRetry(null)}
           onConfirm={(password) => {
-            setRetryAction(null);
-            void runOnPicked("requeued", (id) =>
-              retryAction === "redownload"
-                ? redownloadJob({ id, password })
-                : reprocessJob({ id, password }),
+            setRetry(null);
+            // An entry handed to a delete or an archive meanwhile is left out.
+            void runOnEntries(
+              retry.ids.filter((id) => !lockedIds.has(id)),
+              "requeued",
+              (id) =>
+                retry.action === "redownload"
+                  ? redownloadJob({ id, password })
+                  : reprocessJob({ id, password }),
             );
           }}
         />
@@ -1460,6 +1542,7 @@ export function HistoryPage() {
         onConfirm={() => void archiveEntries(confirmArchive?.ids ?? [])}
         onDismiss={() => setConfirmArchive(null)}
       />
+      {contextMenu.menu}
     </NextShell>
   );
 }
@@ -1481,6 +1564,7 @@ const HistoryCard = memo(function HistoryCard({
   locked,
   onPick,
   onOpen,
+  onMenu,
 }: {
   row: HistoryRow;
   picked: boolean;
@@ -1491,6 +1575,8 @@ const HistoryCard = memo(function HistoryCard({
   locked: boolean;
   onPick: (id: number) => void;
   onOpen: (id: number) => void;
+  /** A mouse's right click on the card. */
+  onMenu: (id: number, at: MenuPoint) => void;
 }) {
   const t = useTranslate();
   const statusLabel = useStatusLabel();
@@ -1499,6 +1585,7 @@ const HistoryCard = memo(function HistoryCard({
     selecting,
     onPick: locked ? noPick : onPick,
     onOpen,
+    onMenu,
   });
   const name = formatJobReleaseName(row);
   const token = statusToken(row.status);
@@ -1584,7 +1671,10 @@ const HistoryCard = memo(function HistoryCard({
         ) : null}
       </div>
       <span
-        onPointerDown={(event) => event.stopPropagation()}
+        onPointerDown={(event) => {
+          // A right click here is still the card's.
+          if (event.button === 0) event.stopPropagation();
+        }}
         onClick={(event) => event.stopPropagation()}
         className={cn(
           "flex flex-none items-center justify-center",

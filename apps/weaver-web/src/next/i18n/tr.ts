@@ -3908,4 +3908,9 @@ export const nextTr: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} indirme kaldı",
   "next.downloads.left.other": "{{count}} indirme kaldı",
   "next.appearance.customProgress": "Özel",
+  "next.menu.open": "Aç",
+  "next.menu.copyName": "Adı kopyala",
+  "next.menu.nameCopied": "Ad kopyalandı",
+  "next.menu.copyFailed": "Kopyalanamadı",
+  "next.menu.actionsFor": "İşlemler: {{name}}",
 };

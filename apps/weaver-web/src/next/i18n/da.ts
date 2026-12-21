@@ -3891,4 +3891,9 @@ export const nextDa: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} download tilbage",
   "next.downloads.left.other": "{{count}} downloads tilbage",
   "next.appearance.customProgress": "Tilpasset",
+  "next.menu.open": "Åbn",
+  "next.menu.copyName": "Kopiér navn",
+  "next.menu.nameCopied": "Navn kopieret",
+  "next.menu.copyFailed": "Kunne ikke kopiere",
+  "next.menu.actionsFor": "Handlinger for {{name}}",
 };

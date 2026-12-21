@@ -173,6 +173,11 @@
   /* The single shadow in the system. */
   --shadow-wv-menu: 0 18px 40px -18px
     light-dark(rgb(34 38 31 / 18%), rgb(0 0 0 / 90%));
+  /* A menu opened at the pointer: an edge, a contact shadow and the lift. */
+  --shadow-wv-popup:
+    0 0 0 1px light-dark(rgb(34 38 31 / 5%), rgb(0 0 0 / 55%)),
+    0 3px 8px -2px light-dark(rgb(34 38 31 / 16%), rgb(0 0 0 / 60%)),
+    0 24px 48px -16px light-dark(rgb(34 38 31 / 34%), rgb(0 0 0 / 90%));
   /* What floats over a phone's list: the add button and the notice above it. */
   --shadow-wv-float: 0 6px 16px
     light-dark(rgb(34 38 31 / 22%), rgb(0 0 0 / 35%));
@@ -867,6 +872,24 @@ html .wv-ping:focus-visible {
 
 html[data-palette="TERMINAL"] .wv-ping:focus-visible {
   outline-color: var(--color-wv-control-focus);
+}
+
+/* A menu growing from the corner it was opened at. */
+.wv-menu-in {
+  animation: wv-menu-in 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes wv-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wv-menu-in {
+    animation: none;
+  }
 }
 
 /* A phone panel sliding in from the right edge. */

@@ -3951,4 +3951,9 @@ export const nextSr: LocaleDictionary = {
   "next.downloads.left.few": "Преостала су {{count}} преузимања",
   "next.downloads.left.other": "Преостало је {{count}} преузимања",
   "next.appearance.customProgress": "Прилагођено",
+  "next.menu.open": "Отвори",
+  "next.menu.copyName": "Копирај назив",
+  "next.menu.nameCopied": "Назив је копиран",
+  "next.menu.copyFailed": "Копирање није успело",
+  "next.menu.actionsFor": "Радње за {{name}}",
 };

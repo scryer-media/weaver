@@ -3958,4 +3958,9 @@ export const nextHu: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} letöltés van hátra",
   "next.downloads.left.other": "{{count}} letöltés van hátra",
   "next.appearance.customProgress": "Egyéni",
+  "next.menu.open": "Megnyitás",
+  "next.menu.copyName": "Név másolása",
+  "next.menu.nameCopied": "Név másolva",
+  "next.menu.copyFailed": "Nem sikerült a másolás",
+  "next.menu.actionsFor": "Műveletek: {{name}}",
 };

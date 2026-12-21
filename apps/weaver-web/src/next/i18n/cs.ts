@@ -3949,4 +3949,9 @@ export const nextCs: LocaleDictionary = {
   "next.downloads.left.many": "Zbývá {{count}} stahování",
   "next.downloads.left.other": "Zbývá {{count}} stahování",
   "next.appearance.customProgress": "Vlastní",
+  "next.menu.open": "Otevřít",
+  "next.menu.copyName": "Kopírovat název",
+  "next.menu.nameCopied": "Název zkopírován",
+  "next.menu.copyFailed": "Kopírování se nezdařilo",
+  "next.menu.actionsFor": "Akce pro {{name}}",
 };

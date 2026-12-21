@@ -3841,4 +3841,9 @@ export const nextKo: LocaleDictionary = {
   "next.downloads.left.one": "남은 다운로드 {{count}}개",
   "next.downloads.left.other": "남은 다운로드 {{count}}개",
   "next.appearance.customProgress": "사용자 지정",
+  "next.menu.open": "열기",
+  "next.menu.copyName": "이름 복사",
+  "next.menu.nameCopied": "이름 복사됨",
+  "next.menu.copyFailed": "복사하지 못했습니다",
+  "next.menu.actionsFor": "{{name}} 작업",
 };

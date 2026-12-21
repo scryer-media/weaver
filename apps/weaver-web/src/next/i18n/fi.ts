@@ -3953,4 +3953,9 @@ export const nextFi: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} lataus jäljellä",
   "next.downloads.left.other": "{{count}} latausta jäljellä",
   "next.appearance.customProgress": "Mukautettu",
+  "next.menu.open": "Avaa",
+  "next.menu.copyName": "Kopioi nimi",
+  "next.menu.nameCopied": "Nimi kopioitu",
+  "next.menu.copyFailed": "Kopiointi epäonnistui",
+  "next.menu.actionsFor": "Toiminnot: {{name}}",
 };

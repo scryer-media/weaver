@@ -3979,4 +3979,9 @@ export const nextIt: LocaleDictionary = {
   "next.downloads.left.one": "Manca {{count}} download",
   "next.downloads.left.other": "Mancano {{count}} download",
   "next.appearance.customProgress": "Personalizzati",
+  "next.menu.open": "Apri",
+  "next.menu.copyName": "Copia nome",
+  "next.menu.nameCopied": "Nome copiato",
+  "next.menu.copyFailed": "Impossibile copiare",
+  "next.menu.actionsFor": "Azioni per {{name}}",
 };

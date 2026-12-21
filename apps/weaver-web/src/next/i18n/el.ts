@@ -4037,4 +4037,9 @@ export const nextEl: LocaleDictionary = {
   "next.downloads.left.one": "Απομένει {{count}} λήψη",
   "next.downloads.left.other": "Απομένουν {{count}} λήψεις",
   "next.appearance.customProgress": "Προσαρμοσμένα",
+  "next.menu.open": "Άνοιγμα",
+  "next.menu.copyName": "Αντιγραφή ονόματος",
+  "next.menu.nameCopied": "Το όνομα αντιγράφηκε",
+  "next.menu.copyFailed": "Δεν ήταν δυνατή η αντιγραφή",
+  "next.menu.actionsFor": "Ενέργειες για: {{name}}",
 };

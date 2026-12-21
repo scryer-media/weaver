@@ -4078,4 +4078,9 @@ export const nextPl: LocaleDictionary = {
   "next.downloads.left.many": "Pozostało {{count}} pobierań",
   "next.downloads.left.other": "Pozostało {{count}} pobierań",
   "next.appearance.customProgress": "Własne",
+  "next.menu.open": "Otwórz",
+  "next.menu.copyName": "Kopiuj nazwę",
+  "next.menu.nameCopied": "Skopiowano nazwę",
+  "next.menu.copyFailed": "Nie udało się skopiować",
+  "next.menu.actionsFor": "Akcje: {{name}}",
 };

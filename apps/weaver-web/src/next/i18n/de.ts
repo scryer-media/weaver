@@ -4014,4 +4014,9 @@ export const nextDe: LocaleDictionary = {
   "next.downloads.left.one": "Noch {{count}} Download",
   "next.downloads.left.other": "Noch {{count}} Downloads",
   "next.appearance.customProgress": "Eigene",
+  "next.menu.open": "Öffnen",
+  "next.menu.copyName": "Name kopieren",
+  "next.menu.nameCopied": "Name kopiert",
+  "next.menu.copyFailed": "Kopieren fehlgeschlagen",
+  "next.menu.actionsFor": "Aktionen für {{name}}",
 };
