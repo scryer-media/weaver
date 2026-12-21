@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 pub use super::disk::StartBooking;
-use super::disk::{CapacityReader, DiskLedger, StartPart, StorageCapacity, StorageRoot};
+use super::disk::{CapacityReader, DiskId, DiskLedger, StartPart, StorageCapacity, StorageRoot};
 use crate::jobs::ids::JobId;
 
 // The disk a wait is on: a root's, or the disk of a path that lies on none
@@ -67,9 +67,9 @@ impl Disk {
         }
     }
 
-    // The device the capacity layer holds for this disk already; nothing is
+    // The disk the capacity layer holds this one on already; nothing is
     // looked at.
-    pub fn device(&self, capacity: &StorageCapacity) -> Option<u64> {
+    pub fn device(&self, capacity: &StorageCapacity) -> Option<DiskId> {
         match self {
             Self::Root(root) => capacity.root_slot_device(*root),
             Self::Path(path) => capacity.held_path_device(path),
@@ -231,9 +231,9 @@ impl RoomWait {
     }
 
     // A reading came. Whether it shows room made: the bytes of it that are
-    // the waiter's once it goes on, and the device of its disk. `going`
-    // says the waiter goes on already, so only the mark moves. `promised`
-    // is what is promised already on the disk, of the device given, to
+    // the waiter's once it goes on, and the disk it is on. `going` says the
+    // waiter goes on already, so only the mark moves. `promised` is what is
+    // promised already on the disk, of the disk id given, to
     // waiters let go before this one whose steps have not ended. A reading
     // that does not show room changes nothing but the mark.
     pub fn judge(
@@ -241,8 +241,8 @@ impl RoomWait {
         capacity: &StorageCapacity,
         reserve: u64,
         going: bool,
-        promised: impl FnOnce(&Disk, Option<u64>) -> u64,
-    ) -> Option<(u64, Option<u64>)> {
+        promised: impl FnOnce(&Disk, Option<&DiskId>) -> u64,
+    ) -> Option<(u64, Option<DiskId>)> {
         // The root waited on was pointed at another directory: the wait
         // stays on the disk that failed, read from here as a path of its
         // own. Its mark stands, and readings count from now.
@@ -320,7 +320,7 @@ impl RoomWait {
                 // it whose steps have not ended.
                 (Some((floor, bytes)), _) if !going => {
                     let device = self.disk.device(capacity);
-                    let promised = promised(&self.disk, device);
+                    let promised = promised(&self.disk, device.as_ref());
                     if shown >= floor.saturating_add(promised) && spends {
                         return Some((bytes, device));
                     }
@@ -386,12 +386,12 @@ impl RoomWait {
     // The step of a waiter let go on `ended`, a promise on a disk whose
     // probes had begun `begun` times as it ended, is over: this wait, on
     // that disk, counts readings from now, since one from before shows
-    // room that step may have filled. A wait on the same device under
+    // room that step may have filled. A wait on the same disk id under
     // another root or path counts its own disk's probes.
     pub fn promise_ended(&mut self, capacity: &StorageCapacity, ended: &Promised, begun: u64) {
         let begun = if self.disk == ended.disk {
             Some(begun)
-        } else if ended.on(&self.disk, self.disk.device(capacity)) {
+        } else if ended.on(&self.disk, self.disk.device(capacity).as_ref()) {
             self.disk.begun(capacity)
         } else {
             None
@@ -409,45 +409,45 @@ impl RoomWait {
 pub struct Promised {
     pub disk: Disk,
     pub bytes: u64,
-    // The device of that disk as the capacity layer held it at the promise,
-    // so a waiter held on a root and one held on a path of the same
-    // physical disk are judged against each other. `None` while it was not
-    // known: the promise then counts only for waiters held on the very
-    // same root or path.
-    pub device: Option<u64>,
+    // The disk id of that disk as the capacity layer held it at the
+    // promise, so a waiter held on a root and one held on a path of the
+    // same physical disk are judged against each other. `None` while it
+    // was not known: the promise then counts only for waiters held on the
+    // very same root or path.
+    pub device: Option<DiskId>,
 }
 
 impl Promised {
-    // Whether the promise is on the disk `disk`, whose device is `device`.
-    pub(crate) fn on(&self, disk: &Disk, device: Option<u64>) -> bool {
-        self.disk == *disk || (device.is_some() && self.device == device)
+    // Whether the promise is on the disk `disk`, whose disk id is `device`.
+    pub(crate) fn on(&self, disk: &Disk, device: Option<&DiskId>) -> bool {
+        self.disk == *disk || (device.is_some() && self.device.as_ref() == device)
     }
 }
 
-// What is promised by disk and by device, kept up to date with every
+// What is promised by disk and by disk id, kept up to date with every
 // promise made or taken back, so a wait reads its total without walking
 // every promise. A promise counts for a disk when it is on that disk or on
-// the same known device, once when both.
+// the same known disk id, once when both.
 #[derive(Default)]
 struct PromisedTotals {
     disk: HashMap<Disk, u128>,
-    device: HashMap<u64, u128>,
-    // Promises on the disk that also know their device: the ones the two
+    device: HashMap<DiskId, u128>,
+    // Promises on the disk that also know their disk id: the ones the two
     // totals above both count.
-    both: HashMap<Disk, HashMap<u64, u128>>,
+    both: HashMap<Disk, HashMap<DiskId, u128>>,
 }
 
 impl PromisedTotals {
     fn add(&mut self, promised: &Promised) {
         let bytes = u128::from(promised.bytes);
         *self.disk.entry(promised.disk.clone()).or_default() += bytes;
-        if let Some(device) = promised.device {
-            *self.device.entry(device).or_default() += bytes;
+        if let Some(device) = &promised.device {
+            *self.device.entry(device.clone()).or_default() += bytes;
             *self
                 .both
                 .entry(promised.disk.clone())
                 .or_default()
-                .entry(device)
+                .entry(device.clone())
                 .or_default() += bytes;
         }
     }
@@ -458,10 +458,10 @@ impl PromisedTotals {
     fn remove(&mut self, promised: &Promised) {
         let bytes = u128::from(promised.bytes);
         take(&mut self.disk, &promised.disk, bytes);
-        if let Some(device) = promised.device {
-            take(&mut self.device, &device, bytes);
+        if let Some(device) = &promised.device {
+            take(&mut self.device, device, bytes);
             if let Some(devices) = self.both.get_mut(&promised.disk) {
-                take(devices, &device, bytes);
+                take(devices, device, bytes);
                 if devices.is_empty() {
                     self.both.remove(&promised.disk);
                 }
@@ -469,16 +469,16 @@ impl PromisedTotals {
         }
     }
 
-    // What is promised on `disk`, whose device is `device`, held at
+    // What is promised on `disk`, whose disk id is `device`, held at
     // `u64::MAX` as a saturating sum is.
-    fn on(&self, disk: &Disk, device: Option<u64>) -> u64 {
+    fn on(&self, disk: &Disk, device: Option<&DiskId>) -> u64 {
         let mut total = self.disk.get(disk).copied().unwrap_or(0);
         if let Some(device) = device {
-            total += self.device.get(&device).copied().unwrap_or(0);
+            total += self.device.get(device).copied().unwrap_or(0);
             total -= self
                 .both
                 .get(disk)
-                .and_then(|devices| devices.get(&device))
+                .and_then(|devices| devices.get(device))
                 .copied()
                 .unwrap_or(0);
         }
@@ -682,9 +682,9 @@ impl RoomPromises {
         self.count(waiter).store(left, Ordering::Release);
     }
 
-    // What is promised on `disk`, whose device is `device`, to every
+    // What is promised on `disk`, whose disk id is `device`, to every
     // waiter of either kind.
-    pub fn on(&self, disk: &Disk, device: Option<u64>) -> u64 {
+    pub fn on(&self, disk: &Disk, device: Option<&DiskId>) -> u64 {
         if self.none_of(Waiter::Usenet) && self.none_of(Waiter::Torrent) {
             return 0;
         }
@@ -693,7 +693,7 @@ impl RoomPromises {
 
     // What of [`Self::on`] no disk ledger counts: the room a start judged on
     // the ledger of `disk` leaves aside for those let go before it.
-    pub fn off_ledger(&self, disk: &Disk, device: Option<u64>) -> u64 {
+    pub fn off_ledger(&self, disk: &Disk, device: Option<&DiskId>) -> u64 {
         if self.none_of(Waiter::Usenet) && self.none_of(Waiter::Torrent) {
             return 0;
         }
@@ -738,14 +738,16 @@ fn compact(list: &mut Vec<(Promised, u64)>, capacity: &StorageCapacity) {
         }
     }
     for (promised, begun) in by_device {
-        let Some(device) = promised.device else {
+        let Some(device) = &promised.device else {
             continue;
         };
-        // Heard by its device alone, it needs no count of its own: one on
-        // that device already says as much, and its count is its own
+        // Heard by its disk id alone, it needs no count of its own: one on
+        // that disk id already says as much, and its count is its own
         // disk's, which is not this one's.
         if !capacity.device_waited_on(device)
-            || kept.iter().any(|(at, _)| at.device == Some(device))
+            || kept
+                .iter()
+                .any(|(at, _)| at.device.as_ref() == Some(device))
         {
             continue;
         }
@@ -805,7 +807,7 @@ impl LedgerWait {
 fn held_on(capacity: &StorageCapacity, root: StorageRoot) -> u64 {
     capacity
         .promises()
-        .off_ledger(&Disk::Root(root), capacity.root_slot_device(root))
+        .off_ledger(&Disk::Root(root), capacity.root_slot_device(root).as_ref())
 }
 
 // Whether a torrent ever downloaded, from the bytes it counts as
@@ -1002,6 +1004,74 @@ mod tests {
         assert!(promises.take_ended(Waiter::Usenet).is_empty());
     }
 
+    // Behind a Docker Desktop share, room promised on a root on one Mac
+    // disk is not counted by a wait on a root on another that reads the
+    // same device, and an end there does not wake it; a root on the same
+    // Mac disk, on another device, counts it and hears it.
+    #[test]
+    fn promises_on_mac_disks_count_by_the_mac_disk() {
+        use crate::operations::disk::{MacDisk, Place};
+
+        let [data, working, complete] = [0, 1, 2].map(|_| tempfile::tempdir().unwrap());
+        let on = |dir: &tempfile::TempDir, device, disk| {
+            crate::runtime::fs::test_devices::assign_place(
+                dir.path(),
+                Place {
+                    disk: DiskId::Mac(disk),
+                    device,
+                },
+            );
+        };
+        on(&working, 44, MacDisk::Volume("diska".into()));
+        on(&complete, 44, MacDisk::Volume("diskb".into()));
+        on(&data, 49, MacDisk::Volume("diskb".into()));
+        let capacity = StorageCapacity::with_probe(
+            [&data, &working, &complete].map(|dir| dir.path().to_path_buf()),
+            Duration::from_secs(365 * 24 * 60 * 60),
+            Arc::new(|_: &Path| {
+                Ok(DiskSpace {
+                    total_bytes: 1 << 40,
+                    available_bytes: 1 << 30,
+                })
+            }),
+        );
+        for root in StorageRoot::ALL {
+            capacity.wait_for_probes(root, 1);
+        }
+        let promises = capacity.promises();
+        let disk = |root| (Disk::Root(root), Disk::Root(root).device(&capacity));
+        let (working_disk, working_id) = disk(StorageRoot::Intermediate);
+        let (complete_disk, complete_id) = disk(StorageRoot::Complete);
+        let (data_disk, data_id) = disk(StorageRoot::Data);
+        assert_ne!(working_id, complete_id);
+        assert_eq!(complete_id, data_id);
+        promises.insert(
+            Waiter::Usenet,
+            JobId(1),
+            Promised {
+                disk: working_disk.clone(),
+                bytes: 7,
+                device: working_id.clone(),
+            },
+        );
+        promises.insert(
+            Waiter::Usenet,
+            JobId(2),
+            Promised {
+                disk: data_disk,
+                bytes: 5,
+                device: data_id,
+            },
+        );
+        assert_eq!(promises.on(&working_disk, working_id.as_ref()), 7);
+        assert_eq!(promises.on(&complete_disk, complete_id.as_ref()), 5);
+
+        let (ended, _) = promises.end(&capacity, Waiter::Usenet, JobId(1)).unwrap();
+        assert!(!ended.on(&complete_disk, complete_id.as_ref()));
+        let (ended, _) = promises.end(&capacity, Waiter::Usenet, JobId(2)).unwrap();
+        assert!(ended.on(&complete_disk, complete_id.as_ref()));
+    }
+
     // An end on a path no wait reads any more is still heard by a wait on
     // a root of the same device: it stays as that device's.
     #[test]
@@ -1039,7 +1109,7 @@ mod tests {
             Promised {
                 disk: Disk::Path(path.clone()),
                 bytes: 1,
-                device: Some(74_001),
+                device: Some(DiskId::Device(74_001)),
             },
         );
         promises.end(&capacity, Waiter::Torrent, JobId(1)).unwrap();
@@ -1051,7 +1121,7 @@ mod tests {
             Promised {
                 disk: Disk::Root(StorageRoot::Intermediate),
                 bytes: 1,
-                device: Some(74_002),
+                device: Some(DiskId::Device(74_002)),
             },
         );
         promises.end(&capacity, Waiter::Torrent, JobId(2)).unwrap();
@@ -1060,11 +1130,11 @@ mod tests {
         assert_eq!(taken.len(), 2);
         // A wait on the complete root hears the path's end by its device.
         let device = root.device(&capacity);
-        assert_eq!(device, Some(74_001));
+        assert_eq!(device, Some(DiskId::Device(74_001)));
         let heard: Vec<&Promised> = taken
             .iter()
             .map(|(ended, _)| ended)
-            .filter(|ended| ended.on(&root, device))
+            .filter(|ended| ended.on(&root, device.as_ref()))
             .collect();
         assert_eq!(heard.len(), 1);
         assert_eq!(heard[0].disk, Disk::Path(path));
@@ -1267,13 +1337,14 @@ mod tests {
             Disk::Path(PathBuf::from("/mnt/a")),
             Disk::Path(PathBuf::from("/mnt/b")),
         ];
-        const DEVICES: [Option<u64>; 3] = [None, Some(1), Some(2)];
+        const DEVICES: [Option<DiskId>; 3] =
+            [None, Some(DiskId::Device(1)), Some(DiskId::Device(2))];
         let check = |promises: &RoomPromises| {
             for disk in &disks {
-                for device in DEVICES {
-                    assert_eq!(promises.on(disk, device), 0, "{disk:?} {device:?}");
+                for device in &DEVICES {
+                    assert_eq!(promises.on(disk, device.as_ref()), 0, "{disk:?} {device:?}");
                     assert_eq!(
-                        promises.off_ledger(disk, device),
+                        promises.off_ledger(disk, device.as_ref()),
                         0,
                         "{disk:?} {device:?} off the ledger"
                     );
@@ -1304,7 +1375,7 @@ mod tests {
                         let promised = Promised {
                             disk: disks[seeded.next(disks.len() as u64) as usize].clone(),
                             bytes,
-                            device: DEVICES[seeded.next(3) as usize],
+                            device: DEVICES[seeded.next(3) as usize].clone(),
                         };
                         // Some are promised on a ledger as well.
                         if seeded.next(3) == 0 {

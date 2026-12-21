@@ -1392,7 +1392,7 @@ pub(crate) fn make(
             let turns = capacity.volume_reads(&volume);
             (
                 ReadTurns::new(Arc::clone(turns.turns()), turns.whole_pieces()),
-                source_reads(Some(capacity.kind_on_device(volume.device))),
+                source_reads(Some(capacity.kind_on_disk(volume.disk.as_ref()))),
             )
         }
         None => (ReadTurns::private(), source_reads(None)),

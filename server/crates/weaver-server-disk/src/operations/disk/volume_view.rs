@@ -63,7 +63,7 @@ impl StorageCapacity {
                 .collect();
             let retry_at = volumes
                 .iter()
-                .any(|volume| volume.device.is_none())
+                .any(|volume| volume.disk.is_none())
                 .then(|| Instant::now() + UNREAD_RETRY);
             *held = Some(RateVolumes {
                 generation,

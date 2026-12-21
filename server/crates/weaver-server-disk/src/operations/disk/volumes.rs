@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The volumes the disk owner knows: one `Volume` per device id, found from
-// a path.
+// The volumes the disk owner knows: one `Volume` per disk (`DiskId`), found
+// from a path.
 //
 // Asking after a path's volume never looks at a disk. A path asked after
 // before answers from memory, and so does one under a root or a path whose
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tracing::warn;
 
 use super::volume::Volume;
-use super::{StorageCapacity, lock_paths, nearest_device};
+use super::{DiskId, Place, StorageCapacity, lock_paths, nearest_device};
 
 // Paths remembered at once. A job asks after its own directories, so the
 // count follows the jobs that ran. One more path than this drops the path
@@ -59,13 +59,13 @@ struct Known {
     // Counts asks, so the path asked after longest ago is told apart.
     asks: u64,
     // The configured folders a delivery can land under besides the roots,
-    // each category's, as last told, and the device each was read on:
+    // each category's, as last told, and the disk each was read on:
     // `None` until its read returns, and when it could not be read. A
     // folder may be a mount of its own inside a root, so nothing under it
     // is answered from a directory above it.
-    folders: HashMap<PathBuf, Option<u64>>,
+    folders: HashMap<PathBuf, Option<DiskId>>,
     told: Vec<PathBuf>,
-    by_device: HashMap<u64, Arc<Volume>>,
+    by_device: HashMap<DiskId, Arc<Volume>>,
     // Volumes of paths the OS gave no device for, by label.
     unnumbered: HashMap<String, Arc<Volume>>,
     // Moves whenever a path may be answered another volume than before: a
@@ -156,12 +156,12 @@ impl StorageCapacity {
             if known.told == folders {
                 return;
             }
-            let mut next: HashMap<PathBuf, Option<u64>> = HashMap::with_capacity(folders.len());
+            let mut next: HashMap<PathBuf, Option<DiskId>> = HashMap::with_capacity(folders.len());
             let mut unread = Vec::new();
             for folder in folders {
                 match known.folders.get(folder) {
                     Some(device) => {
-                        next.insert(folder.clone(), *device);
+                        next.insert(folder.clone(), device.clone());
                     }
                     None if !next.contains_key(folder) => {
                         next.insert(folder.clone(), None);
@@ -199,25 +199,25 @@ impl StorageCapacity {
         }
     }
 
-    // The device the owner already holds for `path` or the nearest
-    // directory above it that it has read, without a disk call. A root or
+    // The disk the owner already holds for `path` or the nearest directory
+    // above it that it has read, without a disk call. A root or
     // a configured folder on the way up answers for everything under it,
     // and answers nothing while its own device is not read: it may be a
     // mount of its own, so the directory above it does not speak for it.
-    fn held_device(&self, path: &Path) -> Option<Option<u64>> {
+    fn held_device(&self, path: &Path) -> Option<Option<DiskId>> {
         let folder = {
             let known = self.volumes.lock();
             match known.folders.is_empty() {
                 true => None,
                 false => path
                     .ancestors()
-                    .find_map(|at| known.folders.get(at).map(|device| (at, *device))),
+                    .find_map(|at| known.folders.get(at).map(|disk| (at, disk.clone()))),
             }
         };
         let cache = lock_paths(&self.paths);
         for at in path.ancestors() {
-            if let Some((_, device)) = folder.filter(|(folder, _)| *folder == at) {
-                return Some(device);
+            if let Some((_, disk)) = folder.as_ref().filter(|(folder, _)| *folder == at) {
+                return Some(disk.clone());
             }
             if let Some(device) = self.root_device_at(at) {
                 return Some(device);
@@ -226,7 +226,7 @@ impl StorageCapacity {
                 .entries
                 .get(at)
                 .and_then(|entry| entry.device.as_ref())
-                .map(|look| look.device)
+                .map(|look| look.device.as_ref().map(|place| place.disk.clone()))
                 .filter(Option::is_some);
             if looked.is_some() {
                 return looked;
@@ -261,8 +261,8 @@ impl Known {
     fn remember(&mut self, path: &Path, volume: &Arc<Volume>) {
         self.asks += 1;
         let asked = self.asks;
-        if let Some(device) = self.folders.get_mut(path) {
-            *device = volume.device;
+        if let Some(disk) = self.folders.get_mut(path) {
+            disk.clone_from(&volume.disk);
         }
         if self
             .by_path
@@ -286,10 +286,7 @@ impl Known {
             Remembered {
                 volume: Arc::clone(volume),
                 asked,
-                retry_at: volume
-                    .device
-                    .is_none()
-                    .then(|| Instant::now() + UNREAD_RETRY),
+                retry_at: volume.disk.is_none().then(|| Instant::now() + UNREAD_RETRY),
             },
         );
     }
@@ -309,41 +306,48 @@ impl Volumes {
         self.unread.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    // Make the volume of `device` known, which a thread of the owner's just
+    // Make the volume of `place` known, which a thread of the owner's just
     // read at `path`. A device that could not be read makes nothing known.
     // May look at the disk for the volume's name.
-    pub(super) fn seen(&self, device: Option<u64>, path: &Path) {
-        if device.is_some() {
-            self.named(device, path);
+    pub(super) fn seen(&self, place: Option<&Place>, path: &Path) {
+        if place.is_some() {
+            self.named(place, path);
         }
     }
 
     // Read the volume `path` lies on, on this thread.
     fn read(&self, path: &Path) -> Arc<Volume> {
-        self.named(nearest_device(path), path)
+        self.named(nearest_device(path).as_ref(), path)
     }
 
-    // The volume of `device`, which was read at `path`, named the first
-    // time it is seen. The name is read from the disk, so it is read before
-    // the lock is taken; another caller that named the volume first keeps
-    // its own.
-    fn named(&self, device: Option<u64>, path: &Path) -> Arc<Volume> {
-        if let Some(device) = device {
+    // The volume of the disk `place` is on, which was read at `path`, named
+    // the first time it is seen. The name is read from the disk, so it is
+    // read before the lock is taken; another caller that named the volume
+    // first keeps its own.
+    fn named(&self, place: Option<&Place>, path: &Path) -> Arc<Volume> {
+        if let Some(place) = place {
             let mut known = self.lock();
-            if let Some(volume) = known.by_device.get(&device).map(Arc::clone) {
+            if let Some(volume) = known.by_device.get(&place.disk).map(Arc::clone) {
                 known.remember(path, &volume);
                 return volume;
             }
         }
-        let label = label(path);
-        let share = super::host_share::host_share(path);
+        let mount = super::host_share::mount_of(path);
+        let share = mount.as_ref().and_then(|mount| mount.share);
+        // A Mac disk behind a Docker Desktop share is shown by its mount:
+        // every such mount reads one device, so the climb to where the
+        // device changes would show two Mac disks by one folder.
+        let label = match (place.map(|place| &place.disk), mount) {
+            (Some(DiskId::Mac(_)), Some(mount)) => mount.point.display().to_string(),
+            _ => label(path),
+        };
         let mut known = self.lock();
-        let volume = match device {
-            Some(device) => Arc::clone(
+        let volume = match place {
+            Some(place) => Arc::clone(
                 known
                     .by_device
-                    .entry(device)
-                    .or_insert_with(|| Arc::new(Volume::new(Some(device), label))),
+                    .entry(place.disk.clone())
+                    .or_insert_with(|| Arc::new(Volume::of(Some(place), label))),
             ),
             None => Arc::clone(
                 known
@@ -796,6 +800,104 @@ mod tests {
             300.0,
             "the folder left"
         );
+    }
+
+    // Behind a Docker Desktop share several Mac disks read one device, and
+    // one Mac disk can read two. Each Mac disk is a volume of its own, with
+    // its own lane, limits and rate; the folders of one Mac disk share one.
+    #[test]
+    fn a_volume_is_a_mac_disk_behind_a_docker_desktop_share() {
+        use super::super::MacDisk;
+
+        let dir = tempfile::tempdir().unwrap();
+        let shares = tempfile::tempdir().unwrap();
+        let on = |name: &str, device: u64, disk: MacDisk| {
+            let path = shares.path().join(name);
+            test_devices::assign_place(
+                &path,
+                Place {
+                    disk: DiskId::Mac(disk),
+                    device,
+                },
+            );
+            path
+        };
+        let staging = on("staging", 44, MacDisk::Volume("diska".into()));
+        let other = on("other", 44, MacDisk::Volume("diskb".into()));
+        let config = on("config", 49, MacDisk::Main);
+        let library = on("library", 46, MacDisk::Main);
+        let storage = owner(dir.path());
+
+        let staging_volume = storage.read_volume(&staging.join("job"));
+        let other_volume = storage.read_volume(&other.join("job"));
+        assert!(!Arc::ptr_eq(&staging_volume, &other_volume));
+        assert_eq!(
+            staging_volume.disk,
+            Some(DiskId::Mac(MacDisk::Volume("diska".into())))
+        );
+        assert_eq!(
+            (staging_volume.device, other_volume.device),
+            (Some(44), Some(44))
+        );
+        // Each has its own rate and limits.
+        staging_volume
+            .write_rate
+            .store(400_000_000, Ordering::Relaxed);
+        assert_eq!(other_volume.write_rate.load(Ordering::Relaxed), 0);
+        staging_volume.set_buffer_limits(1 << 20, 2 << 20);
+        assert_eq!(other_volume.buffer_limits(), (u64::MAX, u64::MAX));
+
+        let config_volume = storage.read_volume(&config.join("db"));
+        assert!(Arc::ptr_eq(
+            &storage.read_volume(&library.join("a")),
+            &config_volume
+        ));
+        assert_eq!(config_volume.disk, Some(DiskId::Mac(MacDisk::Main)));
+        let on_mac_disks = storage
+            .volumes()
+            .iter()
+            .filter(|volume| matches!(volume.disk, Some(DiskId::Mac(_))))
+            .count();
+        assert_eq!(on_mac_disks, 3);
+    }
+
+    // Off a Docker Desktop share a volume is a device, as it always was:
+    // over seeded paths and devices, two paths share a volume exactly when
+    // they read one device.
+    #[test]
+    fn off_a_share_paths_share_a_volume_exactly_when_they_share_a_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let paths: Vec<(PathBuf, u64)> = (0..40)
+            .map(|index| {
+                let path = elsewhere.path().join(format!("path-{index}"));
+                let device = 8_100 + next(5);
+                test_devices::assign(&path, device);
+                (path, device)
+            })
+            .collect();
+        let storage = owner(dir.path());
+
+        let volumes: Vec<Arc<Volume>> = paths
+            .iter()
+            .map(|(path, _)| storage.read_volume(&path.join("job")))
+            .collect();
+        for ((_, device), volume) in paths.iter().zip(&volumes) {
+            assert_eq!(volume.disk, Some(DiskId::Device(*device)));
+            assert_eq!(volume.device, Some(*device));
+        }
+        for (first, (_, first_device)) in volumes.iter().zip(&paths) {
+            for (second, (_, second_device)) in volumes.iter().zip(&paths) {
+                assert_eq!(Arc::ptr_eq(first, second), first_device == second_device);
+            }
+        }
     }
 
     // A path whose device could not be read keeps that answer for a while,

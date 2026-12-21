@@ -38,10 +38,14 @@ const WRITE_PIECE: u64 = 4 << 20;
 // volume's mark of who asked for a wake, and one prepaid slot each.
 pub(crate) const OWNERS: usize = 64;
 
-// One volume as the OS presents it: every path with the same device id.
+// One disk as the disk owner tells disks apart: every path on the same
+// disk ([`super::DiskId`]).
 pub struct Volume {
-    // The device id the disk owner holds for the volume's paths; `None`
-    // when the OS gave none.
+    // The disk the volume is; `None` when the OS gave no device.
+    pub disk: Option<super::DiskId>,
+    // The device id the volume was first read on, as the OS gave it: what
+    // diagnostics show and stored rates are keyed by. `None` when the OS
+    // gave none.
     pub device: Option<u64>,
     // The mount path or drive root shown to the user.
     pub label: String,
@@ -407,16 +411,24 @@ impl WriterCounts {
 impl std::fmt::Debug for Volume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Volume")
-            .field("device", &self.device)
+            .field("disk", &self.disk)
             .field("label", &self.label)
             .finish_non_exhaustive()
     }
 }
 
 impl Volume {
+    // The volume of device `device` off any Docker Desktop share.
     pub fn new(device: Option<u64>, label: String) -> Self {
+        Self::of(device.map(super::Place::on_device).as_ref(), label)
+    }
+
+    // The volume of the disk `place` lies on; `None` when its device could
+    // not be read.
+    pub(crate) fn of(place: Option<&super::Place>, label: String) -> Self {
         Self {
-            device,
+            disk: place.map(|place| place.disk.clone()),
+            device: place.map(|place| place.device),
             label,
             written_bytes: AtomicU64::new(0),
             write_nanos: AtomicU64::new(0),

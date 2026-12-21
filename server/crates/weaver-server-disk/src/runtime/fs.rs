@@ -720,7 +720,7 @@ fn rename_equivalent_path(_src: &Path, _dst: &Path) -> io::Result<()> {
 }
 
 // Devices a test gives the directories it makes, so one machine's disk
-// reads as several: a path reads as the device of the longest directory it
+// reads as several: a path reads as the place of the longest directory it
 // lies under. Each test names only its own temporary directories, so tests
 // running together never read each other's.
 #[cfg(any(test, feature = "test-support"))]
@@ -728,10 +728,18 @@ pub mod test_devices {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
-    static DEVICES: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
+    use crate::operations::disk::Place;
 
+    static DEVICES: Mutex<Vec<(PathBuf, Place)>> = Mutex::new(Vec::new());
+
+    // `dir` reads as device `device`, off any Docker Desktop share.
     pub fn assign(dir: &Path, device: u64) {
-        DEVICES.lock().unwrap().push((dir.to_path_buf(), device));
+        assign_place(dir, Place::on_device(device));
+    }
+
+    // `dir` reads as `place`: a disk behind a Docker Desktop share, say.
+    pub fn assign_place(dir: &Path, place: Place) {
+        DEVICES.lock().unwrap().push((dir.to_path_buf(), place));
     }
 
     // Directories whose device reads are held: each read announces itself
@@ -789,7 +797,7 @@ pub mod test_devices {
             .any(|dir| path.starts_with(dir))
     }
 
-    pub(crate) fn of(path: &Path) -> Option<u64> {
+    pub(crate) fn of(path: &Path) -> Option<Place> {
         let held = HELD
             .lock()
             .unwrap()
@@ -807,7 +815,7 @@ pub mod test_devices {
             .iter()
             .filter(|(dir, _)| path.starts_with(dir))
             .max_by_key(|(dir, _)| dir.components().count())
-            .map(|(_, device)| *device)
+            .map(|(_, place)| place.clone())
     }
 }
 
