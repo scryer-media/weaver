@@ -551,7 +551,45 @@ impl LookupCause for HopFault {
             Self::DialShared(error) => error.lookup_failure(),
             Self::Io(error) => error.lookup_failure(),
             Self::DestinationTimedOut(_) | Self::Unanswered { .. } => LookupFailure::TimedOut,
-            _ => LookupFailure::Other,
+            Self::Said(_)
+            | Self::SocketSetup { .. }
+            | Self::ProxyUnreachable { .. }
+            | Self::HopBefore { .. }
+            | Self::MayNotBlock
+            | Self::Rejected { .. }
+            | Self::DnsInvalid
+            | Self::DnsUnresolved
+            | Self::DnsNotValidated
+            | Self::NoDnsServers
+            | Self::CannotResolve(_)
+            | Self::CannotAccept(_)
+            | Self::CannotCarryDatagrams(_)
+            | Self::Revoked
+            | Self::TrustRejected
+            | Self::BridgeCredentials
+            | Self::BridgeBind
+            | Self::BridgeConfigure
+            | Self::BridgeAddress
+            | Self::StageSaid(_)
+            | Self::EndpointHandedOn { .. }
+            | Self::I2pBridgeUnreachable { .. }
+            | Self::I2pSessionCreating { .. }
+            | Self::I2pSessionFailed { .. }
+            | Self::I2pSessionNotUp { .. }
+            | Self::I2pSessionShutDown { .. }
+            | Self::I2pRetryLater { .. }
+            | Self::I2pNoDatagrams
+            | Self::I2pBuiltIn(_)
+            | Self::I2pOption { .. }
+            | Self::Random
+            | Self::PoolBlocked
+            | Self::TrustUnavailable
+            | Self::TrustNotPersisted
+            | Self::StarterSourceUnavailable
+            | Self::RouterListenerUnavailable
+            | Self::DestinationNotAllowed { .. }
+            | Self::PortInUse(_)
+            | Self::Above(_) => LookupFailure::Other,
         }
     }
 }
@@ -568,7 +606,13 @@ impl LookupCause for TunnelError {
                     .map_or(LookupFailure::Other, LookupCause::lookup_failure),
                 WireGuardCause::Carrier(beneath)
                 | WireGuardCause::EndpointUnresolvedBeneath(beneath) => beneath.lookup_failure(),
-                _ => LookupFailure::Other,
+                WireGuardCause::NoHandshake { .. }
+                | WireGuardCause::PeerSilent { .. }
+                | WireGuardCause::StillComingUp
+                | WireGuardCause::StackStopped
+                | WireGuardCause::NoResolver
+                | WireGuardCause::Bind(_)
+                | WireGuardCause::BindAbandoned => LookupFailure::Other,
             },
             Self::Connect { cause, .. } => match cause {
                 ConnectCause::HandshakeTimedOut
@@ -577,7 +621,7 @@ impl LookupCause for TunnelError {
                     ..
                 } => LookupFailure::TimedOut,
                 ConnectCause::Beneath(beneath) => beneath.lookup_failure(),
-                _ => LookupFailure::Other,
+                ConnectCause::Io { .. } | ConnectCause::Session(_) => LookupFailure::Other,
             },
             Self::Http3Connect {
                 cause:
