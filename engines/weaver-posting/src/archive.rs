@@ -11,14 +11,19 @@
 // already compressed; otherwise LZMA2 at level 3. The archive is laid out
 // with the stored folders first, from byte 32, then the LZMA2 folders from
 // `coded_at`, then the end header, stored. Empty files and folders are
-// entries with no stream. Every folder's AES IV, when there is one, is
-// derived from one seed per job, so a resumed run writes the bytes already
-// posted.
+// entries with no stream.
+//
+// An encrypted archive puts AES-256 first in every folder's coder chain and
+// encrypts the end header with it, so the member names are hidden too. Each
+// stored folder then takes its size rounded up to 16 bytes. The salt and
+// every folder's IV are derived from the job's seed, so a resumed run writes
+// the bytes already posted; the password is the run's, never the plan's.
 
 use std::fs::File;
 use std::io::Read;
 
-use sevenz_turbo::encoder_options::{EncoderOptions, Lzma2Options};
+use sevenz_turbo::Password;
+use sevenz_turbo::encoder_options::{AesEncoderOptions, EncoderOptions, Lzma2Options};
 use sevenz_turbo::{
     ArchiveEntry, BlockRecord, EncoderConfiguration, EncoderMethod, StoredProgress, StreamedBlock,
     WriterCheckpoint,
@@ -38,7 +43,32 @@ pub struct SevenZSettings {
     // Members the sniff does not find compressed are coded with LZMA2;
     // otherwise every member is stored.
     pub compress: bool,
+    // Every folder and the end header are encrypted with the run's password.
+    pub encrypt: bool,
 }
+
+// The password an encrypted archive is written under, and whether the NZB
+// names it. Given to each run; never part of the plan.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ArchivePassword {
+    pub text: String,
+    pub in_nzb: bool,
+}
+
+impl std::fmt::Debug for ArchivePassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArchivePassword")
+            .field("in_nzb", &self.in_nzb)
+            .finish_non_exhaustive()
+    }
+}
+
+// An AES block: what an encrypted stored folder's size is rounded up to.
+const AES_BLOCK: u64 = 16;
+// An encrypted folder's AES coder record (salt, IV, sizes), and the end
+// header's padding with its own encoded-header record.
+const AES_PER_FOLDER: u64 = 64;
+const AES_HEADER_BYTES: u64 = 128;
 
 // What is posted: the inputs as they are, or one 7z archive of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,21 +128,48 @@ pub(crate) fn cores() -> usize {
 }
 
 // The coder chain of a compressed member.
-pub(crate) fn lzma2_methods(plan: Lzma2Plan) -> Vec<EncoderConfiguration> {
+pub(crate) fn lzma2_methods(
+    plan: Lzma2Plan,
+    aes: Option<&AesEncoderOptions>,
+) -> Vec<EncoderConfiguration> {
     let options = if plan.threads > 1 {
         Lzma2Options::from_level_mt(LZMA2_LEVEL, plan.threads, plan.block)
     } else {
         Lzma2Options::from_level(LZMA2_LEVEL)
     };
-    vec![
+    with_aes(
+        aes,
         EncoderConfiguration::new(EncoderMethod::LZMA2)
             .with_options(EncoderOptions::Lzma2(options)),
-    ]
+    )
 }
 
 // The coder chain of a stored member.
-pub(crate) fn stored_methods() -> Vec<EncoderConfiguration> {
-    vec![EncoderConfiguration::new(EncoderMethod::COPY)]
+pub(crate) fn stored_methods(aes: Option<&AesEncoderOptions>) -> Vec<EncoderConfiguration> {
+    with_aes(aes, EncoderConfiguration::new(EncoderMethod::COPY))
+}
+
+// AES, when the archive is encrypted, ahead of `coder`.
+fn with_aes(
+    aes: Option<&AesEncoderOptions>,
+    coder: EncoderConfiguration,
+) -> Vec<EncoderConfiguration> {
+    match aes {
+        Some(aes) => vec![EncoderConfiguration::from(aes.clone()), coder],
+        None => vec![coder],
+    }
+}
+
+// The AES coder of an archive under `password`: its salt from the archive's
+// seed, its IVs left to the writer's IV seed, the key at 7-Zip's work factor.
+// One `Password` for the whole run, so its key is derived once.
+pub(crate) fn aes_options(archive: &PlannedArchive, password: &str) -> AesEncoderOptions {
+    AesEncoderOptions {
+        password: Password::from(password),
+        iv: [0; 16],
+        salt: archive.salt,
+        num_cycles_power: AesEncoderOptions::DEFAULT_NUM_CYCLES_POWER,
+    }
 }
 
 // The bytes the LZMA2 coder holds for its largest member on this machine:
@@ -141,6 +198,9 @@ pub struct PlannedArchive {
     pub stored: Vec<bool>,
     // The seed every AES IV of the archive is derived from.
     pub iv_seed: [u8; 32],
+    // Encrypted with AES-256 under the run's password, and the key's salt.
+    pub encrypted: bool,
+    pub salt: [u8; 16],
     // Where the first LZMA2 folder starts: past the start header and every
     // stored folder.
     pub coded_at: u64,
@@ -161,14 +221,31 @@ pub(crate) fn iv_seed(seed: &JobSeed) -> [u8; 32] {
     blake3::derive_key("weaver posting 7z folder IV seed", &seed.0)
 }
 
+// The salt an archive's key is derived with, from the job's seed.
+pub(crate) fn aes_salt(seed: &JobSeed) -> [u8; 16] {
+    let key = blake3::derive_key("weaver posting 7z AES salt", &seed.0);
+    let mut salt = [0; 16];
+    salt.copy_from_slice(&key[..16]);
+    salt
+}
+
+// The bytes a stored folder of `size` takes.
+fn stored_bytes(size: u64, encrypted: bool) -> u64 {
+    if encrypted {
+        size.saturating_add(AES_BLOCK - 1) / AES_BLOCK * AES_BLOCK
+    } else {
+        size
+    }
+}
+
 // Where the LZMA2 folders start, after the stored ones.
-pub(crate) fn coded_at(files: &[WalkedFile], stored: &[bool]) -> u64 {
+pub(crate) fn coded_at(files: &[WalkedFile], stored: &[bool], encrypted: bool) -> u64 {
     files
         .iter()
         .zip(stored)
         .filter(|(_, stored)| **stored)
         .fold(SIGNATURE_BYTES, |at, (file, _)| {
-            at.saturating_add(file.size)
+            at.saturating_add(stored_bytes(file.size, encrypted))
         })
 }
 
@@ -202,21 +279,25 @@ pub(crate) fn planned_archive(
     inputs: ArchiveInputs<'_>,
     stored: Vec<bool>,
     seed: &JobSeed,
+    encrypted: bool,
 ) -> PlannedArchive {
-    let estimate_bytes = archive_estimate(inputs, &stored);
+    let estimate_bytes = archive_estimate(inputs, &stored, encrypted);
     PlannedArchive {
         name: archive_name(name),
-        coded_at: coded_at(inputs.files, &stored),
+        coded_at: coded_at(inputs.files, &stored, encrypted),
         stored,
         iv_seed: iv_seed(seed),
+        encrypted,
+        salt: aes_salt(seed),
         estimate_bytes,
     }
 }
 
 // The most bytes the archive of these entries can take: its payload and its
 // header, a compressed member booked as if nothing compressed, with room for
-// the framing LZMA2 adds to bytes it cannot shrink.
-pub fn archive_estimate(inputs: ArchiveInputs<'_>, stored: &[bool]) -> u64 {
+// the framing LZMA2 adds to bytes it cannot shrink, and, encrypted, each
+// folder's AES padding and record and the end header's.
+pub fn archive_estimate(inputs: ArchiveInputs<'_>, stored: &[bool], encrypted: bool) -> u64 {
     let ArchiveInputs {
         files,
         empty_files,
@@ -240,7 +321,12 @@ pub fn archive_estimate(inputs: ArchiveInputs<'_>, stored: &[bool]) -> u64 {
             (bytes + file.size, count + 1)
         });
     let framing = coded / FRAMING_SHARE + folders * FRAMING_PER_FOLDER;
-    SIGNATURE_BYTES + HEADER_BYTES + entries * HEADER_PER_ENTRY + names + payload + framing
+    let aes = if encrypted {
+        files.len() as u64 * (AES_BLOCK + AES_PER_FOLDER) + AES_HEADER_BYTES
+    } else {
+        0
+    };
+    SIGNATURE_BYTES + HEADER_BYTES + entries * HEADER_PER_ENTRY + names + payload + framing + aes
 }
 
 #[derive(Debug, Error)]

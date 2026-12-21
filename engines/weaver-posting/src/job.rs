@@ -25,7 +25,10 @@ use par2_rs::ProgressCallback;
 use thiserror::Error;
 
 pub use crate::archive::PlannedArchive;
-use crate::archive::{ArchiveError, ArchiveInputs, Packaging, member_decisions, planned_archive};
+use crate::archive::{
+    ArchiveError, ArchiveInputs, ArchivePassword, Packaging, aes_options, member_decisions,
+    planned_archive,
+};
 use crate::buffer::PostingBuffer;
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
@@ -502,6 +505,9 @@ pub enum JobError {
     Post(PostJobError),
     #[error("cancelled")]
     Cancelled,
+    // The plan's archive is encrypted, and the run was given no password.
+    #[error("the archive is encrypted and the run has no password")]
+    PasswordMissing,
 }
 
 // Walk `inputs` (files and folders inside `base`) and size the job. In 7z
@@ -540,6 +546,7 @@ pub fn plan_job(
                 },
                 stored,
                 &settings.identity.seed,
+                sevenz.encrypt,
             );
             let (par2, par3) = recovery_shapes(&[archive.estimate_bytes], &settings)?;
             (Some(archive), par2, par3, renames)
@@ -632,6 +639,9 @@ pub struct RunOptions {
     // See `PostResume`.
     pub checkpoint_window: u32,
     pub checkpoint_interval: Duration,
+    // The password an encrypted archive is written under. A plan whose
+    // archive is encrypted does not run without one.
+    pub archive_password: Option<ArchivePassword>,
 }
 
 impl RunOptions {
@@ -645,6 +655,7 @@ impl RunOptions {
             resume_sink: None,
             checkpoint_window: DEFAULT_CHECKPOINT_WINDOW,
             checkpoint_interval: DEFAULT_CHECKPOINT_INTERVAL,
+            archive_password: None,
         }
     }
 }
@@ -781,7 +792,27 @@ fn run_staged<L: PostingLanes, C: Clock>(
 ) -> Result<PostedJob, JobError> {
     let prior = options.resume_from.as_ref();
     let sets = recovery_sets(plan);
-    let job = post_job(plan, &sets, staging.dir());
+    // An encrypted archive's coder, made once for the run so its key is
+    // derived once; the NZB names the password only when asked to.
+    let password = match &plan.archive {
+        Some(archive) if archive.encrypted => Some(
+            options
+                .archive_password
+                .as_ref()
+                .ok_or(JobError::PasswordMissing)?,
+        ),
+        _ => None,
+    };
+    let aes = plan
+        .archive
+        .as_ref()
+        .zip(password)
+        .map(|(archive, password)| aes_options(archive, &password.text));
+    let aes = aes.as_ref();
+    let mut job = post_job(plan, &sets, staging.dir());
+    job.nzb_password = password
+        .filter(|password| password.in_nzb)
+        .map(|password| password.text.clone());
     let payload_files = match &plan.archive {
         Some(_) => 1,
         None => plan.files.len(),
@@ -813,6 +844,7 @@ fn run_staged<L: PostingLanes, C: Clock>(
                     interval: options.checkpoint_interval,
                     progress: options.archive_progress.clone(),
                     written: archive_file,
+                    aes,
                 },
             )
         })),
@@ -1195,6 +1227,7 @@ fn post_job(plan: &JobPlan, sets: &[RecoverySet], staging: &Path) -> PostJob {
         check: settings.check,
         check_delay: settings.check_delay,
         limits: settings.limits,
+        nzb_password: None,
     }
 }
 

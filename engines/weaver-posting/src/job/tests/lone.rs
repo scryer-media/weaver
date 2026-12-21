@@ -108,7 +108,10 @@ fn a_lone_file_below_the_base_feeds_par3_and_sevenz_from_its_path() {
     let mut par3 = settings(Obfuscation::None);
     par3.recovery = Recovery::Par2AndPar3;
     let mut sevenz = settings(Obfuscation::None);
-    sevenz.packaging = Packaging::SevenZ(SevenZSettings { compress: true });
+    sevenz.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: true,
+        encrypt: false,
+    });
     for settings in [par3, sevenz] {
         let root = dir("tree");
         let (plan, direct) = plans(&root.0, "sub", "sub/big.bin", settings);

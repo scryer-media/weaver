@@ -316,6 +316,7 @@ fn a_sevenz_plan_keeps_its_par3_geometry() {
         },
         vec![true, true],
         &plan.settings.identity.seed,
+        false,
     );
     plan.settings.recovery = Recovery::Par3;
     plan.par2 = None;
@@ -335,7 +336,10 @@ fn a_sevenz_plan_keeps_its_par3_geometry() {
 // its second stored; without, both stored.
 fn sevenz_plan(compress: bool) -> JobPlan {
     let mut plan = plan();
-    plan.settings.packaging = Packaging::SevenZ(SevenZSettings { compress });
+    plan.settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress,
+        encrypt: false,
+    });
     let stored = vec![!compress, true];
     plan.archive = Some(planned_archive(
         &plan.name,
@@ -346,6 +350,7 @@ fn sevenz_plan(compress: bool) -> JobPlan {
         },
         stored,
         &plan.settings.identity.seed,
+        false,
     ));
     plan
 }
@@ -363,6 +368,31 @@ fn a_sevenz_plan_decodes_to_itself() {
     }
 }
 
+// An encrypted archive's plan keeps that it is, its padded offsets and its
+// salt.
+#[test]
+fn an_encrypted_sevenz_plan_decodes_to_itself() {
+    let mut plan = sevenz_plan(false);
+    plan.settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: true,
+    });
+    plan.archive = Some(planned_archive(
+        &plan.name,
+        ArchiveInputs {
+            files: &plan.files,
+            empty_files: &plan.empty_files,
+            empty_dirs: &plan.empty_dirs,
+        },
+        vec![true, true],
+        &plan.settings.identity.seed,
+        true,
+    ));
+    let decoded = decode(&plan).unwrap();
+    assert!(decoded.archive.as_ref().unwrap().encrypted);
+    assert_eq!(decoded, plan);
+}
+
 // Member decisions the plan could not have made are refused: not one per
 // file, a compressed member without Compress, the LZMA2 folders placed
 // anywhere but past the stored ones, and an archive in direct mode.
@@ -375,7 +405,10 @@ fn a_sevenz_plan_no_plan_could_make_is_refused() {
         Err(ResumeError::Value("an archive's member decisions"))
     );
     let mut compressed = sevenz_plan(true);
-    compressed.settings.packaging = Packaging::SevenZ(SevenZSettings { compress: false });
+    compressed.settings.packaging = Packaging::SevenZ(SevenZSettings {
+        compress: false,
+        encrypt: false,
+    });
     assert_eq!(
         decode(&compressed),
         Err(ResumeError::Value(
@@ -403,7 +436,7 @@ fn archive_checkpoint() -> ArchiveCheckpoint {
     let mut entry = ArchiveEntry::new_file("set/a b.bin");
     entry.size = data.len() as u64;
     let block = stream_block(
-        std::sync::Arc::new(lzma2_methods(lzma2_plan(data.len() as u64, 1))),
+        std::sync::Arc::new(lzma2_methods(lzma2_plan(data.len() as u64, 1), None)),
         vec![entry],
         vec![SourceReader::new(&data[..])],
         BlockIv::Seeded {
@@ -415,7 +448,7 @@ fn archive_checkpoint() -> ArchiveCheckpoint {
     .unwrap();
     let (record, entries) = block.into_parts();
     let mut writer = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
-    writer.set_content_methods(stored_methods());
+    writer.set_content_methods(stored_methods(None));
     let mut stored = ArchiveEntry::new_file("set/ünï.bin");
     stored.size = 1;
     writer.start_stored_entry(stored).unwrap();
@@ -481,15 +514,15 @@ fn an_older_newer_or_unknown_version_is_refused() {
     let plan = plan();
     let mut plan_bytes = encode_plan(&plan).unwrap();
     let mut checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(plan_bytes[4..6], 6u16.to_le_bytes());
+    assert_eq!(plan_bytes[4..6], 7u16.to_le_bytes());
     assert_eq!(checkpoint_bytes[4..6], 4u16.to_le_bytes());
     // A plan of format 2, saved before PAR3 had a shape of its own, is
     // refused rather than read under the new shape. Format 3 is read (see
     // `a_format_3_plan_reads_each_file_from_its_name`), and so is format 4
     // (see `a_format_4_plan_loads_with_no_renames`).
-    for found in [0u16, 1, 2, 7] {
+    for found in [0u16, 1, 2, 8] {
         plan_bytes[4..6].copy_from_slice(&found.to_le_bytes());
-        let refused = ResumeError::Version { found, expected: 6 };
+        let refused = ResumeError::Version { found, expected: 7 };
         assert_eq!(decode_plan(&plan_bytes).unwrap_err(), refused);
     }
     // A checkpoint of an earlier format, saved before a PAR2 index file

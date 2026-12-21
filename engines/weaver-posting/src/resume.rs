@@ -71,9 +71,11 @@ const CHECKPOINT_MAGIC: &[u8; 4] = b"WPJC";
 // root its input was picked from, and a posted name.
 // 6: the settings save the recovery percentage. An older plan reads as the
 // default; its recovery shapes are saved, so the plan posts as made.
-pub const PLAN_FORMAT_VERSION: u16 = 6;
+// 7: a 7z packaging saves whether the archive is encrypted. An older plan's
+// archive is not.
+pub const PLAN_FORMAT_VERSION: u16 = 7;
 // The plan formats a saved plan is read in.
-pub const PLAN_FORMATS_READ: [u16; 4] = [3, 4, 5, PLAN_FORMAT_VERSION];
+pub const PLAN_FORMATS_READ: [u16; 5] = [3, 4, 5, 6, PLAN_FORMAT_VERSION];
 // Checkpoint 3: each file lists, by the server that accepted them, the
 // parts that still owe a check.
 // 4: a PAR2 set's index file saves the pin of the BLAKE3 index packet the set
@@ -620,7 +622,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
                     "a compressed member in a stored archive",
                 ));
             }
-            if at != coded_at(&files, &stored) {
+            if at != coded_at(&files, &stored, sevenz.encrypt) {
                 return Err(ResumeError::Value("where an archive's LZMA2 folders start"));
             }
             Some(planned_archive(
@@ -632,6 +634,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
                 },
                 stored,
                 &settings.identity.seed,
+                sevenz.encrypt,
             ))
         }
         _ => return Err(ResumeError::Value("an archive the packaging does not make")),
@@ -756,9 +759,10 @@ fn write_settings(out: &mut Writer, settings: &JobSettings) {
     out.u8(u8::from(settings.keep_staging));
     match settings.packaging {
         Packaging::Direct => out.u8(0),
-        Packaging::SevenZ(SevenZSettings { compress }) => {
+        Packaging::SevenZ(SevenZSettings { compress, encrypt }) => {
             out.u8(1);
             out.u8(u8::from(compress));
+            out.u8(u8::from(encrypt));
         }
     }
 }
@@ -806,6 +810,7 @@ fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, Re
         0 => Packaging::Direct,
         1 => Packaging::SevenZ(SevenZSettings {
             compress: input.flag()?,
+            encrypt: version >= 7 && input.flag()?,
         }),
         _ => return Err(ResumeError::Value("a packaging")),
     };
