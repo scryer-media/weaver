@@ -3562,21 +3562,26 @@ jobs:
   generate-container-provenance:
     name: generate-container-provenance
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
+    runs-on: ubuntu-26.04
     needs: [verify-release-tag, docker-publish]
     permissions:
-      actions: read
+      attestations: write
       contents: read
       id-token: write
       packages: write
-    # The prebuilt SLSA builder loader requires a refs/tags/vX.Y.Z workflow ref;
-    # a commit-SHA pin makes the generator fail with "Invalid ref". Do not re-pin.
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3.yml@v2.1.0
-    with:
-      image: ghcr.io/${{ github.repository_owner }}/weaver
-      digest: ${{ needs.docker-publish.outputs.image_digest }}
-      registry-username: ${{ github.actor }}
-    secrets:
-      registry-password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Attest the image's build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/weaver
+          subject-digest: ${{ needs.docker-publish.outputs.image_digest }}
+          push-to-registry: true
 
   verify-container-release:
     name: verify-container-release
@@ -3584,9 +3589,16 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [verify-release-tag, docker-publish, generate-container-provenance]
     permissions:
+      attestations: read
       id-token: write
       packages: read
     steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install Cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Verify production image signature, provenance, and SBOM
@@ -3594,19 +3606,20 @@ jobs:
           IMAGE: ghcr.io/${{ github.repository_owner }}/weaver
           DIGEST: ${{ needs.docker-publish.outputs.image_digest }}
           SIGNATURE_IDENTITY: ^https://github.com/${{ github.repository }}/.github/workflows/deploy.yml@refs/tags/weaver-v.*$
-          PROVENANCE_IDENTITY: ^https://github.com/slsa-framework/slsa-github-generator/.github/workflows/generator_container_slsa3\.yml@refs/tags/v2\.1\.0$
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           cosign verify \
             --certificate-identity-regexp "$SIGNATURE_IDENTITY" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "$IMAGE@$DIGEST" > /tmp/cosign-signature.json
-          cosign verify-attestation \
-            --new-bundle-format=false \
-            --type slsaprovenance02 \
-            --certificate-identity-regexp "$PROVENANCE_IDENTITY" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-            "$IMAGE@$DIGEST" > /tmp/slsa-provenance.json
+          gh attestation verify "oci://$IMAGE@$DIGEST" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/deploy.yml" \
+            --source-ref "$RELEASE_REF" \
+            --predicate-type https://slsa.dev/provenance/v1 \
+            --format json > /tmp/slsa-provenance.json
           test -s /tmp/cosign-signature.json
           test -s /tmp/slsa-provenance.json
           index="$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST")"
@@ -3655,7 +3668,6 @@ jobs:
       - windows-release-validation
       - rust-package-android
       - prepare-release-provenance
-      - generate-release-provenance
       - verify-container-release
     permissions:
       attestations: write
@@ -3687,8 +3699,6 @@ jobs:
           key-prefix: weaver/trusted-release/v1/ubuntu-26.04/rust-1.100.1/x86_64-unknown-linux-gnu/
       - name: Install Cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      - name: Install SLSA verifier
-        uses: slsa-framework/slsa-verifier/actions/installer@ea584f4502babc6f60d9bc799dbbb13c1caa9ee6 # v2.7.1
       # Merge every run-scoped release artifact into one flat directory, the
       # same hand-off scryer's release job uses. Each of those artifacts is
       # uploaded with a flat root (packages, winget manifests, provenance
@@ -3700,13 +3710,9 @@ jobs:
           pattern: weaver-*-${{ github.run_id }}
           path: artifacts
           merge-multiple: true
-      - name: Download signed SLSA provenance
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: weaver-provenance.intoto.jsonl
-          path: artifacts
       - name: Verify release provenance and sign checksums
         env:
+          GH_TOKEN: ${{ github.token }}
           IDENTITY: ^https://github.com/${{ github.repository }}/.github/workflows/deploy.yml@refs/tags/weaver-v.*$
           RELEASE_TAG: ${{ needs.verify-release-tag.outputs.release_tag }}
         run: |
@@ -3719,10 +3725,12 @@ jobs:
             exit 1
           fi
           for asset in "${release_assets[@]}"; do
-            slsa-verifier verify-artifact "artifacts/${asset}" \
-              --provenance-path artifacts/weaver-provenance.intoto.jsonl \
-              --source-uri "github.com/${GITHUB_REPOSITORY}" \
-              --source-tag "$RELEASE_TAG"
+            gh attestation verify "artifacts/${asset}" \
+              --bundle artifacts/weaver-provenance.sigstore.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/deploy.yml" \
+              --source-ref "refs/tags/$RELEASE_TAG" \
+              --predicate-type https://slsa.dev/provenance/v1 > /dev/null
           done
           (
             cd artifacts
@@ -3814,7 +3822,7 @@ jobs:
             artifacts/weaver-upgrade-manifest.v2.json.sigstore.json \
             artifacts/weaver-checksums.txt \
             artifacts/weaver-checksums.txt.sigstore.json \
-            artifacts/weaver-provenance.intoto.jsonl
+            artifacts/weaver-provenance.sigstore.json
       - name: Update Homebrew tap
         env:
           VERSION: ${{ needs.verify-release-tag.outputs.version }}
@@ -4271,9 +4279,9 @@ jobs:
       - winget-prep
     permissions:
       actions: read
+      attestations: write
       contents: read
-    outputs:
-      base64_subjects: ${{ steps.subjects.outputs.base64_subjects }}
+      id-token: write
     steps:
       - name: Download release assets and WinGet package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -4337,6 +4345,15 @@ jobs:
           # 13 archives + 2 msi + 2 dmg + 1 apk + 2 darwin bundle SBOMs + 13 archive SBOMs.
           test "$(wc -l < slsa-subjects.txt)" -eq 33
           cp slsa-subjects.txt release-inputs/
+      - name: Attest the release assets' build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: slsa-subjects.txt
+      - name: Keep the provenance bundle with the release inputs
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" release-inputs/weaver-provenance.sigstore.json
       # Upload a single directory so the artifact root is flat, like every
       # other release artifact: a multi-path upload keys off the workspace
       # root and nests release-inputs/ one level deep, which hides the SBOMs
@@ -4350,21 +4367,4 @@ jobs:
           path: release-inputs/
           if-no-files-found: error
           retention-days: 14
-      - name: Encode SLSA subjects
-        id: subjects
-        shell: bash
-        run: echo "base64_subjects=$(base64 < slsa-subjects.txt | tr -d '\n')" >> "$GITHUB_OUTPUT"
 
-  generate-release-provenance:
-    name: generate-release-provenance
-    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') }}
-    needs: [prepare-release-provenance]
-    permissions:
-      actions: read
-      contents: write
-      id-token: write
-    # The prebuilt SLSA builder loader requires a refs/tags/vX.Y.Z workflow ref.
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
-    with:
-      base64-subjects: ${{ needs.prepare-release-provenance.outputs.base64_subjects }}
-      provenance-name: weaver-provenance.intoto.jsonl
