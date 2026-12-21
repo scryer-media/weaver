@@ -1749,18 +1749,6 @@ struct StackedKeys {
 }
 
 impl StackedKeys {
-    // The fixed test keys, shared by every test that takes them.
-    fn shared() -> Self {
-        use weaver_tunnel::test_support::{
-            test_client_private_key, test_key, test_peer_private_key,
-        };
-        Self {
-            client: test_client_private_key(),
-            near: test_peer_private_key(),
-            far: test_key(31),
-        }
-    }
-
     // Keys no other test holds. A WireGuard session claims its key pair for
     // the whole process, and a probe is lent the tunnel of a session that
     // holds its pair: a test on keys of its own is never lent another test's
@@ -1787,16 +1775,8 @@ impl StackedKeys {
     }
 }
 
-// Two peers, the far one reachable only through the near one, which also
-// resolves `far.vpn.test` to it.
-async fn stacked_peers() -> (
-    weaver_tunnel::test_support::WireGuardTestPeer,
-    weaver_tunnel::test_support::WireGuardTestPeer,
-) {
-    stacked_peers_keyed(&StackedKeys::shared()).await
-}
-
-// `stacked_peers` on `keys`.
+// Two peers on `keys`, the far one reachable only through the near one,
+// which also resolves `far.vpn.test` to it.
 async fn stacked_peers_keyed(
     keys: &StackedKeys,
 ) -> (
@@ -1901,7 +1881,8 @@ async fn fetch_through(stage: &Arc<dyn Dialer>) -> Result<String, DialError> {
 // that session; ending the draft must leave it running for the live route.
 #[tokio::test]
 async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_running() {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let runtime = NetworkRuntime::new(
         Database::open_in_memory().unwrap(),
         tokio::runtime::Handle::current(),
@@ -1912,11 +1893,16 @@ async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_runni
     config.consumers.insert(consumer.key());
     config.profiles.insert(
         1,
-        wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
+        keys.as_client(wireguard_profile(
+            1,
+            &near,
+            "127.0.0.1".into(),
+            near.endpoint().port(),
+        )),
     );
     config.profiles.insert(
         2,
-        wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT),
+        keys.as_client(wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT)),
     );
     config
         .policies
@@ -2175,7 +2161,8 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         ("far.vpn.test".to_string(), 1420, 1280, 1280),
         (TEST_PEER_ADDRESS.to_string(), 1420, 1420, 1360),
     ] {
-        let (near, far) = stacked_peers().await;
+        let keys = StackedKeys::own();
+        let (near, far) = stacked_peers_keyed(&keys).await;
         let runtime = NetworkRuntime::new(
             Database::open_in_memory().unwrap(),
             tokio::runtime::Handle::current(),
@@ -2187,11 +2174,17 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         config.consumers.insert(direct.key());
         config.profiles.insert(
             1,
-            wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
+            keys.as_client(wireguard_profile(
+                1,
+                &near,
+                "127.0.0.1".into(),
+                near.endpoint().port(),
+            )),
         );
-        config
-            .profiles
-            .insert(2, wireguard_profile(2, &far, upper_host.clone(), FAR_PORT));
+        config.profiles.insert(
+            2,
+            keys.as_client(wireguard_profile(2, &far, upper_host.clone(), FAR_PORT)),
+        );
         assert_eq!(config.profiles[&1].mtu, 1280);
         config.profiles.get_mut(&1).unwrap().mtu = lower_mtu;
         config.profiles.get_mut(&2).unwrap().mtu = upper_mtu;

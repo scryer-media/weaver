@@ -823,10 +823,21 @@ async fn an_ssh_test_without_a_target_says_how_its_endpoint_was_resolved() {
 
 #[tokio::test]
 async fn a_test_through_a_route_that_cannot_carry_its_proxy_is_refused() {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let mut profiles = vec![
-        wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
-        wireguard_profile(2, &far, "127.0.0.1".into(), far.endpoint().port()),
+        keys.as_client(wireguard_profile(
+            1,
+            &near,
+            "127.0.0.1".into(),
+            near.endpoint().port(),
+        )),
+        keys.as_client(wireguard_profile(
+            2,
+            &far,
+            "127.0.0.1".into(),
+            far.endpoint().port(),
+        )),
     ];
     profiles.extend((3..=6).chain(10..=26).map(|id| socks(id, 1080)));
     let pool = ProxyPool {
@@ -1400,11 +1411,22 @@ async fn a_test_on_a_proxy_name_profile_is_refused_as_its_save_is() {
 // holds it on, when the servers are asked through the first path's proxies.
 #[tokio::test]
 async fn a_dns_server_test_is_refused_where_its_route_could_not_be_saved() {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let runtime = runtime_with(
         vec![
-            wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
-            wireguard_profile(2, &far, "127.0.0.1".into(), far.endpoint().port()),
+            keys.as_client(wireguard_profile(
+                1,
+                &near,
+                "127.0.0.1".into(),
+                near.endpoint().port(),
+            )),
+            keys.as_client(wireguard_profile(
+                2,
+                &far,
+                "127.0.0.1".into(),
+                far.endpoint().port(),
+            )),
         ],
         vec![],
         vec![(Consumer::Server(1), wireguard_ladder(Rung::Proxy { id: 2 }))],
