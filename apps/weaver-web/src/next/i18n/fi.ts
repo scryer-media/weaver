@@ -3030,6 +3030,8 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} vertainen",
   "next.torrent.peerCount.other": "{{count}} vertaista",
   "next.torrent.ban": "Estä",
+  "next.torrent.addPeers": "Lisää vertaisia",
+  "next.torrent.peerAddresses": "Vertaisten osoitteet",
   "next.torrent.peerClient": "Asiakasohjelma",
   "next.torrent.peerConnection": "Yhteys",
   "next.torrent.priority.IGNORED": "Ohitettu",

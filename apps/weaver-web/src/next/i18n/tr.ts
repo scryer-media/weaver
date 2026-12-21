@@ -2984,6 +2984,8 @@ export const nextTr: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} eş",
   "next.torrent.peerCount.other": "{{count}} eş",
   "next.torrent.ban": "Yasakla",
+  "next.torrent.addPeers": "Eş ekle",
+  "next.torrent.peerAddresses": "Eş adresleri",
   "next.torrent.peerClient": "İstemci",
   "next.torrent.peerConnection": "Bağlantı",
   "next.torrent.priority.IGNORED": "Yok sayıldı",

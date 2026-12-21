@@ -81,3 +81,46 @@ pub async fn make_category(
     config.write().await.categories.push(made.clone());
     Ok(Made::New(made))
 }
+
+/// Removes each category of `ids`, with its torrent route: the GraphQL
+/// `removeCategory` and the qBittorrent facade's `removeCategories` remove
+/// one here. The rows go in one write through the writer gate, off the
+/// async runtime; the settings drop them once they are written. Returns
+/// the ids that were there; an id not there is left out.
+pub async fn remove_categories(
+    _held: &CategoryWrites,
+    config: &SharedConfig,
+    db: &Database,
+    ids: &[u32],
+) -> Result<Vec<u32>, StateError> {
+    let there: Vec<u32> = {
+        let config = config.read().await;
+        let known: std::collections::HashSet<u32> = config
+            .categories
+            .iter()
+            .map(|category| category.id)
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        ids.iter()
+            .copied()
+            .filter(|id| known.contains(id) && seen.insert(*id))
+            .collect()
+    };
+    if there.is_empty() {
+        return Ok(there);
+    }
+    let db = db.clone();
+    let gone = there.clone();
+    tokio::task::spawn_blocking(move || db.delete_categories(&gone))
+        .await
+        .map_err(|error| {
+            StateError::Database(format!("removing categories ended early: {error}"))
+        })??;
+    let removed: std::collections::HashSet<u32> = there.iter().copied().collect();
+    config
+        .write()
+        .await
+        .categories
+        .retain(|category| !removed.contains(&category.id));
+    Ok(there)
+}

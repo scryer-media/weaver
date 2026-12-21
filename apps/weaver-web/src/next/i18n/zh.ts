@@ -2761,6 +2761,8 @@ export const nextZh: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} 个用户",
   "next.torrent.peerCount.other": "{{count}} 个用户",
   "next.torrent.ban": "封禁",
+  "next.torrent.addPeers": "添加 Peer",
+  "next.torrent.peerAddresses": "Peer 地址",
   "next.torrent.peerClient": "客户端",
   "next.torrent.peerConnection": "连接",
   "next.torrent.priority.IGNORED": "不下载",

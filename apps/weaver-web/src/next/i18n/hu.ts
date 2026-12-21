@@ -3022,6 +3022,8 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} peer",
   "next.torrent.peerCount.other": "{{count}} peer",
   "next.torrent.ban": "Kitiltás",
+  "next.torrent.addPeers": "Peerek hozzáadása",
+  "next.torrent.peerAddresses": "Peer-címek",
   "next.torrent.peerClient": "Kliens",
   "next.torrent.peerConnection": "Kapcsolat",
   "next.torrent.priority.IGNORED": "Kihagyva",

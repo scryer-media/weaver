@@ -4689,6 +4689,133 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
     );
 }
 
+// `torrents/addPeers` hands IP socket addresses to each torrent named and
+// answers, by hash, how many each took and how many of those named it did
+// not: a private torrent takes none. A host name is no peer, a call past
+// the bound is refused, and one naming no valid peer is refused as
+// qBittorrent refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_are_added_by_hand_and_a_private_torrent_takes_none() {
+    use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
+
+    let rig = rig().await;
+    rig.add_file(&metainfo("open.mkv", 3000, false), &[]).await;
+    rig.add_file(&metainfo("closed.mkv", 3000, true), &[]).await;
+    let listed = rig.torrents().await;
+    let hash_of = |private: bool| -> String {
+        listed.iter().find(|row| row["private"] == private).unwrap()["hash"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (open, closed) = (hash_of(false), hash_of(true));
+
+    // Three named: two addresses and a host name, which is not looked up.
+    let added = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!(
+                "hashes={open}%7C{closed}&peers=10.0.0.9%3A6881%7C%5B%3A%3A9%5D%3A6881%7Cpeer.example%3A6881"
+            ),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let answer = added.json();
+    assert_eq!(
+        answer[&closed],
+        serde_json::json!({"added": 0, "failed": 3})
+    );
+    let took = answer[&open]["added"].as_u64().unwrap();
+    assert!(took <= 2, "{answer}");
+    assert_eq!(answer[&open]["failed"].as_u64().unwrap(), 3 - took);
+    assert_eq!(answer.as_object().unwrap().len(), 2);
+
+    let none = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers=peer.example%3A6881%7C10.0.0.9"),
+        )
+        .await;
+    assert_eq!(
+        (none.status, none.body.as_str()),
+        (StatusCode::BAD_REQUEST, "No valid peers were specified")
+    );
+    let past: Vec<String> = (0..=MAX_OPERATOR_PEERS)
+        .map(|n| format!("10.0.{}.{}%3A6881", n / 250, n % 250 + 1))
+        .collect();
+    let refused = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers={}", past.join("%7C")),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        rig.post_as(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers=10.0.0.9%3A6881"),
+            READER
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+// `torrents/removeCategories` removes each category named, one a line,
+// from the settings and the database; a name Weaver does not have is
+// skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn categories_named_are_removed_and_unknown_ones_skipped() {
+    let rig = rig().await;
+    for name in ["tv", "movies", "music"] {
+        assert_eq!(
+            rig.post(
+                "/api/v2/torrents/createCategory",
+                &format!("category={name}")
+            )
+            .await
+            .status,
+            StatusCode::OK
+        );
+    }
+    let removed = rig
+        .post(
+            "/api/v2/torrents/removeCategories",
+            "categories=tv%0Anowhere%0Amusic",
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    let listed = rig.get("/api/v2/torrents/categories").await.json();
+    let names: Vec<&String> = listed.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["movies"]);
+    let saved: Vec<String> = rig
+        .db
+        .load_config()
+        .unwrap()
+        .categories
+        .into_iter()
+        .map(|category| category.name)
+        .collect();
+    assert_eq!(saved, ["movies"]);
+    assert_eq!(
+        rig.post("/api/v2/torrents/removeCategories", "categories=nowhere")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.post_as(
+            "/api/v2/torrents/removeCategories",
+            "categories=movies",
+            READER
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
 // A ban that would hold more addresses the operator banned on a torrent
 // than it may is refused as refused input is, 400 with the reason, before
 // anything is banned: on no torrent, and not in the session-wide list.

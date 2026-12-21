@@ -3022,6 +3022,8 @@ export const nextSr: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} учесник",
   "next.torrent.peerCount.other": "{{count}} учесника",
   "next.torrent.ban": "Забрани",
+  "next.torrent.addPeers": "Додај пирове",
+  "next.torrent.peerAddresses": "Адресе пирова",
   "next.torrent.peerClient": "Клијент",
   "next.torrent.peerConnection": "Веза",
   "next.torrent.priority.IGNORED": "Занемарено",

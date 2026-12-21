@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useClient, useMutation, useQuery, useSubscription } from "urql";
 import {
+  ADD_TORRENT_PEERS_MUTATION,
   ADD_TORRENT_TRACKERS_MUTATION,
   BAN_TORRENT_PEER_MUTATION,
   DHT_ANNOUNCE_TORRENT_MUTATION,
@@ -278,6 +279,11 @@ function PeersBlock({
     requestPolicy: "network-only",
   });
   const [banState, banPeer] = useMutation(BAN_TORRENT_PEER_MUTATION);
+  const [addState, addPeers] = useMutation(ADD_TORRENT_PEERS_MUTATION);
+  const touch = useTouchLayout();
+  // The addresses being typed while the add is open, else null.
+  const [adding, setAdding] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
   // The query reads the peers at mount; each later push of the torrent
   // reads them again, once.
   const readFor = useRef(torrent);
@@ -323,12 +329,74 @@ function PeersBlock({
     });
   };
 
+  const add = () => {
+    if (adding === null) return;
+    const named = adding
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    void addPeers({ id: torrent.id, peers: named }).then((result) => {
+      if (result.error) {
+        setAddError(torrentErrorText(result.error));
+        return;
+      }
+      setAdding(null);
+      reread({ requestPolicy: "network-only" });
+    });
+  };
+
+  // A private torrent takes peers from its trackers alone.
+  const actions = torrent.private ? null : (
+    <SmallAction
+      tone="accent"
+      onClick={() => {
+        setAddError(null);
+        setAdding("");
+      }}
+    >
+      {t("next.torrent.addPeers")}
+    </SmallAction>
+  );
+
   return (
     <DetailBlock
       id="peers"
       title={t("next.torrent.peers")}
       note={countLabel(t, "next.torrent.peerCount", peers.length)}
+      right={touch ? undefined : actions}
     >
+      {touch ? actions : null}
+      <RecordEditor
+        open={adding !== null}
+        title={t("next.torrent.addPeers")}
+        note={torrent.name}
+        error={addError}
+        busy={addState.fetching}
+        onSave={add}
+        onDismiss={() => setAdding(null)}
+        sections={
+          adding === null
+            ? []
+            : [
+                {
+                  id: "peers",
+                  title: t("next.torrent.peers"),
+                  fields: [
+                    {
+                      id: "peer-addresses",
+                      label: t("next.torrent.peerAddresses"),
+                      control: {
+                        kind: "textarea",
+                        rows: 6,
+                        value: adding,
+                        onChange: (value: string) => setAdding(value),
+                      },
+                    },
+                  ],
+                },
+              ]
+        }
+      />
       {peers.length === 0 ? (
         <span className="text-[12.5px] text-wv-muted">{EM_DASH}</span>
       ) : (

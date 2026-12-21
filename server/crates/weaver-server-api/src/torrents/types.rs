@@ -1589,6 +1589,8 @@ pub enum PeerSourceGql {
     ResumeData,
     /// The peer connected to us.
     Incoming,
+    /// The operator, by hand.
+    Operator,
 }
 
 impl From<PeerSourceFlag> for PeerSourceGql {
@@ -1600,6 +1602,7 @@ impl From<PeerSourceFlag> for PeerSourceGql {
             PeerSourceFlag::Lsd => Self::Lsd,
             PeerSourceFlag::ResumeData => Self::ResumeData,
             PeerSourceFlag::Incoming => Self::Incoming,
+            PeerSourceFlag::Operator => Self::Operator,
         }
     }
 }

@@ -2932,6 +2932,8 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.peerCount.one": "피어 {{count}}개",
   "next.torrent.peerCount.other": "피어 {{count}}개",
   "next.torrent.ban": "차단",
+  "next.torrent.addPeers": "피어 추가",
+  "next.torrent.peerAddresses": "피어 주소",
   "next.torrent.peerClient": "클라이언트",
   "next.torrent.peerConnection": "연결",
   "next.torrent.priority.IGNORED": "다운로드하지 않음",

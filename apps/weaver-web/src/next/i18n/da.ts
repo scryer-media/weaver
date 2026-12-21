@@ -2973,6 +2973,8 @@ export const nextDa: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} modpart",
   "next.torrent.peerCount.other": "{{count}} modparter",
   "next.torrent.ban": "Udeluk",
+  "next.torrent.addPeers": "Tilføj peers",
+  "next.torrent.peerAddresses": "Peer-adresser",
   "next.torrent.peerClient": "Klient",
   "next.torrent.peerConnection": "Forbindelse",
   "next.torrent.priority.IGNORED": "Ignoreret",

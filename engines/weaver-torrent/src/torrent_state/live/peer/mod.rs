@@ -829,8 +829,9 @@ impl Peer {
             || (self.sources.contains(PeerSourceFlag::ResumeData) && !self.resumed_found)
     }
 
-    /// Whether only the DHT, local discovery or peer exchange named the
-    /// peer: no tracker, not the operator, and it never connected to us.
+    /// Whether only the DHT, local discovery, peer exchange or a hand-added
+    /// peer named it: no tracker, not the torrent's own list, and it never
+    /// connected to us.
     pub(crate) fn found_elsewhere(&self) -> bool {
         !self.tracker_or_operator_named() && !self.sources.contains(PeerSourceFlag::Incoming)
     }

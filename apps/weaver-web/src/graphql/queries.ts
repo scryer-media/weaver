@@ -2297,6 +2297,13 @@ export const BAN_TORRENT_PEER_MUTATION = gql`
   }
 `;
 
+/** Peers the operator names, each an IP address and port, handed to a running torrent. */
+export const ADD_TORRENT_PEERS_MUTATION = gql`
+  mutation AddTorrentPeers($id: Int!, $peers: [String!]!) {
+    addTorrentPeers(id: $id, peers: $peers)
+  }
+`;
+
 /** A torrent's own upload and download limits in bytes per second, both at once; null is unlimited. */
 export const SET_TORRENT_RATE_LIMITS_MUTATION = gql`
   mutation SetTorrentRateLimits($id: Int!, $uploadBps: Int, $downloadBps: Int) {

@@ -3734,6 +3734,13 @@ type MutationRoot {
 	"""
 	banTorrentPeer(id: Int!, address: String!): Torrent!
 	"""
+	Hand `peers`, each an IP socket address (an IPv6 one in brackets), to
+	the running torrent, which dials them on its route. Returns how many
+	it took: none while it does not run. A private torrent, a host name,
+	or more than 100 peers is refused.
+	"""
+	addTorrentPeers(id: Int!, peers: [String!]!): Int!
+	"""
 	Set both of the torrent's own limits in bytes per second, in force on
 	its peers at once. As `setBandwidth`: null or left out is no limit, 0
 	lets nothing through, and a value past the largest stored one is
@@ -8871,6 +8878,10 @@ enum TorrentPeerSource {
 	The peer connected to us.
 	"""
 	INCOMING
+	"""
+	The operator, by hand.
+	"""
+	OPERATOR
 }
 
 """

@@ -3044,6 +3044,8 @@ export const nextIt: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} peer",
   "next.torrent.peerCount.other": "{{count}} peer",
   "next.torrent.ban": "Blocca",
+  "next.torrent.addPeers": "Aggiungi peer",
+  "next.torrent.peerAddresses": "Indirizzi dei peer",
   "next.torrent.peerClient": "Client",
   "next.torrent.peerConnection": "Connessione",
   "next.torrent.priority.IGNORED": "Non scaricare",

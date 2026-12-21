@@ -34,7 +34,7 @@ use weaver_server_core::auth::{
 };
 use weaver_server_core::categories::{
     CategoryConfig, Made, category_writes, completion_parent, make_category,
-    validate_category_path_component,
+    remove_categories as remove_categories_by_id, validate_category_path_component,
 };
 use weaver_server_core::ingest::classify::{magnet_too_long, oversized_magnet};
 use weaver_server_core::ingest::{Kind, classify};
@@ -1223,6 +1223,7 @@ fn torrents_required(action: &str) -> &'static [&'static str] {
         // without it the limit is left as it is.
         "setShareLimits" => &["hashes", "ratioLimit", "seedingTimeLimit"],
         "setSuperSeeding" | "setForceStart" => &["hashes", "value"],
+        "addPeers" => &["hashes", "peers"],
         // Sonarr and Radarr send `deleteFiles` only to delete the data;
         // without it the files are kept, as `delete` reads it.
         "delete" => &["hashes"],
@@ -1314,8 +1315,7 @@ async fn torrents(
         "categories" => axum::Json(categories(&*ctx.inner.config.read().await)).into_response(),
         "createCategory" => create_category(ctx, params, scope).await,
         "editCategory" => edit_category(ctx, params, scope).await,
-        // A category is removed in Weaver's settings, beside what it routes.
-        "removeCategories" => unavailable("Removing a category"),
+        "removeCategories" => remove_categories(ctx, params).await,
         "setShareLimits" => set_share_limits(ctx, params).await,
         "uploadLimit" => rate_limits(ctx, params, |view| view.upload_limit).await,
         "downloadLimit" => rate_limits(ctx, params, |view| view.download_limit).await,
@@ -1357,7 +1357,7 @@ async fn torrents(
         "removeWebSeeds" => ctx
             .api()
             .without_result(edit_web_seeds(ctx, params, false).await),
-        "addPeers" => unavailable("Adding peers"),
+        "addPeers" => add_peers(ctx, params).await,
         "pieceHashes" | "pieceStates" | "pieceAvailability" => unavailable("Piece detail"),
         "rename" => rename(ctx, params).await,
         "renameFile" => rename_file(ctx, params).await,
@@ -4625,6 +4625,92 @@ async fn edit_category(
     }
     ctx.categories_changed().await;
     ok()
+}
+
+// qBittorrent `removeCategoriesAction`: the categories named, one a line,
+// each removed with its torrent route; a name Weaver does not have is
+// skipped. The names are matched in one read of the settings.
+async fn remove_categories(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+    let wanted: HashSet<&str> = params
+        .get("categories")
+        .unwrap_or_default()
+        .split('\n')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return ok();
+    }
+    let inner = &ctx.inner;
+    let held = category_writes().await;
+    let ids: Vec<u32> = inner
+        .config
+        .read()
+        .await
+        .categories
+        .iter()
+        .filter(|category| wanted.contains(category.name.as_str()))
+        .map(|category| category.id)
+        .collect();
+    let removed = match remove_categories_by_id(&held, &inner.config, &inner.db, &ids).await {
+        Ok(removed) => removed,
+        Err(error) => return internal(error),
+    };
+    drop(held);
+    if removed.is_empty() {
+        return ok();
+    }
+    ctx.categories_changed().await;
+    // A category is a torrent route's consumer.
+    if let Some(runtime) = inner.handle.proxy_runtime()
+        && let Err(error) = runtime.reload().await
+    {
+        return internal(error);
+    }
+    ok()
+}
+
+// qBittorrent `addPeersAction`: `|`-separated peers, each an IP socket
+// address (an IPv6 one in brackets), handed to each torrent `hashes`
+// names. A host name is not a peer: none is looked up. Each torrent's
+// answer counts the peers it took and the rest of those named as failed:
+// a private torrent, or one that does not run, takes none.
+async fn add_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+    use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
+    let named: Vec<&str> = params.get("peers").unwrap_or_default().split('|').collect();
+    if named.len() > MAX_OPERATOR_PEERS {
+        return text(
+            StatusCode::BAD_REQUEST,
+            format!("At most {MAX_OPERATOR_PEERS} peers may be added at once"),
+        );
+    }
+    let peers: Vec<SocketAddr> = named
+        .iter()
+        .filter_map(|peer| peer.trim().parse::<SocketAddr>().ok())
+        .collect();
+    if peers.is_empty() {
+        return text(StatusCode::BAD_REQUEST, "No valid peers were specified");
+    }
+    let Some(torrents) = &ctx.inner.torrents else {
+        return axum::Json(json!({})).into_response();
+    };
+    let views = match ctx.targets(params).await {
+        Ok(views) => views,
+        Err(response) => return *response,
+    };
+    let job_ids: Vec<_> = views.iter().map(|view| view.job_id).collect();
+    let handed = torrents.add_peers_many(&job_ids, &peers).await;
+    let results: Map<String, Value> = views
+        .iter()
+        .filter_map(|view| {
+            let added = *handed.get(&view.job_id)?;
+            Some((
+                view.infohash.clone(),
+                json!({ "added": added, "failed": named.len() - added }),
+            ))
+        })
+        .collect();
+    axum::Json(Value::Object(results)).into_response()
 }
 
 // The download limit is what torrents are held to this tick: their share of

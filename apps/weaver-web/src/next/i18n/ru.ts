@@ -3083,6 +3083,8 @@ export const nextRu: LocaleDictionary = {
   "next.torrent.peerCount.few": "{{count}} пира",
   "next.torrent.peerCount.many": "{{count}} пиров",
   "next.torrent.ban": "Запретить",
+  "next.torrent.addPeers": "Добавить пиры",
+  "next.torrent.peerAddresses": "Адреса пиров",
   "next.torrent.peerClient": "Клиент",
   "next.torrent.peerConnection": "Соединение",
   "next.torrent.priority.IGNORED": "Не загружать",

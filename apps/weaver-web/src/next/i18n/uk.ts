@@ -3125,6 +3125,8 @@ export const nextUk: LocaleDictionary = {
   "next.torrent.peerCount.few": "{{count}} піри",
   "next.torrent.peerCount.many": "{{count}} пірів",
   "next.torrent.ban": "Заблокувати",
+  "next.torrent.addPeers": "Додати піри",
+  "next.torrent.peerAddresses": "Адреси пірів",
   "next.torrent.peerClient": "Клієнт",
   "next.torrent.peerConnection": "З'єднання",
   "next.torrent.priority.IGNORED": "Ігнорується",

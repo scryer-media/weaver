@@ -3102,6 +3102,8 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.peerCount.other": "{{count}} de parteneri",
   "next.torrent.peerCount.few": "{{count}} parteneri",
   "next.torrent.ban": "Blochează",
+  "next.torrent.addPeers": "Adaugă peeri",
+  "next.torrent.peerAddresses": "Adresele peerilor",
   "next.torrent.peerClient": "Client",
   "next.torrent.peerConnection": "Conexiune",
   "next.torrent.priority.IGNORED": "Ignorată",

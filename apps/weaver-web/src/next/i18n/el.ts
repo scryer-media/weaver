@@ -3090,6 +3090,8 @@ export const nextEl: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} peer",
   "next.torrent.peerCount.other": "{{count}} peer",
   "next.torrent.ban": "Αποκλεισμός",
+  "next.torrent.addPeers": "Προσθήκη peers",
+  "next.torrent.peerAddresses": "Διευθύνσεις peers",
   "next.torrent.peerClient": "Πρόγραμμα-πελάτης",
   "next.torrent.peerConnection": "Σύνδεση",
   "next.torrent.priority.IGNORED": "Παράβλεψη",

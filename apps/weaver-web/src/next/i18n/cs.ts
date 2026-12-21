@@ -3017,6 +3017,8 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.peerCount.other": "{{count}} peerů",
   "next.torrent.peerCount.few": "{{count}} peery",
   "next.torrent.ban": "Zakázat",
+  "next.torrent.addPeers": "Přidat peery",
+  "next.torrent.peerAddresses": "Adresy peerů",
   "next.torrent.peerClient": "Klient",
   "next.torrent.peerConnection": "Připojení",
   "next.torrent.priority.IGNORED": "Nestahovat",

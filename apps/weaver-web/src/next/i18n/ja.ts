@@ -3006,6 +3006,8 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} 件のピア",
   "next.torrent.peerCount.other": "{{count}} 件のピア",
   "next.torrent.ban": "禁止",
+  "next.torrent.addPeers": "ピアを追加",
+  "next.torrent.peerAddresses": "ピアのアドレス",
   "next.torrent.peerClient": "クライアント",
   "next.torrent.peerConnection": "接続",
   "next.torrent.priority.IGNORED": "ダウンロードしない",

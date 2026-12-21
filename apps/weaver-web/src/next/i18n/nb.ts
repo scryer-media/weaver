@@ -2977,6 +2977,8 @@ export const nextNb: LocaleDictionary = {
   "next.torrent.peerCount.one": "{{count}} likemann",
   "next.torrent.peerCount.other": "{{count}} likemenn",
   "next.torrent.ban": "Bannlys",
+  "next.torrent.addPeers": "Legg til peers",
+  "next.torrent.peerAddresses": "Peer-adresser",
   "next.torrent.peerClient": "Klient",
   "next.torrent.peerConnection": "Tilkobling",
   "next.torrent.priority.IGNORED": "Ignorert",
