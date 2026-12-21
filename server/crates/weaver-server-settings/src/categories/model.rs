@@ -38,10 +38,44 @@ pub struct CategoryConfig {
     // say; `None` inherits the global setting.
     #[serde(default)]
     pub content_layout: Option<crate::settings::model::ContentLayout>,
-    // The folder the category's torrents download in when the add names
-    // none; `None` inherits the global setting.
+    // Whether and where the category's torrents download before they move
+    // to its folder, when the add names no folder of its own.
     #[serde(default)]
-    pub incomplete_dir: Option<String>,
+    pub incomplete: IncompleteFolder,
+}
+
+// A category's incomplete folder: the global one, none, or its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncompleteFolder {
+    #[default]
+    Inherit,
+    Off,
+    Folder(String),
+}
+
+impl IncompleteFolder {
+    // The choice its stored folder and off flag make: off wins over a
+    // folder, and no folder inherits.
+    pub fn stored(dir: Option<String>, off: bool) -> Self {
+        match (off, dir) {
+            (true, _) => Self::Off,
+            (false, Some(dir)) => Self::Folder(dir),
+            (false, None) => Self::Inherit,
+        }
+    }
+
+    // Its own folder, when it names one.
+    pub fn dir(&self) -> Option<&str> {
+        match self {
+            Self::Folder(dir) => Some(dir),
+            Self::Inherit | Self::Off => None,
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        matches!(self, Self::Off)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -227,7 +261,7 @@ impl CategoryConfig {
             unpack: None,
             upload_cap: Default::default(),
             content_layout: None,
-            incomplete_dir: None,
+            incomplete: IncompleteFolder::Inherit,
         }
     }
 }
@@ -283,7 +317,7 @@ mod tests {
     #[test]
     fn configured_category_resolution_returns_the_canonical_record() {
         let categories = vec![CategoryConfig {
-            incomplete_dir: None,
+            incomplete: IncompleteFolder::Inherit,
             content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
@@ -314,7 +348,7 @@ mod tests {
     fn submission_resolution_canonicalizes_and_rejects_unsafe_fallbacks() {
         let categories = vec![
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -326,7 +360,7 @@ mod tests {
                 aliases: "film*".to_string(),
             },
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -364,7 +398,7 @@ mod tests {
         assert!(resolve_submission_category(&categories, Some("../../outside")).is_err());
 
         let unsafe_without_override = vec![CategoryConfig {
-            incomplete_dir: None,
+            incomplete: IncompleteFolder::Inherit,
             content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
@@ -392,7 +426,7 @@ mod tests {
         let complete = at("data/complete");
         let categories = [
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 id: 1,
                 name: "tv".into(),
@@ -404,7 +438,7 @@ mod tests {
                 upload_cap: Default::default(),
             },
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: IncompleteFolder::Inherit,
                 content_layout: None,
                 id: 2,
                 name: "movies".into(),

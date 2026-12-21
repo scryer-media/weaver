@@ -1875,8 +1875,40 @@ async fn the_incomplete_folder_is_saved_globally_and_per_category() {
         stored
             .iter()
             .find(|category| u64::from(category.id) == id)
-            .map(|category| category.incomplete_dir.clone()),
-        Some(None)
+            .map(|category| category.incomplete.clone()),
+        Some(weaver_server_core::categories::IncompleteFolder::Inherit)
+    );
+    let off = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", incompleteDir: {literal}, incompleteOff: true }}) {{ incompleteDir incompleteOff }} }}"#
+        ))
+        .await;
+    assert_no_errors(&off);
+    assert_eq!(
+        response_data(&off)["updateCategory"],
+        serde_json::json!({ "incompleteDir": null, "incompleteOff": true }),
+        "off wins over a folder"
+    );
+    let kept = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films" }}) {{ incompleteDir incompleteOff }} }}"#
+        ))
+        .await;
+    assert_no_errors(&kept);
+    assert_eq!(
+        response_data(&kept)["updateCategory"]["incompleteOff"],
+        serde_json::json!(true),
+        "left out keeps it off"
+    );
+    let on = h
+        .execute(&format!(
+            r#"mutation {{ updateCategory(id: {id}, input: {{ name: "films", incompleteOff: false }}) {{ incompleteDir incompleteOff }} }}"#
+        ))
+        .await;
+    assert_no_errors(&on);
+    assert_eq!(
+        response_data(&on)["updateCategory"],
+        serde_json::json!({ "incompleteDir": null, "incompleteOff": false })
     );
 }
 

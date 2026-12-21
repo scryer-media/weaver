@@ -1753,6 +1753,7 @@ export const CATEGORY_EDITOR_QUERY = gql`
       ...CategoryFields
       contentLayout
       incompleteDir
+      incompleteOff
     }
   }
   ${CATEGORY_FIELDS}

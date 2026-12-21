@@ -15,7 +15,7 @@ use weaver_server_settings::categories::CategoryConfig;
 
 fn category(name: &str) -> CategoryConfig {
     CategoryConfig {
-        incomplete_dir: None,
+        incomplete: Default::default(),
         content_layout: None,
         upload_cap: Default::default(),
         seeding: None,

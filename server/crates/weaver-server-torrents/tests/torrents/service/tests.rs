@@ -215,7 +215,7 @@ fn service_over(
         upload_cap: None,
         complete_dir: dir.join("complete"),
         categories: vec![CategoryConfig {
-            incomplete_dir: None,
+            incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),
             id: 1,
@@ -1092,7 +1092,7 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         upload_cap: None,
         complete_dir: PathBuf::from("/complete"),
         categories: vec![CategoryConfig {
-            incomplete_dir: None,
+            incomplete: Default::default(),
             content_layout: None,
             upload_cap: Leaf::Inherit,
             id: 1,

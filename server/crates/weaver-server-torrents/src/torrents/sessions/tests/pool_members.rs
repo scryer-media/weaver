@@ -158,7 +158,7 @@ fn on_pool_network(
         .unwrap();
     }
     db.insert_category(&CategoryConfig {
-        incomplete_dir: None,
+        incomplete: Default::default(),
         content_layout: None,
         upload_cap: Default::default(),
         id: 1,

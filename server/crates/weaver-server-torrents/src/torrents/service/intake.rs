@@ -41,7 +41,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
 use weaver_server_auth::auth::CallerScope;
-use weaver_server_settings::categories::CategoryConfig;
+use weaver_server_settings::categories::{CategoryConfig, IncompleteFolder};
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
 };
@@ -1085,7 +1085,7 @@ impl TorrentService {
     // Where an add downloads when neither it nor anything it names gives a
     // download path: a folder of its own, named for its job, made and
     // marked now under its category's incomplete folder, else the global
-    // one, moving once complete to where it would have gone without one
+    // one unless the category turned it off, moving once complete to where it would have gone without one
     // (qBittorrent's category and session download paths). None for an add
     // with a download path of its own, one that turned the download path
     // off, one that seeds what is there, with no incomplete folder set, or
@@ -1103,11 +1103,12 @@ impl TorrentService {
         if placement.download_path.is_some() || placement.no_download_path || placement.seed_mode {
             return Ok(None);
         }
-        let Some(incomplete) = category
-            .and_then(|category| category.incomplete_dir.as_deref())
-            .map(PathBuf::from)
-            .or_else(|| settings.torrent.incomplete_dir.clone())
-        else {
+        let incomplete = match category.map(|category| &category.incomplete) {
+            Some(IncompleteFolder::Off) => None,
+            Some(IncompleteFolder::Folder(dir)) => Some(PathBuf::from(dir)),
+            Some(IncompleteFolder::Inherit) | None => settings.torrent.incomplete_dir.clone(),
+        };
+        let Some(incomplete) = incomplete else {
             return Ok(None);
         };
         let (save_path, layout) = match (&placement.save_path, placement.layout) {

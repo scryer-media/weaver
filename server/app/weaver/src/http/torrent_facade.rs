@@ -33,7 +33,7 @@ use weaver_server_core::auth::{
     ApiKeyCache, CallerScope, LoginAuthCache, generate_api_key, hash_api_key,
 };
 use weaver_server_core::categories::{
-    CategoryConfig, Made, category_writes, completion_parent, make_category,
+    CategoryConfig, IncompleteFolder, Made, category_writes, completion_parent, make_category,
     remove_categories as remove_categories_by_id, validate_category_path_component,
 };
 use weaver_server_core::ingest::classify::{magnet_too_long, oversized_magnet};
@@ -4536,10 +4536,11 @@ pub(super) fn categories(config: &Config) -> Value {
                 json!({
                     "name": category.name,
                     "savePath": category_dir(config, category).to_string_lossy(),
-                    "download_path": category
-                        .incomplete_dir
-                        .as_deref()
-                        .map_or(Value::Null, |dir| json!(dir)),
+                    "download_path": match &category.incomplete {
+                        IncompleteFolder::Inherit => Value::Null,
+                        IncompleteFolder::Off => json!(false),
+                        IncompleteFolder::Folder(dir) => json!(dir),
+                    },
                     "ratio_limit": ratio,
                     "seeding_time_limit": minutes(seeding.seed_time_goal_minutes),
                     "inactive_seeding_time_limit": minutes(seeding.inactive_goal_minutes),
@@ -4569,14 +4570,16 @@ const CATEGORY_OPTIONS: [&str; 8] = [
 struct CategoryOptions {
     dest_dir: Option<String>,
     seeding: Option<SeedingPolicy>,
-    incomplete_dir: Option<String>,
+    incomplete: IncompleteFolder,
 }
 
 // A category's folder, download folder and seeding goals with the options
 // the request sets applied: an empty `savePath` is the category's default
 // folder, a relative one is under the complete folder. `downloadPathEnabled`
-// true with an empty `downloadPath` downloads in the global folder, as one
-// not enabled does; a path named must be absolute. Neither named keeps it.
+// false turns the download folder off for the category, true with a
+// `downloadPath` gives it its own (an absolute path), and true with none, or
+// an empty value, has it take the global one. Left out keeps it, and a value
+// that is not `true` or `false` is refused, as qBittorrent's are.
 fn category_options(
     config: &Config,
     params: &Params,
@@ -4590,20 +4593,32 @@ fn category_options(
     {
         return Err(Box::new(forbidden()));
     }
-    let incomplete_dir = match (
-        params.flag("downloadPathEnabled"),
-        params.get("downloadPath").map(str::trim),
-    ) {
-        (Some(false), _) => None,
-        (Some(true), None | Some("")) => None,
-        (Some(true), Some(path)) if Path::new(path).is_absolute() => Some(path.to_owned()),
-        (Some(true), Some(_)) => {
+    let enabled = match params.get("downloadPathEnabled").map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(_) => match params.flag_value("downloadPathEnabled") {
+            Some(enabled) => Some(Some(enabled)),
+            None => {
+                return Err(Box::new(text(
+                    StatusCode::BAD_REQUEST,
+                    "'downloadPathEnabled' parameter has invalid value",
+                )));
+            }
+        },
+    };
+    let incomplete = match (enabled, params.get("downloadPath").map(str::trim)) {
+        (None, _) => current.map_or_else(Default::default, |category| category.incomplete.clone()),
+        (Some(None), _) | (Some(Some(true)), None | Some("")) => IncompleteFolder::Inherit,
+        (Some(Some(false)), _) => IncompleteFolder::Off,
+        (Some(Some(true)), Some(path)) if Path::new(path).is_absolute() => {
+            IncompleteFolder::Folder(path.to_owned())
+        }
+        (Some(Some(true)), Some(_)) => {
             return Err(Box::new(text(
                 StatusCode::BAD_REQUEST,
                 "downloadPath must be an absolute path",
             )));
         }
-        (None, _) => current.and_then(|category| category.incomplete_dir.clone()),
     };
     let dest_dir = match params.get("savePath").map(str::trim) {
         None => current.and_then(|category| category.dest_dir.clone()),
@@ -4620,7 +4635,7 @@ fn category_options(
     Ok(CategoryOptions {
         dest_dir,
         seeding,
-        incomplete_dir,
+        incomplete,
     })
 }
 
@@ -4656,7 +4671,7 @@ async fn create_category(
     let category = CategoryConfig {
         dest_dir: options.dest_dir,
         seeding: options.seeding,
-        incomplete_dir: options.incomplete_dir,
+        incomplete: options.incomplete,
         ..CategoryConfig::named(name)
     };
     match make_category(&held, &inner.config, &inner.db, category).await {
@@ -4694,7 +4709,7 @@ async fn edit_category(
             Ok(options) => CategoryConfig {
                 dest_dir: options.dest_dir,
                 seeding: options.seeding,
-                incomplete_dir: options.incomplete_dir,
+                incomplete: options.incomplete,
                 ..current.clone()
             },
             Err(response) => return *response,

@@ -158,7 +158,7 @@ fn sample_config() -> Config {
         servers: vec![],
         categories: vec![
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -170,7 +170,7 @@ fn sample_config() -> Config {
                 aliases: String::new(),
             },
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,

@@ -384,7 +384,7 @@ async fn a_package_takes_its_names_from_one_read() {
         Some(vec![("request".to_string(), HISTORY_ATTRIBUTE.to_string())]),
     );
     db.insert_category(&CategoryConfig {
-        incomplete_dir: None,
+        incomplete: Default::default(),
         content_layout: None,
         id: 5,
         name: CATEGORY.to_string(),
@@ -753,7 +753,7 @@ async fn a_database_that_never_answers_still_ships_every_file_and_no_name() {
                 "username": null, "password": null, "connections": 8
             }))],
             categories: vec![weaver_server_core::categories::CategoryConfig {
-                incomplete_dir: None,
+                incomplete: Default::default(),
                 content_layout: None,
                 id: 5,
                 name: "olaf-films".to_string(),
@@ -1999,7 +1999,7 @@ fn seeded_instance(active: u64, history: u64, files: u64) -> Database {
     })))
     .expect("server");
     db.insert_category(&weaver_server_core::categories::CategoryConfig {
-        incomplete_dir: None,
+        incomplete: Default::default(),
         content_layout: None,
         id: 5,
         name: "seedcat".to_string(),

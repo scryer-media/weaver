@@ -70,9 +70,14 @@ interface Category {
   unpack?: boolean | null;
   /** How its torrents' files are laid out; null inherits. */
   contentLayout?: TorrentContentLayout | null;
-  /** Where its torrents download before they move; null inherits. */
+  /** Where its torrents download before they move; null when it has none of its own. */
   incompleteDir?: string | null;
+  /** Whether its torrents download in no incomplete folder; wins over a folder. */
+  incompleteOff?: boolean;
 }
+
+/** A category's incomplete folder: the global one, none, or its own. */
+type IncompleteChoice = "inherit" | "off" | "folder";
 
 interface CategoryForm {
   name: string;
@@ -83,6 +88,7 @@ interface CategoryForm {
   unpack: boolean | null;
   uploadCap: Leaf<number>;
   contentLayout: TorrentContentLayout | null;
+  incompleteChoice: IncompleteChoice;
   incompleteDir: string;
 }
 
@@ -95,6 +101,7 @@ const NEW_CATEGORY: CategoryForm = {
   unpack: null,
   uploadCap: INHERIT,
   contentLayout: null,
+  incompleteChoice: "inherit",
   incompleteDir: "",
 };
 
@@ -107,6 +114,11 @@ const formOf = (category: Category): CategoryForm => ({
   unpack: category.unpack ?? null,
   uploadCap: leafFrom(category.uploadCap),
   contentLayout: category.contentLayout ?? null,
+  incompleteChoice: category.incompleteOff
+    ? "off"
+    : category.incompleteDir
+      ? "folder"
+      : "inherit",
   incompleteDir: category.incompleteDir ?? "",
 });
 
@@ -190,8 +202,15 @@ export function CategoriesPanel() {
       ...(form.contentLayout !== opened.contentLayout
         ? { contentLayout: form.contentLayout }
         : {}),
-      ...(form.incompleteDir.trim() !== opened.incompleteDir.trim()
-        ? { incompleteDir: form.incompleteDir.trim() || null }
+      ...(form.incompleteChoice !== opened.incompleteChoice ||
+      form.incompleteDir.trim() !== opened.incompleteDir.trim()
+        ? {
+            incompleteOff: form.incompleteChoice === "off",
+            incompleteDir:
+              form.incompleteChoice === "folder"
+                ? form.incompleteDir.trim() || null
+                : null,
+          }
         : {}),
       ...(JSON.stringify(form.uploadCap) !== JSON.stringify(opened.uploadCap)
         ? { uploadCap: leafInput(form.uploadCap) }
@@ -433,19 +452,45 @@ export function CategoriesPanel() {
                       },
                     },
                     {
-                      id: "incompleteDir",
+                      id: "incompleteChoice",
                       label: t("next.torrents.incompleteDir"),
                       keywords: "incomplete temp download path folder",
                       control: {
-                        kind: "path",
-                        value: form.incompleteDir,
-                        onChange: (next) =>
+                        kind: "select",
+                        value: form.incompleteChoice,
+                        options: [
+                          {
+                            value: "inherit",
+                            label: t("next.torrents.unpackInherit"),
+                          },
+                          { value: "off", label: t("next.common.off") },
+                          { value: "folder", label: t("next.folders.folder") },
+                        ],
+                        onChange: (choice) =>
                           setForm((current) => ({
                             ...current,
-                            incompleteDir: next,
+                            incompleteChoice: choice as IncompleteChoice,
                           })),
                       },
                     },
+                    ...(form.incompleteChoice === "folder"
+                      ? [
+                          {
+                            id: "incompleteDir",
+                            label: t("next.folders.folder"),
+                            keywords: "incomplete temp download path folder",
+                            control: {
+                              kind: "path" as const,
+                              value: form.incompleteDir,
+                              onChange: (next: string) =>
+                                setForm((current) => ({
+                                  ...current,
+                                  incompleteDir: next,
+                                })),
+                            },
+                          },
+                        ]
+                      : []),
                     ...seedingFields(
                       t,
                       form.seeding,

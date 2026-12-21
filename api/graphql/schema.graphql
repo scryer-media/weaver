@@ -523,9 +523,14 @@ type Category {
 	contentLayout: TorrentContentLayout
 	"""
 	The folder its torrents download in when their add names none;
-	null inherits the global one.
+	null when it has none of its own.
 	"""
 	incompleteDir: String
+	"""
+	Whether its torrents download in no incomplete folder, whatever the
+	global one; it wins over a folder.
+	"""
+	incompleteOff: Boolean!
 }
 
 input CategoryInput {
@@ -548,6 +553,11 @@ input CategoryInput {
 	empty makes it inherit.
 	"""
 	incompleteDir: String
+	"""
+	Whether its torrents download in no incomplete folder. Left out
+	keeps the category's choice; true wins over a folder.
+	"""
+	incompleteOff: Boolean
 }
 
 """

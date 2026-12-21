@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::categories::CategoryConfig;
+use crate::categories::model::IncompleteFolder;
 use crate::settings::model::ContentLayout;
 use crate::settings::{Leaf, SeedingPolicy};
 use weaver_server_db::persistence::StateError;
@@ -9,7 +10,7 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow};
 
 pub const CATEGORY_COLUMNS: &str =
     "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout, \
-     incomplete_dir";
+     incomplete_dir, incomplete_off";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CategoryRecord {
@@ -23,6 +24,7 @@ pub struct CategoryRecord {
     pub upload_cap: Leaf<u64>,
     pub content_layout: Option<ContentLayout>,
     pub incomplete_dir: Option<String>,
+    pub incomplete_off: bool,
 }
 
 impl CategoryRecord {
@@ -37,7 +39,7 @@ impl CategoryRecord {
             unpack: self.unpack,
             upload_cap: self.upload_cap,
             content_layout: self.content_layout,
-            incomplete_dir: self.incomplete_dir,
+            incomplete: IncompleteFolder::stored(self.incomplete_dir, self.incomplete_off),
         }
     }
 
@@ -52,7 +54,8 @@ impl CategoryRecord {
             unpack: category.unpack,
             upload_cap: category.upload_cap,
             content_layout: category.content_layout,
-            incomplete_dir: category.incomplete_dir.clone(),
+            incomplete_dir: category.incomplete.dir().map(str::to_owned),
+            incomplete_off: category.incomplete.is_off(),
         }
     }
 
@@ -91,6 +94,7 @@ impl CategoryRecord {
                 })
                 .transpose()?,
             incomplete_dir: row.opt_text("incomplete_dir")?,
+            incomplete_off: row.bool("incomplete_off")?,
         })
     }
 
@@ -111,6 +115,7 @@ impl CategoryRecord {
             SqlArg::OptText(self.upload_cap.to_text()),
             SqlArg::OptText(self.content_layout.map(|layout| layout.as_str().to_owned())),
             SqlArg::OptText(self.incomplete_dir),
+            SqlArg::Bool(self.incomplete_off),
         ])
     }
 }

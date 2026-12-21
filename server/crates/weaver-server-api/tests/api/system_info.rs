@@ -145,7 +145,7 @@ async fn configured_storage_merges_equal_paths_and_keeps_unavailable_paths() {
         config.intermediate_dir = Some(intermediate_dir.display().to_string());
         config.categories = vec![
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -157,7 +157,7 @@ async fn configured_storage_merges_equal_paths_and_keeps_unavailable_paths() {
                 aliases: String::new(),
             },
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -169,7 +169,7 @@ async fn configured_storage_merges_equal_paths_and_keeps_unavailable_paths() {
                 aliases: String::new(),
             },
             CategoryConfig {
-                incomplete_dir: None,
+                incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
@@ -275,7 +275,7 @@ async fn storage_queries_answer_configured_folders_from_the_cache() {
         let data_dir = std::path::PathBuf::from(&config.data_dir);
         let complete_dir = std::path::PathBuf::from(config.complete_dir());
         config.categories = vec![CategoryConfig {
-            incomplete_dir: None,
+            incomplete: Default::default(),
             content_layout: None,
             id: 1,
             name: "TV".to_string(),
@@ -400,7 +400,7 @@ async fn system_info_looks_at_storage_only_when_asked() {
         let data_dir = std::path::PathBuf::from(&config.data_dir);
         let complete_dir = std::path::PathBuf::from(config.complete_dir());
         config.categories = vec![CategoryConfig {
-            incomplete_dir: None,
+            incomplete: Default::default(),
             content_layout: None,
             id: 1,
             name: "TV".to_string(),
@@ -478,7 +478,7 @@ async fn a_configured_folder_not_made_yet_answers_as_before() {
         let data_dir = std::path::PathBuf::from(&config.data_dir);
         let missing = data_dir.join("not-made");
         config.categories = vec![CategoryConfig {
-            incomplete_dir: None,
+            incomplete: Default::default(),
             content_layout: None,
             id: 1,
             name: "Later".to_string(),

@@ -59,7 +59,7 @@ impl CategoriesMutation {
             unpack: fields.unpack,
             upload_cap: fields.upload_cap,
             content_layout: fields.content_layout,
-            incomplete_dir: fields.incomplete_dir,
+            incomplete: fields.incomplete,
             ..CategoryConfig::named(name.clone())
         };
         let added = match make_category(&held, config, db, category)
@@ -142,7 +142,7 @@ impl CategoriesMutation {
                     unpack: fields.unpack,
                     upload_cap: fields.upload_cap,
                     content_layout: fields.content_layout,
-                    incomplete_dir: fields.incomplete_dir,
+                    incomplete: fields.incomplete,
                 })
             },
         )
@@ -276,7 +276,7 @@ mod tests {
                     |cfg| {
                         cfg.categories
                             .push(weaver_server_core::categories::CategoryConfig {
-                                incomplete_dir: None,
+                                incomplete: Default::default(),
                                 seeding: None,
                                 upload_cap: Default::default(),
                                 content_layout: None,

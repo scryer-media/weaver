@@ -32,7 +32,7 @@ fn category(
     dest_dir: Option<&Path>,
 ) -> weaver_server_settings::categories::CategoryConfig {
     weaver_server_settings::categories::CategoryConfig {
-        incomplete_dir: None,
+        incomplete: Default::default(),
         content_layout: None,
         id: 1,
         name: name.to_string(),

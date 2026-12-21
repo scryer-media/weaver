@@ -8,7 +8,7 @@ fn category(
     dest_dir: Option<&str>,
 ) -> weaver_server_settings::categories::CategoryConfig {
     weaver_server_settings::categories::CategoryConfig {
-        incomplete_dir: None,
+        incomplete: Default::default(),
         content_layout: None,
         upload_cap: Default::default(),
         seeding: None,

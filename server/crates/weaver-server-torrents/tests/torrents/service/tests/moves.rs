@@ -588,10 +588,12 @@ async fn an_add_with_no_incomplete_folder_is_placed_as_before() {
 // The folder an add downloads in is its own download path, else its
 // category's incomplete folder, else the global one: a folder of its own
 // there named for its job and marked its job's, moving where it would have
-// gone with none. A seeding add takes none.
+// gone with none. A category that turned it off takes none, one that
+// inherits takes the global one, and a seeding add takes none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_one() {
     use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner};
+    use weaver_server_settings::categories::IncompleteFolder;
     let rig = rig(set_clock());
     rig.routes.set_down(Some("down"));
     rig.service.open().await.unwrap();
@@ -633,7 +635,7 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
 
     let mut settings = rig.service.settings();
     settings.categories.edit(|list| {
-        list[0].incomplete_dir = Some(own_folder.to_string_lossy().into_owned());
+        list[0].incomplete = IncompleteFolder::Folder(own_folder.to_string_lossy().into_owned());
     });
     rig.service.set_settings(settings).await;
     let category = add("category", Some("tv"), Placement::default()).await;
@@ -657,6 +659,32 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
     assert_eq!(record.save_path, text(&adds));
     assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
     assert_eq!(record.content_layout, None);
+
+    // A category that turned the folder off downloads in none, whatever the
+    // global one.
+    let mut settings = rig.service.settings();
+    settings
+        .categories
+        .edit(|list| list[0].incomplete = IncompleteFolder::Off);
+    rig.service.set_settings(settings).await;
+    let off = add("off", Some("tv"), Placement::default()).await;
+    let record = stored(off);
+    assert_eq!(record.move_to, None);
+    assert_eq!(record.save_path, None);
+    assert!(!global.join(off.0.to_string()).exists());
+    // One that inherits takes the global one.
+    let mut settings = rig.service.settings();
+    settings
+        .categories
+        .edit(|list| list[0].incomplete = IncompleteFolder::Inherit);
+    rig.service.set_settings(settings).await;
+    let inherits = add("inherits", Some("tv"), Placement::default()).await;
+    let record = stored(inherits);
+    assert_eq!(
+        record.save_path,
+        text(&global.join(inherits.0.to_string()))
+    );
+    assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
 
     let seeding = add(
         "seeding",

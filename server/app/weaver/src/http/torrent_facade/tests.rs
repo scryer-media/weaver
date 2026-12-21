@@ -1773,7 +1773,7 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
             upload_cap: None,
             complete_dir: rig._dir.path().join("complete"),
             categories: vec![CategoryConfig {
-                incomplete_dir: None,
+                incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
                 id: 7,
@@ -3256,9 +3256,10 @@ async fn the_incomplete_folder_is_qbittorrents_temp_path() {
 
 // qBittorrent `createCategory` and `editCategory` take a category's download
 // path as `downloadPathEnabled` and `downloadPath`, and `categories` lists
-// it as `download_path`: null where it takes the global one. Enabled with
-// no path is the global one; a relative path is refused; naming neither
-// keeps it.
+// it as `download_path`: null where it takes the global one, false where it
+// is off, and the path where it has its own. Enabled with no path, or an
+// empty `downloadPathEnabled`, is the global one; a relative path or a
+// value that is not a boolean is refused; naming neither keeps it.
 #[tokio::test]
 async fn a_categorys_download_path_is_created_edited_and_listed() {
     let rig = rig().await;
@@ -3306,12 +3307,40 @@ async fn a_categorys_download_path_is_created_edited_and_listed() {
         .status,
         StatusCode::OK
     );
+    assert_eq!(listed().await, json!(folder_text));
     assert_eq!(
         edit("&downloadPathEnabled=false").await.status,
         StatusCode::OK
     );
+    assert_eq!(listed().await, json!(false));
+    assert_eq!(
+        rig.db.load_config().unwrap().categories[0].incomplete,
+        IncompleteFolder::Off
+    );
+    assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, json!(false), "naming neither keeps it off");
+    assert_eq!(
+        edit("&downloadPathEnabled=maybe").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(listed().await, json!(false));
+    assert_eq!(edit("&downloadPathEnabled=").await.status, StatusCode::OK);
     assert_eq!(listed().await, Value::Null);
-    assert_eq!(rig.db.load_config().unwrap().categories[0].incomplete_dir, None);
+    assert_eq!(
+        rig.db.load_config().unwrap().categories[0].incomplete,
+        IncompleteFolder::Inherit
+    );
+    let off = rig
+        .post(
+            "/api/v2/torrents/createCategory",
+            "category=films&downloadPathEnabled=false",
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.body);
+    assert_eq!(
+        rig.get("/api/v2/torrents/categories").await.json()["films"]["download_path"],
+        json!(false)
+    );
 }
 
 #[tokio::test]
