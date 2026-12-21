@@ -1872,6 +1872,7 @@ fn retention_prunes_settled_rows_past_the_setting() {
                 plan: vec![1, 2, 3],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     };
@@ -1995,6 +1996,7 @@ fn settled_torrent_job(store: &PostingStore<Database>) -> u64 {
                 plan: vec![1],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             },
             TorrentOptions {
                 source_path: "/in/payload".to_owned(),
@@ -2303,6 +2305,7 @@ fn the_disk_fit_pick_gives_the_oldest_job_that_fits() {
                 plan: vec![1],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     };
@@ -2514,6 +2517,7 @@ fn settled_job(store: &PostingStore<Database>) -> u64 {
             plan: vec![1],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     store
@@ -2581,6 +2585,7 @@ fn a_save_rewrites_the_checkpoint_and_never_the_plan() {
             plan: vec![1, 2, 3],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     let fresh = store.load_state(id).unwrap().expect("the job's state");
@@ -2829,6 +2834,7 @@ async fn tags_past_their_bounds_are_refused_at_create() {
                 plan: vec![1],
                 tags,
                 servers: Vec::new(),
+                password: None,
             });
             assert!(matches!(refused, Err(StoreError::Tags(_))));
         }
@@ -3063,6 +3069,7 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
                 plan: vec![0xff; 16],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     })
@@ -3133,6 +3140,7 @@ async fn a_cancel_after_the_pick_is_not_overwritten_as_unreadable() {
                     plan: vec![0xff; 16],
                     tags: Vec::new(),
                     servers: Vec::new(),
+                    password: None,
                 })
                 .unwrap()
         })
@@ -3262,6 +3270,7 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
                         plan: vec![1],
                         tags: Vec::new(),
                         servers: Vec::new(),
+                        password: None,
                     },
                     TorrentOptions {
                         source_path: "/in/payload".to_owned(),
@@ -3397,6 +3406,7 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
                 plan: bytes,
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     })
@@ -4869,6 +4879,7 @@ async fn a_job_whose_chosen_server_is_gone_holds() {
                 plan: Vec::new(),
                 tags: Vec::new(),
                 servers: vec![SERVER_B],
+                password: None,
             })
             .unwrap();
         store.job(id).unwrap().unwrap()
@@ -5009,5 +5020,208 @@ async fn par3_alone_is_refused() {
             .await
             .is_empty()
     );
+    service.shutdown().await;
+}
+
+// Every archive password as the database holds it, by job id.
+fn stored_passwords(db: &Database) -> Vec<String> {
+    use weaver_server_db::persistence::sql_runtime::SqlRuntime;
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            "SELECT password FROM upload_job_passwords ORDER BY job_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| row.text("password"))
+        .collect()
+    })
+    .unwrap()
+}
+
+fn with_password(
+    root: &Path,
+    inputs: &[PathBuf],
+    packaging: PackagingSetting,
+    text: &str,
+    place: weaver_server_posting_store::PasswordPlace,
+) -> CreateRequest {
+    CreateRequest {
+        overrides: PostingSettings {
+            packaging: Some(packaging),
+            compress: Some(false),
+            ..PostingSettings::default()
+        },
+        password: Some(weaver_server_posting_store::JobPassword {
+            text: text.to_owned(),
+            place,
+        }),
+        ..request(root, inputs)
+    }
+}
+
+// A made password is 32 letters and digits, a new one each time; a byte
+// past the last whole multiple of the alphabet is dropped, never folded in.
+#[test]
+fn a_made_password_is_32_letters_and_digits() {
+    let made: HashSet<String> = (0..64)
+        .map(|_| crate::new_archive_password().unwrap())
+        .collect();
+    assert_eq!(made.len(), 64);
+    for password in &made {
+        assert_eq!(password.len(), crate::GENERATED_PASSWORD_CHARS);
+        assert!(password.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    }
+    let mut draws = 0u8;
+    let from = crate::service::password_from(|bytes| {
+        draws += 1;
+        match draws {
+            1 => bytes.fill(255),
+            // 248 is the first byte past 4 x 62, between 0, 1, 2, ...
+            _ => bytes
+                .iter_mut()
+                .zip(0u8..)
+                .for_each(|(byte, i)| *byte = if i % 2 == 0 { 248 } else { i / 2 }),
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(from, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef");
+    assert!(crate::service::password_from(|_| Err("no randomness".to_owned())).is_err());
+}
+
+// A password that is empty, too long, holds a control character, or is
+// given to a job that posts its files as they are is refused at the plan
+// and the create with POSTING_PASSWORD_INVALID and its reason; no job is
+// made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unusable_archive_password_is_refused() {
+    use crate::PasswordRefusal;
+    use weaver_server_posting_store::PasswordPlace;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let instance = Instance::new(memory_db(), None);
+    let service = instance.start(true).await;
+    let long = "x".repeat(crate::MAX_PASSWORD_CHARS + 1);
+    for (packaging, text, refusal) in [
+        (PackagingSetting::SevenZ, "", PasswordRefusal::Empty),
+        (
+            PackagingSetting::SevenZ,
+            long.as_str(),
+            PasswordRefusal::TooLong,
+        ),
+        (
+            PackagingSetting::SevenZ,
+            "a\tb",
+            PasswordRefusal::ControlCharacter,
+        ),
+        (
+            PackagingSetting::Direct,
+            "secret",
+            PasswordRefusal::NeedsSevenZ,
+        ),
+    ] {
+        let request = || with_password(root.path(), &files, packaging, text, PasswordPlace::InNzb);
+        for error in [
+            service.plan(request()).await.unwrap_err(),
+            service.create(request()).await.unwrap_err(),
+        ] {
+            assert_eq!(error.code(), Some(codes::POSTING_PASSWORD_INVALID));
+            assert_eq!(error.password_refused(), Some(refusal));
+        }
+    }
+    let longest = "é".repeat(crate::MAX_PASSWORD_CHARS);
+    let request = with_password(
+        root.path(),
+        &files,
+        PackagingSetting::SevenZ,
+        &longest,
+        PasswordPlace::Apart,
+    );
+    service.plan(request).await.unwrap();
+    assert!(service.list(None, None, None, 10).await.unwrap().is_empty());
+    service.shutdown().await;
+}
+
+// A 7z job given a password posts its archive encrypted. The password is
+// sealed at rest, read back by its key, in the NZB only when asked, and
+// gone with the job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_is_sealed_put_in_the_nzb_when_asked_and_removed_with_its_job() {
+    use weaver_server_posting_store::PasswordPlace;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), Some(server.client()));
+    let service = instance.start(true).await;
+    let secret = "s3cret & <quoted> \"pass\"";
+    let mut posted = Vec::new();
+    for place in [PasswordPlace::InNzb, PasswordPlace::Apart] {
+        let request = with_password(root.path(), &files, PackagingSetting::SevenZ, secret, place);
+        let job = service.create(request).await.unwrap();
+        assert_eq!(job.password, Some(place));
+        let row = wait_status(&service, job.id, UploadStatus::Posted).await;
+        let nzb = weaver_nzb::parse_nzb(&read_nzb(&row)).unwrap();
+        let expected = (place == PasswordPlace::InNzb).then(|| secret.to_owned());
+        assert_eq!(nzb.meta.password, expected);
+        let store = service.clone();
+        let read = blocking(move || store.store().archive_password(job.id).unwrap()).await;
+        assert_eq!(
+            read.map(|password| (password.text, password.place)),
+            Some((secret.to_owned(), place))
+        );
+        posted.push(job.id);
+    }
+    let stored = stored_passwords(&instance.db);
+    assert_eq!(stored.len(), 2);
+    for sealed in &stored {
+        assert!(sealed.starts_with("enc:v1:"), "{sealed}");
+        assert!(!sealed.contains("s3cret"));
+    }
+
+    // A job given no password has none.
+    let plain = service.create(request(root.path(), &files)).await.unwrap();
+    assert_eq!(plain.password, None);
+    wait_status(&service, plain.id, UploadStatus::Posted).await;
+
+    service.remove(posted[0]).await.unwrap();
+    assert_eq!(stored_passwords(&instance.db).len(), 1);
+    let store = service.clone();
+    let gone = posted[0];
+    assert!(
+        blocking(move || store.store().archive_password(gone).unwrap())
+            .await
+            .is_none()
+    );
+    service.shutdown().await;
+}
+
+// No password is stored under a key that is gone at the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_needs_the_key_that_is_kept() {
+    use weaver_server_db::persistence::encryption::EncryptionKey;
+    use weaver_server_posting_store::PasswordPlace;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let mut db = memory_db();
+    db.set_encryption_key(EncryptionKey::generate().ephemeral());
+    let instance = Instance::new(db, None);
+    let service = instance.start(true).await;
+    let request = with_password(
+        root.path(),
+        &files,
+        PackagingSetting::SevenZ,
+        "secret",
+        PasswordPlace::InNzb,
+    );
+    let error = service.create(request).await.unwrap_err();
+    assert_eq!(error.code(), Some(codes::POSTING_PASSWORD_NEEDS_KEY));
+    assert!(service.list(None, None, None, 10).await.unwrap().is_empty());
+    assert!(stored_passwords(&instance.db).is_empty());
     service.shutdown().await;
 }

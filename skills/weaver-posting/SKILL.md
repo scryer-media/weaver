@@ -30,6 +30,8 @@ operator first and waits for a yes.
 | `UploadPresence` | `uploadPresence` | READ |
 | `UploadJobs` | `uploadJobs` | READ |
 | `UploadJob` | `uploadJob` | READ |
+| `UploadJobPassword` | `uploadJob` | ADMIN |
+| `NewArchivePassword` | `newArchivePassword` | CONTROL |
 | `PostingPlan` | `postingPlan` | CONTROL |
 | `CreatePostingJob` | `createPostingJob` | CONTROL |
 | `TorrentCreatePlan` | `torrentCreatePlan` | CONTROL |
@@ -72,6 +74,7 @@ settings when it is made; later saves do not change it.
 | `recoveryPercent` | The recovery blocks of each PAR2 or PAR3 set, as a percentage of its input blocks, rounded up and at least one: 1 to 100. Built-in: 15. |
 | `laneCount` | The most connections the job posts on at once; null = the connections of the servers that may post. |
 | `packaging` | `DIRECT` posts each file as it is. `SEVEN_Z` packs the inputs into one archive, `{name}.7z`, posted in their place, with the recovery set made over the archive; file names are then only inside the archive, and empty files and folders are packed instead of left out. |
+| `archivePassword`, `passwordInNzb` | Job input only, not a setting. A `SEVEN_Z` job's archive is encrypted with AES-256 under `archivePassword`, file names included. 1 to 128 characters, no control characters. `passwordInNzb` (default true) writes it in the NZB's head as `<meta type="password">`; false leaves it out, and the operator keeps it. `NewArchivePassword` makes one: 32 letters and digits. A `DIRECT` job refuses a password. |
 | `compress` | A `SEVEN_Z` job's archive. Off stores every file. On, empty files, compressed media and compressed archives are stored and every other file is compressed with LZMA2 level 3. Compress on whose LZMA2 coder needs more memory than the host gives recovery creation is refused at plan time. |
 | `rejectedRetries`, `rejectedReposts`, `checkTries`, `recheckDelayMs`, `missingReposts`, `resends`, `busyRetryMs` | Retry and repost tuning. Change only on the operator's request. |
 

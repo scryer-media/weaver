@@ -13,6 +13,52 @@ pub enum UploadKind {
     Torrent,
 }
 
+// Where a Usenet job's archive password is given: in the NZB's head, or
+// only to whoever reads the job. The stored value is the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PasswordPlace {
+    InNzb,
+    Apart,
+}
+
+impl PasswordPlace {
+    pub const ALL: [Self; 2] = [Self::InNzb, Self::Apart];
+
+    pub const fn code(self) -> i64 {
+        match self {
+            Self::Apart => 0,
+            Self::InNzb => 1,
+        }
+    }
+
+    pub fn from_code(code: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|place| place.code() == code)
+    }
+
+    pub const fn in_nzb(self) -> bool {
+        match self {
+            Self::InNzb => true,
+            Self::Apart => false,
+        }
+    }
+}
+
+// A Usenet job's archive password as it is written. Its text is never
+// printed in debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct JobPassword {
+    pub text: String,
+    pub place: PasswordPlace,
+}
+
+impl std::fmt::Debug for JobPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobPassword")
+            .field("place", &self.place)
+            .finish_non_exhaustive()
+    }
+}
+
 impl UploadKind {
     pub const ALL: [Self; 2] = [Self::Usenet, Self::Torrent];
 
@@ -155,6 +201,9 @@ pub struct UploadJobRow {
     // The servers it chose to post to, in the order it takes them; empty
     // for every server that may post. Fixed when it was made.
     pub servers: Vec<u32>,
+    // Where its archive's password is given; none when the archive has no
+    // password. The password itself is read by id alone.
+    pub password: Option<PasswordPlace>,
 }
 
 impl UploadJobRow {
@@ -196,6 +245,8 @@ pub struct NewUploadJob {
     pub tags: Vec<String>,
     // The servers it chose, in order; empty for every server that may post.
     pub servers: Vec<u32>,
+    // Its archive's password, sealed as it is written.
+    pub password: Option<JobPassword>,
 }
 
 // A job's saved state as the engine encoded it: the plan, and the last

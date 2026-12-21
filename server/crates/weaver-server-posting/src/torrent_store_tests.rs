@@ -33,6 +33,7 @@ fn job(kind: UploadKind) -> NewUploadJob {
         plan: vec![1],
         tags: Vec::new(),
         servers: Vec::new(),
+        password: None,
     }
 }
 

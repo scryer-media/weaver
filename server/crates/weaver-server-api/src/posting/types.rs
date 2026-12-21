@@ -20,7 +20,7 @@ use weaver_server_core::torrent_create::{
 use weaver_server_core::torrents::{redacted_tracker_url, web_seed_without_secrets};
 
 use super::servers::{PostingServerRouteGql, PostingServers};
-use crate::auth::CallerScope;
+use crate::auth::{AdminGuard, CallerScope};
 use crate::observability::{spawn_blocking_with, state_error};
 
 /// What an upload job uploads.
@@ -831,6 +831,10 @@ pub struct UploadJobGql {
     /// takes them; empty when it posts to every server that may post. An id
     /// whose server was deleted stays, and is never posted to.
     pub servers: Vec<u32>,
+    /// Its 7z archive is encrypted with a password.
+    pub has_archive_password: bool,
+    /// Its NZB carries the archive password; null when it has none.
+    pub password_in_nzb: Option<bool>,
     /// Its progress as a page read it for every job at once; `None` when
     /// it is read on its own.
     #[graphql(skip)]
@@ -921,6 +925,8 @@ impl From<UploadJobRow> for UploadJobGql {
             nzb_length: row.nzb_len,
             nzb_blake3: row.nzb_blake3.map(hex::encode),
             servers: row.servers,
+            has_archive_password: row.password.is_some(),
+            password_in_nzb: row.password.map(|place| place.in_nzb()),
             live: None,
             page_tags: None,
             page_hashed: None,
@@ -982,6 +988,23 @@ impl UploadJobGql {
         )
         .await?;
         Ok(read.map(|(row, texts)| UploadTorrentGql::of(row, texts)))
+    }
+
+    /// The password its 7z archive is encrypted with; null when it has none,
+    /// and in a page of jobs: read the job on its own. An Admin key only.
+    #[graphql(guard = "AdminGuard")]
+    async fn archive_password(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        if self.in_page || !self.has_archive_password {
+            return Ok(None);
+        }
+        let db = ctx.data::<Database>()?.clone();
+        let id = self.id;
+        let read = spawn_blocking_with(
+            move || weaver_server_core::posting::store::PostingStore::new(db).archive_password(id),
+            state_error,
+        )
+        .await?;
+        Ok(read.map(|password| password.text))
     }
 
     /// Its tags, in tag order.
@@ -1069,6 +1092,16 @@ pub struct PostingJobInputGql {
     /// `POSTING_SERVERS_INVALID`; a server that may not post now is kept,
     /// and the job waits for one of its servers.
     pub servers: Option<Vec<u32>>,
+    /// The password its 7z archive is encrypted with, file names included.
+    /// At most 128 characters, none a control character. Refused with
+    /// `POSTING_PASSWORD_INVALID` (reason `EMPTY`, `TOO_LONG`,
+    /// `CONTROL_CHARACTER`, or `NEEDS_7Z` when the job posts its files as
+    /// they are).
+    pub archive_password: Option<String>,
+    /// The NZB's head carries the archive password. Read only with
+    /// `archivePassword`.
+    #[graphql(default = true)]
+    pub password_in_nzb: bool,
 }
 
 /// Which hashes a made torrent carries.

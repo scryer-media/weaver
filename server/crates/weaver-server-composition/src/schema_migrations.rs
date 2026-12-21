@@ -677,6 +677,10 @@ mod tests {
                 "EXPLAIN QUERY PLAN SELECT trackers FROM upload_torrent_texts WHERE job_id = 1",
                 "upload_torrent_texts",
             ),
+            (
+                "EXPLAIN QUERY PLAN SELECT password FROM upload_job_passwords WHERE job_id = 1",
+                "upload_job_passwords",
+            ),
         ] {
             let plan: Vec<(i64, i64, i64, String)> =
                 sqlx::query_as(sql).fetch_all(&pool).await.unwrap();

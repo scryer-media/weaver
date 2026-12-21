@@ -444,6 +444,9 @@ impl ResolvedSettings {
             PackagingSetting::Direct => Packaging::Direct,
             PackagingSetting::SevenZ => Packaging::SevenZ(SevenZSettings {
                 compress: self.compress.value,
+                // A job's password is its own, never a profile's: the
+                // service turns this on for a job given one.
+                encrypt: false,
             }),
         }
     }
@@ -579,7 +582,10 @@ mod tests {
         assert_eq!(resolved.compress.layer, Layer::BuiltIn);
         assert_eq!(
             resolved.job_settings(JobSeed([0; 32]), 0).packaging,
-            Packaging::SevenZ(SevenZSettings { compress: false })
+            Packaging::SevenZ(SevenZSettings {
+                compress: false,
+                encrypt: false
+            })
         );
         let profile = PostingSettings {
             compress: Some(true),
@@ -589,7 +595,10 @@ mod tests {
         assert_eq!(resolved.compress.layer, Layer::Profile);
         assert_eq!(
             resolved.job_settings(JobSeed([0; 32]), 0).packaging,
-            Packaging::SevenZ(SevenZSettings { compress: true })
+            Packaging::SevenZ(SevenZSettings {
+                compress: true,
+                encrypt: false
+            })
         );
         let text = encode_settings(&PostingSettings {
             packaging: Some(PackagingSetting::SevenZ),

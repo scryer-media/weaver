@@ -24,10 +24,11 @@ use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
 use weaver_server_settings::tags::{TagStore, delete_job_tags_tx, put_job_tags_tx};
 
 use crate::model::{
-    FIRST_SETTLED_CODE, JobFailure, LastTry, MAX_FAILURE_FIELD_CHARS, MAX_TORRENT_TEXT_BYTES,
-    MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob,
-    RemovedFiles, RunTotals, SavedState, Settle, StatusCounts, TorrentJobFormat, TorrentOptions,
-    TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
+    FIRST_SETTLED_CODE, JobFailure, JobPassword, LastTry, MAX_FAILURE_FIELD_CHARS,
+    MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES, MAX_TORRENT_WEB_SEEDS,
+    MadeTorrent, NewUploadJob, PasswordPlace, RemovedFiles, RunTotals, SavedState, Settle,
+    StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow,
+    UploadKind, UploadStatus, UploadTorrentRow,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, ServerChoiceError, SettingsDecodeError,
@@ -40,7 +41,7 @@ const JOB_COLUMNS: &str = "id, kind, name, status, created_at, started_at, settl
      reposts, elapsed_ms, \
      error_code, error_text, error_reason, failed_server, failed_message_id, failed_stage, \
      failed_reply_code, failed_reply_text, failed_sends, failed_message_ids, \
-     nzb_path, nzb_len, nzb_blake3, staging_dir, staging_bytes, servers";
+     nzb_path, nzb_len, nzb_blake3, staging_dir, staging_bytes, servers, password_in_nzb";
 
 // The columns a job's failure is kept in, in the order `failure_args`
 // gives them.
@@ -158,6 +159,13 @@ pub enum StoreError {
     TorrentOptions(String),
     #[error(transparent)]
     Servers(#[from] ServerChoiceError),
+    // A key held in memory only is gone at the next start: an archive
+    // password is not stored under one.
+    #[error(
+        "an archive password is not stored without a saved encryption key: configure a key \
+         store or set WEAVER_ENCRYPTION_KEY"
+    )]
+    PasswordNeedsKey,
 }
 
 // The most tags one posting job takes, and the longest tag in bytes.
@@ -291,6 +299,12 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
             Some(text) => decode_servers(&text)?,
             None => Vec::new(),
         },
+        password: row
+            .opt_i64("password_in_nzb")?
+            .map(|code| {
+                PasswordPlace::from_code(code).ok_or_else(|| corrupt("password place", code))
+            })
+            .transpose()?,
     })
 }
 
@@ -563,6 +577,18 @@ where
         }
         check_tags(&job.tags)?;
         check_servers(&job.servers)?;
+        let sealed = match &job.password {
+            Some(password) => {
+                let key = self
+                    .db
+                    .encryption_key()
+                    .filter(|key| !key.is_ephemeral())
+                    .ok_or(StoreError::PasswordNeedsKey)?;
+                Some(encrypt_value(key, &password.text).map_err(StateError::Database)?)
+            }
+            None => None,
+        };
+        let sealed = Arc::new(sealed);
         let tagged = !job.tags.is_empty();
         let _writer = tagged.then(|| self.db.tag_cache().lock_writer());
         let datastore = self.db.datastore();
@@ -574,6 +600,7 @@ where
                 let job = Arc::clone(&job);
                 let torrent = Arc::clone(&torrent);
                 let failed = Arc::clone(&failed);
+                let sealed = Arc::clone(&sealed);
                 Box::pin(async move {
                     let id = reserve_next_job_id_tx(tx).await?;
                     let id = db_i64(id);
@@ -589,8 +616,8 @@ where
                     tx.execute(
                         "INSERT INTO upload_jobs (id, kind, name, status, created_at, \
                          profile_name, base_dir, total_bytes, total_articles, staging_bytes, \
-                         settled_at, error_code, error_text, servers) \
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                         settled_at, error_code, error_text, servers, password_in_nzb) \
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &[
                             SqlArg::I64(id),
                             SqlArg::I64(job.kind.code()),
@@ -606,9 +633,19 @@ where
                             SqlArg::OptText(code),
                             SqlArg::OptText(text),
                             SqlArg::OptText(encode_servers(&job.servers)),
+                            SqlArg::OptI64(
+                                job.password.as_ref().map(|password| password.place.code()),
+                            ),
                         ],
                     )
                     .await?;
+                    if let Some(sealed) = sealed.as_ref() {
+                        tx.execute(
+                            "INSERT INTO upload_job_passwords (job_id, password) VALUES ({}, {})",
+                            &[SqlArg::I64(id), SqlArg::Text(sealed.clone())],
+                        )
+                        .await?;
+                    }
                     if failed.is_none() {
                         tx.execute(
                             "INSERT INTO upload_job_state (job_id, plan_format, plan) \
@@ -1497,6 +1534,33 @@ where
         })
     }
 
+    // The archive password of job `id`, opened, and where it is given, by
+    // its key: for a run that starts or resumes it, and for an Admin key.
+    // None when it has none.
+    pub fn archive_password(&self, id: u64) -> Result<Option<JobPassword>, StateError> {
+        let datastore = self.db.datastore();
+        let key = self.db.encryption_key().cloned();
+        self.read_sql(async move {
+            let Some(row) = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT p.password, j.password_in_nzb FROM upload_job_passwords p \
+                 JOIN upload_jobs j ON j.id = p.job_id WHERE p.job_id = {}",
+                &[SqlArg::I64(db_i64(id))],
+            )
+            .await?
+            else {
+                return Ok(None);
+            };
+            let code = row.opt_i64("password_in_nzb")?.unwrap_or(-1);
+            let place =
+                PasswordPlace::from_code(code).ok_or_else(|| corrupt("password place", code))?;
+            let key = key.ok_or_else(|| corrupt("archive password", "no encryption key"))?;
+            let text = decrypt_value(&key, &row.text("password")?)
+                .map_err(|error| corrupt("archive password", error))?;
+            Ok(Some(JobPassword { text, place }))
+        })
+    }
+
     // The text torrent job `id` writes into its .torrent, by its key.
     pub fn torrent_texts_of(&self, id: u64) -> Result<Option<TorrentTexts>, StateError> {
         match self.torrent_texts_read(id)? {
@@ -1627,6 +1691,11 @@ where
                         &[SqlArg::I64(db_i64(id))],
                     )
                     .await?;
+                    tx.execute(
+                        "DELETE FROM upload_job_passwords WHERE job_id = {}",
+                        &[SqlArg::I64(db_i64(id))],
+                    )
+                    .await?;
                     delete_job_tags_tx(tx, &[db_i64(id)]).await?;
                     tx.execute(
                         "DELETE FROM upload_jobs WHERE id = {}",
@@ -1699,6 +1768,13 @@ where
                         tx.execute(
                             &format!(
                                 "DELETE FROM upload_torrent_texts WHERE job_id IN ({placeholders})"
+                            ),
+                            &args,
+                        )
+                        .await?;
+                        tx.execute(
+                            &format!(
+                                "DELETE FROM upload_job_passwords WHERE job_id IN ({placeholders})"
                             ),
                             &args,
                         )

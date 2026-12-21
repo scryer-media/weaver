@@ -24,8 +24,9 @@ pub use clock::{Parking, PostingClock, TimeSource};
 pub use files::{FAILED_NZB_SUFFIX, delete_file, failed_nzb_path, nzb_path, write_atomic};
 pub use retention::PRUNE_BATCH;
 pub use service::{
-    CreateRequest, FolderSource, LiveProgress, NntpSource, PlanPreview, PostingEnv, PostingError,
-    PostingFolders, PostingService, RunMemory, buffer_bytes_for,
+    CreateRequest, FolderSource, GENERATED_PASSWORD_CHARS, LiveProgress, MAX_PASSWORD_CHARS,
+    NntpSource, PasswordRefusal, PlanPreview, PostingEnv, PostingError, PostingFolders,
+    PostingService, RunMemory, buffer_bytes_for, new_archive_password,
 };
 pub use sizing::PlanSize;
 // The most files, empty files and empty folders one job may hold.

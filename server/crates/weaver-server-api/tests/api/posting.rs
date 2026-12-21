@@ -75,6 +75,7 @@ async fn seed_jobs(service: &PostingService, count: usize) -> Vec<u64> {
                         plan: vec![0],
                         tags: Vec::new(),
                         servers: Vec::new(),
+                        password: None,
                     })
                     .unwrap()
             })
@@ -570,6 +571,7 @@ async fn a_job_lists_its_tags() {
                 plan: vec![0],
                 tags: vec!["tv".to_owned(), "Archive".to_owned()],
                 servers: Vec::new(),
+                password: None,
             })
             .unwrap()
     })
@@ -759,6 +761,7 @@ async fn seed_torrent_job(harness: &TestHarness, source: &str) -> u64 {
                     plan: vec![0],
                     tags: Vec::new(),
                     servers: Vec::new(),
+                    password: None,
                 },
                 TorrentOptions {
                     source_path,
@@ -1745,4 +1748,109 @@ async fn posting_is_not_turned_on_without_uploads() {
         .await;
     assert_no_errors(&off);
     assert_eq!(response_data(&off)["updateSettings"]["maxRetries"], 9);
+}
+
+fn reason(response: &Response) -> Option<String> {
+    let error = response.errors.first()?;
+    let extensions = serde_json::to_value(&error.extensions).ok()?;
+    extensions
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+// A Control key makes a password; a Read key may not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_control_key_makes_an_archive_password() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let made = harness
+        .execute_as("{ newArchivePassword }", CallerScope::Control)
+        .await;
+    assert_no_errors(&made);
+    let password = response_data(&made)["newArchivePassword"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(password.len(), 32);
+    assert!(password.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    let read = harness
+        .execute_as("{ newArchivePassword }", CallerScope::Read)
+        .await;
+    assert_eq!(code(&read).as_deref(), Some("FORBIDDEN"));
+}
+
+// A 7z job takes a password; every key sees that it has one and where it
+// is given, an Admin key alone reads it, and a page never does. A job
+// that posts its files as they are refuses one, with its reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_password_is_read_by_an_admin_key_only() {
+    let harness = TestHarness::new_with_posting(true).await;
+    let base = complete_with_a_file(&harness).await;
+    let refused = harness
+        .execute_as(
+            &create_mutation(&base, r#", archivePassword: "secret""#),
+            CallerScope::Control,
+        )
+        .await;
+    assert_eq!(code(&refused).as_deref(), Some("POSTING_PASSWORD_INVALID"));
+    assert_eq!(reason(&refused).as_deref(), Some("NEEDS_7Z"));
+    let empty = harness
+        .execute_as(
+            &create_mutation(
+                &base,
+                r#", overrides: { packaging: SEVEN_Z }, archivePassword: """#,
+            ),
+            CallerScope::Control,
+        )
+        .await;
+    assert_eq!(reason(&empty).as_deref(), Some("EMPTY"));
+
+    let created = harness
+        .execute_as(
+            &create_mutation(
+                &base,
+                r#", overrides: { packaging: SEVEN_Z }, archivePassword: "secret", passwordInNzb: false"#,
+            ),
+            CallerScope::Control,
+        )
+        .await;
+    assert_no_errors(&created);
+    let id = response_data(&created)["createPostingJob"]["id"]
+        .as_u64()
+        .unwrap();
+    let query =
+        format!("{{ uploadJob(id: {id}) {{ hasArchivePassword passwordInNzb archivePassword }} }}");
+    let admin = harness.execute_as(&query, CallerScope::Admin).await;
+    assert_no_errors(&admin);
+    assert_eq!(
+        response_data(&admin)["uploadJob"],
+        serde_json::json!({
+            "hasArchivePassword": true,
+            "passwordInNzb": false,
+            "archivePassword": "secret",
+        })
+    );
+    for scope in [CallerScope::Read, CallerScope::Control] {
+        let refused = harness.execute_as(&query, scope).await;
+        assert_eq!(code(&refused).as_deref(), Some("FORBIDDEN"), "{scope:?}");
+        let shown = harness
+            .execute_as(
+                &format!("{{ uploadJob(id: {id}) {{ hasArchivePassword passwordInNzb }} }}"),
+                scope,
+            )
+            .await;
+        assert_no_errors(&shown);
+        assert_eq!(
+            response_data(&shown)["uploadJob"]["hasArchivePassword"],
+            true
+        );
+    }
+    let page = harness
+        .execute_as(
+            "{ uploadJobs { items { id archivePassword } } }",
+            CallerScope::Admin,
+        )
+        .await;
+    assert_no_errors(&page);
+    assert!(response_data(&page)["uploadJobs"]["items"][0]["archivePassword"].is_null());
 }
