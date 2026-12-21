@@ -14,7 +14,6 @@ import { useApplicationUpgradeStatus } from "@/next/features/updates/use-applica
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
 import { useTorrentsState } from "../data/use-torrents-shown";
-import { useUploadShown } from "../data/use-posting-shown";
 import { Square } from "../components/chrome";
 import { Card, GroupHeading } from "../components/cards";
 import { Icon, type IconName } from "../components/icons";
@@ -47,12 +46,9 @@ export function useMoreSettings() {
  */
 export function MoreList({ pane = false }: { pane?: boolean }) {
   const t = useTranslate();
-  const uploadShown = useUploadShown();
   const settings = useMoreSettings();
   const tools: { to: string; label: string; icon: IconName }[] = [
-    ...(uploadShown
-      ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
-      : []),
+    { to: "/upload", label: t("next.nav.upload"), icon: "post" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
     {

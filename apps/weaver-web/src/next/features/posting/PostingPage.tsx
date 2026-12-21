@@ -14,9 +14,7 @@ import { useTouchLayout } from "../../components/use-touch-layout";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import { Icon } from "../../components/icons";
 import { Menu, MenuItem } from "../../components/Menu";
-import { uploadsAvailable } from "../../data/posting-shown";
 import {
-  UploadOnly,
   useUploadAddsOffered,
   useUploadPresence,
 } from "../../data/use-posting-shown";
@@ -39,7 +37,7 @@ import { PostingLayers } from "./PostingLayers";
 import { usePostingAbilities } from "./use-posting-abilities";
 import { usePostingOptIn, usePostingOptOut } from "./use-posting-opt-in";
 
-// Until the server has said whether posting and torrents are on, the screen waits.
+// Until the key's abilities are read, the new-upload screen waits.
 const pending = <NextRouteFallback />;
 
 /** The route segment of each kind of new job. */
@@ -169,11 +167,7 @@ function PostingScreen() {
   const touch = useTouchLayout();
   const navigate = useNavigate();
   const abilities = usePostingAbilities();
-  const kinds = listedJobKinds(
-    useUploadAddsOffered(),
-    abilities,
-    uploadsAvailable(useUploadPresence()),
-  );
+  const kinds = listedJobKinds(useUploadAddsOffered(), abilities);
   const defaults = abilities.admin;
   const optIn = usePostingOptIn();
   // Usenet asks to turn posting on first, while it is off.
@@ -236,13 +230,9 @@ function PostingScreen() {
   );
 }
 
-/** The Upload screen, there only while the Upload section shows. */
+/** The Upload screen. */
 export function PostingRoute() {
-  return (
-    <UploadOnly fallback={<Navigate to="/" replace />} pending={pending}>
-      <PostingScreen />
-    </UploadOnly>
-  );
+  return <PostingScreen />;
 }
 
 /** A page under the Upload screen, with its way back to the jobs. */
@@ -299,13 +289,9 @@ function NewUploadScreen() {
   );
 }
 
-/** The new-upload page, there only while the Upload section shows. */
+/** The new-upload page. */
 export function NewUploadRoute() {
-  return (
-    <UploadOnly fallback={<Navigate to="/" replace />} pending={pending}>
-      <NewUploadScreen />
-    </UploadOnly>
-  );
+  return <NewUploadScreen />;
 }
 
 /** While Usenet uploads are on, the way to turn them off. */
@@ -334,13 +320,9 @@ function PostingDefaultsScreen() {
   );
 }
 
-/** The saved defaults and profiles, there only while the Upload section shows. */
+/** The saved defaults and profiles. */
 export function PostingDefaultsRoute() {
-  return (
-    <UploadOnly fallback={<Navigate to="/" replace />} pending={pending}>
-      <PostingDefaultsScreen />
-    </UploadOnly>
-  );
+  return <PostingDefaultsScreen />;
 }
 
 /** An older link to a job's own page: the list with that job's inspector open. */
@@ -357,11 +339,7 @@ function PostingJobRedirect() {
   );
 }
 
-/** One upload job's screen, there only while the Upload section shows. */
+/** One upload job's screen. */
 export function PostingJobRoute() {
-  return (
-    <UploadOnly fallback={<Navigate to="/" replace />} pending={pending}>
-      <PostingJobRedirect />
-    </UploadOnly>
-  );
+  return <PostingJobRedirect />;
 }

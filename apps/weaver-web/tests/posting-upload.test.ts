@@ -61,18 +61,13 @@ test("a new job needs posting or torrents on and a key that may make a job", () 
   assert.deepEqual(kinds("ADMIN", true, true), ["USENET", "TORRENT"]);
 });
 
-test("Usenet is listed while posting is off, so choosing it can turn it on", () => {
-  const listed = (
-    scope: string,
-    usenet: boolean,
-    torrent: boolean,
-    available: boolean,
-  ) => listedJobKinds({ usenet, torrent }, postingAbilities(scope), available);
-  assert.deepEqual(listed("CONTROL", false, true, true), ["USENET", "TORRENT"]);
-  assert.deepEqual(listed("CONTROL", false, false, true), ["USENET"]);
-  // The Android app's server has no uploads: nothing to turn on.
-  assert.deepEqual(listed("CONTROL", false, true, false), ["TORRENT"]);
-  assert.deepEqual(listed("READ", false, true, true), []);
+test("Usenet is always listed, so choosing it can turn posting on", () => {
+  const listed = (scope: string, usenet: boolean, torrent: boolean) =>
+    listedJobKinds({ usenet, torrent }, postingAbilities(scope));
+  assert.deepEqual(listed("CONTROL", false, true), ["USENET", "TORRENT"]);
+  assert.deepEqual(listed("CONTROL", false, false), ["USENET"]);
+  assert.deepEqual(listed("CONTROL", true, false), ["USENET"]);
+  assert.deepEqual(listed("READ", false, true), []);
 });
 
 test("each kind whose switch is on is offered, Usenet first", () => {

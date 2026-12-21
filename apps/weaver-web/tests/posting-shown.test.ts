@@ -10,9 +10,7 @@ import {
   postingAddsOffered,
   postingShown,
   postingStateFrom,
-  postingView,
   uploadsAvailable,
-  uploadStateFrom,
   type UploadPresence,
 } from "../src/next/data/posting-shown.ts";
 import {
@@ -49,7 +47,6 @@ test("posting stays hidden until the server has answered", () => {
     assert.equal(state, "unknown");
     assert.equal(postingShown(state), false);
     assert.equal(postingAddsOffered(answer), false);
-    assert.equal(postingView(state, "on", "off", "pending"), "pending");
   }
 });
 
@@ -59,7 +56,6 @@ test("posting is hidden when off with no job", () => {
   assert.equal(state, "off");
   assert.equal(postingShown(state), false);
   assert.equal(postingAddsOffered(answer), false);
-  assert.equal(postingView(state, "on", "off", "pending"), "off");
 });
 
 test("posting shows when off with a job left, without offering a new one", () => {
@@ -85,23 +81,11 @@ test("posting shows and offers new jobs while on", () => {
   }
 });
 
-test("the Upload section shows while the server has uploads, or a job is left", () => {
-  assert.equal(uploadStateFrom(undefined), "unknown");
-  // Posting and torrents off: it still shows, to turn Usenet uploads on.
-  assert.equal(uploadStateFrom(presence(false, false)), "on");
-  assert.equal(uploadStateFrom(presence(true, false)), "on");
-  assert.equal(uploadStateFrom(presence(false, true)), "on");
-});
-
-test("a server without uploads offers none, and shows the section only for a job left", () => {
+test("a server without uploads says so", () => {
   const none = { ...presence(false, false), available: false };
   assert.equal(uploadsAvailable(undefined), false);
   assert.equal(uploadsAvailable(presence(false, false)), true);
   assert.equal(uploadsAvailable(none), false);
-  // Torrents are on there, and still none is made.
-  assert.equal(uploadStateFrom(none), "off");
-  assert.equal(uploadStateFrom({ ...none, torrentJobs: true }), "on");
-  assert.equal(uploadStateFrom({ ...none, jobs: true }), "on");
 });
 
 test("the server editor asks for no posting field while posting is hidden", () => {
