@@ -588,7 +588,7 @@ async fn configured_storage(
 // null until then.
 fn drive(storage: Option<&StorageCapacity>, path: &std::path::Path) -> Option<String> {
     let volume = storage?.volume(path);
-    volume.device.is_some().then(|| volume.label.clone())
+    volume.disk.is_some().then(|| volume.label.clone())
 }
 
 // Why the figures read at `path` may be another disk's, from the disk

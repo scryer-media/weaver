@@ -614,7 +614,7 @@ impl CopyRoom {
             promises.insert_ledgered(Waiter::Usenet, self.job_id, own);
         }
         let disk = Disk::Root(self.root);
-        let held = promises.off_ledger(&disk, disk.device(capacity));
+        let held = promises.off_ledger(&disk, disk.device(capacity).as_ref());
         let ledger = capacity.ledger(self.root);
         let reader = capacity.reader(self.root);
         let part = StartPart {

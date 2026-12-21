@@ -254,7 +254,9 @@ pub fn register_on_complete(pipeline: &Pipeline) -> u64 {
     use weaver_server_disk::operations::room_wait::Disk;
     let capacity = &pipeline.storage_capacity;
     let disk = Disk::Root(StorageRoot::Complete);
-    capacity.promises().on(&disk, disk.device(capacity))
+    capacity
+        .promises()
+        .on(&disk, disk.device(capacity).as_ref())
 }
 
 // What the complete folder's disk has free to spend by its ledger: its

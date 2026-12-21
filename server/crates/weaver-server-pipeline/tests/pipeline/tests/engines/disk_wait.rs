@@ -1927,6 +1927,7 @@ async fn a_usenet_job_and_a_torrent_held_on_one_disk_are_promised_the_same_room_
         let shown = wait.judge(&capacity, reserve, false, |disk, device| {
             capacity.promises().on(disk, device)
         });
+        let shows = shown.is_some();
         if let Some((bytes, device)) = shown {
             capacity.promises().insert(
                 Waiter::Torrent,
@@ -1938,7 +1939,7 @@ async fn a_usenet_job_and_a_torrent_held_on_one_disk_are_promised_the_same_room_
                 },
             );
         }
-        shown.is_some()
+        shows
     };
     let mut torrent = RoomWait::begin(
         &capacity,

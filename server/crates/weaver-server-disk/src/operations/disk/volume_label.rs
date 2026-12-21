@@ -18,7 +18,9 @@ use std::path::Path;
 // each label is one series in the metrics and one row in the interface.
 pub(crate) fn volume_label(path: &Path) -> String {
     let mount = path.ancestors().find(|at| at.exists()).and_then(mount_path);
-    label_from(mount, path, || super::nearest_device(path))
+    label_from(mount, path, || {
+        super::nearest_device(path).map(|place| place.device)
+    })
 }
 
 // The label from what was read: the mount where there is one, and the

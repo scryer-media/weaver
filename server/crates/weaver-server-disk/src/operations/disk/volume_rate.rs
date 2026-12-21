@@ -306,7 +306,7 @@ pub struct RateSignal {
     wake: Condvar,
     // The kind of storage found for each volume's device, kept so a scrape
     // does not look it up again. Only a kind that was found is kept.
-    kinds: Mutex<HashMap<u64, StorageKind>>,
+    kinds: Mutex<HashMap<super::DiskId, StorageKind>>,
 }
 
 impl RateSignal {
@@ -338,7 +338,7 @@ impl RateSignal {
         }
     }
 
-    fn kinds(&self) -> MutexGuard<'_, HashMap<u64, StorageKind>> {
+    fn kinds(&self) -> MutexGuard<'_, HashMap<super::DiskId, StorageKind>> {
         self.kinds
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -513,7 +513,7 @@ impl StorageCapacity {
                     buffer_soft_bytes,
                     buffer_limit_bytes,
                     label: volume.label.clone(),
-                    kind: self.kind_on_device(volume.device).as_str(),
+                    kind: self.kind_on_disk(volume.disk.as_ref()).as_str(),
                     device: volume.device,
                     written_bytes: volume.written_bytes.load(Ordering::Relaxed),
                     write_nanos: volume.write_nanos.load(Ordering::Relaxed),
@@ -535,19 +535,19 @@ impl StorageCapacity {
         rows
     }
 
-    // The kind of storage behind `device`. Found once for each device and
-    // kept beside the sampler's state; while it is still unknown each ask
-    // looks through what the owner holds again. Never looks at a disk.
-    pub fn kind_on_device(&self, device: Option<u64>) -> StorageKind {
-        let Some(device) = device else {
+    // The kind of storage behind `disk`. Found once for each disk and kept
+    // beside the sampler's state; while it is still unknown each ask looks
+    // through what the owner holds again. Never looks at a disk.
+    pub fn kind_on_disk(&self, disk: Option<&super::DiskId>) -> StorageKind {
+        let Some(disk) = disk else {
             return StorageKind::Unknown;
         };
-        if let Some(kind) = self.volume_rates.kinds().get(&device) {
+        if let Some(kind) = self.volume_rates.kinds().get(disk) {
             return *kind;
         }
-        let kind = self.held_kind_on_device(device);
+        let kind = self.held_kind_on_disk(disk);
         if kind != StorageKind::Unknown {
-            self.volume_rates.kinds().insert(device, kind);
+            self.volume_rates.kinds().insert(disk.clone(), kind);
         }
         kind
     }
@@ -555,16 +555,20 @@ impl StorageCapacity {
     // The read turns of `volume`, made for the kind the owner holds for its
     // device the first time they are asked for. Never looks at a disk.
     pub fn volume_reads<'v>(&self, volume: &'v Volume) -> &'v VolumeReads {
-        volume.reads(|| self.kind_on_device(volume.device))
+        volume.reads(|| self.kind_on_disk(volume.disk.as_ref()))
     }
 
-    // The kind the owner holds for a root or a folder found on `device`;
+    // The kind the owner holds for a root or a folder found on `disk`;
     // unknown when none is held. Three root locks, the shared paths lock and
     // a walk of the cached folders: asked only until a kind is found.
-    fn held_kind_on_device(&self, device: u64) -> StorageKind {
+    fn held_kind_on_disk(&self, disk: &super::DiskId) -> StorageKind {
+        let on_disk = |place: Option<&super::Place>| place.is_some_and(|place| place.disk == *disk);
         for slot in &self.slots {
             let state = slot.lock();
-            if state.device == Some(Some(device))
+            if state
+                .device
+                .as_ref()
+                .is_some_and(|place| on_disk(place.as_ref()))
                 && let Some(kind) = state.kind
                 && kind != StorageKind::Unknown
             {
@@ -574,7 +578,12 @@ impl StorageCapacity {
         lock_paths(&self.paths)
             .entries
             .values()
-            .filter(|entry| entry.device.is_some_and(|look| look.device == Some(device)))
+            .filter(|entry| {
+                entry
+                    .device
+                    .as_ref()
+                    .is_some_and(|look| on_disk(look.device.as_ref()))
+            })
             .filter_map(|entry| entry.space.as_ref().map(|look| look.kind))
             .find(|kind| *kind != StorageKind::Unknown)
             .unwrap_or(StorageKind::Unknown)
@@ -589,7 +598,7 @@ impl StorageCapacity {
 // takes no writes once the device is known, and a row of it would read zero
 // for good. Reads only what the owner holds; no disk call.
 fn shown(volume: &Volume) -> bool {
-    volume.device.is_some() || written_to(volume)
+    volume.disk.is_some() || written_to(volume)
 }
 
 // Whether a job writes, or has written, to the volume: a writer thread
@@ -1267,7 +1276,7 @@ mod tests {
         let storage = owner(dir.path());
         // Device ids no real root here can hold: the real one with a high
         // bit turned over.
-        let real = super::super::nearest_device(dir.path());
+        let real = super::super::nearest_device(dir.path()).map(|place| place.device);
         let held = real.unwrap_or(0) ^ (1 << 63);
         let other = real.unwrap_or(0) ^ (1 << 62);
         assert_ne!(Some(held), real);
@@ -1281,27 +1290,37 @@ mod tests {
         }
         {
             let mut state = storage.slots[0].lock();
-            state.device = Some(Some(held));
+            state.device = Some(Some(super::super::Place::on_device(held)));
             state.kind = Some(StorageKind::Solid);
         }
+        let disk = |device| super::super::DiskId::Device(device);
         // A kind not found yet is not kept: it is looked for again.
-        assert_eq!(storage.kind_on_device(Some(other)), StorageKind::Unknown);
-        assert_eq!(storage.kind_on_device(None), StorageKind::Unknown);
+        assert_eq!(
+            storage.kind_on_disk(Some(&disk(other))),
+            StorageKind::Unknown
+        );
+        assert_eq!(storage.kind_on_disk(None), StorageKind::Unknown);
         assert!(storage.volume_rates.kinds().is_empty());
-        assert_eq!(storage.kind_on_device(Some(held)), StorageKind::Solid);
+        assert_eq!(storage.kind_on_disk(Some(&disk(held))), StorageKind::Solid);
         // A kind found is kept and not looked for again: what the owner
         // holds for the device may change, the answer does not.
         storage.slots[0].lock().kind = Some(StorageKind::Rotational);
-        assert_eq!(storage.kind_on_device(Some(held)), StorageKind::Solid);
-        assert_eq!(storage.held_kind_on_device(held), StorageKind::Rotational);
+        assert_eq!(storage.kind_on_disk(Some(&disk(held))), StorageKind::Solid);
+        assert_eq!(
+            storage.held_kind_on_disk(&disk(held)),
+            StorageKind::Rotational
+        );
         storage.slots[0].lock().kind = Some(StorageKind::Solid);
         // The one not found before is found once the owner holds it.
         {
             let mut state = storage.slots[1].lock();
-            state.device = Some(Some(other));
+            state.device = Some(Some(super::super::Place::on_device(other)));
             state.kind = Some(StorageKind::Network);
         }
-        assert_eq!(storage.kind_on_device(Some(other)), StorageKind::Network);
+        assert_eq!(
+            storage.kind_on_disk(Some(&disk(other))),
+            StorageKind::Network
+        );
         assert_eq!(storage.volume_rates.kinds().len(), 2);
 
         // A row carries each counter where it stands, and the kind held for

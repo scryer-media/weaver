@@ -15,6 +15,7 @@ use crate::runtime::StartupDiskGate;
 use crate::runtime::system_profile::{FilesystemType, StorageClass};
 
 pub mod beneath;
+mod disk_id;
 pub(crate) mod holes;
 mod host_share;
 pub mod reader;
@@ -28,6 +29,7 @@ mod volume_view;
 mod volumes;
 pub mod writer;
 
+pub use disk_id::{DiskId, MacDisk, Place};
 pub use host_share::HostShare;
 #[cfg(target_vendor = "apple")]
 pub(crate) use storage_kind::filesystem_name;
@@ -300,10 +302,11 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
     probe_disk_space(path).ok()
 }
 
-// The device `path` lies on, read at the nearest of its ancestors that
-// exists, as one not yet made will be made there. `None` when it cannot be
-// read, or the platform has none to read.
-fn nearest_device(path: &Path) -> Option<u64> {
+// Where `path` lies, read at the nearest of its ancestors that exists, as
+// one not yet made will be made there: its device, and the disk that device
+// is. `None` when the device cannot be read, or the platform has none to
+// read.
+fn nearest_device(path: &Path) -> Option<Place> {
     #[cfg(any(test, feature = "test-support"))]
     count_disk_look();
     #[cfg(any(test, feature = "test-support"))]
@@ -311,13 +314,27 @@ fn nearest_device(path: &Path) -> Option<u64> {
         return None;
     }
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(device) = crate::runtime::fs::test_devices::of(path) {
-        return Some(device);
+    if let Some(place) = crate::runtime::fs::test_devices::of(path) {
+        return Some(place);
     }
     let existing = path
         .ancestors()
         .find(|at| std::fs::metadata(at).is_ok_and(|meta| meta.is_dir()))?;
-    directory_device(existing)
+    let device = directory_device(existing)?;
+    Some(place_of(existing, device))
+}
+
+// Where the directory `existing`, on device `device`, lies: behind a Docker
+// Desktop share, on the Mac disk its mount names.
+#[cfg(target_os = "linux")]
+fn place_of(existing: &Path, device: u64) -> Place {
+    host_share::place(existing, device)
+}
+
+// Off Linux no Docker Desktop share is mounted: the disk is the device.
+#[cfg(not(target_os = "linux"))]
+fn place_of(_existing: &Path, device: u64) -> Place {
+    Place::on_device(device)
 }
 
 // The kind of storage `path` lies on, read at the nearest of its ancestors
@@ -395,20 +412,12 @@ fn directory_device(_path: &Path) -> Option<u64> {
     None
 }
 
-// Whether two directories lie on one device, each read now. A device that
-// cannot be read counts as one device. Read on the spot, for tests.
+// Whether a file can be renamed between two directories, each read now. A
+// directory that cannot be read counts as one filesystem. Read on the spot,
+// for tests.
 #[cfg(any(test, feature = "test-support"))]
 pub fn same_device_now(a: &Path, b: &Path) -> bool {
-    one_device(nearest_device(a), nearest_device(b))
-}
-
-// Two devices as read: one device unless both were read and differ. A
-// device that cannot be read changes nothing.
-fn one_device(a: Option<u64>, b: Option<u64>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a == b,
-        _ => true,
-    }
+    disk_id::one_filesystem(nearest_device(a).as_ref(), nearest_device(b).as_ref())
 }
 
 // True when an out-of-space error is the caller's quota refusing the write,
@@ -808,9 +817,13 @@ struct Counts {
     // What jobs held for a full disk wait for on the ledger's root and have
     // not been promised: a new start leaves it aside, a write does not.
     waiting: [AtomicU64; LEDGERS],
-    // The filesystem the root's directory lies on as its sampler last found
-    // it, plus one: zero while it is not known.
-    device: [AtomicU64; LEDGERS],
+    // The disk each root's directory lies on as its sampler last found it:
+    // `None` while it is not known. Changed only under its lock, which keeps
+    // `peers` with it.
+    disks: Mutex<[Option<DiskId>; LEDGERS]>,
+    // For each ledger, one bit for each other ledger whose root lies on its
+    // disk: kept from `disks`, so a booking reads its peers without a lock.
+    peers: [AtomicU8; LEDGERS],
     // How many times any of the ledgers rang those waiting for room.
     rings: AtomicU64,
     // Rung with every ring for each listener waiting then: the pipeline
@@ -829,6 +842,26 @@ struct Counts {
 pub static BOOKING_LOCKS: AtomicU64 = AtomicU64::new(0);
 
 impl Counts {
+    // Ledger `index`'s root lies on `disk`, or on a disk not known. The
+    // peers of every ledger are found again when that changes; a sampler
+    // that finds the disk it found before writes nothing.
+    fn lies_on(&self, index: usize, disk: Option<DiskId>) {
+        let mut disks = self
+            .disks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if disks[index] == disk {
+            return;
+        }
+        disks[index] = disk;
+        for (at, peers) in self.peers.iter().enumerate() {
+            let others = (0..LEDGERS)
+                .filter(|other| *other != at && disks[at].is_some() && disks[*other] == disks[at])
+                .fold(0u8, |mask, other| mask | 1 << other);
+            peers.store(others, Ordering::Release);
+        }
+    }
+
     fn lock_booking(&self) -> std::sync::MutexGuard<'_, ()> {
         #[cfg(any(test, feature = "test-support"))]
         BOOKING_LOCKS.fetch_add(1, Ordering::Relaxed);
@@ -899,11 +932,8 @@ impl DiskLedger {
     // The ledgers that count with this one: those of the roots on its
     // filesystem, or itself alone while that is not known.
     fn peers(&self) -> [bool; LEDGERS] {
-        let device = self.counts.device[self.index].load(Ordering::Acquire);
-        std::array::from_fn(|index| {
-            index == self.index
-                || (device != 0 && self.counts.device[index].load(Ordering::Acquire) == device)
-        })
+        let others = self.counts.peers[self.index].load(Ordering::Acquire);
+        std::array::from_fn(|index| index == self.index || others & (1 << index) != 0)
     }
 
     // A count summed over the ledgers that count with this one.
@@ -926,16 +956,16 @@ impl DiskLedger {
     // The filesystem the root's directory lies on, as its sampler found it
     // before a probe: `None` when it could not tell, which keeps the one it
     // last found. Only a filesystem found moves the root to other peers.
-    fn on_device(&self, device: Option<u64>) {
-        if let Some(device) = device {
-            self.counts.device[self.index].store(device.wrapping_add(1), Ordering::Release);
+    fn on_device(&self, disk: Option<DiskId>) {
+        if let Some(disk) = disk {
+            self.counts.lies_on(self.index, Some(disk));
         }
     }
 
     // The root's directory changed: the filesystem it lies on is not known
     // until its sampler finds it.
     fn moved(&self) {
-        self.counts.device[self.index].store(0, Ordering::Release);
+        self.counts.lies_on(self.index, None);
     }
 
     // What `capacity` leaves free less everything promised, and less what
@@ -1555,9 +1585,9 @@ pub struct RootState {
     // A retarget clears both.
     probed: bool,
     error: Option<String>,
-    // The device `path` lay on at its latest look: `None` until a look
-    // since the last retarget, `Some(None)` when it could not be read.
-    device: Option<Option<u64>>,
+    // Where `path` lay at its latest look: `None` until a look since the
+    // last retarget, `Some(None)` when its device could not be read.
+    device: Option<Option<Place>>,
     // The kind of storage `path` lies on, read once after each retarget.
     kind: Option<StorageKind>,
 }
@@ -1690,11 +1720,11 @@ struct PathEntry {
     asked: u64,
 }
 
-// The device a path lies on, read at the nearest folder that exists; `None`
-// when it cannot be read.
-#[derive(Debug, Clone, Copy)]
+// Where a path lies, read at the nearest folder that exists; `None` when
+// its device cannot be read.
+#[derive(Debug, Clone)]
 struct DeviceLook {
-    device: Option<u64>,
+    device: Option<Place>,
     // When the read finished.
     at: Instant,
 }
@@ -1773,7 +1803,7 @@ pub enum Reach {
 // An ask on its way: answered, or waiting on a look.
 enum Ticket {
     Space(DiskSpace),
-    Device(Option<u64>),
+    Device(Option<Place>),
     Look(Arc<SpaceLook>),
     Wait(LookWatch),
 }
@@ -1845,12 +1875,12 @@ fn spawn_look(
         // The device's volume is known before the device is: whoever is
         // answered the device from memory finds its volume there too.
         if let Some(volumes) = &volumes {
-            volumes.seen(device.device, &path);
+            volumes.seen(device.device.as_ref(), &path);
         }
         if let Some(cache) = &cache
             && let Some(entry) = lock_paths(cache).entries.get_mut(&path)
         {
-            entry.device = Some(device);
+            entry.device = Some(device.clone());
         }
         sender.send_modify(|progress| progress.device = Some(device));
         let space = Arc::new(space_at(&*probe, &clock, &path));
@@ -1917,7 +1947,12 @@ impl Ticket {
                 match waited {
                     Ok(Ok(progress)) => Ok(match want {
                         Want::Device => Settled::Device(
-                            progress.device.expect("a device the wait accepted").device,
+                            progress
+                                .device
+                                .as_ref()
+                                .expect("a device the wait accepted")
+                                .device
+                                .clone(),
                         ),
                         Want::Space(_) => Settled::Look(Arc::clone(
                             progress.space.as_ref().expect("a space the wait accepted"),
@@ -1933,7 +1968,7 @@ impl Ticket {
 
 enum Settled {
     Space(DiskSpace),
-    Device(Option<u64>),
+    Device(Option<Place>),
     Look(Arc<SpaceLook>),
 }
 
@@ -1949,7 +1984,7 @@ impl Settled {
         }
     }
 
-    fn device(self) -> Option<u64> {
+    fn device(self) -> Option<Place> {
         match self {
             Settled::Device(device) => device,
             Settled::Look(_) | Settled::Space(_) => {
@@ -2061,8 +2096,8 @@ struct HeldPath {
     free: Option<u64>,
     good: bool,
     prior: Option<(u64, u64)>,
-    // The device the path lay on at its latest probe that could read it.
-    device: Option<u64>,
+    // Where the path lay at its latest probe that could read its device.
+    device: Option<Place>,
 }
 
 impl HeldPath {
@@ -2151,7 +2186,7 @@ impl HeldPaths {
             .iter_mut()
             .map(|held| {
                 held.begun += 1;
-                (held.path.clone(), held.device)
+                (held.path.clone(), held.device.as_ref().map(|at| at.device))
             })
             .collect();
         for (path, known) in paths {
@@ -2177,7 +2212,7 @@ impl HeldPaths {
             // would deliver under the mount point. It is a failed reading,
             // and the job waits on, shown waiting. A path no device was yet
             // read for takes the first that answers.
-            let other = matches!((known, device), (Some(known), Some(now)) if known != now);
+            let other = matches!((known, &device), (Some(known), Some(now)) if known != now.device);
             let free = space.filter(|_| !other).map(|space| space.available_bytes);
             let mut list = self.lock();
             if let Some(held) = list.iter_mut().find(|held| held.path == path) {
@@ -2500,7 +2535,8 @@ impl StorageCapacity {
             .expect("one answer per ask")
     }
 
-    // Whether `a` and `b` lie on one filesystem: a root's device from its
+    // Whether a file can be renamed from `a` to `b`: one mount where both
+    // mounts are read (Linux), else one device. A root's place from its
     // latest look, any other from a current device read or one made now,
     // both looked at together. A device read never waits on a free-space
     // read. A device that cannot be read, a look that is lost, or one that
@@ -2515,7 +2551,7 @@ impl StorageCapacity {
             self.root_device(path)
                 .map_or_else(|| self.begin(path, Want::Device), Ticket::Device)
         });
-        let mut devices = [None, None];
+        let mut devices: [Option<Place>; 2] = [None, None];
         for ((ticket, device), path) in tickets.into_iter().zip(&mut devices).zip([a, b]) {
             match ticket.settle(Want::Device, deadline).await {
                 Ok(settled) => *device = settled.device(),
@@ -2529,7 +2565,7 @@ impl StorageCapacity {
                 }
             }
         }
-        one_device(devices[0], devices[1])
+        disk_id::one_filesystem(devices[0].as_ref(), devices[1].as_ref())
     }
 
     // A root's current reading of its own directory `path`: read without a
@@ -2573,23 +2609,29 @@ impl StorageCapacity {
 
     // The device a root's directory `path` lay on at its latest look, when
     // that look could read it.
-    fn root_device(&self, path: &Path) -> Option<Option<u64>> {
+    fn root_device(&self, path: &Path) -> Option<Option<Place>> {
         self.slots.iter().find_map(|slot| {
             let state = slot.lock();
             (state.path == path)
-                .then_some(state.device)
+                .then(|| state.device.clone())
                 .flatten()
                 .filter(Option::is_some)
         })
     }
 
-    // What a root whose directory is `path` says of the device under it:
+    // What a root whose directory is `path` says of the disk under it:
     // `None` when no root lies there, and `Some(None)` while the root's
     // device is not read, or could not be.
-    fn root_device_at(&self, path: &Path) -> Option<Option<u64>> {
+    fn root_device_at(&self, path: &Path) -> Option<Option<DiskId>> {
         self.slots.iter().find_map(|slot| {
             let state = slot.lock();
-            (state.path == path).then_some(state.device.flatten())
+            (state.path == path).then(|| {
+                state
+                    .device
+                    .as_ref()
+                    .and_then(|place| place.as_ref())
+                    .map(|place| place.disk.clone())
+            })
         })
     }
 
@@ -2600,14 +2642,14 @@ impl StorageCapacity {
     // look is started and none is waited on; a path whose own device was
     // never read answers `None`.
     pub fn known_root_of(&self, path: &Path) -> Option<StorageRoot> {
-        let device = self.root_device(path).flatten().or_else(|| {
+        let place = self.root_device(path).flatten().or_else(|| {
             lock_paths(&self.paths)
                 .entries
                 .get(path)
-                .and_then(|entry| entry.device)
-                .and_then(|look| look.device)
+                .and_then(|entry| entry.device.as_ref())
+                .and_then(|look| look.device.clone())
         })?;
-        self.root_on(device).flatten()
+        self.root_on(&place.disk).flatten()
     }
 
     // The root whose disk `path` lies on, looked up now: the device of
@@ -2626,7 +2668,7 @@ impl StorageCapacity {
         let ticket = self
             .root_device(path)
             .map_or_else(|| self.begin(path, Want::Device), Ticket::Device);
-        let device = match ticket.settle(Want::Device, deadline).await {
+        let place = match ticket.settle(Want::Device, deadline).await {
             Ok(settled) => settled.device(),
             Err(Unsettled::Lost) => {
                 debug!(path = %path.display(), "the device look was lost; the disk stays unknown");
@@ -2637,21 +2679,21 @@ impl StorageCapacity {
                 None
             }
         }?;
-        self.root_on(device)
+        self.root_on(&place.disk)
     }
 
-    // The root on `device`, by each root's device from its latest look:
+    // The root on `disk`, by each root's disk from its latest look:
     // `Some(None)` when it is none of theirs, `None` when no root matches
     // and one has not been looked at since it was pointed where it is.
-    fn root_on(&self, device: u64) -> Option<Option<StorageRoot>> {
+    fn root_on(&self, disk: &DiskId) -> Option<Option<StorageRoot>> {
         let mut unlooked = false;
         for root in [
             StorageRoot::Complete,
             StorageRoot::Intermediate,
             StorageRoot::Data,
         ] {
-            match self.slot(root).lock().device {
-                Some(Some(at)) if at == device => return Some(Some(root)),
+            match &self.slot(root).lock().device {
+                Some(Some(at)) if at.disk == *disk => return Some(Some(root)),
                 None => unlooked = true,
                 Some(_) => {}
             }
@@ -2659,17 +2701,17 @@ impl StorageCapacity {
         (!unlooked).then_some(None)
     }
 
-    // Whether some wait could be on `device`: a root's latest look found
-    // it, or a path a wait reads lies on it.
-    pub(crate) fn device_waited_on(&self, device: u64) -> bool {
+    // Whether some wait could be on `disk`: a root's latest look found it,
+    // or a path a wait reads lies on it.
+    pub(crate) fn device_waited_on(&self, disk: &DiskId) -> bool {
         StorageRoot::ALL
             .into_iter()
-            .any(|root| self.root_slot_device(root) == Some(device))
+            .any(|root| self.root_slot_device(root).as_ref() == Some(disk))
             || self
                 .held
                 .lock()
                 .iter()
-                .any(|held| held.device == Some(device))
+                .any(|held| held.device.as_ref().is_some_and(|at| at.disk == *disk))
     }
 
     // The entry for `path`, made when there is none. Past the cap, the
@@ -2700,11 +2742,11 @@ impl StorageCapacity {
         let entry = Self::entry(&mut cache, path);
         match want {
             Want::Device => {
-                if let Some(look) = entry.device
+                if let Some(look) = &entry.device
                     && look.device.is_some()
                     && self.clock.age(look.at) < self.interval
                 {
-                    return Ticket::Device(look.device);
+                    return Ticket::Device(look.device.clone());
                 }
             }
             Want::Space(reach) => {
@@ -2726,6 +2768,7 @@ impl StorageCapacity {
                 && flight
                     .borrow()
                     .device
+                    .as_ref()
                     .is_some_and(|look| look.device.is_none()))
         {
             return Ticket::Wait(flight.clone());
@@ -3190,15 +3233,21 @@ impl StorageCapacity {
     // The device a held path lay on at its latest probe, and the device a
     // root's directory lay on at its latest look: what is held already,
     // with no look started. `None` until one could read it.
-    pub(crate) fn held_path_device(&self, path: &Path) -> Option<u64> {
+    pub(crate) fn held_path_device(&self, path: &Path) -> Option<DiskId> {
         let list = self.held.lock();
         list.iter()
             .find(|held| held.path == path)
-            .and_then(|held| held.device)
+            .and_then(|held| held.device.as_ref())
+            .map(|place| place.disk.clone())
     }
 
-    pub(crate) fn root_slot_device(&self, root: StorageRoot) -> Option<u64> {
-        self.slot(root).lock().device.flatten()
+    pub(crate) fn root_slot_device(&self, root: StorageRoot) -> Option<DiskId> {
+        self.slot(root)
+            .lock()
+            .device
+            .as_ref()
+            .and_then(|place| place.as_ref())
+            .map(|place| place.disk.clone())
     }
 
     // What a held path shows now, as `look` tells of a root.
@@ -3386,9 +3435,10 @@ fn run_root_sampler(
         // The volume of a root jobs write under is known before the root
         // holds the device, so a job's directory finds both in memory.
         if slot.root != StorageRoot::Data {
-            volumes.seen(device, &path);
+            volumes.seen(device.as_ref(), &path);
         }
-        slot.ledger.on_device(device);
+        slot.ledger
+            .on_device(device.as_ref().map(|place| place.disk.clone()));
         // The kind of storage is read once for each directory the root is
         // pointed at, here, so no one else has to look for it.
         let kind = wants_kind.then(|| read_storage_kind(&path));
@@ -3496,19 +3546,103 @@ mod tests {
         };
         let (output, working) = (ledger(0), ledger(1));
         assert!(!output.same_disk(&working), "nothing known yet");
-        output.on_device(Some(7));
-        working.on_device(Some(7));
+        let disk = |device| Some(DiskId::Device(device));
+        output.on_device(disk(7));
+        working.on_device(disk(7));
         assert!(output.same_disk(&working));
         working.on_device(None);
         assert!(output.same_disk(&working), "a failed look keeps the disk");
-        working.on_device(Some(8));
+        working.on_device(disk(8));
         assert!(!output.same_disk(&working), "another disk found parts them");
-        working.on_device(Some(7));
+        working.on_device(disk(7));
         assert!(output.same_disk(&working));
         working.moved();
         assert!(!output.same_disk(&working), "a new directory is not known");
         working.on_device(None);
         assert!(!output.same_disk(&working), "nor after a failed look");
+    }
+
+    // Behind a Docker Desktop share two roots on two Mac disks that read
+    // one device are not peers, and two on one Mac disk that read two
+    // devices are.
+    #[test]
+    fn roots_on_mac_disks_are_peers_by_the_mac_disk() {
+        let counts = Arc::new(Counts::default());
+        let ledger = |index| {
+            DiskLedger::new(
+                (Arc::clone(&counts), index),
+                Arc::default(),
+                Box::new(|| {}),
+                true,
+            )
+        };
+        let (data, working, output) = (ledger(0), ledger(1), ledger(2));
+        let volume = |name: &str| Some(DiskId::Mac(MacDisk::Volume(name.into())));
+        working.on_device(volume("diska"));
+        output.on_device(volume("diskb"));
+        assert!(!working.same_disk(&output), "two Mac disks, one device");
+        data.on_device(Some(DiskId::Mac(MacDisk::Main)));
+        output.on_device(Some(DiskId::Mac(MacDisk::Main)));
+        assert!(data.same_disk(&output), "one Mac disk, two devices");
+        assert!(!working.same_disk(&output));
+        // Booked against one reading: what one promises the other counts.
+        counts.promised[0].store(5, Ordering::Release);
+        assert_eq!(output.summed(&counts.promised), 5);
+        assert_eq!(working.summed(&counts.promised), 0);
+    }
+
+    // Off a Docker Desktop share the roots' peers are as they always were:
+    // over every way three roots can lie on three devices or none known,
+    // two ledgers count together exactly when both devices are known and
+    // equal.
+    #[test]
+    fn off_a_share_peers_are_the_roots_on_one_device() {
+        let devices = [None, Some(1), Some(2), Some(3)];
+        for first in devices {
+            for second in devices {
+                for third in devices {
+                    let counts = Arc::new(Counts::default());
+                    let ledgers: Vec<DiskLedger> = (0..LEDGERS)
+                        .map(|index| {
+                            DiskLedger::new(
+                                (Arc::clone(&counts), index),
+                                Arc::default(),
+                                Box::new(|| {}),
+                                true,
+                            )
+                        })
+                        .collect();
+                    let read = [first, second, third];
+                    for (ledger, device) in ledgers.iter().zip(read) {
+                        ledger.on_device(device.map(DiskId::Device));
+                    }
+                    for (a, first_ledger) in ledgers.iter().enumerate() {
+                        for (b, second_ledger) in ledgers.iter().enumerate() {
+                            let before = a == b || (read[a].is_some() && read[a] == read[b]);
+                            assert_eq!(
+                                first_ledger.same_disk(second_ledger),
+                                before,
+                                "{read:?} {a} {b}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A real folder off any Docker Desktop share is the disk of its device.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_folder_is_the_disk_of_its_device() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let device = std::fs::metadata(dir.path()).unwrap().dev();
+        let place = nearest_device(&dir.path().join("not/yet/made")).unwrap();
+        assert_eq!((place.disk, place.device), (DiskId::Device(device), device));
+        // Its mount is read where there is a mount table, and only there.
+        assert_eq!(place.mount.is_some(), cfg!(target_os = "linux"));
     }
 
     use std::sync::Arc;
@@ -4388,7 +4522,10 @@ mod tests {
             storage.hold_path(&held_path);
             let ledger = Arc::clone(&storage.slot(StorageRoot::Complete).ledger);
             storage.held.sample(&*probe, &ledger);
-            assert_eq!(storage.held_path_device(&held_path), Some(41));
+            assert_eq!(
+                storage.held_path_device(&held_path),
+                Some(DiskId::Device(41))
+            );
             assert_eq!(storage.path_look(&held_path).unwrap().shown, Some(5));
 
             gone.store(true, Ordering::Release);
@@ -4396,7 +4533,11 @@ mod tests {
             let look = storage.path_look(&held_path).unwrap();
             assert_eq!(look.good, taken, "{name}");
             assert_eq!(look.shown, Some(if taken { 900 } else { 5 }), "{name}");
-            assert_eq!(storage.held_path_device(&held_path), Some(41), "{name}");
+            assert_eq!(
+                storage.held_path_device(&held_path),
+                Some(DiskId::Device(41)),
+                "{name}"
+            );
         }
     }
 
@@ -4429,6 +4570,47 @@ mod tests {
         crate::runtime::fs::test_devices::assign(&movies, 3);
         crate::runtime::fs::test_devices::assign(&beside, 1);
         ([data, intermediate, complete], movies, beside)
+    }
+
+    // Two binds of one disk are two mounts: no rename crosses them, so a
+    // job stages on the destination's mount, while the disk is counted
+    // once: the roots are one disk's peers. One mount takes the rename.
+    #[tokio::test(start_paused = true)]
+    async fn two_mounts_of_one_disk_take_no_rename_but_count_as_one_disk() {
+        let base = PathBuf::from("/device-layout-two-mounts");
+        let [data, intermediate, complete, tv] =
+            ["data", "intermediate", "complete", "complete/tv"].map(|name| base.join(name));
+        let mounts = [(&data, 40), (&intermediate, 41), (&complete, 42), (&tv, 42)];
+        for (dir, mount) in mounts {
+            crate::runtime::fs::test_devices::assign_place(
+                dir,
+                Place {
+                    mount: Some(mount),
+                    ..Place::on_device(8)
+                },
+            );
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let storage = StorageCapacity::with_probe(
+            [data, intermediate.clone(), complete.clone()],
+            NEVER,
+            counting_probe(calls),
+        );
+        for root in StorageRoot::ALL {
+            storage.wait_for_probes(root, 1);
+        }
+        assert!(!storage.same_filesystem(&intermediate, &complete).await);
+        assert!(storage.same_filesystem(&complete, &tv).await);
+        assert!(
+            storage
+                .ledger(StorageRoot::Intermediate)
+                .same_disk(storage.ledger(StorageRoot::Complete)),
+            "one disk"
+        );
+        assert!(Arc::ptr_eq(
+            &storage.read_volume(&intermediate),
+            &storage.read_volume(&complete)
+        ));
     }
 
     // A device read of the destination that does not answer within the
