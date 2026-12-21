@@ -17,6 +17,7 @@ use crate::database::NetDb;
 use weaver_server_db::persistence::StateError;
 use weaver_server_net::bandwidth::limits::{Direction, QuotaState, RateLimits, effective_rate};
 use weaver_server_net::bandwidth::service::QuotaCalendar;
+use weaver_server_net::bandwidth::upload::PostingUpload;
 
 use super::ServerDownloadUsage;
 use super::model::{ServerConfig, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod};
@@ -206,6 +207,8 @@ pub struct ServerTransferPolicyRegistry {
     // daemon's flush writes nothing.
     flushed_usage: Mutex<HashMap<(TransferScope, u32), FlushedUsage>>,
     policy_revision: tokio::sync::watch::Sender<u64>,
+    // Posting's side of the upload limits, shared with seeding.
+    posting_upload: Arc<PostingUpload>,
 }
 
 // The parts of a stored usage row that change between flushes.
@@ -252,6 +255,7 @@ impl ServerTransferPolicyRegistry {
             last_flush: Mutex::new(Instant::now()),
             flushed_usage: Mutex::new(HashMap::new()),
             policy_revision,
+            posting_upload: Arc::default(),
         };
         registry.reconfigure(servers)?;
         Ok(registry)
@@ -430,7 +434,17 @@ impl ServerTransferPolicyRegistry {
                 },
             })
             .collect::<Vec<_>>();
+        self.posting_upload.set_names(
+            egresses
+                .iter()
+                .map(|egress| (egress.id, egress.name.clone())),
+        );
         self.reconfigure_book(TransferScope::Egress, &holders)
+    }
+
+    // Posting's side of the upload limits, which seeding shares them with.
+    pub fn posting_upload(&self) -> &Arc<PostingUpload> {
+        &self.posting_upload
     }
 
     // Start or stop every egress quota counting bytes. Usage already counted

@@ -26,6 +26,7 @@ use parking_lot::{Mutex, MutexGuard};
 
 use crate::chunk_tracker::Received;
 use crate::core::lengths::{ChunkInfo, Lengths, ValidPieceIndex};
+use crate::piece_pads::PadTails;
 use crate::type_aliases::PeerHandle;
 
 use super::{Arrival, Senders};
@@ -38,6 +39,17 @@ pub(crate) struct PieceSlot {
     // The blocks of the piece asked of another peer as well, in the end
     // game, one such peer a block: the block index and the peer.
     pub(super) duplicates: Vec<(u32, PeerHandle)>,
+    // The blocks asked of the owner since it took the piece, by index in
+    // the piece. A missing block neither here nor in `duplicates` is asked
+    // of no one (libtorrent `block_info::state_none`).
+    pub(super) asked: Vec<u32>,
+    // The blocks a peer took in the end game and no longer holds, its
+    // requests timed out, while its request for each stands: the block
+    // index and the peer. Such a block is anyone's to ask for again, and
+    // the peer is still sent a cancel once a copy arrives (libtorrent
+    // `torrent::cancel_block` cancels on every connection the block is
+    // queued on).
+    pub(super) lapsed: Vec<(u32, PeerHandle)>,
     // The storage holds room for the piece: a block of it was admitted.
     pub(super) room: bool,
     // The blocks a copy of which arrived and is being written, by index in
@@ -53,6 +65,7 @@ pub(crate) struct PieceSlots {
     slots: Box<[Mutex<Option<Box<PieceSlot>>>]>,
     received: Arc<Received>,
     lengths: Lengths,
+    pads: Arc<PadTails>,
 }
 
 /// A piece's lock, held.
@@ -76,13 +89,14 @@ impl DerefMut for Slot<'_> {
 }
 
 impl PieceSlots {
-    pub(super) fn new(lengths: Lengths, received: Arc<Received>) -> Self {
+    pub(super) fn new(lengths: Lengths, received: Arc<Received>, pads: Arc<PadTails>) -> Self {
         Self {
             slots: (0..lengths.total_pieces())
                 .map(|_| Mutex::new(None))
                 .collect(),
             received,
             lengths,
+            pads,
         }
     }
 
@@ -119,6 +133,12 @@ impl PieceSlots {
         peer: PeerHandle,
         admit: impl FnOnce(ValidPieceIndex, bool) -> bool,
     ) -> Option<Arrival> {
+        // A block of padding alone is held finished, never asked for: a
+        // copy a peer sends is redundant (libtorrent
+        // `peer_connection::incoming_piece` on a finished block).
+        if self.pads.is_pad_only(&self.lengths, chunk) {
+            return Some(Arrival::Discard);
+        }
         let mut slot = self.lock(chunk.piece_index);
         let slot = slot.as_deref_mut()?;
         Some(arrive_in(slot, &self.received, chunk, peer, admit))
@@ -134,15 +154,28 @@ impl PieceSlots {
         let Some(slot) = slot.as_deref_mut() else {
             return false;
         };
-        let blocks = self.lengths.chunk_range(chunk.piece_index);
+        // The blocks a peer is asked for: those of padding alone are never
+        // received, so the last of these is the piece's last.
+        let blocks = self
+            .pads
+            .payload_chunk_range(&self.lengths, chunk.piece_index);
         let at = chunk.absolute_index as usize;
         let count = blocks.len();
-        if self.received.get(at) || self.received.count(blocks) + 1 >= count {
+        if !blocks.contains(&at)
+            || self.received.get(at)
+            || self.received.count(blocks) + 1 >= count
+        {
             return false;
         }
         slot.writing.retain(|block| *block != chunk.chunk_index);
         self.received.set(at, true);
-        record(&mut slot.senders, count, chunk.chunk_index, sender);
+        let senders = self.lengths.chunks_per_piece(chunk.piece_index) as usize;
+        record(
+            &mut slot.senders,
+            (senders, count),
+            chunk.chunk_index,
+            sender,
+        );
         true
     }
 
@@ -197,16 +230,28 @@ pub(super) fn arrive_in(
         cancel.push(slot.duplicates.swap_remove(at).1);
     }
     cancel.push(slot.owner);
+    slot.lapsed.retain(|(block, holder)| {
+        let this = *block == chunk.chunk_index;
+        if this && !cancel.contains(holder) {
+            cancel.push(*holder);
+        }
+        !this
+    });
     cancel.retain(|other| *other != peer);
     Arrival::Write { cancel }
 }
 
-// `sender` sent block `block` of a piece of `blocks` blocks.
-pub(super) fn record(senders: &mut Option<Senders>, blocks: usize, block: u32, sender: PeerHandle) {
-    let record = senders.get_or_insert_with(|| Senders(vec![None; blocks]));
-    if let Some(slot) = record.0.get_mut(block as usize) {
-        *slot = Some(sender);
-    }
+// `sender` sent block `block` of a piece of `blocks` blocks, the first
+// `payload` of them payload.
+pub(super) fn record(
+    senders: &mut Option<Senders>,
+    (blocks, payload): (usize, usize),
+    block: u32,
+    sender: PeerHandle,
+) {
+    senders
+        .get_or_insert_with(|| Senders::new(blocks, payload))
+        .set(block, sender);
 }
 
 /// Checks, in debug and test builds, that the torrent's lock is not taken under a

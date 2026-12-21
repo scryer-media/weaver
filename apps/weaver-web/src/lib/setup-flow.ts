@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
 import { formatSetupCode } from "@/lib/setup-code";
+import { claimSetupCode } from "@/lib/setup-fragment";
 
 /**
  * First-run setup, shared by both interfaces' setup pages: the same choices,
@@ -246,7 +247,11 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [setupCode, setSetupCode] = useState("");
+  // A code the Android app handed over in the address arrives filled in,
+  // and its field stays off the page unless the server turns the form down.
+  const [handedOver] = useState(() => formatSetupCode(claimSetupCode() ?? ""));
+  const [setupCode, setSetupCode] = useState(handedOver);
+  const [codeHidden, setCodeHidden] = useState(handedOver.length > 0);
   const [bindWide, setBindWide] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -302,6 +307,7 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
     const outcome = await requestSetup(body, authenticatedAccess);
     if (outcome.kind === "failed") {
       setError(outcome.error);
+      setCodeHidden(false);
       setSubmitting(false);
       return;
     }
@@ -334,6 +340,7 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
     bindQuestionApplies,
     authenticatedAccess,
     codeRequired,
+    codeFieldShown: codeRequired && !codeHidden,
     needsCredentials,
     passwordsDiffer,
     canSubmit,

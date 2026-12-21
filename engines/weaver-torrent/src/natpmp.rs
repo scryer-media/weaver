@@ -805,7 +805,7 @@ fn default_gateway_v6_of(routes: &[Route6], interface: &str) -> Option<SocketAdd
 
 /// `/proc/net/ipv6_route`: each address is 32 hex digits in network order,
 /// and `index_of` gives an interface's index.
-#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_proc_net_ipv6_route(text: &str, index_of: impl Fn(&str) -> u32) -> Vec<Route6> {
     const RTF_UP: u32 = 0x1;
     const RTF_GATEWAY: u32 = 0x2;
@@ -845,7 +845,7 @@ fn interface_index(name: &str) -> u32 {
 
 /// `/proc/net/route`: every address is the kernel's network-order word
 /// printed as a native integer.
-#[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_proc_net_route(text: &str) -> Vec<Route> {
     const RTF_UP: u32 = 0x1;
     const RTF_GATEWAY: u32 = 0x2;
@@ -870,19 +870,102 @@ fn parse_proc_net_route(text: &str) -> Vec<Route> {
         .collect()
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn routes() -> io::Result<Vec<Route>> {
     Ok(parse_proc_net_route(&std::fs::read_to_string(
         "/proc/net/route",
     )?))
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 fn routes_v6() -> io::Result<Vec<Route6>> {
     Ok(parse_proc_net_ipv6_route(
         &std::fs::read_to_string("/proc/net/ipv6_route")?,
         interface_index,
     ))
+}
+
+/// The default gateways of one interface, as the host reports them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostGateways {
+    pub interface: String,
+    pub v4: Option<Ipv4Addr>,
+    pub v6: Option<Ipv6Addr>,
+}
+
+// The default gateways the host last reported, on a platform that keeps
+// its routing table from the process (Android refuses `/proc/net/route`,
+// `/proc/net/ipv6_route` and route netlink binds to apps). `None` until a
+// report: the routes then read as an error, and no gateway is asked.
+static HOST_GATEWAYS: std::sync::RwLock<Option<std::sync::Arc<[HostGateways]>>> =
+    std::sync::RwLock::new(None);
+
+/// Puts in force the default gateways the host reports, replacing the last
+/// report whole. Read only where the platform keeps its routing table from
+/// the process.
+pub fn set_host_gateways(gateways: Vec<HostGateways>) {
+    *HOST_GATEWAYS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(gateways.into());
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn host_gateways() -> io::Result<std::sync::Arc<[HostGateways]>> {
+    HOST_GATEWAYS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the host has not reported its gateways",
+            )
+        })
+}
+
+/// A default route for each IPv4 gateway the host reports.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn host_routes(gateways: &[HostGateways]) -> Vec<Route> {
+    gateways
+        .iter()
+        .filter_map(|host| {
+            Some(Route {
+                destination: Ipv4Addr::UNSPECIFIED,
+                mask: Ipv4Addr::UNSPECIFIED,
+                gateway: Some(host.v4.filter(|g| !g.is_unspecified())?),
+                interface: host.interface.clone(),
+                metric: 0,
+            })
+        })
+        .collect()
+}
+
+/// A default route for each IPv6 gateway the host reports; `index_of`
+/// gives an interface's index.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn host_routes_v6(gateways: &[HostGateways], index_of: impl Fn(&str) -> u32) -> Vec<Route6> {
+    gateways
+        .iter()
+        .filter_map(|host| {
+            Some(Route6 {
+                prefix_len: 0,
+                gateway: Some(host.v6.filter(|g| !g.is_unspecified())?),
+                interface: host.interface.clone(),
+                interface_index: index_of(&host.interface),
+                metric: 0,
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "android")]
+fn routes() -> io::Result<Vec<Route>> {
+    Ok(host_routes(&host_gateways()?))
+}
+
+#[cfg(target_os = "android")]
+fn routes_v6() -> io::Result<Vec<Route6>> {
+    Ok(host_routes_v6(&host_gateways()?, interface_index))
 }
 
 /// Each route message of a `NET_RT_DUMP` sysctl buffer, with its addresses
@@ -1198,9 +1281,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        GatewayRoute, NATPMP_PORT, NatPmpMapper, Route, Route6, default_gateway_of,
-        default_gateway_v6_of, gateway_route, gateway_route_v6, parse_proc_net_ipv6_route,
-        parse_proc_net_route,
+        GatewayRoute, HostGateways, NATPMP_PORT, NatPmpMapper, Route, Route6, default_gateway_of,
+        default_gateway_v6_of, gateway_route, gateway_route_v6, host_routes, host_routes_v6,
+        parse_proc_net_ipv6_route, parse_proc_net_route,
     };
     use crate::{
         core::net::{DatagramSocket, Egress, HttpClients},
@@ -1853,6 +1936,41 @@ mod tests {
             interface_index: if interface == "en0" { 4 } else { 9 },
             metric,
         }
+    }
+
+    // The gateways the host reports read as each interface's default
+    // routes; an interface it gives no gateway for has none.
+    #[test]
+    fn host_reported_gateways_are_each_interfaces_default_route() {
+        let gateways = [
+            HostGateways {
+                interface: "wlan0".into(),
+                v4: Some("192.168.1.1".parse().unwrap()),
+                v6: Some("fe80::1".parse().unwrap()),
+            },
+            HostGateways {
+                interface: "rmnet0".into(),
+                v4: None,
+                v6: Some("::".parse().unwrap()),
+            },
+        ];
+        let routes = host_routes(&gateways);
+        assert_eq!(
+            default_gateway_of(&routes, "wlan0"),
+            Some("192.168.1.1".parse().unwrap())
+        );
+        assert_eq!(default_gateway_of(&routes, "rmnet0"), None);
+        let routes = host_routes_v6(&gateways, |name| if name == "wlan0" { 7 } else { 0 });
+        assert_eq!(
+            default_gateway_v6_of(&routes, "wlan0"),
+            Some(SocketAddrV6::new(
+                "fe80::1".parse().unwrap(),
+                NATPMP_PORT,
+                0,
+                7
+            ))
+        );
+        assert_eq!(default_gateway_v6_of(&routes, "rmnet0"), None);
     }
 
     // The IPv6 gateway is the cheapest default route's router on the

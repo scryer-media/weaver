@@ -35,7 +35,7 @@ fn many_standalone_files(prefix: &str, count: usize) -> Vec<(String, u32)> {
 }
 
 fn with_priority(mut spec: JobSpec, priority: &str) -> JobSpec {
-    spec.metadata = vec![("priority".to_string(), priority.to_string())];
+    spec.metadata = vec![("priority".to_string(), priority.to_string())].into();
     spec
 }
 
@@ -71,7 +71,7 @@ async fn skips_download_pipeline_drained_when_no_post_download_work_remains() {
                 files: vec![],
                 total_bytes: 0,
                 category: None,
-                metadata: vec![],
+                metadata: Default::default(),
             },
         )
         .await;
@@ -190,7 +190,7 @@ async fn hot_download_batch_lease_stays_large_for_fresh_job_when_restart_lead_wo
         password: None,
         total_bytes: u64::from(segment_count) * u64::from(segment_bytes),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: "large-lease.bin".to_string(),
             role: FileRole::Standalone,
@@ -245,7 +245,7 @@ async fn hot_download_batch_lease_caps_restored_job_for_restart_durable_lead() {
         password: None,
         total_bytes: u64::from(segment_count) * u64::from(segment_bytes),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: "restored-large-lease.bin".to_string(),
             role: FileRole::Standalone,
@@ -297,7 +297,7 @@ async fn dispatch_downloads_counts_completed_files_for_restart_durable_lead() {
         password: None,
         total_bytes: u64::from(complete_files + 1) * u64::from(file_bytes),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files,
     };
     pipeline.add_job(job_id, spec).await;
@@ -342,6 +342,7 @@ async fn dispatch_downloads_counts_completed_files_for_restart_durable_lead() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::from([]),
         avoid_server: None,
+        place: None,
     };
     assert!(pipeline.within_durable_lead(job_id, &next_work));
     pipeline
@@ -397,6 +398,7 @@ async fn capped_uu_spool_dispatches_only_the_missing_cursor_prefix() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     };
     let state = pipeline.job_mut(job_id);
     state.articles.active_mut().unwrap().download_queue = DownloadQueue::new();
@@ -820,7 +822,7 @@ async fn dispatch_downloads_yields_retained_hot_job_to_high_priority_while_criti
     pipeline.set_job_active_connections(normal_job_id, 1);
     pipeline.set_job_critical_connections(normal_job_id, 1);
     pipeline.job_mut(promoted_job_id).spec.metadata =
-        vec![("priority".to_string(), "HIGH".to_string())];
+        vec![("priority".to_string(), "HIGH".to_string())].into();
 
     assert_eq!(
         pipeline.hot_job(),

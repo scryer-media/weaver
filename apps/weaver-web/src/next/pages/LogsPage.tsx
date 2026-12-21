@@ -20,7 +20,9 @@ import { cn } from "@/lib/utils";
 import { EmptyState } from "../components/chrome";
 import { SecondaryButton, Select, TextField } from "../components/controls";
 import { LogRow } from "../components/LogRow";
+import { PhoneChips } from "../components/phone-chips";
 import { PhonePanel, PhoneRow, PhoneSearch } from "../components/phone-panel";
+import { useTouchLayout } from "../components/use-touch-layout";
 import { formatCount } from "../data/format";
 import { runtimeIds } from "../testids";
 import { LOG_LEVEL_COLORS, WV } from "../data/palette";
@@ -414,36 +416,55 @@ function LevelBar({
   const t = useTranslate();
   const { counts } = useLogsPart(LogCountsContext);
   const { paused, connected } = useLogsPart(LogTailContext);
+  const touch = useTouchLayout();
   return (
-    <div className="flex h-10 flex-none items-center border-b border-wv-hairline bg-wv-list px-4 sm:px-6">
-      <div className="wv-xscroll flex min-w-0 items-center gap-4 sm:gap-5">
-        {FILTERS.map((entry) => {
-          const selected = entry === level;
-          const color = entry === "all" ? WV.accent : LOG_LEVEL_COLORS[entry]!;
-          return (
-            <button
-              key={entry}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onLevel(entry)}
-              className={cn(
-                "flex flex-none items-center gap-[7px] font-wv-mono text-[11.5px] tracking-[0.1em] uppercase",
-                selected
-                  ? "text-wv-strong"
-                  : "text-wv-muted hover:text-wv-secondary",
-              )}
-            >
-              <span
-                aria-hidden="true"
-                className="size-1.5 flex-none"
-                style={{ background: selected ? color : CHIP_OFF }}
-              />
-              {entry === "all" ? t("next.logs.all") : entry}
-              <span className="text-wv-faint">{counts[entry]}</span>
-            </button>
-          );
-        })}
-      </div>
+    <div className="flex h-10 flex-none items-center border-b border-wv-hairline bg-wv-list px-4 sm:px-6 wv-touch:h-auto wv-touch:border-b-0 wv-touch:bg-transparent wv-touch:px-0">
+      {touch ? (
+        <PhoneChips
+          name="logs-level"
+          tabs={FILTERS.map((entry) => {
+            const word = entry === "all" ? t("next.logs.all") : entry;
+            return {
+              id: entry,
+              label: word.charAt(0).toUpperCase() + word.slice(1),
+              count: counts[entry],
+            };
+          })}
+          active={level}
+          onSelect={onLevel}
+          className="min-w-0 flex-1 py-2"
+        />
+      ) : (
+        <div className="wv-xscroll wv-hit-pack wv-hit-strip flex min-w-0 items-center gap-4 [--wv-hit-gap:8px] sm:gap-5">
+          {FILTERS.map((entry) => {
+            const selected = entry === level;
+            const color =
+              entry === "all" ? WV.accent : LOG_LEVEL_COLORS[entry]!;
+            return (
+              <button
+                key={entry}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => onLevel(entry)}
+                className={cn(
+                  "wv-hit flex flex-none items-center gap-[7px] font-wv-mono text-[11.5px] tracking-[0.1em] uppercase",
+                  selected
+                    ? "text-wv-strong"
+                    : "text-wv-muted hover:text-wv-secondary",
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 flex-none"
+                  style={{ background: selected ? color : CHIP_OFF }}
+                />
+                {entry === "all" ? t("next.logs.all") : entry}
+                <span className="text-wv-faint">{counts[entry]}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       <span
         data-testid={runtimeIds.logsTail(
           paused ? "paused" : connected ? "following" : "disconnected",

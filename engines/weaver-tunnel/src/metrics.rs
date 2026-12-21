@@ -18,15 +18,17 @@ pub enum TunnelKind {
     Socks5,
     Ssh,
     WireGuard,
+    I2p,
 }
 
 impl TunnelKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::HttpConnect,
         Self::Http3Connect,
         Self::Socks5,
         Self::Ssh,
         Self::WireGuard,
+        Self::I2p,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -36,11 +38,12 @@ impl TunnelKind {
             Self::Socks5 => "socks5",
             Self::Ssh => "ssh",
             Self::WireGuard => "wireguard",
+            Self::I2p => "i2p",
         }
     }
 
     // The tunnel kinds that hold a session, which a hop prepares and retires.
-    pub const SESSIONS: [Self; 3] = [Self::Http3Connect, Self::Ssh, Self::WireGuard];
+    pub const SESSIONS: [Self; 4] = [Self::Http3Connect, Self::Ssh, Self::WireGuard, Self::I2p];
 }
 
 // How a dial ended: success, or the kind of error that ended it.

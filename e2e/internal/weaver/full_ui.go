@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,15 +24,18 @@ import (
 	"time"
 
 	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
 )
 
 type fullPhaseContext struct {
-	Name             string
-	Command          string
-	SeedProfile      string
-	SkipSeed         bool
-	Datastore        string
-	Slug             string
+	Name        string
+	Command     string
+	SeedProfile string
+	SkipSeed    bool
+	Datastore   string
+	Slug        string
+	// Arguments after the command, for the phase's own run only.
+	Args             []string
 	ExtraEnv         map[string]string
 	WeaverBin        string
 	Project          string
@@ -57,6 +61,7 @@ type fullPhaseDefinition struct {
 	seedProfile string
 	skipSeed    bool
 	datastore   weaverDatastore
+	args        []string
 	// Extra environment for this phase only. It reaches the Weaver process
 	// because the phase subprocess launches it with its own environment, so a
 	// WEAVER_* key set here is a product-level toggle for the whole phase.
@@ -83,6 +88,9 @@ var fullPhaseDefinitions = []fullPhaseDefinition{
 	// Behavior Gate has a slot of its own and starts at once wherever it sits.
 	{name: "Restart Postgres", command: "restart-all", slug: "restart-postgres", seedProfile: "restart", datastore: weaverDatastorePostgres},
 	{name: "Restart SQLite", command: "restart-all", slug: "restart-sqlite", seedProfile: "restart", datastore: weaverDatastoreSQLite},
+	// The Usenet posting gate brings up a stack per group of its own; it
+	// seeds nothing from the corpus.
+	{name: "Posting Gate", command: "posting", slug: "posting", skipSeed: true, datastore: weaverDatastoreSQLite},
 	{name: "Filesystem Gate", command: "filesystem", slug: "filesystem", skipSeed: true, datastore: weaverDatastoreSQLite},
 	{name: "TCP Chaos", command: "tcp-chaos", slug: "tcp-chaos", seedProfile: "tcp-chaos", datastore: weaverDatastoreSQLite},
 	{name: "NNTP Chaos", command: "chaos-test", slug: "nntp-chaos", seedProfile: "chaos", datastore: weaverDatastoreSQLite},
@@ -94,8 +102,21 @@ var fullPhaseDefinitions = []fullPhaseDefinition{
 	// TLS listener, so it seeds the functional corpus they come from.
 	{name: "TLS NNTP", command: "tls-test", slug: "tls-nntp", seedProfile: "functional", datastore: weaverDatastoreSQLite},
 	{name: "Container Restart", command: "container-restart", slug: "container-restart", skipSeed: true, datastore: weaverDatastoreSQLite},
-	{name: "Product Behavior Gate", command: "release-gate", slug: "product-behavior", skipSeed: true, datastore: weaverDatastoreSQLite},
+	{name: "Product Behavior Gate", command: "release-gate", slug: "product-behavior", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{"all-except=" + strings.Join(fullOwnRowReleaseFlows, ",")}},
+	// The torrent flows of the release gate, each a row of its own. Each
+	// takes its subnets from a second octet no other phase uses, since each
+	// release gate picks its subnets before it makes them.
+	{name: "Torrents", command: "release-gate", slug: "torrents", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{"torrents"}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "244"}},
+	{name: "UNIT3D Tracker", command: "release-gate", slug: "tracker-unit3d", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{"tracker-unit3d"}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "243"}},
+	{name: "Public Swarm", command: "release-gate", slug: "swarm-public", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{swarmFlowName}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "242"}},
+	{name: "I2P Swarm", command: "release-gate", slug: "swarm-i2p", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{swarmI2PFlowName}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "240"}},
+	{name: "WebTorrent", command: "release-gate", slug: webTorrentFlow, skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{webTorrentFlow}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "245"}},
+	{name: "Torrent Upload", command: "release-gate", slug: "torrent-upload", skipSeed: true, datastore: weaverDatastoreSQLite, args: []string{torrentUploadFlow}, extraEnv: map[string]string{weaverReleaseNetworkOctetsEnv: "241"}},
 }
+
+// fullOwnRowReleaseFlows are the release gate's flows a full run gives
+// phases of their own, out of the Product Behavior Gate.
+var fullOwnRowReleaseFlows = []string{"torrents", "tracker-unit3d", swarmFlowName, swarmI2PFlowName, webTorrentFlow, torrentUploadFlow}
 
 // functionalFullPhase selects the fast iteration loop: the SQLite functional
 // phase alone. Postgres is deliberately excluded — it runs the same corpus
@@ -125,39 +146,51 @@ func fullPhaseFixtureProfiles(phases []*fullPhaseContext) []string {
 }
 
 func fullPhaseNeedsLocalWeaverImage(phase *fullPhaseContext) bool {
-	return phase != nil && (phase.Command == "container-restart" || phase.Command == "release-gate")
+	return phase != nil && (phase.Command == "container-restart" || phase.Command == "release-gate" || phase.Command == "posting")
+}
+
+// fullPhasesShareFlowImages: more than one phase process runs flows that
+// use the Playwright and torrent peer images, the posting gate and each
+// release gate.
+func fullPhasesShareFlowImages(phases []*fullPhaseContext) bool {
+	count := 0
+	for _, phase := range phases {
+		if phase != nil && (phase.Command == "posting" || phase.Command == "release-gate") {
+			count++
+		}
+	}
+	return count > 1
 }
 
 // Start the one Linux image preparation in the parent process. Container
 // phases are separate child processes and would otherwise race to rebuild the
-// same fixed tag when a source fingerprint changes. Other phases keep seeding
-// and waiting on the native release build while Docker/BuildKit works.
-func prepareFullSuiteWeaverImage(phases []*fullPhaseContext) func() error {
-	return prepareFullSuiteWeaverImageWith(phases, ensureLocalWeaverImage)
-}
-
-func prepareFullSuiteWeaverImageWith(phases []*fullPhaseContext, prepare func() error) func() error {
-	needed := false
-	for _, phase := range phases {
-		if fullPhaseNeedsLocalWeaverImage(phase) {
-			needed = true
-			break
+// same fixed tag when a source fingerprint changes. Phases seed and wait on
+// the native release build while Docker/BuildKit works, but no phase starts
+// its own stack until the preparation has ended (fullRunImages.await).
+//
+// With more than one phase process running flows, the Playwright and
+// torrent peer images are built here too: each of those processes would
+// otherwise build them. The tracker rig's own images that the run's flows
+// need and the engine does not hold are built here last (rig, from
+// fullRunRigImages).
+func prepareFullSuiteImages(phases []*fullPhaseContext, rig *trackerrig.LocalImages) *fullRunImages {
+	shared := fullPhasesShareFlowImages(phases)
+	var buildRig func() error
+	if rig != nil && len(rig.Missing) > 0 {
+		buildRig = rig.Build
+	}
+	return startFullRunImages(phases, func() error {
+		if err := ensureLocalWeaverImage(); err != nil {
+			return err
 		}
-	}
-	if !needed {
-		return nil
-	}
-
-	ready := make(chan struct{})
-	var imageErr error
-	go func() {
-		imageErr = prepare()
-		close(ready)
-	}()
-	return func() error {
-		<-ready
-		return imageErr
-	}
+		if !shared {
+			return nil
+		}
+		if err := ensureLocalWeaverPlaywrightImage(); err != nil {
+			return err
+		}
+		return ensureTorrentPeerImage()
+	}, buildRig)
 }
 
 type lineTail struct {
@@ -858,6 +891,14 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 		log.Printf("warning: cleanup abandoned full runs: %v", err)
 	}
 
+	// The tracker rig images the flows need are checked before anything
+	// else: a missing one that cannot be built ends the run here, before
+	// fixtures, seeding or any phase.
+	rigImages, err := fullRunRigImages(context.Background(), tempRoot, phases)
+	if err != nil {
+		log.Fatalf("prepare full suite: %v", err)
+	}
+
 	// Fixtures first, before the dashboard takes the terminal: a fetch or a
 	// generation is minutes to an hour of plain log lines, and every phase
 	// below seeds from the tree it produces.
@@ -887,7 +928,7 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 			log.Printf("warning: background weaver e2e build failed: %v", err)
 		}
 	}()
-	awaitWeaverImage := prepareFullSuiteWeaverImage(phases)
+	images := prepareFullSuiteImages(phases, rigImages)
 	dashboard.setSeedDetail("running", "checking NNTP cache while Weaver builds")
 
 	if err := ensureLocalWeaverNNTPImage(); err != nil {
@@ -911,7 +952,7 @@ func runParallelFullSuiteWithOptions(options fullSuiteOptions) {
 	keepStacks := envBool("E2E_KEEP_STACKS", false)
 	var cleanupErrors []error
 
-	seedResults, phaseResults := runFullPipeline(ctx, phases, dashboard, keepStacks, awaitWeaverImage)
+	seedResults, phaseResults := runFullPipeline(ctx, phases, dashboard, keepStacks, images)
 	seedFailed := false
 	for _, result := range seedResults {
 		if result.Err != nil {
@@ -999,6 +1040,7 @@ func newFullPhaseContextsFor(tempRoot string, includePhase func(fullPhaseDefinit
 			Command:          def.command,
 			SeedProfile:      def.seedProfile,
 			Slug:             def.slug,
+			Args:             def.args,
 			SkipSeed:         def.skipSeed,
 			Datastore:        string(def.datastore),
 			Project:          sanitizeProjectName(fmt.Sprintf("e2e-%s-%s", runID, def.slug)),
@@ -1201,8 +1243,9 @@ func fullPhaseJobs(phaseCount int) int {
 
 // fullPhaseSlots paces a full run's phases. The Product Behavior Gate runs its
 // own concurrent release flows, so it holds a dedicated slot and never waits
-// behind the other suites; every other phase takes one of the general slots,
-// which number one fewer than fullPhaseJobs and never fewer than one.
+// behind the other suites; every other phase, the torrent flows with rows of
+// their own included, takes one of the general slots, which number one fewer
+// than fullPhaseJobs and never fewer than one.
 type fullPhaseSlots struct {
 	general chan struct{}
 	gate    chan struct{}
@@ -1213,6 +1256,31 @@ func newFullPhaseSlots(phaseCount int) fullPhaseSlots {
 		general: make(chan struct{}, fullGeneralPhaseJobs(phaseCount)),
 		gate:    make(chan struct{}, 1),
 	}
+}
+
+// fullOwnRowFlow reports whether phase is a release gate flow a full run
+// gives a row of its own.
+func fullOwnRowFlow(phase *fullPhaseContext) bool {
+	return phase.Command == "release-gate" && len(phase.Args) == 1 &&
+		slices.Contains(fullOwnRowReleaseFlows, phase.Args[0])
+}
+
+// fullRunReleaseGateJobsFor is a release gate phase's flow jobs: a flow
+// split out of the Product Behavior Gate runs its datastores at once, and
+// the gate keeps fullRunReleaseGateJobs less those.
+func fullRunReleaseGateJobsFor(phase *fullPhaseContext) int {
+	split := 0
+	for _, name := range fullOwnRowReleaseFlows {
+		runs := 1
+		if spec, ok := weaverReleaseFlowSpecFor(name); ok {
+			runs = max(1, len(spec.Datastores))
+		}
+		if len(phase.Args) == 1 && phase.Args[0] == name {
+			return runs
+		}
+		split += runs
+	}
+	return max(1, fullRunReleaseGateJobs-split)
 }
 
 // fullGeneralPhaseJobs is how many phases other than the Product Behavior
@@ -1228,7 +1296,7 @@ func fullGeneralPhaseJobs(phaseCount int) int {
 
 // slotFor is the slot channel a phase waits on before it starts.
 func (s fullPhaseSlots) slotFor(phase *fullPhaseContext) chan struct{} {
-	if phase.Command == "release-gate" {
+	if phase.Command == "release-gate" && !fullOwnRowFlow(phase) {
 		return s.gate
 	}
 	return s.general
@@ -1250,7 +1318,7 @@ func runFullPipeline(
 	phases []*fullPhaseContext,
 	dashboard *fullDashboard,
 	keepStacks bool,
-	awaitWeaverImage func() error,
+	images *fullRunImages,
 ) ([]childRunResult, []childRunResult) {
 	seedResults := make(chan childRunResult, len(phases))
 	phaseResults := make(chan childRunResult, len(phases))
@@ -1283,7 +1351,7 @@ func runFullPipeline(
 				go func(phase *fullPhaseContext) {
 					defer wg.Done()
 					defer func() { <-slot }()
-					runFullPhase(ctx, phase, dashboard, keepStacks, awaitWeaverImage, seedResults, phaseResults)
+					runFullPhase(ctx, phase, dashboard, keepStacks, images, seedResults, phaseResults)
 				}(phase)
 			}
 		}(slot, queue)
@@ -1312,7 +1380,7 @@ func runFullPhase(
 	phase *fullPhaseContext,
 	dashboard *fullDashboard,
 	keepStacks bool,
-	awaitWeaverImage func() error,
+	images *fullRunImages,
 	seedResults, phaseResults chan<- childRunResult,
 ) {
 	defer func() {
@@ -1345,12 +1413,13 @@ func runFullPhase(
 		}
 		phase.WeaverBin = weaverBin
 	}
-	if fullPhaseNeedsLocalWeaverImage(phase) && awaitWeaverImage != nil {
+	if images != nil {
+		// No phase starts its stack while the run's images are still being
+		// built, whichever images it uses.
 		setupStarted = time.Now()
-		dashboard.setPhaseDetail(phase.Name, "waiting for Weaver image")
-		if err := awaitWeaverImage(); err != nil {
-			setupErr := fmt.Errorf("prepare local Weaver image: %w", err)
-			phaseResults <- recordPhaseSetupFailure(phase, phase.Command, setupStarted, setupErr)
+		dashboard.setPhaseDetail(phase.Name, "waiting for images")
+		if err := images.await(phase); err != nil {
+			phaseResults <- recordPhaseSetupFailure(phase, phase.Command, setupStarted, err)
 			dashboard.markPhaseResult(phase.Name, "fail")
 			return
 		}
@@ -1426,7 +1495,11 @@ func runSelfWithEnv(ctx context.Context, phase *fullPhaseContext, command string
 	}
 	defer logFile.Close()
 
-	cmd := exec.CommandContext(ctx, exe, command)
+	argv := []string{command}
+	if command == phase.Command {
+		argv = append(argv, phase.Args...)
+	}
+	cmd := exec.CommandContext(ctx, exe, argv...)
 	configureFullPhaseCommandCancellation(cmd)
 	cmd.Dir = e2eDir()
 	cmd.Env = mergeChildEnv(os.Environ(), phase.env())
@@ -1598,8 +1671,11 @@ func (p *fullPhaseContext) env() map[string]string {
 	if p.Command == "release-gate" {
 		env["E2E_WEAVER_RELEASE_GATE_ROOT"] = filepath.Join(p.RunDir, "release-gate")
 		if strings.TrimSpace(os.Getenv("E2E_WEAVER_RELEASE_GATE_JOBS")) == "" {
-			env["E2E_WEAVER_RELEASE_GATE_JOBS"] = strconv.Itoa(fullRunReleaseGateJobs)
+			env["E2E_WEAVER_RELEASE_GATE_JOBS"] = strconv.Itoa(fullRunReleaseGateJobsFor(p))
 		}
+	}
+	if p.Command == "posting" {
+		env[postingGateRootEnv] = filepath.Join(p.RunDir, "posting")
 	}
 	if p.Command == "restart-all" {
 		env["E2E_SEED_RETRIES"] = "5"

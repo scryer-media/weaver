@@ -43,6 +43,7 @@ fn sample_config() -> Config {
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: "/old/data".into(),
         hardware_profile: None,
         intermediate_dir: Some("/old/data/intermediate".into()),
@@ -59,6 +60,7 @@ fn sample_config() -> Config {
             supports_pipelining: true,
             pipelining_depth: None,
             tls_name_mismatch_certificate_der: Some(vec![0x30, 0x82, 0x01, 0x0a]),
+            posting_allowed: true,
             priority: 0,
             backfill: false,
             retention_days: 0,
@@ -163,10 +165,13 @@ async fn export_and_import_stable_state_roundtrip() {
         nzb_path: Some("/old/data/.weaver-nzbs/77.nzb".into()),
         created_at: 1,
         completed_at: 2,
-        metadata: Some(
-            "[[\"k\",\"v\"],[\"__weaver_diagnostic_source_job_id\",\"77\"],[\"__weaver_diagnostic_include_server_hostnames\",\"false\"]]"
-                .into(),
-        ),
+        metadata: [
+            ("k", "v"),
+            ("__weaver_diagnostic_source_job_id", "77"),
+            ("__weaver_diagnostic_include_server_hostnames", "false"),
+        ]
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .into(),
         server_attribution: None,
         archived_at: None,
     })
@@ -267,6 +272,8 @@ async fn export_and_import_stable_state_roundtrip() {
     let restored = dest.load_config().unwrap();
     assert_eq!(restored.data_dir, "/old/data");
     assert_eq!(restored.servers.len(), 1);
+    // A legacy import never gives a server leave to post.
+    assert!(!restored.servers[0].posting_allowed);
     assert_eq!(restored.servers[0].max_download_speed, 2_000_000);
     assert_eq!(
         restored.servers[0].tls_name_mismatch_certificate_der,
@@ -280,14 +287,32 @@ async fn export_and_import_stable_state_roundtrip() {
     assert_eq!(restored_usage.updated_at, usage_updated_at);
     assert_eq!(restored.categories.len(), 1);
     assert_eq!(dest.list_api_keys().unwrap().len(), 1);
-    let history = dest.list_job_history(&HistoryFilter::default()).unwrap();
+    let history = dest
+        .list_job_history(&HistoryFilter {
+            attributes: true,
+            ..HistoryFilter::default()
+        })
+        .unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].optional_recovery_bytes, 45);
     assert_eq!(history[0].optional_recovery_downloaded_bytes, 12);
-    assert_eq!(history[0].metadata.as_deref(), Some("[[\"k\",\"v\"]]"));
+    assert_eq!(
+        &history[0].metadata[..],
+        [("k".to_string(), "v".to_string())]
+    );
     assert_eq!(dest.get_job_events(77).unwrap().len(), 1);
-    assert_eq!(dest.list_rss_feeds().unwrap().len(), 1);
-    assert_eq!(dest.list_rss_rules(1).unwrap().len(), 1);
+    let feeds = dest.list_rss_feeds().unwrap();
+    assert_eq!(feeds.len(), 1);
+    assert_eq!(
+        feeds[0].default_metadata,
+        vec![("source".to_string(), "rss".to_string())]
+    );
+    let rules = dest.list_rss_rules(1).unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        rules[0].metadata,
+        vec![("tag".to_string(), "value".to_string())]
+    );
     assert!(dest.rss_seen_item_exists(1, "guid-1").unwrap());
     assert!(
         dest.list_integration_events_after(None, None, None)
@@ -318,7 +343,7 @@ fn restore_target_is_not_pristine_with_history() {
         nzb_path: None,
         created_at: 1,
         completed_at: 1,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })
@@ -450,6 +475,189 @@ async fn import_stable_state_defaults_limits_missing_from_old_archive_schema() {
     assert_eq!(dest.server_download_usage(1).unwrap(), None);
 }
 
+// A bundle from before the RSS attribute tables keeps each feed's and
+// rule's attributes as a JSON list on its row; the import carries each
+// list's key and value pairs, in order and with their duplicates, passes
+// over any other element, and carries text that is not a list as none.
+#[tokio::test]
+async fn a_legacy_bundles_rss_attribute_lists_come_back_as_rows() {
+    let src = Database::open_in_memory().unwrap();
+    let feed = |id: u32| RssFeedRow {
+        scripts: Vec::new(),
+        id,
+        name: format!("feed {id}"),
+        url: format!("https://example.com/{id}"),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: Vec::new(),
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        consecutive_failures: 0,
+    };
+    for id in 1..=3 {
+        src.insert_rss_feed(&feed(id)).unwrap();
+    }
+    src.insert_rss_rule(&RssRuleRow {
+        id: 1,
+        feed_id: 1,
+        sort_order: 0,
+        enabled: true,
+        action: RssRuleAction::Accept,
+        title_regex: None,
+        item_categories: Vec::new(),
+        min_size_bytes: None,
+        max_size_bytes: None,
+        category_override: None,
+        metadata: Vec::new(),
+    })
+    .unwrap();
+
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    src.export_stable_state(temp.path()).unwrap();
+
+    let legacy_pool = open_artifact_pool(temp.path()).await;
+    let store = artifact_datastore(&legacy_pool);
+    for statement in [
+        "DROP TABLE rss_feed_attributes",
+        "DROP TABLE rss_rule_attributes",
+        "ALTER TABLE rss_feeds ADD COLUMN default_metadata TEXT",
+        "ALTER TABLE rss_rules ADD COLUMN metadata TEXT",
+        r#"UPDATE rss_feeds SET default_metadata = '[["a","1"],["a","2"],["b","3"]]' WHERE id = 1"#,
+        r#"UPDATE rss_feeds SET default_metadata = '[["broken"],["a","1"],7,["b","2"]]' WHERE id = 2"#,
+        "UPDATE rss_feeds SET default_metadata = 'not json' WHERE id = 3",
+        r#"UPDATE rss_rules SET metadata = '[["tag","value"]]' WHERE id = 1"#,
+    ] {
+        SqlRuntime::execute(store.write_exec(), statement, &[])
+            .await
+            .unwrap();
+    }
+    legacy_pool.close().await;
+
+    let dest = Database::open_in_memory().unwrap();
+    dest.import_stable_state(temp.path()).unwrap();
+
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let feeds = dest.list_rss_feeds().unwrap();
+    assert_eq!(feeds.len(), 3);
+    assert_eq!(
+        feeds[0].default_metadata,
+        pairs(&[("a", "1"), ("a", "2"), ("b", "3")])
+    );
+    assert_eq!(feeds[1].default_metadata, pairs(&[("a", "1"), ("b", "2")]));
+    assert!(feeds[2].default_metadata.is_empty());
+    assert_eq!(
+        dest.list_rss_rules(1).unwrap()[0].metadata,
+        pairs(&[("tag", "value")])
+    );
+}
+
+// A bundle from before the history attribute rows keeps each history row's
+// attributes as a JSON list on the row, beside the old table of its public
+// pairs; the import carries each list's key and value pairs, in order and
+// with their duplicates, from the list and not from the old table, passes
+// over any other element, carries text that is not a list as none, and
+// still leaves out the keys a restore never brings back.
+#[tokio::test]
+async fn a_legacy_bundles_history_attribute_lists_come_back_as_rows() {
+    let src = Database::open_in_memory().unwrap();
+    let row = |job_id: u64| JobHistoryRow {
+        protocol: crate::jobs::Protocol::Nzb,
+        job_id,
+        job_hash: None,
+        name: format!("job {job_id}"),
+        status: "complete".into(),
+        error_message: None,
+        total_bytes: 1,
+        downloaded_bytes: 1,
+        optional_recovery_bytes: 0,
+        optional_recovery_downloaded_bytes: 0,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: None,
+        nzb_path: None,
+        created_at: 1,
+        completed_at: job_id as i64,
+        metadata: Default::default(),
+        server_attribution: None,
+        archived_at: None,
+    };
+    for job_id in 1..=3 {
+        src.insert_job_history(&row(job_id)).unwrap();
+    }
+
+    let temp = tempfile::NamedTempFile::new().unwrap();
+    src.export_stable_state(temp.path()).unwrap();
+
+    let legacy_pool = open_artifact_pool(temp.path()).await;
+    let store = artifact_datastore(&legacy_pool);
+    for statement in [
+        "DROP TABLE job_history_attributes",
+        "CREATE TABLE job_history_attributes (
+             job_id INTEGER NOT NULL,
+             key TEXT NOT NULL,
+             value TEXT NOT NULL,
+             PRIMARY KEY (job_id, key, value)
+         )",
+        "ALTER TABLE job_history ADD COLUMN metadata TEXT",
+        r#"UPDATE job_history SET metadata = '[["a","1"],["a","1"],["__weaver_diagnostic_source_job_id","9"],["b","2"]]' WHERE job_id = 1"#,
+        r#"UPDATE job_history SET metadata = '[["a","1"],["broken"],{"k":"v"},["c","3"]]' WHERE job_id = 2"#,
+        "UPDATE job_history SET metadata = 'not json' WHERE job_id = 3",
+        // The old table's stale pair is not the list's.
+        "INSERT INTO job_history_attributes (job_id, key, value) VALUES (1, 'stale', 'x')",
+    ] {
+        SqlRuntime::execute(store.write_exec(), statement, &[])
+            .await
+            .unwrap();
+    }
+    legacy_pool.close().await;
+
+    let dest = Database::open_in_memory().unwrap();
+    dest.import_stable_state(temp.path()).unwrap();
+
+    let history = dest
+        .list_job_history(&HistoryFilter {
+            attributes: true,
+            ..HistoryFilter::default()
+        })
+        .unwrap();
+    let by_job = |job_id: u64| -> Vec<(String, String)> {
+        history
+            .iter()
+            .find(|row| row.job_id == job_id)
+            .expect("restored")
+            .metadata
+            .to_vec()
+    };
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    assert_eq!(history.len(), 3);
+    assert_eq!(by_job(1), pairs(&[("a", "1"), ("a", "1"), ("b", "2")]));
+    assert_eq!(by_job(2), pairs(&[("a", "1"), ("c", "3")]));
+    assert!(by_job(3).is_empty());
+    // The History filters find the carried rows.
+    let found = dest
+        .list_job_history(&HistoryFilter {
+            metadata_has_key: Some("c".into()),
+            ..HistoryFilter::default()
+        })
+        .unwrap();
+    assert_eq!(found.iter().map(|row| row.job_id).collect::<Vec<_>>(), [2]);
+}
+
 #[tokio::test]
 async fn postgres_export_and_import_use_the_portable_sqlite_backup() {
     let Some((source, source_admin, source_schema)) =
@@ -480,6 +688,9 @@ async fn postgres_export_and_import_use_the_portable_sqlite_backup() {
     let target_config = target.load_config().unwrap();
     assert_eq!(target_config.data_dir, "/old/data");
     assert_eq!(target_config.servers[0].host, "news.example.com");
+    // The source allows posting; a legacy import never does.
+    assert!(sample_config().servers[0].posting_allowed);
+    assert!(!target_config.servers[0].posting_allowed);
     assert_eq!(target_config.categories[0].name, "tv");
 
     drop(source);

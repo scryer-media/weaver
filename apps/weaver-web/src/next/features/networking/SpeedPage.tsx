@@ -39,7 +39,13 @@ import {
   type NetworkingData,
 } from "./data";
 import type { FlowEndpoint } from "./NetworkFlow";
-import { ControlLabel, StatusMark, stateLabel } from "./presentation";
+import { RecordStatus } from "../../components/cards";
+import {
+  ControlLabel,
+  StatusMark,
+  stateColor,
+  stateLabel,
+} from "./presentation";
 import { RoutePlanView, type LiveLeg } from "./RouteView";
 import {
   betterStats,
@@ -444,10 +450,13 @@ function RunDetail({
   busy,
   better,
   className,
+  kind,
 }: {
   run: SpeedTestRun;
   data: NetworkingData;
   providers: BandwidthProvider[];
+  /** What kind of route the run tested, while that route is still configured. */
+  kind?: Consumer["kind"];
   onRunAgain: (run: SpeedTestRun) => void;
   busy: boolean;
   better?: BetterStats;
@@ -495,6 +504,7 @@ function RunDetail({
         key: run.consumer,
         name: consumerName(t, run.consumer, run.consumerName),
         cap: run.tested.legs.reduce((sum, leg) => sum + leg.target, 0),
+        kind,
       }}
       route={route}
       targets={run.tested.legs.map((leg) => leg.target)}
@@ -836,6 +846,7 @@ export function SpeedPage({
       run={run}
       data={data}
       providers={providers}
+      kind={consumers.find((candidate) => candidate.key === run.consumer)?.kind}
       onRunAgain={runAgain}
       busy={speedTest.busy}
       {...compare}
@@ -847,6 +858,7 @@ export function SpeedPage({
       kind: "custom",
       id: "speed-route",
       title: t("next.networking.speed.routeBlock"),
+      touchCards: true,
       searchText: consumer.name,
       body: (
         <div className="flex min-w-0 flex-col">
@@ -967,6 +979,34 @@ export function SpeedPage({
           searchText: `${owner} ${run.kind}`,
           expanded: comparing ? undefined : open.has(run.id),
           detail: !comparing && open.has(run.id) ? detail(run) : undefined,
+          touch: {
+            name: owner,
+            title: [
+              kindSummary(t, run, providers),
+              ...(result ? [rateLabel(result.averageBps)] : []),
+            ].join(" · "),
+            status: (
+              <RecordStatus color={stateColor(RUN_STATE[run.status])}>
+                {t(`next.networking.speed.status.${run.status}`)}
+              </RecordStatus>
+            ),
+            lines: [
+              `${owner} · ${startedAt.toLocaleString([], {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}`,
+            ],
+            end: comparing ? (
+              <CheckBox
+                checked={picked.includes(run.id)}
+                label={t("next.networking.speed.compareRun", { id: run.id })}
+                testId={networkIds.speedCompareRun(run.id)}
+                onChange={() => pick(run.id)}
+              />
+            ) : undefined,
+          },
           cells: [
             // The box keeps its column while hidden, so the row does not shift when comparing starts.
             comparing ? (

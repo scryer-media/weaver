@@ -2,8 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { LocaleDictionary } from "../types";
-import { duplicateLocaleEntries } from "../duplicate-locales";
-import { nextEn } from "@/next/i18n/en";
+import { nextEn } from "../../../next/i18n/en.ts";
 
 const en: LocaleDictionary = {
   "settings.networking": "Networking",
@@ -50,8 +49,6 @@ const en: LocaleDictionary = {
   "status.seeding": "Seeding",
   "status.stalled": "Stalled",
   "status.propagating": "Propagating",
-  "status.propagationUntil":
-    "Waiting for propagation. Download starts at {{time}}.",
   "status.fetchingRepairData": "Fetching repair data",
   "status.verifying": "Verifying",
   "status.repairing": "Repairing",
@@ -73,18 +70,9 @@ const en: LocaleDictionary = {
   "action.pause": "Pause",
   "action.resume": "Resume",
   "action.cancel": "Cancel",
-  "action.pauseAll": "Pause All",
-  "action.resumeAll": "Resume All",
   "action.apply": "Apply",
-  "action.submit": "Submit",
-  "action.uploading": "Uploading...",
-  "action.backToJobs": "Back to queue",
   "action.delete": "Delete",
-  "action.reprocess": "Reprocess",
-  "action.rerunPostProcessing": "Re-run scripts",
-  "action.redownload": "Re-download",
   "action.refresh": "Refresh",
-  "action.clearFilters": "Clear Filters",
   "action.previous": "Previous",
   "action.next": "Next",
 
@@ -92,15 +80,8 @@ const en: LocaleDictionary = {
   "confirm.cancelSelectedMessage":
     "These downloads will be stopped and cannot be resumed.",
   "bulk.selected": "{{count}} selected",
-  "bulk.editSelected": "Edit Selected",
-  "bulk.pauseSelected": "Pause Selected",
-  "bulk.cancelSelected": "Cancel Selected",
-  "bulk.editTitle": "Edit Selected Jobs",
-  "bulk.noChange": "— No change —",
-  "action.deleteAll": "Delete All",
 
   // Upload page
-  "upload.invalidFiles": "Please select only .nzb or .nzb.xz files.",
   "upload.noCategory": "No category",
   "upload.priorityLow": "Low",
   "upload.priorityNormal": "Normal",
@@ -115,6 +96,7 @@ const en: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Server Quota",
   "jobs.serverQuotaEta": "Waiting for server quota",
   "jobs.speedTestBadge": "Testing",
+  "jobs.wifiBadge": "No Wi-Fi",
 
   // Table headers
   "table.name": "Name",
@@ -205,13 +187,11 @@ const en: LocaleDictionary = {
     "Current articles per second beside decode throughput for quick pacing checks.",
 
   // API Keys
-  "action.edit": "Edit",
   "action.save": "Save",
 
   // Duplicate handling
   "upload.forceDesc":
     "Accept this submission despite semantic and article-fingerprint duplicate policy. Idempotency conflicts still apply.",
-  ...duplicateLocaleEntries.eng,
   ...nextEn,
 };
 

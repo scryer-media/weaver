@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use par3_rs::evidence::{ExtentVerdict, FileEvidence, StreamingVerifier};
+use par3_rs::evidence::{ExtentVerdict, ExtentVerdicts, FileEvidence, StreamingVerifier};
 use par3_rs::fft::{FftCodec, FftGeometry, FftInput};
 use par3_rs::gf::{AnyField, for_set};
 use par3_rs::ingest::PayloadRef;
@@ -38,10 +38,21 @@ use super::volumes::{PIECE, Payloads, Row, Volumes};
 // How much of a member one verification read takes.
 pub(super) const READ: u64 = 1 << 20;
 
+#[cfg(test)]
+thread_local! {
+    // The intact extents the last repair held for copying.
+    pub(super) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // The limit and the peak of the budget the last FFT decode ran under.
+    pub(super) static DECODED: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(super) struct SetRepair {
     pub(super) outcome: RepairOutcome,
     // Lost input blocks found, for the recovery asked for while waiting.
     pub(super) lost: u64,
+    // Ruled clean on another set's word, with no member read back.
+    pub(super) vouched: bool,
 }
 
 // The one matrix a set's recovery blocks were computed with.
@@ -206,7 +217,7 @@ fn vouched(
 pub(super) fn repair_set(
     (set, payloads, volumes): (&Par3Set, &mut Payloads, &Volumes),
     bound: &BTreeMap<String, MemberId>,
-    grid: &crate::grid::Grid,
+    (grid, hashers): (&crate::grid::Grid, &mut super::hashing::Hashers),
     coming: bool,
     budget: Budget,
     access: &mut dyn MemberAccess,
@@ -229,11 +240,30 @@ pub(super) fn repair_set(
                 reachable,
             },
             lost,
+            vouched: false,
         }
     };
+    // Every file bound, each to a member of the length the set describes
+    // that another set already ruled clean as it stands: the set rules the
+    // same without reading one back. A file unbound, or of another length,
+    // is the set's own to check, and it reads them all.
+    let vouched = !set.files().is_empty()
+        && set.files().iter().all(|file| {
+            bound.get(file.path()).is_some_and(|&member| {
+                access.vouched(member) && access.length(member) == Some(file.size())
+            })
+        });
+    if vouched {
+        return SetRepair {
+            outcome: RepairOutcome::Clean,
+            lost: 0,
+            vouched: true,
+        };
+    }
     let mut options = ExecutionOptions::default();
     options.workers = budget.threads();
     options.read_strategy = read_strategy(budget.storage);
+    // The layout grows with the set's blocks and is held outside the grant: a floor of the set's size.
     let Ok(layout) = BlockLayout::new(set, &options).map(Arc::new) else {
         return failed(0, 0, &proven, access);
     };
@@ -243,34 +273,73 @@ pub(super) fn repair_set(
         .iter()
         .map(|file| bound.get(file.path()).copied())
         .collect();
-    let mut evidences = verify_files(&layout, &members, &options, &budget, memory, access);
-    // The extents the members proved, by fingerprint and length, and those
-    // they did not, with the member each would go back into.
-    let mut held = BTreeMap::new();
+    // What each member's decoded articles ruled as they came, for a member
+    // of the length its file is described at.
+    let id = super::hashing::set_id(set);
+    let ruled: Vec<Option<ExtentVerdicts>> = members
+        .iter()
+        .enumerate()
+        .map(|(file, member)| {
+            let member = (*member)?;
+            let len = layout.files().get(file)?.len;
+            (access.length(member) == Some(len))
+                .then(|| hashers.ruled(member, &id, file))
+                .flatten()
+        })
+        .collect();
+    let evidences = verify_files(
+        &layout,
+        (&members, ruled),
+        &options,
+        &budget,
+        memory,
+        access,
+    );
+    // The extents the members did not prove, with the member each would go
+    // back into.
     let mut unproven = Vec::new();
     let mut rewrite = BTreeSet::new();
     for (index, member) in members.iter().copied().enumerate() {
         let Some(shape) = layout.files().get(index) else {
             return failed(0, 0, &proven, access);
         };
-        let evidence = evidences[index].take();
-        if let (Some(member), Some(evidence)) = (member, &evidence) {
-            for extent in verdicted(shape, evidence, ExtentVerdict::Intact) {
-                if let Some(key) = sum(&extent) {
-                    held.entry(key).or_insert((member, extent.range));
-                }
-            }
-        }
-        match (member, evidence) {
-            (_, Some(evidence)) if evidence.protected_complete() => continue,
+        match (member, &evidences[index]) {
+            (_, Some(evidence)) if evidence.complete => continue,
             (Some(member), Some(evidence)) => {
-                proven.extend(damaged(shape, &evidence).map(|range| (member, range)));
-                unproven.extend(unresolved(shape, &evidence).map(|extent| (Some(member), extent)));
+                proven.extend(damaged(shape, &evidence.verdicts).map(|range| (member, range)));
+                unproven.extend(
+                    unresolved(shape, &evidence.verdicts).map(|extent| (Some(member), extent)),
+                );
             }
             (member, _) => unproven.extend(shape.extents.iter().map(|extent| (member, extent))),
         }
         rewrite.insert(index);
     }
+    // The extents the members proved that an unproven extent of a member
+    // names, by fingerprint and length: only those can be copied.
+    let wanted: BTreeSet<_> = unproven
+        .iter()
+        .filter(|(member, _)| member.is_some())
+        .filter_map(|(_, extent)| sum(extent))
+        .collect();
+    let mut held = BTreeMap::new();
+    for (index, (member, evidence)) in members.iter().copied().zip(evidences).enumerate() {
+        let (false, Some(member), Some(evidence), Some(shape)) = (
+            wanted.is_empty(),
+            member,
+            evidence,
+            layout.files().get(index),
+        ) else {
+            continue;
+        };
+        for extent in verdicted(shape, &evidence.verdicts, ExtentVerdict::Intact) {
+            if let Some(key) = sum(&extent).filter(|key| wanted.contains(key)) {
+                held.entry(key).or_insert((member, extent.range));
+            }
+        }
+    }
+    #[cfg(test)]
+    HELD.with(|count| count.set(held.len()));
     // A file the namespace has no room to rebuild is solved as any other,
     // since the set's recovery blocks span it, but nothing is written into
     // it, and the set then says it could not repair what it covers.
@@ -323,6 +392,7 @@ pub(super) fn repair_set(
         return SetRepair {
             outcome: RepairOutcome::Clean,
             lost: 0,
+            vouched: false,
         };
     }
     let rebuilt = count + copied.len() as u64;
@@ -345,11 +415,17 @@ pub(super) fn repair_set(
     let mut left_out = 0;
     loop {
         if left_out >= ONE_AT_A_TIME {
-            let need = match Matrix::of(set) {
-                Some((_, Matrix::Cauchy)) => Some(lost.len()),
-                _ => None,
+            let lost: Vec<u64> = lost.iter().copied().collect();
+            let cohorts = match Matrix::of(set) {
+                Some((_, Matrix::Fft { cohorts, .. })) => cohorts,
+                _ => 1,
             };
-            authenticate_ahead(set, payloads, volumes, need, held_whole(memory), access);
+            let need = by_cohort(&lost, cohorts)
+                .into_iter()
+                .map(|(cohort, lost)| (cohort, lost.len()))
+                .collect();
+            let whole = held_whole(memory);
+            authenticate_ahead(set, payloads, volumes, (cohorts, &need), whole, access);
         }
         let mut forgot = None;
         let mut passed = HashSet::new();
@@ -402,12 +478,14 @@ pub(super) fn repair_set(
                         break 'attempt Some(SetRepair {
                             outcome: RepairOutcome::Repaired { slices: rebuilt },
                             lost: count,
+                            vouched: false,
                         });
                     }
                     columns::Columns::Short(need) if !rebuilds && coming => {
                         break 'attempt Some(SetRepair {
                             outcome: RepairOutcome::Waiting,
                             lost: need.min(count),
+                            vouched: false,
                         });
                     }
                     columns::Columns::Failed if !rebuilds && !checked && payloads.unproven() => {
@@ -425,6 +503,7 @@ pub(super) fn repair_set(
                     break 'attempt Some(SetRepair {
                         outcome: RepairOutcome::Waiting,
                         lost: count,
+                        vouched: false,
                     });
                 }
                 break 'attempt Some(failed(count, available.len() as u64, &proven, access));
@@ -440,6 +519,7 @@ pub(super) fn repair_set(
                     reachable: available.len() as u64,
                 },
                 lost: count,
+                vouched: false,
             };
             let writes: BTreeSet<usize> = rewrite.difference(&withheld).copied().collect();
             if writes.is_empty() {
@@ -460,6 +540,7 @@ pub(super) fn repair_set(
                 lost: &lost,
                 rows,
                 limits: CodecLimits::new(memory),
+                memory,
                 whole: held_whole(memory),
                 passed: RefCell::new(HashSet::new()),
                 failed: std::cell::Cell::new(None),
@@ -492,6 +573,7 @@ pub(super) fn repair_set(
             Some(SetRepair {
                 outcome: RepairOutcome::Repaired { slices: rebuilt },
                 lost: count,
+                vouched: false,
             })
         };
         payloads.note_passed(passed);
@@ -515,16 +597,17 @@ pub(super) fn repair_set(
 const ONE_AT_A_TIME: u32 = 8;
 
 // Authenticate the recovery blocks a rebuild would spend before it spends
-// them: the first `need` usable ones that authenticate, or every usable one.
-// The blocks that fail are left out together and the set's blocks settled
-// once, and the blocks that took their place authenticated in turn, so a
-// set with many damaged blocks settles as often as a block has copies, not
-// once per damaged block.
+// them: in each cohort of `cohorts`, the first as many usable ones that
+// authenticate as `need` names for it, lowest first, as the rebuild takes
+// them. The blocks that fail are left out together and the set's blocks
+// settled once, and the blocks that took their place authenticated in turn,
+// so a set with many damaged blocks settles as often as a block has copies,
+// not once per damaged block.
 fn authenticate_ahead(
     set: &Par3Set,
     payloads: &mut Payloads,
     volumes: &Volumes,
-    need: Option<usize>,
+    (cohorts, need): (u64, &BTreeMap<u64, usize>),
     whole: u64,
     access: &mut dyn MemberAccess,
 ) {
@@ -535,10 +618,12 @@ fn authenticate_ahead(
     loop {
         let mut passed = HashSet::new();
         let mut failed = HashSet::new();
-        let mut sound = 0;
+        let mut sound: BTreeMap<u64, usize> = BTreeMap::new();
         for row in &payloads.recovery {
-            if need.is_some_and(|need| sound >= need) {
-                break;
+            let cohort = row.index % cohorts;
+            let sound = sound.entry(cohort).or_default();
+            if *sound >= need.get(&cohort).copied().unwrap_or(0) {
+                continue;
             }
             if row.matrix != matrix || !row.present || row.payload.len() != set.block_size() {
                 continue;
@@ -548,7 +633,7 @@ fn authenticate_ahead(
                 || volumes.validate(&row.payload, &options, whole, access)
             {
                 passed.insert(hash);
-                sound += 1;
+                *sound += 1;
             } else {
                 failed.insert(hash);
             }
@@ -703,14 +788,37 @@ fn verified_at_once(memory: u64, threads: usize, members: usize) -> usize {
 // same.
 fn verify_files(
     layout: &Arc<BlockLayout>,
-    members: &[Option<MemberId>],
+    (members, ruled): (&[Option<MemberId>], Vec<Option<ExtentVerdicts>>),
     options: &ExecutionOptions,
     budget: &Budget,
     memory: u64,
     access: &mut dyn MemberAccess,
-) -> Vec<Option<FileEvidence>> {
-    let mut found: Vec<Option<FileEvidence>> = members.iter().map(|_| None).collect();
+) -> Vec<Option<Proof>> {
+    let mut found: Vec<Option<Proof>> = members.iter().map(|_| None).collect();
     let mut done = vec![false; members.len()];
+    let window = verify_window(memory);
+    // A member its articles ruled as they came is read back only where
+    // they left it unknown.
+    for (index, ruled) in ruled.into_iter().enumerate() {
+        let (Some(ruled), Some(member)) = (ruled, members[index]) else {
+            continue;
+        };
+        let ahead = budget.storage == Storage::Rotating;
+        found[index] = rest(
+            layout,
+            (index, member, ruled),
+            options,
+            (window, ahead),
+            access,
+        );
+        done[index] = true;
+    }
+    let members: Vec<Option<MemberId>> = members
+        .iter()
+        .zip(&done)
+        .map(|(member, done)| member.filter(|_| !done))
+        .collect();
+    let members = &members[..];
     let candidates = members
         .iter()
         .enumerate()
@@ -725,20 +833,123 @@ fn verify_files(
         let shared = shared_files(layout, members, access);
         let workers = verified_at_once(memory, rayon::current_num_threads(), shared.len());
         for (index, evidence) in verify_shared(layout, &shared, options, workers) {
-            found[index] = evidence;
+            found[index] = evidence.as_ref().map(Proof::of);
             done[index] = true;
         }
     }
-    let window = verify_window(memory);
     let ahead = budget.storage == Storage::Rotating;
     for (index, member) in members.iter().enumerate() {
         if done[index] {
             continue;
         }
         found[index] = member
-            .and_then(|member| evidence(layout, index, member, options, window, ahead, access));
+            .and_then(|member| evidence(layout, index, member, options, window, ahead, access))
+            .as_ref()
+            .map(Proof::of);
     }
     found
+}
+
+// What a member's bytes prove of its file: each extent's verdict, and
+// whether every protected extent is intact at the described length.
+pub(super) struct Proof {
+    verdicts: ExtentVerdicts,
+    complete: bool,
+}
+
+impl Proof {
+    fn of(evidence: &FileEvidence) -> Self {
+        Self {
+            verdicts: evidence.verdicts().clone(),
+            complete: evidence.protected_complete(),
+        }
+    }
+}
+
+// The rest of a member of the described length whose decoded articles
+// ruled `ruled`: only the extents they left unknown are read back, each by
+// its own range, `window` bytes at a time. An extent any byte of which
+// never arrived stays unknown without a read, and is rebuilt. An extent
+// they ruled damaged stays damaged. With `ahead`, for a rotating
+// disk, the storage is asked to start reading each next window of a range
+// once the current one has begun to read, as `evidence` asks.
+fn rest(
+    layout: &Arc<BlockLayout>,
+    (file, member, mut ruled): (usize, MemberId, ExtentVerdicts),
+    options: &ExecutionOptions,
+    (window, ahead): (u64, bool),
+    access: &mut dyn MemberAccess,
+) -> Option<Proof> {
+    let shape = layout.files().get(file)?;
+    if ruled.len() != shape.extents.len() {
+        return None;
+    }
+    let mut open: Vec<Range<u64>> = Vec::new();
+    let mut runs = Vec::new();
+    for (index, verdict) in ruled.iter().enumerate() {
+        if verdict != ExtentVerdict::Unknown {
+            continue;
+        }
+        let range = shape.extents.range(index)?;
+        // An extent some of which never arrived cannot be intact: it is
+        // lost without a read.
+        runs.clear();
+        access.arrived(member, ByteRange::new(range.start, range.end), &mut runs);
+        if runs[..] != [ByteRange::new(range.start, range.end)] && !range.is_empty() {
+            continue;
+        }
+        match open.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => open.push(range),
+        }
+    }
+    if !open.is_empty() {
+        let snapshot = SourceSnapshot {
+            len: shape.len,
+            generation: 0,
+        };
+        let source = SourceId(u64::from(member.0));
+        let mut verifier =
+            StreamingVerifier::new(Arc::clone(layout), file, source, snapshot, options.clone())
+                .ok()?;
+        verifier.set_pool_hashing(rayon::current_thread_index().is_some());
+        let mut bytes = Vec::new();
+        for range in &open {
+            let mut offset = range.start;
+            while offset < range.end {
+                let end = range.end.min(offset.saturating_add(window));
+                runs.clear();
+                access.arrived(member, ByteRange::new(offset, end), &mut runs);
+                let mut advised = !ahead || end >= range.end;
+                for run in &runs {
+                    bytes.clear();
+                    let read =
+                        access.read(member, *run, &mut bytes) && bytes.len() as u64 == run.len();
+                    if !advised {
+                        let next = ByteRange::new(end, range.end.min(end.saturating_add(window)));
+                        advised = access.advise(member, next);
+                    }
+                    if read {
+                        verifier.feed(run.start, &bytes).ok()?;
+                    }
+                }
+                offset = end;
+            }
+        }
+        let read = verifier.finish();
+        for (index, verdict) in read.verdicts().iter().enumerate() {
+            if ruled.get(index) == Some(ExtentVerdict::Unknown) {
+                ruled.set(index, verdict);
+            }
+        }
+    }
+    let complete = ruled
+        .iter()
+        .all(|verdict| matches!(verdict, ExtentVerdict::Intact | ExtentVerdict::Unprotected));
+    Some(Proof {
+        verdicts: ruled,
+        complete,
+    })
 }
 
 // A member to verify through a handle: its file's index, the member, the
@@ -900,7 +1111,7 @@ fn evidence(
 // The extents of the file the evidence does not prove intact.
 fn unresolved<'a>(
     shape: &'a FileLayout,
-    evidence: &'a FileEvidence,
+    evidence: &'a ExtentVerdicts,
 ) -> impl Iterator<Item = FileExtent> + 'a {
     verdicted(shape, evidence, ExtentVerdict::Unknown).chain(verdicted(
         shape,
@@ -912,13 +1123,13 @@ fn unresolved<'a>(
 // The extents of the file the evidence gives `verdict`.
 fn verdicted<'a>(
     shape: &'a FileLayout,
-    evidence: &'a FileEvidence,
+    evidence: &'a ExtentVerdicts,
     verdict: ExtentVerdict,
 ) -> impl Iterator<Item = FileExtent> + 'a {
     shape
         .extents
         .iter()
-        .zip(evidence.verdicts().iter())
+        .zip(evidence.iter())
         .filter(move |(_, given)| *given == verdict)
         .map(|(extent, _)| extent)
 }
@@ -926,12 +1137,12 @@ fn verdicted<'a>(
 // The member ranges of the file whose bytes disagreed with the set.
 fn damaged<'a>(
     shape: &'a FileLayout,
-    evidence: &'a FileEvidence,
+    evidence: &'a ExtentVerdicts,
 ) -> impl Iterator<Item = ByteRange> + 'a {
     shape
         .extents
         .iter()
-        .zip(evidence.verdicts().iter())
+        .zip(evidence.iter())
         .filter(|(_, verdict)| matches!(verdict, ExtentVerdict::Damaged))
         .map(|(extent, _)| ByteRange::new(extent.range.start, extent.range.end))
 }
@@ -971,6 +1182,8 @@ struct Solve<'a> {
     lost: &'a [u64],
     rows: &'a [u64],
     limits: CodecLimits,
+    // The memory granted the repair, which an FFT decode runs within.
+    memory: u64,
     // The longest packet a check of one holds whole.
     whole: u64,
     // The packets of the recovery blocks spent that authenticated as they
@@ -1006,19 +1219,35 @@ impl Solve<'_> {
         self.volumes.read(payload, offset, out, access)
     }
 
-    // Each carried block, into every damaged file that names it. `None`
-    // once one does not read back.
+    // Each carried block, into every damaged file that names it, a stripe
+    // at a time as wide as the memory limit; past its payload a block is
+    // zero. `None` once one does not read back.
     fn write_carried(&self, access: &mut dyn MemberAccess) -> Option<()> {
-        let whole = 0..self.set.block_size();
-        let mut block = Vec::new();
+        let size = self.set.block_size();
+        let width = size.min(self.limits.max_buffer_bytes).max(1);
+        let mut stripe = Vec::new();
         for (&index, data) in self.carried {
-            block.clear();
-            block.resize(whole.end as usize, 0);
-            let len = usize::try_from(data.len()).ok()?;
-            if !self.volumes.read(data, 0, block.get_mut(..len)?, access) {
-                return None;
+            let mut start = 0;
+            while start < size {
+                let end = size.min(start + width);
+                stripe.clear();
+                stripe.resize(usize::try_from(end - start).ok()?, 0);
+                let inside = data.len().saturating_sub(start).min(end - start);
+                // The first stripe reads even an empty payload, as a read
+                // of the whole block did.
+                if (start == 0 || inside > 0)
+                    && !self.volumes.read(
+                        data,
+                        start,
+                        stripe.get_mut(..usize::try_from(inside).ok()?)?,
+                        access,
+                    )
+                {
+                    return None;
+                }
+                self.put(index, &(start..end), &stripe, access);
+                start = end;
             }
-            self.put(index, &whole, &block, access);
         }
         Some(())
     }
@@ -1035,7 +1264,11 @@ impl Solve<'_> {
     ) -> Option<()> {
         let span = coverage.end - coverage.start;
         let geometry = FftGeometry::new(span.div_ceil(cohorts), capacity_log2).ok()?;
-        let codec = FftCodec::new(geometry, ExecutionOptions::default()).ok()?;
+        // Within the memory granted: the codec narrows its stripes to fit.
+        let mut options = ExecutionOptions::default();
+        options.memory =
+            par3_rs::runtime::MemoryBudget::new(usize::try_from(self.memory).unwrap_or(usize::MAX));
+        let codec = FftCodec::new(geometry, options.clone()).ok()?;
         let access = RefCell::new(access);
         let rows = by_cohort(self.rows, cohorts);
         for (cohort, lost) in by_cohort(self.lost, cohorts) {
@@ -1045,9 +1278,13 @@ impl Solve<'_> {
                 .iter()
                 .map(|index| ((index - first) / cohorts) as usize)
                 .collect();
+            // As many of the cohort's rows as it lost blocks, lowest first: a
+            // row that does not authenticate is left out by the set, and the
+            // next takes its place in the rebuild begun again.
             let recovery: BTreeMap<usize, &Row> = rows
                 .get(&cohort)?
                 .iter()
+                .take(lost.len())
                 .map(|&row| Some(((row / cohorts) as usize, self.recovery(row)?)))
                 .collect::<Option<_>>()?;
             let indices: Vec<usize> = recovery.keys().copied().collect();
@@ -1088,6 +1325,8 @@ impl Solve<'_> {
                 )
                 .ok()?;
         }
+        #[cfg(test)]
+        DECODED.with(|decoded| decoded.set(Some((options.memory.limit(), options.memory.peak()))));
         Some(())
     }
 

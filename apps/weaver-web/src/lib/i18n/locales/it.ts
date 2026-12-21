@@ -2,10 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { LocaleDictionary } from "../types";
-import { duplicateLocaleEntries } from "../duplicate-locales";
-import { nextIt } from "@/next/i18n/it";
+import { nextIt } from "../../../next/i18n/it.ts";
 
 const it: LocaleDictionary = {
+  "settings.networking": "Rete",
+  "settings.networkOverview": "Panoramica",
+  "settings.networkEgress": "Uscita",
+  "settings.networkRoutes": "Percorsi",
+  "settings.proxies": "Proxy",
+
   // Navigation
   "nav.settings": "Impostazioni",
   "nav.sponsor": "Sostieni",
@@ -34,22 +39,30 @@ const it: LocaleDictionary = {
   "update.newVersionAria":
     "Apri Weaver v{{version}} su GitHub in una nuova scheda",
 
+  // System information
+  "systemInfo.diagnosticsFailed":
+    "Non è stato possibile creare il pacchetto diagnostico.",
+
   // Status labels
   "status.queued": "In coda",
   "status.downloading": "Download in corso",
   "status.fetchingMetadata": "Recupero dei metadati",
   "status.checkingFiles": "Controllo dei file",
-  "status.seeding": "In seeding",
+  "status.seeding": "In seed",
   "status.stalled": "In stallo",
+  "status.propagating": "In propagazione",
   "status.fetchingRepairData": "Recupero dei dati di riparazione",
   "status.verifying": "Verifica in corso",
   "status.repairing": "Riparazione in corso",
   "status.extracting": "Estrazione in corso",
   "status.postProcessing": "Post-elaborazione",
+  "status.awaitingQueueScripts": "In attesa degli script di coda",
   "status.moving": "Spostamento in corso",
   "status.complete": "Completato",
   "status.failed": "Fallito",
   "status.paused": "In pausa",
+  "status.finalizing": "Finalizzazione",
+  "status.cancelled": "Annullato",
   "phase.downloading": "Download in corso",
   "phase.repairing": "Riparazione in corso",
   "phase.extracting": "Estrazione in corso",
@@ -59,17 +72,9 @@ const it: LocaleDictionary = {
   "action.pause": "Pausa",
   "action.resume": "Riprendi",
   "action.cancel": "Annulla",
-  "action.pauseAll": "Pausa Tutto",
-  "action.resumeAll": "Riprendi Tutto",
   "action.apply": "Applica",
-  "action.submit": "Invia",
-  "action.uploading": "Caricamento...",
-  "action.backToJobs": "Torna alla coda",
   "action.delete": "Elimina",
-  "action.reprocess": "Rielabora",
-  "action.rerunPostProcessing": "Re-run scripts",
   "action.refresh": "Aggiorna",
-  "action.clearFilters": "Cancella Filtri",
   "action.previous": "Precedente",
   "action.next": "Successivo",
 
@@ -77,15 +82,8 @@ const it: LocaleDictionary = {
   "confirm.cancelSelectedMessage":
     "Questi download verranno interrotti e non potranno essere ripresi.",
   "bulk.selected": "{{count}} selezionati",
-  "bulk.editSelected": "Modifica Selezionati",
-  "bulk.pauseSelected": "Pausa Selezionati",
-  "bulk.cancelSelected": "Annulla Selezionati",
-  "bulk.editTitle": "Modifica Job Selezionati",
-  "bulk.noChange": "— Nessuna modifica —",
-  "action.deleteAll": "Elimina Tutto",
 
   // Upload page
-  "upload.invalidFiles": "Seleziona solo file .nzb o .nzb.xz.",
   "upload.noCategory": "Nessuna categoria",
   "upload.priorityLow": "Bassa",
   "upload.priorityNormal": "Normale",
@@ -100,6 +98,7 @@ const it: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Quota server",
   "jobs.serverQuotaEta": "In attesa della quota server",
   "jobs.speedTestBadge": "Test",
+  "jobs.wifiBadge": "No Wi-Fi",
 
   // Table headers
   "table.name": "Nome",
@@ -153,18 +152,48 @@ const it: LocaleDictionary = {
   "metrics.extractActive": "Estrazione Attiva",
   "metrics.segmentsRetried": "Segmenti Ritentati",
   "metrics.failedPermanent": "Fallimento Permanente",
+  "metrics.serverBodyDepth": "Profondità BODY",
+  "metrics.serverBodyDepthSequential": "seq.",
+  "metrics.serverLatencyBand.good": "buona",
+  "metrics.serverLatencyBand.moderate": "moderata",
+  "metrics.serverLatencyBand.slow": "lenta",
+  "metrics.range10m": "10 min",
+  "metrics.range1h": "1 h",
+  "metrics.range6h": "6 h",
+  "metrics.range24h": "24 h",
+  "metrics.range7d": "7 g",
+  "metrics.range30d": "30 g",
+  "metrics.downloadThroughputChart": "Velocità effettiva di download",
+  "metrics.downloadThroughputDesc":
+    "Flusso di byte al secondo ricavato dai contatori salvati di download, decodifica e scrittura.",
+  "metrics.segmentsChart": "Segmenti",
+  "metrics.segmentsDesc":
+    "La velocità con cui la pipeline scarica, decodifica, scrive, ritenta e scarta i segmenti.",
+  "metrics.errorsChart": "Errori",
+  "metrics.errorsDesc":
+    "Tassi di errore ricavati dai contatori, che rivelano articoli mancanti, errori di decodifica e problemi di CRC.",
+  "metrics.downloadSpeedChart": "Velocità di download",
+  "metrics.downloadSpeedDesc":
+    "Velocità di download campionata e non elaborata, come riportata dall'esportatore in tempo reale delle metriche della pipeline.",
+  "metrics.queueDepthsChart": "Profondità delle code",
+  "metrics.queueDepthsDesc":
+    "Crescita del lavoro arretrato nelle fasi di download, decodifica, scrittura e recupero.",
+  "metrics.activeWorkersChart": "Worker attivi",
+  "metrics.activeWorkersDesc":
+    "Carico attuale dei worker nelle fasi di verifica, riparazione ed estrazione.",
+  "metrics.writeBufferChart": "Buffer di scrittura",
+  "metrics.writeBufferDesc":
+    "Byte e segmenti nel buffer in attesa di essere scritti su disco.",
+  "metrics.throughputRatesChart": "Tassi di elaborazione",
+  "metrics.throughputRatesDesc":
+    "Articoli al secondo attuali accanto alla velocità di decodifica, per un controllo rapido del ritmo.",
 
   // API Keys
-  "action.edit": "Modifica",
   "action.save": "Salva",
 
+  // Duplicate handling
   "upload.forceDesc":
     "Accetta questo invio nonostante la politica di duplicati semantica e degli articoli. I conflitti di idempotenza restano applicabili.",
-
-  // System info
-  "systemInfo.diagnosticsFailed":
-    "Non è stato possibile creare il pacchetto diagnostico.",
-  ...duplicateLocaleEntries.ita,
   ...nextIt,
 };
 

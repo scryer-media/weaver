@@ -5,8 +5,6 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use std::net::SocketAddr;
-
 use futures::stream::BoxStream;
 use tokio::io::AsyncWrite;
 
@@ -19,7 +17,7 @@ pub type BF = bitvec::boxed::BitBox<u8, bitvec::order::Msb0>;
 
 pub(crate) use crate::peer_handle::PeerHandle;
 /// Each peer named to a torrent, with who named it.
-pub type PeerStream = BoxStream<'static, (SocketAddr, PeerSourceFlag)>;
+pub(crate) type PeerStream = BoxStream<'static, (PeerHandle, PeerSourceFlag)>;
 
 /// Who named a peer: one of libtorrent's `peer_source_flags_t`
 /// (`peer_info::tracker`, `dht`, `pex`, `lsd`, `resume_data`, `incoming`),

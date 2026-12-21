@@ -87,6 +87,7 @@ impl std::fmt::Debug for TrackerFile {
 #[serde(default)]
 pub struct Terms {
     pub dht: Option<bool>,
+    pub webrtc: Option<bool>,
     pub pex: Option<bool>,
     pub lsd: Option<bool>,
     pub encryption: Option<TorrentEncryption>,
@@ -117,6 +118,7 @@ pub struct SeedingTerms {
 // The fields of a rule a tracker file can lock or recommend, by the names a
 // binding records and a refusal gives.
 pub const FIELD_DHT: &str = "dht";
+pub const FIELD_WEBRTC: &str = "webrtc";
 pub const FIELD_PEX: &str = "pex";
 pub const FIELD_LSD: &str = "lsd";
 pub const FIELD_ENCRYPTION: &str = "encryption";
@@ -131,6 +133,7 @@ impl Terms {
     pub fn fields(&self) -> Vec<&'static str> {
         [
             (FIELD_DHT, self.dht.is_some()),
+            (FIELD_WEBRTC, self.webrtc.is_some()),
             (FIELD_PEX, self.pex.is_some()),
             (FIELD_LSD, self.lsd.is_some()),
             (FIELD_ENCRYPTION, self.encryption.is_some()),
@@ -197,6 +200,12 @@ impl TrackerFile {
             *value = required.or(recommend(*value, recommended, before).or(*value));
         };
         take(&mut applied.dht, required.dht, recommended.dht, before.dht);
+        take(
+            &mut applied.webrtc,
+            required.webrtc,
+            recommended.webrtc,
+            before.webrtc,
+        );
         take(&mut applied.pex, required.pex, recommended.pex, before.pex);
         take(&mut applied.lsd, required.lsd, recommended.lsd, before.lsd);
         let encryption = recommend(
@@ -298,10 +307,11 @@ impl TrackerFile {
     // hosts, or none for a new rule. A file whose hosts two rules hold is
     // refused, naming them.
     pub fn rule_in<'r>(&self, rules: &'r [TrackerRule]) -> Result<Option<&'r TrackerRule>, String> {
+        let hosts: std::collections::HashSet<_> = self.host_patterns.iter().collect();
         let mut held = rules.iter().filter(|rule| {
             rule.host_patterns
                 .iter()
-                .any(|pattern| self.host_patterns.contains(pattern))
+                .any(|pattern| hosts.contains(pattern))
         });
         let Some(one) = held.next() else {
             return Ok(None);
@@ -311,7 +321,20 @@ impl TrackerFile {
                 "The tracker file's hosts are covered by two rules, {} and {}; remove the hosts from one of them first.",
                 one.name, other.name
             )),
-            None => Ok(Some(one)),
+            None => {
+                let kept = one
+                    .host_patterns
+                    .iter()
+                    .filter(|p| !hosts.contains(*p))
+                    .count();
+                if kept + hosts.len() > TrackerRule::MAX_PATTERNS {
+                    return Err(format!(
+                        "The combined tracker rule exceeds {} hosts.",
+                        TrackerRule::MAX_PATTERNS
+                    ));
+                }
+                Ok(Some(one))
+            }
         }
     }
 }
@@ -372,6 +395,7 @@ pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), Stri
     }
     let differs = |field: &str| match field {
         FIELD_DHT => rule.dht != changed.dht,
+        FIELD_WEBRTC => rule.webrtc != changed.webrtc,
         FIELD_PEX => rule.pex != changed.pex,
         FIELD_LSD => rule.lsd != changed.lsd,
         FIELD_ENCRYPTION => rule.encryption != changed.encryption,
@@ -447,6 +471,13 @@ impl TrackerFile {
                 recommended.dht,
                 old.dht,
                 applied.dht,
+            ),
+            (
+                FIELD_WEBRTC,
+                required.webrtc,
+                recommended.webrtc,
+                old.webrtc,
+                applied.webrtc,
             ),
             (
                 FIELD_PEX,
@@ -621,6 +652,15 @@ pub fn fingerprint(bytes: &[u8], rule: Option<&TrackerRule>) -> String {
 // it is one. An error is one sentence for the user; it never holds the
 // password or a byte of the file beyond the key or member it names.
 pub fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, String> {
+    read_limited(bytes, password, &DECODE_LIMIT)
+}
+
+// As `read`, an archive decoding in one of `limit`'s places.
+fn read_limited(
+    bytes: &[u8],
+    password: Option<&str>,
+    limit: &DecodeLimit,
+) -> Result<TrackerFile, String> {
     if bytes.len() > MAX_UPLOAD_BYTES {
         return Err(format!(
             "The tracker file is larger than {} KiB.",
@@ -633,8 +673,11 @@ pub fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, String>
             .map_err(|_| "The tracker file is neither TOML nor a 7z, ZIP or RAR archive.")?;
         return parse(text, &Members::default());
     };
-    let _slot = DecodeSlot::take().ok_or_else(|| {
-        format!("{MAX_DECODING} tracker files are being read already; try again in a moment.")
+    let _slot = limit.take().ok_or_else(|| {
+        format!(
+            "{} tracker files are being read already; try again in a moment.",
+            limit.most
+        )
     })?;
     let members = match kind {
         Kind::SevenZip => sevenz(bytes, password)?,
@@ -691,26 +734,39 @@ impl Kind {
     }
 }
 
-// One of `MAX_DECODING` places to decode an archive in; the place is given
-// back when it is dropped.
-struct DecodeSlot;
+// The places archives decode in: at most `most` at once.
+struct DecodeLimit {
+    most: usize,
+    taken: AtomicUsize,
+}
 
-static DECODING: AtomicUsize = AtomicUsize::new(0);
+// The one limit every import shares.
+static DECODE_LIMIT: DecodeLimit = DecodeLimit::new(MAX_DECODING);
 
-impl DecodeSlot {
-    fn take() -> Option<Self> {
-        DECODING
+impl DecodeLimit {
+    const fn new(most: usize) -> Self {
+        Self {
+            most,
+            taken: AtomicUsize::new(0),
+        }
+    }
+
+    fn take(&self) -> Option<DecodeSlot<'_>> {
+        self.taken
             .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
-                (taken < MAX_DECODING).then_some(taken + 1)
+                (taken < self.most).then_some(taken + 1)
             })
             .ok()
-            .map(|_| Self)
+            .map(|_| DecodeSlot(self))
     }
 }
 
-impl Drop for DecodeSlot {
+// One place of a `DecodeLimit`, given back when it is dropped.
+struct DecodeSlot<'a>(&'a DecodeLimit);
+
+impl Drop for DecodeSlot<'_> {
     fn drop(&mut self) {
-        DECODING.fetch_sub(1, Ordering::AcqRel);
+        self.0.taken.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -1202,6 +1258,7 @@ fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
         };
         match key.as_str() {
             FIELD_DHT => terms.dht = switch()?,
+            FIELD_WEBRTC => terms.webrtc = switch()?,
             FIELD_PEX => terms.pex = switch()?,
             FIELD_LSD => terms.lsd = switch()?,
             FIELD_ENCRYPTION => {
@@ -1230,7 +1287,7 @@ fn terms(table: &toml::Table, section_name: &str) -> Result<Terms, String> {
 }
 
 // The values the API names each setting's choices by.
-const ENCRYPTIONS: &str = "\"prefer\", \"require\" or \"disabled\"";
+const ENCRYPTIONS: &str = "\"allowed\", \"preferred\", \"require\" or \"disabled\"";
 const TRANSPORTS: &str = "\"tcp\" or \"utp\"";
 
 // A value named by text, or a refusal naming the field and what it may be.
@@ -1298,7 +1355,7 @@ fn seeding(value: &toml::Value, path: &str) -> Result<SeedingTerms, String> {
         .map(|action| {
             SeedingAction::parse(action).ok_or_else(|| {
                 format!(
-                    "{path}.action must be \"stop\", \"remove\" or \"remove_with_data\", not \"{action}\"."
+                    "{path}.action must be \"stop\", \"remove\", \"remove_with_data\" or \"super_seed\", not \"{action}\"."
                 )
             })
         })

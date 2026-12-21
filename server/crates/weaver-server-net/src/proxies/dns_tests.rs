@@ -433,6 +433,18 @@ fn a_profile_says_who_resolves_a_destination() {
         weaver(DnsTransit::Proxy).resolved_by(None, false),
         Some(ResolvedBy::Servers)
     );
+    // An I2P router answers every name dialled through it, whatever the
+    // profile, with no servers of its own.
+    let i2p = Some(ProxyKind::I2p);
+    for profile in [
+        DnsProfile::system(),
+        proxy.clone(),
+        fallback,
+        weaver(DnsTransit::Egress),
+        weaver(DnsTransit::Proxy),
+    ] {
+        assert_eq!(profile.resolved_by(i2p, false), Some(ResolvedBy::Proxy));
+    }
 }
 
 // The stored form reads back as written, says its version, and is refused

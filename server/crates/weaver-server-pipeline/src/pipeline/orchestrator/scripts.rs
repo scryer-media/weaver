@@ -54,7 +54,7 @@ impl Pipeline {
                 par_status: 0,
                 unpack_status: 0,
                 compatibility: CompatibilityFacts {
-                    parameters: spec.metadata.clone(),
+                    parameters: spec.metadata.to_vec(),
                     password: spec.password.clone(),
                     total_bytes: spec.total_bytes,
                     downloaded_bytes,
@@ -361,7 +361,12 @@ impl Pipeline {
         match self.db.job_script_effects(job_id.0) {
             Ok(effects) => {
                 if let Some(state) = self.jobs.get_mut(&job_id) {
-                    effects.merge_parameters(&mut state.spec.metadata);
+                    if !effects.parameters.is_empty() {
+                        weaver_server_base::ingest::metadata::edit_shared(
+                            &mut state.spec.metadata,
+                            |list| effects.merge_parameters(list),
+                        );
+                    }
                     if let Some(directory) = &effects.directory {
                         state.working_dir = directory.clone();
                     }

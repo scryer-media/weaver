@@ -5,6 +5,21 @@ use crate::runtime::system_profile::*;
 
 use super::*;
 
+#[test]
+fn android_only_allows_efficient_even_on_large_devices() {
+    let probe = machine(16, 64);
+    assert_eq!(
+        HardwareProfile::available_on(&probe, true),
+        [HardwareProfile::Efficient]
+    );
+    for profile in HardwareProfile::ALL {
+        assert_eq!(
+            profile.requirement_on(&probe, true).is_none(),
+            profile == HardwareProfile::Efficient
+        );
+    }
+}
+
 // A machine with `cores` physical cores and `memory_gib` of RAM. Disk plays no
 // part in the profile decision, so it stays fixed.
 fn machine(cores: usize, memory_gib: u64) -> SystemProfile {
@@ -109,7 +124,7 @@ fn a_process_pinned_to_two_cpus_is_held_to_them_without_a_quota() {
         HardwareProfile::available(&pinned),
         vec![HardwareProfile::Efficient]
     );
-    let tuning = HardwareProfile::Efficient.tuning(&pinned);
+    let tuning = HardwareProfile::Efficient.tuning(&pinned, true);
     assert_eq!(tuning.decode_threads, 2);
     assert_eq!(tuning.extract_threads, 1);
 }
@@ -119,7 +134,7 @@ fn a_fractional_quota_below_one_core_still_leaves_a_thread() {
     let mut sliver = machine(8, 8);
     sliver.cpu.cgroup_limit = Some(0.5);
     assert_eq!(HardwareProfile::effective_cores(&sliver), 1);
-    let tuning = HardwareProfile::Efficient.tuning(&sliver);
+    let tuning = HardwareProfile::Efficient.tuning(&sliver, true);
     assert_eq!(tuning.extract_threads, 1);
 }
 
@@ -127,7 +142,7 @@ fn a_fractional_quota_below_one_core_still_leaves_a_thread() {
 fn each_profile_decides_its_own_limits() {
     let large = machine(16, 32);
 
-    let efficient = HardwareProfile::Efficient.tuning(&large);
+    let efficient = HardwareProfile::Efficient.tuning(&large, true);
     assert_eq!(efficient.sevenz_decode_memory_bytes, 512 * MIB);
     assert_eq!(efficient.decode_window_bytes, 256 * MIB);
     assert_eq!(efficient.extraction_memory_bytes, 8 * GIB);
@@ -136,7 +151,7 @@ fn each_profile_decides_its_own_limits() {
     assert_eq!(efficient.max_concurrent_downloads_cap, Some(10));
     assert_eq!(efficient.wireguard_usenet_receive_bytes, 256 * 1024);
 
-    let balanced = HardwareProfile::Balanced.tuning(&large);
+    let balanced = HardwareProfile::Balanced.tuning(&large, true);
     assert_eq!(balanced.sevenz_decode_memory_bytes, GIB);
     assert_eq!(balanced.decode_window_bytes, GIB);
     assert_eq!(balanced.extraction_memory_bytes, 16 * GIB);
@@ -145,7 +160,7 @@ fn each_profile_decides_its_own_limits() {
     assert_eq!(balanced.max_concurrent_downloads_cap, None);
     assert_eq!(balanced.wireguard_usenet_receive_bytes, 1024 * 1024);
 
-    let performance = HardwareProfile::Performance.tuning(&large);
+    let performance = HardwareProfile::Performance.tuning(&large, true);
     assert_eq!(performance.sevenz_decode_memory_bytes, 4 * GIB);
     assert_eq!(performance.decode_window_bytes, 4 * GIB);
     assert_eq!(performance.extraction_memory_bytes, 16 * GIB);
@@ -165,7 +180,7 @@ fn a_usenet_socket_gets_its_profiles_receive_buffer_whole() {
         HardwareProfile::Balanced,
         HardwareProfile::Performance,
     ] {
-        let receive = profile.tuning(&large).wireguard_usenet_receive_bytes;
+        let receive = profile.tuning(&large, true).wireguard_usenet_receive_bytes;
         let buffers = weaver_tunnel::wireguard::TcpBuffers::new(
             receive,
             weaver_tunnel::pipe::USENET_SEND_BYTES,
@@ -186,15 +201,15 @@ fn a_usenet_socket_gets_its_profiles_receive_buffer_whole() {
 fn only_the_efficient_profile_fails_a_window_the_scratch_refused() {
     for probe in [machine(4, 8), machine(16, 64)] {
         assert_eq!(
-            HardwareProfile::Efficient.tuning(&probe).over_limit,
+            HardwareProfile::Efficient.tuning(&probe, true).over_limit,
             OverLimit::ScratchThenFail
         );
         assert_eq!(
-            HardwareProfile::Balanced.tuning(&probe).over_limit,
+            HardwareProfile::Balanced.tuning(&probe, true).over_limit,
             OverLimit::ScratchThenRam
         );
         assert_eq!(
-            HardwareProfile::Performance.tuning(&probe).over_limit,
+            HardwareProfile::Performance.tuning(&probe, true).over_limit,
             OverLimit::ScratchThenRam
         );
     }
@@ -205,7 +220,7 @@ fn only_the_efficient_profile_fails_a_window_the_scratch_refused() {
 #[test]
 fn each_profile_sizes_extraction_par3_and_holds_limits() {
     for large in [machine(4, 8), machine(16, 64)] {
-        let efficient = HardwareProfile::Efficient.tuning(&large);
+        let efficient = HardwareProfile::Efficient.tuning(&large, true);
         assert_eq!(efficient.max_concurrent_extractions, 2);
         assert_eq!(
             efficient.par3_memory,
@@ -220,7 +235,7 @@ fn each_profile_sizes_extraction_par3_and_holds_limits() {
             Some(256 * MIB)
         );
 
-        let balanced = HardwareProfile::Balanced.tuning(&large);
+        let balanced = HardwareProfile::Balanced.tuning(&large, true);
         assert_eq!(balanced.max_concurrent_extractions, 4);
         assert_eq!(
             balanced.par3_memory,
@@ -232,7 +247,7 @@ fn each_profile_sizes_extraction_par3_and_holds_limits() {
         assert_eq!(balanced.par3_cpu_cap, Some(balanced.extract_threads));
         assert_eq!(balanced.direct_store_resident_default_cap_bytes, None);
 
-        let performance = HardwareProfile::Performance.tuning(&large);
+        let performance = HardwareProfile::Performance.tuning(&large, true);
         assert_eq!(performance.max_concurrent_extractions, 6);
         assert_eq!(
             performance.par3_memory,
@@ -245,7 +260,9 @@ fn each_profile_sizes_extraction_par3_and_holds_limits() {
         assert_eq!(performance.direct_store_resident_default_cap_bytes, None);
     }
 
-    let share = HardwareProfile::Balanced.tuning(&machine(4, 8)).par3_memory;
+    let share = HardwareProfile::Balanced
+        .tuning(&machine(4, 8), true)
+        .par3_memory;
     assert_eq!(share.of(4 * GIB), 512 * MIB);
     assert_eq!(share.of(8 * GIB), 512 * MIB);
     assert_eq!(share.of(64 * GIB), 512 * MIB);
@@ -253,7 +270,7 @@ fn each_profile_sizes_extraction_par3_and_holds_limits() {
 
     // The smallest profile's repair grant stops at 128 MiB.
     let share = HardwareProfile::Efficient
-        .tuning(&machine(4, 8))
+        .tuning(&machine(4, 8), true)
         .par3_memory;
     assert_eq!(share.of(GIB), 64 * MIB);
     assert_eq!(share.of(2 * GIB), 128 * MIB);
@@ -262,7 +279,7 @@ fn each_profile_sizes_extraction_par3_and_holds_limits() {
     // The widest profile's repair grant stops at 1 GiB however much memory
     // the machine has.
     let share = HardwareProfile::Performance
-        .tuning(&machine(16, 64))
+        .tuning(&machine(16, 64), true)
         .par3_memory;
     assert_eq!(share.of(16 * GIB), GIB);
     assert_eq!(share.of(64 * GIB), GIB);
@@ -274,25 +291,32 @@ fn the_smallest_profile_still_extracts_with_every_core_it_can_spare() {
     // The allowance is what holds memory down, so the smallest profile buys
     // back the wall time threads are free to give it.
     let board = machine(4, 8);
-    assert_eq!(HardwareProfile::Efficient.tuning(&board).extract_threads, 2);
+    assert_eq!(
+        HardwareProfile::Efficient
+            .tuning(&board, true)
+            .extract_threads,
+        2
+    );
 
     let cramped = machine(8, 2);
     assert_eq!(
-        HardwareProfile::Efficient.tuning(&cramped).extract_threads,
+        HardwareProfile::Efficient
+            .tuning(&cramped, true)
+            .extract_threads,
         4
     );
     assert_eq!(
         HardwareProfile::Efficient
-            .tuning(&cramped)
+            .tuning(&cramped, true)
             .sevenz_decode_memory_bytes,
         HardwareProfile::Efficient
-            .tuning(&machine(2, 2))
+            .tuning(&machine(2, 2), true)
             .sevenz_decode_memory_bytes,
         "more threads never widen the allowance that bounds them"
     );
     assert!(
         HardwareProfile::Efficient
-            .tuning(&cramped)
+            .tuning(&cramped, true)
             .sevenz_decode_memory_bytes
             <= 512 * MIB
     );
@@ -301,12 +325,12 @@ fn the_smallest_profile_still_extracts_with_every_core_it_can_spare() {
 #[test]
 fn thread_counts_follow_the_cores_a_machine_actually_has() {
     let modest = machine(4, 8);
-    let balanced = HardwareProfile::Balanced.tuning(&modest);
+    let balanced = HardwareProfile::Balanced.tuning(&modest, true);
     assert_eq!(balanced.decode_threads, 4);
     assert_eq!(balanced.extract_threads, 2);
 
     let wide = machine(64, 256);
-    let performance = HardwareProfile::Performance.tuning(&wide);
+    let performance = HardwareProfile::Performance.tuning(&wide, true);
     assert_eq!(
         performance.decode_threads, 16,
         "decode threads stay bounded"
@@ -335,4 +359,23 @@ fn a_requirement_reads_in_whole_gibibytes_and_a_machine_in_tenths() {
     assert_eq!(format_gibibytes(16 * GIB), "16 GiB");
     assert_eq!(format_gibibytes(GIB / 2), "0.5 GiB");
     assert_eq!(format_gibibytes(7 * GIB + 800 * MIB), "7.8 GiB");
+}
+
+#[test]
+fn a_two_gibibyte_four_core_phone_is_held_to_efficient() {
+    let mut phone = machine(4, 2);
+    phone.cpu.logical_cores = 4;
+    phone.memory.available_bytes = GIB;
+    assert_eq!(
+        HardwareProfile::available(&phone),
+        vec![HardwareProfile::Efficient]
+    );
+    assert_eq!(
+        HardwareProfile::recommended(&phone),
+        HardwareProfile::Efficient
+    );
+    let tuning = HardwareProfile::Efficient.tuning(&phone, true);
+    assert_eq!(tuning.decode_threads, 2);
+    assert_eq!(tuning.extract_threads, 2);
+    assert!(tuning.memory_plan.planned_bytes() <= 2 * GIB, "{tuning:#?}");
 }

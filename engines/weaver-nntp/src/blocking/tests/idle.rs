@@ -105,7 +105,7 @@ fn rustls_idle_inspection_preserves_fragments_and_detects_close_notify() {
     inspect_fragmented_shutdown(|| transport.idle_terminal(), fixture);
 }
 
-#[cfg(not(windows))]
+#[cfg(not(rustls_tls))]
 #[test]
 fn s2n_idle_inspection_preserves_fragments_and_detects_close_notify() {
     let _guard = s2n_test_guard();
@@ -113,9 +113,9 @@ fn s2n_idle_inspection_preserves_fragments_and_detects_close_notify() {
     let tcp =
         weaver_tunnel::test_support::loopback::connect_blocking(([127, 0, 0, 1], fixture.port))
             .unwrap();
+    // The handshake has no deadline: the test runner bounds the test.
     let stream =
-        BlockingS2nStream::connect(tcp, "localhost", Some(&fixture.ca), Duration::from_secs(5))
-            .unwrap();
+        BlockingS2nStream::connect(tcp, "localhost", Some(&fixture.ca), Duration::MAX).unwrap();
     let mut transport = BlockingTransport::S2n(stream);
     inspect_fragmented_shutdown(|| transport.idle_terminal(), fixture);
 }

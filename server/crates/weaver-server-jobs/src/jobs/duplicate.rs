@@ -487,15 +487,17 @@ impl SemanticTerminalCause {
 // Classifies the terminal pipeline result once at the history boundary. This
 // intentionally does not become a caller-controlled string protocol.
 pub fn classify_semantic_terminal_cause(
-    status: &str,
+    status: super::model::HistoryStatus,
     raw_error: Option<&str>,
     health: u32,
     failed_bytes: u64,
 ) -> SemanticTerminalCause {
+    use super::model::HistoryStatus;
     match status {
-        "complete" | "succeeded" => return SemanticTerminalCause::Success,
-        "cancelled" => return SemanticTerminalCause::UserCancelled,
-        _ => {}
+        HistoryStatus::Complete => return SemanticTerminalCause::Success,
+        HistoryStatus::Cancelled => return SemanticTerminalCause::UserCancelled,
+        // Classified by what went wrong, below.
+        HistoryStatus::Partial | HistoryStatus::Failed => {}
     }
 
     let error = raw_error.unwrap_or_default().to_ascii_lowercase();
@@ -827,7 +829,7 @@ mod tests {
                 .collect(),
             total_bytes: 0,
             category: None,
-            metadata: vec![],
+            metadata: Default::default(),
         }
     }
 
@@ -894,7 +896,8 @@ mod tests {
             Vec::new(),
             Some(title),
             None,
-        );
+        )
+        .into();
         job
     }
 
@@ -938,10 +941,9 @@ mod tests {
         let job = spec(vec![vec![("plain@Id", 1)]]);
         assert_eq!(duplicate_name(&job), "a release name");
         let mut renamed = posted("Harbor.Lights.S01E01.1080p.WEB-GRP");
-        weaver_server_base::ingest::metadata::set_renamed_title(
-            &mut renamed.metadata,
-            "Harbor Lights Pilot",
-        );
+        weaver_server_base::ingest::metadata::edit_shared(&mut renamed.metadata, |list| {
+            weaver_server_base::ingest::metadata::set_renamed_title(list, "Harbor Lights Pilot")
+        });
         assert_eq!(duplicate_name(&renamed), "harbor lights pilot");
     }
 

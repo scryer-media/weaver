@@ -52,18 +52,32 @@ use weaver_server_pipeline::pipeline::tests::{
 use weaver_server_pipeline::pipeline::tests::{queue_fixture::working_dir, rename_fixture::*};
 
 fn capacity_test_client(port: u16, connections: usize) -> NntpClient {
+    capacity_test_client_answering_within(port, connections, Duration::from_secs(2))
+}
+
+// As `capacity_test_client`, waiting `command_timeout` for each answer.
+fn capacity_test_client_answering_within(
+    port: u16,
+    connections: usize,
+    command_timeout: Duration,
+) -> NntpClient {
     NntpClient::new(NntpClientConfig::single(
         weaver_nntp::ServerConfig {
             host: "127.0.0.1".to_string(),
             port,
             tls: false,
             connect_timeout: Duration::from_secs(2),
-            command_timeout: Duration::from_secs(2),
+            command_timeout,
             ..Default::default()
         },
         connections,
     ))
 }
+
+// An answer the provider holds is waited for, not timed out and retried:
+// the held final BODY is let go only once the test has changed the
+// generation, however long that takes, and spends none of its tries.
+const HELD_ANSWER_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 // A fake provider that is deliberately **strict** about the BODY argument.
 //
@@ -240,7 +254,7 @@ async fn active_job_recovers_from_provider_cap_and_live_80_to_20_generation_chan
     let payload = vec![b'A'; 1024];
     let (port, release_final_body, active_connections, _body_commands, server) =
         spawn_capacity_limited_body_server(20, payload.clone(), TOTAL_SEGMENTS).await;
-    let initial_client = capacity_test_client(port, 80);
+    let initial_client = capacity_test_client_answering_within(port, 80, HELD_ANSWER_TIMEOUT);
     let old_pool = Arc::clone(initial_client.pool());
     let harness = TestHarness::new_with_nntp(initial_client, 80).await;
     let job_id = JobId(80_020);
@@ -279,7 +293,7 @@ async fn active_job_recovers_from_provider_cap_and_live_80_to_20_generation_chan
     assert!(active_connections.load(Ordering::Acquire) <= 20);
     let progress_before_rebuild = harness.handle.get_job(job_id).unwrap().downloaded_bytes;
 
-    let replacement_client = capacity_test_client(port, 20);
+    let replacement_client = capacity_test_client_answering_within(port, 20, HELD_ANSWER_TIMEOUT);
     let replacement_pool = Arc::clone(replacement_client.pool());
     let activation = harness
         .handle
@@ -1237,7 +1251,7 @@ async fn delayed_retry_carries_exclusions_across_a_pool_rebuild() {
         password: None,
         total_bytes: 128,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: "payload.bin".to_string(),
             role: FileRole::from_filename("payload.bin"),
@@ -1266,6 +1280,7 @@ async fn delayed_retry_carries_exclusions_across_a_pool_rebuild() {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::from([0]),
         avoid_server: None,
+        place: None,
     };
 
     // A rebuild swapped the two servers after this retry was scheduled under
@@ -1309,7 +1324,7 @@ async fn restored_post_processing_is_interrupted_without_rerunning_scripts() {
         files: vec![],
         total_bytes: 0,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
     };
     insert_active_job(&mut pipeline, job_id, spec).await;
     set_installed_status(&mut pipeline, job_id, JobStatus::PostProcessing);
@@ -1436,7 +1451,7 @@ async fn sparse_article_numbers_commit_cleanly_with_dense_ordinals() {
         password: None,
         total_bytes: total_size,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: vec![FileSpec {
             filename: filename.to_string(),
             role: FileRole::Standalone,

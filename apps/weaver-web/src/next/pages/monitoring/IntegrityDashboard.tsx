@@ -3,7 +3,9 @@
 
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { EmptyState, MetricCell, SectionHeader } from "../../components/chrome";
+import { StatRow } from "../../components/cards";
 import { columnStyle } from "../../components/columns";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import { useNow } from "../../data/clock";
 import {
   averageSeconds,
@@ -58,6 +60,7 @@ function percentText(value: number | null): string {
 
 export function IntegrityDashboard() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   const now = useNow(60_000);
   const rangeState = useUsageRange(now);
   const { integrity, isLoading, error } = useIntegrityHistory(rangeState.range);
@@ -81,7 +84,7 @@ export function IntegrityDashboard() {
   return (
     <>
       {error ? <DashboardSlot slot="status">{error}</DashboardSlot> : null}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list wv-touch:bg-transparent wv-touch:pb-4">
         <UsageRangeBar
           state={rangeState}
           rangeStart={integrity?.rangeStart}
@@ -89,7 +92,7 @@ export function IntegrityDashboard() {
         />
 
         <div
-          className="wv-cols grid flex-none border-b border-wv-hairline bg-wv-app"
+          className="wv-cols wv-touch-card grid flex-none border-b border-wv-hairline bg-wv-app wv-touch:mt-1 wv-touch:[&>*]:border-r-0 wv-touch:[&>*:first-child]:border-t-0"
           style={columnStyle({
             base: "repeat(1, minmax(0, 1fr))",
             sm: "repeat(3, minmax(0, 1fr))",
@@ -129,24 +132,28 @@ export function IntegrityDashboard() {
           />
           {repaired === 0 ? (
             <EmptyState
+              help
+              className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-repairs"
               title={t("next.integrity.noRepairs")}
               body={t("next.integrity.noRepairsBody")}
               loading={isLoading}
             />
           ) : (
-            <DailyBars
-              days={days.map((day) => day.day)}
-              series={[
-                {
-                  label: t("next.integrity.repairsPerDay"),
-                  color: WV.accent,
-                  values: shares,
-                },
-              ]}
-              format={(value) => `${value.toFixed(1)}%`}
-              label={t("next.integrity.repairsPerDay")}
-            />
+            <div className="wv-touch-card">
+              <DailyBars
+                days={days.map((day) => day.day)}
+                series={[
+                  {
+                    label: t("next.integrity.repairsPerDay"),
+                    color: WV.accent,
+                    values: shares,
+                  },
+                ]}
+                format={(value) => `${value.toFixed(1)}%`}
+                label={t("next.integrity.repairsPerDay")}
+              />
+            </div>
           )}
         </section>
 
@@ -154,24 +161,28 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.causes")} sticky={false} />
           {failures.length === 0 ? (
             <EmptyState
+              help
+              className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-failures"
               title={t("next.integrity.noFailures")}
               body={t("next.integrity.noFailuresBody")}
               loading={isLoading}
             />
           ) : (
-            failures.map((failure) => (
-              <div
-                key={failure.cause}
-                data-testid={`integrity-cause-${failure.cause || "other"}`}
-                className="flex items-center justify-between gap-4 border-b border-wv-hairline px-4 py-3 sm:px-6"
-              >
-                <span className="truncate text-[13px] text-wv-fg">
-                  {causeLabel(t, failure.cause)}
-                </span>
-                <span className={cell}>{formatCount(failure.count)}</span>
-              </div>
-            ))
+            <div className="wv-touch-card">
+              {failures.map((failure) => (
+                <div
+                  key={failure.cause}
+                  data-testid={`integrity-cause-${failure.cause || "other"}`}
+                  className="flex items-center justify-between gap-4 border-b border-wv-hairline px-4 py-3 sm:px-6"
+                >
+                  <span className="truncate text-[13px] text-wv-fg">
+                    {causeLabel(t, failure.cause)}
+                  </span>
+                  <span className={cell}>{formatCount(failure.count)}</span>
+                </div>
+              ))}
+            </div>
           )}
         </section>
 
@@ -179,11 +190,34 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.stages")} sticky={false} />
           {stages.length === 0 ? (
             <EmptyState
+              help
+              className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-stages"
               title={t("next.integrity.noStages")}
               body={t("next.integrity.noStagesBody")}
               loading={isLoading}
             />
+          ) : touch ? (
+            <div className="wv-touch-card">
+              {stages.map((stage) => (
+                <StatRow
+                  key={stage.id}
+                  testId={`integrity-stage-${stage.id}`}
+                  name={stageLabel(t, stage.id)}
+                  stats={[
+                    [t("next.integrity.runs"), formatCount(stage.range.events)],
+                    [
+                      t("next.integrity.average"),
+                      formatDuration(averageSeconds(stage.range) ?? 0),
+                    ],
+                    [
+                      t("next.integrity.total"),
+                      formatDuration(stage.range.durationMs / 1000),
+                    ],
+                  ]}
+                />
+              ))}
+            </div>
           ) : (
             <div className="overflow-x-auto">
               <div className="min-w-[440px]">

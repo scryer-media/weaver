@@ -500,6 +500,29 @@ fn each_stream_reserves_the_window_its_first_bytes_declare() {
     assert_eq!(reserve::<Deflate>(&deflate(&plain)), 32 << 10);
 }
 
+// Bytes delivered 4 GiB into the volume are past the front, whatever the
+// width of an index.
+#[test]
+fn a_delivery_four_gib_in_leaves_the_front_alone() {
+    let mut stream = Stream::<Xz>::new();
+    let deliver = |stream: &mut Stream<Xz>, offset: u64, bytes: &[u8]| {
+        stream.deliver(
+            Delivery {
+                volume: VolumeIndex(0),
+                offset,
+                bytes: &weaver_graph::Evidenced::from(bytes.to_vec()),
+                provenance: Provenance::Fresh,
+            },
+            &mut |_, _| false,
+            &mut Vec::new(),
+        );
+    };
+    deliver(&mut stream, 0, b"front");
+    deliver(&mut stream, 1 << 32, b"FAR");
+    deliver(&mut stream, (1 << 32) + 5, b"PAST");
+    assert_eq!(stream.first, b"front");
+}
+
 #[test]
 fn a_stream_whose_front_has_not_arrived_reserves_its_largest_window() {
     assert_eq!(reserve::<Xz>(&[]), 128 << 20);

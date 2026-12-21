@@ -14,7 +14,6 @@ use std::{
 
 use crate::core::{Id20, peer_id::generate_azereus_style};
 use crate::crate_version;
-use anyhow::bail;
 use parking_lot::RwLock;
 use rand::{Rng, RngExt, SeedableRng, rng};
 use tempfile::TempDir;
@@ -25,6 +24,17 @@ pub fn setup_test_logging() {
         unsafe { std::env::set_var("RUST_LOG", "info") };
     }
     let _ = tracing_subscriber::fmt::try_init();
+}
+
+/// Keeps one more dispatcher registered for the life of the test process.
+/// While one dispatcher alone is registered, tracing-core caches the
+/// interest of a callsite reached for the first time from the default of
+/// the thread that reaches it: a test with no subscriber that reaches a
+/// callsite first turns it off for a test capturing on another thread. With
+/// two registered, the interest is read from every live dispatcher.
+fn keep_two_dispatchers() {
+    static KEPT: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
 }
 
 /// Every line the crate logs, at trace level, on the thread that holds
@@ -45,10 +55,16 @@ impl Write for LogLines {
 
 impl LogLines {
     pub fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        self.capture_at("weaver_torrent=trace")
+    }
+
+    /// As [`Self::capture`], keeping only what `directives` let through.
+    pub fn capture_at(&self, directives: &str) -> tracing::subscriber::DefaultGuard {
+        keep_two_dispatchers();
         let lines = self.clone();
         tracing::subscriber::set_default(
             tracing_subscriber::fmt()
-                .with_env_filter(tracing_subscriber::EnvFilter::new("weaver_torrent=trace"))
+                .with_env_filter(tracing_subscriber::EnvFilter::new(directives))
                 .with_ansi(false)
                 .with_writer(move || lines.clone())
                 .finish(),
@@ -146,7 +162,9 @@ async fn debug_server() -> anyhow::Result<()> {
 
 // Lift the open-file soft limit toward the hard limit, so a test that opens
 // many files is not cut short by an inherited soft limit of 256. Returns the
-// limit now in force.
+// limit now in force. The limit type is 32 bits wide on 32-bit Linux, so the
+// returns convert it.
+#[allow(clippy::useless_conversion)]
 pub fn raise_nofile_limit() -> u64 {
     #[cfg(unix)]
     {
@@ -157,10 +175,10 @@ pub fn raise_nofile_limit() -> u64 {
         for target in [1024 * 1024, 65_536, 16_384, 4_096, 1_024] {
             let wanted = hard.min(target);
             if wanted > soft && setrlimit(Resource::RLIMIT_NOFILE, wanted, hard).is_ok() {
-                return wanted;
+                return u64::from(wanted);
             }
         }
-        soft
+        u64::from(soft)
     }
     #[cfg(not(unix))]
     {
@@ -209,40 +227,13 @@ impl DropChecks {
     }
 }
 
-pub async fn wait_until(
-    mut cond: impl FnMut() -> anyhow::Result<()>,
-    timeout: Duration,
-) -> anyhow::Result<()> {
-    let mut interval = tokio::time::interval(Duration::from_millis(10));
-    let mut last_err: Option<anyhow::Error> = None;
-    let res = tokio::time::timeout(timeout, async {
-        loop {
-            interval.tick().await;
-            match cond() {
-                Ok(()) => return Ok::<_, anyhow::Error>(()),
-                Err(e) => last_err = Some(e),
-            }
-        }
-    })
-    .await;
-    if res.is_err() {
-        bail!("wait_until timeout: last result = {last_err:?}")
-    }
-    Ok(())
-}
-
-pub async fn wait_until_i_am_the_last_task() -> anyhow::Result<()> {
+/// Waits until every task of the runtime has ended, with no deadline: the
+/// test runner bounds the test. The runtime signals no task's end, so its
+/// count of live tasks is read again at each short tick until it is zero.
+pub async fn wait_until_i_am_the_last_task() {
     let metrics = tokio::runtime::Handle::current().metrics();
-    wait_until(
-        || {
-            let num_alive = metrics.num_alive_tasks();
-            if num_alive != 0 {
-                bail!("metrics.num_alive_tasks() = {num_alive}, expected 0")
-            }
-            Ok(())
-        },
-        // This needs to be higher than the timeout the tasks print "still running"
-        Duration::from_secs(15),
-    )
-    .await
+    let mut interval = tokio::time::interval(Duration::from_millis(10));
+    while metrics.num_alive_tasks() != 0 {
+        interval.tick().await;
+    }
 }

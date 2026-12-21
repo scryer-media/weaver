@@ -16,7 +16,8 @@ import {
   type SettingsBlock,
 } from "../../pages/settings/framework";
 import type { NetworkingAction, NetworkingData } from "./data";
-import { CheckRow, Hint, StatusMark } from "./presentation";
+import { CheckRow, Hint, stateColor, StatusMark } from "./presentation";
+import { RecordStatus } from "../../components/cards";
 import { TestViaDialog } from "./TestViaDialog";
 
 /** The daemon pools up to sixteen proxies. */
@@ -65,6 +66,7 @@ export function PoolsPage({
       kind: "table",
       id: "pools",
       title: t("next.networking.pools.title"),
+      touchCards: true,
       note: countLabel(
         t,
         "next.networking.pools.count",
@@ -93,6 +95,26 @@ export function PoolsPage({
         return {
           id: String(pool.id),
           searchText: `${pool.name} ${proxyLabels[pool.kind]} ${members}`,
+          touch: {
+            name: pool.name,
+            status: (
+              <RecordStatus color={stateColor(pool.enabled ? "UP" : "IDLE")}>
+                {pool.enabled
+                  ? t("next.networking.enabled")
+                  : t("next.networking.disabled")}
+              </RecordStatus>
+            ),
+            lines: [
+              [proxyLabels[pool.kind], ...(members ? [members] : [])].join(
+                " · ",
+              ),
+            ],
+            actions: (
+              <SecondaryButton icon="test" onClick={() => setTesting(pool)}>
+                {t("next.networking.pools.testVia")}
+              </SecondaryButton>
+            ),
+          },
           cells: [
             <Cell key="name" title={pool.name}>
               {pool.name}

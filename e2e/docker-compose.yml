@@ -192,7 +192,7 @@ services:
       PUID: 1000
       PGID: 1000
       TZ: "${E2E_WEAVER_TIMEZONE:-UTC}"
-      RUST_LOG: info,weaver::pipeline=debug
+      RUST_LOG: info,weaver=debug
       WEAVER_ENCRYPTION_KEY: ${E2E_WEAVER_ENCRYPTION_KEY-d2VhdmVyLWUyZS13ZWF2ZXItc2VjcmV0LWtleS0wMDE=}
       WEAVER_NNTP_HOST: ${E2E_NNTP_CLIENT_HOST:-nntp}
       WEAVER_NNTP_PORT: ${E2E_NNTP_CLIENT_PORT:-119}

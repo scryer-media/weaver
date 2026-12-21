@@ -277,7 +277,7 @@ fn direct_store_job_spec_with_articles(
             .map(|segment| u64::from(segment.bytes))
             .sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files,
     }
 }

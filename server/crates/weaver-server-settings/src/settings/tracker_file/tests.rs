@@ -21,6 +21,12 @@ fn with(extra: &str) -> String {
     format!("{MINIMAL}\n{extra}")
 }
 
+// Reads `bytes` with a decode limit of its own, so no other test's archive
+// takes its place.
+fn read(bytes: &[u8], password: Option<&str>) -> Result<TrackerFile, String> {
+    read_limited(bytes, password, &DecodeLimit::new(MAX_DECODING))
+}
+
 fn refused(bytes: &[u8], password: Option<&str>) -> String {
     read(bytes, password).expect_err("the file is refused")
 }
@@ -191,6 +197,7 @@ fn a_plain_tracker_file_reads() {
         r#"
 [required]
 dht = false
+webrtc = false
 pex = false
 lsd = false
 encryption = "require"
@@ -215,6 +222,7 @@ values = ["first", " inner space ", "first", "   ", ""]
         file.required,
         Terms {
             dht: Some(false),
+            webrtc: Some(false),
             pex: Some(false),
             lsd: Some(false),
             encryption: Some(TorrentEncryption::Require),
@@ -253,11 +261,14 @@ values = ["first", " inner space ", "first", "   ", ""]
 }
 
 // Each of the encryption and transport fields takes every value the API
-// does, by the same names, in either section.
+// does, by the same names, in either section; `prefer`, written before
+// `preferred` existed, reads as allowed.
 #[test]
 fn a_tracker_file_takes_every_encryption_and_transport_value() {
     for (name, encryption) in [
-        ("prefer", TorrentEncryption::Prefer),
+        ("allowed", TorrentEncryption::Allowed),
+        ("preferred", TorrentEncryption::Preferred),
+        ("prefer", TorrentEncryption::Allowed),
         ("require", TorrentEncryption::Require),
         ("disabled", TorrentEncryption::Disabled),
     ] {
@@ -328,7 +339,7 @@ fn a_tracker_file_refuses_what_it_may_not_set() {
         ),
         (
             "[required]\nencryption = \"strict\"",
-            "required.encryption must be \"prefer\", \"require\" or \"disabled\", not \"strict\".",
+            "required.encryption must be \"allowed\", \"preferred\", \"require\" or \"disabled\", not \"strict\".",
         ),
         (
             "[recommended]\nencryption = true",
@@ -691,14 +702,16 @@ fn a_rar_member_split_into_a_missing_volume_is_refused_whatever_its_name() {
 #[test]
 fn no_more_than_two_tracker_archives_decode_at_once() {
     let archive = zip(&[("tracker.toml", MINIMAL.as_bytes())], None);
-    let held: Vec<_> = (0..MAX_DECODING)
-        .map(|_| DecodeSlot::take().unwrap())
-        .collect();
-    let error = refused(&archive, None);
-    assert!(error.contains("being read already"), "{error}");
-    read(MINIMAL.as_bytes(), None).unwrap();
+    let limit = DecodeLimit::new(MAX_DECODING);
+    let held: Vec<_> = (0..MAX_DECODING).map(|_| limit.take().unwrap()).collect();
+    let error = read_limited(&archive, None, &limit).expect_err("no place is free");
+    assert_eq!(
+        error,
+        "2 tracker files are being read already; try again in a moment."
+    );
+    read_limited(MINIMAL.as_bytes(), None, &limit).unwrap();
     drop(held);
-    read(&archive, None).unwrap();
+    read_limited(&archive, None, &limit).unwrap();
 }
 
 // A new rule takes the file's name and hosts; a rule that exists keeps its

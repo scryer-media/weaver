@@ -274,11 +274,13 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
                 unpack_over: false,
                 unpack_end: None,
                 download_ends: 0,
-                metadata: Vec::new(),
+                metadata: Default::default(),
                 upload_limit: None,
                 download_limit: None,
                 sequential: false,
                 first_last_piece_first: false,
+                super_seeding: false,
+                i2p: false,
                 save_path: None,
                 content_layout: None,
                 files_dir: None,
@@ -386,7 +388,7 @@ fn heap_of(view: &TorrentView) -> usize {
         + view.files.capacity() * std::mem::size_of::<TorrentFile>()
         + view.file_have.capacity() * std::mem::size_of::<u64>()
         + view.trackers.capacity() * std::mem::size_of::<TorrentTracker>()
-        + view.metadata.capacity() * std::mem::size_of::<(String, String)>()
+        + view.metadata.len() * std::mem::size_of::<(String, String)>()
         + view
             .metadata
             .iter()
@@ -1613,11 +1615,13 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             unpack_over: false,
             unpack_end: None,
             download_ends: 0,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             upload_limit: None,
             download_limit: None,
             sequential: false,
             first_last_piece_first: false,
+            super_seeding: false,
+            i2p: false,
             save_path: None,
             content_layout: None,
             files_dir: None,
@@ -2472,4 +2476,29 @@ async fn a_restart_does_not_create_a_torrents_job_again() {
         "a restart creates nothing"
     );
     again.stop().await;
+}
+
+// A publish of every torrent after a load makes the rows every torrent's:
+// one waiting on the revision is woken by that even when no row moved, and
+// the revision stays where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rows_becoming_whole_wake_a_reader_when_no_row_moved() {
+    let view = one_view().await;
+    let snapshot = Snapshot::default();
+    let rows = [(copy(&view, 1), FileTotals::of(&view))];
+    snapshot.replace_every(&rows);
+    let revision = snapshot.revision();
+
+    snapshot.unready();
+    let mut waiting = snapshot.subscribe();
+    assert!(!snapshot.ready());
+    snapshot.replace_every(&rows);
+    assert!(snapshot.ready());
+    assert!(waiting.has_changed().unwrap());
+    assert_eq!(*waiting.borrow_and_update(), revision);
+    assert_eq!(snapshot.revision(), revision);
+
+    // Whole already, a publish that moves nothing wakes no one.
+    snapshot.replace_every(&rows);
+    assert!(!waiting.has_changed().unwrap());
 }

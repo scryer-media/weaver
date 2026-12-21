@@ -304,8 +304,13 @@ func twoNICStackCommands(cfg twoNICConfig) twoNICStack {
 	up := twoNICComposeArgs(append([]string{"up", "-d", "--wait"}, twoNICStackServices...)...)
 	down := twoNICComposeArgs("down", "-v", "--remove-orphans")
 	if cfg.Lane == twoNICLaneL {
-		engine := containerengine.Command().Path
-		return twoNICStack{up: append([]string{engine}, up...), down: append([]string{engine}, down...)}
+		// Through the engine, as every local compose command: on Podman it
+		// adds the overlay and names each network's bridge.
+		local := func(args []string) []string {
+			cmd := containerengine.Command(args...)
+			return append([]string{cmd.Path}, cmd.Args[1:]...)
+		}
+		return twoNICStack{up: local(up), down: local(down)}
 	}
 	remote := func(args []string) []string {
 		script := fmt.Sprintf("cd %s && E2E_TWO_NIC_STACK_HOST=%s E2E_NNTP_PASSWORD=e2e-pass docker %s",
@@ -382,7 +387,7 @@ func startTwoNICWeaver(ctx context.Context, cfg twoNICConfig, stage string) (fun
 			return nil, err
 		}
 		cmd := exec.CommandContext(ctx, findWeaverBin(), "--config", configPath, "serve", "--port", strconv.Itoa(cfg.WeaverPort))
-		cmd.Env = managedWeaverEnv(os.Environ(), cfg.RunDir, "info")
+		cmd.Env = managedWeaverEnv(os.Environ(), cfg.RunDir, gateWeaverLog)
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 		if err := cmd.Start(); err != nil {

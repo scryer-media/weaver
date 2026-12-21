@@ -145,7 +145,7 @@ fn an_outline_leaves_with_its_job() {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
             protocol: crate::jobs::Protocol::Nzb,

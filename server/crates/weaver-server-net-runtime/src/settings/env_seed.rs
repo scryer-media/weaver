@@ -518,6 +518,7 @@ fn parse_servers(vars: &HashMap<String, String>) -> Result<Vec<EnvSeedServer>, E
             download_quota,
             tls_ca_cert: partial.tls_ca_cert,
             tls_name_mismatch_certificate_der: None,
+            posting_allowed: false,
         };
         server.validate_download_limits().map_err(|error| {
             EnvSeedError::new(format!("WEAVER_SERVER_{index} download limits: {error}"))

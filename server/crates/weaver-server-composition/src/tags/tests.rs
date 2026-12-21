@@ -57,7 +57,7 @@ fn history_row(job_id: u64) -> JobHistoryRow {
         nzb_path: None,
         created_at: 1_767_000_000,
         completed_at: 1_767_000_090,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }
@@ -199,11 +199,19 @@ fn reads_after_a_change_match_the_tags_read_whole() {
     let one: Vec<Vec<String>> = samples.iter().map(|id| db.job_tags(*id).unwrap()).collect();
     let made = db.made_tags().unwrap();
     let counts = db.tag_counts().unwrap();
+    let batched = db.tags_of_jobs(&ids).unwrap();
     assert!(db.cached_tag_snapshot().is_none());
 
     let whole = db.tag_snapshot().unwrap();
     let expected: Vec<Vec<String>> = samples.iter().map(|id| whole.of(*id).to_vec()).collect();
     assert_eq!(one, expected);
+    for id in ids.iter().chain([&JobId(9)]) {
+        assert_eq!(
+            batched.get(&id.0).map_or(&[][..], Vec::as_slice),
+            whole.of(*id),
+            "{id:?}"
+        );
+    }
     assert_eq!(made, whole.made());
     assert_eq!(counts, whole.counts());
     assert_eq!(one[0], ["tag2", "tag10", "TV", "tv"]);
@@ -226,6 +234,7 @@ fn reads_after_a_change_match_the_tags_read_whole() {
     // From memory now, the same again.
     assert!(db.cached_tag_snapshot().is_some());
     assert_eq!(db.job_tags(samples[0]).unwrap(), one[0]);
+    assert_eq!(db.tags_of_jobs(&ids).unwrap(), batched);
     assert_eq!(db.tag_counts().unwrap(), counts);
     assert_eq!(db.made_tags().unwrap(), made);
 }

@@ -256,6 +256,51 @@ pub fn read_nzbs_from_path_with_name(path: &Path, name: &str) -> Result<IntakeOu
     .and_then(require_nzb_entries)
 }
 
+/// Whether `name` names an archive [`read_nzbs_from_archive`] reads: a zip,
+/// a tar (plain or gzip, bzip2 or xz compressed) or a single-volume 7z.
+pub fn is_nzb_archive_name(name: &str) -> bool {
+    matches!(
+        FileRole::from_filename(name),
+        FileRole::ZipArchive
+            | FileRole::TarArchive
+            | FileRole::TarGzArchive
+            | FileRole::TarBz2Archive
+            | FileRole::TarXzArchive
+            | FileRole::SevenZipArchive
+    )
+}
+
+/// The NZBs an archive named `name` holds, read from `reader` under the
+/// bounds a watched archive is read under. Only the archives
+/// [`is_nzb_archive_name`] accepts are read.
+pub fn read_nzbs_from_archive<R: Read + Seek + Send + 'static>(
+    name: &str,
+    reader: R,
+) -> Result<IntakeOutput, IntakeError> {
+    let limit = RuntimeSecurityConfig::from_env_or_default_for_tests().nzb_decompressed_limit_bytes;
+    match FileRole::from_filename(name) {
+        FileRole::ZipArchive => extract_zip_nzbs_from(reader, limit),
+        FileRole::TarArchive => extract_tar_nzbs(reader, limit),
+        FileRole::TarGzArchive => extract_tar_nzbs(flate2::read::GzDecoder::new(reader), limit),
+        FileRole::TarBz2Archive => extract_tar_nzbs(bzip2::read::BzDecoder::new(reader), limit),
+        FileRole::TarXzArchive => {
+            let reader = crate::ingest::xz_multistream_decoder(
+                reader,
+                crate::ingest::XZ_DECODER_MEMORY_LIMIT_BYTES,
+            )
+            .map_err(|error| {
+                IntakeError::Permanent(format!("failed to open xz decoder: {error}"))
+            })?;
+            extract_tar_nzbs(reader, limit)
+        }
+        FileRole::SevenZipArchive => extract_7z_nzbs_from(Box::new(reader), limit),
+        _ => Err(IntakeError::Permanent(format!(
+            "unsupported NZB archive: {name}"
+        ))),
+    }
+    .and_then(require_nzb_entries)
+}
+
 fn require_nzb_entries(output: IntakeOutput) -> Result<IntakeOutput, IntakeError> {
     if output.nzbs.is_empty() {
         if output.permanent_errors.is_empty() {
@@ -310,8 +355,14 @@ fn single_stream_nzb<R: Read>(
 }
 
 fn extract_zip_nzbs(path: &Path, limit: u64) -> Result<IntakeOutput, IntakeError> {
-    let file = File::open(path).map_err(transient_io)?;
-    let mut archive = zip::ZipArchive::new(file)
+    extract_zip_nzbs_from(File::open(path).map_err(transient_io)?, limit)
+}
+
+fn extract_zip_nzbs_from<R: Read + Seek>(
+    reader: R,
+    limit: u64,
+) -> Result<IntakeOutput, IntakeError> {
+    let mut archive = zip::ZipArchive::new(reader)
         .map_err(|error| IntakeError::Permanent(format!("failed to read zip archive: {error}")))?;
     // A zip whose local headers name other files than its directory lists
     // shows each reader something else; none of it is taken.
@@ -349,14 +400,14 @@ fn extract_zip_nzbs(path: &Path, limit: u64) -> Result<IntakeOutput, IntakeError
                 continue;
             }
         };
-        if !is_nzb_member_path(&safe_path) {
+        let Some(codec) = nzb_member_codec(&safe_path) else {
             continue;
-        }
-        match read_limited(&mut entry, limit) {
+        };
+        match read_nzb_member(codec, &mut entry, limit) {
             Ok(bytes) => {
                 if let Err(error) = output.push_nzb(
                     ExtractedNzb {
-                        filename: member_filename(&safe_path),
+                        filename: codec.nzb_name(&safe_path),
                         bytes,
                     },
                     limit,
@@ -417,14 +468,14 @@ fn extract_tar_nzbs<R: Read>(reader: R, limit: u64) -> Result<IntakeOutput, Inta
                 continue;
             }
         };
-        if !is_nzb_member_path(&safe_path) {
+        let Some(codec) = nzb_member_codec(&safe_path) else {
             continue;
-        }
-        match read_limited(&mut entry, limit) {
+        };
+        match read_nzb_member(codec, &mut entry, limit) {
             Ok(bytes) => {
                 if let Err(error) = output.push_nzb(
                     ExtractedNzb {
-                        filename: member_filename(&safe_path),
+                        filename: codec.nzb_name(&safe_path),
                         bytes,
                     },
                     limit,
@@ -456,6 +507,13 @@ fn extract_7z_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, 
         }
         _ => Box::new(File::open(path).map_err(transient_io)?),
     };
+    extract_7z_nzbs_from(reader, limit)
+}
+
+fn extract_7z_nzbs_from(
+    reader: Box<dyn ReadSeek>,
+    limit: u64,
+) -> Result<IntakeOutput, IntakeError> {
     let temp = TempDir::new()
         .map_err(|error| IntakeError::Transient(format!("failed to create temp dir: {error}")))?;
     let password = sevenz_turbo::Password::empty();
@@ -478,7 +536,7 @@ fn extract_7z_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, 
                 return Ok(true);
             }
         };
-        if is_nzb_member_path(&safe_path) {
+        if let Some(codec) = nzb_member_codec(&safe_path) {
             if cap_reached {
                 return Ok(true);
             }
@@ -489,11 +547,11 @@ fn extract_7z_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, 
                 cap_reached = true;
                 return Ok(true);
             }
-            match read_limited(reader, limit) {
+            match read_nzb_member(codec, reader, limit) {
                 Ok(bytes) => {
                     if let Err(error) = output.push_nzb(
                         ExtractedNzb {
-                            filename: member_filename(&safe_path),
+                            filename: codec.nzb_name(&safe_path),
                             bytes,
                         },
                         limit,
@@ -561,9 +619,12 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
     let mut output = IntakeOutput::default();
     let metadata = archive.metadata();
     for (idx, member) in metadata.members.iter().enumerate() {
-        if member.is_directory || !member.name.to_ascii_lowercase().ends_with(".nzb") {
+        if member.is_directory {
             continue;
         }
+        let Some(codec) = nzb_member_codec(Path::new(&member.name)) else {
+            continue;
+        };
         let safe_path = match validate_archive_entry_path(&member.name, "rar") {
             Ok(path) => path,
             Err(error) => {
@@ -612,9 +673,25 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
             ));
             continue;
         }
+        // A compressed member was read whole above, under the same cap; what
+        // it decodes to is held to the cap again.
+        let bytes = if codec == NzbMemberCodec::Plain {
+            bytes
+        } else {
+            match read_nzb_member(codec, bytes.as_slice(), limit) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    output.permanent_errors.push(format!(
+                        "failed to decompress RAR NZB member {}: {error}",
+                        member.name
+                    ));
+                    continue;
+                }
+            }
+        };
         if let Err(error) = output.push_nzb(
             ExtractedNzb {
-                filename: member_filename(&safe_path),
+                filename: codec.nzb_name(&safe_path),
                 bytes,
             },
             limit,
@@ -803,10 +880,66 @@ fn is_windows_drive_component(value: &str) -> bool {
     bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
-fn is_nzb_member_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|value| value.to_str())
-        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".nzb"))
+/// How an NZB member of an archive is stored: as it is, or compressed with
+/// gzip, zstd or xz under a `.nzb.gz`, `.nzb.zst`/`.nzb.zstd` or `.nzb.xz`
+/// name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NzbMemberCodec {
+    Plain,
+    Gzip,
+    Zstd,
+    Xz,
+}
+
+impl NzbMemberCodec {
+    fn suffixes(self) -> &'static [&'static str] {
+        match self {
+            Self::Plain => &[],
+            Self::Gzip => &[".gz"],
+            Self::Zstd => &[".zstd", ".zst"],
+            Self::Xz => &[".xz"],
+        }
+    }
+
+    /// The member's file name, without the compression suffix.
+    fn nzb_name(self, path: &Path) -> String {
+        let name = member_filename(path);
+        strip_ascii_case_suffixes(&name, self.suffixes())
+            .unwrap_or(&name)
+            .to_string()
+    }
+}
+
+/// Whether an archive member is an NZB, and how it is stored. Any other
+/// member is skipped.
+fn nzb_member_codec(path: &Path) -> Option<NzbMemberCodec> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    [
+        (".nzb", NzbMemberCodec::Plain),
+        (".nzb.gz", NzbMemberCodec::Gzip),
+        (".nzb.zst", NzbMemberCodec::Zstd),
+        (".nzb.zstd", NzbMemberCodec::Zstd),
+        (".nzb.xz", NzbMemberCodec::Xz),
+    ]
+    .into_iter()
+    .find_map(|(suffix, codec)| name.ends_with(suffix).then_some(codec))
+}
+
+/// A member's NZB bytes, decompressed as its codec says, held to `limit`
+/// decompressed bytes.
+fn read_nzb_member<R: Read>(codec: NzbMemberCodec, reader: R, limit: u64) -> io::Result<Vec<u8>> {
+    match codec {
+        NzbMemberCodec::Plain => read_limited(reader, limit),
+        NzbMemberCodec::Gzip => read_limited(flate2::read::GzDecoder::new(reader), limit),
+        NzbMemberCodec::Zstd => read_limited(zstd::stream::read::Decoder::new(reader)?, limit),
+        NzbMemberCodec::Xz => read_limited(
+            crate::ingest::xz_multistream_decoder(
+                reader,
+                crate::ingest::XZ_DECODER_MEMORY_LIMIT_BYTES,
+            )?,
+            limit,
+        ),
+    }
 }
 
 fn member_filename(path: &Path) -> String {
@@ -974,6 +1107,193 @@ mod tests {
 
         assert_eq!(output.nzbs.len(), 1);
         assert_eq!(output.nzbs[0].filename, "release.nzb");
+    }
+
+    /// NZBs, one in a folder, beside files that are not NZBs.
+    const UPLOAD_MEMBERS: &[(&str, bool)] = &[
+        ("one.nzb", true),
+        ("readme.txt", false),
+        ("folder/two.nzb", true),
+        ("folder/cover.jpg", false),
+        ("list.nzb.txt", false),
+        ("three.nzb.gz", true),
+        ("folder/four.nzb.zst", true),
+        ("five.NZB.XZ", true),
+        ("six.nzb.zstd", true),
+        ("notes.txt.gz", false),
+    ];
+
+    /// What the NZB `name` decodes to.
+    fn upload_nzb_document(name: &str) -> Vec<u8> {
+        minimal_nzb(name.rsplit('/').next().unwrap())
+    }
+
+    fn upload_member_bytes(name: &str, is_nzb: bool) -> Vec<u8> {
+        if !is_nzb {
+            return format!("loose {name}").into_bytes();
+        }
+        let document = upload_nzb_document(name);
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".gz") {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(&document).unwrap();
+            gzip.finish().unwrap()
+        } else if lower.ends_with(".zst") || lower.ends_with(".zstd") {
+            zstd::encode_all(document.as_slice(), 1).unwrap()
+        } else if lower.ends_with(".xz") {
+            xz_compress(&document)
+        } else {
+            document
+        }
+    }
+
+    fn upload_tar(members: &[(&str, bool)]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, is_nzb) in members {
+            let bytes = upload_member_bytes(name, *is_nzb);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, std::io::Cursor::new(bytes))
+                .unwrap();
+        }
+        tar.into_inner().unwrap()
+    }
+
+    fn upload_zip(members: &[(&str, bool)]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, is_nzb) in members {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&upload_member_bytes(name, *is_nzb)).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn upload_archives(members: &[(&str, bool)]) -> Vec<(&'static str, Vec<u8>)> {
+        let tar = upload_tar(members);
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(&tar).unwrap();
+        let mut bzip = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        bzip.write_all(&tar).unwrap();
+        vec![
+            ("batch.zip", upload_zip(members)),
+            ("batch.tar", tar.clone()),
+            ("batch.tar.gz", gzip.finish().unwrap()),
+            ("batch.tbz2", bzip.finish().unwrap()),
+            ("batch.tar.xz", xz_compress(&tar)),
+        ]
+    }
+
+    #[test]
+    fn an_uploaded_archive_yields_only_its_nzbs() {
+        for (name, bytes) in upload_archives(UPLOAD_MEMBERS) {
+            assert!(is_nzb_archive_name(name), "{name}");
+            let output = read_nzbs_from_archive(name, std::io::Cursor::new(bytes))
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            let names: Vec<_> = output
+                .nzbs
+                .iter()
+                .map(|nzb| nzb.filename.as_str())
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    "one.nzb",
+                    "two.nzb",
+                    "three.nzb",
+                    "four.nzb",
+                    "five.NZB",
+                    "six.nzb"
+                ],
+                "{name}"
+            );
+            let members = UPLOAD_MEMBERS.iter().filter(|(_, is_nzb)| *is_nzb);
+            for (nzb, (member, _)) in output.nzbs.iter().zip(members) {
+                assert_eq!(nzb.bytes, upload_nzb_document(member), "{name}: {member}");
+            }
+            assert!(output.permanent_errors.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_compressed_member_is_held_to_the_limit_once_decompressed() {
+        let document = vec![b'x'; 4096];
+        let gzip = {
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+            gzip.write_all(&document).unwrap();
+            gzip.finish().unwrap()
+        };
+        let zstd = zstd::encode_all(document.as_slice(), 19).unwrap();
+        let xz = xz_compress(&document);
+        for (codec, bytes) in [
+            (NzbMemberCodec::Gzip, gzip),
+            (NzbMemberCodec::Zstd, zstd),
+            (NzbMemberCodec::Xz, xz),
+        ] {
+            assert!(bytes.len() < 1024, "{codec:?}");
+            assert_eq!(
+                read_nzb_member(codec, bytes.as_slice(), 4096).unwrap(),
+                document,
+                "{codec:?}"
+            );
+            assert!(
+                read_nzb_member(codec, bytes.as_slice(), 1024).is_err(),
+                "{codec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_corrupt_compressed_member_is_reported_and_the_rest_are_kept() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("good.nzb", options).unwrap();
+        zip.write_all(&minimal_nzb("good.nzb")).unwrap();
+        zip.start_file("bad.nzb.zst", options).unwrap();
+        zip.write_all(b"not zstd").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+
+        let output = read_nzbs_from_archive("batch.zip", std::io::Cursor::new(bytes)).unwrap();
+
+        assert_eq!(output.nzbs.len(), 1);
+        assert_eq!(output.nzbs[0].filename, "good.nzb");
+        assert_eq!(
+            output.permanent_errors.len(),
+            1,
+            "{:?}",
+            output.permanent_errors
+        );
+        assert!(output.permanent_errors[0].contains("bad.nzb.zst"));
+    }
+
+    #[test]
+    fn an_uploaded_archive_without_an_nzb_is_refused() {
+        let loose = [("readme.txt", false), ("folder/cover.jpg", false)];
+        for (name, bytes) in upload_archives(&loose) {
+            assert!(
+                matches!(
+                    read_nzbs_from_archive(name, std::io::Cursor::new(bytes)),
+                    Err(IntakeError::Permanent(_))
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_zip_tar_and_7z_names_are_upload_archives() {
+        for name in ["a.zip", "a.tar", "a.tgz", "a.tar.bz2", "a.txz", "a.7z"] {
+            assert!(is_nzb_archive_name(name), "{name}");
+        }
+        for name in ["a.nzb", "a.nzb.gz", "a.rar", "a.7z.001", "a.torrent"] {
+            assert!(!is_nzb_archive_name(name), "{name}");
+        }
+        assert!(matches!(
+            read_nzbs_from_archive("a.rar", std::io::Cursor::new(Vec::new())),
+            Err(IntakeError::Permanent(_))
+        ));
     }
 
     #[test]

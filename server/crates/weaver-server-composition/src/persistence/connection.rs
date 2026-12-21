@@ -7,7 +7,7 @@ pub(crate) use super::executor::blocking_call_probe;
 #[cfg(test)]
 use super::executor::postgres_db_concurrency_from_env;
 use crate::history::cache::{HistoryWriterCacheQueries, JobHistoryCache};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -81,6 +81,14 @@ impl DatabaseWriterExecutor {
 
 type WriteOp = Box<dyn FnOnce(&Database) -> Result<(), StateError> + Send + 'static>;
 
+// A write of several jobs' lanes, given the jobs it runs without: those
+// whose checkpoint was held while their earlier writes were still waiting.
+type LanesOp = Box<
+    dyn FnOnce(&Database, &BTreeSet<weaver_server_base::jobs::ids::JobId>) -> Result<(), StateError>
+        + Send
+        + 'static,
+>;
+
 // A writer-queue command plus the instant it was enqueued.
 //
 // A command's latency is `queue wait + execution`: on SQLite the ordered writer
@@ -123,6 +131,8 @@ enum DbWriteCommand {
     ArchiveTorrent {
         job_id: weaver_server_base::jobs::ids::JobId,
         history: Box<crate::history::JobHistoryRow>,
+        // The status the row is written with.
+        status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         // The files the torrent's job wrote, listed with its row.
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
@@ -158,6 +168,16 @@ enum DbWriteCommand {
         // never runs drops it, which its receiver reads as a failure.
         committed: Option<oneshot::Sender<Result<(), super::error::WriteFailed>>>,
     },
+    // A generic ordered write of several lanes at once, each named once: it
+    // lands after every write queued before it on each of them, but for a
+    // job whose checkpoint is held, which it runs without, and before every
+    // write queued after it on any of them, while every other lane runs
+    // alongside it.
+    LanesWrite {
+        label: &'static str,
+        lanes: Arc<[WriteLane]>,
+        op: LanesOp,
+    },
     GraphCheckpoint {
         job_id: weaver_server_base::jobs::ids::JobId,
         prepare: Box<dyn FnOnce() -> super::checkpoint_write::CheckpointWrite + Send>,
@@ -176,6 +196,7 @@ enum DbWriteCommand {
 struct TorrentArchive {
     job_id: weaver_server_base::jobs::ids::JobId,
     history: Box<crate::history::JobHistoryRow>,
+    status: crate::jobs::model::CopiedHistoryStatus,
     retires: bool,
     files: Arc<[crate::torrents::persistence::HistoryFile]>,
     completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
@@ -188,11 +209,12 @@ struct TorrentArchive {
 pub(crate) type HistoryWaits = (oneshot::Receiver<()>, oneshot::Receiver<()>);
 
 // One torrent's history row as `Database::queue_torrent_histories` takes it:
-// its job, the row, whether it retires the job, its files and its completed
-// list.
+// its job, the row, the status the row is written with, whether it retires
+// the job, its files and its completed list.
 pub(crate) type TorrentHistory = (
     weaver_server_base::jobs::ids::JobId,
     crate::history::JobHistoryRow,
+    crate::jobs::model::CopiedHistoryStatus,
     bool,
     Vec<crate::torrents::persistence::HistoryFile>,
     Option<crate::torrents::persistence::CompletedList>,
@@ -219,13 +241,14 @@ struct KeptArchive {
 // What an archive writes: an NZB job's move out of the active tables, or a
 // torrent's job's history row, with the torrent removed when it `retires`.
 // A torrent's lists the files its job wrote, which an archive from history
-// removes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// removes, and is written with its `status`.
+#[derive(Clone, Debug)]
 enum ArchiveOf {
     ActiveJob {
         incomplete_files: Option<Arc<[String]>>,
     },
     Torrent {
+        status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
         completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
@@ -342,11 +365,12 @@ fn archive_one(
             incomplete_files.clone(),
         ),
         ArchiveOf::Torrent {
+            status,
             retires,
             files,
             completed,
         } => writer
-            .write_torrent_history(history, *retires, files, completed.as_ref())
+            .write_torrent_history(history, status, *retires, files, completed.as_ref())
             .map(|()| Some((**history).clone())),
     };
     let archived = archived.inspect_err(|error| {
@@ -386,11 +410,29 @@ enum WriteLane {
     ServerAttribution,
 }
 
+// The lanes a command extends: one, or the several a write of many lanes
+// names. It waits for the last write taken on each, and becomes the last
+// write taken on each.
+#[derive(Clone)]
+enum Extends {
+    One(WriteLane),
+    Many(Arc<[WriteLane]>),
+}
+
+impl Extends {
+    fn all(&self) -> &[WriteLane] {
+        match self {
+            Self::One(lane) => std::slice::from_ref(lane),
+            Self::Many(lanes) => lanes,
+        }
+    }
+}
+
 impl DbWriteCommand {
-    // The lanes this command must wait out, and the lane it then extends.
+    // The lanes this command must wait out, and the lanes it then extends.
     // `None` is a barrier: it runs after everything queued before it and
     // before anything queued after it, exactly as on the serial writer.
-    fn lanes(&self) -> Option<(&'static [WriteLane], WriteLane)> {
+    fn lanes(&self) -> Option<(&'static [WriteLane], Extends)> {
         match self {
             // After every earlier write for its job, after every earlier
             // event batch, since those may carry this job's events, and after
@@ -398,19 +440,27 @@ impl DbWriteCommand {
             // the job's attribution into history.
             Self::ArchiveJob { job_id, .. } => Some((
                 &[WriteLane::Events, WriteLane::ServerAttribution],
-                WriteLane::Job(job_id.0),
+                Extends::One(WriteLane::Job(job_id.0)),
             )),
             // As an NZB job's archive: its job's events and attribution
             // land first.
             Self::ArchiveTorrent { job_id, .. } => Some((
                 &[WriteLane::Events, WriteLane::ServerAttribution],
-                WriteLane::Job(job_id.0),
+                Extends::One(WriteLane::Job(job_id.0)),
             )),
-            Self::InsertJobEvents { .. } => Some((&[], WriteLane::Events)),
-            Self::GraphCheckpoint { job_id, .. } => Some((&[], WriteLane::Job(job_id.0))),
+            Self::InsertJobEvents { .. } => Some((&[], Extends::One(WriteLane::Events))),
+            Self::GraphCheckpoint { job_id, .. } => {
+                Some((&[], Extends::One(WriteLane::Job(job_id.0))))
+            }
             Self::Write {
                 lane: Some(lane), ..
-            } => Some((&[], *lane)),
+            } => Some((&[], Extends::One(*lane))),
+            // Each lane taken once, however the write was built; with none it
+            // spans everything, so it is a barrier.
+            Self::LanesWrite { lanes, .. } => {
+                let lanes = distinct_lanes(lanes)?;
+                Some((&[], Extends::Many(lanes)))
+            }
             // Spans many jobs' lanes, so it is a barrier: every earlier write
             // for any of its jobs (a support facts save among them), every
             // event batch and every attribution checkpoint lands first.
@@ -421,6 +471,26 @@ impl DbWriteCommand {
             | Self::RetryKeptArchives { .. } => None,
         }
     }
+}
+
+// A write of several lanes' lanes, each once and in the order first named;
+// none for an empty list. Shares the list when it names no lane twice.
+fn distinct_lanes(lanes: &Arc<[WriteLane]>) -> Option<Arc<[WriteLane]>> {
+    if lanes.is_empty() {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(lanes.len());
+    if lanes.iter().all(|lane| seen.insert(*lane)) {
+        return Some(Arc::clone(lanes));
+    }
+    seen.clear();
+    Some(
+        lanes
+            .iter()
+            .copied()
+            .filter(|lane| seen.insert(*lane))
+            .collect(),
+    )
 }
 
 // Starts the profiling scope for one writer command. The per-command labels
@@ -445,8 +515,10 @@ fn writer_command_scope(
 
 // Runs one writer command to completion. An archive's `committed` signal and a
 // flush's reply fire only after everything the command stands for is done.
+// A write of several lanes runs without the jobs `left_out`.
 async fn execute_write_command(
     command: DbWriteCommand,
+    left_out: BTreeSet<weaver_server_base::jobs::ids::JobId>,
     writer: &DatabaseWriterExecutor,
     writer_db: &Database,
     permits: &Arc<Semaphore>,
@@ -500,6 +572,7 @@ async fn execute_write_command(
         DbWriteCommand::ArchiveTorrent {
             job_id,
             history,
+            status,
             retires,
             files,
             completed,
@@ -509,6 +582,7 @@ async fn execute_write_command(
             let archive = TorrentArchive {
                 job_id,
                 history,
+                status,
                 retires,
                 files,
                 completed,
@@ -602,57 +676,140 @@ async fn execute_write_command(
             op,
             committed,
             ..
-        } => {
-            let writer_db = writer_db.clone();
-            tokio::task::spawn_blocking(move || {
-                // The waiter is told the kind with the message: a write the
-                // disk had no room for is not a write that went wrong.
-                let outcome =
-                    op(&writer_db).map_err(|error| super::error::WriteFailed::from(&error));
-                if let Err(error) = &outcome {
-                    tracing::warn!(label, error = %error, "failed to run ordered database write");
-                }
-                if let Some(committed) = committed {
-                    let _ = committed.send(outcome);
-                }
-            })
-            .await
-            .ok();
+        } => run_ordered_write(writer_db, label, op, committed).await,
+        DbWriteCommand::LanesWrite { label, op, .. } => {
+            run_ordered_write(
+                writer_db,
+                label,
+                Box::new(move |db| op(db, &left_out)),
+                None,
+            )
+            .await;
         }
         DbWriteCommand::GraphCheckpoint { job_id, prepare } => {
             let mut write = prepare();
+            // Settles the job's pause and failure however the checkpoint
+            // ends, by a panic in its write or its callbacks too.
+            let mut ended = CheckpointEnded {
+                job_id,
+                paused: Arc::clone(&writer_db.paused_checkpoints),
+                failures: Arc::clone(&writer_db.checkpoint_failures),
+                result: None,
+            };
             let blocked = write.blocked;
             let failures = Arc::clone(&writer_db.checkpoint_failures);
+            let paused = Arc::clone(&writer_db.paused_checkpoints);
             write.blocked = Box::new(move |revision, error| {
                 failures.send_modify(|failures| {
                     failures.insert(job_id, error.to_owned());
                 });
+                // Held from here until the checkpoint ends: it keeps its
+                // lane, and no write with no lane waits for it.
+                paused.send_if_modified(|paused| {
+                    paused.insert(job_id, CheckpointPause::Held) != Some(CheckpointPause::Held)
+                });
                 blocked(revision, error);
             });
-            let result = write
-                .run(
-                    job_id,
-                    writer_db,
-                    writer_db.checkpoint_shutdown.subscribe(),
-                    permits,
-                )
-                .await;
-            writer_db
-                .checkpoint_failures
-                .send_modify(|failures| match result {
-                    Ok(true) => {
-                        failures.remove(&job_id);
+            // Retrying from a failure that passes until its next attempt
+            // ends; one held stays held.
+            let paused = Arc::clone(&writer_db.paused_checkpoints);
+            let retrying = move |retrying: bool| {
+                paused.send_if_modified(|paused| match (retrying, paused.get(&job_id)) {
+                    (true, None) => {
+                        paused.insert(job_id, CheckpointPause::Retrying);
+                        true
                     }
-                    Ok(false) => {}
-                    Err(error) => {
-                        failures.insert(job_id, error);
+                    (false, Some(CheckpointPause::Retrying)) => {
+                        paused.remove(&job_id);
+                        true
                     }
+                    _ => false,
                 });
+            };
+            ended.result = Some(
+                write
+                    .run(
+                        job_id,
+                        writer_db,
+                        writer_db.checkpoint_shutdown.subscribe(),
+                        permits,
+                        retrying,
+                    )
+                    .await,
+            );
         }
         DbWriteCommand::Flush { reply } => {
             let _ = reply.send(());
         }
     }
+}
+
+// Why a job's graph checkpoint keeps its lane while it waits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CheckpointPause {
+    // Refused, waiting to be resumed or cancelled. A write with no lane
+    // does not wait for it.
+    Held,
+    // Failed in a way that passes, from that failure until its next
+    // attempt ends. A write with no lane waits for it.
+    Retrying,
+}
+
+// Ends a graph checkpoint's pause and settles its failure when dropped: on
+// return with its result, and on a panic as a failure that still stands.
+struct CheckpointEnded {
+    job_id: weaver_server_base::jobs::ids::JobId,
+    paused: Arc<watch::Sender<PausedCheckpoints>>,
+    failures: Arc<watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>>,
+    result: Option<Result<bool, String>>,
+}
+
+impl Drop for CheckpointEnded {
+    fn drop(&mut self) {
+        let job_id = self.job_id;
+        self.paused
+            .send_if_modified(|paused| paused.remove(&job_id).is_some());
+        let result = self.result.take();
+        self.failures.send_modify(|failures| match result {
+            Some(Ok(true)) => {
+                failures.remove(&job_id);
+            }
+            Some(Ok(false)) => {}
+            Some(Err(error)) => {
+                failures.insert(job_id, error);
+            }
+            None => {
+                failures.insert(job_id, "the checkpoint's write ended in a panic".to_owned());
+            }
+        });
+    }
+}
+
+// The jobs whose graph checkpoint keeps its lane while it waits, and why.
+type PausedCheckpoints = BTreeMap<weaver_server_base::jobs::ids::JobId, CheckpointPause>;
+
+// Runs a generic ordered write off the runtime, telling `committed` how it
+// ended.
+async fn run_ordered_write(
+    writer_db: &Database,
+    label: &'static str,
+    op: WriteOp,
+    committed: Option<oneshot::Sender<Result<(), super::error::WriteFailed>>>,
+) {
+    let writer_db = writer_db.clone();
+    tokio::task::spawn_blocking(move || {
+        // The waiter is told the kind with the message: a write the
+        // disk had no room for is not a write that went wrong.
+        let outcome = op(&writer_db).map_err(|error| super::error::WriteFailed::from(&error));
+        if let Err(error) = &outcome {
+            tracing::warn!(label, error = %error, "failed to run ordered database write");
+        }
+        if let Some(committed) = committed {
+            let _ = committed.send(outcome);
+        }
+    })
+    .await
+    .ok();
 }
 
 // A newer row for the torrent's job takes the place of one kept: the kept
@@ -686,6 +843,7 @@ async fn archive_torrent(
     let TorrentArchive {
         job_id,
         history,
+        status,
         retires,
         files,
         completed,
@@ -702,6 +860,7 @@ async fn archive_torrent(
             failure_kind: None,
             committed: Some(committed),
             of: ArchiveOf::Torrent {
+                status,
                 retires,
                 files,
                 completed,
@@ -750,6 +909,7 @@ fn archive_torrents_at_once(
         .map(|archive| {
             (
                 (*archive.history).clone(),
+                archive.status.clone(),
                 archive.retires,
                 Arc::clone(&archive.files),
                 archive.completed.clone(),
@@ -905,8 +1065,18 @@ const POSTGRES_WRITES_TAKEN_PER_LANE_SLOT: usize = 4;
 // - a job's writes apply one after another, in the order they were queued;
 // - an archive also waits for every event batch and every server attribution
 //   checkpoint queued before it;
+// - a write of several lanes runs once each lane's earlier writes have
+//   landed, or wait behind a checkpoint that is held or waiting to retry a
+//   transient failure; it leaves those jobs out. It holds back every write
+//   queued after it on each lane until it ends, and then hands each lane it
+//   left out the tail it was given: a later write there waits for that
+//   lane's earlier writes, and nothing of it stays in flight. Its lanes are
+//   each taken once; with none it is a barrier. Tails are handed out here
+//   alone, in queue order, so a write only ever waits for writes taken
+//   before it, and no cycle of waits can form;
 // - a barrier (`Flush`, or a write with no lane) waits for everything queued
-//   before it and holds back everything queued after it;
+//   before it and holds back everything queued after it, but for a lane
+//   whose checkpoint is held; it waits for one retrying;
 // - at most `max_taken` commands are taken and unfinished at once; the rest
 //   stay in the queue;
 // - when the queue closes, every write already taken is finished first.
@@ -920,21 +1090,30 @@ async fn run_postgres_write_lanes(
     let permits = Arc::new(Semaphore::new(concurrency.max(1)));
     let max_taken = max_taken.max(1);
     let mut in_flight = tokio::task::JoinSet::new();
-    // The completion signal of the last command taken on each lane.
-    let mut tails: HashMap<WriteLane, watch::Receiver<bool>> = HashMap::new();
+    // Each command taken and unfinished, by its task.
+    let mut lanes_in_flight: HashMap<tokio::task::Id, LaneWrite> = HashMap::new();
+    let mut paused = writer_db.paused_checkpoints.subscribe();
+    // The last command taken on each lane.
+    let mut tails: HashMap<WriteLane, LaneTail> = HashMap::new();
+    // The lanes of the writes that ended since their tails were last pruned.
+    let mut ended: Vec<WriteLane> = Vec::new();
     let counts = writer_db.writer_counts.clone();
     loop {
         // Bound ownership of taken commands as well as the incoming queue.
         // A paused checkpoint retains its lane until resumed or cancelled.
         while in_flight.len() >= max_taken {
-            in_flight.join_next().await;
+            if let Some(joined) = in_flight.join_next_with_id().await {
+                lane_write_left(&mut lanes_in_flight, &mut ended, &counts, joined);
+            }
         }
         let Some(QueuedWrite { queued_at, command }) = rx.recv().await else {
             break;
         };
-        while in_flight.try_join_next().is_some() {}
-        prune_finished_lane_tails(&mut tails);
-        let Some((also_after, lane)) = command.lanes() else {
+        while let Some(joined) = in_flight.try_join_next_with_id() {
+            lane_write_left(&mut lanes_in_flight, &mut ended, &counts, joined);
+        }
+        prune_lane_tails(&mut tails, &mut ended, &counts);
+        let Some((also_after, extends)) = command.lanes() else {
             counts.taken.fetch_add(1, Ordering::Release);
             let mut command = command;
             let abandoned = if let DbWriteCommand::Flush { reply } = &mut command {
@@ -942,50 +1121,409 @@ async fn run_postgres_write_lanes(
                     tokio::select! {
                         biased;
                         _ = reply.closed() => break true,
-                        joined = in_flight.join_next() => {
-                            if joined.is_none() { break false; }
+                        joined = in_flight.join_next_with_id() => {
+                            let Some(joined) = joined else { break false };
+                            lane_write_left(&mut lanes_in_flight, &mut ended, &counts, joined);
                         }
                     }
                 }
             } else {
-                while in_flight.join_next().await.is_some() {}
+                // Everything taken before it lands first, but for the lane
+                // of a held checkpoint: that one waits for its job to be
+                // resumed or cancelled, with every later write of its job
+                // behind it, and nothing else may wait that long. One
+                // resumed stays held until it ends, so a write here may run
+                // beside its next attempt; it was out of order already. A
+                // write of several lanes leaves a paused job out and ends
+                // with its write. Asked again whenever a write ends or the
+                // paused set changes.
+                loop {
+                    let passable = {
+                        let paused = paused.borrow_and_update();
+                        all_behind_held(&lanes_in_flight, &paused)
+                    };
+                    if passable {
+                        break;
+                    }
+                    let joined = tokio::select! {
+                        joined = in_flight.join_next_with_id() => Some(joined),
+                        _ = paused.changed() => None,
+                    };
+                    match joined {
+                        Some(Some(joined)) => {
+                            lane_write_left(&mut lanes_in_flight, &mut ended, &counts, joined)
+                        }
+                        Some(None) => break,
+                        None => {}
+                    }
+                }
                 false
             };
             if abandoned {
                 continue;
             }
-            tails.clear();
+            // A held checkpoint's lane keeps its tail: its job's later
+            // writes still wait for it.
+            prune_lane_tails(&mut tails, &mut ended, &counts);
             let _executed = writer_command_scope(&command, queued_at);
-            execute_write_command(command, &writer, &writer_db, &permits).await;
+            execute_write_command(command, BTreeSet::new(), &writer, &writer_db, &permits).await;
             continue;
         };
-        let waits: Vec<watch::Receiver<bool>> = std::iter::once(&lane)
+        let permits = permits.clone();
+        let writer = writer.clone();
+        let writer_db = writer_db.clone();
+        if let Extends::Many(lanes) = &extends {
+            // One signal per lane, each the lane's new tail, so each lane's
+            // next write waits for that lane alone.
+            let turns: Vec<LaneTurn> = lanes
+                .iter()
+                .map(|&lane| take_turn(&mut tails, lane, &counts))
+                .collect();
+            if turns.iter().any(|turn| turn.earlier.is_some()) {
+                counts.parked.fetch_add(1, Ordering::Relaxed);
+            }
+            counts.taken.fetch_add(1, Ordering::Release);
+            counts.unfinished.fetch_add(1, Ordering::AcqRel);
+            let taken = in_flight.spawn(async move {
+                let mut turns = turns;
+                let left_out = lanes_ready(&mut turns, &writer_db).await;
+                {
+                    let _executed = writer_command_scope(&command, queued_at);
+                    execute_write_command(command, left_out.clone(), &writer, &writer_db, &permits)
+                        .await;
+                }
+                for turn in turns {
+                    let signal = if job_in(turn.lane, &left_out) {
+                        LaneSignal::LeftOut
+                    } else {
+                        LaneSignal::Freed
+                    };
+                    let _ = turn.signal.send(signal);
+                }
+            });
+            lanes_in_flight.insert(
+                taken.id(),
+                LaneWrite {
+                    passable: None,
+                    lanes: extends,
+                },
+            );
+            continue;
+        }
+        let waits: Vec<LaneTail> = extends
+            .all()
+            .iter()
             .chain(also_after)
-            .filter_map(|lane| tails.get(lane).cloned())
+            .filter_map(|lane| unfinished(tails.get(lane).cloned()))
             .collect();
         if !waits.is_empty() {
             counts.parked.fetch_add(1, Ordering::Relaxed);
         }
         counts.taken.fetch_add(1, Ordering::Release);
-        let (done_tx, done_rx) = watch::channel(false);
-        tails.insert(lane, done_rx);
-        let permits = permits.clone();
-        let writer = writer.clone();
-        let writer_db = writer_db.clone();
-        in_flight.spawn(async move {
-            // A predecessor that panicked drops its sender, which ends the
-            // wait just as finishing would.
-            for mut wait in waits {
-                let _ = wait.wait_for(|done| *done).await;
+        counts.unfinished.fetch_add(1, Ordering::AcqRel);
+        let (done_tx, done) = watch::channel(LaneSignal::Waiting);
+        // The last write taken on each of its lanes, so each lane's next
+        // write waits for it. It frees them only once the writes before it
+        // have landed, so it carries none of them.
+        for lane in extends.all() {
+            tails.insert(*lane, LaneNode::new(done.clone(), None));
+        }
+        let taken = in_flight.spawn(async move {
+            for wait in waits {
+                landed(wait).await;
             }
             // Taken only once the predecessors are done, so a write waiting
             // on its lane never holds a permit a predecessor needs.
             let _executed = writer_command_scope(&command, queued_at);
-            execute_write_command(command, &writer, &writer_db, &permits).await;
-            let _ = done_tx.send(true);
+            execute_write_command(command, BTreeSet::new(), &writer, &writer_db, &permits).await;
+            let _ = done_tx.send(LaneSignal::Freed);
         });
+        lanes_in_flight.insert(
+            taken.id(),
+            LaneWrite {
+                passable: extends.all().first().copied(),
+                lanes: extends,
+            },
+        );
     }
     while in_flight.join_next().await.is_some() {}
+}
+
+// What the last write taken on a lane tells the write after it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LaneSignal {
+    // It has not ended.
+    Waiting,
+    // It ended, and every write taken on the lane before it had landed.
+    Freed,
+    // It ended without the lane, which waits for the lane's tail it was
+    // given. One that ended in a panic, its sender dropped, says the same.
+    LeftOut,
+}
+
+// The last write taken on a lane, shared: handing it to a turn or a waiter
+// copies a pointer.
+type LaneTail = Arc<LaneNode>;
+
+// A write's place on a lane: its signal and, for a write of several lanes,
+// the lane's tail it was given, which a write after it waits for in its
+// place should it leave the lane out. The tail it carries is cut past every
+// write that ended whenever the lane's tail is handed out, so a chain holds
+// the lane's unfinished writes and the few that ended since.
+struct LaneNode {
+    done: watch::Receiver<LaneSignal>,
+    earlier: Mutex<Option<LaneTail>>,
+}
+
+impl LaneNode {
+    fn new(done: watch::Receiver<LaneSignal>, earlier: Option<LaneTail>) -> LaneTail {
+        Arc::new(Self {
+            done,
+            earlier: Mutex::new(earlier),
+        })
+    }
+
+    // What its own write says, read as it stands.
+    fn signal(&self) -> LaneSignal {
+        match *self.done.borrow() {
+            LaneSignal::Waiting if self.done.has_changed().is_err() => {
+                // Sent and gone between the two reads, or dropped unsent.
+                match *self.done.borrow() {
+                    LaneSignal::Freed => LaneSignal::Freed,
+                    _ => LaneSignal::LeftOut,
+                }
+            }
+            signal => signal,
+        }
+    }
+
+    fn earlier(&self) -> Option<LaneTail> {
+        self.earlier
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_earlier(&self, earlier: Option<LaneTail>) -> Option<LaneTail> {
+        std::mem::replace(
+            &mut *self
+                .earlier
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            earlier,
+        )
+    }
+}
+
+// Unlinks the chain one node at a time, so a long chain never recurses.
+impl Drop for LaneNode {
+    fn drop(&mut self) {
+        let mut next = self
+            .earlier
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        while let Some(node) = next {
+            next = match Arc::try_unwrap(node) {
+                Ok(mut node) => node
+                    .earlier
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take(),
+                // Still shared: its other owner unlinks the rest.
+                Err(_) => None,
+            };
+        }
+    }
+}
+
+// The write of the tail still to land, none once the lane's writes taken so
+// far have all landed: past every write that left the lane out, and ended at
+// one that freed it.
+fn unlanded(mut tail: Option<LaneTail>) -> Option<LaneTail> {
+    loop {
+        let node = tail?;
+        match node.signal() {
+            LaneSignal::Waiting => return Some(node),
+            LaneSignal::Freed => return None,
+            LaneSignal::LeftOut => tail = node.earlier(),
+        }
+    }
+}
+
+// A lane's tail as it is handed out: past every write that ended, and with
+// every tail it carries cut the same way, so it holds only writes that had
+// not ended. Its cost is the length of the chain it walks.
+fn unfinished(tail: Option<LaneTail>) -> Option<LaneTail> {
+    let head = unlanded(tail)?;
+    let mut node = Arc::clone(&head);
+    loop {
+        let earlier = unlanded(node.earlier());
+        // The cut-off nodes drop here, outside the lock.
+        drop(node.set_earlier(earlier.clone()));
+        match earlier {
+            Some(earlier) => node = earlier,
+            None => return Some(head),
+        }
+    }
+}
+
+// Waits until the lane's writes taken before it have all landed.
+async fn landed(mut tail: LaneTail) {
+    loop {
+        let mut done = tail.done.clone();
+        let freed = done
+            .wait_for(|signal| *signal != LaneSignal::Waiting)
+            .await
+            .is_ok_and(|signal| *signal == LaneSignal::Freed);
+        if freed {
+            return;
+        }
+        match tail.earlier() {
+            Some(earlier) => tail = earlier,
+            None => return,
+        }
+    }
+}
+
+// How many writes a tail waits on at most: its own and those it carries.
+fn depth(tail: &LaneTail) -> usize {
+    let mut depth = 1;
+    let mut next = tail.earlier();
+    while let Some(node) = next {
+        depth += 1;
+        next = node.earlier();
+    }
+    depth
+}
+
+// A write of several lanes' turn on one of them: the lane's tail before it,
+// if it had one, and the signal it gives the next.
+struct LaneTurn {
+    lane: WriteLane,
+    earlier: Option<LaneTail>,
+    signal: watch::Sender<LaneSignal>,
+}
+
+// Gives a write of several lanes its turn on `lane`: its signal becomes the
+// lane's tail, with the tail it was given, cut past every write that ended,
+// beside it.
+fn take_turn(
+    tails: &mut HashMap<WriteLane, LaneTail>,
+    lane: WriteLane,
+    counts: &WriterCounts,
+) -> LaneTurn {
+    let (signal, done) = watch::channel(LaneSignal::Waiting);
+    let earlier = unfinished(tails.get(&lane).cloned());
+    let tail = LaneNode::new(done, earlier.clone());
+    counts
+        .deepest_tail
+        .fetch_max(depth(&tail), Ordering::Relaxed);
+    tails.insert(lane, tail);
+    LaneTurn {
+        lane,
+        earlier,
+        signal,
+    }
+}
+
+// The job of a lane, if it is a job's.
+fn lane_job(lane: WriteLane) -> Option<weaver_server_base::jobs::ids::JobId> {
+    match lane {
+        WriteLane::Job(job) => Some(weaver_server_base::jobs::ids::JobId(job)),
+        WriteLane::Events | WriteLane::ServerAttribution => None,
+    }
+}
+
+// Whether a lane is the lane of one of `jobs`.
+fn job_in(lane: WriteLane, jobs: &BTreeSet<weaver_server_base::jobs::ids::JobId>) -> bool {
+    lane_job(lane).is_some_and(|job| jobs.contains(&job))
+}
+
+// Waits, for each lane of a write of several, until the lane's earlier
+// writes have landed or its job's checkpoint is held or waiting to retry,
+// and answers the jobs of those paused ones still waiting: the write runs
+// without them. Watches the writer's own record of paused checkpoints.
+async fn lanes_ready(
+    turns: &mut [LaneTurn],
+    writer_db: &Database,
+) -> BTreeSet<weaver_server_base::jobs::ids::JobId> {
+    let mut paused = writer_db.paused_checkpoints.subscribe();
+    loop {
+        let mut left_out = BTreeSet::new();
+        let mut waiting = None;
+        {
+            let paused = paused.borrow_and_update();
+            for (place, turn) in turns.iter().enumerate() {
+                if unlanded(turn.earlier.clone()).is_none() {
+                    continue;
+                }
+                match lane_job(turn.lane).filter(|job| paused.contains_key(job)) {
+                    Some(job) => {
+                        left_out.insert(job);
+                    }
+                    None => {
+                        waiting = Some(place);
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(earlier) = waiting.and_then(|place| turns[place].earlier.clone()) else {
+            return left_out;
+        };
+        let paused_gone = tokio::select! {
+            () = landed(Arc::clone(&earlier)) => false,
+            changed = paused.changed() => changed.is_err(),
+        };
+        if paused_gone {
+            landed(earlier).await;
+        }
+    }
+}
+
+// Whether every lane write taken and unfinished waits for a held
+// checkpoint: each is of the lane of a job whose checkpoint is held. A
+// write of several lanes never waits for one: it leaves a held job out and
+// ends with its write, and a later write on that job's lane waits for the
+// job's own writes. A checkpoint waiting to retry is waited for.
+fn all_behind_held(
+    lanes_in_flight: &HashMap<tokio::task::Id, LaneWrite>,
+    paused: &PausedCheckpoints,
+) -> bool {
+    lanes_in_flight.values().all(|write| {
+        write
+            .passable
+            .and_then(lane_job)
+            .is_some_and(|job| paused.get(&job) == Some(&CheckpointPause::Held))
+    })
+}
+
+// A lane write the writer has taken and not seen end.
+struct LaneWrite {
+    // The lane a barrier may pass it on, when its job's checkpoint is held:
+    // a write of one lane's own; none for a write of several.
+    passable: Option<WriteLane>,
+    // The lanes whose tail it became.
+    lanes: Extends,
+}
+
+// A lane write the writer had taken has ended, by finishing or by a panic:
+// its lanes no longer have it in flight, and their tails are pruned next.
+fn lane_write_left(
+    lanes_in_flight: &mut HashMap<tokio::task::Id, LaneWrite>,
+    ended: &mut Vec<WriteLane>,
+    counts: &WriterCounts,
+    joined: Result<(tokio::task::Id, ()), tokio::task::JoinError>,
+) {
+    let id = match joined {
+        Ok((id, ())) => id,
+        Err(error) => error.id(),
+    };
+    if let Some(write) = lanes_in_flight.remove(&id) {
+        ended.extend_from_slice(write.lanes.all());
+    }
+    counts.unfinished.fetch_sub(1, Ordering::AcqRel);
 }
 
 // What the ordered writer has taken from its queue so far.
@@ -996,15 +1534,43 @@ struct WriterCounts {
     // The lane writes among them taken while a write before them on one of
     // their lanes was still unfinished, so they waited for it.
     parked: AtomicU64,
+    // The lane writes taken that have not ended.
+    unfinished: AtomicUsize,
+    // The most writes a lane's tail has waited on.
+    deepest_tail: AtomicUsize,
+    // The lane tails looked at by pruning.
+    tails_pruned: AtomicU64,
 }
 
 // Forget the lanes whose last taken write has finished, so the table holds
 // only lanes with unfinished work instead of every job the writer has seen.
 // A finished tail has nothing left to wait for, and a write on a lane with no
-// tail waits for nothing, so dropping it changes no ordering. A write that
-// panicked dropped its sender, which ends its wait just as finishing does.
-fn prune_finished_lane_tails(tails: &mut HashMap<WriteLane, watch::Receiver<bool>>) {
-    tails.retain(|_, done| !*done.borrow() && done.has_changed().is_ok());
+// tail waits for nothing, so dropping it changes no ordering. A write of
+// several lanes that left a lane out hands it back the tail it was given, so
+// a job left out time after time keeps one tail, not a chain. A write that
+// panicked dropped its sender, which hands the lane back just as leaving it
+// out does.
+//
+// Only the lanes of writes that ended since the last prune are looked at, so
+// a take costs the lanes of the writes that ended before it, each walked
+// past the writes on it that ended, never the whole table.
+fn prune_lane_tails(
+    tails: &mut HashMap<WriteLane, LaneTail>,
+    ended: &mut Vec<WriteLane>,
+    counts: &WriterCounts,
+) {
+    for lane in ended.drain(..) {
+        let Some(tail) = tails.get_mut(&lane) else {
+            continue;
+        };
+        counts.tails_pruned.fetch_add(1, Ordering::Relaxed);
+        match unlanded(Some(Arc::clone(tail))) {
+            Some(unlanded) => *tail = unlanded,
+            None => {
+                tails.remove(&lane);
+            }
+        }
+    }
 }
 
 impl DbWriteCommand {
@@ -1017,7 +1583,7 @@ impl DbWriteCommand {
             Self::ArchiveTorrents { .. } => "archive_torrents",
             Self::ArchiveJobs { .. } => "archive_jobs",
             Self::InsertJobEvents { .. } => "insert_job_events",
-            Self::Write { label, .. } => label,
+            Self::Write { label, .. } | Self::LanesWrite { label, .. } => label,
             Self::GraphCheckpoint { .. } => "save_graph_checkpoint",
             Self::Flush { .. } => "flush",
             Self::RetryKeptArchives { .. } => "retry_kept_archives",
@@ -1041,11 +1607,19 @@ pub struct Database {
     // How many transactions wrote torrents' jobs' history rows.
     #[cfg(any(test, feature = "test-support"))]
     torrent_history_writes: Arc<AtomicUsize>,
+    // How many stored NZBs were parsed with this database in hand.
+    #[cfg(any(test, feature = "test-support"))]
+    nzb_parses: Arc<AtomicUsize>,
     pub rss_schedule_cache: Arc<crate::rss::ScheduleCache>,
     pub(crate) script_runtime: Arc<crate::post_processing::events::ScriptRuntime>,
     writer_tx: mpsc::Sender<QueuedWrite>,
     checkpoint_shutdown: watch::Sender<bool>,
     checkpoint_failures: Arc<watch::Sender<BTreeMap<weaver_server_base::jobs::ids::JobId, String>>>,
+    // The jobs whose checkpoint keeps its lane while it waits: held, refused
+    // and waiting to be resumed or cancelled, or waiting to retry a failure
+    // that passes. A write of several lanes leaves both out; a write with no
+    // lane does not wait for a held one.
+    paused_checkpoints: Arc<watch::Sender<PausedCheckpoints>>,
     kept_archives: Arc<KeptArchives>,
     // Count of in-flight background re-sends into the bounded writer queue
     // (archive jobs and generic ordered writes) spawned when `try_send` hit a
@@ -1175,10 +1749,13 @@ impl Database {
             proxy_route_reads: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             torrent_history_writes: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            nzb_parses: Arc::default(),
             script_runtime: Arc::new(crate::post_processing::events::ScriptRuntime::default()),
             writer_tx,
             checkpoint_shutdown: watch::channel(false).0,
             checkpoint_failures: Arc::new(watch::channel(BTreeMap::new()).0),
+            paused_checkpoints: Arc::new(watch::channel(BTreeMap::new()).0),
             kept_archives: KeptArchives::new(),
             pending_write_retries: Arc::new(AtomicUsize::new(0)),
             pending_write_notify: Arc::new(Notify::new()),
@@ -1198,6 +1775,20 @@ impl Database {
     pub fn torrent_history_writes(&self) -> usize {
         self.torrent_history_writes
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    // Counts a parse of a stored NZB made with this database in hand, for
+    // tests that pin how many a path parses. Nothing outside tests.
+    pub fn nzb_parsed(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.nzb_parses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many stored NZBs were parsed with this database in hand.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn nzb_parses(&self) -> usize {
+        self.nzb_parses.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     // Check if the database has no settings (i.e. fresh / needs migration).
@@ -1249,9 +1840,12 @@ impl Database {
             proxy_route_reads: self.proxy_route_reads.clone(),
             #[cfg(any(test, feature = "test-support"))]
             torrent_history_writes: self.torrent_history_writes.clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            nzb_parses: self.nzb_parses.clone(),
             writer_tx: detached_tx,
             checkpoint_shutdown: self.checkpoint_shutdown.clone(),
             checkpoint_failures: self.checkpoint_failures.clone(),
+            paused_checkpoints: self.paused_checkpoints.clone(),
             kept_archives: self.kept_archives.clone(),
             pending_write_retries: self.pending_write_retries.clone(),
             pending_write_notify: self.pending_write_notify.clone(),
@@ -1360,12 +1954,14 @@ impl Database {
     // written in its turn, or, refused for want of room, kept and tried
     // again as an NZB job's archive is. `retires` removes the torrent in the
     // same transaction. `completed` lists the files it held whole, or is
-    // none when that is not known. The first receiver fires once the row is written;
-    // the second once it is kept. A row lost any other way drops both.
+    // none when that is not known. The row is written with `status`. The
+    // first receiver fires once the row is written; the second once it is
+    // kept. A row lost any other way drops both.
     pub fn queue_torrent_history(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
         history: crate::history::JobHistoryRow,
+        status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         files: Vec<crate::torrents::persistence::HistoryFile>,
         completed: Option<crate::torrents::persistence::CompletedList>,
@@ -1376,6 +1972,7 @@ impl Database {
             DbWriteCommand::ArchiveTorrent {
                 job_id,
                 history: Box::new(history),
+                status,
                 retires,
                 files: files.into(),
                 completed: completed.map(Arc::new),
@@ -1396,12 +1993,13 @@ impl Database {
     ) -> Result<Vec<HistoryWaits>, StateError> {
         let mut archives = Vec::with_capacity(rows.len());
         let mut waits = Vec::with_capacity(rows.len());
-        for (job_id, history, retires, files, completed) in rows {
+        for (job_id, history, status, retires, files, completed) in rows {
             let (committed, written) = oneshot::channel();
             let (kept, held) = oneshot::channel();
             archives.push(TorrentArchive {
                 job_id,
                 history: Box::new(history),
+                status,
                 retires,
                 files: files.into(),
                 completed: completed.map(Arc::new),
@@ -1563,6 +2161,41 @@ impl Database {
         )
     }
 
+    // [`Self::try_queue_write`] for a write that belongs to jobs, one or
+    // several, as a write of their lanes. It lands after every write queued
+    // before it for each of them and before every one queued after it for
+    // any of them, and other jobs' writes run alongside it. A job whose
+    // earlier writes wait behind its held checkpoint is left out: `op` is
+    // given those jobs and must not write them. With no job it is a write
+    // of no lane, and leaves none out.
+    pub fn try_queue_jobs_write(
+        &self,
+        job_ids: &[weaver_server_base::jobs::ids::JobId],
+        label: &'static str,
+        op: impl FnOnce(
+            &Database,
+            &BTreeSet<weaver_server_base::jobs::ids::JobId>,
+        ) -> Result<(), StateError>
+        + Send
+        + 'static,
+    ) -> Result<(), StateError> {
+        let mut lanes: Vec<WriteLane> = job_ids.iter().map(|job| WriteLane::Job(job.0)).collect();
+        lanes.sort_unstable_by_key(|lane| match lane {
+            WriteLane::Job(job) => *job,
+            WriteLane::Events | WriteLane::ServerAttribution => u64::MAX,
+        });
+        lanes.dedup();
+        if lanes.is_empty() {
+            return self.try_queue_write(label, move |db| op(db, &BTreeSet::new()));
+        }
+        let command = DbWriteCommand::LanesWrite {
+            label,
+            lanes: lanes.into(),
+            op: Box::new(op),
+        };
+        self.try_send_with_retry(command, label)
+    }
+
     // A job outside the pipeline let its blocked checkpoint go: the failure
     // no longer stands in a flush's way. Run on the job's lane behind that
     // checkpoint, so it comes after the write that recorded the failure.
@@ -1682,6 +2315,25 @@ impl Database {
     #[cfg(any(test, feature = "test-support"))]
     pub fn writes_parked(&self) -> u64 {
         self.writer_counts.parked.load(Ordering::Relaxed)
+    }
+
+    // How many lane writes the ordered writer has taken that have not
+    // ended: what counts against the most it takes at once.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn writes_unfinished(&self) -> usize {
+        self.writer_counts.unfinished.load(Ordering::Acquire)
+    }
+
+    // The most writes a lane's tail has waited on, its own counted.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn deepest_lane_tail(&self) -> usize {
+        self.writer_counts.deepest_tail.load(Ordering::Relaxed)
+    }
+
+    // How many lane tails the ordered writer has looked at to prune them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lane_tails_pruned(&self) -> u64 {
+        self.writer_counts.tails_pruned.load(Ordering::Relaxed)
     }
 
     // Stamp a command with its enqueue instant and sample how full the ordered

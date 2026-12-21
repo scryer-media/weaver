@@ -27,6 +27,7 @@ import { noteLoginEnabled } from "@/lib/login-required";
 import { mintsOnArrival, takeApiKeyLink } from "@/lib/api-key-link";
 import { copyText } from "@/lib/clipboard";
 import { Square } from "../../../components/chrome";
+import { TouchFact } from "../../../components/cards";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Dialog } from "../../../components/Dialog";
 import { Icon } from "../../../components/icons";
@@ -1105,7 +1106,9 @@ function SecurityPanelBody({
       kind: "table",
       id: "keys",
       title: t("next.security.apiKeys"),
+      noteIsHelp: true,
       note: t("next.security.keysNote"),
+      touchCards: true,
       columns: "minmax(0, 1fr) 160px 150px 150px 92px",
       headers: [
         t("next.security.name"),
@@ -1122,6 +1125,39 @@ function SecurityPanelBody({
       rows: keys.map((key) => ({
         id: String(key.id),
         searchText: `${key.name} ${key.scope} ${scopeLabel(key.scope)}`,
+        touch: {
+          name: key.name,
+          status: (
+            <span data-testid={settingsIds.keyScope(key.scope)}>
+              {scopeLabel(key.scope)}
+            </span>
+          ),
+          lines: [
+            <TouchFact
+              key="created"
+              label={t("next.security.created")}
+              value={formatDate(key.createdAt)}
+            />,
+            <TouchFact
+              key="used"
+              label={t("next.security.lastUsed")}
+              value={
+                key.lastUsedAt
+                  ? formatDate(key.lastUsedAt)
+                  : t("next.security.never")
+              }
+            />,
+          ],
+          actions: (
+            <SecondaryButton
+              icon="remove"
+              onClick={() => setRemoveKey(key)}
+              testId={settingsIds.keyRevoke}
+            >
+              {t("next.security.revoke")}
+            </SecondaryButton>
+          ),
+        },
         cells: [
           <Cell key="name">{key.name}</Cell>,
           <Cell

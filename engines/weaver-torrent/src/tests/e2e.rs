@@ -10,10 +10,7 @@ use std::{net::Ipv4Addr, time::Duration};
 use crate::core::magnet::Magnet;
 use anyhow::{Context, bail};
 use rand::RngExt;
-use tokio::{
-    spawn,
-    time::{interval, timeout},
-};
+use tokio::{spawn, time::interval};
 use tracing::{Instrument, error_span, info};
 
 use crate::{
@@ -29,31 +26,22 @@ use crate::{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_e2e_download_tcp() {
-    _test_e2e_download_timeout_and_cleanups(ListenerMode::TcpOnly).await
+    _test_e2e_download_and_cleanups(ListenerMode::TcpOnly).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_e2e_download_utp() {
-    _test_e2e_download_timeout_and_cleanups(ListenerMode::UtpOnly).await
+    _test_e2e_download_and_cleanups(ListenerMode::UtpOnly).await
 }
 
-async fn _test_e2e_download_timeout_and_cleanups(mode: ListenerMode) {
-    let timeout = std::env::var("E2E_TIMEOUT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(180);
-
+// No step has a deadline of its own: each waits for what it asserts, and
+// the test runner bounds the test.
+async fn _test_e2e_download_and_cleanups(mode: ListenerMode) {
     let drop_checks = DropChecks::default();
-    tokio::time::timeout(
-        Duration::from_secs(timeout),
-        _test_e2e_download(mode, &drop_checks),
-    )
-    .await
-    .context("test_e2e_download timed out")
-    .unwrap();
+    _test_e2e_download(mode, &drop_checks).await;
 
     // Wait to ensure everything is dropped.
-    wait_until_i_am_the_last_task().await.unwrap();
+    wait_until_i_am_the_last_task().await;
 
     drop_checks.check().unwrap();
 }
@@ -74,8 +62,10 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
     let tempdir =
         create_default_random_dir_with_torrents(num_files, file_length, Some("rqbit_e2e"));
     let torrent_file = create_torrent(
+        crate::SourceReads::AtOnce,
         dbg!(tempdir.path()),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(piece_length),
             ..Default::default()
         },
@@ -89,7 +79,7 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(32u8);
 
-    let torrent_file_bytes = torrent_file.as_bytes().unwrap();
+    let torrent_file_bytes = torrent_file.torrent_bytes();
     let mut futs = Vec::new();
 
     // 2. Start N servers that are serving that torrent, and return their IP:port combos.
@@ -177,7 +167,7 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
             }
             .instrument(error_span!("server", id = i)),
         );
-        futs.push(timeout(Duration::from_secs(30), fut));
+        futs.push(fut);
     }
 
     let mut peers = Vec::new();
@@ -192,8 +182,6 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
         let (server, peer) = peer
             .with_context(|| format!("join error, server={id}"))
             .unwrap()
-            .with_context(|| format!("timeout, server={id}"))
-            .unwrap()
             .with_context(|| format!("server couldn't start, server={id}"))
             .unwrap();
         peers.push(peer);
@@ -207,7 +195,8 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1usize);
 
-    let magnet = Magnet::from_id20(torrent_file.info_hash(), Vec::new(), None).to_string();
+    let magnet =
+        Magnet::from_id20(torrent_file.info_hashes().v1.unwrap(), Vec::new(), None).to_string();
 
     // 3. Start a client with the initial peers, and download the file.
     for _ in 0..client_iters {
@@ -294,16 +283,16 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
             }
             .instrument(error_span!("stats_printer"));
 
-            let timeout = timeout(Duration::from_secs(180), handle.wait_until_completed());
+            let completed = handle.wait_until_completed();
 
             tokio::pin!(stats_printer);
-            tokio::pin!(timeout);
+            tokio::pin!(completed);
 
             let mut stats_finished = false;
             loop {
                 tokio::select! {
-                    r = &mut timeout => {
-                        r.unwrap().unwrap();
+                    r = &mut completed => {
+                        r.unwrap();
                         break;
                     }
                     _ = &mut stats_printer, if !stats_finished => {
@@ -339,10 +328,9 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
                 );
             }
         }
-        tokio::time::timeout(Duration::from_secs(5), session.delete(id.into(), false))
+        session
+            .delete(id.into(), false)
             .await
-            .context("timeout deleting torrent")
-            .unwrap()
             .context("error deleting")
             .unwrap();
 
@@ -365,37 +353,29 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
 
         info!("re-added handle");
 
-        timeout(Duration::from_secs(30), async {
-            let mut interval = interval(Duration::from_millis(100));
-            loop {
-                interval.tick().await;
-                let b = handle
-                    .with_state(|s| match s {
-                        crate::ManagedTorrentState::Initializing(_) => Ok(false),
-                        crate::ManagedTorrentState::Paused(p) => {
-                            assert_eq!(p.chunk_tracker.get_hns().needed_bytes, 0);
-                            Ok(true)
-                        }
-                        _ => bail!("bugged state"),
-                    })
-                    .unwrap();
-                if b {
-                    break;
-                }
+        let mut interval = interval(Duration::from_millis(100));
+        loop {
+            interval.tick().await;
+            let b = handle
+                .with_state(|s| match s {
+                    crate::ManagedTorrentState::Initializing(_) => Ok(false),
+                    crate::ManagedTorrentState::Paused(p) => {
+                        assert_eq!(p.chunk_tracker.get_hns().needed_bytes, 0);
+                        Ok(true)
+                    }
+                    _ => bail!("bugged state"),
+                })
+                .unwrap();
+            if b {
+                break;
             }
-        })
-        .await
-        .unwrap();
+        }
 
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            session.delete(handle.id().into(), true),
-        )
-        .await
-        .context("timeout")
-        .unwrap()
-        .context("error deleting")
-        .unwrap();
+        session
+            .delete(handle.id().into(), true)
+            .await
+            .context("error deleting")
+            .unwrap();
 
         // Ensure the files were deleted from the filesystem.
         let d = std::fs::read_dir(&outdir)

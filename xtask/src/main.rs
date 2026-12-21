@@ -26,6 +26,7 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant};
 use toml_edit::{DocumentMut, value};
 
+mod cross_lto;
 mod monitor;
 mod par2_kit;
 mod perf;
@@ -48,18 +49,11 @@ const BACKEND_SHUTDOWN_GRACE_PERIOD: StdDuration = StdDuration::from_secs(5);
 const LOCAL_AGENT_API_KEY_NAME: &str = "xtask-local-agent";
 const LOCAL_AGENT_API_KEY_SCOPE: &str = "admin";
 const LOCAL_AGENT_API_KEY_FILENAME: &str = "local-agent-api-key";
-const RELEASE_ALLOWED_CARGO_AUDIT_IDS: &[ReleaseAuditAllow] = &[
-    ReleaseAuditAllow {
-        id: "RUSTSEC-2026-0459",
-        expires_on: "2026-12-09",
-        reason: "bundled SQLite before 3.54.0 (CVE-2026-119375); fixed in libsqlite3-sys 0.39, which sqlx 0.9.0, the newest, does not accept (<0.38.0). Needs a crafted database and -wal pair written into Weaver's own data directory.",
-    },
-    ReleaseAuditAllow {
-        id: "RUSTSEC-2026-0620",
-        expires_on: "2026-12-29",
-        reason: "curve25519-dalek 4.1.3 AVX-512 scalar multiplication, compiled only by a nightly compiler; Weaver builds with stable, and its one user, x25519-dalek 2.0.1, multiplies x-only, which the advisory names unaffected. Fixed in 5.1.0, which gotatun 0.10.3, the newest, does not accept.",
-    },
-];
+const RELEASE_ALLOWED_CARGO_AUDIT_IDS: &[ReleaseAuditAllow] = &[ReleaseAuditAllow {
+    id: "RUSTSEC-2026-0620",
+    expires_on: "2026-12-29",
+    reason: "curve25519-dalek 4.1.3 AVX-512 scalar multiplication, compiled only by a nightly compiler; Weaver builds with stable, and its one user, x25519-dalek 2.0.1, multiplies x-only, which the advisory names unaffected. Fixed in 5.1.0, which gotatun 0.10.3, the newest, does not accept.",
+}];
 const RELEASE_LOCAL_PATH_TOKENS: &[&str] = &[
     concat!("/", "Users/"),
     concat!("/", "home/"),
@@ -118,6 +112,9 @@ enum Commands {
     Par2(Par2Args),
     PrintRustflags(PrintRustflagsArgs),
     VerifyCryptoTarget(VerifyCryptoTargetArgs),
+    /// Print shell exports that build a target with cross-language LTO; prints
+    /// nothing for targets and profiles that build without it.
+    CrossLtoEnv(cross_lto::CrossLtoEnvArgs),
 }
 
 #[derive(Args)]
@@ -480,6 +477,7 @@ fn main() -> Result<()> {
         },
         Commands::PrintRustflags(args) => run_print_rustflags(args),
         Commands::VerifyCryptoTarget(args) => run_verify_crypto_target(args),
+        Commands::CrossLtoEnv(args) => cross_lto::run(args),
     }
 }
 
@@ -2567,6 +2565,12 @@ fn run_weaver_web_lint(ctx: &TaskContext, prefix: &'static str) -> Result<()> {
     format_check.args(["run", "format:check"]);
     run_streaming(&mut format_check, prefix)?;
     prefixed_ok(prefix, "Web format check passed");
+
+    prefixed_step(prefix, "Running web unit tests");
+    let mut unit_tests = ctx.command_in("npm", &web_dir);
+    unit_tests.arg("test");
+    run_streaming(&mut unit_tests, prefix)?;
+    prefixed_ok(prefix, "Web unit tests passed");
 
     prefixed_step(prefix, "Running GraphQL compatibility checker tests");
     let mut graphql_compat_tests = ctx.command_in("npm", &web_dir);

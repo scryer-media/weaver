@@ -2,12 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::torrents::model::{
-    ContentLayout, FilePriority, Infohash, KeptIntent, TorrentCounters, TorrentRecord,
-    TorrentSource, TrackerEntry, UnpackCause, UnpackEnd, UnpackResult,
+    ContentLayout, FilePriority, Infohash, KeptIntent, PendingWebSeed, TorrentCounters,
+    TorrentRecord, TorrentSource, TrackerEntry, UnpackCause, UnpackEnd, UnpackResult,
 };
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::attribute_rows::AttributeReader;
 use weaver_server_db::persistence::encryption::EncryptionKey;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
@@ -16,9 +17,9 @@ use weaver_server_settings::settings::SeedingPolicy;
 
 pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custom_name, source, \
      category_id, added_at_ms, state, forced, completed_at_ms, storage_dir, \
-     policy_override, unpack, unpack_in_force, metadata, upload_limit, download_limit, \
-     sequential, first_last_piece_first, save_path, content_layout, files_dir, seed_mode, move_to, \
-     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause";
+     policy_override, unpack, unpack_in_force, upload_limit, download_limit, \
+     sequential, first_last_piece_first, super_seeding, save_path, content_layout, files_dir, seed_mode, move_to, \
+     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause, i2p";
 
 pub fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
     StateError::Database(format!("stored torrent {what} is not valid: {value}"))
@@ -138,6 +139,84 @@ pub async fn outputs_among(
         .collect()
 }
 
+// The web seeds each of the magnets `among`'s binds `args` name holds
+// before its metainfo, each magnet's in the order they were named, each URL
+// opened, or why it did not open: one read by its table's key. A magnet
+// with none has no row.
+pub async fn pending_web_seeds_among(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    among: &str,
+    args: &[SqlArg],
+    key: Option<&EncryptionKey>,
+) -> Result<Vec<(JobId, Result<PendingWebSeed, String>)>, StateError> {
+    let rows = SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT job_id, url, named_by FROM torrent_pending_web_seeds \
+              WHERE job_id IN ({among}) ORDER BY job_id, position"
+        ),
+        args,
+    )
+    .await?;
+    let mut seeds = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let named_by = row.text("named_by")?;
+        let named_by =
+            parse_named_by(&named_by).ok_or_else(|| corrupt("web seed naming", &named_by))?;
+        let seed = super::sealed::open_url(key, &row.text("url")?)
+            .map(|url| PendingWebSeed { url, named_by });
+        seeds.push((JobId(count(row, "job_id")?), seed));
+    }
+    Ok(seeds)
+}
+
+// The web seeds the operator named of each of the torrents `among`'s binds
+// `args` name, onto its row of `restored` (at `at`), whose metainfo is
+// opened: one read by its table's key. A seed is its metainfo's `url-list`
+// entry of the same keyed digest; a row no entry matches is left.
+pub async fn operator_web_seeds_among(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    among: &str,
+    args: &[SqlArg],
+    key: Option<&EncryptionKey>,
+    at: &std::collections::HashMap<u64, usize>,
+    restored: &mut [RestoredTorrent],
+) -> Result<(), StateError> {
+    let rows = SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT job_id, url_key FROM torrent_operator_web_seeds WHERE job_id IN ({among})"
+        ),
+        args,
+    )
+    .await?;
+    let mut keys: std::collections::HashMap<usize, std::collections::HashSet<Vec<u8>>> =
+        std::collections::HashMap::new();
+    for row in &rows {
+        if let Some(&index) = at.get(&count(row, "job_id")?) {
+            keys.entry(index).or_default().insert(row.bytes("url_key")?);
+        }
+    }
+    for (index, keys) in keys {
+        let row = &mut restored[index];
+        let Some(metainfo) = row.record.metainfo.as_deref() else {
+            continue;
+        };
+        let Some((urls, _)) = super::metainfo::url_list(metainfo) else {
+            continue;
+        };
+        for url in urls {
+            let Ok(url) = std::str::from_utf8(url) else {
+                continue;
+            };
+            if keys.contains(&super::sealed::url_key(key, url)?) {
+                row.operator_web_seeds.push(url.to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
 // The names each of the torrents `among`'s binds `args` name gives its
 // renamed files, by torrent and file: one read by its table's key. A
 // torrent none of whose files was renamed has no row; a row this build
@@ -174,11 +253,6 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
             .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("policy", error)))
             .transpose()?,
     );
-    let metadata = row
-        .opt_text("metadata")?
-        .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("metadata", error)))
-        .transpose()?
-        .unwrap_or_default();
     Ok(TorrentRecord {
         job_id: JobId(count(row, "job_id")?),
         infohash_v1: hash(row, "infohash_v1")?,
@@ -196,11 +270,14 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         policy_override,
         unpack: row.opt_bool("unpack")?,
         unpack_in_force: row.opt_bool("unpack_in_force")?,
-        metadata,
+        // Read by the callers that use it, from its own rows.
+        metadata: Default::default(),
         upload_limit: opt_u64(row, "upload_limit")?,
         download_limit: opt_u64(row, "download_limit")?,
         sequential: row.bool("sequential")?,
         first_last_piece_first: row.bool("first_last_piece_first")?,
+        super_seeding: row.bool("super_seeding")?,
+        i2p: row.bool("i2p")?,
         save_path: row.opt_text("save_path")?,
         content_layout: row
             .opt_text("content_layout")?
@@ -830,8 +907,10 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
     // files' levels, the pieces it checked in seed mode, its trackers, its
     // ledger, saved peers and kept pieces, the names its renamed files go
     // by, and, when its held paths are not its own, the files unpacking
-    // placed: what a boot reads of a torrent, six statements a page, and a
-    // seventh for the page's torrents whose held paths are not their own, each by its table's key. A row that
+    // placed, and, for a magnet with no metainfo, the web seeds it holds:
+    // what a boot reads of a torrent, six statements a page, a seventh for
+    // the page's torrents whose held paths are not their own and an eighth
+    // for its magnets with no metainfo, each by its table's key. A row that
     // does not read fails the read; a metainfo that does not open, a level,
     // a seed-mode column, a tracker URL or a part of the ledger that does
     // not read is that torrent's alone.
@@ -876,6 +955,8 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                         trackers: Ok(Vec::new()),
                         counters: None,
                         renamed: crate::torrents::model::Renamed::new(),
+                        pending_web_seeds: Ok(Vec::new()),
+                        operator_web_seeds: Vec::new(),
                     })
                 })
                 .collect::<Result<Vec<_>, StateError>>()?;
@@ -896,7 +977,19 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 let among = binds(chunk.len());
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(reads) = &reads {
-                    reads.fetch_add(6, std::sync::atomic::Ordering::Relaxed);
+                    reads.fetch_add(9, std::sync::atomic::Ordering::Relaxed);
+                }
+                // The attributes of the page, its rows and its file names in
+                // one read each by key.
+                for (job_id, list) in weaver_server_jobs::jobs::attribute_store::load_lists(
+                    AttributeReader::Store(&datastore),
+                    chunk,
+                )
+                .await?
+                {
+                    if let Some(&index) = at.get(&(job_id as u64)) {
+                        restored[index].record.metadata = list.into();
+                    }
                 }
                 // The stored metainfo is given up as it is opened: no page
                 // holds its torrents' sealed and opened bytes both.
@@ -907,6 +1000,15 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                         restored[index].sealed = sealed;
                     }
                 }
+                operator_web_seeds_among(
+                    &datastore,
+                    &among,
+                    &args,
+                    key.as_ref(),
+                    &at,
+                    &mut restored,
+                )
+                .await?;
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
@@ -986,6 +1088,33 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                     }
                 }
             }
+            // A magnet's web seeds before its metainfo, read only for the
+            // torrents with no metainfo, none of which is sealed shut.
+            let pending: Vec<i64> = restored
+                .iter()
+                .filter(|row| row.record.metainfo.is_none() && row.sealed.is_none())
+                .map(|row| row.record.job_id.0 as i64)
+                .collect();
+            for chunk in pending.chunks(per) {
+                let args: Vec<SqlArg> = chunk.iter().copied().map(SqlArg::I64).collect();
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(reads) = &reads {
+                    reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                for (job_id, seed) in
+                    pending_web_seeds_among(&datastore, &binds(chunk.len()), &args, key.as_ref())
+                        .await?
+                {
+                    let Some(&index) = at.get(&job_id.0) else {
+                        continue;
+                    };
+                    match (&mut restored[index].pending_web_seeds, seed) {
+                        (Ok(list), Ok(seed)) => list.push(seed),
+                        (list @ Ok(_), Err(error)) => *list = Err(error),
+                        (Err(_), _) => {}
+                    }
+                }
+            }
             for list in restored
                 .iter_mut()
                 .filter_map(|row| row.trackers.as_mut().ok())
@@ -1024,6 +1153,10 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
 pub trait TorrentsQueries {
     #[cfg(any(test, feature = "test-support"))]
     fn get_torrent(&self, job_id: JobId) -> Result<Option<TorrentRecord>, StateError>;
+    #[cfg(any(test, feature = "test-support"))]
+    fn torrent_pending_web_seeds(&self, job_id: JobId) -> Result<Vec<PendingWebSeed>, StateError>;
+    #[cfg(any(test, feature = "test-support"))]
+    fn torrent_operator_web_seed_rows(&self, job_id: JobId) -> Result<u64, StateError>;
     fn torrent_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, StateError>;
     fn torrent_job_by_infohash(&self, infohashes: &[Infohash])
     -> Result<Option<JobId>, StateError>;
@@ -1053,7 +1186,14 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
             else {
                 return Ok(None);
             };
-            let record = torrent_from_row(&row)?;
+            let mut record = torrent_from_row(&row)?;
+            record.metadata = weaver_server_jobs::jobs::attribute_store::load_one(
+                AttributeReader::Store(&datastore),
+                job_id.0 as i64,
+            )
+            .await?
+            .list()
+            .into();
             let stored = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",
@@ -1066,24 +1206,53 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
         })
     }
 
-    // The metadata the torrent of `job_id` was added with, and nothing else
-    // of its row; none for no such torrent. One read by key.
-    fn torrent_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, StateError> {
+    // The web seeds the magnet of `job_id` holds before its metainfo, in
+    // their order: one read by key. A URL that does not open is an error.
+    #[cfg(any(test, feature = "test-support"))]
+    fn torrent_pending_web_seeds(&self, job_id: JobId) -> Result<Vec<PendingWebSeed>, StateError> {
+        let key = self.borrow().encryption_key().cloned();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            pending_web_seeds_among(
+                &datastore,
+                "{}",
+                &[SqlArg::I64(job_id.0 as i64)],
+                key.as_ref(),
+            )
+            .await?
+            .into_iter()
+            .map(|(_, seed)| seed.map_err(StateError::Database))
+            .collect()
+        })
+    }
+
+    // How many web seeds of the torrent of `job_id` are kept as the
+    // operator's: one count by key.
+    #[cfg(any(test, feature = "test-support"))]
+    fn torrent_operator_web_seed_rows(&self, job_id: JobId) -> Result<u64, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
             let row = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT metadata FROM torrents WHERE job_id = {}",
+                "SELECT COUNT(*) AS n FROM torrent_operator_web_seeds WHERE job_id = {}",
                 &[SqlArg::I64(job_id.0 as i64)],
             )
             .await?;
-            Ok(row
-                .map(|row| row.opt_text("metadata"))
-                .transpose()?
-                .flatten()
-                .map(|json| serde_json::from_str(&json).map_err(|error| corrupt("metadata", error)))
-                .transpose()?
-                .unwrap_or_default())
+            row.map_or(Ok(0), |row| count(&row, "n"))
+        })
+    }
+
+    // The metadata the torrent of `job_id` was added with, and nothing else
+    // of its row; none for no such torrent. One read of its rows by key.
+    fn torrent_metadata(&self, job_id: JobId) -> Result<Vec<(String, String)>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            Ok(weaver_server_jobs::jobs::attribute_store::load_one(
+                AttributeReader::Store(&datastore),
+                job_id.0 as i64,
+            )
+            .await?
+            .list())
         })
     }
 
@@ -1142,9 +1311,22 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
                     .collect();
                 stored.extend(metainfo_among(&datastore, &among, &args).await?);
             }
+            let ids: Vec<i64> = records
+                .iter()
+                .map(|record| record.job_id.0 as i64)
+                .collect();
+            let mut lists = weaver_server_jobs::jobs::attribute_store::load_lists(
+                AttributeReader::Store(&datastore),
+                &ids,
+            )
+            .await?;
             Ok(records
                 .into_iter()
-                .map(|record| {
+                .map(|mut record| {
+                    record.metadata = lists
+                        .remove(&(record.job_id.0 as i64))
+                        .unwrap_or_default()
+                        .into();
                     let held = stored.remove(&record.job_id);
                     with_metainfo(record, held, key.as_ref())
                 })
@@ -1262,4 +1444,11 @@ pub struct RestoredTorrent {
     pub counters: Option<crate::torrents::persistence::CountersRow>,
     // The names its renamed files go by, by file.
     pub renamed: crate::torrents::model::Renamed,
+    // A magnet's web seeds before its metainfo, in the order they were
+    // named, or why one of their URLs did not decrypt. Read only for a
+    // torrent with no metainfo.
+    pub pending_web_seeds: Result<Vec<PendingWebSeed>, String>,
+    // The web seeds of its metainfo's `url-list` the operator named, as
+    // written there, in its order.
+    pub operator_web_seeds: Vec<String>,
 }

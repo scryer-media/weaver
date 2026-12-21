@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::health::CooldownReason;
 use crate::test_support::{
     ScriptedStep, read_command_line, spawn_scripted_server as spawn_shared_scripted_server,
 };
@@ -9,6 +10,7 @@ use crate::transfer::StableServerId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+mod route_failures;
 mod strict_priority;
 
 struct ScriptStep {
@@ -692,7 +694,7 @@ fn blocking_provider_rejection_parks_fresh_lanes_for_that_server_only() {
 #[test]
 fn blocking_lane_preserves_provider_capacity_rejection() {
     let error = NntpError::from_status(crate::types::StatusCode::new(502), "Too many connections");
-    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), error);
+    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), error, false);
 
     assert!(
         matches!(
@@ -735,6 +737,7 @@ fn client_behind_full_route(
         egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         runtime: runtime.handle().clone(),
         server: 1,
+        direction: Default::default(),
     });
     let mut server = scripted_server(119, 0);
     server.server.dialer = dialer;
@@ -794,7 +797,7 @@ fn a_route_fault_is_not_route_capacity() {
         std::io::Error::other("leg down"),
     )));
     assert!(!fault.is_route_capacity());
-    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), fault);
+    let error = BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), fault, false);
     assert!(
         matches!(error, BlockingBodyLaneAcquireError::Other(_)),
         "{error:?}"
@@ -804,7 +807,7 @@ fn a_route_fault_is_not_route_capacity() {
         "leg revoked".into(),
     )));
     assert!(matches!(
-        BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), skipped),
+        BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), skipped, false),
         BlockingBodyLaneAcquireError::Other(_)
     ));
 }
@@ -826,6 +829,7 @@ fn client_behind_two_routes(
                 egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
                 runtime: runtime.handle().clone(),
                 server: index as u32 + 1,
+                direction: Default::default(),
             });
             server
         })
@@ -955,6 +959,7 @@ fn client_behind_two_tunnels(
                 egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
                 runtime: runtime.handle().clone(),
                 server: index as u32 + 1,
+                direction: Default::default(),
             });
             server
         })
@@ -1026,17 +1031,40 @@ fn every_tunnel_that_refused_a_lane_keeps_its_press() {
     assert!(!tunnels[0].pressing(usenet));
 }
 
+// What a lane's failed dial books on the one route of its server.
+fn lane_booking(error: &NntpError) -> crate::pool::DialFailureBooking {
+    crate::pool::dial_failure_booking(error, false, crate::pool::DialSide::Lane)
+}
+
 #[test]
 fn transient_failure_recording_counts_soft_timeouts() {
+    let path = crate::pool::DialFailureBooking {
+        health: Some((crate::health::FailureSource::Path, false)),
+        hold: Some(crate::pool::HoldScope::Route),
+    };
+    let nothing = crate::pool::DialFailureBooking {
+        health: None,
+        hold: None,
+    };
+    assert_eq!(lane_booking(&NntpError::SoftTimeout(15)), path);
+    assert_eq!(lane_booking(&NntpError::TooManyConnections), nothing);
+    assert_eq!(lane_booking(&NntpError::PoolExhausted), nothing);
+    assert_eq!(lane_booking(&NntpError::Timeout), path);
+}
+
+// A refused post is an answer about posting, never a server fault.
+#[test]
+fn posting_refusals_do_not_cool_the_server() {
+    let nothing = crate::pool::DialFailureBooking {
+        health: None,
+        hold: None,
+    };
+    assert_eq!(lane_booking(&NntpError::PostingNotPermitted), nothing);
     assert_eq!(
-        cooldown_reason(&NntpError::SoftTimeout(15)),
-        Some(CooldownReason::Transport)
-    );
-    assert_eq!(cooldown_reason(&NntpError::TooManyConnections), None);
-    assert_eq!(cooldown_reason(&NntpError::PoolExhausted), None);
-    assert_eq!(
-        cooldown_reason(&NntpError::Timeout),
-        Some(CooldownReason::Transport)
+        lane_booking(&NntpError::PostingFailed {
+            message: "duplicate".into()
+        }),
+        nothing
     );
 }
 
@@ -1044,7 +1072,13 @@ fn transient_failure_recording_counts_soft_timeouts() {
 // it must never cool the server down.
 #[test]
 fn acquire_timeout_is_capacity_not_transport() {
-    assert_eq!(cooldown_reason(&NntpError::AcquireTimeout(15)), None);
+    assert_eq!(
+        lane_booking(&NntpError::AcquireTimeout(15)),
+        crate::pool::DialFailureBooking {
+            health: None,
+            hold: None,
+        }
+    );
     assert_eq!(
         NntpError::AcquireTimeout(15).to_string(),
         "no connection available within 15s"

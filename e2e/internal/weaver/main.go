@@ -323,7 +323,7 @@ func Run(args []string, programName string) {
 		return
 	}
 
-	startHarnessRun(args[0])
+	owner := startHarnessRun(args[0])
 
 	switch args[0] {
 	case "filesystem":
@@ -355,8 +355,11 @@ func Run(args []string, programName string) {
 	if !commandSkipsContainerPreflight(args[0]) {
 		defer mustActivateContainerEngine()()
 	}
+	if owner {
+		sweepDeadHarnessRuns(args[0])
+	}
 
-	if args[0] != "scenarios" && args[0] != "full" && args[0] != "release-gate" {
+	if args[0] != "scenarios" && args[0] != "full" && args[0] != "release-gate" && args[0] != "posting" {
 		ensureRuntimePortEnv()
 	}
 
@@ -395,6 +398,10 @@ func Run(args []string, programName string) {
 		cmdWeaverReleaseFlow(args[1:])
 	case "release-finalize":
 		cmdWeaverReleaseFinalize(args[1:])
+	case "posting":
+		cmdPostingGate(args[1:])
+	case "posting-group":
+		cmdPostingGroup(args[1:])
 	case "two-nic":
 		cmdTwoNIC(args[1:])
 	case "test-all":
@@ -453,6 +460,7 @@ Commands:
   full real-usenet      Opt-in real-provider downloads; private/real-network holds .env, eight WG configs, and the SAB test NZB
   release-gate [flow]   Run the independent Weaver product-behavior release gate
   release-console [run] Serve the latest or selected Weaver release-gate artifacts
+  posting [all|<group>|<case>] Run the Usenet posting gate (opt-in; not part of full or release-gate)
   two-nic <M|L>         Run the two-NIC lanes against real interfaces (see two-nic with no lane for its environment)
   test <slug> [slug...] Run specific test(s) by slug
   test-all              Submit all NZBs, poll all simultaneously

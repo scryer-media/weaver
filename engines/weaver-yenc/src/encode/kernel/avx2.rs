@@ -14,7 +14,7 @@
 // (the SSSE3 ones, VEX-encoded), which stay in L1 where rapidyenc's 2 MB
 // table does not. No PDEP either (it is microcoded on Zen 1 and 2).
 
-use std::arch::x86_64::*;
+use super::x86_arch::*;
 
 use super::scalar::encode_simd_frame;
 use super::ssse3::{DenseX, ONE, dense_eq32, dense32};

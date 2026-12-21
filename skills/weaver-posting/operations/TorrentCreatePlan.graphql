@@ -1,0 +1,18 @@
+# What a torrent job would make: its files and pieces laid out, nothing hashed.
+# Saves nothing. Walks the source on the Weaver host. `pieceLength` and
+# `format` are the ones the job would take: when not given, a piece size
+# chosen from the payload's size and HYBRID. Refused with TORRENTS_DISABLED
+# while torrents are off. Scope: CONTROL.
+# Variables: {"input": {"sourcePath": "/data/complete/show", "private": true,
+#   "trackers": [["https://tracker.example/announce"]]}}
+query TorrentCreatePlan($input: TorrentJobInput!) {
+  torrentCreatePlan(input: $input) {
+    name
+    singleFile
+    format
+    fileCount
+    totalBytes
+    pieceLength
+    pieceCount
+  }
+}

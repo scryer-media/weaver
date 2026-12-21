@@ -43,7 +43,7 @@ const BANNED: &[&str] = &[
 const LIFTED: &[(&str, usize)] = &[
     (
         "server/crates/weaver-server-history/src/history/persistence.rs",
-        2,
+        1,
     ),
     (
         "server/crates/weaver-server-history/src/history/timeline.rs",
@@ -63,7 +63,7 @@ const LIFTED: &[(&str, usize)] = &[
     ),
     (
         "server/crates/weaver-server-composition/src/operations/backup.rs",
-        10,
+        8,
     ),
     (
         "server/crates/weaver-server-composition/src/operations/backup/logical.rs",

@@ -4,13 +4,13 @@
 use super::intake::Resolving;
 use super::live::Live;
 use super::scripts::{Ending, StoppedSeeding};
-use super::{ActionError, MemoryRelease, TorrentService, hashes_of, report, unpacking_dir};
-#[cfg(any(test, feature = "test-support"))]
-use super::{MARK_HOLD, MOVE_HOLD, SYNC_HELD_FAILS, locked};
+use super::{
+    ActionError, Leaving, MemoryRelease, TorrentService, hashes_of, report, unpacking_dir,
+};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::JobInfo;
-use crate::jobs::model::job_status_from_persisted_str;
+use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus, job_status_from_persisted_str};
 use crate::jobs::report::JobReport;
 use crate::persistence::Database;
 use crate::post_processing::events::EventContext;
@@ -24,6 +24,7 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::torrents::persistence::{CompletedList, HistoryFile, MadeRead};
 use crate::torrents::side::Side;
 use crate::torrents::store::TorrentStore;
+use crate::torrents::tee::Tee;
 use crate::torrents::{TorrentRecord, status};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -61,7 +62,7 @@ impl TorrentService {
     // The torrent cannot go on: it leaves as a failed job and its data stays.
     pub async fn fail(&self, job_id: JobId, error: String) {
         let torrent = {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             // One whose removal has begun is the removal's to retire: a
             // failure written beside its mark would leave the mark for a
             // later start to act on after its row went to history.
@@ -76,7 +77,10 @@ impl TorrentService {
             }
             self.unlive(&mut live, job_id)
         };
-        let Some(mut torrent) = torrent else { return };
+        let Some((mut torrent, leaving)) = torrent else {
+            return;
+        };
+        self.fail_hold().await;
         // What its start promised and did not land goes back.
         if let Some(intake) = &torrent.intake {
             intake.room().release_start();
@@ -85,11 +89,12 @@ impl TorrentService {
         // Its slot and rank go to the torrents after it.
         self.inner.signal.want_pass();
         self.inner.counters.event(TorrentEvent::Failed);
-        self.detach(&mut torrent).await;
+        self.leave_for_good(&mut torrent).await;
         let written = read_written(self.written_of(&torrent)).await;
         let retired = self
             .ready_history(
                 torrent,
+                leaving,
                 HistoryEnd::Failed,
                 Some(error),
                 written,
@@ -99,6 +104,48 @@ impl TorrentService {
             )
             .await;
         self.to_history(vec![retired]).await;
+    }
+
+    // A torrent leaving, failed or removed: its tee stopped first, so a
+    // checkpoint of it held on its lane ends before the saves it makes on
+    // leaving its session wait behind that lane; then out of its session,
+    // and what its store has queued to be written given up and its files
+    // let go. Its unpacking goes with it, so the checkpoint lost nothing a
+    // later start would read.
+    async fn leave_for_good(&self, torrent: &mut Live) {
+        let store = torrent.store.clone();
+        if let Some(tee) = store.as_ref().and_then(|store| store.tee()) {
+            self.stop_tee(torrent.record.job_id, &tee).await;
+        }
+        self.detach_for_good(torrent).await;
+        if let Some(store) = store {
+            store.forget().await;
+        }
+    }
+
+    // A torrent gone before its restored store was handed in lets go of
+    // that store: its tee stopped (`stop_tee`), then what it has queued to
+    // be written given up and its files let go. Nothing of it is left held,
+    // retrying, or standing in a flush's way.
+    pub(super) async fn let_go_of(&self, job_id: JobId, store: &TorrentStore) {
+        if let Some(tee) = store.tee() {
+            self.stop_tee(job_id, &tee).await;
+        }
+        store.forget().await;
+    }
+
+    // A tee's runs stopped and waited on, and no checkpoint of it taken
+    // after. One of its checkpoints that the stop ends records a failure;
+    // a write behind it on its lane lets that go.
+    pub(super) async fn stop_tee(&self, job_id: JobId, tee: &Tee) {
+        tee.stop().await;
+        tee.stop_checkpoints();
+        drop(
+            self.queue_save(job_id, "torrent_checkpoint_let_go", move |db| {
+                db.forget_checkpoint_failure(job_id);
+                Ok(())
+            }),
+        );
     }
 
     // A torrent that left the live ones, readied for history: its row, to
@@ -111,6 +158,7 @@ impl TorrentService {
     async fn ready_history(
         &self,
         mut torrent: Live,
+        leaving: Leaving,
         status: HistoryEnd,
         error: Option<String>,
         written: Wrote,
@@ -140,6 +188,8 @@ impl TorrentService {
         let (report, row) = self.history_of(&torrent, status, error);
         Retired {
             row,
+            status: status.status(),
+            leaving,
             job: report.job_info(),
             files,
             completed,
@@ -163,6 +213,8 @@ impl TorrentService {
                 let Some(one) = retired.pop() else { return };
                 let Retired {
                     row,
+                    status,
+                    leaving,
                     job,
                     files,
                     completed,
@@ -170,8 +222,17 @@ impl TorrentService {
                     short,
                     ended,
                 } = one;
-                self.write_history(row, true, job, files, completed, shown)
-                    .await;
+                self.write_history(
+                    row,
+                    status.into(),
+                    true,
+                    job,
+                    files,
+                    completed,
+                    shown,
+                    Some(leaving),
+                )
+                .await;
                 self.after_history(short, ended);
             }
             _ => self.write_histories(retired).await,
@@ -198,6 +259,8 @@ impl TorrentService {
         for one in retired {
             let Retired {
                 row,
+                status,
+                leaving,
                 job,
                 files,
                 completed,
@@ -206,19 +269,20 @@ impl TorrentService {
                 ended,
             } = one;
             let turn = self.history_turn(job.job_id);
-            rows.push((job.job_id, row, true, files, completed));
-            after.push((turn, job, shown, short, ended));
+            rows.push((job.job_id, row, status.into(), true, files, completed));
+            after.push((turn, job, shown, short, ended, leaving));
         }
         let mut queued = match self.inner.db.queue_torrent_histories(rows) {
             Ok(waits) => Ok(waits.into_iter()),
             Err(error) => Err(error.to_string()),
         };
-        for (turn, job, shown, short, ended) in after {
+        for (turn, job, shown, short, ended, leaving) in after {
             let waits = match &mut queued {
                 Ok(waits) => waits.next().ok_or("the writer answered for fewer rows"),
                 Err(error) => Err(error.as_str()),
             };
-            self.land_history(waits, turn, true, job, shown).await;
+            self.land_history(waits, turn, true, job, shown, Some(leaving))
+                .await;
             self.after_history(short, ended);
         }
     }
@@ -255,26 +319,33 @@ impl TorrentService {
     // the job reaches the finished jobs then, and this does not wait for
     // it. A row lost any other way is said, and the job goes on. A job
     // whose row waited for room shows its end at once when it is written:
-    // the batch it ended in has published by then.
+    // the batch it ended in has published by then. A job that left the live
+    // torrents comes with its `leaving`, which goes with the job to the
+    // finished jobs, or with this when this is dropped first.
+    #[allow(clippy::too_many_arguments)]
     async fn write_history(
         &self,
         row: crate::history::JobHistoryRow,
+        status: CopiedHistoryStatus,
         retires: bool,
         job: JobInfo,
         files: Vec<HistoryFile>,
         completed: Option<CompletedList>,
         shown: Shown,
+        leaving: Option<Leaving>,
     ) {
         let turn = self.history_turn(job.job_id);
         let queued = self
             .inner
             .db
-            .queue_torrent_history(job.job_id, row, retires, files, completed);
-        self.land_history(queued, turn, retires, job, shown).await;
+            .queue_torrent_history(job.job_id, row, status, retires, files, completed);
+        self.land_history(queued, turn, retires, job, shown, leaving)
+            .await;
     }
 
     // A history row queued for the job in its `turn` (`write_history`),
-    // awaited: written, kept for room, or lost.
+    // awaited: written, kept for room, or lost. A row a newer one took the
+    // place of hands its `leaving` on to that row's waiter.
     async fn land_history(
         &self,
         queued: Result<
@@ -288,6 +359,7 @@ impl TorrentService {
         retires: bool,
         job: JobInfo,
         shown: Shown,
+        leaving: Option<Leaving>,
     ) {
         let job_id = job.job_id;
         let (mut written, kept) = match queued {
@@ -295,7 +367,9 @@ impl TorrentService {
             Err(error) => {
                 tracing::warn!(job_id = job_id.0, error = %error, "could not record a torrent's history");
                 if self.end_history_turn(job_id, turn) {
-                    self.finished(job, shown).await;
+                    self.finished(job, shown, leaving).await;
+                } else {
+                    hand_on(leaving);
                 }
                 return;
             }
@@ -311,12 +385,13 @@ impl TorrentService {
         match landed {
             Some(landed) => {
                 if !self.end_history_turn(job_id, turn) {
+                    hand_on(leaving);
                     return;
                 }
                 if !landed {
                     tracing::warn!(job_id = job_id.0, "could not record a torrent's history");
                 }
-                self.finished(job, shown).await;
+                self.finished(job, shown, leaving).await;
             }
             None => {
                 tracing::info!(
@@ -338,7 +413,9 @@ impl TorrentService {
                                 "could not record a torrent's history"
                             );
                         }
-                        service.finished(job, Shown::Now).await;
+                        service.finished(job, Shown::Now, leaving).await;
+                    } else {
+                        hand_on(leaving);
                     }
                 });
             }
@@ -388,8 +465,10 @@ impl TorrentService {
 
     // A torrent's job, its history row written: out to the queue's
     // finished jobs, and out of the torrents shown, at once or by the
-    // publish its batch ends with.
-    async fn finished(&self, job: JobInfo, shown: Shown) {
+    // publish its batch ends with. Its `leaving` goes last, or for one with
+    // none the job leaves those on their way here: `retired` rings either
+    // way, and does when this is dropped part way.
+    async fn finished(&self, job: JobInfo, shown: Shown, leaving: Option<Leaving>) {
         let job_id = job.job_id;
         self.inner
             .retiring
@@ -404,7 +483,10 @@ impl TorrentService {
         {
             tracing::warn!(job_id = job_id.0, error = %error, "a torrent did not reach history");
         }
-        self.inner.retired.send_modify(|retired| *retired += 1);
+        match leaving {
+            Some(leaving) => drop(leaving),
+            None => super::left(&self.inner, job_id),
+        }
     }
 
     // The torrents a removal left retiring that the start could not write
@@ -425,12 +507,12 @@ impl TorrentService {
                 return;
             }
         };
-        for (_, history, files) in rows {
+        for (_, history, status, files) in rows {
             let mut job = crate::operations::backup::job_info_from_history(history.clone());
             job.protocol = crate::jobs::Protocol::Torrent;
             // Its file list is gone with its live state: what it held whole
             // is not known.
-            self.write_history(history, true, job, files, None, Shown::Now)
+            self.write_history(history, status, true, job, files, None, Shown::Now, None)
                 .await;
         }
     }
@@ -488,7 +570,7 @@ impl TorrentService {
         let settings = self.settings();
         let now = self.inner.clock.unix_ms();
         {
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.begin_removal(torrent, &settings, now, confirm_unmet_goal)?;
         }
@@ -589,7 +671,7 @@ impl TorrentService {
         shown: Shown,
         made: Option<MadeRead>,
     ) -> Result<Retired, ActionError> {
-        let mut torrent = self
+        let (mut torrent, leaving) = self
             .unlive(&mut *self.inner.live.lock().await, job_id)
             .ok_or(ActionError::NotFound(job_id))?;
         let mut of = self.written_of(&torrent);
@@ -625,15 +707,9 @@ impl TorrentService {
             fetch.abort();
             self.inner.counters.fetch(FetchOutcome::Cancelled);
         }
-        self.detach(&mut torrent).await;
-        // Nothing of its unpacking writes as its files go.
-        if let Some(tee) = torrent.store.as_ref().and_then(|store| store.tee()) {
-            tee.stop().await;
-        }
-        // Nothing holds its files open as they go.
-        if let Some(store) = &torrent.store {
-            store.forget().await;
-        }
+        // Nothing of its unpacking writes, and nothing holds its files
+        // open, as they go.
+        self.leave_for_good(&mut torrent).await;
         let written = if delete_files {
             let deleted = tokio::task::spawn_blocking(move || {
                 delete_written(&written.deletion);
@@ -648,13 +724,22 @@ impl TorrentService {
         };
         self.inner.counters.event(TorrentEvent::Removed);
         Ok(self
-            .ready_history(torrent, status, None, written, delete_files, shown, ended)
+            .ready_history(
+                torrent,
+                leaving,
+                status,
+                None,
+                written,
+                delete_files,
+                shown,
+                ended,
+            )
             .await)
     }
 
     // A removal's mark on the torrent's row, written off the runtime.
     async fn mark_retiring(&self, job_id: JobId, delete_files: bool) -> Result<(), StateError> {
-        mark_hold().await;
+        self.mark_hold().await;
         self.db(move |db| db.mark_torrent_retiring(job_id, delete_files))
             .await
     }
@@ -701,12 +786,7 @@ impl TorrentService {
         to: (Option<String>, Option<String>),
     ) -> Result<(), StateError> {
         #[cfg(any(test, feature = "test-support"))]
-        let held = locked(&MOVE_HOLD).take();
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some((reached, release)) = held {
-            let _ = reached.send(());
-            let _ = release.await;
-        }
+        self.inner.holds.moving.wait().await;
         self.write_held(job_id, Some(to)).await
     }
 
@@ -730,6 +810,8 @@ impl TorrentService {
         let adding = to.is_some();
         let (storage, files) = to.unwrap_or((storage, files));
         let db = self.inner.db.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         tokio::task::spawn_blocking(move || {
             let outputs = db.torrent_outputs(job_id)?;
             let tops = layout.as_deref().and_then(|layout| {
@@ -744,7 +826,7 @@ impl TorrentService {
             });
             let held = held_of(storage.as_deref(), files.as_deref(), tops.as_ref());
             #[cfg(any(test, feature = "test-support"))]
-            if SYNC_HELD_FAILS.load(Ordering::Relaxed) == if adding { 2 } else { 1 } {
+            if seams.sync_held_fails.load(Ordering::Relaxed) == if adding { 2 } else { 1 } {
                 return Err(StateError::Database("the held paths were refused".into()));
             }
             if adding {
@@ -761,6 +843,10 @@ impl TorrentService {
 // (`TorrentService::ready_history`, `TorrentService::to_history`).
 pub(super) struct Retired {
     row: crate::history::JobHistoryRow,
+    // The status its row is written with.
+    status: HistoryStatus,
+    // On its way to the finished jobs until this goes.
+    leaving: Leaving,
     job: JobInfo,
     files: Vec<HistoryFile>,
     // The files it held whole, when it completed.
@@ -930,13 +1016,24 @@ pub(super) async fn held_at(record: &TorrentRecord, tops: Option<BTreeSet<String
         })
 }
 
-// A test's hold on a removal just before its mark is written.
-pub(super) async fn mark_hold() {
-    #[cfg(any(test, feature = "test-support"))]
-    let held = locked(&MARK_HOLD).take();
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some((reached, release)) = held {
-        let _ = reached.send(());
-        let _ = release.await;
+// A row a newer one took the place of: its `leaving` goes on with the
+// newer row's waiter.
+fn hand_on(leaving: Option<Leaving>) {
+    if let Some(leaving) = leaving {
+        leaving.handed_on();
+    }
+}
+
+impl TorrentService {
+    // A test's hold on a failure just after its torrent left the live ones.
+    async fn fail_hold(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.fail.wait().await;
+    }
+
+    // A test's hold on a removal just before its mark is written.
+    pub(super) async fn mark_hold(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.mark.wait().await;
     }
 }

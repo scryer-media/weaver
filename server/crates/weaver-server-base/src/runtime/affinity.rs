@@ -167,7 +167,7 @@ fn pin_current_thread_round_robin(cpus: &[usize]) {
     pin_current_thread_to_cpu(cpus[idx]);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
 fn detect_preferred_cpus() -> Vec<usize> {
     use std::collections::HashSet;
     use std::fs;
@@ -260,12 +260,12 @@ fn detect_preferred_cpus() -> Vec<usize> {
     selected
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64"))))]
 fn detect_preferred_cpus() -> Vec<usize> {
     Vec::new()
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
 fn pin_current_thread_to_cpu(cpu: usize) {
     // SAFETY: `cpu_set_t` is a plain old data structure and zeroed is valid.
     let mut set = unsafe { std::mem::zeroed::<libc::cpu_set_t>() };
@@ -277,7 +277,7 @@ fn pin_current_thread_to_cpu(cpu: usize) {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64"))))]
 fn pin_current_thread_to_cpu(_: usize) {}
 
 #[cfg(test)]

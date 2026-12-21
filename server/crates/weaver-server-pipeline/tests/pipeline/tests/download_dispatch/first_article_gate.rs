@@ -14,7 +14,7 @@ fn multi_file_job_spec(name: &str, files: usize, segments: u32) -> JobSpec {
         password: None,
         total_bytes: (files as u64) * (segments as u64) * 512,
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files: (0..files)
             .map(|file_index| FileSpec {
                 filename: format!("copper-meridian.part{file_index:02}.bin"),

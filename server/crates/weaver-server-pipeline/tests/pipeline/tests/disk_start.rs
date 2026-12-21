@@ -702,3 +702,120 @@ async fn a_job_too_large_for_the_disk_does_not_hide_why_the_next_waits() {
     );
     assert_eq!(shown(&pipeline, 2), disk_space(4 * GIB, Some(3 * GIB)));
 }
+
+// The lines a test hears about jobs without a slot: the admission walk's
+// line naming a job kept for the disk, and the dispatch pass's warning that
+// jobs wait for a slot, each as `message key=value...`.
+#[derive(Clone, Default)]
+struct SlotLines(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl SlotLines {
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+impl tracing::Subscriber for SlotLines {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::INFO
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        use std::fmt::Write;
+        #[derive(Default)]
+        struct Fields {
+            message: String,
+            fields: String,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    let _ = write!(self.message, "{value:?}");
+                } else {
+                    let _ = write!(self.fields, " {field}={value:?}");
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.message.starts_with("job kept from starting")
+            || fields
+                .message
+                .starts_with("dispatch stall: jobs wait for a slot")
+        {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{}{}", fields.message, fields.fields));
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+fn line_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let prefix = format!(" {key}=");
+    let start = line.find(&prefix)? + prefix.len();
+    line[start..].split(' ').next()
+}
+
+// A job kept from starting for the disk is named in the log once, with what
+// it needs and what the disk leaves, however many walks keep it; a dispatch
+// pass does not warn of it as a stall; and the diagnostics snapshot says why
+// it holds no slot.
+#[tokio::test]
+async fn a_job_kept_for_the_disk_is_named_once_and_is_no_dispatch_stall() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, handle, _disk) = queue(&temp, 2, RESERVE + 3 * GIB).await;
+    let lines = SlotLines::default();
+    let _capture = tracing::subscriber::set_default(lines.clone());
+    add_sized(&mut pipeline, 1, 4).await;
+    // A second walk keeps it again.
+    handle
+        .set_max_concurrent_nzbs(std::num::NonZeroU32::new(3).unwrap())
+        .await
+        .unwrap();
+    apply_intents(&mut pipeline).await;
+    dispatch_pass(&mut pipeline);
+
+    assert!(started(&pipeline).is_empty());
+    let heard = lines.take();
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert!(heard[0].starts_with("job kept from starting"), "{heard:?}");
+    assert_eq!(line_field(&heard[0], "job_id"), Some("1"));
+    assert_eq!(line_field(&heard[0], "reason"), Some("\"disk_short\""));
+    let (need, room) = ((4 * GIB).to_string(), (3 * GIB).to_string());
+    assert_eq!(line_field(&heard[0], "need_bytes"), Some(need.as_str()));
+    assert_eq!(line_field(&heard[0], "room_bytes"), Some(room.as_str()));
+    assert_eq!(
+        slot_in_diagnostics(&pipeline, 1),
+        (Some("disk_short".to_string()), Some(4 * GIB), Some(3 * GIB))
+    );
+    assert_eq!(slots_in_diagnostics(&pipeline), (0, 0));
+}
+
+// A job whose slot's write has not answered is taking a slot: a dispatch
+// pass does not warn that it waits for one, and the diagnostics snapshot
+// says its write is out.
+#[tokio::test]
+async fn a_slot_write_that_has_not_answered_is_counted_and_not_warned_of() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _handle, _disk) = queue(&temp, 2, RESERVE + 8 * GIB).await;
+    add_sized(&mut pipeline, 1, 4).await;
+    assert_eq!(started(&pipeline), [1]);
+    slot_write_unanswered(&mut pipeline, 1);
+    let lines = SlotLines::default();
+    let _capture = tracing::subscriber::set_default(lines.clone());
+    dispatch_pass(&mut pipeline);
+
+    assert_eq!(lines.take(), Vec::<String>::new());
+    assert_eq!(
+        slot_in_diagnostics(&pipeline, 1),
+        (Some("slot_write_out".to_string()), None, None)
+    );
+    assert_eq!(slots_in_diagnostics(&pipeline), (0, 1));
+}

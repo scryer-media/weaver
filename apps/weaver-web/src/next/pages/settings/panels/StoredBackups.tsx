@@ -16,6 +16,8 @@ import { saveResponseAsDownload } from "@/lib/download";
 import { SecondaryButton, DangerButton } from "../../../components/controls";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Cell } from "../../../components/rows";
+import { RecordStatus } from "../../../components/cards";
+import { WV } from "../../../data/palette";
 import { formatDate } from "../../../data/format";
 import { SettingsBlocks, type SettingsBlock } from "../framework";
 import { settingsIds, testIds } from "@/next/testids";
@@ -81,6 +83,54 @@ export function StoredBackups({ generation }: { generation: number }) {
   const patch = (value: Partial<AutoSettings>) => {
     if (settings) setAuto({ ...settings, ...value });
   };
+  // A stored backup's buttons: compact in the table, full size in a card's sheet.
+  const actions = (backup: BackupInfo, compact: boolean) => (
+    <>
+      <SecondaryButton
+        testId={settingsIds.storedBackupDownload}
+        size={compact ? "compact" : undefined}
+        icon="downloadFile"
+        disabled={busy || backup.status !== "READY"}
+        onClick={() =>
+          void run(async () => {
+            const token = await downloadToken({
+              filename: backup.filename,
+            });
+            if (token.error) throw token.error;
+            const url = new URL(
+              `api/backup/download/${encodeURIComponent(backup.filename)}`,
+              document.baseURI,
+            );
+            const response = await fetch(url, {
+              headers: {
+                ...authHeaders(),
+                "X-Weaver-Backup-Token": token.data.createBackupDownloadToken,
+              },
+            });
+            if (!response.ok)
+              throw new Error(
+                t("next.backup.requestFailed", {
+                  status: response.status,
+                }),
+              );
+            await saveResponseAsDownload(response, backup.filename);
+          })
+        }
+      >
+        {t("next.backup.downloadStored")}
+      </SecondaryButton>
+      <DangerButton
+        testId={settingsIds.storedBackupDelete}
+        size={compact ? "compact" : undefined}
+        icon="remove"
+        disabled={busy || backup.status === "CREATING"}
+        onClick={() => setDeleting(backup.filename)}
+      >
+        {t("next.backup.deleteStored")}
+      </DangerButton>
+    </>
+  );
+
   const blocks: SettingsBlock[] = [
     {
       kind: "section",
@@ -128,6 +178,7 @@ export function StoredBackups({ generation }: { generation: number }) {
       kind: "section",
       id: "automaticBackups",
       title: t("next.backup.automatic"),
+      noteIsHelp: true,
       note: t("next.backup.retention"),
       fields: [
         {
@@ -174,7 +225,7 @@ export function StoredBackups({ generation }: { generation: number }) {
           control: {
             kind: "custom",
             control: (
-              <span>
+              <span className="wv-touch:font-wv-mono wv-touch:text-[13px] wv-touch:text-wv-muted">
                 {data?.autoBackupSettings.nextRunAt
                   ? formatDate(Date.parse(data.autoBackupSettings.nextRunAt))
                   : t("next.backup.notScheduled")}
@@ -231,9 +282,61 @@ export function StoredBackups({ generation }: { generation: number }) {
         t("next.backup.version"),
         t("next.backup.actions"),
       ],
+      touchCards: true,
       rows: (data?.backups ?? []).map((backup) => ({
         id: backup.filename,
         searchText: `${backup.filename} ${backup.trigger} ${backup.status} ${backup.sourceWeaverVersion}`,
+        touch: {
+          name: formatDate(Date.parse(backup.createdAt)),
+          status: (
+            <RecordStatus
+              color={
+                backup.status === "READY"
+                  ? WV.ok
+                  : backup.status === "CREATING"
+                    ? WV.info
+                    : WV.error
+              }
+            >
+              <span
+                data-testid={settingsIds.storedBackupStatus(
+                  backup.status === "READY"
+                    ? "ready"
+                    : backup.status === "CREATING"
+                      ? "creating"
+                      : "failed",
+                )}
+              >
+                {t(
+                  backup.status === "READY"
+                    ? "next.backup.ready"
+                    : backup.status === "CREATING"
+                      ? "next.backup.creating"
+                      : "next.backup.failed",
+                )}
+              </span>
+            </RecordStatus>
+          ),
+          lines: [
+            [
+              t(
+                backup.trigger === "AUTO"
+                  ? "next.backup.triggerAuto"
+                  : "next.backup.triggerManual",
+              ),
+              `${(backup.sizeBytes / 1024 / 1024).toFixed(2)} MiB`,
+              backup.sourceWeaverVersion,
+            ].join(" · "),
+            ...(backup.error
+              ? [
+                  <span key="error" className="text-wv-error-text">
+                    {backup.error}
+                  </span>,
+                ]
+              : []),
+          ],
+          actions: actions(backup, false),
+        },
         cells: [
           <Cell key="created" title={backup.filename}>
             {formatDate(Date.parse(backup.createdAt))}
@@ -272,49 +375,7 @@ export function StoredBackups({ generation }: { generation: number }) {
           </Cell>,
           <Cell key="version">{backup.sourceWeaverVersion}</Cell>,
           <div key="actions" className="flex gap-2">
-            <SecondaryButton
-              testId={settingsIds.storedBackupDownload}
-              size="compact"
-              icon="downloadFile"
-              disabled={busy || backup.status !== "READY"}
-              onClick={() =>
-                void run(async () => {
-                  const token = await downloadToken({
-                    filename: backup.filename,
-                  });
-                  if (token.error) throw token.error;
-                  const url = new URL(
-                    `api/backup/download/${encodeURIComponent(backup.filename)}`,
-                    document.baseURI,
-                  );
-                  const response = await fetch(url, {
-                    headers: {
-                      ...authHeaders(),
-                      "X-Weaver-Backup-Token":
-                        token.data.createBackupDownloadToken,
-                    },
-                  });
-                  if (!response.ok)
-                    throw new Error(
-                      t("next.backup.requestFailed", {
-                        status: response.status,
-                      }),
-                    );
-                  await saveResponseAsDownload(response, backup.filename);
-                })
-              }
-            >
-              {t("next.backup.downloadStored")}
-            </SecondaryButton>
-            <DangerButton
-              testId={settingsIds.storedBackupDelete}
-              size="compact"
-              icon="remove"
-              disabled={busy || backup.status === "CREATING"}
-              onClick={() => setDeleting(backup.filename)}
-            >
-              {t("next.backup.deleteStored")}
-            </DangerButton>
+            {actions(backup, true)}
           </div>,
         ],
       })),

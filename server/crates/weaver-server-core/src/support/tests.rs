@@ -141,7 +141,7 @@ fn history_report_carries_the_outcome_and_no_names() {
             nzb_path: Some(format!("/srv/{SENTINEL}/7.nzb")),
             created_at: 1_767_000_000,
             completed_at: 1_767_000_090,
-            metadata: Some(format!("[[\"{SENTINEL}\",\"{SENTINEL}\"]]")),
+            metadata: [(SENTINEL.to_string(), SENTINEL.to_string())].into(),
             server_attribution: attribution.to_storage_json(),
             archived_at: None,
         },
@@ -208,7 +208,7 @@ fn live_info(id: u64) -> JobInfo {
         wanted_bytes: 0,
         password: Some(SENTINEL.to_string()),
         category: None,
-        metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())],
+        metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())].into(),
         output_dir: Some(format!("C:\\{SENTINEL}\\out")),
         error: None,
         download_wait_reason: Some(SENTINEL.to_string()),
@@ -312,7 +312,7 @@ fn history_row(id: u64, status: &str) -> JobHistoryRow {
         nzb_path: None,
         created_at: 1_767_000_000,
         completed_at: 1_767_000_090,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }
@@ -387,7 +387,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
 fn a_job_without_facts_reports_no_demotion_or_gap_lines() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(12)).unwrap();
-    db.archive_job(JobId(12), &history_row(12, "completed"))
+    db.archive_job(JobId(12), &history_row(12, "complete"))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 12, &ENVIRONMENT, NOW).unwrap();
     let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
@@ -488,6 +488,24 @@ fn assert_torrent_redacted(report: &SupportReport, hash: [u8; 20]) {
             "{form} leaks the infohash:\n{body}"
         );
         assert!(!body.contains("passkey"), "{form} leaks a passkey:\n{body}");
+    }
+}
+
+#[test]
+fn webtorrent_support_reports_omit_signalling_credentials() {
+    let hash = [0x39; 20];
+    for scheme in ["ws", "wss"] {
+        let magnet = format!(
+            "magnet:?xt=urn:btih:{}&tr={scheme}%3A%2F%2Ftracker.example%2F{SENTINEL}%2Fannounce%3Fpasskey%3D{SENTINEL}",
+            hex::encode(hash)
+        );
+        let report = analyze_magnet(&magnet, &ENVIRONMENT, NOW).unwrap();
+        assert_torrent_redacted(&report, hash);
+        let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+        let row = &json["torrent"]["trackers"]["trackers"][0];
+        assert_eq!(row["scheme"], scheme);
+        assert_eq!(row["host"], "tracker.example");
+        assert!(report.text.contains("tracker.example"));
     }
 }
 
@@ -593,7 +611,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         JobId(22),
         &JobHistoryRow {
             job_hash: None,
-            ..torrent_history_row(22, hash, "completed", None)
+            ..torrent_history_row(22, hash, "complete", None)
         },
     )
     .unwrap();
@@ -695,6 +713,7 @@ fn held_torrent(
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         trackers: vec![TorrentTracker {
             tier: 0,
             url: TRACKER.into(),
@@ -713,7 +732,7 @@ fn held_torrent(
             resolved_by: None,
         }],
         file_have: Vec::new(),
-        metadata: Vec::new(),
+        metadata: Default::default(),
         tags: Vec::new(),
         clock: Default::default(),
         seeding_override: None,
@@ -733,6 +752,7 @@ fn held_torrent(
     };
     TorrentSupport {
         view,
+        webrtc: false,
         metainfo: metainfo.map(Into::into),
         counters: TorrentCounters {
             uploaded_bytes: 512,
@@ -744,8 +764,10 @@ fn held_torrent(
         },
         peers: (3, 1, 2),
         peer_kinds: PeerKinds {
-            tcp: 2,
+            tcp: 1,
             utp: 1,
+            i2p: 1,
+            rtc: 0,
             outgoing: 3,
             incoming: 0,
             encrypted: 1,
@@ -844,6 +866,10 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
                 peers: vec![("established", 3), ("connecting", 2)],
                 connects: vec![("tcp", "v4", [7, 3, 1, 1, 2, 0])],
                 dht: None,
+                webrtc: vec![(
+                    crate::torrents::metrics::WebRtcMetric::Event("offers_sent"),
+                    3,
+                )],
                 ..SessionSeries::default()
             }],
         }),
@@ -876,6 +902,7 @@ fn a_held_torrent_reports_what_the_service_holds() {
     assert_eq!(job["pieces"]["hash_failures"], 1);
     assert_eq!(job["pieces"]["have"], 1);
     assert_eq!(job["peers"]["utp"], 1);
+    assert_eq!(job["peers"]["i2p"], 1);
     assert_eq!(job["trackers"][0]["status"], "tracker_error");
     assert_eq!(job["trackers"][0]["message"], "authorization");
     assert_eq!(job["trackers"][0]["last_answer_age_secs"], 30);
@@ -906,6 +933,11 @@ fn a_held_torrent_reports_what_the_service_holds() {
     assert_eq!(metrics["torrent"]["trackers"][0]["interval_secs"], 1800);
     assert_eq!(metrics["session"]["listening"], true);
     assert_eq!(metrics["session"]["connects"][0][2][1], 3);
+    assert_eq!(
+        metrics["session"]["webrtc"][0],
+        serde_json::json!(["offers_sent", 3])
+    );
+    assert!(report.text.contains("webrtc offers_sent 3"));
     assert_eq!(metrics["events"][0][0], "added");
     assert_eq!(metrics["events"][0][1], 2);
     assert!(

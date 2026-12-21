@@ -28,6 +28,8 @@ export const testIds = {
   sectionNote: (blockId: string) => `note-${blockId}`,
   /** A settings field's help line, by the field id. */
   fieldHelp: (fieldId: string) => `help-${fieldId}`,
+  /** At phone width, the row that opens a field's sheet. */
+  fieldRow: (fieldId: string) => `field-row-${fieldId}`,
   /** The number of a settings field whose control is a value beside its switch or its state, by the field id. */
   fieldValue: (fieldId: string) => `field-${fieldId}-value`,
   /** A history row, keyed by the job's id. */
@@ -60,6 +62,7 @@ export const testIds = {
   confirmAccept: "confirm-accept",
   confirmDismiss: "confirm-dismiss",
   confirmAlternative: "confirm-alternative",
+  confirmOnceRemember: "confirm-once-remember",
 
   // The file and folder picker.
   pickerPath: "picker-path",
@@ -83,6 +86,18 @@ export const testIds = {
   shellProviders: "shell-providers",
   /** The footer's connection dot, by the state it shows (connected, reconnecting, polling). */
   shellConnectionState: (state: "connected" | "reconnecting" | "polling") => `shell-connection-${state}`,
+  /** Phone width: the bottom bar, its four links, Back, and the overflow sheet. */
+  bottomNavBar: "bottom-nav",
+  railNavBar: "rail-nav",
+  railAdd: "rail-add",
+  holdStrip: "hold-strip",
+  bottomNav: (screen: "downloads" | "history" | "monitoring" | "more") => `bottom-nav-${screen}`,
+  shellBack: "shell-back",
+  shellOverflowOpen: "shell-overflow-open",
+  shellOverflow: "shell-overflow",
+  shellSnackbar: "shell-snackbar",
+  /** The More screen's rows, by destination. */
+  moreLink: (screen: string) => `more-${screen}`,
 
   // The queue's pause and resume control, in the Downloads top bar.
   queuePauseAll: "queue-pause-all",
@@ -90,17 +105,23 @@ export const testIds = {
   queueResumeTimed: "queue-resume-timed",
   /** The Downloads list with no job in the queue at all. */
   queueEmpty: "queue-empty",
+  /** At phone width, the top bar button that shows the queue's search. */
+  queueSearchOpen: "queue-search-open",
 } as const;
 
 /** The settings screen and the pages the settings specs drive. */
 export const settingsIds = {
   nav: "settings-nav",
   search: "settings-search",
+  /** At phone width, the top bar button that shows the search field. */
+  searchOpen: "settings-search-open",
   revert: "settings-revert",
   // The commit button carries the state it is in.
   save: "settings-save",
   saving: "settings-saving",
   saved: "settings-saved",
+  // General: the desktop app's button that makes Weaver the default app.
+  makeDefaultApp: "settings-make-default-app",
 
   // Sign-in and Security.
   loginSubmit: "login-submit",

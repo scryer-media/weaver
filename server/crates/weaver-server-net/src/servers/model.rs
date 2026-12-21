@@ -178,6 +178,10 @@ pub struct ServerConfig {
     // normal certificate chain and expiry validation has succeeded.
     #[serde(default)]
     pub tls_name_mismatch_certificate_der: Option<Vec<u8>>,
+    // Whether the operator allows posting to this server. Off until they
+    // do; posting also needs the instance-wide switch on.
+    #[serde(default)]
+    pub posting_allowed: bool,
 }
 
 impl ServerConfig {

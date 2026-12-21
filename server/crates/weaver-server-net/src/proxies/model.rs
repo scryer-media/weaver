@@ -20,7 +20,82 @@ pub enum ProxyKind {
     Socks5,
     Ssh,
     WireGuard,
+    // An I2P router's SAM bridge. The router resolves `.i2p` names and
+    // carries the traffic; the leg is only ever the last hop of a route.
+    I2p,
 }
+
+// The tunnels an I2P router builds for a leg's session, as SAM names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct I2pTunnels {
+    pub inbound_quantity: u8,
+    pub outbound_quantity: u8,
+    pub inbound_length: u8,
+    pub outbound_length: u8,
+    pub inbound_length_variance: i8,
+    pub outbound_length_variance: i8,
+}
+impl I2pTunnels {
+    pub const QUANTITY: std::ops::RangeInclusive<u8> = 1..=16;
+    pub const LENGTH: std::ops::RangeInclusive<u8> = 0..=7;
+    pub const VARIANCE: std::ops::RangeInclusive<i8> = -7..=7;
+
+    pub fn validate(&self) -> Result<(), super::NetworkRefusal> {
+        use super::NetworkRefusal as Refusal;
+        if !Self::QUANTITY.contains(&self.inbound_quantity)
+            || !Self::QUANTITY.contains(&self.outbound_quantity)
+        {
+            return Err(Refusal::ProxyI2pQuantityRange);
+        }
+        if !Self::LENGTH.contains(&self.inbound_length)
+            || !Self::LENGTH.contains(&self.outbound_length)
+        {
+            return Err(Refusal::ProxyI2pLengthRange);
+        }
+        if !Self::VARIANCE.contains(&self.inbound_length_variance)
+            || !Self::VARIANCE.contains(&self.outbound_length_variance)
+        {
+            return Err(Refusal::ProxyI2pVarianceRange);
+        }
+        Ok(())
+    }
+}
+impl Default for I2pTunnels {
+    fn default() -> Self {
+        Self {
+            inbound_quantity: 3,
+            outbound_quantity: 3,
+            inbound_length: 3,
+            outbound_length: 3,
+            inbound_length_variance: 0,
+            outbound_length_variance: 0,
+        }
+    }
+}
+
+// Which router an I2P proxy uses. A profile saved before the mode existed
+// is External.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum I2pMode {
+    // A router the operator runs, reached at the profile's host and port.
+    #[default]
+    External,
+    // Weaver's own router, with no host or port. Not built yet: saving or
+    // resolving a proxy in this mode is refused.
+    BuiltIn,
+}
+impl I2pMode {
+    pub fn is_external(&self) -> bool {
+        match self {
+            Self::External => true,
+            Self::BuiltIn => false,
+        }
+    }
+}
+
+// The SAM bridge port an I2P router listens on unless set otherwise.
+pub const DEFAULT_I2P_SAM_PORT: u16 = 7656;
 
 // The most tunnel addresses a WireGuard proxy takes.
 pub const MAX_TUNNEL_ADDRESSES: usize = 8;
@@ -69,6 +144,15 @@ pub struct ProxyProfile {
     // same one. Unused with NAT-PMP.
     #[serde(default)]
     pub forwarded_port: Option<u16>,
+    // I2P: the tunnels the router builds. Kept only on an I2P profile; one
+    // saved without them takes the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub i2p: Option<I2pTunnels>,
+    // I2P: which router the proxy uses. Stored only when it is not
+    // External, so a profile saved before the mode existed keeps its
+    // stored form and its revision.
+    #[serde(default, skip_serializing_if = "I2pMode::is_external")]
+    pub i2p_mode: I2pMode,
     // The DNS profile that finds this proxy's own address when it is a
     // name: System, or a proxy name profile. Stored in its own column, so it
     // is no part of the settings a revision covers: pointing a proxy at
@@ -126,6 +210,8 @@ impl ProxyProfile {
         if self.name.trim().is_empty() || self.name.len() > 128 {
             return Err(Refusal::ProxyNameLength);
         }
+        // Built-in has no host or port to check; it is refused first.
+        self.check_i2p_mode()?;
         if self.host.is_empty()
             || self.host.len() > 253
             || self.host.bytes().any(|b| {
@@ -155,7 +241,23 @@ impl ProxyProfile {
         if self.kind != ProxyKind::WireGuard && !self.dns_servers.is_empty() {
             return Err(Refusal::ProxyDnsServerInvalid);
         }
+        if let Some(tunnels) = self.i2p_tunnels() {
+            tunnels.validate()?;
+        }
         Ok(())
+    }
+    // I2P: the tunnels the router builds for the leg's session. None for
+    // every other kind.
+    pub fn i2p_tunnels(&self) -> Option<I2pTunnels> {
+        (self.kind == ProxyKind::I2p).then(|| self.i2p.unwrap_or_default())
+    }
+    // I2P: whether the proxy's router can be used. Built-in is refused on
+    // every profile, of any kind, until Weaver has a router of its own.
+    pub fn check_i2p_mode(&self) -> Result<(), super::NetworkRefusal> {
+        match self.i2p_mode {
+            I2pMode::External => Ok(()),
+            I2pMode::BuiltIn => Err(super::NetworkRefusal::ProxyI2pBuiltinUnavailable),
+        }
     }
     // Everything a save checks: the profile's own settings, then those that
     // need its secrets, such as a WireGuard or SSH key.
@@ -225,6 +327,11 @@ impl ProxyProfile {
                     .is_some_and(|v| v.contains(':'))
                 {
                     return Err(Refusal::ProxyHttpUsernameColon);
+                }
+            }
+            ProxyKind::I2p => {
+                if self.secrets != ProxySecrets::default() {
+                    return Err(Refusal::ProxyI2pCredentialUnsupported);
                 }
             }
         }
@@ -451,6 +558,9 @@ impl RoutingPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Consumer {
     Server(u32),
+    // A server's posting route. Without one saved, the server posts on its
+    // download route.
+    Post(u32),
     Rss(u32),
     // Default outbound: everything Weaver fetches over HTTP that is not a
     // server, a feed or a speed test. It always exists and has cap 1.
@@ -462,6 +572,7 @@ impl Consumer {
     pub fn key(self) -> String {
         match self {
             Self::Server(id) => format!("server:{id}"),
+            Self::Post(id) => format!("post:{id}"),
             Self::Rss(id) => format!("rss:{id}"),
             Self::Outbound => "outbound".into(),
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
@@ -488,6 +599,69 @@ impl Consumer {
             return Ok(());
         }
         TorrentRouteFault::validate(route).map_err(NetworkRefusal::TorrentRouteExit)
+    }
+
+    // Only a torrent route reaches an I2P proxy: an I2P router reaches only
+    // I2P, where nothing but torrents is fetched. A route that reaches one
+    // reaches nothing else: every rung ends in I2P, and nothing goes direct,
+    // so no peer is reached both inside I2P and from a clearnet address. A
+    // pool is I2P by its kind and its members, and a pool holding both is
+    // mixed itself. A missing proxy or pool is refused by the route's own
+    // reference check.
+    pub fn validate_route_proxies(
+        self,
+        route: &super::Route,
+        profiles: &std::collections::HashMap<u32, ProxyProfile>,
+        pools: &std::collections::HashMap<u32, super::ProxyPool>,
+    ) -> Result<(), super::NetworkRefusal> {
+        use super::{LegPath, NetworkRefusal, Rung};
+        let kind = |id: &u32| profiles.get(id).map(|profile| profile.kind);
+        let i2p = |id: &u32| kind(id) == Some(ProxyKind::I2p);
+        let other = |id: &u32| kind(id).is_some_and(|kind| kind != ProxyKind::I2p);
+        // Whether anything on the route reaches I2P, whether a rung ends in
+        // it, and whether anything leaves elsewhere: a direct leg or fallback,
+        // or a rung that does not end in I2P. A chain with I2P below its top
+        // is refused for that by the route's own reference check.
+        let (mut reaches, mut ends, mut elsewhere) = (false, false, false);
+        for leg in &route.legs {
+            let LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            } = &leg.path
+            else {
+                elsewhere = true;
+                continue;
+            };
+            elsewhere |= *direct_fallback;
+            for rung in rungs {
+                let (ends_in_i2p, ends_elsewhere) = match rung {
+                    Rung::Proxy { id } => (i2p(id), other(id)),
+                    Rung::Chain { ids } => {
+                        reaches |= ids.iter().any(i2p);
+                        (ids.last().is_some_and(i2p), ids.last().is_some_and(other))
+                    }
+                    Rung::Pool { id } => pools.get(id).map_or((false, false), |pool| {
+                        (
+                            pool.kind == ProxyKind::I2p || pool.member_ids.iter().any(i2p),
+                            pool.kind != ProxyKind::I2p || pool.member_ids.iter().any(other),
+                        )
+                    }),
+                };
+                reaches |= ends_in_i2p;
+                ends |= ends_in_i2p;
+                elsewhere |= ends_elsewhere;
+            }
+        }
+        if !reaches {
+            return Ok(());
+        }
+        if !matches!(self, Self::Torrent(_)) {
+            return Err(NetworkRefusal::RouteI2pTorrentOnly(self));
+        }
+        if ends && elsewhere {
+            return Err(NetworkRefusal::RouteI2pNotMixed);
+        }
+        Ok(())
     }
 
     // The exits a torrent consumer's `route` runs on, in order, each a leg of
@@ -590,6 +764,9 @@ impl Consumer {
         }
         if let Some(rest) = key.strip_prefix("server:") {
             return id(rest).map(Self::Server);
+        }
+        if let Some(rest) = key.strip_prefix("post:") {
+            return id(rest).map(Self::Post);
         }
         key.strip_prefix("rss:").and_then(id).map(Self::Rss)
     }

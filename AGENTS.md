@@ -65,23 +65,23 @@ When you touch code that breaks one of these rules, fix that site in the same ch
 
 A private tracker bans an account for a client that leaks a torrent, reports wrong numbers or looks unlike the client it claims to be. A mistake here costs the operator an account, not a download. These rules apply to every change under `engines/weaver-torrent` and `torrents/` in the server, and to review of every such change.
 
-- **libtorrent is the reference for correct behaviour.** Events, counters, intervals, handshake and extensions follow libtorrent 2.0, because that is what trackers are built against. A difference from it needs the operator's ruling, with both behaviours stated from source.
+- **libtorrent is the reference for correct behaviour.** Events, counters, intervals, handshake and extensions follow libtorrent 2.1, because that is what trackers are built against. A difference from it needs the operator's ruling, with both behaviours stated from source.
 - **Weaver is its own client.** The goal is for trackers to accept Weaver under its own name. The qBittorrent announce shape exists only until they do: it lives in one place that can be updated or deleted in one edit, and nothing outside it may depend on it. "It looks like qBittorrent" is never a reason for a behaviour; "it is correct, and a tracker can rely on it" is.
-- **A private torrent uses its trackers only.** No DHT, no peer exchange, no local discovery, in either direction, and no peer from any other source. Its metadata is never served to a peer. This holds before the metadata is known: a magnet asks its trackers first and never announces itself to the DHT. An exported magnet link carries no trackers.
+- **A private torrent uses its trackers only.** No DHT, no peer exchange, no local discovery, in either direction, and no peer from any other source. Its metadata is never served to a peer. This holds before the metadata is known: a magnet asks its trackers first and never announces itself to the DHT. An exported magnet link carries no trackers. A magnet's peers from the DHT, local discovery or peer exchange stay until a tracker answers, then leave; that is the rule, not a leak.
 - **Events are exact.**
   - `started` goes to a tracker until that tracker answers one.
   - `completed` goes once, only for a torrent that became a seed in a run that began short of one, and counts as sent only when a tracker answers it. One still owed is sent after a pause or a route move. It is not kept across a restart.
   - A torrent added, rechecked or restarted complete never sends `completed`.
-  - `stopped` goes only to a tracker that answered a `started`, on pause, remove and shutdown, and the stop waits for it within its bound.
+  - `stopped` goes only to a tracker that answered a `started`, on pause, remove and shutdown, and for a WebSocket tracker also on a route move, and the stop waits for it within its bound.
 - **Counters are exact.**
   - `uploaded`, `downloaded`, corrupt and redundant bytes count from each start, as libtorrent's do: the `started` after a pause, resume or restart reports zero. A route move is not a start; the counters run on across it.
   - Only bytes that moved are reported. Never report a byte twice, an estimate, or a byte of a piece that was not sent.
   - What the operator sees and what the ratio and seeding goals read are the totals since the add. They are separate from what an announce reports.
-- **No announce storms.** Honour the tracker's interval and minimum interval, the 300 second floor and the failure backoff. Weaver does not scrape trackers.
+- **No announce storms.** Honour the tracker's interval and minimum interval, the 300 second floor (60 seconds for a WebSocket tracker) and the failure backoff. Weaver does not scrape trackers.
 - **Identity is stable and whole.** A torrent keeps one peer id and one tracker key from add to remove within a run of the process. While the qBittorrent shape exists, an announce made under it (query order, escaping, headers, user agent, key, peer id prefix) matches a captured qBittorrent announce exactly, and changing any part needs that test updated from a new capture. An announce under Weaver's own name follows the specifications.
 - **One route.** A torrent's announces and peer connections leave on its saved route and no other.
 - **Passkeys do not leak.** A tracker URL appears in no log, error, debug output, event, metric or diagnostics bundle except as scheme, host and port. `SECURITY.md` says which keys may read it.
-- **Seed only verified data**, and never super-seed.
+- **Seed only verified data.** Super-seed only a torrent the operator turned it on for, and only while it holds every piece.
 - **Every rule has a test** that reads the announces or packets a tracker or peer would receive. A change to tracker-visible behaviour comes with one.
 - **Never test against a real private tracker** unless the operator names it for that task.
 
@@ -158,6 +158,12 @@ Same result on a slow, loaded, shared runner as on an idle workstation. A test t
 - Tie each wait to the item under test: its id, sequence number, or a watermark taken before the action.
 - No deadlines or timeouts in tests, no upper bound on elapsed time. The runner bounds tests (`.config/nextest.toml`: flag at a minute, end at an hour).
 - Never fix a flake with a longer timeout, a sleep or a retry. Remove the race. If nothing observable exists to wait on, report the gap.
+
+## Local dependency patches
+
+- A `[patch]` section, or a `path` or `git` dependency on a crate outside this repository, may be used on a development branch to prove a change against a crate that is not published yet.
+- It is forbidden in a release. No release branch, release commit or tag carries one: the crate is published first, the dependency is pinned to the published version, and the patch and its `Cargo.lock` entries are removed.
+- A change that adds one says so in its commit message and names the crate version it waits for.
 
 ## Web formatting
 

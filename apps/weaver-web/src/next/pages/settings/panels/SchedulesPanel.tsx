@@ -12,6 +12,7 @@ import {
   UPDATE_SCHEDULE_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { RecordEditor } from "../../../components/RecordEditor";
 import { Toggle } from "../../../components/controls";
@@ -259,6 +260,29 @@ export function SchedulesPanel() {
   const row = (schedule: Schedule) => ({
     id: schedule.id,
     searchText: `${scheduleTimeLabel(schedule)} ${scheduleDaysLabel(t, schedule.days)} ${actionLabel(t, schedule, targets)} ${schedule.label ?? ""}`,
+    touch: {
+      name: scheduleTimeLabel(schedule),
+      titleClassName: cn(
+        "text-[22px] leading-7 font-semibold",
+        !schedule.enabled && "text-wv-muted",
+      ),
+      lines: [
+        <span key="action" className="text-wv-secondary">
+          {actionLabel(t, schedule, targets)}
+        </span>,
+        scheduleDaysLabel(t, schedule.days),
+        ...(schedule.label ? [schedule.label] : []),
+      ],
+      end: (
+        <Toggle
+          size="table"
+          checked={schedule.enabled}
+          label={t("next.schedules.enabledAria", { time: schedule.time })}
+          testId={settingsIds.scheduleEnabled}
+          onChange={(next) => void toggle(schedule, next)}
+        />
+      ),
+    },
     cells: [
       <Cell
         key="time"
@@ -296,6 +320,7 @@ export function SchedulesPanel() {
       kind: "table",
       id: "schedules",
       title: t("next.settings.panel.schedules"),
+      noteIsHelp: true,
       note: t("next.schedules.trackNote"),
       columns: "96px minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 1fr) 44px",
       headers: [
@@ -313,6 +338,7 @@ export function SchedulesPanel() {
           open(schedule);
         }
       },
+      touchCards: true,
       rows: [],
       groups: SCHEDULE_TRACKS.map((track) => ({
         id: track.value,

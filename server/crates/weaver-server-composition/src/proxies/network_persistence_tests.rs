@@ -50,6 +50,8 @@ fn profile(id: u32) -> ProxyProfile {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: ProxySecrets::default(),
     }
@@ -428,6 +430,7 @@ async fn restored_missing_egress_stays_down_until_explicitly_repaired() {
             supports_pipelining: false,
             pipelining_depth: None,
             tls_name_mismatch_certificate_der: None,
+            posting_allowed: false,
             priority: 0,
             backfill: false,
             retention_days: 0,
@@ -871,6 +874,7 @@ fn a_tracker_rule_with_its_own_route_is_a_consumer() {
         client: None,
         torrent_route,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,
@@ -904,4 +908,387 @@ fn a_tracker_rule_with_its_own_route_is_a_consumer() {
             ),
         ]
     );
+}
+
+fn i2p_profile(id: u32) -> ProxyProfile {
+    ProxyProfile {
+        name: format!("router-{id}"),
+        kind: ProxyKind::I2p,
+        host: "127.0.0.1".into(),
+        port: crate::proxies::DEFAULT_I2P_SAM_PORT,
+        i2p: Some(crate::proxies::I2pTunnels {
+            inbound_quantity: 4,
+            outbound_quantity: 2,
+            inbound_length: 1,
+            outbound_length: 2,
+            inbound_length_variance: -1,
+            outbound_length_variance: 1,
+        }),
+        ..profile(id)
+    }
+}
+
+// An I2P proxy's tunnels are stored, read back and carried by a backup as
+// saved.
+#[test]
+fn an_i2p_proxy_round_trips_through_storage_and_backup() {
+    let source = Database::open_in_memory().unwrap();
+    let saved = i2p_profile(1);
+    source.save_proxy_profile(&saved).unwrap();
+    let [stored] = source.list_proxy_profiles().unwrap().try_into().unwrap();
+    assert_eq!(stored.kind, ProxyKind::I2p);
+    assert_eq!(stored.i2p, saved.i2p);
+    assert_eq!((stored.host.as_str(), stored.port), ("127.0.0.1", 7656));
+
+    let archive = source.export_logical_backup().unwrap();
+    let mut target = Database::open_in_memory().unwrap();
+    target.set_encryption_key(source.encryption_key().unwrap().clone());
+    target
+        .import_logical_backup(
+            &archive.staging.path().join("tables"),
+            &archive.tables,
+            archive.schema_version,
+        )
+        .unwrap();
+    let [restored] = target.list_proxy_profiles().unwrap().try_into().unwrap();
+    assert_eq!(restored.kind, ProxyKind::I2p);
+    assert_eq!(restored.i2p, saved.i2p);
+}
+
+// A save of a route that reaches an I2P proxy is refused for every consumer
+// but a torrent one, and so is a pool edit that brings one into such a
+// route; an I2P proxy above another hop ends the chain.
+#[test]
+fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
+    let db = Database::open_in_memory().unwrap();
+    db.save_proxy_profile(&profile(1)).unwrap();
+    db.save_proxy_profile(&i2p_profile(2)).unwrap();
+    let policy = |rung: Rung| RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![rung],
+                direct_fallback: false,
+            },
+        }],
+        ..Default::default()
+    };
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    for consumer in [Consumer::Server(1), Consumer::Rss(3), Consumer::Outbound] {
+        for rung in [Rung::Proxy { id: 2 }, Rung::Chain { ids: vec![1, 2] }] {
+            assert_eq!(
+                refused(db.save_proxy_routing_policy(consumer, &policy(rung.clone()))),
+                "ROUTE_I2P_TORRENT_ONLY",
+                "{consumer:?} {rung:?}"
+            );
+        }
+        // The legacy shape too.
+        assert_eq!(
+            refused(db.save_proxy_routing_policy(
+                consumer,
+                &RoutingPolicy {
+                    proxy_ids: vec![2],
+                    allow_direct: false,
+                    ..Default::default()
+                }
+            )),
+            "ROUTE_I2P_TORRENT_ONLY"
+        );
+    }
+    db.save_proxy_routing_policy(torrent, &policy(Rung::Proxy { id: 2 }))
+        .unwrap();
+    db.save_proxy_routing_policy(torrent, &policy(Rung::Chain { ids: vec![1, 2] }))
+        .unwrap();
+    assert_eq!(
+        refused(db.save_proxy_routing_policy(torrent, &policy(Rung::Chain { ids: vec![2, 1] }))),
+        "ROUTE_I2P_LAST_HOP"
+    );
+
+    // A SOCKS5 pool a server routes over cannot become an I2P pool.
+    let mut pool = db
+        .create_proxy_pool(&ProxyPool {
+            id: 0,
+            name: "Region".into(),
+            kind: ProxyKind::Socks5,
+            member_ids: vec![1],
+            enabled: true,
+        })
+        .unwrap();
+    db.save_proxy_routing_policy(Consumer::Server(1), &policy(Rung::Pool { id: pool.id }))
+        .unwrap();
+    pool.kind = ProxyKind::I2p;
+    pool.member_ids = vec![2];
+    assert_eq!(
+        refused(db.update_proxy_pool(&pool)),
+        "ROUTE_I2P_TORRENT_ONLY"
+    );
+}
+
+fn ladder_policy(rungs: Vec<Rung>, direct_fallback: bool) -> RoutingPolicy {
+    RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            },
+        }],
+        ..Default::default()
+    }
+}
+
+// A torrent route that reaches I2P is saved only when it reaches nothing
+// else, and a pool edit that would put I2P beside a clearnet exit is refused
+// the same way.
+#[test]
+fn a_torrent_route_does_not_mix_i2p_with_anything_else() {
+    let db = Database::open_in_memory().unwrap();
+    db.save_proxy_profile(&profile(1)).unwrap();
+    db.save_proxy_profile(&i2p_profile(2)).unwrap();
+    db.save_proxy_profile(&i2p_profile(3)).unwrap();
+    db.save_proxy_profile(&profile(4)).unwrap();
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    for policy in [
+        ladder_policy(vec![Rung::Proxy { id: 2 }], true),
+        ladder_policy(vec![Rung::Proxy { id: 2 }, Rung::Proxy { id: 1 }], false),
+        ladder_policy(vec![Rung::Proxy { id: 1 }, Rung::Proxy { id: 2 }], false),
+    ] {
+        assert_eq!(
+            refused(db.save_proxy_routing_policy(torrent, &policy)),
+            "ROUTE_I2P_NOT_MIXED",
+            "{policy:?}"
+        );
+    }
+    db.save_proxy_routing_policy(
+        torrent,
+        &ladder_policy(vec![Rung::Proxy { id: 2 }, Rung::Proxy { id: 3 }], false),
+    )
+    .unwrap();
+
+    let mut pool = db
+        .create_proxy_pool(&ProxyPool {
+            id: 0,
+            name: "Region".into(),
+            kind: ProxyKind::Socks5,
+            member_ids: vec![1],
+            enabled: true,
+        })
+        .unwrap();
+    let category = Consumer::Torrent(TorrentScope::Category(4));
+    assert_eq!(
+        refused(db.save_proxy_routing_policy(
+            category,
+            &ladder_policy(
+                vec![Rung::Pool { id: pool.id }, Rung::Chain { ids: vec![4, 3] }],
+                false,
+            ),
+        )),
+        "ROUTE_I2P_NOT_MIXED"
+    );
+    db.save_proxy_routing_policy(
+        category,
+        &ladder_policy(vec![Rung::Pool { id: pool.id }], false),
+    )
+    .unwrap();
+    db.save_proxy_routing_policy(
+        Consumer::Torrent(TorrentScope::Category(5)),
+        &ladder_policy(
+            vec![Rung::Proxy { id: 4 }, Rung::Pool { id: pool.id }],
+            false,
+        ),
+    )
+    .unwrap();
+    // Now an I2P pool beside the SOCKS5 rung of category 5's route.
+    pool.kind = ProxyKind::I2p;
+    pool.member_ids = vec![3];
+    assert_eq!(refused(db.update_proxy_pool(&pool)), "ROUTE_I2P_NOT_MIXED");
+}
+
+// A restore brings in no route a save would refuse: one that reaches I2P
+// for a consumer other than a torrent, or beside a clearnet exit.
+#[test]
+fn a_restore_checks_its_routes_as_a_save_does() {
+    let backup = |consumer: Consumer, policy: RoutingPolicy| {
+        let source = Database::open_in_memory().unwrap();
+        source.save_proxy_profile(&profile(1)).unwrap();
+        source.save_proxy_profile(&i2p_profile(2)).unwrap();
+        // Stored behind the save's checks, as an older or edited bundle may hold it.
+        insert_route_for(&source, consumer, policy.route());
+        let archive = source.export_logical_backup().unwrap();
+        let mut target = Database::open_in_memory().unwrap();
+        target.set_encryption_key(source.encryption_key().unwrap().clone());
+        let result = target.import_logical_backup(
+            &archive.staging.path().join("tables"),
+            &archive.tables,
+            archive.schema_version,
+        );
+        (target, result)
+    };
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    for (consumer, policy, code) in [
+        (
+            Consumer::Server(1),
+            ladder_policy(vec![Rung::Proxy { id: 2 }], false),
+            "ROUTE_I2P_TORRENT_ONLY",
+        ),
+        (
+            torrent,
+            ladder_policy(vec![Rung::Proxy { id: 2 }], true),
+            "ROUTE_I2P_NOT_MIXED",
+        ),
+        (
+            torrent,
+            ladder_policy(vec![Rung::Chain { ids: vec![2, 1] }], false),
+            "ROUTE_I2P_LAST_HOP",
+        ),
+    ] {
+        let (target, result) = backup(consumer, policy);
+        assert_eq!(refused(result), code);
+        // Nothing of the refused bundle was kept.
+        assert!(target.list_proxy_profiles().unwrap().is_empty());
+    }
+    let (target, result) = backup(
+        torrent,
+        ladder_policy(vec![Rung::Chain { ids: vec![1, 2] }], false),
+    );
+    result.unwrap();
+    assert_eq!(target.list_proxy_profiles().unwrap().len(), 2);
+}
+
+// The rule that names every tracker on I2P, if one does.
+fn i2p_rule(db: &Database) -> Option<crate::settings::model::TrackerRule> {
+    let mut rules = db.list_tracker_rules().unwrap();
+    rules.retain(|rule| rule.host_patterns.iter().any(|host| host == "*.i2p"));
+    assert!(rules.len() <= 1, "{rules:?}");
+    rules.pop()
+}
+
+// The first I2P proxy turned on brings a tracker rule for `*.i2p`, routed
+// through that proxy and nothing else.
+#[test]
+fn the_first_i2p_proxy_turned_on_adds_a_routed_tracker_rule() {
+    adds_the_i2p_rule_once(&Database::open_in_memory().unwrap());
+}
+
+#[tokio::test]
+async fn postgres_adds_the_i2p_tracker_rule_once() {
+    let Some((admin, schema, url)) =
+        crate::persistence::connection::test_schema::create_postgres_test_schema("i2p_rule").await
+    else {
+        return;
+    };
+    tokio::task::spawn_blocking(move || {
+        let target = crate::persistence::database_target::DatabaseTarget::PostgresUrl(url);
+        let mut db = Database::open_target(target).unwrap();
+        db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
+        adds_the_i2p_rule_once(&db);
+    })
+    .await
+    .unwrap();
+    crate::persistence::connection::test_schema::execute_schema_ddl(
+        &admin,
+        format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+    )
+    .await;
+}
+
+fn adds_the_i2p_rule_once(db: &Database) {
+    db.save_proxy_profile(&profile(1)).unwrap();
+    let mut router = ProxyProfile {
+        enabled: false,
+        ..i2p_profile(2)
+    };
+    db.save_proxy_profile(&router).unwrap();
+    assert!(db.list_tracker_rules().unwrap().is_empty());
+
+    router.enabled = true;
+    router.revision += 1;
+    db.save_proxy_profile(&router).unwrap();
+    let rule = i2p_rule(db).unwrap();
+    assert_eq!(rule.name, "I2P");
+    assert!(rule.torrent_route);
+    let consumer = Consumer::Torrent(TorrentScope::TrackerRule(rule.id));
+    let route = db.saved_routing_policy(consumer).unwrap().unwrap();
+    assert_eq!(
+        route.legs,
+        ladder_policy(vec![Rung::Proxy { id: 2 }], false).legs
+    );
+    assert_eq!(route.failover, Failover::Hold);
+    // No other torrent's route changes.
+    assert!(
+        db.saved_routing_policy(Consumer::Torrent(TorrentScope::Default))
+            .unwrap()
+            .is_none()
+    );
+
+    // Deleted, it stays deleted.
+    assert!(db.delete_tracker_rule(rule.id).unwrap());
+    db.save_proxy_profile(&i2p_profile(3)).unwrap();
+    assert!(db.list_tracker_rules().unwrap().is_empty());
+}
+
+// The rule comes once: an edit or a deletion of it stands when I2P is turned
+// off and on, when another I2P proxy is added, and after a restore.
+#[test]
+fn the_i2p_tracker_rule_is_never_put_back() {
+    let db = Database::open_in_memory().unwrap();
+    let mut router = i2p_profile(1);
+    let mut toggle = |db: &Database| {
+        for enabled in [false, true] {
+            router.enabled = enabled;
+            router.revision += 1;
+            db.save_proxy_profile(&router).unwrap();
+        }
+    };
+    db.save_proxy_profile(&i2p_profile(1)).unwrap();
+    let mut rule = i2p_rule(&db).unwrap();
+    rule.name = "Mine".into();
+    rule.torrent_route = false;
+    assert!(db.update_tracker_rule(&rule, 1).unwrap());
+    toggle(&db);
+    db.save_proxy_profile(&i2p_profile(2)).unwrap();
+    let [kept] = db.list_tracker_rules().unwrap().try_into().unwrap();
+    assert_eq!((kept.name.as_str(), kept.torrent_route), ("Mine", false));
+
+    assert!(db.delete_tracker_rule(rule.id).unwrap());
+    toggle(&db);
+    db.save_proxy_profile(&i2p_profile(3)).unwrap();
+    assert!(db.list_tracker_rules().unwrap().is_empty());
+
+    let archive = db.export_logical_backup().unwrap();
+    let mut target = Database::open_in_memory().unwrap();
+    target.set_encryption_key(db.encryption_key().unwrap().clone());
+    target
+        .import_logical_backup(
+            &archive.staging.path().join("tables"),
+            &archive.tables,
+            archive.schema_version,
+        )
+        .unwrap();
+    target.save_proxy_profile(&i2p_profile(4)).unwrap();
+    assert!(target.list_tracker_rules().unwrap().is_empty());
+}
+
+// A rule the operator made for `*.i2p` first is left as it is, and one that
+// only has the name does not stop the rule being added under another.
+#[test]
+fn the_i2p_tracker_rule_yields_to_the_operators_own() {
+    let rule = |name: &str, host: &str| crate::settings::model::TrackerRule {
+        name: name.into(),
+        host_patterns: vec![crate::settings::model::TrackerRule::pattern(host).unwrap()],
+        ..Default::default()
+    };
+    let db = Database::open_in_memory().unwrap();
+    db.insert_tracker_rule(&rule("Own", "*.i2p"), 1).unwrap();
+    db.save_proxy_profile(&i2p_profile(1)).unwrap();
+    let [kept] = db.list_tracker_rules().unwrap().try_into().unwrap();
+    assert_eq!((kept.name.as_str(), kept.torrent_route), ("Own", false));
+
+    let db = Database::open_in_memory().unwrap();
+    db.insert_tracker_rule(&rule("i2p", "tracker.example.test"), 1)
+        .unwrap();
+    db.save_proxy_profile(&i2p_profile(1)).unwrap();
+    assert_eq!(i2p_rule(&db).unwrap().name, "I2P 2");
 }

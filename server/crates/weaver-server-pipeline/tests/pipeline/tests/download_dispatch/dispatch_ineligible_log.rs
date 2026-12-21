@@ -62,6 +62,17 @@ async fn an_ineligible_job_reports_at_most_once_a_window() {
     );
 }
 
+// A job holding the one slot has articles queued and nothing explains why
+// none goes out: here its row carries a pause the pipeline has not applied.
+async fn stalled_slot_holder(pipeline: &mut DispatchFixture, holder: JobId) {
+    pipeline.set_slots(1);
+    pipeline
+        .add_files(holder, "Holding Job", "holding", 2)
+        .await;
+    assert!(pipeline.admits(holder));
+    pipeline.request_pause(holder);
+}
+
 // Jobs waiting for a slot while no job holding one downloads are one
 // condition: one line a window for all of them, and no window of their own.
 // A line a job, at ten thousand queued jobs, was ten thousand warnings and
@@ -70,6 +81,7 @@ async fn an_ineligible_job_reports_at_most_once_a_window() {
 async fn jobs_waiting_for_a_slot_report_once_a_window_together() {
     let temp_dir = tempfile::tempdir().unwrap();
     let mut pipeline = DispatchFixture::new(&temp_dir).await;
+    stalled_slot_holder(&mut pipeline, JobId(41699)).await;
     let waiting: Vec<JobId> = (0..300).map(|offset| JobId(41700 + offset)).collect();
     for job_id in &waiting {
         pipeline
@@ -89,6 +101,46 @@ async fn jobs_waiting_for_a_slot_report_once_a_window_together() {
     assert_eq!(pipeline.last_slot_wait_log(), Some(now));
     pipeline.dispatch_at(now + window);
     assert_eq!(pipeline.last_slot_wait_log(), Some(now + window));
+}
+
+// A job between its submit and its admission is taking a slot, not waiting
+// for one. With no slot taken by anyone else, nothing waits for a slot, and
+// the line is not said. It used to be: the job counted as waiting while its
+// slot was written, and no job held one.
+#[tokio::test]
+async fn a_job_taking_its_slot_is_not_waiting_for_one() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::new(&temp_dir).await;
+    let job_id = JobId(41630);
+    pipeline
+        .add_files(job_id, "Admitting Job", "admitting", 2)
+        .await;
+    pipeline.admitting(job_id);
+
+    let now = std::time::Instant::now();
+    pipeline.dispatch_at(now);
+    pipeline.dispatch_at(now + DispatchFixture::LOG_INTERVAL);
+
+    assert_eq!(pipeline.last_slot_wait_log(), None);
+}
+
+// A job paused has let its slot go on purpose and does not wait for one.
+// With the one slot held by a job that does not download, the paused job
+// beside it is no stall. It used to be counted as waiting for a slot.
+#[tokio::test]
+async fn a_paused_job_is_not_waiting_for_a_slot() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let mut pipeline = DispatchFixture::new(&temp_dir).await;
+    stalled_slot_holder(&mut pipeline, JobId(41631)).await;
+    let paused = JobId(41632);
+    pipeline.add_files(paused, "Paused Job", "paused", 2).await;
+    pipeline.pause_and_release(paused);
+
+    let now = std::time::Instant::now();
+    pipeline.dispatch_at(now);
+    pipeline.dispatch_at(now + DispatchFixture::LOG_INTERVAL);
+
+    assert_eq!(pipeline.last_slot_wait_log(), None);
 }
 
 // A job whose download is over has nothing for dispatch to hand out, whether

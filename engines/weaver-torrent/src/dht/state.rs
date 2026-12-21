@@ -166,14 +166,11 @@ const REFRESH_SPACING: Duration = BOOTSTRAP_RETRY_MIN;
 
 // The rest after a failed read on the DHT's socket: doubling from the first,
 // up to the most, back to the first once a datagram arrives.
-const DHT_RECV_RETRY_FIRST: Duration = Duration::from_millis(100);
 const DHT_RECV_RETRY_MAX: Duration = Duration::from_secs(5);
 
 // The rest after the `failures`th read in a row to fail.
 fn dht_recv_retry_wait(failures: u32) -> Duration {
-    DHT_RECV_RETRY_FIRST
-        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
-        .min(DHT_RECV_RETRY_MAX)
+    crate::core::net::datagram_retry_wait(failures, DHT_RECV_RETRY_MAX)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -825,10 +822,16 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
     // answer, torrent.cpp:2931-2944, v2.0.15), where its DHT started on a
     // route that already carried datagrams.
     fn request_peers_forever(self: Arc<Self>, is_v4: bool) -> tokio::task::JoinHandle<()> {
+        // Held by the task's future, so a task aborted before it first runs
+        // counts too.
+        #[cfg(test)]
+        let stop = CountsStop(self.dht.clone(), self.info_hash);
         spawn::<Error>(
             debug_span!(parent: None, "get_peers", is_v4, info_hash = format!("{:?}", self.info_hash)),
             "get_peers",
             async move {
+                #[cfg(test)]
+                let _stop = stop;
                 let entered = self.table(is_v4).read().entered();
                 let growth = self.dht.growth(is_v4);
                 let mut wait = announce_slot(&self.info_hash);
@@ -863,6 +866,9 @@ impl RecursiveRequest<RecursiveRequestCallbacksGetPeers> {
                     let reissue =
                         std::mem::replace(&mut first, false) && candidates.leans_on_routers;
                     let outcome = self.walk(candidates).await?;
+                    #[cfg(test)]
+                    self.dht
+                        .search_ended(self.info_hash, |ends| ends.walks += 1);
                     drop(turn);
                     trace!(?outcome, "search finished");
                     let now = tokio::time::Instant::now();
@@ -1085,7 +1091,7 @@ impl<C: RecursiveRequestCallbacks> RecursiveRequest<C> {
             // The nodes named are heard of (libtorrent
             // traversal_algorithm.cpp:317, v2.0.15).
             let mut table = self.dht.table(addr.is_ipv4()).write();
-            for (id, node) in named_nodes(&response, addr) {
+            for (id, node) in self.dht.nodes_named(&response, addr) {
                 table.heard_about(id, node);
                 if let Some(gone) = candidates.offer(Some(id), node, false)
                     && gone.state == CandidateState::InFlight
@@ -1533,6 +1539,8 @@ pub struct DhtState {
     // Created requests: (transaction_id, addr) => Requests.
     // If we get a response, it gets removed from here.
     inflight_by_transaction_id: DashMap<(u16, SocketAddr), OutstandingRequest>,
+    // Only present while WebRTC is active on this very same socket.
+    observations: RwLock<std::sync::Weak<crate::webtorrent::addresses::RouteAddresses>>,
 
     routing_table_v4: RwLock<RoutingTable>,
     routing_table_v6: RwLock<RoutingTable>,
@@ -1602,11 +1610,80 @@ pub struct DhtState {
     // torrents does not walk for all of them in its first seconds.
     walk_admission: WalkAdmission,
 
+    // The addresses the IP filter blocks, with one (see `blocks`).
+    blocked: Option<Blocked>,
+
     // What the node sent, was sent and found.
     counts: DhtCounts,
+
+    // How each info hash's peer searches have ended, for a test to wait on.
+    #[cfg(test)]
+    search_ends: tokio::sync::watch::Sender<std::collections::HashMap<Id20, SearchEnds>>,
+
+    // How many datagrams the socket has taken for each address, for a test
+    // to wait on.
+    #[cfg(test)]
+    sent_to: tokio::sync::watch::Sender<std::collections::HashMap<SocketAddr, usize>>,
+}
+
+/// How the peer searches for one info hash have ended, as a test reads
+/// them ([`DhtState::search_ends`]).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SearchEnds {
+    /// Walks that ended, the queries a walk sends as it ends sent with
+    /// them.
+    pub(crate) walks: usize,
+    /// Searches that stopped: their task ended, as when the stream that
+    /// asked for them is dropped.
+    pub(crate) stopped: usize,
+}
+
+// Counts its search as stopped once the search's task ends, its future
+// dropped: an abort ([`RequestPeersStream`]'s drop) counts when it takes
+// effect, after which the search sends nothing more.
+#[cfg(test)]
+struct CountsStop(Arc<DhtState>, Id20);
+
+#[cfg(test)]
+impl Drop for CountsStop {
+    fn drop(&mut self) {
+        self.0.search_ended(self.1, |ends| ends.stopped += 1);
+    }
 }
 
 impl DhtState {
+    pub(crate) fn observe_socket(
+        &self,
+        addresses: &Arc<crate::webtorrent::addresses::RouteAddresses>,
+    ) {
+        *self.observations.write() = Arc::downgrade(addresses);
+    }
+
+    #[cfg(test)]
+    fn search_ended(&self, info_hash: Id20, end: impl FnOnce(&mut SearchEnds)) {
+        self.search_ends
+            .send_modify(|ends| end(ends.entry(info_hash).or_default()));
+    }
+
+    /// How many datagrams the socket has taken for each address so far,
+    /// and as it takes them.
+    #[cfg(test)]
+    pub(crate) fn sent_to(
+        &self,
+    ) -> tokio::sync::watch::Receiver<std::collections::HashMap<SocketAddr, usize>> {
+        self.sent_to.subscribe()
+    }
+
+    /// How each info hash's peer searches have ended so far, and as they
+    /// end.
+    #[cfg(test)]
+    pub(crate) fn search_ends(
+        &self,
+    ) -> tokio::sync::watch::Receiver<std::collections::HashMap<Id20, SearchEnds>> {
+        self.search_ends.subscribe()
+    }
+
     fn new_internal(
         id: Id20,
         sender: UnboundedSender<WorkerSendRequest>,
@@ -1622,6 +1699,7 @@ impl DhtState {
             id,
             next_transaction_id: AtomicU16::new(0),
             inflight_by_transaction_id: Default::default(),
+            observations: Default::default(),
             routing_table_v4: RwLock::new(routing_table_v4),
             routing_table_v6: RwLock::new(routing_table_v6),
             routers: RwLock::default(),
@@ -1647,8 +1725,35 @@ impl DhtState {
             cancellation_token,
             client_version,
             walk_admission: WalkAdmission::new(),
+            blocked: None,
             counts: DhtCounts::default(),
+            #[cfg(test)]
+            search_ends: tokio::sync::watch::Sender::default(),
+            #[cfg(test)]
+            sent_to: tokio::sync::watch::Sender::default(),
         }
+    }
+
+    // Whether the IP filter blocks `ip`. Nothing a blocked address sends is
+    // read, and a node there is neither heard of, asked nor restored
+    // (libtorrent v2.1.2 `apply_filter_to_dht`: dht_tracker.cpp:513-521,
+    // node.cpp:217 and 410-415, routing_table.cpp:604-609,
+    // traversal_algorithm.cpp:291). Read at each judgment and never applied
+    // back: a node the table holds as its address is blocked stays until it
+    // fails, which it does as its answers go unread. A router is asked all
+    // the same, as one the configuration names (583-585).
+    fn blocks(&self, ip: IpAddr) -> bool {
+        self.blocked.as_ref().is_some_and(|blocked| blocked(ip))
+    }
+
+    // The nodes `response`, from the node at `source`, names that may be
+    // asked (see `named_nodes`) and that the IP filter lets through.
+    fn nodes_named<'a>(
+        &'a self,
+        response: &'a Response<ByteBufOwned>,
+        source: SocketAddr,
+    ) -> impl Iterator<Item = (Id20, SocketAddr)> + 'a {
+        named_nodes(response, source).filter(|(_, node)| !self.blocks(node.ip()))
     }
 
     fn table(&self, is_v4: bool) -> &RwLock<RoutingTable> {
@@ -2050,7 +2155,7 @@ impl DhtState {
         ) {
             table.mark_response(&response.id, now());
         }
-        for (id, addr) in named_nodes(&response, next.addr) {
+        for (id, addr) in self.nodes_named(&response, next.addr) {
             table.heard_about(id, addr);
         }
     }
@@ -2355,13 +2460,19 @@ impl DhtState {
     }
 
     /// The message in a datagram from `addr`, or none for a datagram that is
-    /// not one, or that comes from a source sending too many. As libtorrent's
-    /// `dht_tracker::incoming_packet` (dht_tracker.cpp:512-548, v2.0.15), the
-    /// source is counted for every datagram shaped like a dictionary, answers
-    /// to our own queries too, before a byte of it is parsed.
+    /// not one, or that comes from a source the IP filter blocks or one sending
+    /// too many. As libtorrent's `dht_tracker::incoming_packet`
+    /// (dht_tracker.cpp:483-530, v2.1.2), the source is judged and then
+    /// counted for every datagram shaped like a dictionary, answers to our own
+    /// queries too, before a byte of it is parsed.
     fn read_datagram(&self, buf: &[u8], addr: SocketAddr) -> Option<Message<ByteBufOwned>> {
         if buf.len() <= 20 || buf.first() != Some(&b'd') || buf.last() != Some(&b'e') {
             self.counts.ignored(DhtIgnored::Malformed);
+            return None;
+        }
+        if self.blocks(addr.ip()) {
+            trace!("ignoring a datagram from {addr}: the IP filter blocks it");
+            self.counts.ignored(DhtIgnored::Filtered);
             return None;
         }
         if !self
@@ -2409,6 +2520,13 @@ impl DhtState {
                     }
                 };
 
+                // BEP 42's compact address is evidence only on a reply
+                // that matched both the outstanding id and the sender.
+                if let (Some(seen), MessageKind::Response(reply)) = (msg.ip, &msg.kind)
+                    && let Some(addresses) = self.observations.read().upgrade()
+                {
+                    addresses.observed(reply.id, search_prefix(addr.ip()), seen);
+                }
                 let response_or_error = match msg.kind {
                     MessageKind::Error(e) => ResponseOrError::Error(e),
                     MessageKind::Response(r) => ResponseOrError::Response(r),
@@ -2628,7 +2746,7 @@ impl DhtWorker {
             .ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid socket address")
             })?;
-        match self.resolver.resolve(host, port).await? {
+        match crate::core::net::look_up(&*self.resolver, host, port).await? {
             Resolved::Addresses(found) => Ok(found),
             Resolved::AtExit => Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
@@ -2758,11 +2876,20 @@ impl DhtWorker {
                 )
                 .unwrap();
                 self.dht.send_quota.lock().spend(buf.len());
-                if let Err(e) = socket.send_to(&buf, addr).await {
-                    debug!("error sending to {addr}: {e:#}");
-                    if let Some(tid) = our_tid {
-                        self.on_send_error(tid, addr, Error::Send(e));
+                match socket.send_to(&buf, addr).await {
+                    Err(e) => {
+                        debug!("error sending to {addr}: {e:#}");
+                        if let Some(tid) = our_tid {
+                            self.on_send_error(tid, addr, Error::Send(e));
+                        }
                     }
+                    #[cfg(test)]
+                    Ok(_) => self
+                        .dht
+                        .sent_to
+                        .send_modify(|sent| *sent.entry(addr).or_default() += 1),
+                    #[cfg(not(test))]
+                    Ok(_) => {}
                 }
             }
             Err(Error::DhtDead)
@@ -2928,6 +3055,9 @@ impl DhtWorker {
     }
 }
 
+/// Whether the IP filter blocks an address, read as it is judged.
+pub type Blocked = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
+
 #[derive(Default)]
 pub struct DhtConfig {
     /// Our node id, as restored or given. It is kept unless it reads as a
@@ -2965,6 +3095,10 @@ pub struct DhtConfig {
     /// its first bootstrap hears IPv6 back (see [`Ipv6Phase::Idle`]).
     /// Ignored with `ipv6_waits`.
     pub ipv6_proving: bool,
+    /// The addresses the IP filter blocks, asked at each judgment: nothing
+    /// they send is read, and no node at one is asked or kept, a router
+    /// excepted (libtorrent v2.1.2 `apply_filter_to_dht`).
+    pub blocked: Option<Blocked>,
 }
 
 // An entirely random node id.
@@ -3022,18 +3156,21 @@ impl DhtState {
             info!("starting up DHT with peer id {:?}", peer_id);
             // A routing table is laid out by distance from its own node's id: it
             // does not carry over to another id.
-            // Each table keeps only the nodes of its family.
+            // Each table keeps only the nodes of its family the IP filter lets
+            // through.
+            let blocked = config.blocked.take();
+            let blocks = |ip| blocked.as_ref().is_some_and(|blocked| blocked(ip));
             let routing_table = config
                 .routing_table
                 .filter(|t| t.id() == peer_id)
-                .map(|t| t.of_family(true));
+                .map(|t| t.of_family(true, blocks));
             // An IPv6 node that waits keeps no saved table: libtorrent keeps
             // the nodes of a family only in a node of it, and starts each
             // node from the routers (dht_tracker.cpp:124-157, 184-197).
             let routing_table_v6 = config
                 .routing_table_v6
                 .filter(|t| t.id() == peer_id && !config.ipv6_waits)
-                .map(|t| t.of_family(false));
+                .map(|t| t.of_family(false, blocks));
             let bootstrap_addrs = config.bootstrap_addrs.unwrap_or_else(|| {
                 crate::dht::DHT_BOOTSTRAP
                     .iter()
@@ -3053,6 +3190,7 @@ impl DhtState {
                 token,
                 config.client_version.map(ByteBufOwned::from),
             );
+            state.blocked = blocked;
             if config.ipv6_waits {
                 info!("no IPv6 address that gives a DHT node: the IPv6 DHT waits for one");
                 state.ipv6 = Ipv6Node::new(Ipv6Phase::Waits);
@@ -3171,10 +3309,10 @@ impl DhtState {
     /// Pings a node a peer named (BEP 5 PORT) and, when it answers, adds it
     /// to the routing table under the id it answered with (libtorrent
     /// `node::add_node`: "ping the node, and if we get a reply, it will be
-    /// added to the routing table").
+    /// added to the routing table"). One the IP filter blocks is not pinged.
     pub fn add_node(self: &Arc<Self>, addr: SocketAddr) {
         let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
-        if addr.is_ipv6() && !self.ipv6.runs() {
+        if self.blocks(addr.ip()) || (addr.is_ipv6() && !self.ipv6.runs()) {
             return;
         }
         let dht = self.clone();

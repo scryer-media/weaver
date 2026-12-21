@@ -7,9 +7,12 @@
 pub use weaver_server_torrent_store::torrents::status::*;
 use weaver_torrent::{FetchPhase, TorrentStats, TorrentStatsState};
 
+use std::num::NonZeroU32;
+
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldTarget;
 use crate::jobs::{HoldOrigin, HoldOwner, HoldSet};
+use crate::settings::TorrentLimit;
 use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
 use crate::torrents::{TorrentIntent, TorrentState};
 
@@ -34,7 +37,7 @@ pub enum Stated {
 }
 
 impl Stated {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::DiskSpace,
         Self::DiskTooSmall,
         Self::DiskFull,
@@ -42,6 +45,7 @@ impl Stated {
         Self::Held(HoldOrigin::Manual),
         Self::Held(HoldOrigin::Scheduled),
         Self::Held(HoldOrigin::SpeedTest),
+        Self::Held(HoldOrigin::Wifi),
         Self::Fetching(FetchPhase::Trackers),
         Self::Fetching(FetchPhase::Discovery),
         Self::Fetching(FetchPhase::Waiting),
@@ -439,13 +443,11 @@ impl Queued {
     }
 }
 
-/// Each torrent's turn, in queue order: of those no hold stops, every
-/// forced or seeding one runs, and the first `max_active` of the rest that
-/// are not paused. Only a torrent still downloading takes one of the
-/// `max_active` slots, or a rank. With them, the queue's end as the walk
-/// left it.
-pub fn turns(torrents: &[Queued], max_active: u32, holds: &HoldSet) -> (Vec<Turn>, Slots) {
-    let mut slots = Slots::new(max_active);
+/// Each torrent's turn, in queue order, starting from `slots`: of those no
+/// hold stops, every forced or seeding one runs, and as many of the rest
+/// that are not paused as `slots` holds. Only a torrent still downloading
+/// takes a slot, or a rank. With them, the queue's end as the walk left it.
+pub fn turns(torrents: &[Queued], mut slots: Slots, holds: &HoldSet) -> (Vec<Turn>, Slots) {
     let turns = torrents
         .iter()
         .map(|torrent| slots.take(torrent, holds))
@@ -466,14 +468,24 @@ pub struct Turn {
 /// end is all a torrent added after them needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slots {
-    left: u32,
+    // `None` while the limit is unlimited.
+    left: Option<u32>,
     ranked: u32,
 }
 
 impl Slots {
-    pub fn new(max_active: u32) -> Self {
+    /// The slots `max_active` gives an empty queue.
+    pub fn new(max_active: TorrentLimit) -> Self {
         Self {
-            left: max_active,
+            left: max_active.count().map(NonZeroU32::get),
+            ranked: 0,
+        }
+    }
+
+    /// No slot at all: only forced and seeding torrents run.
+    pub fn none() -> Self {
+        Self {
+            left: Some(0),
             ranked: 0,
         }
     }
@@ -499,11 +511,17 @@ impl Slots {
         if torrent.forced || torrent.seeding {
             return true;
         }
-        if torrent.paused || self.left == 0 {
+        if torrent.paused {
             return false;
         }
-        self.left -= 1;
-        true
+        match &mut self.left {
+            None => true,
+            Some(0) => false,
+            Some(left) => {
+                *left -= 1;
+                true
+            }
+        }
     }
 }
 
@@ -515,7 +533,9 @@ mod tests {
 
     // The torrents the queue lets run.
     fn active(torrents: &[Queued], max_active: u32, holds: &HoldSet) -> BTreeSet<JobId> {
-        let (turns, _) = turns(torrents, max_active, holds);
+        let slots = NonZeroU32::new(max_active)
+            .map_or_else(Slots::none, |count| Slots::new(TorrentLimit::Count(count)));
+        let (turns, _) = turns(torrents, slots, holds);
         torrents
             .iter()
             .zip(turns)
@@ -558,6 +578,7 @@ mod tests {
                 "paused",
                 "scheduled",
                 "speed test",
+                "wifi",
                 "fetch_trackers",
                 "fetch_discovery",
                 "fetch_waiting",
@@ -575,6 +596,7 @@ mod tests {
             HoldOrigin::Manual,
             HoldOrigin::Scheduled,
             HoldOrigin::SpeedTest,
+            HoldOrigin::Wifi,
         ] {
             assert_eq!(Stated::Held(origin).key(), origin.reason());
         }
@@ -1206,7 +1228,7 @@ mod tests {
 
     // The limit counts the torrents still downloading: however many are
     // complete, forced or paused, the first `max_active` of the rest run,
-    // and a limit of zero runs none of them.
+    // no slot runs none of them, and no limit runs them all.
     #[test]
     fn only_downloading_torrents_take_a_slot() {
         let torrent = |id, seeding| Queued {
@@ -1234,6 +1256,12 @@ mod tests {
         assert_eq!(ids(1), [1, 2, 3, 4]);
         assert_eq!(ids(2), [1, 2, 3, 4, 5]);
         assert_eq!(ids(9), [1, 2, 3, 4, 5, 6]);
+        let (unlimited, _) = turns(
+            &torrents,
+            Slots::new(TorrentLimit::Unlimited),
+            &HoldSet::default(),
+        );
+        assert!(unlimited.iter().all(|turn| turn.active));
     }
 
     // The schedule's torrent pause leaves a torrent that seeds through it;

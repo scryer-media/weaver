@@ -2121,6 +2121,7 @@ pub(crate) fn render_network(
         .filter(|leg| {
             leg.consumer
                 .strip_prefix("server:")
+                .or_else(|| leg.consumer.strip_prefix("post:"))
                 .is_none_or(|id| running.contains(id))
         })
         .map(|leg| (leg.position.to_string(), leg.egress_id.to_string(), leg))

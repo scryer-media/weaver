@@ -1,0 +1,37 @@
+# Logging reverse proxy in front of a real tracker (UNIT3D-Announce or Ocelot).
+#
+# One JSON line per request on stdout, including the full request URI, so the
+# rig sees every announce with its event and key even when the tracker itself
+# does not log them.
+#
+# It passes the client address the tracker records: the address the request
+# came from, which for every announcing client is its container's address on
+# the rig network. The tracker behind trusts the header (UNIT3D-Announce:
+# REVERSE_PROXY_CLIENT_IP_HEADER_NAME="X-Real-IP"; Ocelot reads
+# X-Forwarded-For by default).
+#
+# "msec" is the request end time in seconds with millisecond resolution; the
+# rig orders announces by it. The upstream_* fields carry the tracker's answer
+# headers; the capture sniffer decodes the bodies (http_response events).
+log_format ptr_json escape=json
+    '{"time":"$time_iso8601","msec":"$msec","remote_addr":"$remote_addr",'
+    '"method":"$request_method",'
+    '"uri":"$request_uri","status":$status,"bytes":$body_bytes_sent,'
+    '"user_agent":"$http_user_agent","upstream_status":"$upstream_status",'
+    '"upstream_content_type":"$upstream_http_content_type",'
+    '"upstream_content_length":"$upstream_http_content_length",'
+    '"upstream_transfer_encoding":"$upstream_http_transfer_encoding",'
+    '"request_time":$request_time}';
+
+server {
+    listen ${PTR_PROXY_LISTEN};
+    access_log /dev/stdout ptr_json;
+
+    location / {
+        proxy_pass http://${PTR_PROXY_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}

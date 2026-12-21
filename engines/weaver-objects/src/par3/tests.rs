@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+mod binding;
 mod bounded;
+mod cohorts;
 mod columns;
 mod elimination;
 mod facts;
+mod grant;
+mod hashing;
 mod indexes;
 #[cfg(unix)]
 mod measure;
 mod past_hole;
+mod raise;
 mod readback;
 mod rebuild_absent;
 mod recovery_contracts;
+mod scans;
 
 #[test]
 fn changed_source_invalidates_both_par3_rulings() {
@@ -781,6 +787,253 @@ fn a_damaged_hidden_member_is_repaired_and_renamed() {
     assert!(job.store.members[&hidden] == one);
 }
 
+// A set made over a folder describes its files by their paths below it.
+// Posted under those paths, each arrives under one flat name, its
+// separators made `_`, which neither the path nor the bare name answers to.
+// Every byte arrived intact, so each is known by its content, takes the
+// described path, folders and all, and the set is clean.
+#[test]
+fn members_described_under_folders_are_bound_by_content_and_take_their_paths() {
+    let large = payload(31, 9000);
+    let readme = payload(32, 4000);
+    let files = par3_set(
+        "set",
+        &[
+            ("set/big/large.log", &large),
+            ("set/docs/deeper/nested/readme.txt", &readme),
+        ],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let first = job.member("set_big_large.log", &large);
+    let second = job.member("set_docs_deeper_nested_readme.txt", &readme);
+    bind(&mut job);
+    assert!(!job.object.covers(first) && !job.object.covers(second));
+    let (outcome, mut renamed) = identify(&mut job);
+    assert_eq!(outcome, RepairOutcome::Clean);
+    renamed.sort();
+    assert_eq!(renamed, vec![first, second]);
+    assert_eq!(name_of(&job, first), "set/big/large.log");
+    assert_eq!(name_of(&job, second), "set/docs/deeper/nested/readme.txt");
+    assert!(job.object.covers(first) && job.object.covers(second));
+    assert_eq!(job.object.outcome(), Some(RepairOutcome::Clean));
+    assert_eq!(job.store.members[&first], large);
+    assert_eq!(job.store.members[&second], readme);
+    assert_eq!(job.store.writes, 0);
+}
+
+// One file posted under two folders arrives as two members of one content
+// under flat names. Each takes one of the two paths, none takes both, and
+// the set is clean.
+#[test]
+fn identical_files_in_two_folders_take_one_path_each() {
+    let body = payload(33, 6000);
+    let files = par3_set(
+        "set",
+        &[("set/a/readme.txt", &body), ("set/b/readme.txt", &body)],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let first = job.member("set_a_readme.txt", &body);
+    let second = job.member("set_b_readme.txt", &body);
+    let (outcome, mut renamed) = identify(&mut job);
+    assert_eq!(outcome, RepairOutcome::Clean);
+    renamed.sort();
+    assert_eq!(renamed, vec![first, second]);
+    let mut names = vec![name_of(&job, first), name_of(&job, second)];
+    names.sort_unstable();
+    assert_eq!(names, ["set/a/readme.txt", "set/b/readme.txt"]);
+    assert!(job.object.covers(first) && job.object.covers(second));
+    let mut absent = Vec::new();
+    Recovery::absent(&job.object, &mut absent);
+    assert!(absent.is_empty(), "{absent:?}");
+    // Bound by their names now, to the same paths.
+    let mut again = Vec::new();
+    job.object.bind(&mut job.namespace, &mut again);
+    assert!(again.is_empty());
+    assert_eq!(job.object.outcome(), Some(RepairOutcome::Clean));
+}
+
+// Of two members of one content, the one that arrived under the bare name
+// of one of its paths is bound to that path by name and takes the whole
+// path, folders and all; the other takes the path left by content.
+#[test]
+fn a_member_under_a_bare_name_takes_its_whole_path_beside_an_identical_one() {
+    let body = payload(34, 6000);
+    let files = par3_set(
+        "set",
+        &[("set/a/readme.txt", &body), ("set/b/notes.txt", &body)],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let flat = job.member("set_a_readme.txt", &body);
+    let named = job.member("notes.txt", &body);
+    let mut renamed = Vec::new();
+    job.object.bind(&mut job.namespace, &mut renamed);
+    assert_eq!(renamed, vec![named]);
+    assert_eq!(name_of(&job, named), "set/b/notes.txt");
+    assert!(job.object.covers(named) && !job.object.covers(flat));
+    let (outcome, renamed) = identify(&mut job);
+    assert_eq!(outcome, RepairOutcome::Clean);
+    assert_eq!(renamed, vec![flat]);
+    assert_eq!(name_of(&job, named), "set/b/notes.txt");
+    assert_eq!(name_of(&job, flat), "set/a/readme.txt");
+    assert_eq!(job.store.members[&named], body);
+    assert!(job.object.covers(named) && job.object.covers(flat));
+    let mut absent = Vec::new();
+    Recovery::absent(&job.object, &mut absent);
+    assert!(absent.is_empty(), "{absent:?}");
+}
+
+// One member for two paths of its content takes one of them; the other is
+// absent, as a file no member carries is.
+#[test]
+fn one_member_for_two_identical_paths_leaves_one_absent() {
+    let body = payload(35, 6000);
+    let files = par3_set(
+        "set",
+        &[("set/a/readme.txt", &body), ("set/b/readme.txt", &body)],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let only = job.member("set_a_readme.txt", &body);
+    let (_, renamed) = identify(&mut job);
+    assert_eq!(renamed, vec![only]);
+    let taken = name_of(&job, only).to_owned();
+    assert!(
+        ["set/a/readme.txt", "set/b/readme.txt"].contains(&taken.as_str()),
+        "{taken}"
+    );
+    assert!(job.object.covers(only));
+    let mut absent = Vec::new();
+    Recovery::absent(&job.object, &mut absent);
+    assert_eq!(absent.len(), 1, "{absent:?}");
+    assert_ne!(absent[0].0, taken);
+    assert_eq!(absent[0].1, body.len() as u64);
+}
+
+// A bare name two folders share answers to neither path: the member under
+// it is not bound by name, and its content says which file it is.
+#[test]
+fn a_bare_name_two_folders_share_binds_by_content_not_by_name() {
+    let first = payload(36, 6000);
+    let second = payload(37, 6000);
+    let files = par3_set(
+        "set",
+        &[("set/a/readme.txt", &first), ("set/b/readme.txt", &second)],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let member = job.member("readme.txt", &second);
+    bind(&mut job);
+    assert!(!job.object.covers(member));
+    let (_, renamed) = identify(&mut job);
+    assert_eq!(renamed, vec![member]);
+    assert_eq!(name_of(&job, member), "set/b/readme.txt");
+    assert!(job.object.covers(member));
+    let mut absent = Vec::new();
+    Recovery::absent(&job.object, &mut absent);
+    assert_eq!(absent, vec![("set/a/readme.txt".to_owned(), 6000)]);
+}
+
+// Under a bare name two folders share, one member of a content both files
+// hold takes one path, and a second member of it takes the other. No
+// member carries both.
+#[test]
+fn identical_files_under_a_shared_bare_name_take_one_path_each() {
+    let body = payload(38, 6000);
+    let files = par3_set(
+        "set",
+        &[("set/a/readme.txt", &body), ("set/b/readme.txt", &body)],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let bare = job.member("readme.txt", &body);
+    bind(&mut job);
+    assert!(!job.object.covers(bare));
+    let (_, renamed) = identify(&mut job);
+    assert_eq!(renamed, vec![bare]);
+    let taken = name_of(&job, bare).to_owned();
+    assert!(
+        ["set/a/readme.txt", "set/b/readme.txt"].contains(&taken.as_str()),
+        "{taken}"
+    );
+    let mut absent = Vec::new();
+    Recovery::absent(&job.object, &mut absent);
+    assert_eq!(absent.len(), 1, "{absent:?}");
+    assert_ne!(absent[0].0, taken);
+
+    let mut job = self::job(&files);
+    let bare = job.member("readme.txt", &body);
+    let flat = job.member("set_b_readme.txt", &body);
+    let (outcome, mut renamed) = identify(&mut job);
+    assert_eq!(outcome, RepairOutcome::Clean);
+    renamed.sort();
+    assert_eq!(renamed, vec![bare, flat]);
+    let mut names = vec![name_of(&job, bare), name_of(&job, flat)];
+    names.sort_unstable();
+    assert_eq!(names, ["set/a/readme.txt", "set/b/readme.txt"]);
+    let mut absent = Vec::new();
+    Recovery::absent(&job.object, &mut absent);
+    assert!(absent.is_empty(), "{absent:?}");
+}
+
+// A member whose name is one file's whole path binds that file by name,
+// even when another file under a folder shares the name as its bare name.
+#[test]
+fn a_whole_path_binds_by_name_beside_a_folder_sharing_its_bare_name() {
+    let top = payload(39, 6000);
+    let nested = payload(40, 4000);
+    let files = par3_set(
+        "set",
+        &[("readme.txt", &top), ("set/a/readme.txt", &nested)],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let named = job.member("readme.txt", &top);
+    let flat = job.member("set_a_readme.txt", &nested);
+    bind(&mut job);
+    assert!(job.object.covers(named) && !job.object.covers(flat));
+    let (outcome, renamed) = identify(&mut job);
+    assert_eq!(outcome, RepairOutcome::Clean);
+    assert_eq!(renamed, vec![flat]);
+    assert_eq!(name_of(&job, named), "readme.txt");
+    assert_eq!(name_of(&job, flat), "set/a/readme.txt");
+}
+
+// A member that arrived under a described path through folders is bound by
+// that path and keeps the name it arrived under; nothing renames it.
+#[test]
+fn a_member_under_its_whole_path_through_folders_keeps_its_name() {
+    let body = payload(41, 6000);
+    let other = payload(42, 4000);
+    let files = par3_set(
+        "set",
+        &[("set/b/notes.txt", &body), ("set/a/other.bin", &other)],
+        BLOCK,
+        3,
+    );
+    let mut job = job(&files);
+    let named = job.member("set/b/notes.txt", &body);
+    let also = job.member("set/a/other.bin", &other);
+    let mut renamed = Vec::new();
+    job.object.bind(&mut job.namespace, &mut renamed);
+    assert!(renamed.is_empty(), "{renamed:?}");
+    assert!(job.object.covers(named) && job.object.covers(also));
+    let (outcome, renamed) = identify(&mut job);
+    assert_eq!(outcome, RepairOutcome::Clean);
+    assert!(renamed.is_empty(), "{renamed:?}");
+    assert_eq!(name_of(&job, named), "set/b/notes.txt");
+    assert_eq!(name_of(&job, also), "set/a/other.bin");
+}
+
 #[test]
 fn a_member_whose_bytes_match_nothing_stays_unbound() {
     let one = payload(12, 9000);
@@ -1151,7 +1404,7 @@ fn now(job: &Job<Par3>) -> Vec<VolumeIndex> {
 fn named(job: &Job<Par3>, raised: &[VolumeIndex]) -> Vec<u64> {
     raised
         .iter()
-        .map(|volume| job.object.volumes[volume.0 as usize].named_blocks.unwrap())
+        .map(|volume| job.object.volumes[volume.0 as usize].named_rows.unwrap())
         .collect()
 }
 

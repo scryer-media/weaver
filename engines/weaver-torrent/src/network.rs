@@ -195,6 +195,13 @@ pub trait SocketFactory: Send + Sync + 'static {
         crate::core::net::sources_of(egress)
     }
 
+    /// The I2P endpoint of this route: the session's I2P peers are dialled
+    /// and accepted through it, and the engine reaches I2P no other way.
+    /// None for a route with no I2P.
+    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
+        None
+    }
+
     /// A datagram socket bound at `local` on the network the gateway is
     /// reached on: the one a port mapper asks the gateway from. A route with
     /// no such socket has no gateway to ask.
@@ -209,6 +216,48 @@ pub trait SocketFactory: Send + Sync + 'static {
             ))
         })
     }
+}
+
+pub use crate::peer_book::I2pHash;
+
+/// This side of an I2P session: what peers dial to reach it. A new session
+/// (a restart of the router's, or a new route) has a new generation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct I2pLocal {
+    /// Raised by each new session.
+    pub generation: u64,
+    /// The full destination, base64 as I2P writes it: what a tracker is
+    /// told in `ip=`.
+    pub destination: Arc<str>,
+    /// The destination's hash: what peers are told of it.
+    pub hash: I2pHash,
+}
+
+// A destination is never written: a log names its generation.
+impl std::fmt::Debug for I2pLocal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("I2pLocal")
+            .field("generation", &self.generation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An I2P session the route keeps: the one way the engine reaches I2P
+/// peers. The engine never dials I2P itself.
+pub trait I2pEndpoint: Send + Sync + 'static {
+    /// This side of the session, None while it has none (not yet open, or
+    /// lost).
+    fn local(&self) -> tokio::sync::watch::Receiver<Option<I2pLocal>>;
+
+    /// A stream to the destination whose hash is `to`.
+    fn connect(
+        &self,
+        to: I2pHash,
+    ) -> BoxFuture<'_, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>>;
+
+    /// The next stream a peer opened, with the hash of its destination.
+    fn accept(&self)
+    -> BoxFuture<'_, io::Result<((BoxAsyncReadVectored, BoxAsyncWrite), I2pHash)>>;
 }
 
 impl std::fmt::Debug for dyn SocketFactory {
@@ -237,14 +286,59 @@ impl DatagramTransport {
 /// dropped, as a full socket buffer drops them.
 const DHT_INBOX: usize = 256;
 
+/// Receives a classified datagram synchronously on the uTP reader.
+/// A full queue drops it, never blocking the socket or returning it to uTP.
+pub trait DatagramTap: Send + Sync {
+    fn take(&self, head: &[u8], tail: &[u8], from: SocketAddr);
+}
+
 /// Where uTP's receive loop hands the DHT messages it reads on a socket the
 /// two share, once the DHT takes the socket.
 #[derive(Default)]
 pub(crate) struct DhtTap {
+    pub(crate) rtc: std::sync::OnceLock<Arc<dyn DatagramTap>>,
     inbox: std::sync::OnceLock<tokio::sync::mpsc::Sender<(Box<[u8]>, SocketAddr)>>,
 }
 
+/// Whether the datagram `head` then `tail` is a DTLS record or a STUN
+/// message: what a WebRTC socket takes, on a socket it shares and on one of
+/// its own.
+pub(crate) fn is_rtc(head: &[u8], tail: &[u8]) -> bool {
+    let len = head.len() + tail.len();
+    let byte = |i: usize| {
+        if i < head.len() {
+            head[i]
+        } else {
+            tail[i - head.len()]
+        }
+    };
+    if len == 0 {
+        return false;
+    }
+    match byte(0) {
+        20..=26 => true,
+        0 | 1 => {
+            len >= 20
+                && len.is_multiple_of(4)
+                && [byte(4), byte(5), byte(6), byte(7)] == [0x21, 0x12, 0xa4, 0x42]
+                && u16::from_be_bytes([byte(2), byte(3)]) as usize + 20 == len
+        }
+        _ => false,
+    }
+}
+
 impl DhtTap {
+    pub(crate) fn take_rtc(&self, head: &[u8], tail: &[u8], from: SocketAddr) -> bool {
+        let Some(tap) = self.rtc.get() else {
+            return false;
+        };
+        let rtc = is_rtc(head, tail);
+        if rtc && head.len() + tail.len() <= 1500 {
+            tap.take(head, tail, from);
+        }
+        rtc
+    }
+
     /// Takes `datagram` for the DHT when the DHT shares the socket and it
     /// is a DHT message. libtorrent v2.0.15 hands a datagram uTP does not
     /// take to its DHT when it is longer than 20 bytes and starts with `d`
@@ -252,6 +346,9 @@ impl DhtTap {
     /// byte carries version 1, never `d`, so testing for the DHT first takes
     /// the same datagrams.
     fn take(&self, datagram: &[u8], from: SocketAddr) -> bool {
+        if self.take_rtc(datagram, &[], from) {
+            return true;
+        }
         let Some(inbox) = self.inbox.get() else {
             return false;
         };
@@ -274,11 +371,14 @@ impl DhtTap {
         if len <= head.len() {
             return self.take(&head[..len], from);
         }
+        let tail = &spill[..len - head.len()];
+        if self.take_rtc(head, tail, from) {
+            return true;
+        }
         let Some(inbox) = self.inbox.get() else {
             return false;
         };
-        let tail = &spill[..len - head.len()];
-        if !(head.first() == Some(&b'd') && tail.last() == Some(&b'e')) {
+        if !(len > 20 && head.first() == Some(&b'd') && tail.last() == Some(&b'e')) {
             return false;
         }
         let mut datagram = Vec::with_capacity(len);
@@ -691,6 +791,16 @@ impl KernelSockets {
 // up on one UDP also has free.
 pub(crate) const PAIR_ATTEMPTS: usize = 16;
 
+// Whether a bind was refused because a socket holds the port. Windows
+// refuses a port another socket holds exclusively, or one inside a range
+// the host reserves for that protocol, as access denied (WSAEACCES) rather
+// than in use; a port the kernel chose for TCP can sit in such a range for
+// UDP.
+pub(crate) fn port_taken(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::AddrInUse
+        || (cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied)
+}
+
 // Whether a socket at `addr` reuses the address: only at a port the caller
 // names, which a socket bound before it may have left in use. A port the
 // kernel chooses is bound without reuse, so it is one no socket of the
@@ -721,9 +831,7 @@ fn bind_pair<T>(
         ) {
             Ok(v4) => return Ok((v6, v4)),
             Err(error)
-                if addr.port() == 0
-                    && error.kind() == io::ErrorKind::AddrInUse
-                    && given_up.len() + 1 < PAIR_ATTEMPTS =>
+                if addr.port() == 0 && port_taken(&error) && given_up.len() + 1 < PAIR_ATTEMPTS =>
             {
                 given_up.push(v6);
             }
@@ -1818,6 +1926,98 @@ mod pair_tests {
 
     use super::{DatagramSocket, KernelSockets, PAIR_ATTEMPTS, PairedUdp, bind_pair};
 
+    #[test]
+    #[ignore = "bench: compare shared UDP dispatch with WebRTC off and on"]
+    fn rtc_tap_dispatch_bench() {
+        use std::{hint::black_box, sync::Arc, time::Instant};
+
+        struct Unexpected;
+        impl super::DatagramTap for Unexpected {
+            fn take(&self, _: &[u8], _: &[u8], _: SocketAddr) {
+                panic!("WebRTC consumed a uTP or DHT packet");
+            }
+        }
+
+        const PACKETS: usize = 100_000;
+        const ROUNDS: usize = 9;
+        let from = SocketAddr::from(([127, 0, 0, 1], 9000));
+        let mut data = [0u8; 1200];
+        data[0] = 1; // uTP DATA, version 1
+        let ping = b"d1:ad2:id20:01234567890123456789e1:q4:ping1:t2:aa1:y1:qe";
+        for (name, packet, dht) in [("uTP", &data[..], false), ("DHT", &ping[..], true)] {
+            let mut samples = [[0u128; 2]; ROUNDS];
+            for (round, sample) in samples.iter_mut().enumerate() {
+                // Alternate the first measurement. Both paths have a DHT
+                // consumer, and every DHT message crosses the bounded inbox.
+                for enabled in [round % 2 == 0, round % 2 != 0] {
+                    let tap = super::DhtTap::default();
+                    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+                    tap.inbox.set(tx).unwrap();
+                    if enabled {
+                        assert!(tap.rtc.set(Arc::new(Unexpected)).is_ok());
+                    }
+                    let start = Instant::now();
+                    for _ in 0..PACKETS {
+                        assert_eq!(black_box(&tap).take(black_box(packet), from), dht);
+                        if dht {
+                            black_box(rx.try_recv().unwrap());
+                        }
+                    }
+                    sample[usize::from(enabled)] = start.elapsed().as_nanos();
+                    assert!(rx.is_empty());
+                }
+            }
+            let [off, on] = [0, 1].map(|i| {
+                let mut times = samples.map(|pair| pair[i]);
+                times.sort_unstable();
+                times[ROUNDS / 2] as f64 / PACKETS as f64
+            });
+            println!(
+                "BENCH {name} {ROUNDS} x {PACKETS}, median ns/packet: WebRTC off {off:.2}, on {on:.2}, delta {:+.2}",
+                on - off
+            );
+        }
+    }
+
+    #[test]
+    fn rtc_tap_classifies_split_datagrams_without_stealing_utp_or_dht() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<Vec<u8>>>);
+        impl super::DatagramTap for Capture {
+            fn take(&self, head: &[u8], tail: &[u8], _: SocketAddr) {
+                self.0.lock().unwrap().push([head, tail].concat());
+            }
+        }
+        let tap = super::DhtTap::default();
+        let from = SocketAddr::from(([127, 0, 0, 1], 9000));
+        let mut stun = [0; 20];
+        stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        assert!(!tap.take(&stun, from));
+        let capture = Arc::new(Capture::default());
+        assert!(tap.rtc.set(capture.clone()).is_ok());
+        for split in 0..=20 {
+            let mut spill = [0; 20];
+            spill[..20 - split].copy_from_slice(&stun[split..]);
+            assert!(tap.take_split(&stun[..split], &spill, 20, from));
+            assert_eq!(capture.0.lock().unwrap().pop().unwrap(), stun);
+        }
+        assert!(tap.take(&[22; 64], from));
+        assert_eq!(capture.0.lock().unwrap().pop().unwrap(), [22; 64]);
+        assert!(tap.take(&[22; 1501], from));
+        for kind in [1, 17, 33, 49, 65] {
+            assert!(!tap.take(&[kind; 20], from));
+        }
+        stun[3] = 4;
+        assert!(!tap.take(&stun, from));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        tap.inbox.set(tx).unwrap();
+        let dht = b"d01234567890123456789e";
+        assert!(tap.take(dht, from));
+        assert_eq!(rx.try_recv().unwrap().0.as_ref(), dht);
+        assert!(capture.0.lock().unwrap().is_empty());
+    }
+
     // A bound port, held until dropped.
     struct Held {
         port: u16,
@@ -1900,6 +2100,23 @@ mod pair_tests {
         assert_eq!(*host.reused.borrow(), [false; 6]);
     }
 
+    // Windows refuses a port held exclusively, or reserved for the
+    // protocol, as denied rather than in use: there it is given up as one
+    // in use is. Elsewhere a denied bind is returned at once.
+    #[test]
+    fn a_port_windows_denies_is_given_up_there() {
+        let host = Host::new(|n| (n < 2).then_some(io::ErrorKind::PermissionDenied));
+        let paired = host.pair(0);
+        if cfg!(windows) {
+            let (v6, v4) = paired.unwrap();
+            assert_eq!((v6.port, v4.port), (3, 3));
+        } else {
+            let error = paired.err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(host.v4_binds.get(), 1);
+        }
+    }
+
     #[test]
     fn a_pair_gives_up_after_its_last_attempt() {
         let host = Host::new(|_| Some(io::ErrorKind::AddrInUse));
@@ -1923,9 +2140,9 @@ mod pair_tests {
 
     #[test]
     fn any_other_ipv4_failure_is_returned_at_once() {
-        let host = Host::new(|_| Some(io::ErrorKind::PermissionDenied));
+        let host = Host::new(|_| Some(io::ErrorKind::AddrNotAvailable));
         let error = host.pair(0).err().unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
         assert_eq!(host.v4_binds.get(), 1);
         assert!(host.bound.borrow().is_empty());
     }

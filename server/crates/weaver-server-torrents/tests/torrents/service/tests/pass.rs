@@ -153,7 +153,8 @@ async fn a_tick_over_torrents_in_every_state_leaves_what_it_left() {
     rig.db.enable_queue_scripts_for_test(rig.dir.path());
     rig.service.open().await.unwrap();
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
 
     let base = || request(AddSource::Metainfo(Vec::new()));
@@ -343,7 +344,8 @@ async fn an_idle_tick_takes_the_lock_once_and_writes_nothing() {
     let seed = add(&rig, "seed", 3, base()).await;
     complete(&rig, seed).await;
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
     // The first ticks write what the adds left.
     rig.service.tick().await;
@@ -371,4 +373,115 @@ async fn an_idle_tick_takes_the_lock_once_and_writes_nothing() {
     );
     assert_eq!(rig.db.writes_taken(), taken);
     assert!(!changes.has_changed().unwrap());
+}
+
+// How many script events of each kind were raised.
+fn counted(events: &[(QueueEvent, Vec<EventContext>)]) -> Vec<(QueueEvent, usize)> {
+    events
+        .iter()
+        .map(|(event, raised)| (*event, raised.len()))
+        .collect()
+}
+
+// Whether `job_id` super-seeds: in its record, its session and its row.
+async fn super_seeds(rig: &Rig, job_id: JobId) -> (bool, bool, bool) {
+    let live = rig.service.inner.live.lock().await;
+    let torrent = live.get(&job_id).unwrap();
+    (
+        torrent.record.super_seeding,
+        torrent
+            .attached
+            .as_ref()
+            .is_some_and(|attached| attached.handle.super_seeding()),
+        rig.db.get_torrent(job_id).unwrap().unwrap().super_seeding,
+    )
+}
+
+// Seeds whose goal super-seeds them seed on (qBittorrent
+// `ShareLimitAction::EnableSuperSeeding`): the pass that finds the goal met
+// sets every one in one write, raises no script event and stops none; a
+// forced seed seeds past its goal and is left. A pass that finds them set
+// writes nothing and publishes nothing. One whose session turned it off, as
+// a check short of a seed does, is set again, in one write, by a pass that
+// finds its goal still met.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seeds_meeting_a_super_seed_goal_are_set_in_one_write_then_left() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    let handle = queue();
+    rig.service.publish_to(handle.clone());
+    rig.service.open().await.unwrap();
+    let goal = || AddRequest {
+        policy_override: done_then(SeedingAction::SuperSeed),
+        ..request(AddSource::Metainfo(Vec::new()))
+    };
+    let mut seeds = Vec::new();
+    for seed in 1..=5u8 {
+        seeds.push(add(&rig, &format!("seed{seed}"), seed, goal()).await);
+    }
+    let forced = add(
+        &rig,
+        "forced",
+        6,
+        AddRequest {
+            forced: true,
+            ..goal()
+        },
+    )
+    .await;
+    // The first ticks write what the adds left; none is done yet.
+    rig.service.tick().await;
+    rig.service.restored().await;
+    rig.service.tick().await;
+    rig.service.restored().await;
+    for job_id in seeds.iter().chain([&forced]) {
+        complete(&rig, *job_id).await;
+    }
+
+    let before = events(&rig.db).await;
+    let counts = *rig.service.inner.pass_counts.borrow();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let after = *rig.service.inner.pass_counts.borrow();
+    assert_eq!(
+        (after.passes - counts.passes, after.writes - counts.writes),
+        (1, 1)
+    );
+    for job_id in &seeds {
+        assert_eq!(super_seeds(&rig, *job_id).await, (true, true, true));
+        let view = rig.service.torrent(*job_id).await.unwrap();
+        assert_eq!(view.state, TorrentState::Seeding, "{job_id:?}");
+    }
+    assert_eq!(super_seeds(&rig, forced).await, (false, false, false));
+    assert_eq!(counted(&events(&rig.db).await), counted(&before));
+
+    let mut changes = handle.state().subscribe_job_changes();
+    changes.borrow_and_update();
+    let revision = rig.service.snapshot().revision();
+    let counts = *rig.service.inner.pass_counts.borrow();
+    let taken = rig.db.writes_taken();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let after = *rig.service.inner.pass_counts.borrow();
+    assert_eq!(
+        (after.passes - counts.passes, after.writes - counts.writes),
+        (1, 0)
+    );
+    assert_eq!(rig.db.writes_taken(), taken);
+    assert_eq!(rig.service.snapshot().revision(), revision);
+    assert!(!changes.has_changed().unwrap());
+
+    let checked = seeds[0];
+    {
+        let live = rig.service.inner.live.lock().await;
+        let attached = live.get(&checked).unwrap().attached.as_ref().unwrap();
+        attached.handle.set_super_seeding(false);
+    }
+    let counts = *rig.service.inner.pass_counts.borrow();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let after = *rig.service.inner.pass_counts.borrow();
+    assert_eq!(after.writes - counts.writes, 1);
+    assert_eq!(super_seeds(&rig, checked).await, (true, true, true));
+    assert_eq!(counted(&events(&rig.db).await), counted(&before));
 }

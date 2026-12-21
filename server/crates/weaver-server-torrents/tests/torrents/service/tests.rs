@@ -48,13 +48,17 @@ use weaver_server_settings::categories::CategoryConfig;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
 
+mod batch_intents;
 mod checkpoints;
 mod completion;
 mod disk_room;
 mod intake;
 mod listing;
+mod magnet;
+mod magnet_metadata;
 mod memory;
 mod moves;
+mod one_add;
 mod pass;
 mod pass_old;
 mod pass_rules;
@@ -71,6 +75,7 @@ mod settings;
 mod trackers;
 mod unpacking;
 mod views;
+mod web_seeds;
 
 const EPOCH_MS: i64 = 1_700_000_000_000;
 
@@ -226,6 +231,10 @@ fn service_over(
         torrent: TorrentConfig {
             enabled: true,
             unpack: true,
+            // A day: a stop waits for its `stopped` to reach the tracker
+            // and be answered, however slow the runner, not for a bound
+            // that gives it up before a test reads it.
+            stop_tracker_timeout_secs: 86_400,
             ..TorrentConfig::default()
         },
     };
@@ -254,7 +263,7 @@ fn request(source: AddSource) -> AddRequest {
         paused: false,
         forced: false,
         unpack: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         upload_limit: None,
         download_limit: None,
         placement: Default::default(),
@@ -583,7 +592,18 @@ async fn fetching_from(service: &TorrentService, hash: &str, port: u16) -> JobId
 // A session on loopback seeding `metainfo` from `files` under `dir`, with
 // no DHT, trackers or discovery.
 async fn seeder(dir: &std::path::Path, metainfo: &[u8], files: &[(&str, &[u8])]) -> Arc<Session> {
-    let (session, handle) = sharing(dir, metainfo, files).await;
+    seeder_under(dir, metainfo, files, None).await
+}
+
+// The same, an SSL torrent's seeder under `ssl`, listening for its peers on
+// an SSL port of its own as well.
+async fn seeder_under(
+    dir: &std::path::Path,
+    metainfo: &[u8],
+    files: &[(&str, &[u8])],
+    ssl: Option<weaver_torrent::SslIdentity>,
+) -> Arc<Session> {
+    let (session, handle) = sharing_under(dir, metainfo, files, ssl).await;
     handle.wait_until_completed().await.unwrap();
     session
 }
@@ -594,6 +614,15 @@ async fn sharing(
     dir: &std::path::Path,
     metainfo: &[u8],
     files: &[(&str, &[u8])],
+) -> (Arc<Session>, Arc<ManagedTorrent>) {
+    sharing_under(dir, metainfo, files, None).await
+}
+
+async fn sharing_under(
+    dir: &std::path::Path,
+    metainfo: &[u8],
+    files: &[(&str, &[u8])],
+    ssl: Option<weaver_torrent::SslIdentity>,
 ) -> (Arc<Session>, Arc<ManagedTorrent>) {
     use weaver_torrent::{
         AddTorrent, AddTorrentOptions, ListenerMode, ListenerOptions, SessionOptions,
@@ -616,6 +645,7 @@ async fn sharing(
                 mode: ListenerMode::TcpOnly,
                 listen_addr: "127.0.0.1:0".parse().unwrap(),
                 enable_upnp_port_forwarding: false,
+                ssl_listen_port: ssl.is_some().then_some(0),
                 ..ListenerOptions::default()
             }),
             ..SessionOptions::new(Arc::new(
@@ -631,6 +661,7 @@ async fn sharing(
             Some(AddTorrentOptions {
                 output_folder: Some(dir.to_str().unwrap().to_owned()),
                 overwrite: true,
+                ssl_identity: ssl,
                 ..AddTorrentOptions::default()
             }),
         )
@@ -931,6 +962,24 @@ async fn trackers_once(
     service.torrent(job_id).await.unwrap().trackers
 }
 
+// Once no announce of the torrent's session waits for its answer and a
+// tracker has answered one. Asked after an announce was heard, it says that
+// announce's answer is taken: a tracker is sent no `stopped` while its last
+// announce waits (see `TrackerList::stop`). A tracker on loopback
+// counts its answer once written, before the torrent has read it.
+async fn announces_answered(service: &TorrentService, job_id: JobId) {
+    trackers_once(service, job_id, |announces| {
+        announces.iter().all(|announce| !announce.in_flight)
+            && announces.iter().any(|announce| {
+                announce
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| last.result.is_ok())
+            })
+    })
+    .await;
+}
+
 // The next announce the tracker on `listener` hears, unanswered, and its
 // event.
 async fn heard_event(
@@ -1000,11 +1049,13 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         storage_dir: None,
         policy_override: None,
         unpack: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         upload_limit: None,
         download_limit: None,
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
+        i2p: false,
         save_path: None,
         content_layout: None,
         files_dir: None,
@@ -1025,6 +1076,7 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         client: None,
         torrent_route: false,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,

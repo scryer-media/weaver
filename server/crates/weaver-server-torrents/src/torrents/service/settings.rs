@@ -97,6 +97,7 @@ impl std::ops::Deref for Categories {
 /// | upload cap               | no (1)  | yes  | yes      | yes             |
 /// | unpack                   | yes     | yes  | yes      | yes             |
 /// | DHT, PEX, LSD (4)        | no      | off  | no       | yes             |
+/// | WebRTC (4)               | no      | off  | no       | yes             |
 /// | encryption               | no      | yes  | no       | the session's   |
 /// | transports (dials) (2)   | no      | yes  | no       | yes             |
 /// | route scope              | no      | yes  | yes      | the default     |
@@ -113,8 +114,8 @@ impl std::ops::Deref for Categories {
 ///
 /// (4) The global switch is the session's, as libtorrent's: off, no session
 /// runs the source. A rule can only turn a source off for its torrents, not
-/// on where the global switch has it off. A private torrent runs none of
-/// the three whatever is set.
+/// on where the global switch has it off. Private torrents never use DHT,
+/// PEX or LSD. They can use WebRTC through their own trackers.
 ///
 /// A tracker rule alone names a client, an SSL identity, whether its
 /// torrents start forced, and whether the schedule may pause them; those
@@ -168,6 +169,36 @@ pub const DHT: Field<bool> = Field {
     category: None,
     global: |settings| Leaf::Set(settings.torrent.dht),
 };
+pub const WEBRTC: Field<bool> = Field {
+    torrent: None,
+    rule: Some(|rule| Leaf::of(rule.webrtc)),
+    category: None,
+    global: |settings| Leaf::Set(settings.torrent.webrtc),
+};
+
+#[test]
+fn a_tracker_rule_can_only_turn_webrtc_off() {
+    let mut settings = TorrentSettings {
+        complete_dir: PathBuf::new(),
+        categories: Categories::default(),
+        seeding: None,
+        upload_cap: None,
+        torrent: TorrentConfig::default(),
+    };
+    for global in [false, true] {
+        settings.torrent.webrtc = global;
+        for webrtc in [None, Some(false), Some(true)] {
+            let rule = TrackerRule {
+                webrtc,
+                ..TrackerRule::default()
+            };
+            let mut options = weaver_torrent::AddTorrentOptions::default();
+            super::PeerTerms::of(&settings, Some(&rule)).apply(&mut options);
+            assert_eq!(options.disable_webrtc, !global || webrtc == Some(false));
+        }
+    }
+}
+
 pub const PEX: Field<bool> = Field {
     torrent: None,
     rule: Some(|rule| Leaf::of(rule.pex)),
@@ -447,7 +478,14 @@ impl TorrentService {
     /// whose rule now names another client goes through its session again
     /// on the tick this wakes.
     pub async fn reload_tracker_rules(&self) -> Result<(), String> {
-        self.load_rules().await?;
+        let rules = self.read_rules().await?;
+        self.apply_tracker_rules(rules).await;
+        Ok(())
+    }
+
+    /// Apply the snapshot already returned by the settings write.
+    pub async fn apply_tracker_rules(&self, saved: Vec<TrackerRule>) {
+        self.install_rules(saved);
         let rules = self.rules();
         {
             let mut live = self.inner.live.lock().await;
@@ -477,7 +515,22 @@ impl TorrentService {
         self.publish().await;
         // The tick follows what changed for each torrent's route and terms.
         self.inner.settings_changed.notify_one();
-        Ok(())
+    }
+
+    /// Apply the same rule precedence as intake to a redacted support report.
+    pub fn analysis_webrtc(&self, report: &weaver_torrent::analysis::TorrentReport) -> bool {
+        let rules = self.rules();
+        let hosts = report
+            .trackers
+            .trackers
+            .iter()
+            .filter_map(|tracker| tracker.host.as_deref());
+        let settings = self
+            .inner
+            .settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        !super::PeerTerms::of(&settings, rules.rule_for_hosts(hosts)).disable_webrtc
     }
 
     /// The tracker rule of id `id`, as the service holds it in memory.
@@ -486,16 +539,23 @@ impl TorrentService {
     }
 
     pub async fn load_rules(&self) -> Result<(), String> {
-        let rules = self
-            .db(|db| db.list_tracker_rules())
+        self.install_rules(self.read_rules().await?);
+        Ok(())
+    }
+
+    async fn read_rules(&self) -> Result<Vec<TrackerRule>, String> {
+        self.db(|db| db.list_tracker_rules())
             .await
-            .map_err(state_error)?;
+            .map_err(state_error)
+    }
+
+    fn install_rules(&self, rules: Vec<TrackerRule>) {
+        let rules = Arc::new(super::live::Rules::new(rules));
         *self
             .inner
             .rules
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(super::live::Rules::new(rules));
-        Ok(())
+            .unwrap_or_else(PoisonError::into_inner) = rules;
     }
 
     /// The torrents the schedule's pause leaves seeding, by the tracker
@@ -541,6 +601,7 @@ impl TorrentService {
             settings,
         )
         .torrent;
+        self.note_taking();
         let turned_on = enabled && !was.enabled;
         {
             let _turning = self.inner.turning.lock().await;
@@ -556,6 +617,7 @@ impl TorrentService {
                 self.turn(on).await;
             }
         }
+        self.note_taking();
         if turned_on {
             self.resume_wound_down().await;
         }
@@ -667,6 +729,7 @@ impl TorrentService {
         }
         self.inner.wind_down.send_replace(kept);
         self.inner.sessions.turn(enabled || kept.is_some()).await;
+        self.note_taking();
     }
 
     // A wind-down with nothing left running ends: torrents are off. Rung

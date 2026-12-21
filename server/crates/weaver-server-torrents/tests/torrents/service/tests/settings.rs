@@ -840,11 +840,13 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         storage_dir: None,
         policy_override: None,
         unpack: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         upload_limit: None,
         download_limit: None,
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
+        i2p: false,
         save_path: None,
         content_layout: None,
         files_dir: None,
@@ -867,6 +869,7 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         client: None,
         torrent_route: false,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,
@@ -1144,6 +1147,7 @@ fn a_torrents_route_is_its_rules_then_its_categorys_then_the_default() {
         client: None,
         torrent_route: true,
         dht: None,
+        webrtc: None,
         pex: None,
         lsd: None,
         encryption: None,
@@ -1239,6 +1243,7 @@ async fn empty_seeding_terms_inherit_the_chain() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -1309,6 +1314,82 @@ async fn empty_seeding_terms_inherit_the_chain() {
     rig.service.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_support_respects_the_attached_routes_udp_capability() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let mut settings = rig.service.settings();
+    settings.torrent.webrtc = true;
+    settings.torrent.stun_server.clear();
+    rig.service.set_settings(settings).await;
+    rig.service.inner.sessions.settled().await;
+    let job = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(announcing(
+            &plain("stream", 4),
+            "wss://tracker.invalid/announce",
+        ))))
+        .await
+        .unwrap();
+    let report = rig.service.support(job).await.unwrap();
+    assert!(report.in_session);
+    assert!(!report.webrtc);
+    rig.service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webrtc_changes_reach_running_sessions_and_match_analysis_rules() {
+    let rig = rig(set_clock());
+    unbound_leg(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("running", 4))))
+        .await
+        .unwrap();
+    let report = |host| {
+        weaver_torrent::analysis::analyze_metainfo(
+            &announcing(&plain("sample", 4), &format!("wss://{host}/announce")),
+            0,
+        )
+        .unwrap()
+    };
+    let matched = report("TRACKER.test");
+    let other = report("other.invalid");
+    // WebRTC is on by default.
+    assert!(rig.service.analysis_webrtc(&other));
+    rig.db
+        .insert_tracker_rule(
+            &TrackerRule {
+                name: "exclude".into(),
+                host_patterns: vec!["*.test".into()],
+                webrtc: Some(false),
+                ..TrackerRule::default()
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+    let mut previous = session_of(&rig.service, job).await;
+    assert!(!previous.webrtc_metrics().is_empty());
+    for (enabled, server) in [(false, ""), (true, ""), (true, "127.0.0.1:3478")] {
+        let mut settings = rig.service.settings();
+        settings.torrent.webrtc = enabled;
+        settings.torrent.stun_server = server.into();
+        rig.service.set_settings(settings).await;
+        rig.service.inner.sessions.settled().await;
+        rig.service.tick().await;
+        let current = session_of(&rig.service, job).await;
+        assert!(!Arc::ptr_eq(&previous, &current));
+        assert_eq!(!current.webrtc_metrics().is_empty(), enabled);
+        assert_eq!(rig.service.support(job).await.unwrap().webrtc, enabled);
+        assert!(!rig.service.analysis_webrtc(&matched));
+        assert_eq!(rig.service.analysis_webrtc(&other), enabled);
+        previous = current;
+    }
+    rig.service.stop().await;
+}
+
 // The encryption setting reaches the open session when it changes: the
 // next announce says it, and every connection from then on is made under
 // it, with no reopen.
@@ -1360,7 +1441,7 @@ async fn a_new_encryption_setting_reaches_the_open_session_and_its_next_announce
     started.write_all(&answer).await.unwrap();
     trackers_once(&rig.service, job_id, answered(None)).await;
     let session = session_of(&rig.service, job_id).await;
-    assert_eq!(session.encryption(), EncryptionPolicy::Prefer);
+    assert_eq!(session.encryption(), EncryptionPolicy::Allow);
 
     for (setting, policy, said) in [
         (
@@ -1369,8 +1450,13 @@ async fn a_new_encryption_setting_reaches_the_open_session_and_its_next_announce
             (true, true),
         ),
         (
-            TorrentEncryption::Prefer,
+            TorrentEncryption::Preferred,
             EncryptionPolicy::Prefer,
+            (true, false),
+        ),
+        (
+            TorrentEncryption::Allowed,
+            EncryptionPolicy::Allow,
             (true, false),
         ),
     ] {

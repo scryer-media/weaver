@@ -52,7 +52,7 @@ impl Resolver for FixedResolver {
 /// The error the announce table records for `url`, once it has one.
 async fn refusal_of(
     status: &super::TrackerStatus,
-    peers: &mut (impl futures::Stream<Item = SocketAddr> + Unpin),
+    peers: &mut (impl futures::Stream<Item = crate::peer_handle::PeerHandle> + Unpin),
     url: &Url,
 ) -> String {
     let mut rx = status.subscribe();
@@ -458,7 +458,7 @@ async fn a_tracker_both_families_route_to_is_announced_to_once_in_each() {
     let other_peer: SocketAddr = (Ipv4Addr::LOCALHOST, 0x1a42).into();
     let mut got = vec![peers.next().await.unwrap(), peers.next().await.unwrap()];
     got.sort();
-    assert_eq!(got, [the_peer(), other_peer]);
+    assert_eq!(got, [the_peer().into(), other_peer.into()]);
     let mut built = clients.built.lock().clone();
     built.sort();
     assert_eq!(built, addrs);
@@ -1467,7 +1467,7 @@ mod golden {
             heads = both_families(&listener, port, [NAMES_A_PEER, NO_PEERS]) => heads,
         };
         // The answer is taken in: the tracker is owed `stopped`.
-        assert_eq!(peers.next().await, Some(the_peer()));
+        assert_eq!(peers.next().await, Some(the_peer().into()));
         drop(peers);
         let stopped_heads = both_families(&listener, port, [NO_PEERS, NO_PEERS]).await;
         stopped.wait_idle().await;
@@ -1537,7 +1537,7 @@ mod golden {
                 [NAMES_A_PEER_AND_AN_ID, NAMES_AN_ID],
             ) => heads,
         };
-        assert_eq!(peers.next().await, Some(the_peer()));
+        assert_eq!(peers.next().await, Some(the_peer().into()));
 
         *stats.stats.lock() = private(12000, 0, true);
         stats.completed.send_replace(true);
@@ -1549,7 +1549,7 @@ mod golden {
             peers.next()
         );
         let other: SocketAddr = (Ipv4Addr::LOCALHOST, 0x1a42).into();
-        assert_eq!(peer, Some(other));
+        assert_eq!(peer, Some(other.into()));
 
         drop(peers);
         let stopped_heads = both_families(&listener, port, [NO_PEERS, NO_PEERS]).await;
@@ -1676,16 +1676,31 @@ mod golden {
             r = rx.wait_for(|a| a.iter().all(|a| a.last.is_some())) => { r.unwrap(); }
         }
         drop(peers);
+        // Every datagram up to the `stopped` announce (event 3, at bytes
+        // 80..84), as the tracker reads them, with no deadline: the
+        // `stopped` bound cannot decide what was heard.
+        let mut datagrams = Vec::new();
+        loop {
+            let datagram = heard.recv().await.expect("the tracker serves on");
+            let stopped_announce = datagram.len() >= 84 && datagram[80..84] == 3u32.to_be_bytes();
+            datagrams.push(datagram);
+            if stopped_announce {
+                break;
+            }
+        }
         stopped.wait_idle().await;
         serve.abort();
         token.cancel();
+        while let Ok(datagram) = heard.try_recv() {
+            datagrams.push(datagram);
+        }
 
         let mut connect = Vec::new();
         connect.extend_from_slice(&CONNECTION_ID_MAGIC.to_be_bytes());
         connect.extend_from_slice(&ACTION_CONNECT.to_be_bytes());
         connect.extend_from_slice(&[0; 4]); // transaction id, masked
         let mut announces = Vec::new();
-        while let Ok(mut datagram) = heard.try_recv() {
+        for mut datagram in datagrams {
             datagram[12..16].fill(0);
             if datagram.len() == 16 {
                 assert_eq!(datagram, connect);

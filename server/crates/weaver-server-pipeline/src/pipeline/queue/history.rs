@@ -335,17 +335,12 @@ impl Queue {
                     let bytes = bytes.ok_or_else(|| {
                         SchedulerError::InvalidInput("persisted NZB is missing".into())
                     })?;
+                    db.nzb_parsed();
                     let nzb =
                         crate::ingest::parse_persisted_nzb_bytes(&bytes).map_err(|error| {
                             SchedulerError::InvalidInput(format!("invalid persisted NZB: {error}"))
                         })?;
-                    let mut metadata: Vec<(String, String)> = row
-                        .metadata
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(|error| SchedulerError::Internal(error.to_string()))?
-                        .unwrap_or_default();
+                    let mut metadata: Vec<(String, String)> = row.metadata.to_vec();
                     use crate::history::attributes::{
                         EXISTING_DIR_ATTRIBUTE_KEY, FAILED_FOR_MEMORY_ATTRIBUTE_KEY,
                         NO_MEMORY_LIMIT_ATTRIBUTE_KEY,
@@ -409,14 +404,7 @@ impl Queue {
                 false,
             );
             self.write_intent(|inner| {
-                let history = self
-                    .history()
-                    .iter()
-                    .filter(|job| job.job_id != id)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into();
-                self.replace_history(inner, history);
+                self.remove_history(inner, |job_id| job_id == id);
                 let mut row = super::JobRow::new(info);
                 row.admission = Some(prepared);
                 inner.push_job(row);
@@ -471,11 +459,7 @@ impl Queue {
                 return Err(SchedulerError::JobNotFound(id));
             }
             self.write(|inner| {
-                let mut history = self.history().to_vec();
-                if let Some(job) = history.iter_mut().find(|job| job.job_id == id) {
-                    super::intents::apply_update(job, &update);
-                }
-                self.replace_history(inner, history.into());
+                self.edit_history(inner, id, |job| super::intents::apply_update(job, &update));
                 Change::changed(())
             });
             Ok(())
@@ -946,6 +930,7 @@ impl Queue {
         self: Arc<Self>,
         ids: BTreeSet<JobId>,
         delete_files: bool,
+        duplicate_identity: weaver_server_history::history::async_ops::DuplicateIdentityOnDelete,
     ) -> Result<HistoryDeleteBatchOutcome, SchedulerError> {
         let mut resources = self
             .resources
@@ -996,17 +981,11 @@ impl Queue {
                 &resources.staging_roots().await,
                 accepted,
                 delete_files,
+                duplicate_identity,
             )
             .await;
             self.write(|inner| {
-                let history = self
-                    .history()
-                    .iter()
-                    .filter(|job| !removed.contains(&job.job_id))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .into();
-                self.replace_history(inner, history);
+                self.remove_history(inner, |job_id| removed.contains(&job_id));
                 for id in &removed {
                     inner.sweep_warned.remove(id);
                 }

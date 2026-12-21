@@ -17,6 +17,7 @@ pub(crate) async fn wait_for_shutdown() {
         tokio::select! {
             _ = ctrl_c => {},
             _ = sigterm.recv() => {},
+            () = crate::android_host::host_closed() => {},
         }
     }
     #[cfg(not(unix))]

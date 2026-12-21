@@ -440,7 +440,9 @@ async fn terminal_post_processing_context_carries_the_submission_url() {
         &[("payload.bin".into(), payload.len() as u32)],
     );
     let url = "http://fixture.invalid/by-url.nzb";
-    spec.metadata.push((SOURCE_URL_KEY.into(), url.into()));
+    weaver_server_base::ingest::metadata::edit_shared(&mut spec.metadata, |list| {
+        list.push((SOURCE_URL_KEY.into(), url.into()))
+    });
     let nzb = format!(
         r#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file poster="fixture" date="0" subject="&quot;payload.bin&quot;"><groups><group>alt.binaries.test</group></groups><segments><segment bytes="{}" number="1">segment-0@example.com</segment></segments></file></nzb>"#,
         payload.len()
@@ -463,6 +465,7 @@ async fn terminal_post_processing_context_carries_the_submission_url() {
             delivered: None,
             left_behind: Vec::new(),
             source: None,
+            recovery_named: None,
         },
     )
     .unwrap();
@@ -814,6 +817,7 @@ async fn restart_part_way_through_a_failed_jobs_scripts_resumes_them_with_its_fa
             delivered: None,
             left_behind: Vec::new(),
             source: None,
+            recovery_named: None,
         }
     );
     let before = status_env(&terminal_context(&pipeline, job_id, &facts).unwrap());

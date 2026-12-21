@@ -155,7 +155,18 @@ impl BlockingSocket {
     }
     pub(crate) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
-            Self::Tcp(tcp) => tcp.set_read_timeout(timeout),
+            Self::Tcp(tcp) => match tcp.set_read_timeout(timeout) {
+                // macOS takes no timeout on a socket its peer reset. No read
+                // of one waits, and what had arrived can still be read.
+                Err(error)
+                    if cfg!(target_vendor = "apple")
+                        && error.kind() == io::ErrorKind::InvalidInput
+                        && error.raw_os_error().is_some() =>
+                {
+                    Ok(())
+                }
+                set => set,
+            },
             Self::Tunnel { read_timeout, .. } => {
                 read_timeout.set(timeout);
                 Ok(())

@@ -533,11 +533,13 @@ fn stored_torrents(db: &Database, count: u64) {
             unpack_over: false,
             unpack_end: None,
             download_ends: 0,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             upload_limit: job_id.is_multiple_of(7).then_some(4096),
             download_limit: None,
             sequential: false,
             first_last_piece_first: false,
+            super_seeding: false,
+            i2p: false,
             save_path: None,
             content_layout: None,
             files_dir: None,
@@ -640,6 +642,7 @@ async fn actions_on_many_torrents_are_one_unit_each() {
         dir,
         db,
         Some(many.clone()),
+        None,
         RuntimeSecurityConfig::default(),
         scheduler(),
         Api::LATEST,
@@ -649,6 +652,7 @@ async fn actions_on_many_torrents_are_one_unit_each() {
         ("setForceStart", "value=true"),
         ("toggleSequentialDownload", ""),
         ("toggleFirstLastPiecePrio", ""),
+        ("setSuperSeeding", "value=true"),
         ("setUploadLimit", "limit=1024"),
         ("setDownloadLimit", "limit=2048"),
         (
@@ -687,6 +691,7 @@ async fn actions_on_many_torrents_are_one_unit_each() {
                         .set_first_last_piece_first(job_id, !view.first_last_piece_first)
                         .await
                 }
+                "setSuperSeeding" => alone.set_super_seeding(job_id, true).await,
                 "setUploadLimit" => alone.set_rate_limits(job_id, Some(Some(1024)), None).await,
                 "setDownloadLimit" => alone.set_rate_limits(job_id, None, Some(Some(2048))).await,
                 // The goals the request names, as the facade reads them.
@@ -755,6 +760,7 @@ async fn edits_and_removals_of_many_torrents_are_one_unit_each() {
         dir,
         db,
         Some(many.clone()),
+        None,
         RuntimeSecurityConfig::default(),
         scheduler(),
         Api::LATEST,
@@ -923,6 +929,7 @@ async fn torrents_info_polls_build_no_view_and_read_nothing() {
         dir,
         db,
         Some(torrents.clone()),
+        None,
         RuntimeSecurityConfig::default(),
         scheduler(),
         Api::LATEST,

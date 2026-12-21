@@ -45,7 +45,7 @@ pub fn index_and_payload_spec(par3: bool) -> JobSpec {
             password: None,
             total_bytes: (index.len() + payload.len()) as u64,
             category: None,
-            metadata: vec![],
+            metadata: Default::default(),
             files: vec![
                 FileSpec {
                     filename: if par3 {
@@ -122,6 +122,7 @@ fn unclean_batch_result(job_id: JobId, segment_number: u32) -> DownloadResult {
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: false,
+        place: None,
     }
 }
 
@@ -156,6 +157,7 @@ impl DispatchFixture {
                 retry_count: 0,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: true,
+                place: None,
             })
             .await;
     }
@@ -183,6 +185,7 @@ impl DispatchFixture {
                 retry_count,
                 exclude_servers,
                 release_connection_slot,
+                place: None,
             })
             .await;
     }
@@ -223,6 +226,7 @@ impl DispatchFixture {
                         completion_critical: false,
                         exclude_servers: weaver_nntp::ServerSet::EMPTY,
                         avoid_server: None,
+                        place: None,
                     },
                 )]),
                 outstanding_bytes: 128,
@@ -249,6 +253,7 @@ impl DispatchFixture {
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: true,
+            place: None,
         })
     }
 
@@ -318,7 +323,7 @@ impl DispatchFixture {
 
     pub fn set_job_intent(&self, id: JobId, paused: Option<bool>, cancelled: bool) {
         self.0.shared_state.queue.write(|inner| {
-            let row = inner.jobs.iter_mut().find(|row| row.id == id).unwrap();
+            let mut row = inner.job_mut(id).unwrap();
             row.intents.paused = paused;
             row.intents.cancelled =
                 cancelled.then_some(crate::jobs::handle::CancellationOrigin::User);

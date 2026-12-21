@@ -3244,3 +3244,28 @@ test("a daemon that recorded no script run says so and offers nothing to add", a
     await page.close();
   }
 });
+
+test("on a phone, an action in a job's actions sheet runs as the sheet closes", async () => {
+  const page = await open("?scripts");
+  try {
+    await page.setViewportSize({ width: 412, height: 892 });
+    const card = page
+      .getByTestId("pp-job-enabled")
+      .first()
+      .locator("xpath=ancestor::div[contains(@class,'min-h-[60px]')][1]");
+    await card.getByRole("button", { name: "More actions" }).click();
+    await page.getByTestId("pp-job-delete").click();
+    const confirm = page.getByTestId("dialog-pp-job-delete");
+    await confirm.waitFor();
+    assert.equal(await page.getByTestId("pp-job-move-up").count(), 0);
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await confirm.waitFor({ state: "detached" });
+
+    await card.getByRole("button", { name: "More actions" }).click();
+    await page.getByTestId("pp-job-test").click();
+    await page.getByRole("dialog").waitFor();
+    assert.equal(await page.getByTestId("pp-job-move-up").count(), 0);
+  } finally {
+    await page.close();
+  }
+});

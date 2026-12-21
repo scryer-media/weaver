@@ -78,6 +78,8 @@ pub struct ServerRuntime {
     pub restart: weaver_server_core::runtime::restart::RestartController,
     // The torrent client, when this server runs one.
     pub torrents: Option<weaver_server_core::torrents::service::TorrentService>,
+    // The torrent creation service, when this server runs one.
+    pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
     // Whether this run has torrents at all, as `serve` read it once. Without
     // them the qBittorrent facade is not mounted.
     pub torrent_availability: weaver_server_core::torrents::TorrentAvailability,
@@ -309,6 +311,9 @@ pub async fn run_server(
     let app = routes::with_response_hardening(app);
 
     let addr = listener.local_addr()?;
+    // Tell the Android app when this process owns the listening socket.
+    #[cfg(target_os = "android")]
+    crate::android_host::ready(addr);
     // The version is on the start line so each run's span of the log, rotated
     // files included, says which build wrote it.
     info!(

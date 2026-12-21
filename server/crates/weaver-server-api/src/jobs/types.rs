@@ -701,12 +701,17 @@ pub struct QueueBatchTarget {
 
 /// One job a batch did not change, and why: `NOT_FOUND` for an id the queue
 /// does not hold, `CONFLICT` for a job that refuses the change now,
-/// `INTERNAL` otherwise.
+/// `INVALID_INPUT` for a change past a job's attribute bounds, `INTERNAL`
+/// otherwise.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
 pub struct QueueBatchRefusal {
     pub id: u64,
     pub code: String,
     pub message: String,
+    /// The bound an `INVALID_INPUT` refusal names, as the error extension
+    /// `reason` names it: `ATTRIBUTE_COUNT`, `ATTRIBUTE_KEY_BYTES` or
+    /// `ATTRIBUTE_BYTES`. Null for any other refusal.
+    pub reason: Option<String>,
 }
 
 /// What a batch did: how many jobs it named, how many took the change, and
@@ -1262,6 +1267,10 @@ pub struct StagedNzbUploadResult {
     pub total_files: Option<u32>,
     pub total_bytes: Option<u64>,
     pub error: Option<String>,
+    /// For a zip, tar or 7z upload, each NZB it holds, staged on its own.
+    /// The archive itself is not staged and has no id. Empty for any other
+    /// upload.
+    pub members: Vec<StagedNzbUploadResult>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, InputObject, Default)]
@@ -1683,25 +1692,70 @@ pub fn normalize_priority_value(value: &str) -> std::result::Result<String, Stri
     ))
 }
 
+// Why a submission's attributes were refused: a key or value refused as it
+// stands, or the list past one of the attribute bounds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmitMetadataError {
+    Refused(String),
+    Limit(weaver_server_core::history::attributes::AttributeLimit),
+}
+
+impl std::fmt::Display for SubmitMetadataError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(message) => f.write_str(message),
+            Self::Limit(limit) => write!(f, "{limit}"),
+        }
+    }
+}
+
+impl SubmitMetadataError {
+    // `INVALID_INPUT`; a bound also says which in `reason`.
+    pub fn into_graphql(self) -> async_graphql::Error {
+        match self {
+            Self::Refused(message) => crate::auth::graphql_error("INVALID_INPUT", message),
+            Self::Limit(limit) => attribute_limit_error(limit),
+        }
+    }
+}
+
+// A list of attributes past a bound: `INVALID_INPUT`, with the bound in
+// `reason`.
+pub fn attribute_limit_error(
+    limit: weaver_server_core::history::attributes::AttributeLimit,
+) -> async_graphql::Error {
+    use async_graphql::ErrorExtensions;
+    crate::auth::graphql_error("INVALID_INPUT", limit.to_string())
+        .extend_with(|_, extensions| extensions.set("reason", limit.reason()))
+}
+
 pub fn submit_metadata(
     attributes: Option<Vec<AttributeInput>>,
     client_request_id: Option<String>,
-) -> std::result::Result<Vec<(String, String)>, String> {
+) -> std::result::Result<Vec<(String, String)>, SubmitMetadataError> {
     let mut metadata: Vec<(String, String)> = Vec::new();
     for entry in attributes.unwrap_or_default() {
         if !is_public_history_attribute_key(&entry.key) {
-            return Err("reserved attribute key".to_string());
+            return Err(SubmitMetadataError::Refused(
+                "reserved attribute key".to_string(),
+            ));
         }
         if entry.key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY) {
             metadata.retain(|(key, _)| !key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY));
             metadata.push((
                 PRIORITY_ATTRIBUTE_KEY.to_string(),
-                normalize_priority_value(&entry.value)?,
+                normalize_priority_value(&entry.value).map_err(SubmitMetadataError::Refused)?,
             ));
         } else {
             metadata.push((entry.key, entry.value));
         }
     }
+    weaver_server_core::history::attributes::check_attribute_bounds(
+        metadata
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+    .map_err(SubmitMetadataError::Limit)?;
     if let Some(client_request_id) = client_request_id.filter(|value| !value.trim().is_empty()) {
         metadata.push((
             CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),

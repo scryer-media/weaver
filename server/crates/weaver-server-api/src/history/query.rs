@@ -59,61 +59,7 @@ impl HistoryQuery {
             .map_err(|message| graphql_error("CURSOR_INVALID", message))?;
         let db = ctx.data::<Database>()?.clone();
         let live_jobs = live_job_ids(ctx.data::<SchedulerHandle>()?);
-        let first = first
-            .unwrap_or(HISTORY_ITEMS_DEFAULT_FIRST)
-            .min(HISTORY_ITEMS_MAX_FIRST);
-        let plan = history_query_plan(filter.as_ref(), Some(first), Some(offset));
-        let HistoryQueryPlan::Query(mut history_filter) = plan else {
-            return Ok(Vec::new());
-        };
-        let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
-        let want_duplicates = ctx.look_ahead().field("duplicateSummary").exists();
-        let items = spawn_blocking_with(
-            move || {
-                // Live rows are left out in SQL, before the page is cut, so a page
-                // comes back full and the cursor's offset counts only rows that are
-                // history.
-                let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
-                if !live_in_history.is_empty() {
-                    let mut ids: Vec<u64> = live_in_history.into_iter().collect();
-                    ids.sort_unstable();
-                    history_filter.item_ids_not_in = Some(ids);
-                }
-                let rows = db.list_job_history(&history_filter)?;
-                let delete_states = if want_delete_states {
-                    load_history_delete_states(&db, rows.iter().map(|row| row.job_id))?
-                } else {
-                    HashMap::new()
-                };
-                let duplicate_summaries = if want_duplicates {
-                    load_duplicate_summaries_chunked(
-                        &db,
-                        rows.iter()
-                            .map(|row| weaver_server_core::jobs::ids::JobId(row.job_id)),
-                    )?
-                } else {
-                    Default::default()
-                };
-                Ok::<_, weaver_server_core::StateError>(
-                    rows.into_iter()
-                        .map(|row| {
-                            let delete_state = delete_states
-                                .get(&row.job_id)
-                                .cloned()
-                                .map(history_delete_row_state_from_core);
-                            let mut item = history_item_from_row(&row, delete_state);
-                            item.duplicate_summary = duplicate_summaries
-                                .get(&weaver_server_core::jobs::ids::JobId(row.job_id))
-                                .map(crate::jobs::types::DuplicateSummaryInfo::from_summary);
-                            item
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            },
-            state_error,
-        )
-        .await?;
-        Ok(items)
+        load_history_items(ctx, db, live_jobs, filter.as_ref(), first, offset).await
     }
     /// Server-backed history table page with search, counts, sorting, and pagination.
     #[graphql(guard = "ReadGuard")]
@@ -317,6 +263,76 @@ impl HistoryQuery {
             .filter_map(crate::history::types::job_event_from_record)
             .collect())
     }
+}
+
+// One page of `historyItems`: `first` rows (the default page when none is
+// named, never more than the largest) from `offset`, in the history order,
+// with the scheduler's live jobs left out in SQL before the page is cut. The
+// history delete mutations answer with this page at its defaults.
+pub(crate) async fn load_history_items(
+    ctx: &Context<'_>,
+    db: Database,
+    live_jobs: HashSet<u64>,
+    filter: Option<&QueueFilterInput>,
+    first: Option<u32>,
+    offset: usize,
+) -> Result<Vec<HistoryItem>> {
+    let first = first
+        .unwrap_or(HISTORY_ITEMS_DEFAULT_FIRST)
+        .min(HISTORY_ITEMS_MAX_FIRST);
+    let plan = history_query_plan(filter, Some(first), Some(offset));
+    let HistoryQueryPlan::Query(mut history_filter) = plan else {
+        return Ok(Vec::new());
+    };
+    let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
+    let want_duplicates = ctx.look_ahead().field("duplicateSummary").exists();
+    history_filter.attributes =
+        crate::history::types::history_items_read_attributes(&ctx.look_ahead());
+    spawn_blocking_with(
+        move || {
+            // Live rows are left out in SQL, before the page is cut, so a page
+            // comes back full and the cursor's offset counts only rows that are
+            // history.
+            let live_in_history = live_jobs_in_history(&db, &live_jobs)?;
+            if !live_in_history.is_empty() {
+                let mut ids: Vec<u64> = live_in_history.into_iter().collect();
+                ids.sort_unstable();
+                history_filter.item_ids_not_in = Some(ids);
+            }
+            let rows = db.list_job_history(&history_filter)?;
+            let delete_states = if want_delete_states {
+                load_history_delete_states(&db, rows.iter().map(|row| row.job_id))?
+            } else {
+                HashMap::new()
+            };
+            let duplicate_summaries = if want_duplicates {
+                load_duplicate_summaries_chunked(
+                    &db,
+                    rows.iter()
+                        .map(|row| weaver_server_core::jobs::ids::JobId(row.job_id)),
+                )?
+            } else {
+                Default::default()
+            };
+            Ok::<_, weaver_server_core::StateError>(
+                rows.into_iter()
+                    .map(|row| {
+                        let delete_state = delete_states
+                            .get(&row.job_id)
+                            .cloned()
+                            .map(history_delete_row_state_from_core);
+                        let mut item = history_item_from_row(&row, delete_state);
+                        item.duplicate_summary = duplicate_summaries
+                            .get(&weaver_server_core::jobs::ids::JobId(row.job_id))
+                            .map(crate::jobs::types::DuplicateSummaryInfo::from_summary);
+                        item
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        },
+        state_error,
+    )
+    .await
 }
 
 // Host label per configured server id, for naming a job's contributing servers
@@ -533,6 +549,7 @@ struct HistoryPageFields {
     protocol_counts: bool,
     delete_operation: bool,
     duplicate_summary: bool,
+    attributes: bool,
 }
 
 impl HistoryPageFields {
@@ -544,6 +561,7 @@ impl HistoryPageFields {
         protocol_counts: true,
         delete_operation: true,
         duplicate_summary: true,
+        attributes: true,
     };
 
     fn selected(ctx: &Context<'_>) -> Self {
@@ -556,6 +574,7 @@ impl HistoryPageFields {
             protocol_counts: page.field("protocolCounts").exists(),
             delete_operation: items.field("deleteOperation").exists(),
             duplicate_summary: items.field("duplicateSummary").exists(),
+            attributes: crate::history::types::history_items_read_attributes(&items),
         }
     }
 }
@@ -596,7 +615,10 @@ fn build_history_page_rust(
     live_in_history: &HashSet<u64>,
     input: HistoryPageInput,
 ) -> Result<HistoryPage, weaver_server_core::StateError> {
-    let mut rows = db.list_job_history(&weaver_server_core::HistoryFilter::default())?;
+    let mut rows = db.list_job_history(&weaver_server_core::HistoryFilter {
+        attributes: true,
+        ..Default::default()
+    })?;
     if let Some(tag) = input.tag.as_deref() {
         let tags = db.tag_snapshot()?;
         rows.retain(|row| tags.passes(weaver_server_core::jobs::ids::JobId(row.job_id), tag));
@@ -833,6 +855,7 @@ fn build_history_page_sql(
     };
 
     items_filter.order = plan.order;
+    items_filter.attributes = fields.attributes;
     items_filter.limit = Some(plan.page_size as u32);
     items_filter.offset =
         Some(u32::try_from(plan.page_index.saturating_mul(plan.page_size)).unwrap_or(u32::MAX));
@@ -865,6 +888,7 @@ pub(crate) fn live_job_ids(handle: &SchedulerHandle) -> HashSet<u64> {
 }
 
 // Drop the history rows whose job is still live (see [`live_job_ids`]).
+#[cfg(test)]
 pub(crate) fn exclude_live_rows(
     rows: Vec<JobHistoryRow>,
     live_jobs: &HashSet<u64>,
@@ -1283,11 +1307,7 @@ fn history_state_key(state: QueueItemState) -> &'static str {
 }
 
 pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
-    let metadata = row
-        .metadata
-        .as_deref()
-        .and_then(|value| serde_json::from_str::<Vec<(String, String)>>(value).ok())
-        .unwrap_or_default();
+    let metadata = std::sync::Arc::clone(&row.metadata);
     let error = row.error_message.clone();
     let status = weaver_server_core::job_status_from_persisted_str(
         &row.status,
@@ -1378,7 +1398,7 @@ mod tests {
             nzb_path: None,
             created_at: completed_at - 10,
             completed_at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         }
@@ -1397,8 +1417,9 @@ mod tests {
             history_row(6, "complete", 1_500),
             history_row(7, "failed", 1_600),
         ];
+        // As stored: no writer uses `paused`.
         for row in &rows {
-            db.insert_job_history(row).unwrap();
+            db.insert_stored_job_history(row).unwrap();
         }
     }
 
@@ -1473,7 +1494,7 @@ mod tests {
             history_row(3, "complete", 1_200),
             history_row(4, "paused", 1_300),
         ] {
-            db.insert_job_history(&row).unwrap();
+            db.insert_stored_job_history(&row).unwrap();
         }
         let mut input = page_input(0, 25, None);
         input.completed_since_epoch_sec = Some(1_100);
@@ -1682,6 +1703,7 @@ mod tests {
             protocol_counts: false,
             delete_operation: false,
             duplicate_summary: false,
+            attributes: false,
         };
         for status in [
             HistoryStatusFilter::All,
@@ -1857,28 +1879,24 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let mut original = history_row(1, "complete", 1_000);
         original.name = "The Movie".to_string();
-        original.metadata = Some(
-            serde_json::to_string(&vec![(
-                "weaver.original_title".to_string(),
-                "Zeta.The.Movie.2024.2160p.WEB".to_string(),
-            )])
-            .unwrap(),
-        );
+        original.metadata = [(
+            "weaver.original_title".to_string(),
+            "Zeta.The.Movie.2024.2160p.WEB".to_string(),
+        )]
+        .into();
         let mut renamed = history_row(2, "complete", 1_000);
         renamed.name = "Zz Renamed".to_string();
-        renamed.metadata = Some(
-            serde_json::to_string(&vec![
-                (
-                    "weaver.original_title".to_string(),
-                    "Before.Rename.1080p".to_string(),
-                ),
-                (
-                    "weaver.renamed_title".to_string(),
-                    "Beta.Renamed".to_string(),
-                ),
-            ])
-            .unwrap(),
-        );
+        renamed.metadata = [
+            (
+                "weaver.original_title".to_string(),
+                "Before.Rename.1080p".to_string(),
+            ),
+            (
+                "weaver.renamed_title".to_string(),
+                "Beta.Renamed".to_string(),
+            ),
+        ]
+        .into();
         let mut plain = history_row(3, "complete", 1_000);
         plain.name = "Alpha.Plain.720p".to_string();
         for row in [&original, &renamed, &plain] {
@@ -2004,42 +2022,33 @@ mod tests {
             row.total_bytes = 1_000 * (job_id % 9);
             row.health = 100 * (job_id % 4) as u32;
             if job_id.is_multiple_of(13) {
-                row.metadata = Some(
-                    serde_json::to_string(&vec![(
-                        "title".to_string(),
-                        format!("Gâteau Spécial {job_id}"),
-                    )])
-                    .unwrap(),
-                );
+                row.metadata = [("title".to_string(), format!("Gâteau Spécial {job_id}"))].into();
             } else if job_id.is_multiple_of(7) {
                 // The stored name is the shortened title; the full release
                 // name the page sorts and searches by is the original title.
-                row.metadata = Some(
-                    serde_json::to_string(&vec![(
-                        "weaver.original_title".to_string(),
-                        format!("Zz.Original.Search.Me.{job_id}.2160p"),
-                    )])
-                    .unwrap(),
-                );
+                row.metadata = [(
+                    "weaver.original_title".to_string(),
+                    format!("Zz.Original.Search.Me.{job_id}.2160p"),
+                )]
+                .into();
             } else if job_id.is_multiple_of(11) {
-                row.metadata = Some(
-                    serde_json::to_string(&vec![
-                        (
-                            "weaver.original_title".to_string(),
-                            format!("Aa.Before.Rename.{job_id}"),
-                        ),
-                        (
-                            "weaver.renamed_title".to_string(),
-                            format!("Mm.Renamed.{job_id}"),
-                        ),
-                    ])
-                    .unwrap(),
-                );
+                row.metadata = [
+                    (
+                        "weaver.original_title".to_string(),
+                        format!("Aa.Before.Rename.{job_id}"),
+                    ),
+                    (
+                        "weaver.renamed_title".to_string(),
+                        format!("Mm.Renamed.{job_id}"),
+                    ),
+                ]
+                .into();
             }
             rows.push(row);
         }
+        // As stored: no writer uses `paused`.
         for row in &rows {
-            db.insert_job_history(row).unwrap();
+            db.insert_stored_job_history(row).unwrap();
         }
     }
 
@@ -2116,8 +2125,11 @@ mod tests {
         let mut matched = 0;
         for live in &lives {
             let rows = exclude_live_rows(
-                db.list_job_history(&weaver_server_core::HistoryFilter::default())
-                    .unwrap(),
+                db.list_job_history(&weaver_server_core::HistoryFilter {
+                    attributes: true,
+                    ..Default::default()
+                })
+                .unwrap(),
                 live,
             );
             for search in searches {

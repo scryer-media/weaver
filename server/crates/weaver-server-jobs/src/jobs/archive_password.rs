@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+#[cfg(any(test, feature = "test-support"))]
 use super::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::encryption::encrypt_value;
 use weaver_server_db::persistence::sql_runtime::SqlRuntime;
 
-// The metadata of every job, queued or in history, that holds the password
-// an archive opened with. Each predicate is the one a partial index of
-// migration 90 is built on, so the read walks only those jobs, not the whole
-// queue and history.
-pub const VALIDATED_ARCHIVE_PASSWORD_METADATA_SQL: &str = "SELECT metadata FROM active_jobs WHERE metadata LIKE '%validated_archive_password%' UNION ALL SELECT metadata FROM job_history WHERE metadata LIKE '%validated_archive_password%'";
+// The sealed password an archive opened with, of every queued job that
+// holds one: the key's index on the attribute rows walks only those rows.
+pub const VALIDATED_ARCHIVE_PASSWORD_ACTIVE_SQL: &str =
+    "SELECT value FROM job_attributes WHERE key = '__weaver_validated_archive_password'";
+
+// The same of every job in history. The predicate is the one a partial
+// index on the history attribute rows is built on, so the read walks only
+// those rows, not the whole of history.
+pub const VALIDATED_ARCHIVE_PASSWORD_HISTORY_SQL: &str =
+    "SELECT value FROM job_history_attributes WHERE key = '__weaver_validated_archive_password'";
 
 pub trait JobsArchivePasswordInternalQueries {
     fn validated_archive_password_ciphertexts(&self) -> Result<Vec<String>, StateError>;
@@ -24,20 +30,14 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
     fn validated_archive_password_ciphertexts(&self) -> Result<Vec<String>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
-            let rows = SqlRuntime::fetch_all(
-                datastore.read_exec(),
-                VALIDATED_ARCHIVE_PASSWORD_METADATA_SQL,
-                &[],
-            )
-            .await?;
             let mut values = Vec::new();
-            for row in rows {
-                values.extend(
-                    super::attributes::parse_history_metadata(row.opt_text("metadata")?.as_deref())
-                        .into_iter()
-                        .filter(|(key, _)| key == VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY)
-                        .map(|(_, value)| value),
-                );
+            for sql in [
+                VALIDATED_ARCHIVE_PASSWORD_ACTIVE_SQL,
+                VALIDATED_ARCHIVE_PASSWORD_HISTORY_SQL,
+            ] {
+                for row in SqlRuntime::fetch_all(datastore.read_exec(), sql, &[]).await? {
+                    values.push(row.text("value")?);
+                }
             }
             Ok(values)
         })
@@ -63,24 +63,39 @@ impl JobsArchivePasswordInternalQueries for SqlDatabase {
         let job_id =
             i64::try_from(job_id).map_err(|_| StateError::Conflict("invalid job id".into()))?;
         let sealed = self.run_sql_blocking_read(async move {
-            for table in ["active_jobs", "job_history"] {
-                if let Some(row) = SqlRuntime::fetch_optional(
-                    datastore.read_exec(),
-                    &format!("SELECT metadata FROM {table} WHERE job_id = {{}}"),
-                    &[SqlArg::I64(job_id)],
+            if SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT 1 AS found FROM active_jobs WHERE job_id = {}",
+                &[SqlArg::I64(job_id)],
+            )
+            .await?
+            .is_some()
+            {
+                let stored = super::attribute_store::load_one(
+                    weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
+                        &datastore,
+                    ),
+                    job_id,
                 )
-                .await?
-                {
-                    let metadata = super::attributes::parse_history_metadata(
-                        row.opt_text("metadata")?.as_deref(),
-                    );
-                    return Ok(metadata
-                        .into_iter()
-                        .find(|(key, _)| key == VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY)
-                        .map(|(_, value)| value));
-                }
+                .await?;
+                return Ok(stored
+                    .rows
+                    .into_iter()
+                    .find(|(_, key, _)| key == VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY)
+                    .map(|(_, _, value)| value));
             }
-            Ok(None)
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT value FROM job_history_attributes
+                  WHERE job_id = {} AND key = {} ORDER BY position LIMIT 1",
+                &[
+                    SqlArg::I64(job_id),
+                    SqlArg::Text(VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY.to_string()),
+                ],
+            )
+            .await?
+            .map(|row| row.text("value"))
+            .transpose()
         })?;
         sealed
             .map(|sealed| {

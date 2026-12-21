@@ -363,6 +363,10 @@ impl GraphJob {
                 // A commit held while this read waits for the checkpoint
                 // taken after it, which commits once nothing reads.
                 self.settle_worked(effects)?;
+                // A restored set learns its sets again from what it reads
+                // back: its hashing is asked as each piece is heard.
+                self.refresh_set_hashing(node);
+                self.refresh_hashing();
                 self.step_runs(Vec::new(), limit)?;
                 // The end of one rewalk lends the next, as the job's install
                 // lent the first, whether or not the job may run.
@@ -624,6 +628,7 @@ impl GraphJob {
         // came to is applied and the next repair goes out.
         self.end_repair_reads();
         let tailed = tailed?;
+        self.refresh_hashing();
         // The return is applied a slice at a time, from its staged output
         // read back off the loop (`Loans::apply`): its tail runs as the
         // reader is done (`Heard::RepairRead`).

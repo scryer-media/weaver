@@ -116,6 +116,33 @@ const MSGID_HASH_REQUEST: MsgId = 21;
 const MSGID_HASHES: MsgId = 22;
 const MSGID_HASH_REJECT: MsgId = 23;
 
+/// Whether the frame at the front of `first` then `second` is one a
+/// connection held through its torrent's files check keeps for the run:
+/// every message the run acts on, all but a keepalive and a Piece, as
+/// nothing was asked of the peer.
+pub(crate) fn kept_while_checking(first: &[u8], second: &[u8]) -> bool {
+    let mut header = first.iter().chain(second).copied();
+    let len: [u8; INTEGER_LEN] = std::array::from_fn(|_| header.next().unwrap_or(0));
+    u32::from_be_bytes(len) != 0 && header.next().is_some_and(|id| id != MSGID_PIECE)
+}
+
+/// Whether the frame at the front of `first` then `second` is one a
+/// connection keeps for the handler it is handed over to: one that tells
+/// what the peer has and wants of us, or an extended handshake.
+pub(crate) fn kept_for_hand_over(first: &[u8], second: &[u8]) -> bool {
+    let mut header = first.iter().chain(second).skip(4);
+    match header.next().copied() {
+        Some(
+            MSGID_CHOKE | MSGID_UNCHOKE | MSGID_INTERESTED | MSGID_NOT_INTERESTED | MSGID_HAVE
+            | MSGID_BITFIELD | MSGID_SUGGEST | MSGID_HAVE_ALL | MSGID_HAVE_NONE
+            | MSGID_ALLOWED_FAST,
+        ) => true,
+        // The extended handshake is extended message 0 (BEP 10).
+        Some(MSGID_EXTENDED) => header.next() == Some(&0),
+        _ => false,
+    }
+}
+
 // pieces root, base, index, length, proof layers.
 const HASH_REQUEST_LEN: usize = 32 + INTEGER_LEN * 4;
 
@@ -532,6 +559,8 @@ pub enum SerializeError {
     NeedUploadOnly,
     #[error("the peer takes no lt_donthave")]
     NeedDontHave,
+    #[error("the peer takes no i2p_pex")]
+    NeedI2pPex,
     #[error("the frame is longer than its length prefix can state")]
     FrameTooLong,
 }
@@ -547,6 +576,7 @@ impl SerializeError {
                 | Self::NeedHolepunch
                 | Self::NeedUploadOnly
                 | Self::NeedDontHave
+                | Self::NeedI2pPex
         )
     }
 }
@@ -875,7 +905,7 @@ impl Message<'_> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handshake {
     pub reserved: u64,
     pub info_hash: Id20,

@@ -18,7 +18,6 @@ use crate::torrents::admission::Refusal;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError, Weak};
 
 // A snapshot of the download queue's end from the last pass, extended by
@@ -130,25 +129,11 @@ impl TorrentService {
 
     /// Resume a paused torrent, or one its seeding goal stopped.
     pub async fn resume(&self, job_id: JobId) -> Result<(), ActionError> {
-        // A resume is the go-ahead to restore a torrent that crashed the
-        // daemon. Its marker goes first, so a panic in the restore leaves a
-        // fresh one.
-        let mark = self
-            .inner
-            .crash_marks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take(job_id);
-        if let Some(mark) = mark {
-            mark.consume();
-            self.with_torrent(job_id, |torrent| {
-                torrent.restore_held = None;
-                Ok(())
-            })
-            .await?;
-            // Its job is restored at the next tick.
-            self.inner.restore_wanted.store(true, Ordering::Release);
-        }
+        self.with_torrent(job_id, |torrent| {
+            self.let_crashed_go(job_id, torrent);
+            Ok(())
+        })
+        .await?;
         self.set_intent(job_id, TorrentIntent::Resumed).await?;
         self.with_torrent(job_id, |torrent| {
             torrent.copy_error = None;
@@ -195,7 +180,7 @@ impl TorrentService {
     pub async fn set_forced(&self, job_id: JobId, forced: bool) -> Result<(), ActionError> {
         {
             self.ensure(&[job_id]).await;
-            let mut live = self.inner.live.lock().await;
+            let mut live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
             self.db(move |db| db.set_torrent_forced(job_id, forced))
                 .await
@@ -366,6 +351,12 @@ impl ClassRate for TorrentClass {
             .map_or(0, |inner| inner.sessions.rates().sample())
     }
 
+    fn sent(&self) -> u64 {
+        self.inner
+            .upgrade()
+            .map_or(0, |inner| inner.sessions.rates().sent())
+    }
+
     fn set_rates(&self, rates: ClassRates) {
         if let Some(inner) = self.inner.upgrade() {
             inner.sessions.rates().set(rates);
@@ -528,7 +519,9 @@ fn refusal(error: AddError) -> AddRefusal {
         AddError::Invalid(_) => RefusalReason::Invalid,
         AddError::Refused(Refusal::Removing(_)) => RefusalReason::Removing,
         AddError::Refused(_) => RefusalReason::Refused,
-        AddError::Duplicate(job_id) => RefusalReason::Duplicate(*job_id),
+        AddError::Duplicate(job_id) | AddError::EndedFor(job_id) => {
+            RefusalReason::Duplicate(*job_id)
+        }
         AddError::NoNetwork(_) => RefusalReason::NoNetwork,
         AddError::Off => RefusalReason::Off,
         AddError::State(_) => RefusalReason::State,
@@ -545,6 +538,7 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
     match error {
         ActionError::NotFound(job_id) => SchedulerError::JobNotFound(job_id),
         ActionError::UnmetGoal(_) => SchedulerError::Conflict(error.to_string()),
+        ActionError::Conflict(reason) => SchedulerError::Conflict(reason),
         ActionError::Invalid(reason) | ActionError::Forbidden(reason) => {
             SchedulerError::InvalidInput(reason)
         }

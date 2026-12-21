@@ -31,9 +31,6 @@ const SEAL_DONE: &str = "done";
 // torrent keeps neither; a usenet job keeps both sealed.
 pub const RSS_LINK_KEYS: [&str; 2] = crate::history::attributes::RSS_LINK_ATTRIBUTE_KEYS;
 
-// What selects, in SQL, a metadata that may name an RSS item's link or id.
-const RSS_LINK_LIKE: &str = "%\"rss.item_%";
-
 // A usenet RSS job's metadata as it is stored: the item's link and id
 // sealed with the instance key. A write always seals, whatever a value
 // starts with. Under a key held in memory only they stay plain, as a seen
@@ -62,53 +59,77 @@ fn open_rss_link(key: Option<&EncryptionKey>, stored: &str) -> Option<String> {
     decrypt_value(key?, stored).ok()
 }
 
-// A metadata list with its RSS link and id sealed, or none when it holds
-// none still to seal. A value already sealed stays as it is: one another
-// key sealed reads as absent.
-fn with_sealed_rss_link(key: &EncryptionKey, metadata: &str) -> Option<String> {
-    let mut pairs: Vec<(String, String)> = serde_json::from_str(metadata).ok()?;
-    let mut changed = false;
-    for (name, value) in &mut pairs {
-        if RSS_LINK_KEYS.contains(&name.as_str()) && !is_encrypted(value) {
-            *value = encrypt_value(key, value).ok()?;
-            changed = true;
+// The jobs whose attribute rows the sealing pass walks: the table of the
+// rows, the table of the jobs that own them, and what selects the owners it
+// takes, with what that binds.
+struct RssLinkOwners<'a> {
+    attributes: &'static str,
+    owners: &'static str,
+    filter: &'static str,
+    filter_arg: Option<&'a str>,
+}
+
+impl<'a> RssLinkOwners<'a> {
+    const TORRENTS: Self = Self {
+        attributes: "job_attributes",
+        owners: "torrents",
+        filter: "",
+        filter_arg: None,
+    };
+    const QUEUED: Self = Self {
+        attributes: "job_attributes",
+        owners: "active_jobs",
+        filter: "",
+        filter_arg: None,
+    };
+
+    fn history(filter: &'static str, arg: &'a str) -> Self {
+        Self {
+            attributes: "job_history_attributes",
+            owners: "job_history",
+            filter,
+            filter_arg: Some(arg),
         }
     }
-    changed.then(|| serde_json::to_string(&pairs).ok())?
 }
 
-// A metadata list without an RSS item's link or id, or none when it holds
-// neither.
-fn without_rss_link(metadata: &str) -> Option<String> {
-    let mut pairs: Vec<(String, String)> = serde_json::from_str(metadata).ok()?;
-    let before = pairs.len();
-    pairs.retain(|(key, _)| !RSS_LINK_KEYS.contains(&key.as_str()));
-    (pairs.len() != before).then(|| serde_json::to_string(&pairs).ok())?
-}
-
-// Take a page of history rows' RSS link and id out of the attributes the
-// history is filtered by: they were listed there plain before they were
-// kept apart. One statement a page, by the attributes' key.
-async fn drop_rss_link_attributes_tx(
-    tx: &mut crate::persistence::sql_runtime::SqlTx<'_>,
-    page: &[(i64, String)],
-) -> Result<(), StateError> {
-    use crate::persistence::sql_runtime::SqlArg;
-    let sql = format!(
-        "DELETE FROM job_history_attributes WHERE job_id IN ({}) AND key IN ({{}}, {{}})",
-        vec!["{}"; page.len()].join(", ")
-    );
-    let mut args: Vec<SqlArg> = page
-        .iter()
-        .map(|(job_id, _)| SqlArg::I64(*job_id))
-        .collect();
-    args.extend(
-        RSS_LINK_KEYS
-            .iter()
-            .map(|key| SqlArg::Text((*key).to_string())),
-    );
-    tx.execute(&sql, &args).await?;
-    Ok(())
+// A page of the jobs of `owners` past `after` whose attributes name an RSS
+// item's link or id, in order, each job checked by the owners' key. A
+// queued job's are found by the attributes' key index; a finished job's
+// keys are not public, so its are found by the rows' key from `after`, and
+// the pass walks the history's rows once.
+async fn rss_link_owners(
+    datastore: &crate::persistence::sql_runtime::StoreDatastore,
+    owners: &RssLinkOwners<'_>,
+    after: i64,
+) -> Result<Vec<i64>, StateError> {
+    use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    let mut args: Vec<SqlArg> = RSS_LINK_KEYS
+        .map(|key| SqlArg::Text(key.to_string()))
+        .to_vec();
+    args.push(SqlArg::I64(after));
+    args.extend(owners.filter_arg.map(|arg| SqlArg::Text(arg.to_string())));
+    args.push(SqlArg::I64(SEAL_PAGE));
+    let RssLinkOwners {
+        attributes,
+        owners,
+        filter,
+        ..
+    } = owners;
+    SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT DISTINCT a.job_id FROM {attributes} a \
+              WHERE a.key IN ({{}}, {{}}) AND a.job_id > {{}} \
+                AND EXISTS (SELECT 1 FROM {owners} o WHERE o.job_id = a.job_id{filter}) \
+              ORDER BY a.job_id LIMIT {{}}"
+        ),
+        &args,
+    )
+    .await?
+    .iter()
+    .map(|row| row.i64("job_id"))
+    .collect()
 }
 
 impl crate::Database {
@@ -348,156 +369,126 @@ impl crate::Database {
                 );
             }
 
-            // Each torrent whose kept metadata names an RSS item's link or
-            // id: without them.
-            let mut after = i64::MIN;
-            loop {
-                let rows = SqlRuntime::fetch_all(
-                    datastore.read_exec(),
-                    "SELECT job_id, metadata FROM torrents \
-                      WHERE job_id > {} AND metadata LIKE {} ORDER BY job_id LIMIT {}",
-                    &[
-                        SqlArg::I64(after),
-                        SqlArg::Text(RSS_LINK_LIKE.to_string()),
-                        SqlArg::I64(SEAL_PAGE),
-                    ],
-                )
-                .await?;
-                let Some(last) = rows.last() else { break };
-                after = last.i64("job_id")?;
-                let mut page = Vec::new();
-                for row in &rows {
-                    if let Some(kept) = row.opt_text("metadata")?.as_deref().and_then(without_rss_link)
-                    {
-                        page.push((row.i64("job_id")?, SqlArg::Text(kept)));
-                    }
-                }
-                if page.is_empty() {
-                    continue;
-                }
-                SqlRuntime::run_in_transaction(&datastore, "strip_torrent_rss_links", |tx| {
-                    let page = page.clone();
-                    Box::pin(async move {
-                        crate::torrents::persistence::update_column_tx(tx, "metadata", &page).await
-                    })
-                })
-                .await?;
-            }
-
-            // The same of every torrent's history row, read from the
-            // history itself by its key: a torrent removed since has no
-            // row among the torrents, and its history is kept. A usenet
-            // job's row is never selected. The walk is the history's key
-            // in order, once, in this one pass.
-            let mut after = i64::MIN;
-            loop {
-                let rows = SqlRuntime::fetch_all(
-                    datastore.read_exec(),
-                    "SELECT job_id, metadata FROM job_history \
-                      WHERE job_id > {} AND protocol = {} AND metadata LIKE {} \
-                      ORDER BY job_id LIMIT {}",
-                    &[
-                        SqlArg::I64(after),
-                        SqlArg::Text(crate::jobs::Protocol::Torrent.as_str().to_string()),
-                        SqlArg::Text(RSS_LINK_LIKE.to_string()),
-                        SqlArg::I64(SEAL_PAGE),
-                    ],
-                )
-                .await?;
-                let Some(last) = rows.last() else { break };
-                after = last.i64("job_id")?;
-                let mut had = Vec::new();
-                for row in &rows {
-                    if let Some(kept) = row.opt_text("metadata")?.as_deref().and_then(without_rss_link)
-                    {
-                        had.push((row.i64("job_id")?, kept));
-                    }
-                }
-                if had.is_empty() {
-                    continue;
-                }
-                SqlRuntime::run_in_transaction(&datastore, "strip_history_rss_links", |tx| {
-                    let had = had.clone();
-                    Box::pin(async move {
-                        let sql = format!(
-                            "UPDATE job_history SET metadata = CASE job_id {}END \
-                              WHERE job_id IN ({})",
-                            "WHEN {} THEN {} ".repeat(had.len()),
-                            vec!["{}"; had.len()].join(", ")
-                        );
-                        let mut args = Vec::with_capacity(had.len() * 3);
-                        for (job_id, kept) in &had {
-                            args.extend([SqlArg::I64(*job_id), SqlArg::Text(kept.clone())]);
-                        }
-                        args.extend(had.iter().map(|(job_id, _)| SqlArg::I64(*job_id)));
-                        tx.execute(&sql, &args).await?;
-                        drop_rss_link_attributes_tx(tx, &had).await
-                    })
-                })
-                .await?;
-            }
-
-            // Each usenet job's metadata that names an RSS item's link or id
-            // still plain: the queue's, then the history's, with them sealed.
-            // A torrent's history row is never selected: it keeps neither.
-            for (table, usenet_only) in [("active_jobs", ""), ("job_history", " AND protocol <> {}")]
-            {
-                let select = format!(
-                    "SELECT job_id, metadata FROM {table} \
-                      WHERE job_id > {{}}{usenet_only} AND metadata LIKE {{}} \
-                      ORDER BY job_id LIMIT {{}}"
-                );
+            // Each torrent whose kept attributes name an RSS item's link or
+            // id: without them. Then the same of every torrent's history
+            // row, read from the history itself: a torrent removed since
+            // has no row among the torrents, and its history is kept. A
+            // usenet job's history row is never selected.
+            let torrent = crate::jobs::Protocol::Torrent.as_str().to_string();
+            for owners in [
+                RssLinkOwners::TORRENTS,
+                RssLinkOwners::history(" AND o.protocol = {}", &torrent),
+            ] {
                 let mut after = i64::MIN;
                 loop {
-                    let mut args = vec![SqlArg::I64(after)];
-                    if !usenet_only.is_empty() {
-                        args.push(SqlArg::Text(
-                            crate::jobs::Protocol::Torrent.as_str().to_string(),
-                        ));
-                    }
-                    args.extend([
-                        SqlArg::Text(RSS_LINK_LIKE.to_string()),
-                        SqlArg::I64(SEAL_PAGE),
-                    ]);
-                    let rows = SqlRuntime::fetch_all(datastore.read_exec(), &select, &args).await?;
-                    let Some(last) = rows.last() else { break };
-                    after = last.i64("job_id")?;
-                    let mut had = Vec::new();
-                    for row in &rows {
-                        if let Some(sealed) = row
-                            .opt_text("metadata")?
-                            .as_deref()
-                            .and_then(|metadata| with_sealed_rss_link(&key, metadata))
-                        {
-                            had.push((row.i64("job_id")?, sealed));
-                        }
-                    }
-                    if had.is_empty() {
-                        continue;
-                    }
-                    SqlRuntime::run_in_transaction(&datastore, "seal_job_rss_links", |tx| {
-                        let had = had.clone();
+                    let page = rss_link_owners(&datastore, &owners, after).await?;
+                    let Some(&last) = page.last() else { break };
+                    after = last;
+                    let attributes = owners.attributes;
+                    SqlRuntime::run_in_transaction(&datastore, "strip_torrent_rss_links", |tx| {
+                        let page = page.clone();
                         Box::pin(async move {
-                            let sql = format!(
-                                "UPDATE {table} SET metadata = CASE job_id {}END \
-                                  WHERE job_id IN ({})",
-                                "WHEN {} THEN {} ".repeat(had.len()),
-                                vec!["{}"; had.len()].join(", ")
-                            );
-                            let mut args = Vec::with_capacity(had.len() * 3);
-                            for (job_id, sealed) in &had {
-                                args.extend([SqlArg::I64(*job_id), SqlArg::Text(sealed.clone())]);
-                            }
-                            args.extend(had.iter().map(|(job_id, _)| SqlArg::I64(*job_id)));
-                            tx.execute(&sql, &args).await?;
-                            if table == "job_history" {
-                                drop_rss_link_attributes_tx(tx, &had).await?;
-                            }
+                            let mut args: Vec<SqlArg> =
+                                page.iter().copied().map(SqlArg::I64).collect();
+                            args.extend(RSS_LINK_KEYS.map(|key| SqlArg::Text(key.to_string())));
+                            tx.execute(
+                                &format!(
+                                    "DELETE FROM {attributes} WHERE job_id IN ({}) \
+                                      AND key IN ({{}}, {{}})",
+                                    vec!["{}"; page.len()].join(", ")
+                                ),
+                                &args,
+                            )
+                            .await?;
                             Ok(())
                         })
                     })
                     .await?;
                 }
+            }
+
+            // Each usenet job's RSS link or id still plain, queued or in
+            // history, sealed: a page of the jobs that hold one, then their
+            // rows of those keys by the jobs' key. A torrent's history row
+            // is never selected: it keeps neither.
+            for owners in [
+                RssLinkOwners::QUEUED,
+                RssLinkOwners::history(" AND o.protocol <> {}", &torrent),
+            ] {
+            let attributes = owners.attributes;
+            let mut after = i64::MIN;
+            loop {
+                let page = rss_link_owners(&datastore, &owners, after).await?;
+                let Some(&last) = page.last() else { break };
+                after = last;
+                let mut args: Vec<SqlArg> = page.iter().copied().map(SqlArg::I64).collect();
+                args.extend(RSS_LINK_KEYS.map(|key| SqlArg::Text(key.to_string())));
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT job_id, position, value FROM {attributes} \
+                          WHERE job_id IN ({}) AND key IN ({{}}, {{}})",
+                        vec!["{}"; page.len()].join(", ")
+                    ),
+                    &args,
+                )
+                .await?;
+                let mut sealed = Vec::new();
+                for row in &rows {
+                    let value = row.text("value")?;
+                    if is_encrypted(&value) {
+                        continue;
+                    }
+                    sealed.push((
+                        row.i64("job_id")?,
+                        row.i64("position")?,
+                        encrypt_value(&key, &value)
+                            .map_err(|error| StateError::Database(error.to_string()))?,
+                    ));
+                }
+                if sealed.is_empty() {
+                    continue;
+                }
+                SqlRuntime::run_in_transaction(&datastore, "seal_queued_rss_links", |tx| {
+                    let sealed = sealed.clone();
+                    Box::pin(async move {
+                        let per = crate::persistence::sql_runtime::max_rows_for_tx(tx, 5);
+                        for chunk in sealed.chunks(per) {
+                            let mut args = Vec::with_capacity(chunk.len() * 3);
+                            for (job_id, position, value) in chunk {
+                                args.extend([
+                                    SqlArg::I64(*job_id),
+                                    SqlArg::I64(*position),
+                                    SqlArg::Text(value.clone()),
+                                ]);
+                            }
+                            tx.execute(
+                                &format!(
+                                    "UPDATE {attributes} SET value = CASE {}ELSE value END \
+                                      WHERE {}",
+                                    "WHEN job_id = {} AND position = {} THEN {} "
+                                        .repeat(chunk.len()),
+                                    vec!["(job_id = {} AND position = {})"; chunk.len()]
+                                        .join(" OR ")
+                                ),
+                                &[
+                                    args.clone(),
+                                    chunk
+                                        .iter()
+                                        .flat_map(|(job_id, position, _)| {
+                                            [SqlArg::I64(*job_id), SqlArg::I64(*position)]
+                                        })
+                                        .collect(),
+                                ]
+                                .concat(),
+                            )
+                            .await?;
+                        }
+                        Ok(())
+                    })
+                })
+                .await?;
+            }
             }
             Ok(())
         })?;

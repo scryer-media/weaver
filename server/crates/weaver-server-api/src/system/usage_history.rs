@@ -594,7 +594,7 @@ pub fn load_torrent_history(
     let tracker_rows = match wants.trackers {
         true => {
             let trackers = read_summary(db, today, period, Some(CoreKind::Tracker))?;
-            let rules = db.list_tracker_rules()?;
+            let rules = db.tracker_rules_for_display(true, false, false)?;
             under_rules(rules, trackers.consumers)
                 .into_iter()
                 .map(Into::into)

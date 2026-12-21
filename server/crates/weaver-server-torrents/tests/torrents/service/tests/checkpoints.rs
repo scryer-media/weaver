@@ -228,16 +228,23 @@ async fn a_save_on_its_way_at_stop_lands_before_stops_own() {
     // A ban the session holds and the database does not yet: stop writes
     // only what changed.
     let handle = handle_of(&rig.service, job_id).await;
-    handle.ban_peers(&["127.0.0.9".parse().unwrap()]);
+    handle
+        .try_ban_peers(&["127.0.0.9".parse().unwrap()])
+        .unwrap();
     let current = handle.resume_peers().unwrap();
-    // An older save of the torrent on its way: the writer runs it, held
-    // until the test lets it go.
+    // An older save of the torrent on its way, of all its bans: the writer
+    // runs it, held until the test lets it go. Run after stop's, it would
+    // delete the ban stop writes.
     let older = ResumePeers {
         peers: vec!["127.0.0.2:6881".parse().unwrap()],
-        banned: vec!["127.0.0.3".parse().unwrap()],
+        banned: vec![weaver_torrent::Ban::Address("127.0.0.3".parse().unwrap())],
         found: Vec::new(),
     };
     assert_ne!(older, current);
+    let older = crate::torrents::saved_peers::PeersSaved::unknown()
+        .delta(i64::try_from(job_id.0).unwrap(), &older)
+        .unwrap()
+        .0;
     let (running, run) = tokio::sync::oneshot::channel();
     let (release, held) = std::sync::mpsc::channel::<()>();
     rig.db
@@ -264,7 +271,11 @@ async fn a_save_on_its_way_at_stop_lands_before_stops_own() {
     assert!(!stopping.is_finished());
     release.send(()).unwrap();
     stopping.await.unwrap();
-    assert_eq!(rig.db.torrent_peers(job_id).unwrap(), current);
+    // Stop's save writes the difference from what the service last wrote,
+    // and the older one ran outside it: what proves the order is that the
+    // ban stop wrote is held.
+    let banned = rig.db.torrent_peers(job_id).unwrap().banned;
+    assert!(banned.contains(&current.banned[0]), "{banned:?}");
 }
 
 // A checkpoint writes only what changed since the database last held the
@@ -442,6 +453,357 @@ async fn an_unchanged_ledger_is_not_written_and_wasted_bytes_are() {
     assert!(torrent.take_resume(now, false).is_none());
     drop(live);
     seeded.stop().await;
+}
+
+// A torrent in its session listing more peers never connected to than a
+// saved list holds: each take of its peers saves the ones picked last, so
+// once taken a list that did not change is not written again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_list_that_did_not_change_is_not_written_again() {
+    use crate::torrents::saved_peers::PeersSaved;
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("set", 1)))
+        })
+        .await
+        .unwrap();
+    rig.service.stop().await;
+    let listed = ResumePeers {
+        peers: (1..=150u8)
+            .map(|i| SocketAddr::from(([10, 0, 1, i], 6881)))
+            .collect(),
+        ..ResumePeers::default()
+    };
+    let id = i64::try_from(job_id.0).unwrap();
+    let (delta, _) = PeersSaved::unknown().delta(id, &listed).unwrap();
+    assert!(rig.db.save_torrent_peers(job_id, &delta).unwrap());
+
+    let clock = set_clock();
+    let restarted = service_on(
+        &rig.db,
+        rig.dir.path(),
+        &rig.routes,
+        job_env(),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    reopen(&restarted).await;
+    let handle = handle_of(&restarted, job_id).await;
+    let picked = |peers: ResumePeers| peers.peers.into_iter().collect::<HashSet<_>>();
+    let first = picked(handle.resume_peers().unwrap());
+    assert_eq!(first.len(), 100);
+    assert_eq!(picked(handle.resume_peers().unwrap()), first);
+
+    let now = clock.unix_ms();
+    let mut live = restarted.inner.live.lock().await;
+    let torrent = live.get_mut(&job_id).unwrap();
+    // The first take may still find the list as the restore read it.
+    let _ = torrent.take_resume(now, true);
+    assert!(torrent.take_resume(now, true).is_none());
+    assert!(torrent.take_resume(now, true).is_none());
+    drop(live);
+    restarted.stop().await;
+}
+
+// The checkpoints of a tick are written together: one that fails writes
+// none of them, each goes back to unknown, and the next writes each whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_checkpoint_batch_writes_none_and_the_next_writes_each_whole() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let clock = set_clock();
+    let rig = rig(Arc::clone(&clock) as Arc<dyn Clock>);
+    // No session is built while the route is down.
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let mut jobs = Vec::new();
+    for (name, seed) in [("first", 1), ("second", 2)] {
+        jobs.push(
+            rig.service
+                .add_opened(request(AddSource::Metainfo(plain(name, seed))))
+                .await
+                .unwrap(),
+        );
+    }
+    let all = BTreeSet::from_iter(jobs.iter().copied());
+    rig.service.save_checkpoints(all.clone()).await;
+    let uploaded = |job_id| {
+        rig.db
+            .get_torrent_counters(job_id)
+            .unwrap()
+            .unwrap()
+            .uploaded_bytes
+    };
+    let moved = |bytes: u64| {
+        let service = &rig.service;
+        let jobs = &jobs;
+        async move {
+            let mut live = service.inner.live.lock().await;
+            for (job_id, bytes) in jobs.iter().zip([bytes, bytes + 1]) {
+                live.get_mut(job_id).unwrap().counters.uploaded_bytes = bytes;
+            }
+        }
+    };
+    moved(5).await;
+    // The second torrent's row refuses every write; the first's would land.
+    let refused = jobs[1].0;
+    let datastore = rig.db.datastore();
+    rig.db
+        .run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                &format!(
+                    "CREATE TRIGGER refuse_counters BEFORE UPDATE ON torrent_counters \
+                     WHEN NEW.job_id = {refused} BEGIN SELECT RAISE(ABORT, 'refused'); END"
+                ),
+                &[],
+            )
+            .await?;
+            Ok(())
+        })
+        .unwrap();
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.save_checkpoints(all.clone()).await;
+    assert_eq!(uploaded(jobs[0]), 0);
+    assert_eq!(uploaded(jobs[1]), 0);
+
+    let datastore = rig.db.datastore();
+    rig.db
+        .run_sql_blocking(async move {
+            SqlRuntime::execute(datastore.write_exec(), "DROP TRIGGER refuse_counters", &[])
+                .await?;
+            Ok(())
+        })
+        .unwrap();
+    // Nothing moved since the failed batch: only a write of each whole,
+    // as a failure leaves it, carries what it took.
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.save_checkpoints(all).await;
+    assert_eq!(uploaded(jobs[0]), 5);
+    assert_eq!(uploaded(jobs[1]), 6);
+}
+
+// A graph checkpoint of `job_id` that the database refuses, queued and
+// waited on until it is held: the control that lets it go, and its end.
+async fn held_graph_checkpoint(
+    db: &Database,
+    job_id: JobId,
+) -> (
+    crate::persistence::checkpoint_write::CheckpointControl,
+    tokio::sync::oneshot::Receiver<Result<(), crate::StateError>>,
+) {
+    use crate::jobs::graph_checkpoint::{Delta, NodeRow};
+    use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "CREATE TRIGGER refuse_graph BEFORE INSERT ON graph_nodes \
+             BEGIN SELECT RAISE(FAIL, 'refused'); END",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    let control = CheckpointControl::default();
+    let held = control.clone();
+    let (blocked, refused) = std::sync::mpsc::channel();
+    let (finished, ended) = tokio::sync::oneshot::channel();
+    db.try_queue_graph_checkpoint(job_id, move || CheckpointWrite {
+        delta: Some(Arc::new(Delta {
+            whole: true,
+            nodes: std::collections::BTreeMap::from([(
+                0,
+                Some(NodeRow {
+                    node: 0,
+                    parent: None,
+                    parent_member: None,
+                    volumes: None,
+                    window: None,
+                    kind: "root".into(),
+                    state: "open".into(),
+                    reason: None,
+                    facts_version: 1,
+                    facts: vec![0],
+                    winning_password: None,
+                }),
+            )]),
+            ..Delta::default()
+        })),
+        control: held,
+        blocked: Box::new(move |_, _| {
+            let _ = blocked.send(());
+        }),
+        finished: Box::new(move |result| {
+            let _ = finished.send(result);
+        }),
+    })
+    .unwrap();
+    tokio::task::spawn_blocking(move || refused.recv().unwrap())
+        .await
+        .unwrap();
+    // The checkpoint reports its end before its write returns and gives
+    // up the job's lane and its pause: the end is answered once a marker
+    // queued on that lane after it has run.
+    let (lane_free, after) = tokio::sync::oneshot::channel();
+    let db = db.clone();
+    tokio::spawn(async move {
+        let result = ended.await.unwrap();
+        db.queue_job_writes_marker(job_id).unwrap().await.unwrap();
+        let _ = lane_free.send(result);
+    });
+    (control, after)
+}
+
+// A torrent whose graph checkpoint is held, owing its row, is left out of
+// each batch of checkpoints: each batch takes one write of the queue, and
+// the left-out answer counts as nothing written, publishes nothing and
+// wakes no settle, which would queue another batch. It is due at the
+// tick: the first tick after the hold ends writes its row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_torrent_owing_its_row_is_left_out_and_lands_at_the_tick() {
+    let clock = set_clock();
+    let rig = rig(Arc::clone(&clock) as Arc<dyn Clock>);
+    // No session is built while the route is down.
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let ends = |db: &Database| db.get_torrent(job_id).unwrap().unwrap().download_ends;
+    assert_eq!(ends(&rig.db), 0);
+    // Memory is ahead of the row, which a failed write left owed.
+    rig.service
+        .inner
+        .live
+        .lock()
+        .await
+        .get_mut(&job_id)
+        .unwrap()
+        .record
+        .download_ends = 1;
+    rig.service.owe_row(job_id).await;
+
+    let (control, ended) = held_graph_checkpoint(&rig.db, job_id).await;
+    let written = rig.service.written();
+    let base = *written.borrow();
+    for _ in 0..4 {
+        let taken = rig.db.writes_taken();
+        clock.shift_unix_ms(TICK.as_millis() as i64);
+        // The settle's batch, which leaves the held torrent out.
+        rig.service.save_checkpoints(BTreeSet::from([job_id])).await;
+        assert_eq!(rig.db.writes_taken(), taken + 1);
+        assert_eq!(*written.borrow(), base);
+        assert_eq!(ends(&rig.db), 0);
+    }
+
+    // Due at the tick: the first after the hold ends writes it, unmarked.
+    control.cancel();
+    assert!(ended.await.unwrap().is_err());
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(ends(&rig.db), 1);
+    assert_eq!(written.borrow().checkpoints, base.checkpoints + 1);
+    rig.service.stop().await;
+}
+
+// One torrent's graph checkpoint held does not stall the tick: the tick
+// returns, a second torrent's checkpoint and ledger land, and the held one
+// takes one write of the queue each tick, writes and publishes nothing.
+// The first tick after the hold ends writes it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_torrent_stalls_no_tick_and_lands_whole_after() {
+    let clock = set_clock();
+    let rig = rig(Arc::clone(&clock) as Arc<dyn Clock>);
+    // No session is built while the route is down.
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let held = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("held", 1))))
+        .await
+        .unwrap();
+    let dirty = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("dirty", 1))))
+        .await
+        .unwrap();
+    rig.service.tick().await;
+    rig.service.restored().await;
+    let uploaded = |db: &Database, job_id| {
+        db.get_torrent_counters(job_id)
+            .unwrap()
+            .unwrap()
+            .uploaded_bytes
+    };
+    let ends = |db: &Database, job_id| db.get_torrent(job_id).unwrap().unwrap().download_ends;
+    let change = |job_id, bytes| {
+        let service = rig.service.clone();
+        async move {
+            let mut live = service.inner.live.lock().await;
+            let torrent = live.get_mut(&job_id).unwrap();
+            torrent.counters.uploaded_bytes = bytes;
+            torrent.record.download_ends = 1;
+        }
+    };
+    change(held, 7).await;
+    rig.service.owe_row(held).await;
+    rig.service.inner.signal.mark(held);
+    let (control, ended) = held_graph_checkpoint(&rig.db, held).await;
+    change(dirty, 5).await;
+    rig.service.owe_row(dirty).await;
+    rig.service.inner.signal.mark(dirty);
+
+    let written = rig.service.written();
+    let base = *written.borrow();
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(uploaded(&rig.db, dirty), 5);
+    assert_eq!(ends(&rig.db, dirty), 1);
+    assert_eq!(written.borrow().checkpoints, base.checkpoints + 1);
+    assert_eq!(uploaded(&rig.db, held), 0);
+    assert_eq!(ends(&rig.db, held), 0);
+
+    let base = *written.borrow();
+    let changes = rig.service.inner.snapshot.subscribe();
+    for _ in 0..3 {
+        let taken = rig.db.writes_taken();
+        clock.shift_unix_ms(TICK.as_millis() as i64);
+        rig.service.tick().await;
+        rig.service.restored().await;
+        assert_eq!(rig.db.writes_taken(), taken + 1);
+        assert_eq!(*written.borrow(), base);
+        assert_eq!(uploaded(&rig.db, held), 0);
+        assert_eq!(ends(&rig.db, held), 0);
+    }
+    assert!(!changes.has_changed().unwrap());
+
+    control.cancel();
+    assert!(ended.await.unwrap().is_err());
+    clock.shift_unix_ms(TICK.as_millis() as i64);
+    rig.service.tick().await;
+    rig.service.restored().await;
+    assert_eq!(uploaded(&rig.db, held), 7);
+    assert_eq!(ends(&rig.db, held), 1);
+    assert_eq!(written.borrow().checkpoints, base.checkpoints + 1);
+    assert_eq!(written.borrow().ledgers, base.ledgers + 1);
+    rig.service.stop().await;
 }
 
 // Ten thousand torrents added one after another write their times spread

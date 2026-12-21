@@ -92,7 +92,7 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
         }
         tokio::task::yield_now().await;
     };
-    assert_eq!(peer.addr, a);
+    assert_eq!(peer.addr.socket(), Some(a));
     assert_eq!(peer.client, "qBittorrent 4.6.5");
     assert!(peer.outgoing, "{peer:?}");
     assert!(peer.flags.choked && peer.flags.remote_choked, "{peer:?}");
@@ -117,7 +117,7 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
     );
     assert_eq!(
         handle.resume_peers().context("no peer list")?.banned,
-        [a.ip()]
+        [crate::Ban::Operator(a.ip())]
     );
 
     // Connecting to us from the banned address, it is turned away: the
@@ -129,17 +129,59 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
     incoming.write_all(&hs[..len]).await?;
     let mut rest = Vec::new();
     incoming_read.read_to_end(&mut rest).await.ok();
-    assert!(!handle.peers().iter().any(|p| p.addr.ip() == a.ip()));
+    assert!(
+        !handle
+            .peers()
+            .iter()
+            .any(|p| p.addr.socket().map(|at| at.ip()) == Some(a.ip()))
+    );
     Ok(())
 }
 
-/// A memory storage whose reads wait while the gate is held, and whose
-/// writes fail when `writes_fail` holds.
-#[derive(Clone, Default)]
+/// A memory storage whose reads wait while the gate is held, whose writes
+/// fail when `writes_fail` holds, and whose files are there, as files on
+/// a disk are, when `files_present` holds. The test's own factory opens
+/// the gate when it is dropped, a panic included, so a failed assertion
+/// never leaves a read waiting at the gate and the runtime's drop hung on
+/// it; the copies handed to a session do not.
+#[derive(Clone)]
 pub(super) struct GatedStorageFactory {
     inner: MemoryStorageFactory,
     pub(super) gate: Arc<Gate>,
     writes_fail: bool,
+    pub(super) files_present: bool,
+    // Held for its drop alone.
+    _opens: OpensOnDrop,
+}
+
+impl Default for GatedStorageFactory {
+    fn default() -> Self {
+        let gate = Arc::<Gate>::default();
+        Self {
+            inner: MemoryStorageFactory::default(),
+            _opens: OpensOnDrop(Some(Arc::clone(&gate))),
+            gate,
+            writes_fail: false,
+            files_present: false,
+        }
+    }
+}
+
+// Opens its gate when dropped. A copy opens nothing.
+struct OpensOnDrop(Option<Arc<Gate>>);
+
+impl Clone for OpensOnDrop {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl Drop for OpensOnDrop {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.0 {
+            gate.open();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -160,7 +202,12 @@ impl Gate {
     }
 
     pub(super) fn open(&self) {
-        *self.held.lock().unwrap() = false;
+        // A panic elsewhere may have poisoned the lock; the flag is still
+        // whole, so the gate opens all the same.
+        *self
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
         self.opened.notify_all();
     }
 
@@ -175,6 +222,8 @@ pub(super) struct GatedStorage {
     inner: Box<dyn TorrentStorage>,
     gate: Arc<Gate>,
     writes_fail: bool,
+    // The length of each file when the files are there, else empty.
+    present: Arc<[u64]>,
 }
 
 impl StorageFactory for GatedStorageFactory {
@@ -189,6 +238,11 @@ impl StorageFactory for GatedStorageFactory {
             inner: Box::new(self.inner.create(shared, metadata)?),
             gate: self.gate.clone(),
             writes_fail: self.writes_fail,
+            present: if self.files_present {
+                metadata.file_infos.iter().map(|file| file.len).collect()
+            } else {
+                Arc::new([])
+            },
         })
     }
 
@@ -233,11 +287,22 @@ impl TorrentStorage for GatedStorage {
             inner: self.inner.take()?,
             gate: self.gate.clone(),
             writes_fail: self.writes_fail,
+            present: Arc::clone(&self.present),
         }))
     }
 
     fn on_piece_completed(&self, piece: ValidPieceIndex) -> anyhow::Result<()> {
         self.inner.on_piece_completed(piece)
+    }
+
+    fn stamp(&self, file_id: usize) -> anyhow::Result<Option<crate::storage::FileStamp>> {
+        let Some(&len) = self.present.get(file_id) else {
+            return self.inner.stamp(file_id);
+        };
+        Ok(Some(crate::storage::FileStamp {
+            len,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+        }))
     }
 }
 
@@ -281,14 +346,14 @@ async fn test_ban_while_initializing_holds_in_the_run() -> anyhow::Result<()> {
     assert!(handle.with_state(|s| matches!(s, ManagedTorrentState::Initializing(_))));
     let banned: IpAddr = Ipv4Addr::new(203, 0, 113, 1).into();
     let saved = handle.ban_peers(&[banned]).context("no peer list")?;
-    assert_eq!(saved.banned, [banned]);
+    assert_eq!(saved.banned, [crate::Ban::Operator(banned)]);
 
     storage.gate.open();
     handle.wait_until_initialized().await?;
     assert!(handle.live().is_some());
     assert_eq!(
         handle.resume_peers().context("no peer list")?.banned,
-        [banned]
+        [crate::Ban::Operator(banned)]
     );
     Ok(())
 }

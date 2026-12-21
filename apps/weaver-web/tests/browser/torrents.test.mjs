@@ -173,6 +173,8 @@ test("the Add dialog submits torrent and magnet files and accepts pasted links",
     paused: true,
     password: null,
     unpack: null,
+    // No folder to resume from was chosen.
+    existingDir: null,
   };
   const submitted = (await sent(page))
     .filter((entry) => entry.name === "Submit")

@@ -128,6 +128,7 @@ pub struct HistoryDeleteOperationRow {
     pub action: HistoryOperationAction,
     pub delete_files: bool,
     pub file_delete_authorized: bool,
+    pub duplicate_identity: DuplicateIdentityOnDelete,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +204,28 @@ pub struct HistoryDeleteOperationPayload {
     pub delete_files: bool,
     #[serde(default)]
     pub file_delete_authorized: bool,
+    // Set only by history retention. A payload stored without it forgets
+    // the duplicate identity, as every history delete did when it was
+    // queued.
+    #[serde(default)]
+    pub keep_duplicate_identity: bool,
+}
+
+/// What a history delete does to the deleted jobs' duplicate identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicateIdentityOnDelete {
+    /// An operator's delete: the identity goes, and a tombstone stops
+    /// backfill from making it again.
+    Forget,
+    /// History retention: the identity stays, so the same release added
+    /// again is still recognised.
+    Keep,
+}
+
+impl DuplicateIdentityOnDelete {
+    fn from_keep(keep: bool) -> Self {
+        if keep { Self::Keep } else { Self::Forget }
+    }
 }
 
 #[derive(Debug)]
@@ -308,6 +331,7 @@ async fn insert_unclaimed_history_delete_operation_tx(
     tx: &mut SqlTx<'_>,
     ids: &[u64],
     delete_files: bool,
+    duplicate_identity: DuplicateIdentityOnDelete,
 ) -> Result<Option<u64>, StateError> {
     let mut available = Vec::new();
     for chunk in ids.chunks(id_chunk_size(bind_budget_for_tx(tx), 1)) {
@@ -324,9 +348,15 @@ async fn insert_unclaimed_history_delete_operation_tx(
     if available.is_empty() {
         return Ok(None);
     }
-    insert_history_delete_operation_tx(tx, &available, delete_files, delete_files)
-        .await
-        .map(Some)
+    insert_history_delete_operation_tx(
+        tx,
+        &available,
+        delete_files,
+        delete_files,
+        duplicate_identity,
+    )
+    .await
+    .map(Some)
 }
 
 // What retention does with one due entry, by the latest operation that
@@ -457,10 +487,15 @@ async fn rearm_refused_history_deletes_tx(
     Ok(rearmed)
 }
 
-fn payload_json(delete_files: bool, file_delete_authorized: bool) -> Result<String, StateError> {
+fn payload_json(
+    delete_files: bool,
+    file_delete_authorized: bool,
+    duplicate_identity: DuplicateIdentityOnDelete,
+) -> Result<String, StateError> {
     serde_json::to_string(&HistoryDeleteOperationPayload {
         delete_files,
         file_delete_authorized,
+        keep_duplicate_identity: duplicate_identity == DuplicateIdentityOnDelete::Keep,
     })
     .map_err(db_err)
 }
@@ -598,6 +633,7 @@ async fn insert_history_delete_operation_tx(
     ids: &[u64],
     delete_files: bool,
     file_delete_authorized: bool,
+    duplicate_identity: DuplicateIdentityOnDelete,
 ) -> Result<u64, StateError> {
     insert_history_operation_tx(
         tx,
@@ -605,6 +641,7 @@ async fn insert_history_delete_operation_tx(
         ids,
         delete_files,
         file_delete_authorized,
+        duplicate_identity,
     )
     .await
 }
@@ -615,8 +652,9 @@ async fn insert_history_operation_tx(
     ids: &[u64],
     delete_files: bool,
     file_delete_authorized: bool,
+    duplicate_identity: DuplicateIdentityOnDelete,
 ) -> Result<u64, StateError> {
-    let payload_json = payload_json(delete_files, file_delete_authorized)?;
+    let payload_json = payload_json(delete_files, file_delete_authorized, duplicate_identity)?;
     let now = epoch_ms_now();
 
     let row = tx
@@ -896,6 +934,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                         &ids,
                         delete_files,
                         file_delete_authorized,
+                        DuplicateIdentityOnDelete::Forget,
                     )
                     .await?;
                     Ok(Ok(operation_id))
@@ -987,6 +1026,9 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                                 &accepted,
                                 true,
                                 false,
+                                // An archive keeps its entry; no identity is
+                                // touched whatever this says.
+                                DuplicateIdentityOnDelete::Forget,
                             )
                             .await?,
                         )
@@ -1094,6 +1136,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                             &ids,
                             delete_files,
                             file_delete_authorized,
+                            DuplicateIdentityOnDelete::Forget,
                         )
                         .await?;
                         Ok(Ok((operation_id, ids)))
@@ -1243,6 +1286,9 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                         action,
                         delete_files: payload.delete_files,
                         file_delete_authorized: payload.file_delete_authorized,
+                        duplicate_identity: DuplicateIdentityOnDelete::from_keep(
+                            payload.keep_duplicate_identity,
+                        ),
                     }))
                 })
             })
@@ -1536,7 +1582,13 @@ impl<D: HistoryDatabase> OperationsAsyncOpsInternalQueries for D {
                 |tx| {
                     let ids = ids.clone();
                     Box::pin(async move {
-                        insert_unclaimed_history_delete_operation_tx(tx, &ids, delete_files).await
+                        insert_unclaimed_history_delete_operation_tx(
+                            tx,
+                            &ids,
+                            delete_files,
+                            DuplicateIdentityOnDelete::Keep,
+                        )
+                        .await
                     })
                 },
             )
@@ -1548,9 +1600,11 @@ impl<D: HistoryDatabase> OperationsAsyncOpsInternalQueries for D {
     // files. An entry another operation holds is left for a later pass. An
     // entry whose latest delete of the same file policy refused it is
     // retried: that target and its operation are queued again, so no new
-    // operation is added for it pass after pass. Every other entry joins
-    // one new operation. The entries are read first outside any
-    // transaction: a pass with nothing to queue or retry writes nothing.
+    // operation is added for it pass after pass, and that operation keeps
+    // its own duplicate identity choice. Every other entry joins one new
+    // operation, which keeps the entries' duplicate identity. The entries
+    // are read first outside any transaction: a pass with nothing to queue
+    // or retry writes nothing.
     // Returns whether anything was queued; the caller rings the worker.
     fn queue_retention_history_deletes(
         &self,
@@ -1606,10 +1660,16 @@ impl<D: HistoryDatabase> OperationsAsyncOpsInternalQueries for D {
                 let rearm = rearm.clone();
                 let queue = queue.clone();
                 Box::pin(async move {
+                    // A re-armed operation keeps the payload it was stored
+                    // with, its duplicate identity choice included.
                     let rearmed = rearm_refused_history_deletes_tx(tx, &rearm).await?;
-                    let inserted =
-                        insert_unclaimed_history_delete_operation_tx(tx, &queue, delete_files)
-                            .await?;
+                    let inserted = insert_unclaimed_history_delete_operation_tx(
+                        tx,
+                        &queue,
+                        delete_files,
+                        DuplicateIdentityOnDelete::Keep,
+                    )
+                    .await?;
                     Ok(rearmed > 0 || inserted.is_some())
                 })
             })

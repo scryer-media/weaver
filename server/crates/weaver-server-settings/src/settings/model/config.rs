@@ -96,6 +96,8 @@ pub struct Config {
     pub upload_cap: Option<u64>,
     #[serde(default)]
     pub torrent: TorrentConfig,
+    #[serde(default)]
+    pub posting: PostingConfig,
     // Path to the config file on disk. Not serialized to TOML.
     #[serde(skip)]
     pub config_path: Option<PathBuf>,
@@ -289,6 +291,7 @@ mod tests {
                 supports_pipelining: false,
                 pipelining_depth: None,
                 tls_name_mismatch_certificate_der: None,
+                posting_allowed: false,
                 priority: 0,
                 backfill: false,
                 retention_days: 0,
@@ -313,6 +316,7 @@ mod tests {
             seeding: None,
             upload_cap: None,
             torrent: TorrentConfig::default(),
+            posting: PostingConfig::default(),
             config_path: None,
         }
     }
@@ -384,6 +388,7 @@ mod tests {
             client: None,
             torrent_route: false,
             dht: None,
+            webrtc: None,
             pex: None,
             lsd: None,
             encryption: None,
@@ -959,7 +964,7 @@ name = "tv"
             announce_port: Some(40_000),
             upnp: false,
             encryption: TorrentEncryption::Require,
-            max_active_downloads: 5,
+            max_active_downloads: TorrentLimit::Count(NonZeroU32::new(5).unwrap()),
             max_peers_total: 200,
             session_dir: Some(PathBuf::from("/var/lib/weaver/torrents")),
             unpack: false,
@@ -974,6 +979,8 @@ name = "tv"
                 prefer_seeding: PeerTransport::Tcp,
             },
             dht_bootstrap_nodes: "router.example:6881".to_owned(),
+            webrtc: true,
+            stun_server: "relay.example:3478".to_owned(),
             dht: false,
             lsd: false,
             pex: true,
@@ -1123,6 +1130,65 @@ connections_limit = 0
             ..on
         };
         assert_eq!(unnamed.blocklist_source(), None, "on, naming none");
+    }
+
+    #[test]
+    fn webrtc_defaults_on_and_stun_accepts_only_a_short_list_of_host_and_port() {
+        let config = TorrentConfig::default();
+        assert!(config.webrtc);
+        assert_eq!(
+            config.stun_server,
+            "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+        );
+        for server in [
+            "",
+            "stun.example:3478",
+            "127.0.0.1:3478",
+            "[2001:db8::1]:3478",
+            "host:34,other:34",
+            "a.example:1, b.example:2,c.example:3,[2001:db8::1]:4",
+        ] {
+            let checked = TorrentConfig {
+                stun_server: server.into(),
+                ..config.clone()
+            }
+            .checked()
+            .unwrap();
+            assert_eq!(checked.stun_server, server);
+        }
+        for server in [
+            "host",
+            ":34",
+            "host:0",
+            "host:65536",
+            "stun://host:3478",
+            "user@host:3478",
+            "host:34,",
+            "host:34,,other:34",
+            "host:34,stun://other:34",
+            "a.example:1,b.example:2,c.example:3,d.example:4,e.example:5",
+            "host/path:3478",
+            "host?x:3478",
+            "host#x:3478",
+            "host :3478",
+            "host%20:3478",
+            "2001:db8::1:3478",
+            "[invalid]:3478",
+        ] {
+            let errors = TorrentConfig {
+                stun_server: server.into(),
+                ..config.clone()
+            }
+            .checked()
+            .unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error
+                        == "torrent.stun_server must be empty or up to 4 host:port entries separated by commas"),
+                "{server}"
+            );
+        }
     }
 
     #[test]

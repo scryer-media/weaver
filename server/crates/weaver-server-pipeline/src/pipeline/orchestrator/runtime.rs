@@ -10,13 +10,13 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_base::operations::instrumentation::PipelinePhase;
-use weaver_server_base::runtime::backlog_sizing::backlog_memory_ceiling_bytes;
+use weaver_server_base::runtime::backlog_sizing::{at_most, backlog_memory_ceiling_bytes};
 use weaver_server_base::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
 
 const UU_SPOOL_MIN_BYTES: usize = 64 * 1024 * 1024;
-const UU_SPOOL_MAX_BYTES: usize = 4 * 1024 * 1024 * 1024;
+const UU_SPOOL_MAX_BYTES: u64 = 4 << 30;
 const UU_SPOOL_WRITE_BACKLOG_MULTIPLIER: usize = 8;
 const UU_SPOOL_MIN_SEGMENTS: usize = 1_024;
 const UU_SPOOL_MAX_SEGMENTS: usize = 16_384;
@@ -24,9 +24,11 @@ const UU_SPOOL_SEGMENT_MULTIPLIER: usize = 64;
 const UU_SPOOL_MIN_FREE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(super) fn compute_uu_spool_max_bytes(write_backlog_budget_bytes: usize) -> usize {
-    write_backlog_budget_bytes
-        .saturating_mul(UU_SPOOL_WRITE_BACKLOG_MULTIPLIER)
-        .clamp(UU_SPOOL_MIN_BYTES, UU_SPOOL_MAX_BYTES)
+    at_most(
+        write_backlog_budget_bytes.saturating_mul(UU_SPOOL_WRITE_BACKLOG_MULTIPLIER),
+        UU_SPOOL_MAX_BYTES,
+    )
+    .max(UU_SPOOL_MIN_BYTES)
 }
 
 fn compute_uu_spool_max_segments(write_buf_max_pending: usize) -> usize {
@@ -104,7 +106,7 @@ impl Pipeline {
             backlog_base_bytes,
             write_backlog_budget_bytes,
         );
-        let (hardware_profile, hold_settings, propagation_delay) = {
+        let (hardware_profile, webrtc, hold_settings, propagation_delay) = {
             let cfg = config.read().await;
             // An install that never chose one — every upgraded install — runs
             // the profile this machine is recommended. A saved choice the
@@ -113,14 +115,17 @@ impl Pipeline {
                 .hardware_profile
                 .filter(|chosen| chosen.unmet_requirement(&profile).is_none())
                 .unwrap_or_else(|| crate::runtime::HardwareProfile::recommended(&profile));
+            // WebRTC's memory is counted while the saved setting is on.
+            let webrtc = cfg.torrent.webrtc;
             // The resident holds default is sized once, under the profile in
             // force at startup, and every hold setting is resolved once and
             // held for the life of the pipeline.
             let resident_default_cap = hardware_profile
-                .tuning(&profile)
+                .tuning(&profile, webrtc)
                 .direct_store_resident_default_cap_bytes;
             (
                 hardware_profile,
+                webrtc,
                 crate::pipeline::graph::limits::HoldSettings::resolve(
                     &cfg,
                     crate::pipeline::graph::limits::HostFacts::probe(
@@ -160,7 +165,7 @@ impl Pipeline {
             },
             download::DOWNLOAD_STALL_RECOVERY_ENV,
         );
-        let profile_tuning = hardware_profile.tuning(&profile);
+        let profile_tuning = hardware_profile.tuning(&profile, webrtc);
         let (volume_figure_bytes, volume_memory_ceiling_bytes) =
             volume_buffer_figure(hardware_profile, &profile, total_connections);
         // The figure every volume's limits are sized on from here; no
@@ -172,9 +177,11 @@ impl Pipeline {
         shared_state.set_hardware_profile_in_force(crate::HardwareProfileInForce {
             active: hardware_profile,
             scheduled: None,
+            webrtc,
         });
         info!(
             hardware_profile = hardware_profile.as_str(),
+            webrtc,
             max_downloads = tuner.params().max_concurrent_downloads,
             decode_threads = tuner.params().decode_thread_count,
             extract_threads = tuner.params().extract_thread_count,
@@ -303,6 +310,7 @@ impl Pipeline {
         }
         crate::post_processing::events::wake_queue(db.clone());
         let nntp = Arc::new(nntp);
+        shared_state.set_nntp_client(Arc::clone(&nntp));
         shared_state.set_nntp_runtime_activation(NntpRuntimeActivation {
             generation: 0,
             configured_connections: total_connections,
@@ -329,6 +337,7 @@ impl Pipeline {
             tuner,
             configured_hardware_profile: hardware_profile,
             scheduled_hardware_profile: None,
+            webrtc,
             metrics,
             jobs: HashMap::new(),
             graph_jobs: Default::default(),
@@ -532,14 +541,18 @@ impl Pipeline {
             login_refusal_sets_examined: Default::default(),
             last_download_dispatch_stall_log_at: None,
             download_dispatch_liveness_since: None,
+            download_dispatch_explained_at: None,
             download_dispatch_stall: None,
             download_stall_recovery,
             download_pass_fill_servers: None,
+            download_pass_posting_filled: weaver_nntp::ServerSet::EMPTY,
+            download_lanes_yielding_to_posts: HashMap::new(),
             download_pass_provider_policy: None,
             download_retry_storm_window: None,
             download_retry_storm: None,
             owned_lane_acquire_failure_log_throttle: Default::default(),
             dispatch_ineligible_log_throttle: Default::default(),
+            disk_unadmitted_log_throttle: Default::default(),
             dispatch_slot_wait_log_throttle: Default::default(),
             last_owned_lane_acquire_failure_at: None,
             download_lanes_under_cap_since: None,
@@ -605,19 +618,19 @@ impl Pipeline {
             .queue
             .resources
             .set(pipeline.admission_resources());
-        let initial_history: Arc<[JobInfo]> = initial_history.into();
         pipeline.shared_state.queue.write(|inner| {
             inner.retain_jobs(|row| !is_terminal_status(&row.report.job.status));
             pipeline
                 .shared_state
                 .queue
-                .replace_history(inner, initial_history);
+                .set_history(inner, initial_history);
             inner.globals.bandwidth = pipeline.configured_bandwidth;
             inner.globals.scheduled_bandwidth = pipeline.scheduled_bandwidth;
             inner.globals.scheduled_split = pipeline.scheduled_split;
             inner.globals.propagation_delay = pipeline.propagation_delay;
             inner.globals.hardware_profile = Some(pipeline.configured_hardware_profile);
             inner.globals.scheduled_hardware_profile = pipeline.scheduled_hardware_profile;
+            inner.globals.webrtc = pipeline.webrtc;
             crate::pipeline::queue::Change::changed(())
         });
         pipeline.publish_download_block();
@@ -1216,6 +1229,10 @@ impl Pipeline {
         // at any point after a dispatch pass, even while the loop is busy with
         // another arm, wakes the next wait.
         let mut server_health = self.nntp.pool().server_health_changes();
+        // Likewise for the sockets holding each server's permits, heard only
+        // while the last pass found a server filled by posting: a posting
+        // lane letting its permit go is then what the waiting work needs.
+        let mut permit_returns = self.nntp.pool().permit_returns();
         'turn: loop {
             let mut turn_timer = weaver_server_base::operations::instrumentation::TurnTimer::new(
                 &turn_metrics.pipeline_histograms.turn_duration,
@@ -1225,6 +1242,10 @@ impl Pipeline {
             // their waiting work a pass.
             if !server_health.follows(self.nntp.pool()) {
                 server_health = self.nntp.pool().server_health_changes();
+                self.download_dispatch_wake = true;
+            }
+            if !permit_returns.follows(self.nntp.pool()) {
+                permit_returns = self.nntp.pool().permit_returns();
                 self.download_dispatch_wake = true;
             }
             if queue.read(|inner| inner.globals.shutting_down) {
@@ -1631,6 +1652,20 @@ impl Pipeline {
                             }
                             () = server_health.changed(), if open!(24) => {
                                 hear!(24);
+                                turn_timer.resume(PipelinePhase::ServerHealth);
+                                self.download_dispatch_wake = true;
+                            }
+                            // A server the last pass found filled by posting
+                            // had a socket open, idle or close, or a post
+                            // start or end its wait: its permit may be back.
+                            // Heard only with nothing in flight: lanes at
+                            // work bring their own passes.
+                            () = permit_returns.changed(self.download_pass_posting_filled),
+                                if open!(32)
+                                    && !self.download_pass_posting_filled.is_empty()
+                                    && self.articles_in_flight == 0
+                                    && self.active_download_connections == 0 => {
+                                hear!(32);
                                 turn_timer.resume(PipelinePhase::ServerHealth);
                                 self.download_dispatch_wake = true;
                             }
@@ -2627,5 +2662,23 @@ pub(crate) mod actor_db {
             .expect("actor db counter poisoned")
             .values()
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod uu_spool_tests {
+    use super::*;
+
+    // The UU spool limit is the write backlog eight times over, between
+    // 64 MiB and 4 GiB, and never wraps where 4 GiB is not addressable.
+    #[test]
+    fn the_uu_spool_limit_is_bounded_on_every_width() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(compute_uu_spool_max_bytes(MIB), 64 * MIB);
+        assert_eq!(compute_uu_spool_max_bytes(48 * MIB), 384 * MIB);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), 4 << 30);
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), usize::MAX);
     }
 }

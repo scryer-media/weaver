@@ -6,7 +6,7 @@
 use crate::servers::ServerConfig;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_tx};
 
 pub trait ServersServiceQueries {
     fn set_server_max_download_speed(
@@ -78,45 +78,58 @@ impl ServersServiceInternalQueries for SqlDatabase {
     fn replace_servers(&self, servers: &[ServerConfig]) -> Result<(), StateError> {
         use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
 
-        let datastore = self.datastore();
         let encryption_key = self.encryption_key().cloned();
-        self.run_sql_blocking({
-            let servers = servers.to_vec();
-            async move {
-                SqlRuntime::run_in_transaction(&datastore, "replace_servers", |tx| {
-                    let servers = servers.clone();
-                    let encryption_key = encryption_key.clone();
-                    Box::pin(async move {
-                        let existing_ids = tx
-                            .fetch_all("SELECT id FROM servers", &[])
-                            .await?
-                            .into_iter()
-                            .map(|row| {
-                                let id = row.i64("id")?;
-                                u32::try_from(id).map_err(|_| {
-                                    StateError::Database(
-                                        "server id is outside the supported range".to_string(),
-                                    )
-                                })
+        // One row per id, the last given winning, as one statement per
+        // server did; a statement may not upsert one id twice.
+        let mut seen = std::collections::HashSet::new();
+        let mut rows = Vec::with_capacity(servers.len());
+        for server in servers.iter().rev() {
+            if !seen.insert(server.id) {
+                continue;
+            }
+            let record = crate::servers::record::ServerRecord::from_config(server);
+            let encrypted_password =
+                encrypt_secret_for_write(encryption_key.as_ref(), &record.password)
+                    .map_err(StateError::Database)?;
+            rows.push(crate::servers::persistence::server_args(
+                record,
+                encrypted_password,
+            )?);
+        }
+        rows.reverse();
+        let desired_ids = seen;
+        let datastore = self.datastore();
+        self.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "replace_servers", |tx| {
+                let rows = rows.clone();
+                let desired_ids = desired_ids.clone();
+                Box::pin(async move {
+                    let removed = tx
+                        .fetch_all("SELECT id FROM servers", &[])
+                        .await?
+                        .into_iter()
+                        .map(|row| {
+                            let id = row.i64("id")?;
+                            u32::try_from(id).map_err(|_| {
+                                StateError::Database(
+                                    "server id is outside the supported range".to_string(),
+                                )
                             })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let desired_ids = servers
-                            .iter()
-                            .map(|server| server.id)
-                            .collect::<std::collections::HashSet<_>>();
-                        for server in servers {
-                            let record = crate::servers::record::ServerRecord::from_config(&server);
-                            let encrypted_password =
-                                encrypt_secret_for_write(encryption_key.as_ref(), &record.password)
-                                    .map_err(StateError::Database)?;
-                            let args = crate::servers::persistence::server_args(
-                                record,
-                                encrypted_password,
-                            )?;
-                            tx.execute(
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_iter()
+                        .filter(|id| !desired_ids.contains(id))
+                        .collect::<Vec<_>>();
+                    let binds = rows.first().map_or(1, Vec::len);
+                    for chunk in rows.chunks(max_rows_for_tx(tx, binds)) {
+                        let row = format!("({})", vec!["{}"; binds].join(", "));
+                        let values = vec![row.as_str(); chunk.len()].join(", ");
+                        let args: Vec<SqlArg> = chunk.iter().flatten().cloned().collect();
+                        tx.execute(
+                            &format!(
                                 "INSERT INTO servers
-                                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der)
-                                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                                    (id, host, port, tls, username, password, connections, active, supports_pipelining, pipelining_depth, priority, backfill, retention_days, max_download_speed, download_quota_enabled, download_quota_limit_bytes, download_quota_period, download_quota_reset_time_minutes_local, download_quota_weekly_reset_weekday, download_quota_monthly_reset_day, tls_ca_cert, tls_name_mismatch_certificate_der, posting_allowed)
+                                 VALUES {values}
                                  ON CONFLICT(id) DO UPDATE SET
                                     host = excluded.host,
                                     port = excluded.port,
@@ -138,25 +151,39 @@ impl ServersServiceInternalQueries for SqlDatabase {
                                     download_quota_weekly_reset_weekday = excluded.download_quota_weekly_reset_weekday,
                                     download_quota_monthly_reset_day = excluded.download_quota_monthly_reset_day,
                                     tls_ca_cert = excluded.tls_ca_cert,
-                                    tls_name_mismatch_certificate_der = excluded.tls_name_mismatch_certificate_der",
-                                &args,
-                            )
+                                    tls_name_mismatch_certificate_der = excluded.tls_name_mismatch_certificate_der,
+                                    posting_allowed = excluded.posting_allowed"
+                            ),
+                            &args,
+                        )
+                        .await?;
+                    }
+                    // A removed server's rows go, and with them its download
+                    // and posting routes, so an id taken again starts with
+                    // neither.
+                    for chunk in removed.chunks(max_rows_for_tx(tx, 2)) {
+                        let ids = vec!["{}"; chunk.len()].join(", ");
+                        let args: Vec<SqlArg> = chunk
+                            .iter()
+                            .map(|&id| SqlArg::I64(i64::from(id)))
+                            .collect();
+                        tx.execute(&format!("DELETE FROM servers WHERE id IN ({ids})"), &args)
                             .await?;
-                        }
-                        for id in existing_ids {
-                            if !desired_ids.contains(&id) {
-                                tx.execute(
-                                    "DELETE FROM servers WHERE id = {}",
-                                    &[SqlArg::I64(i64::from(id))],
-                                )
-                                .await?;
-                            }
-                        }
-                        Ok(())
-                    })
+                        let keys = vec!["{}"; chunk.len() * 2].join(", ");
+                        let args: Vec<SqlArg> = chunk
+                            .iter()
+                            .flat_map(|&id| crate::servers::persistence::server_route_keys(id))
+                            .collect();
+                        tx.execute(
+                            &format!("DELETE FROM proxy_routes WHERE consumer IN ({keys})"),
+                            &args,
+                        )
+                        .await?;
+                    }
+                    Ok(())
                 })
-                .await
-            }
+            })
+            .await
         })
     }
 }

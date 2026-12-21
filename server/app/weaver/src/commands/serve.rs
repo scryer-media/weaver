@@ -33,6 +33,8 @@ pub(crate) async fn run(
     seeded_probe_latencies: Vec<(u32, std::time::Duration)>,
 ) -> Result<ServeStop, Box<dyn std::error::Error>> {
     let started_at = std::time::Instant::now();
+    #[cfg(target_os = "android")]
+    crate::android_host::start();
     let mut security = RuntimeSecurityConfig::from_env()?;
     // Transitional, removed in 0.9.1: an install upgraded from a pre-0.9 data
     // directory stored no bind address because it never had to — the default
@@ -236,7 +238,11 @@ pub(crate) async fn run(
     .await?;
     let initial_history = recovered_state.initial_history;
     let to_restore = recovered_state.to_restore;
-    let initial_holds = recovered_state.initial_holds;
+    let mut initial_holds = recovered_state.initial_holds;
+    // The device's hold is in force before the first job runs.
+    if crate::android_host::off_wifi() {
+        initial_holds.hold(weaver_server_core::jobs::handle::Hold::wifi());
+    }
     let after_boot = recovered_state.after_boot;
     let crashed = recovered_state.crashed;
     let crashed_torrents = recovered_state.crashed_torrents;
@@ -408,6 +414,77 @@ pub(crate) async fn run(
             }
         })
         .await;
+    // The posting service is built either way. Off, it reads one `EXISTS`
+    // for the presence of jobs and runs nothing; the settings switch turns it
+    // on and off.
+    let posting = {
+        use weaver_server_core::posting::{PostingEnv, PostingFolders, PostingService, RunMemory};
+        let (enabled, intermediate, data) = {
+            let config = shared_config.read().await;
+            (
+                config.posting.enabled,
+                PathBuf::from(config.intermediate_dir()),
+                PathBuf::from(&config.data_dir),
+            )
+        };
+        let nntp_handle = handle.clone();
+        let mut env = PostingEnv::new(
+            intermediate,
+            data,
+            Arc::new(move || nntp_handle.nntp_client()),
+        );
+        // The folders are read from the settings at each job start, on the
+        // service's blocking threads.
+        let folders_config = shared_config.clone();
+        env.folders = Arc::new(move || {
+            let config = folders_config.blocking_read();
+            PostingFolders {
+                intermediate: PathBuf::from(config.intermediate_dir()),
+                data: PathBuf::from(&config.data_dir),
+            }
+        });
+        // The servers a job may choose are every configured one, active or
+        // not, read from the settings at each plan and create.
+        let servers_config = shared_config.clone();
+        env.server_ids = Arc::new(move || {
+            let config = servers_config.blocking_read();
+            config.servers.iter().map(|server| server.id).collect()
+        });
+        env.capacity = Some(Arc::clone(&storage_capacity));
+        env.reserve = pipeline.graph_budget().limits.min_free_bytes;
+        env.nntp_changes = Some(handle.subscribe_nntp_clients());
+        let memory_handle = handle.clone();
+        let machine = Arc::clone(&system_profile);
+        env.memory = Arc::new(move || {
+            let in_force = memory_handle.hardware_profile_in_force();
+            let machine = machine
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            RunMemory::of(
+                in_force.map(|in_force| in_force.active),
+                &machine,
+                in_force.is_some_and(|in_force| in_force.webrtc),
+            )
+        });
+        PostingService::start(db.clone(), env, enabled).await
+    };
+    // Torrent jobs are made only while torrents are on; without a torrent
+    // client the service lists them and runs nothing.
+    let torrent_create = {
+        use weaver_server_core::torrent_create::{TorrentCreateEnv, TorrentCreateService};
+        let data_config = shared_config.clone();
+        let mut env = TorrentCreateEnv::new(PathBuf::from(&shared_config.read().await.data_dir));
+        env.data_dir = Arc::new(move || PathBuf::from(&data_config.blocking_read().data_dir));
+        env.capacity = Some(Arc::clone(&storage_capacity));
+        env.activity = posting.activity();
+        TorrentCreateService::start(db.clone(), env, torrents.clone()).await
+    };
+    #[cfg(target_os = "android")]
+    crate::android_host::follow(
+        handle.state().clone(),
+        handle.subscribe_events(),
+        torrents.clone(),
+    );
     let scheduled_resume =
         weaver_server_api::ScheduledResumeCoordinator::new(db.clone(), handle.clone());
 
@@ -513,9 +590,10 @@ pub(crate) async fn run(
     // build's embedded snapshot. The refresh is detached: it talks to the
     // network, and an upgrade must stay installable when that fails. With
     // release checks turned off no upgrade can ever start, so the refresh is
-    // not started either: the opt-out means no upgrade traffic at all.
+    // not started either: the opt-out means no upgrade traffic at all. On
+    // Android Weaver never upgrades itself, so it is not started there.
     weaver_server_core::application_upgrade::install_default_rustls_provider();
-    if update_check.enabled() {
+    if update_check.enabled() && !cfg!(target_os = "android") {
         weaver_server_core::application_upgrade::spawn_sigstore_trust_root_priming(proxies.clone());
     }
 
@@ -537,6 +615,13 @@ pub(crate) async fn run(
         })
         .await??
     };
+    let dismissed_confirmations = {
+        let db = db.clone();
+        tokio::task::spawn_blocking(move || {
+            weaver_server_api::settings::confirmations::DismissedConfirmations::load(&db)
+        })
+        .await??
+    };
     let schema = weaver_server_api::context::build_schema_with_backup(
         weaver_server_api::SchemaContext {
             handle: handle.clone(),
@@ -546,6 +631,7 @@ pub(crate) async fn run(
             db: db.clone(),
             server_transfer_policy: Arc::clone(&server_transfer_policy),
             appearance,
+            dismissed_confirmations,
             auth_cache: login_auth_cache.clone(),
             api_key_cache: api_key_cache.clone(),
             security: security.clone(),
@@ -566,6 +652,8 @@ pub(crate) async fn run(
             torrent_availability,
             usage_recorder: Some(Arc::clone(&usage_recorder)),
             vpn_accounts: Some(vpn_accounts.clone()),
+            posting: Some(posting.clone()),
+            torrent_create: Some(torrent_create.clone()),
         },
         backup.clone(),
     );
@@ -610,6 +698,7 @@ pub(crate) async fn run(
         handle.clone(),
         shared_config.clone(),
         startup_disk_work.clone(),
+        posting.clone(),
     );
 
     // The UI's restart button reaches the serve loop through this handle; the
@@ -642,6 +731,7 @@ pub(crate) async fn run(
         disk_space: storage_capacity,
         restart: restart_controller.clone(),
         torrents: torrents.clone(),
+        torrent_create: Some(torrent_create.clone()),
         torrent_availability,
         log_buffer: log_ring_buffer,
     };
@@ -742,6 +832,8 @@ pub(crate) async fn run(
                 waited_shutdown_write("backup in progress", backup.shutdown()),
                 waited_shutdown_write("schedule actions", schedule_task.shutdown()),
             );
+            stop_posting(&posting).await;
+            stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
             // A route the shutdown takes down is not down.
             if let Some(task) = &route_events {
@@ -785,6 +877,8 @@ pub(crate) async fn run(
             // server failing it. The torrent client stops first, before the
             // routes it rides go away. The pipeline's flag setting waits on
             // nothing, so it has no bound.
+            stop_posting(&posting).await;
+            stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
             handle.shutdown().await.ok();
             // A route the shutdown takes down is not down.
@@ -846,6 +940,8 @@ pub(crate) async fn run(
         waited_shutdown_write("schedule actions", schedule_task.shutdown()),
     );
     // Before the network stops; see the HTTP shutdown arm above.
+    stop_posting(&posting).await;
+    stop_torrent_create(&torrent_create).await;
     stop_torrents(torrents.as_ref()).await;
     handle.shutdown().await.ok();
     // A route the shutdown takes down is not down.
@@ -903,6 +999,17 @@ async fn stop_torrents(torrents: Option<&weaver_server_core::torrents::service::
     }
 }
 
+// A torrent job's hash stops; the job is queued again at the next start.
+async fn stop_torrent_create(service: &weaver_server_core::torrent_create::TorrentCreateService) {
+    bounded_shutdown_step("torrent creation", service.shutdown()).await;
+}
+
+// The posting run stops after the article in flight, its state and staging
+// kept for the next start, before the routes it posts on go away.
+async fn stop_posting(posting: &weaver_server_core::posting::PostingService) {
+    bounded_shutdown_step("posting", posting.shutdown()).await;
+}
+
 // Start-up says once how many jobs it queued for restoration; each job's own
 // line is DEBUG. A job that could not be queued is an error of its own.
 async fn enqueue_restore_tickets(
@@ -949,7 +1056,7 @@ mod restore_ticket_tests {
                         name: format!("restore-{}", job_id.0),
                         password: None,
                         category: None,
-                        metadata: vec![],
+                        metadata: Default::default(),
                         files: vec![],
                         total_bytes: 0,
                     },

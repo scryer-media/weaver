@@ -84,7 +84,7 @@ pub fn run_state(pipeline: &Pipeline, id: JobId) -> RunState {
 
 pub fn claim_reported_move(pipeline: &Pipeline, id: JobId) -> JobStatus {
     pipeline.shared_state.queue.write(|inner| {
-        let row = inner.jobs.iter_mut().find(|row| row.id == id).unwrap();
+        let mut row = inner.job_mut(id).unwrap();
         let status = row.report.job.status.clone();
         row.report.moving = true;
         crate::pipeline::queue::Change::changed(status)

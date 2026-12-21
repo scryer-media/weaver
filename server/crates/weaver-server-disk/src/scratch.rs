@@ -51,7 +51,11 @@ pub const CEILING_BYTES: u64 = 64 << 30;
 // Whether scratch memory can be mapped here at all. Where none can, every
 // lease is refused, and each user takes its own way without one: a graph
 // run whose window is over its grant is placed in RAM from the start.
-pub const MAPS: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+pub const MAPS: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+));
 
 // What scratch leases took from one disk's free-space reading since it was
 // taken, for every job that lends on that disk: two jobs never both see the
@@ -172,24 +176,27 @@ pub(crate) enum Step {
     // The window would take the disk below the free space it keeps.
     NoSpace,
     // The steps of making a mapping, only where one can be made.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Directory,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Create,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     PreallocateUnsupported,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Preallocate,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     NotReserved,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     MapUnsupported,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Map,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     Probe,
     // Only where no window can be mapped.
-    #[cfg_attr(any(target_os = "linux", target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "android", target_os = "macos"),
+        allow(dead_code)
+    )]
     Unsupported,
 }
 
@@ -197,21 +204,21 @@ impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NoSpace => "not enough free space",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Directory => "the folder is not usable",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Create => "the file could not be created",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::PreallocateUnsupported => "preallocation not supported",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Preallocate => "preallocation failed",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::NotReserved => "the filesystem did not reserve the space",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::MapUnsupported => "mapping not supported",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Map => "mapping failed",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
             Self::Probe => "the mapping did not hold its bytes",
             Self::Unsupported => "scratch windows are not supported on this platform",
         })
@@ -554,7 +561,10 @@ impl AsRef<[u8]> for Lease {
 }
 
 // For the tests of leases that are mapped.
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
 impl Lease {
     pub(crate) fn path(&self) -> &Path {
         &self.path
@@ -594,7 +604,7 @@ impl Drop for Lease {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 mod sys {
     use std::fs::{File, OpenOptions};
     use std::io;
@@ -744,20 +754,31 @@ mod sys {
         })
     }
 
-    fn off(len: usize) -> io::Result<libc::off_t> {
-        libc::off_t::try_from(len)
+    // Android's `off_t` is 32 bits on 32-bit targets; its 64-bit calls are
+    // used there so a window past 2 GiB is not refused for the type alone.
+    #[cfg(target_os = "android")]
+    type Off = libc::off64_t;
+    #[cfg(not(target_os = "android"))]
+    type Off = libc::off_t;
+
+    fn off(len: usize) -> io::Result<Off> {
+        Off::try_from(len)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "window too large"))
     }
 
     // The native reservation: blocks the filesystem allocates now, never a
     // zero-filling fallback that some filesystems do not count as allocated.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn preallocate(file: &File, len: usize) -> io::Result<()> {
         let len = off(len)?;
         loop {
             // SAFETY: a valid open descriptor; mode 0 allocates and extends
             // the file to `len`.
-            if unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, len) } == 0 {
+            #[cfg(target_os = "android")]
+            let done = unsafe { libc::fallocate64(file.as_raw_fd(), 0, 0, len) } == 0;
+            #[cfg(not(target_os = "android"))]
+            let done = unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, len) } == 0;
+            if done {
                 return Ok(());
             }
             let error = io::Error::last_os_error();
@@ -822,7 +843,7 @@ mod sys {
 
 // Elsewhere no window is lent: the Windows build does not enable the
 // memory-mapping API in its dependencies, and no other target is built.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 mod sys {
     use std::io;
     use std::path::Path;
@@ -854,11 +875,17 @@ mod sys {
 }
 
 // The leases themselves, where they can be mapped.
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
 mod tests;
 
 // Where no window can be mapped, asking for one is a clean refusal.
-#[cfg(all(test, not(any(target_os = "linux", target_os = "macos"))))]
+#[cfg(all(
+    test,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
 #[test]
 fn a_lease_is_refused_where_it_is_not_supported() {
     let dir = tempfile::tempdir().unwrap();

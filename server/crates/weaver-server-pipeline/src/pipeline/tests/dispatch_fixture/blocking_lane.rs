@@ -88,7 +88,7 @@ impl LaneGuard {
             Some(request) = self.pipeline.download_refill_rx.recv() => {
                 LaneProgress::RefillDeclined(request.response_tx.send(DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: LaneParkReason::NoWork,
+                    park_reason: LaneParkReason::NoWork, idle_since: None,
                 }).is_ok())
             }
             Some(_) = self.pipeline.download_lane_parked_rx.recv() => LaneProgress::Parked,
@@ -160,6 +160,7 @@ pub async fn lane_guard(temp_dir: &TempDir, port: u16, job_id: JobId, segments: 
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             avoid_server: None,
+            place: None,
         })
         .collect();
     let lease = DownloadBatchLease {
@@ -176,6 +177,7 @@ pub async fn lane_guard(temp_dir: &TempDir, port: u16, job_id: JobId, segments: 
         pressure_clear: true,
         repeated: None,
         works,
+        hashing: None,
     };
     LaneGuard {
         pipeline,

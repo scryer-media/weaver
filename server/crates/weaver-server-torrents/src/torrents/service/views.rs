@@ -30,7 +30,7 @@ use crate::torrents::{
 use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 
@@ -180,15 +180,198 @@ pub struct TorrentView {
     pub sequential: bool,
     /// Whether each file's first and last pieces are fetched first.
     pub first_last_piece_first: bool,
+    /// Whether the operator set it to super-seed. It super-seeds only
+    /// while it holds every piece.
+    pub super_seeding: bool,
     /// Each file's bytes in hand, by its index in the torrent.
     pub file_have: Vec<u64>,
     pub trackers: Vec<TorrentTracker>,
-    /// The attributes its job was added with.
-    pub metadata: Vec<(String, String)>,
+    /// The attributes its job was added with, shared with its record.
+    pub metadata: std::sync::Arc<[(String, String)]>,
     /// Its job's tags, in tag order.
     pub tags: Vec<String>,
     /// The reading its clock fields were taken at.
     pub clock: ViewClock,
+}
+
+impl TorrentView {
+    /// The view a list's row keeps: every field but its files, each file's
+    /// bytes in hand, its trackers and its attributes, which are read one
+    /// torrent at a time. Those four are never copied.
+    pub fn listed(&self) -> Self {
+        let Self {
+            job_id,
+            name,
+            original_name,
+            single_file,
+            infohash,
+            infohash_v1,
+            infohash_v2,
+            version,
+            magnet,
+            source,
+            state,
+            detail,
+            stated,
+            disk_need_bytes,
+            disk_free_bytes,
+            route_reason,
+            paused_by,
+            category,
+            scope,
+            private,
+            forced,
+            progress,
+            check_progress,
+            total_bytes,
+            have_bytes,
+            wanted_bytes,
+            wanted_have_bytes,
+            uploaded_bytes,
+            downloaded_bytes,
+            run_uploaded_bytes,
+            run_downloaded_bytes,
+            ratio,
+            download_bps,
+            upload_bps,
+            upload_limit,
+            download_limit,
+            eta_seconds,
+            peers,
+            seeds,
+            leechers,
+            max_peers,
+            swarm_seeds,
+            swarm_leechers,
+            reannounce_seconds,
+            active_seconds,
+            seeding_seconds,
+            consecutive_seeding_seconds,
+            download_avg_bps,
+            upload_avg_bps,
+            wasted_bytes,
+            last_seen_complete_ms,
+            last_activity_ms,
+            pieces,
+            created_by,
+            created_at_ms,
+            comment,
+            added_at_ms,
+            completed_at_ms,
+            storage_dir,
+            files_dir,
+            queue_position,
+            seeding_left,
+            seeding_goals,
+            seeding_goal_met,
+            seeding_override,
+            seeding_policy,
+            seeding_levels,
+            tracker_rule,
+            tracker_rule_id,
+            upload_cap,
+            unpack,
+            unpack_override,
+            unpack_end,
+            content_ready,
+            route,
+            files: _,
+            sequential,
+            first_last_piece_first,
+            super_seeding,
+            file_have: _,
+            trackers: _,
+            metadata: _,
+            tags,
+            clock,
+        } = self;
+        Self {
+            job_id: *job_id,
+            name: name.clone(),
+            original_name: original_name.clone(),
+            single_file: single_file.clone(),
+            infohash: infohash.clone(),
+            infohash_v1: infohash_v1.clone(),
+            infohash_v2: infohash_v2.clone(),
+            version: *version,
+            magnet: magnet.clone(),
+            source: *source,
+            state: *state,
+            detail: detail.clone(),
+            stated: *stated,
+            disk_need_bytes: *disk_need_bytes,
+            disk_free_bytes: *disk_free_bytes,
+            route_reason: *route_reason,
+            paused_by: *paused_by,
+            category: category.clone(),
+            scope: *scope,
+            private: *private,
+            forced: *forced,
+            progress: *progress,
+            check_progress: *check_progress,
+            total_bytes: *total_bytes,
+            have_bytes: *have_bytes,
+            wanted_bytes: *wanted_bytes,
+            wanted_have_bytes: *wanted_have_bytes,
+            uploaded_bytes: *uploaded_bytes,
+            downloaded_bytes: *downloaded_bytes,
+            run_uploaded_bytes: *run_uploaded_bytes,
+            run_downloaded_bytes: *run_downloaded_bytes,
+            ratio: *ratio,
+            download_bps: *download_bps,
+            upload_bps: *upload_bps,
+            upload_limit: *upload_limit,
+            download_limit: *download_limit,
+            eta_seconds: *eta_seconds,
+            peers: *peers,
+            seeds: *seeds,
+            leechers: *leechers,
+            max_peers: *max_peers,
+            swarm_seeds: *swarm_seeds,
+            swarm_leechers: *swarm_leechers,
+            reannounce_seconds: *reannounce_seconds,
+            active_seconds: *active_seconds,
+            seeding_seconds: *seeding_seconds,
+            consecutive_seeding_seconds: *consecutive_seeding_seconds,
+            download_avg_bps: *download_avg_bps,
+            upload_avg_bps: *upload_avg_bps,
+            wasted_bytes: *wasted_bytes,
+            last_seen_complete_ms: *last_seen_complete_ms,
+            last_activity_ms: *last_activity_ms,
+            pieces: *pieces,
+            created_by: created_by.clone(),
+            created_at_ms: *created_at_ms,
+            comment: comment.clone(),
+            added_at_ms: *added_at_ms,
+            completed_at_ms: *completed_at_ms,
+            storage_dir: storage_dir.clone(),
+            files_dir: files_dir.clone(),
+            queue_position: *queue_position,
+            seeding_left: seeding_left.clone(),
+            seeding_goals: seeding_goals.clone(),
+            seeding_goal_met: *seeding_goal_met,
+            seeding_override: *seeding_override,
+            seeding_policy: *seeding_policy,
+            seeding_levels: *seeding_levels,
+            tracker_rule: tracker_rule.clone(),
+            tracker_rule_id: *tracker_rule_id,
+            upload_cap: *upload_cap,
+            unpack: *unpack,
+            unpack_override: *unpack_override,
+            unpack_end: unpack_end.clone(),
+            content_ready: *content_ready,
+            route: route.clone(),
+            files: Vec::new(),
+            sequential: *sequential,
+            first_last_piece_first: *first_last_piece_first,
+            super_seeding: *super_seeding,
+            file_have: Vec::new(),
+            trackers: Vec::new(),
+            metadata: Default::default(),
+            tags: tags.clone(),
+            clock: *clock,
+        }
+    }
 }
 
 /// The reading a view's clock fields were taken at: a reader that holds the
@@ -231,6 +414,7 @@ pub struct RowParts {
 #[derive(Debug, Clone)]
 pub struct TorrentSupport {
     pub view: TorrentView,
+    pub webrtc: bool,
     /// The one copy of its metainfo, once it is in hand.
     pub metainfo: Option<Bytes>,
     /// The ledger as of this reading, with the bytes it wasted.
@@ -267,6 +451,8 @@ pub struct TorrentLeg {
 pub struct PeerKinds {
     pub tcp: u32,
     pub utp: u32,
+    pub i2p: u32,
+    pub rtc: u32,
     pub outgoing: u32,
     pub incoming: u32,
     pub encrypted: u32,
@@ -279,13 +465,17 @@ impl PeerKinds {
             match peer.connection {
                 weaver_torrent::ConnectionKind::Tcp => kinds.tcp += 1,
                 weaver_torrent::ConnectionKind::Utp => kinds.utp += 1,
+                weaver_torrent::ConnectionKind::I2p => kinds.i2p += 1,
+                weaver_torrent::ConnectionKind::Rtc => kinds.rtc += 1,
             }
             if peer.outgoing {
                 kinds.outgoing += 1;
             } else {
                 kinds.incoming += 1;
             }
-            if peer.encryption != weaver_torrent::Encryption::None {
+            if peer.connection.capabilities().encrypted
+                || peer.encryption != weaver_torrent::Encryption::None
+            {
                 kinds.encrypted += 1;
             }
         }
@@ -508,19 +698,19 @@ impl TorrentService {
         // walk that picks the torrents.
         let mut presence = Presence::default();
         let mut downloading = false;
+        // Each job's row carries its attributes.
+        let shown = Shown {
+            attributes: true,
+            ..Shown::LISTED
+        };
         let listed = self
-            .listed_noting(None, false, true, now, |torrent| {
+            .listed_noting(None, shown, true, now, |torrent| {
                 presence.note(torrent);
                 downloading |= torrent.downloading();
             })
             .await;
         self.note_downloading(downloading);
-        let sessions = self
-            .inner
-            .sessions_read
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let sessions = self.inner.sessions.series();
         let mut torrents = Vec::with_capacity(listed.len());
         let mut rows = Vec::with_capacity(listed.len());
         for (view, series, totals) in listed {
@@ -591,8 +781,13 @@ impl TorrentService {
     async fn publish_picked(&self, pick: impl FnOnce(&BTreeMap<JobId, Live>) -> Vec<JobId>) {
         let now = self.inner.clock.unix_ms();
         let stamp = self.inner.snapshot.stamp();
+        // Its job's row carries its attributes.
+        let shown = Shown {
+            attributes: true,
+            ..Shown::LISTED
+        };
         let listed = self
-            .listed_by(Shown::LISTED, true, true, now, |_, live| pick(live))
+            .listed_by(shown, true, true, now, |_, live| pick(live))
             .await;
         if listed.is_empty() {
             return;
@@ -719,12 +914,17 @@ impl TorrentService {
         warnings
     }
 
+    // The torrent's view with its attributes.
     pub(super) fn view(&self, settings: &TorrentSettings, torrent: &Live, now: i64) -> TorrentView {
         // The session as it is now, not as the last tick found it: the
         // state and every figure from one reading of it.
-        self.view_of(settings, torrent, torrent.reading(now), now)
+        let mut view = self.view_of(settings, torrent, torrent.reading(now), now);
+        view.metadata = torrent.record.metadata.clone();
+        view
     }
 
+    /// The torrent's view from `reading`, without its attributes: a caller
+    /// that shows them sets them.
     pub fn view_of(
         &self,
         settings: &TorrentSettings,
@@ -873,9 +1073,10 @@ impl TorrentService {
             files: Vec::new(),
             sequential: record.sequential,
             first_last_piece_first: record.first_last_piece_first,
+            super_seeding: record.super_seeding,
             file_have: reading.file_have,
             trackers: Vec::new(),
-            metadata: record.metadata.clone(),
+            metadata: Default::default(),
             tags: Vec::new(),
             clock: ViewClock {
                 at_ms: now,
@@ -935,8 +1136,11 @@ impl TorrentService {
         let (mut view, tracked, one_file) = {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id)?;
-            let mut view = self.view(&settings, torrent, now);
+            let mut view = self.view_of(&settings, torrent, torrent.reading(now), now);
             let one_file = view.is_one_file();
+            if shown.attributes {
+                view.metadata = torrent.record.metadata.clone();
+            }
             if shown.files {
                 view.files = torrent.files();
             }
@@ -1070,7 +1274,11 @@ impl TorrentService {
             let dir = root.clone();
             let outputs = tokio::task::spawn_blocking(move || {
                 let names = db
-                    .torrent_outputs_page(job_id, offset as usize, want)
+                    .torrent_outputs_page(
+                        job_id,
+                        usize::try_from(offset).unwrap_or(usize::MAX),
+                        want,
+                    )
                     .map_err(|error| ActionError::State(error.to_string()))?;
                 let more = names.len() == want;
                 let mut found = Vec::with_capacity(names.len());
@@ -1200,6 +1408,9 @@ impl TorrentService {
             let attached = torrent.attached.as_ref();
             let support = TorrentSupport {
                 view: self.view(&settings, torrent, now),
+                webrtc: !torrent.record.i2p
+                    && attached.is_some_and(|a| a.session.webrtc_available())
+                    && !super::PeerTerms::of(&settings, torrent.rule(&self.rules())).disable_webrtc,
                 metainfo: torrent.record.metainfo.clone(),
                 counters: reading.counters,
                 peers: reading.peers,
@@ -1273,7 +1484,15 @@ impl TorrentService {
         files: bool,
         now: i64,
     ) -> Vec<(TorrentView, TorrentSeries)> {
-        self.listed_noting(category, files, false, now, |_| {})
+        let shown = if files {
+            Shown {
+                attributes: false,
+                ..Shown::WHOLE
+            }
+        } else {
+            Shown::LISTED
+        };
+        self.listed_noting(category, shown, false, now, |_| {})
             .await
             .into_iter()
             .map(|(view, series, _)| (view, series))
@@ -1286,12 +1505,11 @@ impl TorrentService {
     async fn listed_noting(
         &self,
         category: Option<&str>,
-        files: bool,
+        shown: Shown,
         totals: bool,
         now: i64,
         note: impl FnMut(&Live) + Send,
     ) -> Vec<(TorrentView, TorrentSeries, FileTotals)> {
-        let shown = if files { Shown::WHOLE } else { Shown::LISTED };
         let pick = Pick {
             category: category.map(CategoryPick::Named),
             ..Pick::default()
@@ -1351,7 +1569,10 @@ impl TorrentService {
                 .map(|torrent| {
                     let reading = torrent.reading(now);
                     let unviewed = series.then(|| self.unviewed(&settings, torrent, &reading, now));
-                    let view = self.view_of(&settings, torrent, reading, now);
+                    let mut view = self.view_of(&settings, torrent, reading, now);
+                    if shown.attributes {
+                        view.metadata = torrent.record.metadata.clone();
+                    }
                     let files = (shown.files || totals).then(|| {
                         (
                             torrent.layout.clone(),
@@ -1555,7 +1776,18 @@ impl TorrentService {
     /// The torrents as queue items.
     pub async fn job_infos(&self) -> Vec<JobInfo> {
         let now = self.inner.clock.unix_ms();
-        job_infos(self.torrents(None).await, now)
+        // A queue item carries its attributes.
+        let shown = Shown {
+            attributes: true,
+            ..Shown::LISTED
+        };
+        let views = self
+            .listed_noting(None, shown, false, now, |_| {})
+            .await
+            .into_iter()
+            .map(|(view, ..)| view)
+            .collect();
+        job_infos(views, now)
     }
 
     /// The scope whose route a torrent added in `category` under `rule` takes.

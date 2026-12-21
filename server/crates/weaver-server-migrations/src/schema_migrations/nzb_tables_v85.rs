@@ -88,31 +88,60 @@ pub async fn move_nzbs_and_outlines(conn: &mut SqlConn<'_>) -> Result<(), StateE
 // time. Alone at startup, on the migration's one connection.
 pub async fn move_nzbs_in_committed_batches(pool: &SqlitePool) -> Result<(), StateError> {
     for source in NzbSource::ALL {
-        move_source_in_committed_batches(pool, source).await?;
+        run_committed_batches(pool, CommittedBatches::Nzbs(source)).await?;
     }
     Ok(())
+}
+
+// A move that runs before its migration's transaction, a batch at a time,
+// each batch committed: this migration's NZBs, migration 159's history
+// attributes and migration 160's duplicate candidates' attributes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommittedBatches {
+    Nzbs(NzbSource),
+    HistoryAttributes,
+    CandidateAttributes,
 }
 
 #[expect(
     clippy::disallowed_methods,
     reason = "writer gate: the migration run, alone at startup before the gate exists"
 )]
-async fn move_source_in_committed_batches(
+pub async fn run_committed_batches(
     pool: &SqlitePool,
-    source: NzbSource,
+    batches: CommittedBatches,
 ) -> Result<(), StateError> {
-    let mut after = i64::MIN;
+    let mut after = None;
     loop {
         let mut tx = pool
             .begin()
             .await
             .map_err(|error| StateError::Database(error.to_string()))?;
-        let moved = move_nzb_batch(&mut SqlConn::Sqlite(&mut tx), source, after).await?;
+        let conn = &mut SqlConn::Sqlite(&mut tx);
+        let moved = match batches {
+            CommittedBatches::Nzbs(source) => {
+                move_nzb_batch(conn, source, after.unwrap_or(i64::MIN)).await?
+            }
+            CommittedBatches::HistoryAttributes => {
+                let from = match after {
+                    Some(after) => after,
+                    None => super::history_attributes_v159::prepare(conn).await?,
+                };
+                super::history_attributes_v159::move_page(conn, from).await?
+            }
+            CommittedBatches::CandidateAttributes => {
+                let from = match after {
+                    Some(after) => after,
+                    None => super::candidate_attributes_v160::prepare(conn).await?,
+                };
+                super::candidate_attributes_v160::move_page(conn, from).await?
+            }
+        };
         tx.commit()
             .await
             .map_err(|error| StateError::Database(error.to_string()))?;
         match moved {
-            Some(last) => after = last,
+            Some(last) => after = Some(last),
             None => return Ok(()),
         }
     }

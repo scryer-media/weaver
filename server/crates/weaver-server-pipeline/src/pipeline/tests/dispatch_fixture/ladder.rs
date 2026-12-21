@@ -95,7 +95,8 @@ async fn answer_failed(
     said: &str,
 ) {
     let (job_id, segment_id) = (work.segment_id.file_id.job_id, work.segment_id);
-    let (retry_count, exclude_servers) = (work.retry_count, work.exclude_servers);
+    let (retry_count, exclude_servers, place) =
+        (work.retry_count, work.exclude_servers, work.place);
     pipeline.hold_test_lane_works(vec![work], false);
     pipeline
         .handle_download_done(DownloadResult {
@@ -111,6 +112,7 @@ async fn answer_failed(
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place,
         })
         .await;
 }

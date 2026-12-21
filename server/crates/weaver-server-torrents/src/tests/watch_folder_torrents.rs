@@ -86,6 +86,7 @@ async fn rig() -> Rig {
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: dir.path().display().to_string(),
         hardware_profile: None,
         intermediate_dir: None,

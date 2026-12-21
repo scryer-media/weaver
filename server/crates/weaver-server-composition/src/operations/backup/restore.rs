@@ -46,10 +46,7 @@ pub fn job_info_from_history(row: crate::JobHistoryRow) -> JobInfo {
         wanted_bytes: 0,
         password: None,
         category: row.category,
-        metadata: row
-            .metadata
-            .and_then(|value| serde_json::from_str(&value).ok())
-            .unwrap_or_default(),
+        metadata: row.metadata,
         output_dir: row.output_dir,
         server_attribution: crate::jobs::server_attribution::contributions_from_storage(
             row.server_attribution.as_deref(),

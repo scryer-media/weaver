@@ -567,6 +567,13 @@ impl Route {
                     if !seen.insert(id) {
                         return Err(NetworkRefusal::RouteProxyRepeated);
                     }
+                    // An I2P router carries nothing on: its leg ends the chain.
+                    if matches!(rung, Rung::Chain { .. })
+                        && profile.kind == ProxyKind::I2p
+                        && position + 1 != ids.len()
+                    {
+                        return Err(NetworkRefusal::RouteI2pLastHop);
+                    }
                     // A WireGuard hop may sit above another WireGuard hop.
                     // Above anything else, and HTTP/3 above anything, the
                     // chain is refused.

@@ -76,11 +76,24 @@ pub trait Inbound: Send + Sync {
     async fn bind_datagrams(&self, port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError>;
 }
 
+/// Who an accepted connection came from, on a leg whose peers have no
+/// socket address. A peer that has one is `Dialed::peer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerIdentity {
+    /// The hash of the peer's I2P destination.
+    I2p(crate::i2p::DestinationHash),
+}
+
 #[async_trait::async_trait]
 pub trait InboundListener: Send + Sync {
     // The address peers reach inside the tunnel, now.
     fn local_addr(&self) -> SocketAddr;
     async fn accept(&self) -> Result<Dialed, TunnelError>;
+    // As `accept`, with the peer's identity where its leg names it other
+    // than by address. Every other leg names none.
+    async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
+        Ok((self.accept().await?, None))
+    }
     // What the gateway last said of the port it forwards, for a listener
     // whose gateway forwards one on request.
     fn mapping(&self) -> Option<watch::Receiver<PortMapping>> {
@@ -121,6 +134,56 @@ struct RungListener {
     rung: usize,
 }
 
+// An I2P leg's hop, as its consumer holds it. The hop brings the session up
+// before a listener is opened, as its dial does, so the hop's health and
+// budget read the session the listener uses; the listener keeps the session
+// as the provider counts it. A destination or a hash is dialled through the
+// hop as any dial is, held and counted as the hop holds its streams, and
+// handed to the router as it is.
+pub(super) struct HopI2p {
+    pub(super) hop: Arc<SessionHop>,
+    pub(super) leg: Arc<dyn crate::i2p::I2pLeg>,
+}
+
+#[async_trait::async_trait]
+impl crate::i2p::I2pLeg for HopI2p {
+    fn session_state(&self) -> watch::Receiver<crate::i2p::SessionState> {
+        self.leg.session_state()
+    }
+    async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
+        self.hop.dial_i2p(destination.as_base64().to_owned()).await
+    }
+    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
+        self.hop.dial_i2p(hash.b32_host()).await
+    }
+    async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
+        self.hop.prepare().await.map_err(|error| match error {
+            DialError::Hop { source, .. } | DialError::Fatal(source) => source,
+            error => TunnelError::Engine(error.to_string()),
+        })?;
+        self.leg.listen().await
+    }
+}
+
+// Peers reach the session's destination, not a port: `port` and
+// `forwarded` do not apply, and the leg carries no datagrams.
+#[async_trait::async_trait]
+impl Inbound for HopI2p {
+    async fn listen(
+        &self,
+        _port: u16,
+        _forwarded: bool,
+    ) -> Result<Box<dyn InboundListener>, TunnelError> {
+        crate::i2p::I2pLeg::listen(self).await
+    }
+    fn forwarding(&self) -> PortForwarding {
+        PortForwarding::None
+    }
+    async fn bind_datagrams(&self, _port: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
+        Err(crate::i2p::no_datagrams())
+    }
+}
+
 #[async_trait::async_trait]
 impl InboundListener for RungListener {
     fn local_addr(&self) -> SocketAddr {
@@ -131,8 +194,49 @@ impl InboundListener for RungListener {
         accepted.path.rung = Some(self.rung);
         Ok(accepted)
     }
+    async fn accept_identified(&self) -> Result<(Dialed, Option<PeerIdentity>), TunnelError> {
+        let (mut accepted, peer) = self.listener.accept_identified().await?;
+        accepted.path.rung = Some(self.rung);
+        Ok((accepted, peer))
+    }
     fn mapping(&self) -> Option<watch::Receiver<PortMapping>> {
         self.listener.mapping()
+    }
+}
+
+// A ladder's rung's I2P leg: what it opens and accepts is numbered as the
+// rung's, and an open tells the ladder how the rung fares, as a dial does.
+pub(super) struct RungI2p {
+    pub(super) ladder: Arc<super::Fallback>,
+    pub(super) leg: Arc<dyn crate::i2p::I2pLeg>,
+    pub(super) rung: usize,
+}
+
+impl RungI2p {
+    fn opened(&self, opened: Result<Dialed, DialError>) -> Result<Dialed, DialError> {
+        self.ladder.report_rung(self.rung, opened.as_ref().err());
+        let mut opened = opened?;
+        opened.path.rung = Some(self.rung);
+        Ok(opened)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::i2p::I2pLeg for RungI2p {
+    fn session_state(&self) -> watch::Receiver<crate::i2p::SessionState> {
+        self.leg.session_state()
+    }
+    async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
+        self.opened(self.leg.connect(destination).await)
+    }
+    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
+        self.opened(self.leg.connect_hash(hash).await)
+    }
+    async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
+        Ok(Box::new(RungListener {
+            listener: self.leg.listen().await?,
+            rung: self.rung,
+        }))
     }
 }
 

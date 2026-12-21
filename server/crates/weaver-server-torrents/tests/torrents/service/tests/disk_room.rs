@@ -24,7 +24,7 @@ use weaver_server_disk::operations::room_wait::Disk;
 // that reads only when asked.
 const RESERVE: u64 = 100;
 const PLENTY: u64 = 1 << 30;
-const NEVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+pub(super) const NEVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 struct OnDisk {
     rig: Rig,
@@ -119,7 +119,7 @@ async fn on_disks_keeping(
 }
 
 // The jobs' budget on `capacity`'s disks, with a reserve of `RESERVE`.
-fn disk_env(capacity: &Arc<StorageCapacity>) -> JobEnv {
+pub(super) fn disk_env(capacity: &Arc<StorageCapacity>) -> JobEnv {
     disk_env_keeping(capacity, RESERVE)
 }
 
@@ -1287,7 +1287,7 @@ async fn a_magnet_is_judged_when_its_metadata_comes() {
     fetch.abort();
     rig.routes.unanswered.send_replace(false);
     service
-        .resolved(job_id, Bytes::from(bytes), &[], None)
+        .resolved(job_id, Bytes::from(bytes), &[], Default::default())
         .await
         .unwrap();
     let view = view_once(service, job_id, |view| {

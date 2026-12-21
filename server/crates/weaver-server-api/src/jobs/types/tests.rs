@@ -151,7 +151,8 @@ fn base_job(status: JobStatus) -> weaver_server_core::JobInfo {
                 CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
                 "req-42".to_string(),
             ),
-        ],
+        ]
+        .into(),
         output_dir: Some("/tmp/out".to_string()),
         error,
         download_wait_reason: None,
@@ -229,16 +230,18 @@ fn queue_item_maps_moving_to_finalizing() {
 #[test]
 fn internal_metadata_is_not_projected_to_readers() {
     let mut info = base_job(JobStatus::Queued);
-    info.metadata.extend([
-        (
-            "weaver.submission.source_url".into(),
-            "https://example.invalid/nzb?token=private".into(),
-        ),
-        (
-            "weaver.post_processing.script_override".into(),
-            "disabled.sh".into(),
-        ),
-    ]);
+    weaver_server_core::ingest::metadata::edit_shared(&mut info.metadata, |list| {
+        list.extend([
+            (
+                "weaver.submission.source_url".into(),
+                "https://example.invalid/nzb?token=private".into(),
+            ),
+            (
+                "weaver.post_processing.script_override".into(),
+                "disabled.sh".into(),
+            ),
+        ])
+    });
     let detail = Job::from(&info);
     assert_eq!(detail.metadata.len(), 1);
     assert_eq!(detail.metadata[0].key, "source");
@@ -265,6 +268,79 @@ fn submission_rejects_internal_attribute_keys() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn submission_attributes_are_bounded_whole() {
+    use weaver_server_core::history::attributes::{
+        AttributeLimit, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTE_KEY_BYTES, MAX_ATTRIBUTES,
+    };
+    let pairs = |count: usize, key_len: usize, value_len: usize| {
+        Some(
+            (0..count)
+                .map(|at| AttributeInput {
+                    key: format!("{at:0key_len$}"),
+                    value: "v".repeat(value_len),
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let refused = |attributes| match submit_metadata(attributes, Some("request".into())) {
+        Err(SubmitMetadataError::Limit(limit)) => Some(limit),
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => None,
+    };
+    // At each bound the list is taken whole, with the request id after it.
+    let at_bounds = submit_metadata(pairs(MAX_ATTRIBUTES, 8, 0), Some("request".into())).unwrap();
+    assert_eq!(at_bounds.len(), MAX_ATTRIBUTES + 1);
+    assert_eq!(refused(pairs(1, MAX_ATTRIBUTE_KEY_BYTES, 0)), None);
+    assert_eq!(refused(pairs(1, 8, MAX_ATTRIBUTE_BYTES - 8)), None);
+    // One past any bound refuses the whole list, naming the bound.
+    assert_eq!(
+        refused(pairs(MAX_ATTRIBUTES + 1, 8, 0)),
+        Some(AttributeLimit::Count)
+    );
+    assert_eq!(
+        refused(pairs(1, MAX_ATTRIBUTE_KEY_BYTES + 1, 0)),
+        Some(AttributeLimit::KeyBytes)
+    );
+    assert_eq!(
+        refused(pairs(1, 8, MAX_ATTRIBUTE_BYTES - 7)),
+        Some(AttributeLimit::TotalBytes)
+    );
+    // Scryer's own submission is far inside every bound.
+    assert_eq!(
+        refused(Some(
+            [
+                ("*scryer_title_id", "0190a9b2-4c4e-7a3c-9d0e-5f6a7b8c9d0e"),
+                ("*scryer_facet", "series"),
+                ("*scryer_import_purpose", "standard"),
+                (
+                    "*scryer_download_id",
+                    "0190a9b2-4c4e-7a3c-9d0e-5f6a7b8c9d0f"
+                ),
+                ("*scryer_imdb_id", "tt0000001"),
+            ]
+            .into_iter()
+            .map(|(key, value)| AttributeInput {
+                key: key.into(),
+                value: value.into(),
+            })
+            .collect()
+        )),
+        None
+    );
+    // The refusal carries the bound as `reason` beside `INVALID_INPUT`.
+    let error = SubmitMetadataError::Limit(AttributeLimit::Count).into_graphql();
+    let extensions = error.extensions.expect("extensions");
+    assert_eq!(
+        extensions.get("code"),
+        Some(&async_graphql::Value::from("INVALID_INPUT"))
+    );
+    assert_eq!(
+        extensions.get("reason"),
+        Some(&async_graphql::Value::from("ATTRIBUTE_COUNT"))
+    );
 }
 
 #[test]
@@ -588,8 +664,9 @@ fn persisted_queue_event_replays_pre_lane_payloads() {
 #[test]
 fn queue_filter_supports_exact_attribute_matches() {
     let mut job = base_job(JobStatus::Downloading);
-    job.metadata
-        .push(("*scryer_title_id".to_string(), "title-42".to_string()));
+    weaver_server_core::ingest::metadata::edit_shared(&mut job.metadata, |list| {
+        list.push(("*scryer_title_id".to_string(), "title-42".to_string()))
+    });
     let item = queue_item_from_job(&job);
 
     let matches = QueueFilterInput {

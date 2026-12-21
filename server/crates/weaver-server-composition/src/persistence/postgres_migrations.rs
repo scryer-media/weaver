@@ -9,11 +9,12 @@ use crate::migration_assets::MigrationInstallKind;
 use crate::migration_assets::{CompiledMigrationStep, EngineScope};
 use crate::persistence::sql_runtime::SqlConn;
 use crate::schema_migrations::{
-    MigrationMode, egress_quotas_v53, history_release_name_v87, history_retention_v89,
-    history_search_key_v88, networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125,
-    proxy_resolver_v64, script_concurrency_v58, script_instances_v55, server_limit_v92,
-    torrent_metainfo_outputs_v140, torrent_private_v126, tracker_hosts_v105,
-    unwanted_extensions_v56,
+    MigrationMode, candidate_attributes_v160, egress_quotas_v53, history_attributes_v159,
+    history_release_name_v87, history_retention_v89, history_search_key_v88, job_attributes_v157,
+    networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125, proxy_resolver_v64,
+    rss_attributes_v158, script_concurrency_v58, script_instances_v55, server_limit_v92,
+    torrent_metainfo_outputs_v140, torrent_private_v126, torrent_saved_peers_v156,
+    tracker_hosts_v105, unwanted_extensions_v56,
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -112,6 +113,21 @@ async fn run_postgres_rust_hook(
             torrent_metainfo_outputs_v140::move_torrent_metainfo_outputs(&mut SqlConn::Postgres(tx))
                 .await
         }
+        torrent_saved_peers_v156::HOOK_ID => {
+            torrent_saved_peers_v156::move_torrent_saved_peers(&mut SqlConn::Postgres(tx)).await
+        }
+        job_attributes_v157::HOOK_ID => {
+            job_attributes_v157::move_job_attributes(&mut SqlConn::Postgres(tx)).await
+        }
+        rss_attributes_v158::HOOK_ID => {
+            rss_attributes_v158::move_rss_attributes(&mut SqlConn::Postgres(tx)).await
+        }
+        history_attributes_v159::HOOK_ID => {
+            history_attributes_v159::move_history_attributes(&mut SqlConn::Postgres(tx)).await
+        }
+        candidate_attributes_v160::HOOK_ID => {
+            candidate_attributes_v160::move_candidate_attributes(&mut SqlConn::Postgres(tx)).await
+        }
         other => Err(StateError::Database(format!(
             "PostgreSQL migration hook '{other}' is not implemented"
         ))),
@@ -137,6 +153,11 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         proxy_dns_v125::HOOK_ID,
         torrent_private_v126::HOOK_ID,
         torrent_metainfo_outputs_v140::HOOK_ID,
+        torrent_saved_peers_v156::HOOK_ID,
+        job_attributes_v157::HOOK_ID,
+        rss_attributes_v158::HOOK_ID,
+        history_attributes_v159::HOOK_ID,
+        candidate_attributes_v160::HOOK_ID,
     ]
 }
 
@@ -278,6 +299,7 @@ mod tests {
             .connect(&base_url)
             .await
             .unwrap();
+        crate::persistence::test_postgres::ensure_pg_trgm_in_public(&admin_pool).await;
         sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&admin_pool)
             .await
@@ -789,6 +811,463 @@ mod tests {
         .await;
     }
 
+    // 0145: a server kept before it may not be posted to, and neither may
+    // one added after it that does not say.
+    #[tokio::test]
+    async fn postgres_0145_leaves_every_server_not_allowed_posting_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 144, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                     VALUES (1, 'news.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            sqlx::query(
+                "INSERT INTO servers (id, host, port, tls, connections, active, priority, backfill)
+                 VALUES (2, 'news2.example.test', 563, TRUE, 8, TRUE, 0, FALSE)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let allowed: Vec<(i64, bool)> =
+                sqlx::query_as("SELECT id::BIGINT, posting_allowed FROM servers ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(allowed, vec![(1, false), (2, false)]);
+        })
+        .await;
+    }
+
+    // 0146: the upload and posting tables come in empty over a database at
+    // 145 and take a job (a usenet post unless told otherwise), its state and
+    // a profile.
+    #[tokio::test]
+    async fn postgres_0146_adds_the_upload_and_posting_tables_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 145, |_pool| async move {}).await;
+            let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM upload_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(jobs, 0);
+            sqlx::query(
+                "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                 VALUES (10000, 'job', 0, 1, '/base')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0, "a job is a usenet post unless told otherwise");
+            sqlx::query(
+                "INSERT INTO upload_job_state (job_id, plan_format, plan)
+                 VALUES (10000, 1, '\\x00'::bytea)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let duplicate =
+                sqlx::query("INSERT INTO posting_profiles (name, settings) VALUES ('p', '{}')")
+                    .execute(&pool)
+                    .await;
+            assert!(duplicate.is_err(), "a profile name is unique");
+        })
+        .await;
+    }
+
+    // 0147: graph_recovery, there from 0067 to 146, is gone, and the graph
+    // tables beside it stay.
+    #[tokio::test]
+    async fn postgres_0147_drops_graph_recovery_when_configured() {
+        in_scoped_schema(|pool| async move {
+            let tables = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT table_name::TEXT FROM information_schema.tables
+                      WHERE table_schema = current_schema()
+                        AND table_name IN ('graph_recovery', 'graph_nodes', 'graph_holds')
+                      ORDER BY table_name",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            };
+            upgrade_from(&pool, 146, |pool| async move {
+                assert_eq!(
+                    tables(pool).await,
+                    vec!["graph_holds", "graph_nodes", "graph_recovery"]
+                );
+            })
+            .await;
+            assert_eq!(tables(pool).await, vec!["graph_holds", "graph_nodes"]);
+        })
+        .await;
+    }
+
+    // 0149: torrent upload jobs keep their options in `upload_torrents`, one
+    // row per job; a job written before keeps its kind.
+    #[tokio::test]
+    async fn postgres_0149_adds_the_torrent_upload_table_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 148, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kind: i64 = sqlx::query_scalar("SELECT kind FROM upload_jobs WHERE id = 10000")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kind, 0);
+            let insert = "INSERT INTO upload_torrents (job_id, source_path, format, piece_length,
+                 requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding)
+                 VALUES (10000, '/base/a', 3, 16384, 0, 1, 0, 1, 1)";
+            sqlx::query(insert).execute(&pool).await.unwrap();
+            assert!(
+                sqlx::query(insert).execute(&pool).await.is_err(),
+                "one torrent row per job"
+            );
+            let texts = "INSERT INTO upload_torrent_texts (job_id, trackers, web_seeds)
+                 VALUES (10000, '[]', '[]')";
+            sqlx::query(texts).execute(&pool).await.unwrap();
+            assert!(
+                sqlx::query(texts).execute(&pool).await.is_err(),
+                "one text row per job"
+            );
+        })
+        .await;
+    }
+
+    // 0150: an upload job kept before it reads no accepted articles, and the
+    // count is stored once a run ends.
+    #[tokio::test]
+    async fn postgres_0150_gives_upload_jobs_an_accepted_article_count_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 149, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kept: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept, 0);
+            sqlx::query("UPDATE upload_jobs SET accepted_articles = 7 WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let stored: i64 =
+                sqlx::query_scalar("SELECT accepted_articles FROM upload_jobs WHERE id = 10000")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, 7);
+        })
+        .await;
+    }
+
+    // 0151: an upload job kept before chose no servers, and a job's choice
+    // is stored as given.
+    #[tokio::test]
+    async fn postgres_0151_gives_upload_jobs_their_chosen_servers_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 150, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let servers = |pool: PgPool| async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT servers FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(servers(pool.clone()).await, None);
+            sqlx::query("UPDATE upload_jobs SET servers = '[3,1]' WHERE id = 10000")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(servers(pool).await.as_deref(), Some("[3,1]"));
+        })
+        .await;
+    }
+
+    // 0152: an upload job kept before has no failure reason or last try, and
+    // a failed job's are stored as given.
+    #[tokio::test]
+    async fn postgres_0152_gives_upload_jobs_a_failure_reason_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 151, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO upload_jobs (id, name, status, created_at, base_dir)
+                     VALUES (10000, 'job', 0, 1, '/base')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let failure = |pool: PgPool| async move {
+                sqlx::query_as::<_, (Option<String>, Option<i64>, Option<i64>)>(
+                    "SELECT error_reason, failed_reply_code, failed_message_ids \
+                     FROM upload_jobs WHERE id = 10000",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            assert_eq!(failure(pool.clone()).await, (None, None, None));
+            sqlx::query(
+                "UPDATE upload_jobs SET error_reason = 'REJECTED', failed_reply_code = 441, \
+                 failed_message_ids = 2 WHERE id = 10000",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                failure(pool).await,
+                (Some("REJECTED".to_owned()), Some(441), Some(2))
+            );
+        })
+        .await;
+    }
+
+    // 0153: a magnet's web seeds before its metainfo, one row a place and
+    // a URL, gone with their torrent.
+    #[tokio::test]
+    async fn postgres_0153_adds_the_pending_web_seeds_table_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 152, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+                     VALUES (7, $1, 'saved', 'magnet', 1, 'queued')",
+                )
+                .bind(vec![7_u8; 20])
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let insert = "INSERT INTO torrent_pending_web_seeds (job_id, position, url, named_by)
+                          VALUES (7, $1, $2, $3)";
+            for (position, url, named_by) in [(0_i64, "a", "torrent"), (1, "b", "operator")] {
+                sqlx::query(insert)
+                    .bind(position)
+                    .bind(url)
+                    .bind(named_by)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            for (position, url, named_by, why) in [
+                (1_i64, "c", "operator", "one seed a place"),
+                (2, "c", "tracker", "named by the link or the operator"),
+            ] {
+                assert!(
+                    sqlx::query(insert)
+                        .bind(position)
+                        .bind(url)
+                        .bind(named_by)
+                        .execute(&pool)
+                        .await
+                        .is_err(),
+                    "{why}"
+                );
+            }
+            let rows: Vec<(i64, String, String)> = sqlx::query_as(
+                "SELECT position, url, named_by FROM torrent_pending_web_seeds
+                  WHERE job_id = 7 ORDER BY position",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    (0, "a".to_owned(), "torrent".to_owned()),
+                    (1, "b".to_owned(), "operator".to_owned()),
+                ]
+            );
+            sqlx::query("DELETE FROM torrents WHERE job_id = 7")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrent_pending_web_seeds")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(left, 0, "the rows go with their torrent");
+        })
+        .await;
+    }
+
+    // 0155: the web seeds the operator named, one row a torrent and a URL's
+    // keyed digest, gone with their torrent.
+    #[tokio::test]
+    async fn postgres_0155_adds_the_operator_web_seeds_table_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 154, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+                     VALUES (7, $1, 'saved', 'file', 1, 'queued')",
+                )
+                .bind(vec![7_u8; 20])
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let insert = "INSERT INTO torrent_operator_web_seeds (job_id, url_key) VALUES ($1, $2)";
+            for key in [vec![1_u8; 32], vec![2_u8; 32]] {
+                sqlx::query(insert)
+                    .bind(7_i64)
+                    .bind(key)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            for (job_id, why) in [(7_i64, "one row a seed"), (8, "only a torrent's seeds")] {
+                assert!(
+                    sqlx::query(insert)
+                        .bind(job_id)
+                        .bind(vec![1_u8; 32])
+                        .execute(&pool)
+                        .await
+                        .is_err(),
+                    "{why}"
+                );
+            }
+            let rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM torrent_operator_web_seeds WHERE job_id = 7",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(rows, 2);
+            sqlx::query("DELETE FROM torrents WHERE job_id = 7")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM torrent_operator_web_seeds")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(left, 0, "the rows go with their torrent");
+        })
+        .await;
+    }
+
+    // 0156: each torrent's saved lists move from its ledger row to the two
+    // tables; a list that does not read is skipped alone; the bans become
+    // the operator's, made in the order listed; the columns go, and the
+    // rows go with their torrent.
+    #[tokio::test]
+    async fn postgres_0156_moves_the_saved_peers_and_bans_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 155, |pool| async move {
+                for (job_id, peers, banned) in [
+                    (7_i64, r#"["10.0.0.1:6881"]"#, r#"["10.0.0.9","10.0.0.3:6881"]"#),
+                    (8, "not a list", r#"["10.0.0.8"]"#),
+                ] {
+                    sqlx::query(
+                        "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
+                         VALUES ($1, $2, 'saved', 'file', 1, 'queued')",
+                    )
+                    .bind(job_id)
+                    .bind(vec![job_id as u8; 20])
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    sqlx::query(
+                        "INSERT INTO torrent_counters (job_id, peers, banned_peers)
+                         VALUES ($1, $2, $3)",
+                    )
+                    .bind(job_id)
+                    .bind(peers)
+                    .bind(banned)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            })
+            .await;
+            let columns: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM information_schema.columns
+                  WHERE table_schema = current_schema() AND table_name = 'torrent_counters'
+                    AND column_name IN ('peers', 'banned_peers', 'found_peers')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(columns, 0);
+            let bans: Vec<(i64, Vec<u8>, i32, i16, i64)> = sqlx::query_as(
+                "SELECT job_id, addr, port, operator, made FROM torrent_bans ORDER BY job_id, made",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                bans,
+                vec![
+                    (7, vec![10, 0, 0, 9], 0, 1, 0),
+                    (7, vec![10, 0, 0, 3], 0, 1, 1),
+                    (8, vec![10, 0, 0, 8], 0, 1, 0),
+                ]
+            );
+            let peers: Vec<i64> =
+                sqlx::query_scalar("SELECT job_id FROM torrent_saved_peers ORDER BY job_id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(peers, vec![7], "a list that does not read is skipped alone");
+            sqlx::query("DELETE FROM torrents WHERE job_id = 7")
+                .execute(&pool)
+                .await
+                .unwrap();
+            for count in [
+                "SELECT COUNT(*) FROM torrent_bans WHERE job_id = 7",
+                "SELECT COUNT(*) FROM torrent_saved_peers WHERE job_id = 7",
+            ] {
+                let left: i64 = sqlx::query_scalar(count)
+                    .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(left, 0, "the rows go with their torrent");
+            }
+        })
+        .await;
+    }
+
     async fn insert_v26_history_row(pool: &PgPool, job_id: i64, metadata: Option<&str>) {
         sqlx::query(
             "INSERT INTO job_history
@@ -807,9 +1286,9 @@ mod tests {
 
     // A Postgres install upgrading from schema <= 26 that carries a corrupt
     // job_history.metadata row (unparseable text or valid-but-non-array JSON)
-    // must not hard-fail on the 0027/0030 backfills. Corrupt rows contribute no
-    // attributes and are left untouched; a well-formed array row backfills and
-    // has its diagnostic-only keys stripped by 0030.
+    // must not hard-fail on the 0027/0030 backfills or the 159 move. Corrupt
+    // rows contribute no attributes; a well-formed array row backfills and has
+    // its diagnostic-only keys stripped by 0030.
     #[tokio::test]
     async fn postgres_upgrade_from_v26_tolerates_corrupt_metadata_when_configured() {
         let Some((admin_pool, schema, pool)) = create_scoped_pool().await else {
@@ -866,53 +1345,45 @@ mod tests {
             .unwrap();
         assert_eq!(schema_version, catalog.max_version());
 
-        // Only the good array row contributed an attribute, and the diagnostic
-        // keys were excluded (0027) / stripped (0030).
-        let attrs: Vec<(i64, String, String)> = sqlx::query_as(
-            "SELECT job_id, key, value FROM job_history_attributes ORDER BY job_id, key",
+        // Every history row survived the upgrade.
+        let jobs: Vec<i64> = sqlx::query_scalar("SELECT job_id FROM job_history ORDER BY job_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs, vec![1, 2, 3, 4]);
+
+        // Migration 159 moved each row's list to attribute rows and dropped
+        // the column, so the lists are read from those rows. Only the good
+        // array row has any: its public attribute alone, the diagnostic keys
+        // excluded (0027) and stripped (0030) before the move. The corrupt,
+        // non-array and NULL rows contribute none.
+        let attrs: Vec<(i64, i64, String, String, i64)> = sqlx::query_as(
+            "SELECT job_id, position, key, value, CAST(public AS BIGINT) FROM job_history_attributes
+              ORDER BY job_id, position",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         assert_eq!(
             attrs,
-            vec![(1_i64, "*scryer_title_id".to_string(), "title-a".to_string())],
+            vec![(
+                1_i64,
+                0_i64,
+                "*scryer_title_id".to_string(),
+                "title-a".to_string(),
+                1_i64
+            )],
             "corrupt rows must contribute no attributes; good row keeps only its public attr"
         );
-
-        // 0030 rewrote the good row's metadata to drop the diagnostic keys, while
-        // leaving the corrupt/non-array/NULL rows byte-for-byte untouched.
-        let good_after: String =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let good_pairs: Vec<(String, String)> = serde_json::from_str(&good_after).unwrap();
-        assert_eq!(
-            good_pairs,
-            vec![("*scryer_title_id".to_string(), "title-a".to_string())]
-        );
-
-        let bad_text: String =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 2")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(bad_text, "this is not json{");
-
-        let object_text: String =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 3")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(object_text, r#"{"unexpected":"object"}"#);
-
-        let null_meta: Option<String> =
-            sqlx::query_scalar("SELECT metadata FROM job_history WHERE job_id = 4")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(null_meta, None);
+        let metadata_columns: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'job_history' AND column_name = 'metadata'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(metadata_columns, 0, "159 drops the metadata column");
 
         pool.close().await;
         sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))

@@ -681,6 +681,7 @@ impl Pipeline {
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             avoid_server: None,
+            place: None,
         }
     }
 
@@ -758,6 +759,7 @@ impl Pipeline {
             retry_count: 0,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             release_connection_slot: false,
+            place: None,
         })
         .await
     }

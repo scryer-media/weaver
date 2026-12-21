@@ -1,0 +1,133 @@
+name: macOS Signing Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Test depth
+        type: choice
+        options: [credentials, smoke, full]
+        default: credentials
+      arch:
+        description: Native runner
+        type: choice
+        options: [arm64, x86_64, both]
+        default: arm64
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: >-
+      github.repository == 'scryer-media/weaver' &&
+      github.ref == 'refs/heads/release-0.18.0' &&
+      vars.RELEASE_OWNER_ID != '' && github.actor_id == vars.RELEASE_OWNER_ID &&
+      github.triggering_actor == github.actor
+    environment: macos-signing-test
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arch == 'both' && '["arm64","x86_64"]' || inputs.arch == 'x86_64' && '["x86_64"]' || '["arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 150
+    env:
+      MODE: ${{ inputs.mode || 'credentials' }}
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      PROFILE: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check signing policy
+        run: python3 -B packaging/macos/test_sign_macos.py
+      - name: Build tiny native fixture
+        if: env.MODE == 'smoke'
+        run: |
+          mkdir -p dist/bin
+          printf 'int main(void) { return 0; }\n' | clang -x c - -o dist/bin/weaver
+          cp dist/bin/weaver dist/bin/weaver-tray
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: env.MODE == 'full'
+        with:
+          node-version: 26
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: env.MODE == 'full'
+        with:
+          toolchain: "1.100.1"
+      - name: Build web assets
+        if: env.MODE == 'full'
+        working-directory: apps/weaver-web
+        run: |
+          npm ci
+          npm run build
+      - name: Build native application
+        if: env.MODE == 'full'
+        env:
+          AWS_LC_SYS_USE_SYSTEM: "0"
+          AWS_LC_SYS_STATIC: "1"
+          AWS_LC_SYS_SMALL: "0"
+          AWS_LC_SYS_CMAKE_BUILDER: "0"
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          if [ "$ARCH" = x86_64 ]; then brew install nasm; fi
+          if [ "$ARCH" = arm64 ]; then export JEMALLOC_SYS_WITH_LG_PAGE=14; else export JEMALLOC_SYS_WITH_LG_PAGE=12; fi
+          # The Intel portable build uses rustc's default CPU. Only ARM needs crypto flags.
+          flags=""
+          if [ "$ARCH" = arm64 ]; then
+            flags="$(cargo run -p xtask --locked -- print-rustflags --ci --target "$TARGET" --lane portable)"
+          fi
+          export RUSTFLAGS="$flags --remap-path-prefix=$GITHUB_WORKSPACE=."
+          cargo build --locked -p weaver --bins --profile "$PROFILE" --target "$TARGET"
+          mkdir -p dist/bin
+          cp "target/$TARGET/$PROFILE/weaver" "target/$TARGET/$PROFILE/weaver-tray" dist/bin/
+      - name: Assemble application
+        if: env.MODE != 'credentials'
+        run: |
+          packaging/macos/build-app.sh --version 0.0.1 --weaver dist/bin/weaver \
+            --tray dist/bin/weaver-tray --output dist/app
+      - name: Validate Apple credentials and sign test inputs
+        env:
+          APPLE_SIGNING_CERT_P12: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.RELEASE_APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.RELEASE_APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          if [ "$MODE" = credentials ]; then
+            python3 packaging/macos/sign-macos.py credentials
+          else
+            python3 packaging/macos/sign-macos.py dist/bin/weaver "weaver-darwin-$ARCH.dmg"
+          fi
+      - name: Validate extracted archives and mounted image
+        if: env.MODE != 'credentials'
+        run: |
+          mkdir -p dist/check
+          COPYFILE_DISABLE=1 tar -czf dist/app.tar.gz -C dist/app Weaver.app
+          COPYFILE_DISABLE=1 tar -czf dist/portable.tar.gz -C dist/bin weaver
+          tar -xzf dist/app.tar.gz -C dist/check
+          tar -xzf dist/portable.tar.gz -C dist/check
+          codesign --verify --deep --strict dist/check/Weaver.app
+          xcrun stapler validate dist/check/Weaver.app
+          cmp dist/check/weaver dist/check/Weaver.app/Contents/MacOS/weaver
+          codesign --verify --strict dist/check/weaver
+          mount_point="$(mktemp -d)"
+          trap 'hdiutil detach "$mount_point"' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "weaver-darwin-$ARCH.dmg"
+          codesign --verify --deep --strict "$mount_point/Weaver.app"
+          spctl --assess --type execute "$mount_point/Weaver.app"
+          "$mount_point/Weaver.app/Contents/MacOS/weaver-tray" --version
+      - name: Save verified disk image
+        if: env.MODE != 'credentials'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: weaver-darwin-${{ matrix.arch }}-${{ env.MODE }}
+          path: weaver-darwin-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record result
+        if: always()
+        run: echo "$MODE / $ARCH / $GITHUB_SHA / ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"

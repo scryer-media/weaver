@@ -34,7 +34,7 @@ pub struct JobReport {
     // Why the job waits, while it does.
     pub wait_reason: Option<String>,
     pub created_at_ms: i64,
-    pub metadata: Vec<(String, String)>,
+    pub metadata: std::sync::Arc<[(String, String)]>,
     // Why a partial job is short of whole.
     pub shortfall: Option<String>,
     // While its start waits for room: what it needs on its disk, and what
@@ -121,8 +121,7 @@ impl JobReport {
             nzb_path: None,
             created_at: self.created_at_ms / 1000,
             completed_at: completed_at_ms / 1000,
-            metadata: (!self.metadata.is_empty())
-                .then(|| serde_json::to_string(&self.metadata).expect("pairs of strings")),
+            metadata: std::sync::Arc::clone(&self.metadata),
             server_attribution: None,
             protocol: self.protocol,
             archived_at: None,

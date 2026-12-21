@@ -76,6 +76,9 @@ type Engine struct {
 	// composeOverlay is appended after every Compose file when set. It is
 	// only ever set for Podman.
 	composeOverlay string
+	// bridgeDir holds the generated files that name each network's bridge
+	// ("": a directory under the system temporary directory).
+	bridgeDir string
 }
 
 // HostGateway is the in-container name the engine itself provides for the
@@ -116,7 +119,8 @@ func (engine *Engine) ComposeOverlay() string {
 }
 
 // Args rewrites an engine argument vector for this engine. A vector starting
-// with "compose" gets the engine overlay; a `buildx build` becomes Podman's
+// with "compose" gets the engine overlay and, on Podman, the file naming
+// each network's bridge (withNetworkBridges); a `buildx build` becomes Podman's
 // native build; every build is for the host platform unless it names one.
 func (engine *Engine) Args(args ...string) []string {
 	if len(args) == 0 {
@@ -124,7 +128,7 @@ func (engine *Engine) Args(args ...string) []string {
 	}
 	switch {
 	case args[0] == "compose":
-		return engine.composeArgs(args, os.Getenv)
+		return engine.withNetworkBridges(engine.composeArgs(args, os.Getenv), os.Getenv)
 	case engine.Kind == Podman && len(args) >= 2 && args[0] == "buildx" && args[1] == "build":
 		return withHostPlatform(podmanBuildArgs(args[2:]), 1)
 	case len(args) >= 2 && args[0] == "buildx" && args[1] == "build":

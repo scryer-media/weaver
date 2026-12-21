@@ -140,7 +140,7 @@ impl TorrentStateLive {
     // what the piece lies in from then on and has its pieces told again,
     // and may be banned only when it is left nothing to serve
     // (`web_peer_connection::received_invalid_data`); any other peer may.
-    fn received_invalid_data(&self, peer: PeerHandle, piece: ValidPieceIndex) -> bool {
+    pub(super) fn received_invalid_data(&self, peer: PeerHandle, piece: ValidPieceIndex) -> bool {
         let Some(have) = self
             .shared
             .web_seeds
@@ -156,25 +156,64 @@ impl TorrentStateLive {
     /// `peers` sent bad data of `piece`: each loses points and goes on
     /// parole; one at the floor, or `known_bad`, the bad data known to be
     /// its, when its connection lets it go for that, is banned (libtorrent
-    /// `torrent::penalize_peers`).
+    /// `torrent::penalize_peers`). A peer whose entry moved since it sent
+    /// is penalized where it is listed now, found and penalized under one
+    /// hold of the list's admission lock
+    /// ([`PeerStates::for_senders`](super::peers::PeerStates::for_senders)),
+    /// as libtorrent's blocks keep their `torrent_peer` across
+    /// `peer_list::update_peer_port`. A peer that sent under both handles is
+    /// penalized once, as libtorrent's set of `torrent_peer`s names it once.
+    /// The bans are made once the lock is let go.
     pub(super) fn penalize_peers(
         &self,
         peers: impl IntoIterator<Item = PeerHandle>,
         piece: ValidPieceIndex,
         known_bad: bool,
     ) {
-        for peer in peers {
-            let bannable = known_bad && self.received_invalid_data(peer, piece);
-            let to_ban = self
+        let peers: Vec<PeerHandle> = peers.into_iter().collect();
+        // Whether each may be banned for the bad data, read before the lock
+        // is taken: a web seed is told here, under the seeds' own lock, and
+        // its handle never moves; any other sender may be banned wherever it
+        // is listed.
+        let bannable: std::collections::HashMap<PeerHandle, bool> = if known_bad {
+            let mut asked = std::collections::HashMap::new();
+            for &peer in &peers {
+                asked
+                    .entry(peer)
+                    .or_insert_with(|| self.received_invalid_data(peer, piece));
+            }
+            asked
+        } else {
+            std::collections::HashMap::new()
+        };
+        let mut to_ban = Vec::new();
+        self.peers.for_senders(peers, |sent, now| {
+            let bannable = bannable.get(&sent).copied().unwrap_or(false);
+            let ban = self
                 .peers
-                .with_peer_mut(peer, "piece_failed", |p| {
+                .with_peer_mut(now, "piece_failed", |p| {
                     p.piece_failed(bannable, &self.peers)
                 })
                 .unwrap_or(bannable);
-            if to_ban {
-                self.ban_for_bad_data(peer);
+            if ban {
+                to_ban.push(now);
             }
+        });
+        for peer in to_ban {
+            self.ban_for_bad_data(peer);
         }
+    }
+
+    /// `peers` sent the blocks of a piece that passed its hash check: each
+    /// earns a point and leaves parole (libtorrent `torrent::piece_passed`
+    /// over the piece's set of `downloaders`). A peer whose entry moved
+    /// since it sent is credited where it is listed now, and once, as
+    /// [`Self::penalize_peers`] penalizes it.
+    pub(super) fn credit_peers(&self, peers: impl IntoIterator<Item = PeerHandle>) {
+        self.peers.for_senders(peers, |_, now| {
+            self.peers
+                .with_peer_mut(now, "piece_passed", |p| p.piece_passed(&self.peers));
+        });
     }
 
     /// The storage is told of every piece queued again since it was last
@@ -205,6 +244,8 @@ impl TorrentStateLive {
     /// The piece did not pass its hash check, or the storage refused it: it
     /// is downloaded again.
     pub(super) fn requeue_piece(&self, piece: ValidPieceIndex) -> anyhow::Result<()> {
+        // A block of it a web seed kept is not used.
+        self.shared.web_seeds.drop_saved_of(piece.get());
         // What it was given back at is over: fetched again, it is given back
         // anew, if at all.
         self.take_given_back(piece.get());
@@ -231,7 +272,14 @@ impl TorrentStateLive {
     /// told to the storage once the lock is let go, so after the finish
     /// rings when the piece is the last.
     pub(super) fn on_piece_completed(&self, id: ValidPieceIndex) -> anyhow::Result<()> {
+        // A block of it a web seed kept is not used: dropped before the
+        // piece is had, so what follows from the piece, a `completed`
+        // announce among it, counts the block. One kept after the piece is
+        // had drops itself when it sees so; one kept in between is dropped
+        // here once the piece is had.
+        self.shared.web_seeds.drop_saved_of(id.get());
         let whole = self.count_piece_had(id)?;
+        self.shared.web_seeds.drop_saved_of(id.get());
         for file in whole {
             self.files.on_file_completed(file);
         }
@@ -277,7 +325,7 @@ impl TorrentStateLive {
             && locked.get_chunks()?.is_finished()
             && !locked.finished
         {
-            info!(id=self.shared.id, info_hash=?self.shared.info_hash, "torrent finished downloading");
+            info!(id = self.shared.id, "torrent finished downloading");
         }
         self.settle_finish(g)?;
         Ok(whole)

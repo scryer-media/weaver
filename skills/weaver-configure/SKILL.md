@@ -1,6 +1,6 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota), tests a saved provider's connection, and adds or edits a category's name, folder and aliases - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, or add or edit a download category, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, and adds or edits a category's name, folder and aliases - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, or add or edit a download category, on their own Weaver server.
 ---
 
 # Configure news servers and categories
@@ -28,6 +28,8 @@ is shown to the operator first and waits for a yes.
 | `AddServer` | `addServer` | ADMIN |
 | `UpdateServer` | `updateServer` | ADMIN |
 | `TestServerConnection` | `testConfiguredServerConnection` | ADMIN |
+| `PostingSwitch` | `settings` | ADMIN |
+| `SetPostingSwitch` | `updateSettings` | ADMIN |
 | `ListCategories` | `categories` | ADMIN |
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
@@ -50,9 +52,11 @@ Each file's leading comment gives its purpose and a variables example.
 - Updates replace the record. Build the input from the stored state, change
   only the agreed fields (`references/servers.md`,
   `references/categories.md`).
-- Never send `route`, `routing` or a category's torrent fields, never set a
-  new adopted certificate, never reset quota usage. Give the web UI area
-  instead.
+- Never send `route`, `routing`, `postingRouting` or a category's torrent
+  fields, never set a new adopted certificate, never reset quota usage.
+  Give the web UI area instead. `postingAllowed` and `postingRoute` are
+  sent only when the operator asks for that change
+  (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
   (references, "Removing").
 - Every response to a file; read with jq.
@@ -62,7 +66,8 @@ Each file's leading comment gives its purpose and a variables example.
 ## Procedure
 
 1. **Pick the area**; load only its reference:
-   - news servers, quota, connection tests: `references/servers.md`
+   - news servers, quota, connection tests, the posting switch, posting
+     allows and posting routes: `references/servers.md`
    - categories: `references/categories.md`
 
 2. **Read current state**, save it:
@@ -115,6 +120,20 @@ Each file's leading comment gives its purpose and a variables example.
 - Before every write and every connection test (steps 5 and 8).
 - When a server must reach its provider through a proxy or tunnel: adding
   it here would connect directly (`references/servers.md`).
-- When the request needs something not covered: removals, routes, proxies,
-  DNS, RSS, torrents, quota reset, adopting a certificate, global settings.
-  Give the web UI area instead.
+- When the request needs something not covered: removals, download routes,
+  proxies, DNS, RSS, torrents, quota reset, adopting a certificate, global
+  settings other than the posting switch. Give the web UI area instead.
+  Posting jobs, defaults and profiles are `weaver-posting`.
+
+For WebTorrent peer connections, direct the operator to **Settings →
+Torrents**. WebRTC starts on. It allows WebSocket trackers to introduce
+peers, and the switch there turns it off. A tracker rule can turn it off
+for matching torrents. Private torrents use only their own trackers. I2P
+and SSL torrents do not use WebRTC.
+
+The STUN server learns the route’s public IP address when WebRTC runs.
+The default is `stun.cloudflare.com:3478`, then `stun.l.google.com:19302`,
+then `global.stun.twilio.com:3478`. One server is used at a time, and the
+next only when it fails. Enter up to four `host:port` entries separated by
+commas, or leave the field empty to disable STUN. These settings are outside the
+writes offered by this skill.

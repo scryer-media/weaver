@@ -23,7 +23,7 @@ async fn a_pause_keeps_the_bans_and_the_trust_of_the_peer_list() {
     session.unpause(&handle).await.unwrap();
     let resumed = handle.live().unwrap();
     assert!(!Arc::ptr_eq(&resumed, &h.live));
-    assert!(resumed.peers.is_banned(banned.ip()));
+    assert!(resumed.peers.is_address_banned(banned.ip()));
     assert_eq!(
         resumed.peers.with_peer(peer.addr, |p| p.trust()),
         Some(trust)
@@ -233,7 +233,7 @@ async fn a_finished_torrent_still_dials_a_leecher_and_not_a_seed() {
 
     let due = tokio::time::Instant::now() + peer::MIN_RECONNECT_TIME;
     assert_eq!(
-        h.peers.connect_next(due).map(|(addr, ..)| addr),
+        h.peers.connect_next(due).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
     assert!(h.peers.connect_next(due).is_none());
@@ -295,7 +295,8 @@ async fn a_local_peer_is_dialed_before_a_global_one() {
         .add_peer(sock("192.168.1.1:6881"), PeerSourceFlag::Tracker);
     let now = tokio::time::Instant::now();
     let dialed: Vec<_> =
-        std::iter::from_fn(|| h.peers.connect_next(now).map(|(addr, ..)| addr)).collect();
+        std::iter::from_fn(|| h.peers.connect_next(now).and_then(|(addr, ..)| addr.addr()))
+            .collect();
     assert_eq!(dialed, [sock("192.168.1.1:6881"), sock("1.1.1.1:6881")]);
 }
 
@@ -451,8 +452,8 @@ async fn an_incoming_connection_at_the_cap_replaces_the_oldest_connect_while_man
     let mut connects = Vec::new();
     for addr in ["203.0.113.1:6881", "203.0.113.2:6881"] {
         h.peers.add_peer(sock(addr), PeerSourceFlag::Tracker);
-        let (addr, rx, tx) = h.peers.connect_next(tokio::time::Instant::now()).unwrap();
-        held.push(h.hold(addr.into(), &tx));
+        let (addr, rx, tx, _) = h.peers.connect_next(tokio::time::Instant::now()).unwrap();
+        held.push(h.hold(addr, &tx));
         connects.push((addr, rx));
         tokio::time::advance(Duration::from_secs(1)).await;
     }
@@ -469,12 +470,15 @@ async fn an_incoming_connection_at_the_cap_replaces_the_oldest_connect_while_man
     let [(oldest, oldest_rx), (newer, newer_rx)] = &mut connects[..] else {
         unreachable!()
     };
-    assert_eq!(*oldest, sock("203.0.113.1:6881"));
+    assert_eq!(
+        *oldest,
+        crate::peer_handle::PeerHandle::from(sock("203.0.113.1:6881"))
+    );
     assert!(asked_to_close(oldest_rx));
     assert!(!asked_to_close(newer_rx));
     assert!(live.iter_mut().all(|rx| !asked_to_close(rx)));
     assert!(!h.holds_place("203.0.113.1:6881"));
-    assert!(h.places.lock().contains_key(&PeerHandle::from(*newer)));
+    assert!(h.places.lock().contains_key(&(*newer)));
     assert!(h.holds_place("192.0.2.1:6881"));
     assert_eq!(h.connections(), (10, 10));
 }
@@ -952,7 +956,7 @@ async fn a_connection_to_ourselves_is_closed_and_its_address_never_dialed_again(
         .add_peer(sock("127.0.0.2:6881"), PeerSourceFlag::Tracker);
     let (next, _other) = dialed.recv().await.unwrap();
     assert_eq!(next, sock("127.0.0.2:6881"));
-    assert!(h.peers.is_banned(addr.ip()));
+    assert!(h.peers.is_address_banned(addr.ip()));
     assert_eq!(
         h.peers.next_candidate(tokio::time::Instant::now()),
         peers::NextCandidate::None
@@ -1081,4 +1085,40 @@ async fn a_dial_that_ends_after_the_pause_leaves_no_tcp_want() {
         released.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Closed)
     );
+}
+
+// libtorrent `peer_connection::disconnect`: a connection to ourselves bans
+// the peer's `torrent_peer`, as bad data does. With peers at one address
+// sharing an entry that is the address; with an entry per endpoint, the
+// endpoint alone.
+#[tokio::test]
+async fn a_connection_to_ourselves_bans_its_entry_as_the_setting_says() {
+    for multiple in [false, true] {
+        let opts = SessionOptions {
+            allow_multiple_connections_per_ip: multiple,
+            ..isolated_session_opts(false)
+        };
+        let h = Harness::build_on(
+            "ourselves_banned",
+            0x00,
+            opts,
+            MemoryStorageFactory::default().clone_box(),
+        )
+        .await;
+        let ourselves = sock("127.0.0.1:6881");
+        let (peer, _rx) = h.peer("127.0.0.1:6881");
+        peer.on_peer_died(Some(crate::Error::ConnectingToOurselves))
+            .unwrap();
+        let other_port = sock("127.0.0.1:6882");
+        assert!(h.peers.is_banned(ourselves), "{multiple}");
+        assert_eq!(h.peers.is_banned(other_port), !multiple, "{multiple}");
+        assert_eq!(
+            h.resume_peers().banned,
+            [match multiple {
+                true => peers::Ban::Endpoint(ourselves),
+                false => peers::Ban::Address(ourselves.ip()),
+            }],
+            "{multiple}"
+        );
+    }
 }

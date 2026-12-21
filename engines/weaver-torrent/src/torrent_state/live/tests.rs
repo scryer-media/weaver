@@ -8,9 +8,12 @@ mod admission;
 mod cancels;
 mod discovery;
 mod disk_jobs;
+mod i2p_links;
+mod i2p_pex;
 mod lifecycle;
 mod mapped_endpoint_tests;
 mod mapped_filter_tests;
+mod on_i2p;
 mod peer_messages;
 mod pieces;
 mod requests;
@@ -267,22 +270,45 @@ impl Harness {
     /// As [`Self::new_peer`], its connection over `kind`.
     fn new_peer_over(&self, addr: &str, kind: ConnectionKind) -> (PeerHandler, PeerRx) {
         let addr: SocketAddr = addr.parse().unwrap();
+        self.new_peer_at(addr.into(), client_id(addr), kind)
+    }
+
+    /// As [`Self::new_peer`], at `addr`, the client of `peer_id`, its
+    /// connection over `kind`.
+    fn new_peer_at(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        kind: ConnectionKind,
+    ) -> (PeerHandler, PeerRx) {
         let (tx, rx) = unbounded_channel();
-        let counters = self
+        self.live
+            .peers
+            .add_incoming(addr, peer_id, tx.clone(), kind, 6881)
+            .unwrap();
+        (self.handler_of(addr, tx, true), rx)
+    }
+
+    /// The handler of the connection the peer at `addr` holds now, whose
+    /// writer queue is `tx`, which the peer opened when `incoming` holds.
+    fn handler_of(&self, addr: PeerHandle, tx: PeerTx, incoming: bool) -> PeerHandler {
+        // A live connection's send buffer is bound, as the handshake binds
+        // it.
+        let (counters, connection, upload) = self
             .live
             .peers
-            .add_incoming(addr, client_id(addr), tx.clone(), kind, 6881)
+            .with_peer(addr, |peer| {
+                (
+                    peer.stats.counters.clone(),
+                    peer.connection(),
+                    peer.get_live().map(peer::LivePeerState::upload_ledger),
+                )
+            })
             .unwrap();
-        // The connection is live: its send buffer is bound, as the
-        // handshake binds it.
-        let upload = self
-            .live
-            .peers
-            .with_live(addr.into(), peer::LivePeerState::upload_ledger)
-            .unwrap();
-        let handler = PeerHandler {
-            addr: addr.into(),
-            incoming: true,
+        PeerHandler {
+            addr,
+            connection,
+            incoming,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
             sent_dht_port: AtomicBool::new(false),
@@ -296,12 +322,11 @@ impl Harness {
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),
             disk: Default::default(),
-            upload: upload.into(),
+            upload: upload.map_or_else(Default::default, Into::into),
             requests: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
-        };
-        (handler, rx)
+        }
     }
 
     fn piece(&self, index: u32) -> ValidPieceIndex {
@@ -538,7 +563,7 @@ impl Harness {
     // list.
     fn banned(&self, peer: &PeerHandler) -> bool {
         match peer.addr.ip() {
-            Some(ip) => self.peers.is_banned(ip),
+            Some(ip) => self.peers.is_address_banned(ip),
             None => self.shared.web_seeds.is_banned(peer.addr),
         }
     }
@@ -548,7 +573,7 @@ impl Harness {
         let (tx, _rx) = unbounded_channel();
         self.peers
             .add_incoming(
-                addr.parse().unwrap(),
+                crate::peer_handle::PeerHandle::from(addr.parse::<std::net::SocketAddr>().unwrap()),
                 Id20::default(),
                 tx,
                 ConnectionKind::Tcp,
@@ -837,8 +862,9 @@ impl Harness {
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
         let checked = CheckedIncomingConnection {
+            opened_by_peer: true,
             kind: ConnectionKind::Tcp,
-            addr: sock(addr),
+            peer: crate::peer_handle::PeerHandle::from(sock(addr)),
             reader,
             writer: writer.into(),
             read_buf: crate::read_buf::ReadBuf::new(),

@@ -9,27 +9,25 @@
 //! is fetched and after, until the run that follows takes it over or the
 //! holder lets go of it, which sends `stopped`.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::task::Poll;
 
 use futures::StreamExt;
 use parking_lot::Mutex;
 
+use crate::peer_handle::PeerHandle;
 use crate::tracker::{TrackerStatus, TrackerTask};
 
 struct Held {
     task: Mutex<Option<TrackerTask>>,
     // The peers the trackers gave the fetch, in the order given.
-    found: Mutex<Vec<SocketAddr>>,
+    found: Mutex<Vec<PeerHandle>>,
 }
 
 /// A magnet's tracker task, held from its metadata fetch for the run that
-/// follows: pass it to that run's add in
-/// [`AddTorrentOptions::tracker_handover`](crate::AddTorrentOptions::tracker_handover),
-/// with the identity the fetch announced under. Dropping it before a run
-/// takes it over ends the task and sends `stopped`.
-pub struct TrackerHandover {
+/// follows. Dropping it before a run takes it over ends the task and sends
+/// `stopped`.
+pub(crate) struct TrackerHandover {
     held: Arc<Held>,
     status: TrackerStatus,
 }

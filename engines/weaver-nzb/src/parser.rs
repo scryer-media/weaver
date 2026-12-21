@@ -289,7 +289,15 @@ fn visit_nzb_files<R: BufRead>(
                         for attr in e.attributes() {
                             let attr = attr.map_err(|e| NzbError::Xml(e.to_string()))?;
                             if attr.key.as_ref() == "type" {
-                                current_meta_type = Some(attr.value.into_owned());
+                                current_meta_type = Some(
+                                    attr.normalized_value_with(
+                                        XmlVersion::Implicit1_0,
+                                        1,
+                                        resolve_entity,
+                                    )
+                                    .map_err(|e| NzbError::Xml(e.to_string()))?
+                                    .into_owned(),
+                                );
                             }
                         }
                         text_buf.clear();
@@ -1072,6 +1080,25 @@ mod tests {
         assert_eq!(nzb.meta.tags, [("tag".to_owned(), "x<y".to_owned())]);
         assert_eq!(nzb.files[0].groups, ["alt.binaries\u{a0}caf\u{e9}"]);
         assert_eq!(nzb.files[0].segments[0].message_ids, ["a&b@host"]);
+    }
+
+    #[test]
+    fn a_meta_type_is_unescaped_like_any_attribute() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+  <head>
+    <meta type="a&amp;b &quot;c&quot;">v</meta>
+    <meta type="&#84;itle">T</meta>
+  </head>
+  <file poster="p" date="0" subject="s">
+    <groups><group>g</group></groups>
+    <segments><segment bytes="1" number="1">x@y</segment></segments>
+  </file>
+</nzb>"#;
+        let nzb = parse_nzb(xml).unwrap();
+        assert_eq!(nzb.meta.tags, [("a&b \"c\"".to_owned(), "v".to_owned())]);
+        // A key spelled with a reference still names the title.
+        assert_eq!(nzb.meta.title.as_deref(), Some("T"));
     }
 
     const MINIMAL_NZB: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?>

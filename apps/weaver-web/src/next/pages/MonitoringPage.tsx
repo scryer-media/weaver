@@ -18,6 +18,8 @@ import { runtimeIds } from "../testids";
 import { Segmented } from "../components/controls";
 import { Chart, type ChartSeries } from "../components/Chart";
 import { columnStyle } from "../components/columns";
+import { useTouchLayout } from "../components/use-touch-layout";
+import { StatRow } from "../components/cards";
 import {
   useNextData,
   useNextDataSelector,
@@ -177,21 +179,29 @@ const MonitoringScreen = memo(function MonitoringScreen({
     [t, series],
   );
 
+  const touch = useTouchLayout();
+  const rangePicker = (
+    <Segmented
+      label={t("next.monitoring.range")}
+      value={rangeId}
+      onChange={onRangeChange}
+      options={RANGES}
+      className="font-wv-mono text-[11.5px]"
+    />
+  );
+  const strip = <MonitoringStrip compute={compute} />;
+
+  // The touch layout scrolls the range and the figures with the charts, so
+  // the charts keep the height of the screen.
   return (
     <>
       <DashboardSlot slot="note">{t("next.monitoring.note")}</DashboardSlot>
-      <DashboardSlot slot="controls">
-        <Segmented
-          label={t("next.monitoring.range")}
-          value={rangeId}
-          onChange={onRangeChange}
-          options={RANGES}
-          className="font-wv-mono text-[11.5px]"
-        />
-      </DashboardSlot>
-      <DashboardSlot slot="strip">
-        <MonitoringStrip compute={compute} />
-      </DashboardSlot>
+      {touch ? null : (
+        <>
+          <DashboardSlot slot="controls">{rangePicker}</DashboardSlot>
+          <DashboardSlot slot="strip">{strip}</DashboardSlot>
+        </>
+      )}
       <DashboardSlot slot="status">
         {series.error
           ? series.error
@@ -199,7 +209,13 @@ const MonitoringScreen = memo(function MonitoringScreen({
               window: RANGES.find((entry) => entry.value === rangeId)!.label,
             })}
       </DashboardSlot>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list wv-touch:bg-transparent wv-touch:pb-4">
+        {touch ? (
+          <>
+            <div className="flex-none px-4 pt-1 pb-3">{rangePicker}</div>
+            {strip}
+          </>
+        ) : null}
         <Chart
           title={t("next.shell.throughput")}
           note={t("next.monitoring.throughputNote")}
@@ -368,7 +384,7 @@ const MonitoringStrip = memo(function MonitoringStrip({
 
   return (
     <div
-      className="wv-cols grid flex-none border-b border-wv-hairline bg-wv-app"
+      className="wv-cols wv-touch-card grid flex-none border-b border-wv-hairline bg-wv-app wv-touch:[&>*:nth-child(-n+2)]:border-t-0 wv-touch:[&>*:nth-child(2n)]:border-r-0"
       style={columnStyle({
         base: "repeat(2, minmax(0, 1fr))",
         sm: "repeat(3, minmax(0, 1fr))",
@@ -434,6 +450,7 @@ const ProvidersSection = memo(function ProvidersSection() {
   const t = useTranslate();
   const { providers } = useNextData("providers");
   const { active: connectionsActive } = connectionTotals(providers);
+  const touch = useTouchLayout();
 
   return (
     <section
@@ -442,90 +459,156 @@ const ProvidersSection = memo(function ProvidersSection() {
     >
       <SectionHeader
         label={t("next.rail.providers")}
-        note={t("next.monitoring.providersNote")}
+        note={
+          <span className="wv-touch:hidden">
+            {t("next.monitoring.providersNote")}
+          </span>
+        }
         sticky={false}
       />
       {providers.length === 0 ? (
-        <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
+        <div className="wv-touch-card px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
           {t("next.monitoring.noProviders")}
         </div>
       ) : (
-        providers.map((provider) => {
-          const max = provider.connectionsMax || provider.connectionsConfigured;
-          const share =
-            connectionsActive > 0
-              ? Math.round(
-                  (provider.connectionsActive / connectionsActive) * 100,
-                )
-              : 0;
-          const degraded = provider.state !== "healthy";
-          const sequential =
-            provider.bodyPipeliningPinnedSequential ||
-            provider.bodyPipelineDepth <= 1;
-          return (
-            <div
-              key={`${provider.host}:${provider.port}`}
-              className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-wv-hairline px-4 sm:px-6 py-3 hover:bg-wv-cell-hover"
-            >
-              <div className="flex min-w-0 flex-[1_1_240px] items-center gap-[9px]">
-                <Square color={degraded ? WV.warn : WV.ok} />
-                <span className="truncate font-wv-mono text-[12.5px] text-wv-fg">
-                  {provider.host}
-                </span>
-                <Eyebrow
-                  tone="rail"
-                  className="flex-none font-wv-mono tracking-[0.12em]"
+        <div className="wv-touch-card">
+          {providers.map((provider) => {
+            const max =
+              provider.connectionsMax || provider.connectionsConfigured;
+            const share =
+              connectionsActive > 0
+                ? Math.round(
+                    (provider.connectionsActive / connectionsActive) * 100,
+                  )
+                : 0;
+            const degraded = provider.state !== "healthy";
+            const sequential =
+              provider.bodyPipeliningPinnedSequential ||
+              provider.bodyPipelineDepth <= 1;
+            if (touch) {
+              return (
+                <StatRow
+                  key={`${provider.host}:${provider.port}`}
+                  columns={3}
+                  name={
+                    <span className="flex min-w-0 items-center gap-[9px]">
+                      <Square color={degraded ? WV.warn : WV.ok} />
+                      <span className="truncate">{provider.host}</span>
+                      <Eyebrow
+                        tone="rail"
+                        className="flex-none font-wv-mono tracking-[0.12em]"
+                      >
+                        {provider.tier}
+                      </Eyebrow>
+                    </span>
+                  }
+                  stats={[
+                    [
+                      t("next.providers.inUse"),
+                      `${provider.connectionsActive} / ${max}`,
+                    ],
+                    [
+                      t("next.monitoring.roundTrip"),
+                      <span
+                        key="latency"
+                        className={degraded ? "text-wv-warn" : undefined}
+                      >
+                        {formatLatency(provider.measuredLatencyMs)}
+                      </span>,
+                    ],
+                    [
+                      t("metrics.serverBodyDepth"),
+                      sequential
+                        ? t("metrics.serverBodyDepthSequential")
+                        : `x${provider.bodyPipelineDepth}`,
+                    ],
+                    [
+                      t("next.monitoring.failuresSinceStart"),
+                      formatCount(provider.failureCount),
+                    ],
+                    [t("next.monitoring.connectionShare"), `${share}%`],
+                    ...(provider.pinnedAddress
+                      ? [
+                          [
+                            t("next.monitoring.pinnedAddress"),
+                            provider.pinnedAddress,
+                          ] as const,
+                        ]
+                      : []),
+                  ]}
                 >
-                  {provider.tier}
-                </Eyebrow>
-                {provider.pinnedAddress ? (
-                  <span
-                    title={t("next.monitoring.pinnedAddress")}
-                    className="truncate font-wv-mono text-[11.5px] text-wv-muted"
-                  >
-                    {provider.pinnedAddress}
+                  <Bar
+                    percent={providerLoadPercent(provider)}
+                    color={degraded ? WV.warn : WV.ok}
+                  />
+                </StatRow>
+              );
+            }
+            return (
+              <div
+                key={`${provider.host}:${provider.port}`}
+                className="flex flex-wrap items-center gap-x-5 gap-y-3 border-b border-wv-hairline px-4 sm:px-6 py-3 hover:bg-wv-cell-hover"
+              >
+                <div className="flex min-w-0 flex-[1_1_240px] items-center gap-[9px]">
+                  <Square color={degraded ? WV.warn : WV.ok} />
+                  <span className="truncate font-wv-mono text-[12.5px] text-wv-fg">
+                    {provider.host}
                   </span>
-                ) : null}
+                  <Eyebrow
+                    tone="rail"
+                    className="flex-none font-wv-mono tracking-[0.12em]"
+                  >
+                    {provider.tier}
+                  </Eyebrow>
+                  {provider.pinnedAddress ? (
+                    <span
+                      title={t("next.monitoring.pinnedAddress")}
+                      className="truncate font-wv-mono text-[11.5px] text-wv-muted"
+                    >
+                      {provider.pinnedAddress}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-x-5 gap-y-1">
+                  <Bar
+                    percent={providerLoadPercent(provider)}
+                    color={degraded ? WV.warn : WV.ok}
+                    className="w-[150px]"
+                  />
+                  <span className="w-[62px] text-right font-wv-mono text-[12.5px] text-wv-secondary">
+                    {provider.connectionsActive} / {max}
+                  </span>
+                  <span
+                    title={t("next.monitoring.roundTrip")}
+                    className={`min-w-[68px] text-right font-wv-mono text-[12.5px] ${degraded ? "text-wv-warn" : "text-wv-secondary"}`}
+                  >
+                    {formatLatency(provider.measuredLatencyMs)}
+                  </span>
+                  <span
+                    title={bodyDepthTitle(t, provider)}
+                    className={`w-[44px] text-right font-wv-mono text-[12.5px] ${sequential ? "text-wv-muted" : "text-wv-secondary"}`}
+                  >
+                    {sequential
+                      ? t("metrics.serverBodyDepthSequential")
+                      : `x${provider.bodyPipelineDepth}`}
+                  </span>
+                  <span
+                    title={t("next.monitoring.failuresSinceStart")}
+                    className="w-[74px] text-right font-wv-mono text-[12.5px] text-wv-secondary"
+                  >
+                    {formatCount(provider.failureCount)}
+                  </span>
+                  <span
+                    title={t("next.monitoring.connectionShare")}
+                    className="w-[50px] text-right font-wv-mono text-[12.5px] text-wv-muted"
+                  >
+                    {share}%
+                  </span>
+                </div>
               </div>
-              <div className="ml-auto flex flex-wrap items-center justify-end gap-x-5 gap-y-1">
-                <Bar
-                  percent={providerLoadPercent(provider)}
-                  color={degraded ? WV.warn : WV.ok}
-                  className="w-[150px]"
-                />
-                <span className="w-[62px] text-right font-wv-mono text-[12.5px] text-wv-secondary">
-                  {provider.connectionsActive} / {max}
-                </span>
-                <span
-                  title={t("next.monitoring.roundTrip")}
-                  className={`min-w-[68px] text-right font-wv-mono text-[12.5px] ${degraded ? "text-wv-warn" : "text-wv-secondary"}`}
-                >
-                  {formatLatency(provider.measuredLatencyMs)}
-                </span>
-                <span
-                  title={bodyDepthTitle(t, provider)}
-                  className={`w-[44px] text-right font-wv-mono text-[12.5px] ${sequential ? "text-wv-muted" : "text-wv-secondary"}`}
-                >
-                  {sequential
-                    ? t("metrics.serverBodyDepthSequential")
-                    : `x${provider.bodyPipelineDepth}`}
-                </span>
-                <span
-                  title={t("next.monitoring.failuresSinceStart")}
-                  className="w-[74px] text-right font-wv-mono text-[12.5px] text-wv-secondary"
-                >
-                  {formatCount(provider.failureCount)}
-                </span>
-                <span
-                  title={t("next.monitoring.connectionShare")}
-                  className="w-[50px] text-right font-wv-mono text-[12.5px] text-wv-muted"
-                >
-                  {share}%
-                </span>
-              </div>
-            </div>
-          );
-        })
+            );
+          })}
+        </div>
       )}
     </section>
   );
@@ -580,27 +663,29 @@ const FailuresSection = memo(function FailuresSection({
         note={t("next.monitoring.failuresNote")}
         sticky={false}
       />
-      {failures.map((failure) => (
-        <div
-          key={failure.key}
-          className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-wv-hairline px-4 sm:px-6 py-3 hover:bg-wv-cell-hover"
-        >
-          <div className="flex min-w-0 flex-[1_1_240px] items-center gap-[9px]">
-            <Square color={failure.color} />
-            <span className="truncate text-[13px] text-wv-fg">
-              {failure.label}
-            </span>
+      <div className="wv-touch-card">
+        {failures.map((failure) => (
+          <div
+            key={failure.key}
+            className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-wv-hairline px-4 sm:px-6 py-3 hover:bg-wv-cell-hover wv-touch:min-h-12 wv-touch:flex-nowrap"
+          >
+            <div className="flex min-w-0 flex-[1_1_240px] items-center gap-[9px] wv-touch:flex-[1_1_0]">
+              <Square color={failure.color} />
+              <span className="truncate text-[13px] text-wv-fg">
+                {failure.label}
+              </span>
+            </div>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-x-5 gap-y-1">
+              <span className="w-[74px] text-right font-wv-mono text-[12.5px] text-wv-secondary">
+                {formatPerSecond(failure.rate)}
+              </span>
+              <span className="w-[62px] text-right font-wv-mono text-[12.5px] text-wv-secondary">
+                {formatCount(failure.total)}
+              </span>
+            </div>
           </div>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-x-5 gap-y-1">
-            <span className="w-[74px] text-right font-wv-mono text-[12.5px] text-wv-secondary">
-              {formatPerSecond(failure.rate)}
-            </span>
-            <span className="w-[62px] text-right font-wv-mono text-[12.5px] text-wv-secondary">
-              {formatCount(failure.total)}
-            </span>
-          </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </section>
   );
 });
@@ -629,11 +714,11 @@ function EgressQuotaSection() {
           note={t("next.monitoring.quotaNotEnforced")}
           sticky={false}
         />
-        <div className="px-4 py-5 text-[13px] text-wv-muted sm:px-6">
+        <div className="wv-touch-card px-4 py-5 text-[13px] text-wv-muted sm:px-6">
           {before}
           <Link
             to="/settings/networking/egress"
-            className="text-wv-accent hover:text-wv-accent-hover"
+            className="wv-tap text-wv-accent hover:text-wv-accent-hover"
           >
             {t("next.monitoring.egressLink")}
           </Link>
@@ -646,67 +731,69 @@ function EgressQuotaSection() {
   return (
     <section className="flex flex-none flex-col">
       <SectionHeader label={t("next.monitoring.egressQuotas")} sticky={false} />
-      {meteredRows.map((egress) => (
-        <div
-          key={egress.id}
-          className="flex flex-col gap-2 border-b border-wv-hairline px-4 py-[14px] sm:px-6"
-        >
-          <div className="flex items-baseline justify-between gap-3 text-[13px]">
-            <span className="truncate text-wv-fg">{egress.name}</span>
-            <span className="font-wv-mono text-[11.5px] text-wv-muted">
-              {t("next.monitoring.resetsAt", {
-                time: formatDayClock(
-                  egress.quotaUsage?.periodEndEpochMs ?? null,
-                ),
-              })}
-            </span>
-          </div>
-          {cappedDirections(egress).map((direction) => {
-            const state = usageOf(egress, direction)?.state ?? "NORMAL";
-            const percent = directionPercent(egress, direction);
-            const used = usageOf(egress, direction)?.usedBytes ?? 0;
-            const label = t(
-              direction === "down"
-                ? "next.quota.download"
-                : "next.quota.upload",
-            );
-            return (
-              <div key={direction} className="flex flex-col gap-[6px]">
-                <div className="flex items-baseline justify-between gap-3 font-wv-mono text-[11.5px] text-wv-muted">
-                  <span>{label}</span>
-                  {quotaHolding(state) ? (
-                    <span className="text-wv-warn">
-                      {quotaStateLabel(t, state)}
+      <div className="wv-touch-card">
+        {meteredRows.map((egress) => (
+          <div
+            key={egress.id}
+            className="flex flex-col gap-2 border-b border-wv-hairline px-4 py-[14px] sm:px-6"
+          >
+            <div className="flex items-baseline justify-between gap-3 text-[13px]">
+              <span className="truncate text-wv-fg">{egress.name}</span>
+              <span className="font-wv-mono text-[11.5px] text-wv-muted">
+                {t("next.monitoring.resetsAt", {
+                  time: formatDayClock(
+                    egress.quotaUsage?.periodEndEpochMs ?? null,
+                  ),
+                })}
+              </span>
+            </div>
+            {cappedDirections(egress).map((direction) => {
+              const state = usageOf(egress, direction)?.state ?? "NORMAL";
+              const percent = directionPercent(egress, direction);
+              const used = usageOf(egress, direction)?.usedBytes ?? 0;
+              const label = t(
+                direction === "down"
+                  ? "next.quota.download"
+                  : "next.quota.upload",
+              );
+              return (
+                <div key={direction} className="flex flex-col gap-[6px]">
+                  <div className="flex items-baseline justify-between gap-3 font-wv-mono text-[11.5px] text-wv-muted">
+                    <span>{label}</span>
+                    {quotaHolding(state) ? (
+                      <span className="text-wv-warn">
+                        {quotaStateLabel(t, state)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <Bar
+                    percent={percent}
+                    color={usageColor(state, percent)}
+                    label={t("next.monitoring.quotaUsed", {
+                      name: `${egress.name} ${label}`,
+                    })}
+                  />
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-4 font-wv-mono text-[11.5px] text-wv-muted">
+                    <span>
+                      {t("next.monitoring.usedPercent", {
+                        size: formatSize(used),
+                        percent: Math.round(percent),
+                      })}
                     </span>
-                  ) : null}
+                    <span>
+                      {t("next.monitoring.allowance", {
+                        size: formatSize(
+                          directionCap(egress.quota, direction) ?? 0,
+                        ),
+                      })}
+                    </span>
+                  </div>
                 </div>
-                <Bar
-                  percent={percent}
-                  color={usageColor(state, percent)}
-                  label={t("next.monitoring.quotaUsed", {
-                    name: `${egress.name} ${label}`,
-                  })}
-                />
-                <div className="flex flex-wrap items-baseline justify-between gap-x-4 font-wv-mono text-[11.5px] text-wv-muted">
-                  <span>
-                    {t("next.monitoring.usedPercent", {
-                      size: formatSize(used),
-                      percent: Math.round(percent),
-                    })}
-                  </span>
-                  <span>
-                    {t("next.monitoring.allowance", {
-                      size: formatSize(
-                        directionCap(egress.quota, direction) ?? 0,
-                      ),
-                    })}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ))}
+              );
+            })}
+          </div>
+        ))}
+      </div>
     </section>
   );
 }

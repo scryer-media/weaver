@@ -60,7 +60,7 @@ async fn explicit_mapped_block_ranges_refuse_both_peer_representations_before_ad
             );
         }
         assert!(dialed.try_recv().is_err());
-        let allowed = (Ipv4Addr::new(127, 0, 0, 2), 6881).into();
+        let allowed: std::net::SocketAddr = (Ipv4Addr::new(127, 0, 0, 2), 6881).into();
         harness.add_peer(allowed, PeerSourceFlag::Tracker);
         assert!(harness.peers.with_peer(allowed.into(), |_| ()).is_some());
         harness._session.stop().await;
@@ -84,7 +84,7 @@ async fn a_parsed_mapped_allowlist_admits_both_representations_and_refuses_other
         MemoryStorageFactory::default().clone_box(),
     )
     .await;
-    let refused = (Ipv4Addr::new(127, 0, 0, 2), 6881).into();
+    let refused: std::net::SocketAddr = (Ipv4Addr::new(127, 0, 0, 2), 6881).into();
     harness.add_peer(refused, PeerSourceFlag::Tracker);
     assert!(harness.peers.with_peer(refused.into(), |_| ()).is_none());
     for peer in peers() {

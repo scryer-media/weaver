@@ -57,6 +57,7 @@ pub(super) struct AnnouncePort {
     /// Each family's port of `udp_mapped`, IPv4 then IPv6, 0 for none: read
     /// as a PORT message is built (see [`Session::dht_port_told`]).
     udp_external: [std::sync::atomic::AtomicU16; 2],
+    udp_changes: tokio::sync::watch::Sender<ToldPorts>,
 }
 
 /// The port each transport last reported, by the transport's index in
@@ -92,6 +93,7 @@ impl AnnouncePort {
             port: tokio::sync::watch::channel(ToldPorts::both(set.or(listen))).0,
             udp_mapped: Default::default(),
             udp_external: Default::default(),
+            udp_changes: tokio::sync::watch::channel(ToldPorts::both(None)).0,
         }
     }
 
@@ -100,6 +102,11 @@ impl AnnouncePort {
     fn udp_external(&self, ipv6: bool) -> Option<u16> {
         let port = self.udp_external[usize::from(ipv6)].load(Ordering::Relaxed);
         (port != 0).then_some(port)
+    }
+
+    /// The selected UDP mappings. A withdrawal also invalidates offers.
+    pub(super) fn subscribe_udp(&self) -> ListenPort {
+        self.udp_changes.subscribe()
     }
 
     /// The ports trackers and the DHT are told.
@@ -129,6 +136,15 @@ impl AnnouncePort {
                 let port = udp.port(ipv6).unwrap_or(0);
                 self.udp_external[usize::from(ipv6)].store(port, Ordering::Relaxed);
             }
+            let current = ToldPorts {
+                v4: udp.port(false),
+                v6: udp.port(true),
+            };
+            self.udp_changes.send_if_modified(|ports| {
+                let changed = *ports != current;
+                *ports = current;
+                changed
+            });
             return;
         }
         let mut mapped = self.mapped.lock();
@@ -653,6 +669,34 @@ mod tests {
     use crate::session_stats::network::{PortMapResult, PortMapper as MapperStat};
     use crate::tracker::ToldPorts;
     use crate::upnp::{PortMapRequest, PortMapped, PortmapProtocol, PortmapTransport};
+
+    #[test]
+    fn udp_signal_follows_the_selected_mapping_including_withdrawal() {
+        let ports = super::AnnouncePort::new(Some(6881), Some(9000));
+        let mut udp = ports.subscribe_udp();
+        let map = |transport, external_port| {
+            ports.on_port_mapping(&PortMapped {
+                transport,
+                protocol: PortmapProtocol::Udp,
+                local_port: 6881,
+                external_port,
+                external_ip: None,
+                error: None,
+            })
+        };
+        map(PortmapTransport::NatPmp, Some(7000));
+        assert_eq!(udp.borrow_and_update().v4, Some(7000));
+        map(PortmapTransport::Upnp, Some(7001));
+        map(PortmapTransport::NatPmp, Some(7000));
+        assert!(!udp.has_changed().unwrap());
+        map(PortmapTransport::NatPmp, None);
+        assert_eq!(udp.borrow_and_update().v4, Some(7001));
+        map(PortmapTransport::PcpIpv6, Some(8000));
+        assert_eq!(udp.borrow_and_update().v6, Some(8000));
+        map(PortmapTransport::Upnp, None);
+        assert_eq!(udp.borrow_and_update().v4, None);
+        assert_eq!(ports.get(), ToldPorts::both(Some(9000)));
+    }
 
     /// A session listening on `[::]` that gives out its listen port and
     /// maps nothing itself: port forwarding is off.

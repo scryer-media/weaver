@@ -114,7 +114,11 @@ export function BulkButton({
       className={bulkButtonClass(tone, disabled)}
     >
       {icon === undefined ? null : (
-        <Icon name={icon} size={13} className="-ml-[1px] mr-[6px] flex-none" />
+        <Icon
+          name={icon}
+          size={13}
+          className="-ml-[1px] mr-[6px] flex-none wv-touch:mr-3 wv-touch:size-[18px]"
+        />
       )}
       {children}
     </button>
@@ -158,7 +162,7 @@ export function BulkMenu({
           <Icon
             name={icon}
             size={13}
-            className="-ml-[1px] mr-[6px] flex-none"
+            className="-ml-[1px] mr-[6px] flex-none wv-touch:mr-3 wv-touch:size-[18px]"
           />
         )}
         {children}
@@ -195,7 +199,7 @@ function bulkButtonClass(
   disabled: boolean | undefined,
 ): string {
   return cn(
-    "flex h-[26px] cursor-pointer items-center border px-[11px] text-[12.5px] whitespace-nowrap",
+    "flex h-[26px] cursor-pointer items-center border px-[11px] text-[12.5px] whitespace-nowrap wv-touch:h-12 wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:text-[14px]",
     tone === "danger"
       ? "border-wv-danger-border bg-wv-danger-bg text-wv-error-text hover:bg-wv-danger-bg-hover"
       : "border-wv-ok-line bg-wv-ok-bg text-wv-secondary hover:bg-wv-ok-hover",

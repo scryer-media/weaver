@@ -234,7 +234,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             protocol: crate::jobs::Protocol::Torrent,
             archived_at: None,
@@ -266,6 +266,7 @@ async fn a_live_torrents_unpacking_folder_is_taken_by_no_sweep() {
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();
@@ -337,6 +338,7 @@ async fn an_archive_of_a_removed_torrent_takes_exactly_the_files_it_listed() {
         &[],
         std::collections::BTreeSet::from([job_id]),
         false,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();
@@ -363,6 +365,7 @@ async fn a_history_delete_with_files_of_a_removed_torrent_takes_what_it_listed()
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();
@@ -448,7 +451,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         protocol: crate::jobs::Protocol::Torrent,
         archived_at: None,
@@ -462,7 +465,14 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
         .collect();
     let (written, _) = rig
         .db
-        .queue_torrent_history(job_id, row, false, files, None)
+        .queue_torrent_history(
+            job_id,
+            row.clone(),
+            crate::jobs::model::CopiedHistoryStatus::of_stored(row.status),
+            false,
+            files,
+            None,
+        )
         .unwrap();
     written.await.unwrap();
     assert_eq!(
@@ -496,6 +506,7 @@ async fn delete_entry(rig: &Rig, job_id: JobId, files: bool) {
         &[],
         std::collections::BTreeSet::from([job_id]),
         files,
+        weaver_server_composition::DuplicateIdentityOnDelete::Forget,
     )
     .await;
     outcome.unwrap();
@@ -696,7 +707,7 @@ async fn an_archive_of_a_live_torrents_entry_is_not_managed_and_not_stamped() {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             protocol: crate::jobs::Protocol::Torrent,
             archived_at: None,
@@ -973,7 +984,7 @@ fn history_row(job_id: JobId, dir: &Path, protocol: crate::jobs::Protocol) -> cr
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         protocol,
         archived_at: None,
@@ -1712,12 +1723,22 @@ async fn a_move_whose_held_write_fails_leaves_the_destination_held_and_unset() {
     let (job_id, dir) = with_every_piece(&rig).await;
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    crate::torrents::service::SYNC_HELD_FAILS.store(1, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(1, Ordering::Relaxed);
     let moved = rig
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    crate::torrents::service::SYNC_HELD_FAILS.store(0, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(0, Ordering::Relaxed);
     moved.unwrap();
     let there = PathBuf::from(
         rig.service
@@ -1745,12 +1766,22 @@ async fn a_move_whose_destination_cannot_be_held_moves_nothing() {
     let files = files_under(&dir);
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    crate::torrents::service::SYNC_HELD_FAILS.store(2, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(2, Ordering::Relaxed);
     let moved = rig
         .service
         .set_location(job_id, elsewhere.to_string_lossy().into_owned())
         .await;
-    crate::torrents::service::SYNC_HELD_FAILS.store(0, Ordering::Relaxed);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .sync_held_fails
+        .store(0, Ordering::Relaxed);
     let error = moved.expect_err("the move is refused");
     assert!(error.to_string().contains("not moved"), "{error}");
     assert_eq!(files_under(&dir), files, "nothing moved");
@@ -1793,7 +1824,7 @@ async fn hold_the_mark(
 ) {
     let (reached, at) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&MARK_HOLD) = Some((reached, released));
+    rig.service.inner.holds.mark.set(reached, released);
     let service = rig.service.clone();
     let removing = tokio::spawn(async move { service.remove(job_id, delete_files).await });
     at.await.unwrap();
@@ -2036,7 +2067,7 @@ async fn a_removal_whose_request_is_dropped_at_its_mark_still_ends() {
     let mut retired = rig.service.retired();
     let (reached, at) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&MARK_HOLD) = Some((reached, released));
+    rig.service.inner.holds.mark.set(reached, released);
     let mut asked = Box::pin(rig.service.remove(job_id, true));
     tokio::select! {
         biased;
@@ -2080,7 +2111,7 @@ async fn a_move_whose_request_is_dropped_while_moving_still_ends() {
     };
     let (reached, at) = tokio::sync::oneshot::channel();
     let (release, released) = tokio::sync::oneshot::channel();
-    *locked(&MOVE_HOLD) = Some((reached, released));
+    rig.service.inner.holds.moving.set(reached, released);
     let mut asked = Box::pin(
         rig.service
             .set_location(job_id, elsewhere.to_string_lossy().into_owned()),
@@ -2178,12 +2209,21 @@ const SMALL_TXT: &[u8] = include_bytes!(concat!(
 // each holding its own name, and waits for it to complete: its unpacked
 // file is placed by then.
 async fn unpacked_beside(taken: &[&str]) -> (Rig, JobId, PathBuf) {
+    unpacked_beside_with(taken, |_| {}).await
+}
+
+// The same, `seams` set on the service before the torrent is added.
+async fn unpacked_beside_with(
+    taken: &[&str],
+    seams: impl FnOnce(&crate::torrents::service::Seams),
+) -> (Rig, JobId, PathBuf) {
     let archive = include_bytes!(concat!(
         std::env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
     ));
     let rig = rig(set_clock());
     rig.service.open().await.unwrap();
+    seams(&rig.service.inner.holds.seams);
     let sample = vec![0x5a_u8; 300];
     let files: [(&str, &[u8]); 2] = [("set.rar", archive), ("sample.mkv", &sample)];
     let bytes = metainfo("set", &files, 128, false);
@@ -2357,9 +2397,9 @@ async fn two_torrents_unpacking_one_name_into_one_folder_each_own_their_file() {
 // Another writer's file, put at `name` the one time an output of the next
 // placing is about to move there: after the look found the name free, and
 // before the move.
-fn another_takes(name: &'static str) {
+fn another_takes(seams: &crate::torrents::service::Seams, name: &'static str) {
     let mut taken = false;
-    *locked(&OUTPUT_MEETS) = Some(Box::new(move |to: &Path| {
+    *locked(&seams.output_meets) = Some(Box::new(move |to: &Path| {
         if !taken && to.ends_with(name) {
             taken = true;
             std::fs::write(to, b"another's").unwrap();
@@ -2373,8 +2413,8 @@ fn another_takes(name: &'static str) {
 // leaves the other writer's file as they wrote it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_another_writer_takes_before_the_move_is_never_on_the_torrents_row() {
-    another_takes("small.txt");
-    let (rig, job_id, dir) = unpacked_beside(&[]).await;
+    let (rig, job_id, dir) =
+        unpacked_beside_with(&[], |seams| another_takes(seams, "small.txt")).await;
     assert_eq!(rig.db.torrent_outputs(job_id).unwrap(), ["small (1).txt"]);
     assert_eq!(std::fs::read(dir.join("small (1).txt")).unwrap(), SMALL_TXT);
     assert_eq!(std::fs::read(dir.join("small.txt")).unwrap(), b"another's");
@@ -2393,8 +2433,10 @@ async fn a_name_another_writer_takes_before_the_move_is_never_on_the_torrents_ro
 // holds none, and the file that held the name is as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outputs_the_row_did_not_keep_go_back_where_unpacking_made_them() {
-    KEEP_FAILS.store(true, Ordering::Release);
-    let (rig, job_id, dir) = unpacked_beside(&["small.txt"]).await;
+    let (rig, job_id, dir) = unpacked_beside_with(&["small.txt"], |seams| {
+        seams.keep_fails.store(true, Ordering::Release)
+    })
+    .await;
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
     assert!(!dir.join("small (1).txt").exists(), "it went back");
     assert_eq!(std::fs::read(dir.join("small.txt")).unwrap(), b"small.txt");
@@ -2413,9 +2455,11 @@ async fn outputs_the_row_did_not_keep_go_back_where_unpacking_made_them() {
 // folder, and a removal with the torrent's files leaves theirs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_another_writer_took_is_not_the_torrents_after_a_failed_row_write() {
-    another_takes("small.txt");
-    KEEP_FAILS.store(true, Ordering::Release);
-    let (rig, job_id, dir) = unpacked_beside(&[]).await;
+    let (rig, job_id, dir) = unpacked_beside_with(&[], |seams| {
+        another_takes(seams, "small.txt");
+        seams.keep_fails.store(true, Ordering::Release);
+    })
+    .await;
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
     assert!(!dir.join("small (1).txt").exists());
     let work = rig.service.unpacking_dir(job_id);
@@ -2425,15 +2469,413 @@ async fn a_name_another_writer_took_is_not_the_torrents_after_a_failed_row_write
     rig.service.stop().await;
 }
 
+// A graph checkpoint of `job_id` that the database refuses, queued and
+// waited on until it is held, from a blocking thread: the control that lets
+// it go, and its end. Only its own node is refused.
+pub(super) fn hold_graph_checkpoint(
+    db: &Database,
+    job_id: JobId,
+) -> (
+    crate::persistence::checkpoint_write::CheckpointControl,
+    tokio::sync::oneshot::Receiver<Result<(), crate::StateError>>,
+) {
+    use crate::jobs::graph_checkpoint::{Delta, NodeRow};
+    use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
+    use crate::persistence::sql_runtime::SqlRuntime;
+
+    const NODE: i64 = 999_999;
+    let datastore = db.datastore();
+    let refuse = format!(
+        "CREATE TRIGGER refuse_graph_{job} BEFORE INSERT ON graph_nodes \
+         WHEN NEW.job_id = {job} AND NEW.node_id = {NODE} \
+         BEGIN SELECT RAISE(FAIL, 'refused'); END",
+        job = job_id.0
+    );
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(datastore.write_exec(), &refuse, &[]).await?;
+        Ok(())
+    })
+    .unwrap();
+    let control = CheckpointControl::default();
+    let held = control.clone();
+    let (blocked, refused) = std::sync::mpsc::channel();
+    let (finished, ended) = tokio::sync::oneshot::channel();
+    db.try_queue_graph_checkpoint(job_id, move || CheckpointWrite {
+        delta: Some(Arc::new(Delta {
+            whole: false,
+            nodes: std::collections::BTreeMap::from([(
+                NODE,
+                Some(NodeRow {
+                    node: NODE,
+                    parent: None,
+                    parent_member: None,
+                    volumes: None,
+                    window: None,
+                    kind: "root".into(),
+                    state: "open".into(),
+                    reason: None,
+                    facts_version: 1,
+                    facts: vec![0],
+                    winning_password: None,
+                }),
+            )]),
+            ..Delta::default()
+        })),
+        control: held,
+        blocked: Box::new(move |_, _| {
+            let _ = blocked.send(());
+        }),
+        finished: Box::new(move |result| {
+            let _ = finished.send(result);
+        }),
+    })
+    .unwrap();
+    refused.recv().unwrap();
+    (control, ended)
+}
+
+// Torrent A's graph checkpoint is held as its unpacked file moves beside
+// it, so the write that records its placing waits behind it. The settle
+// loop goes on: torrent B downloads, unpacks, records its placing and
+// completes while A's write waits. A looked at again meanwhile is passed
+// by and writes nothing, and a removal of it is refused while its files
+// are claimed, as before. Once the hold ends, A's placing lands and it
+// completes once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_torrents_unpacking_end_waits_and_the_settle_loop_goes_on() {
+    let archive = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let sample = vec![0x5a_u8; 300];
+    let files: [(&str, &[u8]); 2] = [("set.rar", archive), ("sample.mkv", &sample)];
+    let whole: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
+    let add = |name| {
+        let bytes = metainfo(name, &files, 128, false);
+        let service = rig.service.clone();
+        async move {
+            service
+                .add_opened(request(AddSource::Metainfo(bytes)))
+                .await
+                .unwrap()
+        }
+    };
+    let (held, other) = (add("held").await, add("other").await);
+    let dir_of = |job_id| {
+        let service = rig.service.clone();
+        async move {
+            service.inner.live.lock().await[&job_id]
+                .store
+                .as_ref()
+                .unwrap()
+                .files()
+                .dir()
+        }
+    };
+    let (held_dir, other_dir) = (dir_of(held).await, dir_of(other).await);
+    // The hold is made as A's first output moves: after its tee's last
+    // checkpoint, before the write that records its placing.
+    let hold = Arc::new(Mutex::new(None));
+    {
+        let (db, hold, held_dir) = (rig.db.clone(), Arc::clone(&hold), held_dir.clone());
+        *locked(&rig.service.inner.holds.seams.output_meets) = Some(Box::new(move |to: &Path| {
+            if to.starts_with(&held_dir) && locked(&hold).is_none() {
+                *locked(&hold) = Some(hold_graph_checkpoint(&db, held));
+            }
+        }));
+    }
+    let completed_at = |job_id| rig.db.get_torrent(job_id).unwrap().unwrap().completed_at_ms;
+    let mut published = rig.service.inner.published.subscribe();
+    let mut settled = rig.service.inner.settled.subscribe();
+    fetch_pieces(&rig.service, held, &whole, None, |_| {}).await;
+    // The turn that placed A's output ends with its write out.
+    settled.wait_for(|_| locked(&hold).is_some()).await.unwrap();
+    assert!(held_dir.join("small.txt").exists());
+
+    // B goes on to its end while A's write waits.
+    fetch_pieces(&rig.service, other, &whole, None, |_| {}).await;
+    stored_complete(&rig, other).await;
+    assert_eq!(
+        rig.db.torrent_outputs(other).unwrap(),
+        ["small.txt".to_owned()]
+    );
+    assert!(other_dir.join("small.txt").exists());
+    assert!(completed_at(held).is_none());
+    assert!(rig.db.torrent_outputs(held).unwrap().is_empty());
+
+    // B's completion is seen once its row is written, while the settle turn
+    // that completed it may still be writing what follows (its resume, its
+    // checkpoint due at completion). B looked at again is taken by a later
+    // turn, so once that turn is over the one that completed B is too. The
+    // tick is held from here, so the writes counted below are the settle
+    // loop's alone.
+    let tick = rig.service.hold_tick().await;
+    let turn = *settled.borrow_and_update();
+    rig.service.inner.signal.look(other);
+    settled
+        .wait_for(|now| *now > turn && !locked(&rig.service.inner.signal.dirty).contains(&other))
+        .await
+        .unwrap();
+
+    // Looked at again while its write is out: passed by, no write of it.
+    for _ in 0..3 {
+        let taken = rig.db.writes_taken();
+        let turn = *settled.borrow_and_update();
+        rig.service.inner.signal.look(held);
+        settled
+            .wait_for(|now| *now > turn && !locked(&rig.service.inner.signal.dirty).contains(&held))
+            .await
+            .unwrap();
+        assert_eq!(rig.db.writes_taken(), taken);
+        assert!(completed_at(held).is_none());
+    }
+    drop(tick);
+    // Its files are claimed by the placing until its write lands.
+    assert!(rig.service.remove(held, false).await.is_err());
+
+    // The hold ends: A's placing lands, and it completes once.
+    let (control, ended) = locked(&hold).take().unwrap();
+    control.cancel();
+    assert!(ended.await.unwrap().is_err());
+    published
+        .wait_for(|_| completed_at(held).is_some())
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.db.torrent_outputs(held).unwrap(),
+        ["small.txt".to_owned()]
+    );
+    let row = rig.db.get_torrent(held).unwrap().unwrap();
+    assert_eq!(row.download_ends, 1);
+    assert!(row.unpack_over);
+    assert!(rig.db.get_job_history(held.0).unwrap().is_none());
+    rig.service.remove(held, false).await.unwrap();
+    rig.service.stop().await;
+}
+
+// A torrent whose archive is refused marks its unpacking over with no
+// placing, so no file of it is claimed. Its graph checkpoint held, that
+// mark waits, and the torrent is removed meanwhile: the removal ends, and
+// once the hold ends the mark's answer finds the torrent gone and ends
+// with nothing more of it, the loop settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_removed_while_its_unpacking_mark_waits_ends_cleanly() {
+    held_unpacking_mark(true).await;
+}
+
+// The same mark failing once its hold ends is owed and written by the
+// checkpoint its failure made due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_unpacking_mark_that_fails_is_written_by_its_checkpoint() {
+    held_unpacking_mark(false).await;
+}
+
+async fn held_unpacking_mark(remove: bool) {
+    let archive: &[u8] = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    use crate::post_processing::settings::PostProcessingSettingsQueries;
+    rig.db
+        .save_post_processing_settings(&crate::post_processing::model::PostProcessingSettings {
+            unacceptable_extensions: vec!["txt".into()],
+            unwanted_extension_action:
+                crate::post_processing::model::UnwantedExtensionAction::FailJob,
+            ..Default::default()
+        })
+        .unwrap();
+    let files: [(&str, &[u8]); 1] = [("set.rar", archive)];
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set", &files, 128, false,
+        ))))
+        .await
+        .unwrap();
+    let db = rig.db.clone();
+    let (control, ended) = tokio::task::spawn_blocking(move || hold_graph_checkpoint(&db, job_id))
+        .await
+        .unwrap();
+    let settling = || {
+        rig.service
+            .inner
+            .settling
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let mut settled = rig.service.inner.settled.subscribe();
+    settled.borrow_and_update();
+    fetch_pieces(&rig.service, job_id, archive, None, |_| {}).await;
+    // A turn that ends still settling has the mark out.
+    loop {
+        settled.changed().await.unwrap();
+        if settling() {
+            break;
+        }
+    }
+    let unpack_over = |job_id| {
+        rig.db
+            .get_torrent(job_id)
+            .unwrap()
+            .is_some_and(|row| row.unpack_over)
+    };
+    assert!(!unpack_over(job_id));
+
+    if !remove {
+        // The mark's write fails once the hold ends: the row stays owed,
+        // and the checkpoint its failure made due writes the mark, and the
+        // torrent completes once.
+        let seams = &rig.service.inner.holds.seams;
+        seams.unpack_over_fails.store(true, Ordering::Release);
+        control.cancel();
+        assert!(ended.await.unwrap().is_err());
+        settled.wait_for(|_| unpack_over(job_id)).await.unwrap();
+        assert!(!seams.unpack_over_fails.load(Ordering::Acquire));
+        let row = rig.db.get_torrent(job_id).unwrap().unwrap();
+        assert!(row.completed_at_ms.is_some());
+        assert_eq!(row.download_ends, 1);
+        let view = rig.service.torrent(job_id).await.unwrap();
+        assert_eq!(view.unpack_end.unwrap().result, UnpackResult::Refused);
+        rig.service.stop().await;
+        return;
+    }
+
+    // The removal takes it out of the live torrents at once; its history
+    // row waits on its lane behind the hold, which here is no checkpoint of
+    // its tee for the removal to end.
+    let mut published = rig.service.inner.published.subscribe();
+    published.borrow_and_update();
+    let removal = {
+        let service = rig.service.clone();
+        tokio::spawn(async move { service.remove(job_id, false).await })
+    };
+    while rig.service.torrent(job_id).await.is_some() {
+        published.changed().await.unwrap();
+    }
+    // The mark lands first on its lane and finds the torrent gone; the
+    // history row lands after it.
+    control.cancel();
+    assert!(ended.await.unwrap().is_err());
+    removal.await.unwrap().unwrap();
+    while settling() {
+        settled.changed().await.unwrap();
+    }
+    assert!(rig.service.torrent(job_id).await.is_none());
+    assert!(rig.db.get_job_history(job_id.0).unwrap().is_some());
+    assert!(rig.db.get_torrent(job_id).unwrap().is_none());
+    rig.service.stop().await;
+}
+
+// The rows and script events of one torrent that unpacks and completes
+// with no hold, the events in the order they are written: the same as the
+// settle loop wrote when it waited on each unpacking write in its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_torrents_unpacking_writes_what_it_wrote_when_the_loop_waited() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries as _;
+
+    let archive = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.open().await.unwrap();
+    let sample = vec![0x5a_u8; 300];
+    let files: [(&str, &[u8]); 2] = [("set.rar", archive), ("sample.mkv", &sample)];
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set", &files, 128, false,
+        ))))
+        .await
+        .unwrap();
+    let whole: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
+    let mut dir = PathBuf::new();
+    fetch_pieces(&rig.service, job_id, &whole, None, |torrent| {
+        dir = torrent.store.as_ref().unwrap().files().dir();
+    })
+    .await;
+    stored_complete(&rig, job_id).await;
+    let mut settled = rig.service.inner.settled.subscribe();
+    settled
+        .wait_for(|_| rig.db.get_torrent(job_id).unwrap().unwrap().unpack_over)
+        .await
+        .unwrap();
+    rig.db.admitted_so_far().await;
+    let events = || {
+        let datastore = rig.db.datastore();
+        rig.db
+            .run_sql_blocking_read(async move {
+                SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    "SELECT event FROM script_event_queue ORDER BY seq",
+                    &[],
+                )
+                .await?
+                .iter()
+                .map(|row| row.text("event"))
+                .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+    };
+    let row = rig.db.get_torrent(job_id).unwrap().unwrap();
+    let view = rig.service.torrent(job_id).await.unwrap();
+    let completed = format!(
+        "outputs={:?} over={} end={:?} ends={} completed={} history={} \
+         state={:?} work={} placed={:?} held={} events={:?}",
+        rig.db.torrent_outputs(job_id).unwrap(),
+        row.unpack_over,
+        row.unpack_end.map(|end| (end.result, end.cause, end.why)),
+        row.download_ends,
+        row.completed_at_ms.is_some(),
+        rig.db.get_job_history(job_id.0).unwrap().is_some(),
+        view.state,
+        rig.service.unpacking_dir(job_id).exists(),
+        std::fs::read(dir.join("small.txt"))
+            .ok()
+            .map(|bytes| bytes.len()),
+        held_by(&rig, job_id).len(),
+        events(),
+    );
+    rig.service.remove(job_id, true).await.unwrap();
+    rig.db.admitted_so_far().await;
+    let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
+    let removed = format!(
+        "status={:?} torrent={} small={} events={:?}",
+        history.status,
+        rig.db.get_torrent(job_id).unwrap().is_some(),
+        dir.join("small.txt").exists(),
+        events(),
+    );
+    assert_eq!(
+        completed,
+        "outputs=[\"small.txt\"] over=true end=Some((Whole, None, None)) ends=1 \
+         completed=true history=false state=Seeding work=false placed=Some(290) held=3 \
+         events=[\"TORRENT_DOWNLOADED\", \"JOB_DOWNLOADED\", \"URL_COMPLETED\"]"
+    );
+    assert_eq!(
+        removed,
+        "status=\"complete\" torrent=false small=false events=[\"TORRENT_DOWNLOADED\", \
+         \"JOB_DOWNLOADED\", \"URL_COMPLETED\", \"SEEDING_STOPPED\", \"URL_COMPLETED\"]"
+    );
+    rig.service.stop().await;
+}
+
 // A placing that ends unheard after its moves, as a panic ends it, wrote
 // no row: the row names no file, the torrent holds none of them, and the
 // file it moved stays beside the torrent's on no row. A removal with the
 // torrent's files takes neither it nor the other writer's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_placing_that_panicked_names_no_file_on_the_row() {
-    another_takes("small.txt");
-    PLACE_PANICS.store(true, Ordering::Release);
-    let (rig, job_id, dir) = unpacked_beside(&[]).await;
+    let (rig, job_id, dir) = unpacked_beside_with(&[], |seams| {
+        another_takes(seams, "small.txt");
+        seams.place_panics.store(true, Ordering::Release);
+    })
+    .await;
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
     let base = resolved(&dir);
     let held = held_by(&rig, job_id);
@@ -2606,6 +3048,18 @@ async fn the_unpacked_files_are_paged_in_the_rows_order() {
             );
         }
     }
+    // A completed-files page that starts past 4G entries is past every
+    // unpacked file, on every pointer width.
+    for past in 0..=every.len() as u64 + 2 {
+        let page = rig
+            .service
+            .completed_files(job_id, (1_u64 << 32) + past, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(page.files.is_empty(), "{past}: {:?}", page.files);
+        assert_eq!(page.next, None, "{past}");
+    }
     rig.service.stop().await;
 }
 
@@ -2742,7 +3196,12 @@ async fn a_complete_torrents_move_never_puts_an_unpacked_file_over_another() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_move_that_is_not_recorded_puts_every_file_back() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&["small.txt"]).await;
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, there.to_string_lossy().into_owned())
         .await
@@ -2783,11 +3242,16 @@ async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
     let whole = handle_of(&rig.service, job_id).await.stats().total_bytes;
     let taken = save.clone();
-    *locked(&crate::torrents::service::MOVE_RECORD_MEETS) = Some(Box::new(move || {
+    *locked(&rig.service.inner.holds.seams.move_record_meets) = Some(Box::new(move || {
         std::fs::write(taken.join("small.txt"), b"theirs").unwrap();
         std::fs::write(taken.join("first.mkv"), b"theirs too").unwrap();
     }));
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, there.to_string_lossy().into_owned())
         .await
@@ -2845,8 +3309,18 @@ async fn a_failed_move_gives_up_the_names_someone_took_meanwhile() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_move_whose_row_stays_set_aside_deletes_no_file() {
     let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
-    crate::torrents::service::MOVE_RECORD_FAILS.store(true, Ordering::Release);
-    crate::torrents::service::MOVE_UNDO_FAILS.store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_record_fails
+        .store(true, Ordering::Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .move_undo_fails
+        .store(true, Ordering::Release);
     rig.service
         .set_location(job_id, there.to_string_lossy().into_owned())
         .await
@@ -2882,7 +3356,12 @@ async fn a_move_cut_off_by_a_crash_deletes_nothing_and_is_set_right_by_a_new_loc
         let (rig, job_id, save, there) = unpacked_flat_and_a_taken_folder(&[]).await;
         let whole = handle_of(&rig.service, job_id).await.stats().total_bytes;
         let there_text = there.to_string_lossy().into_owned();
-        crate::torrents::service::MOVE_RECORD_DIES.store(true, Ordering::Release);
+        rig.service
+            .inner
+            .holds
+            .seams
+            .move_record_dies
+            .store(true, Ordering::Release);
         rig.service
             .set_location(job_id, there_text.clone())
             .await
@@ -3205,5 +3684,74 @@ async fn a_torrent_removed_with_its_files_or_short_lists_no_completed_file() {
         rig.db.history_completed_files_page(short.0, 0, 10).unwrap(),
         None
     );
+    rig.service.stop().await;
+}
+
+// Every write of a step of a torrent's unpacking ending answers once on
+// the channel it was queued with, for its torrent: its own result when it
+// runs, through the queue or in place, and that it never ran when it is
+// dropped unrun, as a queue that refuses it drops it, or ends in a panic.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steps_write_answers_once_whether_it_runs_is_dropped_or_panics() {
+    use crate::torrents::service::{Answer, StepLanding as Landing, answering};
+
+    let rig = rig(set_clock());
+    let (to, mut answers) = tokio::sync::mpsc::unbounded_channel::<Landing>();
+
+    // Through the queue: its own answer.
+    let ran = answering(Answer::new(JobId(7), &to), |_| Ok(()));
+    rig.db
+        .try_queue_job_write(JobId(7), "test_step", ran)
+        .unwrap();
+    let failed = answering(Answer::new(JobId(7), &to), |_| {
+        Err(crate::StateError::Database("refused".to_owned()))
+    });
+    rig.db
+        .try_queue_job_write(JobId(7), "test_step", failed)
+        .unwrap();
+    let first = answers.recv().await.unwrap();
+    assert!(matches!(
+        first,
+        Landing {
+            job_id: JobId(7),
+            recorded: Ok(Ok(()))
+        }
+    ));
+    let second = answers.recv().await.unwrap();
+    assert!(matches!(
+        second,
+        Landing {
+            job_id: JobId(7),
+            recorded: Ok(Err(_))
+        }
+    ));
+    rig.db.flush_write_queue().await.unwrap();
+    assert!(answers.try_recv().is_err(), "one answer a write");
+
+    // Dropped unrun.
+    drop(answering(Answer::new(JobId(8), &to), |_| Ok(())));
+    let dropped = answers.try_recv().unwrap();
+    assert!(matches!(
+        dropped,
+        Landing {
+            job_id: JobId(8),
+            recorded: Err(_)
+        }
+    ));
+
+    // Ended in a panic.
+    let write = answering(Answer::new(JobId(9), &to), |_| panic!("a step's write"));
+    let db = rig.db.clone();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || write(&db)));
+    assert!(panicked.is_err());
+    let unwound = answers.try_recv().unwrap();
+    assert!(matches!(
+        unwound,
+        Landing {
+            job_id: JobId(9),
+            recorded: Err(_)
+        }
+    ));
+    assert!(answers.try_recv().is_err(), "one answer a write");
     rig.service.stop().await;
 }

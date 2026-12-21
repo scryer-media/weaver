@@ -7,18 +7,23 @@ use crate::servers::service_queries::ServersServiceInternalQueries;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_ingest::watch_folder::{WatchFolderConfig, WatchFolderMode};
 use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
     Config, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
-    PeerTransports, PerJobSeries, RetryOverrides, SeedTimeCounting, SeedingAction, SeedingGoalMode,
-    SeedingPolicy, TorrentConfig, TorrentEncryption,
+    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction,
+    SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
 use weaver_server_settings::settings::record::SettingRecord;
+
+/// Serialize settings edits from their initial snapshot through publication.
+/// Readers keep using the last committed configuration during database I/O.
+pub static SETTINGS_MUTATION_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 // The key the chosen hardware profile is stored under. Absent until an
 // operator picks one.
@@ -38,6 +43,9 @@ pub const RETIRED_SETTING_KEYS: &[&str] = &[
 
 // The torrent listen port. Absent until the first load draws one.
 const BASE_PORT_KEY: &str = "torrent.base_port";
+
+// Whether usenet posting is on. Absent is off.
+pub const POSTING_ENABLED_KEY: &str = "posting.enabled";
 
 /// The environment variable that pins the torrent listen port for a run.
 /// It is read once at start-up and handed to the database
@@ -75,12 +83,222 @@ impl SettingsServiceInternalQueries for SqlDatabase {
     }
 }
 
+/// One settings edit. The supported fields are a fixed key set, so all
+/// upserts and removals fit in one statement each on either database.
+#[derive(Default)]
+pub struct SettingsEdit {
+    settings: std::collections::BTreeMap<&'static str, Option<String>>,
+    bandwidth: Option<crate::proxies::Bandwidth>,
+}
+
+impl SettingsEdit {
+    pub fn set(&mut self, key: &'static str, value: impl ToString) {
+        self.optional(key, Some(value.to_string()));
+    }
+
+    pub fn remove(&mut self, key: &'static str) {
+        self.optional(key, None);
+    }
+
+    fn optional(&mut self, key: &'static str, value: Option<String>) {
+        self.settings.insert(key, value);
+    }
+
+    pub fn upload_cap(&mut self, cap: Option<u64>) {
+        self.optional(SEEDING_UPLOAD_CAP, cap.map(|v| v.to_string()));
+    }
+
+    pub fn posting(&mut self, enabled: bool) {
+        self.set(POSTING_ENABLED_KEY, enabled);
+    }
+
+    pub fn seeding(&mut self, policy: Option<&SeedingPolicy>) {
+        let Some(policy) = policy.map(|policy| policy.at_global()) else {
+            for key in SEEDING_KEYS {
+                self.remove(key);
+            }
+            return;
+        };
+        let optional = [
+            (
+                SEEDING_RATIO_GOAL,
+                policy.ratio_goal.set().map(|v| v.to_string()),
+            ),
+            (
+                SEEDING_SEED_TIME_GOAL_MINUTES,
+                policy.seed_time_goal_minutes.set().map(|v| v.to_string()),
+            ),
+            (
+                SEEDING_INACTIVE_GOAL_MINUTES,
+                policy.inactive_goal_minutes.set().map(|v| v.to_string()),
+            ),
+        ];
+        for (key, value) in optional {
+            self.optional(key, value);
+        }
+        let mode = policy.mode.set().unwrap_or_default();
+        let action = policy.action.set().unwrap_or_default();
+        self.set(SEEDING_MODE, mode.as_str());
+        self.set(SEEDING_ACTION, action.as_str());
+        let counting = policy.seed_time_counting.set().unwrap_or_default();
+        self.set(SEEDING_SEED_TIME_COUNTING, counting.as_str());
+    }
+
+    pub fn torrent(&mut self, torrent: &TorrentConfig) {
+        let transports = torrent.transports;
+        for (key, value) in [
+            ("torrent.enabled", torrent.enabled.to_string()),
+            ("torrent.upnp", torrent.upnp.to_string()),
+            ("torrent.encryption", torrent.encryption.as_str().to_owned()),
+            (
+                "torrent.max_active_downloads",
+                torrent.max_active_downloads.to_string(),
+            ),
+            (
+                "torrent.max_peers_total",
+                torrent.max_peers_total.to_string(),
+            ),
+            ("torrent.unpack", torrent.unpack.to_string()),
+            (
+                "torrent.connections_limit",
+                torrent.connections_limit.to_string(),
+            ),
+            (
+                "torrent.unchoke_slots_limit",
+                torrent.unchoke_slots_limit.to_string(),
+            ),
+            (
+                "torrent.connection_speed",
+                torrent.connection_speed.to_string(),
+            ),
+            (
+                "torrent.stop_tracker_timeout_secs",
+                torrent.stop_tracker_timeout_secs.to_string(),
+            ),
+            (
+                "torrent.blocklist_enabled",
+                torrent.blocklist_enabled.to_string(),
+            ),
+            (
+                "torrent.block_privileged_ports",
+                torrent.block_privileged_ports.to_string(),
+            ),
+            (
+                "torrent.filter_trackers",
+                torrent.filter_trackers.to_string(),
+            ),
+            ("torrent.dht", torrent.dht.to_string()),
+            ("torrent.lsd", torrent.lsd.to_string()),
+            ("torrent.pex", torrent.pex.to_string()),
+            ("torrent.webrtc", torrent.webrtc.to_string()),
+            ("torrent.stun_server", torrent.stun_server.clone()),
+            (
+                "torrent.allow_multiple_connections_per_ip",
+                torrent.allow_multiple_connections_per_ip.to_string(),
+            ),
+            ("torrent.peer_tcp", transports.tcp.to_string()),
+            ("torrent.peer_utp", transports.utp.to_string()),
+            (
+                "torrent.prefer_downloading",
+                transports.prefer_downloading.as_str().to_owned(),
+            ),
+            (
+                "torrent.prefer_seeding",
+                transports.prefer_seeding.as_str().to_owned(),
+            ),
+            ("torrent.ssl_enabled", torrent.ssl_enabled.to_string()),
+            (
+                "torrent.dht_bootstrap_nodes",
+                torrent.dht_bootstrap_nodes.clone(),
+            ),
+        ] {
+            self.set(key, value);
+        }
+        // A pinned port belongs to the environment. Preserve the saved port.
+        if !torrent.base_port_pinned {
+            self.set(BASE_PORT_KEY, torrent.base_port);
+        }
+        for (key, value) in [
+            (
+                "torrent.announce_port",
+                torrent.announce_port.map(|port| port.to_string()),
+            ),
+            (
+                "torrent.session_dir",
+                torrent
+                    .session_dir
+                    .as_deref()
+                    .and_then(|dir| dir.to_str())
+                    .map(str::to_owned),
+            ),
+            (
+                "torrent.ssl_port",
+                torrent.ssl_port.map(|port| port.to_string()),
+            ),
+            ("torrent.blocklist", torrent.blocklist.clone()),
+            (
+                "torrent.banned_ips",
+                (!torrent.banned_ips.is_empty()).then(|| torrent.banned_ips.join("\n")),
+            ),
+        ] {
+            self.optional(key, value);
+        }
+    }
+
+    pub fn bandwidth(&mut self, bandwidth: crate::proxies::Bandwidth) {
+        self.bandwidth = Some(bandwidth);
+    }
+
+    pub fn commit(self, db: &SqlDatabase) -> Result<(), StateError> {
+        let bandwidth = self.bandwidth;
+        if let Some(limits) = bandwidth {
+            limits.validate()?;
+        } else if self.settings.is_empty() {
+            return Ok(());
+        }
+        let mut values = Vec::new();
+        let mut remove = Vec::new();
+        for (key, value) in self.settings {
+            let key = SqlArg::Text(key.to_owned());
+            match value {
+                Some(value) => values.extend([key, SqlArg::Text(value)]),
+                None => remove.push(key),
+            }
+        }
+        let datastore = db.datastore();
+        db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "save_settings_edit", |tx| {
+                let values = values.clone();
+                let remove = remove.clone();
+                Box::pin(async move {
+                    if let Some(limits) = bandwidth {
+                        crate::proxies::network_persistence::write_bandwidth(tx, limits).await?;
+                    }
+                    if !values.is_empty() {
+                        let rows = vec!["({}, {})"; values.len() / 2].join(", ");
+                        tx.execute(
+                            &format!("INSERT INTO settings (key, value) VALUES {rows} ON CONFLICT(key) DO UPDATE SET value = excluded.value"),
+                            &values,
+                        ).await?;
+                    }
+                    if !remove.is_empty() {
+                        let keys = vec!["{}"; remove.len()].join(", ");
+                        tx.execute(&format!("DELETE FROM settings WHERE key IN ({keys})"), &remove).await?;
+                    }
+                    Ok(())
+                })
+            }).await
+        })
+    }
+}
+
 pub trait SettingsServiceQueries {
     fn torrent_peer_limit(&self) -> Result<usize, StateError>;
     fn load_config(&self) -> Result<Config, StateError>;
     fn save_seeding_policy(&self, policy: Option<&SeedingPolicy>) -> Result<(), StateError>;
     fn save_upload_cap(&self, cap: Option<u64>) -> Result<(), StateError>;
     fn save_torrent_config(&self, torrent: &TorrentConfig) -> Result<(), StateError>;
+    fn save_posting_config(&self, posting: PostingConfig) -> Result<(), StateError>;
     fn save_config(&self, config: &Config) -> Result<(), StateError>;
 }
 
@@ -301,149 +519,37 @@ impl SettingsServiceQueries for SqlDatabase {
             seeding,
             upload_cap,
             torrent,
+            posting: PostingConfig::saved(
+                parsed_setting(&settings, POSTING_ENABLED_KEY).unwrap_or(false),
+            ),
             config_path: None,
         })
     }
 
-    // Write the global seeding policy; `None` removes it. A goal is kept
-    // while it is set; an inherited one is none, as nothing is above.
     fn save_seeding_policy(&self, policy: Option<&SeedingPolicy>) -> Result<(), StateError> {
-        let Some(policy) = policy.map(|policy| policy.at_global()) else {
-            for key in SEEDING_KEYS {
-                self.delete_setting(key)?;
-            }
-            return Ok(());
-        };
-        let optional = [
-            (
-                SEEDING_RATIO_GOAL,
-                policy.ratio_goal.set().map(|v| v.to_string()),
-            ),
-            (
-                SEEDING_SEED_TIME_GOAL_MINUTES,
-                policy.seed_time_goal_minutes.set().map(|v| v.to_string()),
-            ),
-            (
-                SEEDING_INACTIVE_GOAL_MINUTES,
-                policy.inactive_goal_minutes.set().map(|v| v.to_string()),
-            ),
-        ];
-        for (key, value) in optional {
-            match value {
-                Some(value) => self.set_setting(key, &value)?,
-                None => self.delete_setting(key)?,
-            }
-        }
-        let mode = policy.mode.set().unwrap_or_default();
-        let action = policy.action.set().unwrap_or_default();
-        self.set_setting(SEEDING_MODE, mode.as_str())?;
-        self.set_setting(SEEDING_ACTION, action.as_str())?;
-        let counting = policy.seed_time_counting.set().unwrap_or_default();
-        self.set_setting(SEEDING_SEED_TIME_COUNTING, counting.as_str())?;
-        Ok(())
+        let mut edit = SettingsEdit::default();
+        edit.seeding(policy);
+        edit.commit(self)
     }
 
-    // Write the global upload cap; `None` is none.
     fn save_upload_cap(&self, cap: Option<u64>) -> Result<(), StateError> {
-        match cap {
-            Some(cap) => self.set_setting(SEEDING_UPLOAD_CAP, &cap.to_string()),
-            None => self.delete_setting(SEEDING_UPLOAD_CAP),
-        }
+        let mut edit = SettingsEdit::default();
+        edit.upload_cap(cap);
+        edit.commit(self)
+    }
+
+    fn save_posting_config(&self, posting: PostingConfig) -> Result<(), StateError> {
+        let mut edit = SettingsEdit::default();
+        edit.posting(posting.enabled);
+        edit.commit(self)
     }
 
     fn save_torrent_config(&self, torrent: &TorrentConfig) -> Result<(), StateError> {
-        self.set_setting("torrent.enabled", &torrent.enabled.to_string())?;
-        // A pinned port is the environment's, not the operator's: the stored
-        // one stays as it is.
-        if !torrent.base_port_pinned {
-            self.set_setting(BASE_PORT_KEY, &torrent.base_port.to_string())?;
-        }
-        match torrent.announce_port {
-            Some(port) => self.set_setting("torrent.announce_port", &port.to_string())?,
-            None => self.delete_setting("torrent.announce_port")?,
-        }
-        self.set_setting("torrent.upnp", &torrent.upnp.to_string())?;
-        self.set_setting("torrent.encryption", torrent.encryption.as_str())?;
-        self.set_setting(
-            "torrent.max_active_downloads",
-            &torrent.max_active_downloads.to_string(),
-        )?;
-        self.set_setting(
-            "torrent.max_peers_total",
-            &torrent.max_peers_total.to_string(),
-        )?;
-        match torrent.session_dir.as_deref().and_then(|dir| dir.to_str()) {
-            Some(dir) => self.set_setting("torrent.session_dir", dir)?,
-            None => self.delete_setting("torrent.session_dir")?,
-        }
-        self.set_setting("torrent.unpack", &torrent.unpack.to_string())?;
-        for (key, value) in [
-            (
-                "torrent.connections_limit",
-                torrent.connections_limit.to_string(),
-            ),
-            (
-                "torrent.unchoke_slots_limit",
-                torrent.unchoke_slots_limit.to_string(),
-            ),
-            (
-                "torrent.connection_speed",
-                torrent.connection_speed.to_string(),
-            ),
-            (
-                "torrent.stop_tracker_timeout_secs",
-                torrent.stop_tracker_timeout_secs.to_string(),
-            ),
-            (
-                "torrent.blocklist_enabled",
-                torrent.blocklist_enabled.to_string(),
-            ),
-            (
-                "torrent.block_privileged_ports",
-                torrent.block_privileged_ports.to_string(),
-            ),
-            (
-                "torrent.filter_trackers",
-                torrent.filter_trackers.to_string(),
-            ),
-            ("torrent.dht", torrent.dht.to_string()),
-            ("torrent.lsd", torrent.lsd.to_string()),
-            ("torrent.pex", torrent.pex.to_string()),
-        ] {
-            self.set_setting(key, &value)?;
-        }
-        self.set_setting(
-            "torrent.allow_multiple_connections_per_ip",
-            &torrent.allow_multiple_connections_per_ip.to_string(),
-        )?;
-        let transports = torrent.transports;
-        self.set_setting("torrent.peer_tcp", &transports.tcp.to_string())?;
-        self.set_setting("torrent.peer_utp", &transports.utp.to_string())?;
-        self.set_setting(
-            "torrent.prefer_downloading",
-            transports.prefer_downloading.as_str(),
-        )?;
-        self.set_setting("torrent.prefer_seeding", transports.prefer_seeding.as_str())?;
-        self.set_setting("torrent.ssl_enabled", &torrent.ssl_enabled.to_string())?;
-        match torrent.ssl_port {
-            Some(port) => self.set_setting("torrent.ssl_port", &port.to_string())?,
-            None => self.delete_setting("torrent.ssl_port")?,
-        }
-        self.set_setting("torrent.dht_bootstrap_nodes", &torrent.dht_bootstrap_nodes)?;
-        match torrent.blocklist.as_deref() {
-            Some(blocklist) => self.set_setting("torrent.blocklist", blocklist)?,
-            None => self.delete_setting("torrent.blocklist")?,
-        }
-        // One entry a line, as qBittorrent keeps `BannedIPs`.
-        if torrent.banned_ips.is_empty() {
-            self.delete_setting("torrent.banned_ips")?;
-        } else {
-            self.set_setting("torrent.banned_ips", &torrent.banned_ips.join("\n"))?;
-        }
-        Ok(())
+        let mut edit = SettingsEdit::default();
+        edit.torrent(torrent);
+        edit.commit(self)
     }
 
-    // Save a full `Config` to the settings and servers tables.
     fn save_config(&self, config: &Config) -> Result<(), StateError> {
         self.set_setting("data_dir", &config.data_dir)?;
         if let Some(ref intermediate_dir) = config.intermediate_dir {
@@ -582,6 +688,7 @@ impl SettingsServiceQueries for SqlDatabase {
         self.save_seeding_policy(config.seeding.as_ref())?;
         self.save_upload_cap(config.upload_cap)?;
         self.save_torrent_config(&config.torrent)?;
+        self.save_posting_config(config.posting)?;
 
         self.replace_servers(&config.servers)?;
         self.replace_categories(&config.categories)?;
@@ -702,7 +809,12 @@ fn torrent_config_from_settings(
             .get("torrent.dht_bootstrap_nodes")
             .cloned()
             .unwrap_or(defaults.dht_bootstrap_nodes),
-        // A database from before the switches has none of the keys: all on.
+        webrtc: parsed_setting(settings, "torrent.webrtc").unwrap_or(defaults.webrtc),
+        stun_server: settings
+            .get("torrent.stun_server")
+            .cloned()
+            .unwrap_or(defaults.stun_server),
+        // DHT, local discovery and peer exchange default to on.
         dht: parsed_setting(settings, "torrent.dht").unwrap_or(defaults.dht),
         lsd: parsed_setting(settings, "torrent.lsd").unwrap_or(defaults.lsd),
         pex: parsed_setting(settings, "torrent.pex").unwrap_or(defaults.pex),
@@ -751,6 +863,41 @@ mod tests {
         assert_eq!(torrent_port_pin(Some(" 6881 ")), Ok(Some(6881)));
         assert_eq!(torrent_port_pin(Some("0")), Ok(Some(0)));
         assert_eq!(torrent_port_pin(Some("65535")), Ok(Some(65_535)));
+    }
+
+    // A stored `torrent.encryption` row reads by its text; `prefer`, stored
+    // before `preferred` existed, reads as allowed, and an unknown text as
+    // the default.
+    #[test]
+    fn a_stored_encryption_reads_by_its_text() {
+        use super::TorrentEncryption;
+        for (stored, read) in [
+            ("prefer", TorrentEncryption::Allowed),
+            ("allowed", TorrentEncryption::Allowed),
+            ("preferred", TorrentEncryption::Preferred),
+            ("require", TorrentEncryption::Require),
+            ("disabled", TorrentEncryption::Disabled),
+            ("strict", TorrentEncryption::Allowed),
+        ] {
+            let settings = std::collections::HashMap::from([(
+                "torrent.encryption".to_owned(),
+                stored.to_owned(),
+            )]);
+            assert_eq!(
+                super::torrent_config_from_settings(&settings).encryption,
+                read,
+                "{stored}"
+            );
+        }
+        for written in [
+            TorrentEncryption::Allowed,
+            TorrentEncryption::Preferred,
+            TorrentEncryption::Require,
+            TorrentEncryption::Disabled,
+        ] {
+            assert_ne!(written.as_str(), "prefer");
+            assert_eq!(TorrentEncryption::parse(written.as_str()), Some(written));
+        }
     }
 
     #[test]

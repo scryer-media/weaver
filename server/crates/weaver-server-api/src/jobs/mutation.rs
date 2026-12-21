@@ -4,7 +4,6 @@
 use crate::observability::{spawn_blocking_with, state_error};
 
 use std::collections::{HashMap, HashSet};
-use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
@@ -15,8 +14,7 @@ use base64::Engine;
 use crate::auth::{CallerIdentity, ControlGuard, ReadGuard, graphql_error};
 use crate::history::types::{
     AcceptHistoryDeleteInput, ArchiveHistoryAcceptance, HistoryCommandResult,
-    HistoryDeleteAcceptance, HistoryItem, history_delete_row_state_from_core,
-    history_item_from_row,
+    HistoryDeleteAcceptance, HistoryItem,
 };
 use crate::jobs::batch::{QueueBatchOp, batch_result};
 use crate::jobs::staging::{
@@ -27,17 +25,17 @@ use crate::jobs::types::{
     PersistedQueueEvent, ProtocolGql, QueueBatchResult, QueueBatchTarget, QueueCommandResult,
     QueueEventKind, QueueMoveKind, QueuePriority, SemanticDuplicateAdmissionInfo,
     SemanticPromotionResult, StageNzbUploadInput, StagedNzbSubmissionResult, StagedNzbUploadResult,
-    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitNzbInput,
-    SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state, normalize_priority_value,
-    queue_item_from_job, queue_item_from_submission, submit_metadata,
+    SubmissionKind, SubmissionResult, SubmissionStatus, SubmitInput, SubmitMetadataError,
+    SubmitNzbInput, SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state,
+    normalize_priority_value, queue_item_from_job, queue_item_from_submission, submit_metadata,
 };
 use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
 use weaver_server_core::ingest::{
-    FetchedNzb, Kind, ORIGINAL_TITLE_METADATA_KEY, SubmissionDuplicateOutcome, SubmissionOptions,
-    SubmitNzbError, SubmittedJob, classify, fetch_nzb_from_url, materialize_semantic_promotion,
-    normalize_archive_password_candidate, submit_nzb_bytes_with_options,
-    submit_staged_nzb_zstd_with_options, submit_staged_prepared_nzb_with_options,
-    submit_uploaded_nzb_reader_with_options,
+    ArchiveReadError, FetchedNzb, Kind, ORIGINAL_TITLE_METADATA_KEY, SubmissionDuplicateOutcome,
+    SubmissionOptions, SubmitNzbError, SubmittedJob, classify, fetch_nzb_from_url,
+    is_nzb_archive_name, materialize_semantic_promotion, normalize_archive_password_candidate,
+    read_nzbs_from_archive, submit_nzb_bytes_with_options, submit_staged_nzb_zstd_with_options,
+    submit_staged_prepared_nzb_with_options, submit_uploaded_nzb_reader_with_options,
 };
 use weaver_server_core::jobs::Protocol;
 use weaver_server_core::jobs::class::{AddRefusal, RefusalReason, Submission};
@@ -116,6 +114,7 @@ impl JobsMutation {
         let (source, filename, source_url) = match (input.text, input.upload) {
             (Some(text), None) => {
                 let mut bytes = text.trim().as_bytes().to_vec();
+                magnet_within_bound(&bytes)?;
                 let mut kind = classify(&bytes);
                 let mut source_url = None;
                 let mut filename = None;
@@ -126,6 +125,7 @@ impl JobsMutation {
                             fetched.header_passwords.iter().map(String::as_str),
                         );
                     bytes = fetched.bytes;
+                    magnet_within_bound(&bytes)?;
                     kind = classify(&bytes);
                     filename = fetched.filename;
                     source_url = Some(url.to_string());
@@ -223,6 +223,21 @@ impl JobsMutation {
                 ));
             }
         };
+        let upload_name = filename
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| upload.filename.clone());
+        if is_nzb_archive_name(&upload_name) {
+            let scan_before_parse = scan_before_parse(ctx).await?;
+            return Ok(stage_nzb_archive(
+                manager,
+                caller_identity,
+                upload_name,
+                upload,
+                scan_before_parse,
+            )
+            .await);
+        }
         // A torrent is not staged: it is added whole, through `submit`. While
         // torrents take no new ones it is refused here, for every client, so
         // its row says so before anything is submitted.
@@ -248,31 +263,7 @@ impl JobsMutation {
             });
         }
 
-        let db = ctx.data::<Database>()?.clone();
-        let scan_before_parse =
-            spawn_blocking_with(
-                move || {
-                    let settings = db.post_processing_settings()?;
-                    Ok::<_, weaver_server_core::StateError>(
-                settings.execution_enabled
-                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
-                    && weaver_server_core::post_processing::listing::list_scripts(
-                        &db.post_processing_script_directory()?,
-                    )
-                    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
-                    .scripts
-                    .iter()
-                    .any(|script| {
-                        script
-                            .manifest
-                            .kinds()
-                            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
-                    }),
-            )
-                },
-                state_error,
-            )
-            .await?;
+        let scan_before_parse = scan_before_parse(ctx).await?;
         match manager
             .stage_upload(caller_identity, upload, input.filename, scan_before_parse)
             .await
@@ -286,6 +277,7 @@ impl JobsMutation {
                 total_files: staged.total_files,
                 total_bytes: staged.total_bytes,
                 error: None,
+                members: Vec::new(),
             }),
             Err(error) => Ok(rejected_stage_upload_result(filename, error.to_string())),
         }
@@ -310,7 +302,7 @@ impl JobsMutation {
         let caller_identity = caller_identity(ctx)?;
         let client_request_id = input.client_request_id.clone();
         let mut metadata = submit_metadata(input.attributes, client_request_id.clone())
-            .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+            .map_err(SubmitMetadataError::into_graphql)?;
         if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await?
         {
             metadata.push((
@@ -401,16 +393,15 @@ impl JobsMutation {
                     normalize_archive_password_candidate(password.as_deref())
                         .or(preparation.spec.password.take());
                 preparation.spec.category = category.clone();
-                preparation.spec.metadata = metadata.clone();
-                if !preparation
-                    .spec
-                    .metadata
+                let mut list = metadata.clone();
+                if !list
                     .iter()
                     .any(|(key, _)| key == ORIGINAL_TITLE_METADATA_KEY)
                     && let Some(original_title) = original_title
                 {
-                    preparation.spec.metadata.push(original_title);
+                    list.push(original_title);
                 }
+                preparation.spec.metadata = list.into();
             }
             let nzb_zstd = std::mem::take(&mut entry.nzb_zstd);
             let restore_nzb_zstd = nzb_zstd.clone();
@@ -632,7 +623,8 @@ impl JobsMutation {
     }
     /// Delete a completed/failed/cancelled job from history.
     /// Integration (control) scope may also delete completed output with `deleteFiles: true`.
-    /// Returns the remaining history jobs after deletion.
+    /// Returns the first page of the remaining history, as `historyItems`
+    /// answers with no arguments.
     #[graphql(guard = "ControlGuard")]
     async fn delete_history(
         &self,
@@ -646,7 +638,7 @@ impl JobsMutation {
         delete_history_ids(handle, replay, [id], delete_files)
             .await
             .map_err(crate::observability::scheduler_error)?;
-        history_items_from_db(ctx, db, crate::history::query::live_job_ids(handle)).await
+        first_history_page(ctx, db, handle).await
     }
     /// Explicitly forget durable duplicate identity for a job without deleting history or files.
     #[graphql(guard = "ControlGuard")]
@@ -756,7 +748,8 @@ impl JobsMutation {
     }
     /// Delete multiple completed/failed/cancelled jobs from history by ID.
     /// Integration (control) scope may also delete completed output with `deleteFiles: true`.
-    /// Returns the remaining history jobs after deletion.
+    /// Returns the first page of the remaining history, as `historyItems`
+    /// answers with no arguments.
     #[graphql(guard = "ControlGuard")]
     async fn delete_history_batch(
         &self,
@@ -770,7 +763,7 @@ impl JobsMutation {
         delete_history_ids(handle, replay, ids, delete_files)
             .await
             .map_err(crate::observability::scheduler_error)?;
-        history_items_from_db(ctx, db, crate::history::query::live_job_ids(handle)).await
+        first_history_page(ctx, db, handle).await
     }
     /// Archive up to 100 history entries: remove their files and keep the
     /// entries and their stored NZBs. Only folders Weaver manages are
@@ -798,6 +791,8 @@ impl JobsMutation {
     }
     /// Delete all completed/failed/cancelled jobs from history.
     /// Integration (control) scope may also delete completed output with `deleteFiles: true`.
+    /// Returns the first page of what history still holds, as `historyItems`
+    /// answers with no arguments.
     #[graphql(guard = "ControlGuard")]
     async fn delete_all_history(
         &self,
@@ -840,7 +835,7 @@ impl JobsMutation {
         delete_history_ids(handle, replay, ids, delete_files)
             .await
             .map_err(crate::observability::scheduler_error)?;
-        history_items_from_db(ctx, db, crate::history::query::live_job_ids(handle)).await
+        first_history_page(ctx, db, handle).await
     }
     /// Update category and/or priority for one or more jobs.
     #[graphql(guard = "ControlGuard")]
@@ -1244,6 +1239,9 @@ fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
         SchedulerError::Assembly(error) => {
             graphql_error("INTERNAL", format!("assembly error: {error}"))
         }
+        SchedulerError::State(weaver_server_core::StateError::Refused(refusal)) => {
+            crate::observability::reasoned_refusal_error(refusal)
+        }
         SchedulerError::State(error) => graphql_error(
             crate::observability::state_code(&error),
             format!("state error: {error}"),
@@ -1389,6 +1387,121 @@ fn caller_identity(ctx: &Context<'_>) -> Result<CallerIdentity> {
         .map_err(|_| graphql_error("INTERNAL", "missing caller identity"))
 }
 
+// Refuse a magnet link past the text bound as invalid input, as every
+// intake does, before `classify` would take it for a document.
+fn magnet_within_bound(bytes: &[u8]) -> Result<()> {
+    if weaver_server_core::ingest::classify::oversized_magnet(bytes) {
+        return Err(graphql_error(
+            "INVALID_INPUT",
+            weaver_server_core::ingest::classify::magnet_too_long(),
+        ));
+    }
+    Ok(())
+}
+
+// Whether a staged NZB is kept unparsed until submit, because a scan script
+// chooses what it becomes.
+async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
+    let db = ctx.data::<Database>()?.clone();
+    spawn_blocking_with(
+        move || {
+            let settings = db.post_processing_settings()?;
+            Ok::<_, weaver_server_core::StateError>(
+                settings.execution_enabled
+                    && !weaver_server_core::post_processing::executor::strict_security_enabled()
+                    && weaver_server_core::post_processing::listing::list_scripts(
+                        &db.post_processing_script_directory()?,
+                    )
+                    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
+                    .scripts
+                    .iter()
+                    .any(|script| {
+                        script
+                            .manifest
+                            .kinds()
+                            .contains(&weaver_server_core::post_processing::model::ScriptKind::Scan)
+                    }),
+            )
+        },
+        state_error,
+    )
+    .await
+}
+
+// Stages each NZB a zip, tar or 7z upload holds on its own, read under the
+// watch folder's archive bounds. A member that cannot be staged, and a
+// problem reading the archive, are rows of their own.
+async fn stage_nzb_archive(
+    manager: &StagedUploadManager,
+    owner: CallerIdentity,
+    archive_name: String,
+    upload: UploadValue,
+    scan_before_parse: bool,
+) -> StagedNzbUploadResult {
+    let read_name = archive_name.clone();
+    let content = upload.content;
+    let read = tokio::task::spawn_blocking(move || {
+        read_nzbs_from_archive(&read_name, std::io::Cursor::new(content))
+    })
+    .await;
+    let output = match read {
+        Ok(Ok(output)) => output,
+        Ok(Err(ArchiveReadError::Permanent(reason) | ArchiveReadError::Transient(reason))) => {
+            return rejected_stage_upload_result(Some(archive_name), reason);
+        }
+        Err(error) => {
+            return rejected_stage_upload_result(
+                Some(archive_name),
+                format!("archive read failed: {error}"),
+            );
+        }
+    };
+    let mut members = Vec::with_capacity(output.nzbs.len() + output.permanent_errors.len());
+    for nzb in output.nzbs {
+        let member = UploadValue {
+            filename: nzb.filename.clone(),
+            content_type: None,
+            content: nzb.bytes.into(),
+        };
+        members.push(
+            match manager
+                .stage_upload(owner.clone(), member, None, scan_before_parse)
+                .await
+            {
+                Ok(staged) => StagedNzbUploadResult {
+                    kind: SubmissionKind::Nzb,
+                    accepted: true,
+                    staged_upload_id: Some(staged.staged_upload_id),
+                    filename: Some(staged.filename),
+                    display_name: Some(staged.display_name),
+                    total_files: staged.total_files,
+                    total_bytes: staged.total_bytes,
+                    error: None,
+                    members: Vec::new(),
+                },
+                Err(error) => rejected_stage_upload_result(Some(nzb.filename), error.to_string()),
+            },
+        );
+    }
+    members.extend(
+        output
+            .permanent_errors
+            .into_iter()
+            .map(|reason| rejected_stage_upload_result(Some(archive_name.clone()), reason)),
+    );
+    StagedNzbUploadResult {
+        kind: SubmissionKind::Nzb,
+        accepted: members.iter().any(|member| member.accepted),
+        staged_upload_id: None,
+        filename: Some(archive_name.clone()),
+        display_name: Some(archive_name),
+        total_files: None,
+        total_bytes: None,
+        error: None,
+        members,
+    }
+}
+
 fn rejected_stage_upload_result(filename: Option<String>, error: String) -> StagedNzbUploadResult {
     StagedNzbUploadResult {
         kind: SubmissionKind::Nzb,
@@ -1399,6 +1512,7 @@ fn rejected_stage_upload_result(filename: Option<String>, error: String) -> Stag
         total_files: None,
         total_bytes: None,
         error: Some(error),
+        members: Vec::new(),
     }
 }
 
@@ -1649,7 +1763,7 @@ async fn submit_from_facade_input(
     options.supplied_password_candidates = supplied_password_candidates;
     options.tags = input.tags;
     let mut metadata = submit_metadata(input.attributes, input.client_request_id.clone())
-        .map_err(|message| graphql_error("INVALID_INPUT", message))?;
+        .map_err(SubmitMetadataError::into_graphql)?;
     if let Some(existing_dir) = resolve_existing_dir(ctx, input.existing_dir.as_deref()).await? {
         metadata.push((
             weaver_server_core::history::attributes::EXISTING_DIR_ATTRIBUTE_KEY.to_string(),
@@ -1953,47 +2067,16 @@ async fn submit_uploaded_nzb(
     .await
 }
 
-// The full remaining history listing returned by the delete mutations.
-//
-// This is the same read surface as the `historyItems` query, so it applies the
-// same exclusion: a job the scheduler still owns is not history, however it
-// came to have a row. Each row's delete state is read only when the caller
-// selects `deleteOperation`.
-async fn history_items_from_db(
+// The answer of the history delete mutations: the first page `historyItems`
+// returns with no arguments, read through the same path, so it costs one
+// page however large the history is.
+async fn first_history_page(
     ctx: &Context<'_>,
     db: Database,
-    live_jobs: HashSet<u64>,
+    handle: &SchedulerHandle,
 ) -> Result<Vec<HistoryItem>> {
-    let want_delete_states = ctx.look_ahead().field("deleteOperation").exists();
-    let internal = |error: async_graphql::Error| graphql_error("INTERNAL", error.message);
-    let rows = crate::observability::spawn_blocking_db("jobs.mutation.history_items.list", {
-        let db = db.clone();
-        move || {
-            db.list_job_history(&weaver_server_core::HistoryFilter::default())
-                .map(|rows| crate::history::query::exclude_live_rows(rows, &live_jobs))
-        }
-    })
-    .await
-    .map_err(internal)?;
-    let mut delete_states = HashMap::new();
-    if want_delete_states && !rows.is_empty() {
-        let ids = rows.iter().map(|row| row.job_id).collect::<Vec<_>>();
-        delete_states = crate::observability::spawn_blocking_db(
-            "jobs.mutation.history_items.delete_states",
-            move || db.list_history_delete_row_states(&ids),
-        )
-        .await
-        .map_err(internal)?;
-    }
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let delete_state = delete_states
-                .remove(&row.job_id)
-                .map(history_delete_row_state_from_core);
-            history_item_from_row(&row, delete_state)
-        })
-        .collect())
+    let live_jobs = crate::history::query::live_job_ids(handle);
+    crate::history::query::load_history_items(ctx, db, live_jobs, None, None, 0).await
 }
 
 // The operator's speed limit is the saved global limit from now on: the queue
@@ -2042,7 +2125,7 @@ mod tests {
             nzb_path: None,
             created_at: 1,
             completed_at: 2,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         }
@@ -2142,7 +2225,7 @@ mod tests {
                     name: "Active fixture".into(),
                     password: None,
                     category: None,
-                    metadata: vec![],
+                    metadata: Default::default(),
                     files: vec![],
                     total_bytes: 0,
                 },

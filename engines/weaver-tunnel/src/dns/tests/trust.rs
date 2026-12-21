@@ -114,7 +114,7 @@ pub(super) async fn through_naming(
 pub(super) fn answers(naming: &Naming) -> &ResolutionCache<DialError> {
     match naming {
         Naming::Servers { answers, .. } | Naming::ProxyServers { answers, .. } => answers,
-        Naming::Host | Naming::Proxy | Naming::Refused(_) => {
+        Naming::Host | Naming::Proxy | Naming::Refused(_) | Naming::ProxyOnly { .. } => {
             unreachable!("a naming that asks no servers")
         }
     }
@@ -135,7 +135,7 @@ pub(super) fn proxy_servers_trusting(
 pub(super) fn sessions(naming: &Naming) -> &Arc<DnsSessions> {
     match naming {
         Naming::Servers { sessions, .. } | Naming::ProxyServers { sessions, .. } => sessions,
-        Naming::Host | Naming::Proxy | Naming::Refused(_) => {
+        Naming::Host | Naming::Proxy | Naming::Refused(_) | Naming::ProxyOnly { .. } => {
             unreachable!("a naming that asks no servers")
         }
     }

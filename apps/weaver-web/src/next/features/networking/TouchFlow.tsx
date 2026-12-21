@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import { memo, type ReactNode } from "react";
+import { useTranslate } from "@/lib/context/translate-context";
+import type { FlowDnsProfile } from "@/lib/dns";
+import {
+  closedPath,
+  type Egress,
+  type LegFlow,
+  type NetworkFlow as Flow,
+  type ProxyPool,
+} from "@/lib/networking";
+import type { ProxyProfile } from "@/lib/proxies";
+import { cn } from "@/lib/utils";
+import { networkIds } from "@/next/testids";
+import { EmptyState } from "../../components/chrome";
+import { Card } from "../../components/cards";
+import { SecondaryButton } from "../../components/controls";
+import { Icon, type IconName } from "../../components/icons";
+import type { Consumer } from "./data";
+import {
+  canCheck,
+  consumerState,
+  egressStep,
+  endpointIcon,
+  FAILED_STATES,
+  legEnds,
+  legWays,
+  linkThickness,
+  linkWords,
+  publicLine,
+  routeFooter,
+  routeHead,
+  routeKind,
+  rungSteps,
+  stepNames,
+  usePublicChecks,
+  wayInUse,
+  type FlowEndpoint,
+  type FlowStep,
+  type FlowTarget,
+  type Way,
+} from "./flow-facts";
+import { stateColor, stateLabel } from "./presentation";
+import { SideRouteCard, sidewaysWidth, useElementWidth } from "./SideFlow";
+
+/** A square of a state's colour, then its word. */
+function StateWord({
+  state,
+  label,
+  testId,
+}: {
+  state: string;
+  label?: string;
+  testId?: string;
+}) {
+  const t = useTranslate();
+  return (
+    <span
+      data-testid={testId}
+      className="flex flex-none items-center gap-2 font-wv-mono text-[13px] text-wv-secondary"
+    >
+      <span
+        aria-hidden="true"
+        className="size-[7px] flex-none"
+        style={{ background: stateColor(state) }}
+      />
+      {label ?? stateLabel(t, state)}
+    </span>
+  );
+}
+
+/** One box of a leg's way: what it is, a line on it, and what it is doing. */
+function Hop({
+  icon,
+  title,
+  detail,
+  state,
+  stateLabel: word,
+  stateTestId,
+  label,
+  onOpen,
+  children,
+}: {
+  icon: IconName;
+  title: string;
+  detail?: string;
+  state: string;
+  /** Said in place of the state's own word. */
+  stateLabel?: string;
+  stateTestId?: string;
+  /** What opening it edits. */
+  label?: string;
+  onOpen?: () => void;
+  children?: ReactNode;
+}) {
+  const bad = FAILED_STATES.has(state) || state === "BLOCKED";
+  const body = (
+    <>
+      <span className="flex min-h-[56px] items-center gap-3 px-3 py-2">
+        <Icon name={icon} size={22} className="flex-none text-wv-muted" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate font-wv-mono text-[14px] leading-5 font-medium text-wv-fg">
+            {title}
+          </span>
+          {detail ? (
+            <span className="font-wv-mono text-[12px] leading-4 text-wv-muted [overflow-wrap:anywhere]">
+              {detail}
+            </span>
+          ) : null}
+        </span>
+        <StateWord state={state} label={word} testId={stateTestId} />
+      </span>
+      {children}
+    </>
+  );
+  const frame = cn(
+    "flex w-full flex-col rounded-[12px] border bg-wv-chrome text-left",
+    bad ? "border-wv-error" : "border-wv-card-line",
+  );
+  return onOpen ? (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onOpen}
+      className={cn(frame, "cursor-pointer active:bg-wv-row-hover")}
+    >
+      {body}
+    </button>
+  ) : (
+    <div className={frame}>{body}</div>
+  );
+}
+
+/**
+ * The link between two boxes: a bar in the leg's colour, as thick as the
+ * connections open on it while it carries, dashed while it carries none,
+ * and what it says. The bar is centred on one line down the card whatever
+ * its thickness, and its words start at one place.
+ */
+function Link({
+  state,
+  carrying,
+  open,
+  text,
+  testId,
+}: {
+  state: string;
+  carrying: boolean;
+  open: number;
+  text?: string;
+  testId?: string;
+}) {
+  const width = carrying ? linkThickness(open) : 4;
+  return (
+    <div className="flex min-h-[36px] items-stretch pl-[30px]">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "flex-none",
+          carrying ? "" : "border-l-2 border-dashed bg-transparent",
+        )}
+        style={{
+          width,
+          marginLeft: 2 - width / 2,
+          marginRight: 14 - width / 2,
+          ...(carrying
+            ? { background: stateColor(state) }
+            : { borderColor: stateColor(state) }),
+        }}
+      />
+      {text ? (
+        <span
+          data-testid={testId}
+          className="self-center font-wv-mono text-[12px] text-wv-muted"
+        >
+          {text}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+type Shared = {
+  egresses: Map<number, Egress>;
+  profiles: ProxyProfile[];
+  pools: ProxyPool[];
+  flow: Flow;
+  onEdit?: (target: FlowTarget) => void;
+  /** What the flow ends at in place of the route itself, such as what a speed test measures against. */
+  endpoint?: FlowEndpoint;
+};
+
+/** The name of each box a way passes, from its egress to the route it ends at. */
+function wayNames(
+  leg: LegFlow,
+  way: Way | undefined,
+  consumer: string,
+  shared: Shared,
+  name: (id: number) => string,
+  poolName: (id: number | null) => string,
+): string[] {
+  const egress = shared.egresses.get(leg.egressId)?.name ?? "";
+  const rung = way?.rung;
+  const proxies = !rung
+    ? []
+    : rung.kind === "CHAIN"
+      ? rung.chainIds.map(name)
+      : rung.kind === "POOL"
+        ? [poolName(rung.poolId)]
+        : rung.proxyId == null
+          ? []
+          : [name(rung.proxyId)];
+  return [egress, ...proxies, consumer];
+}
+
+/** One route as a card: each leg's way through, box by box, or a line of it while it is idle. */
+const RouteCard = memo(function RouteCard({
+  consumer,
+  legs,
+  shared,
+  dnsProfiles,
+  publicLookup,
+  publicChecks,
+}: {
+  consumer: Consumer;
+  legs: LegFlow[];
+  shared: Shared;
+  dnsProfiles?: FlowDnsProfile[];
+  publicLookup: boolean;
+  publicChecks: ReturnType<typeof usePublicChecks>;
+}) {
+  const t = useTranslate();
+  const { onEdit } = shared;
+  const state = consumerState(shared.flow, consumer);
+  const { name, poolName } = stepNames(t, shared);
+  const openRoute = onEdit
+    ? () => onEdit({ kind: "route", consumer: consumer.key })
+    : undefined;
+  const kind = routeKind(t, consumer, legs);
+  const waysOf = legs.map(legWays);
+  const said = routeHead(t, shared.flow, consumer, legs, waysOf);
+  const head = (
+    <span className="font-wv-mono text-[15px]" style={{ color: said.color }}>
+      {said.text}
+    </span>
+  );
+  const title = (
+    <span className="flex flex-col gap-0.5">
+      <span className="font-wv-mono text-[17px] leading-6 font-semibold [overflow-wrap:anywhere] text-wv-fg">
+        {consumer.name}
+      </span>
+      <span className="font-wv-mono text-[13px] text-wv-muted">{kind}</span>
+    </span>
+  );
+
+  if (state === "IDLE" && legs.length > 0) {
+    // A line for each leg, its way out box by box.
+    const paths = legs.map((leg, legIndex) => {
+      const ways = waysOf[legIndex]!;
+      return (
+        closedPath(leg.path)
+          ? [
+              shared.egresses.get(leg.egressId)?.name ?? "",
+              t("next.networking.killSwitch"),
+            ]
+          : wayNames(
+              leg,
+              ways[wayInUse(ways)],
+              shared.endpoint?.title ?? consumer.name,
+              shared,
+              name,
+              poolName,
+            )
+      ).join(" → ");
+    });
+    const inner = (
+      <>
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          {title}
+          {paths.map((path, index) => (
+            <span
+              key={index}
+              className="font-wv-mono text-[13px] leading-[18px] [overflow-wrap:anywhere] text-wv-secondary"
+            >
+              {path}
+            </span>
+          ))}
+        </span>
+        <span className="flex flex-none items-center gap-2">
+          {head}
+          {openRoute ? (
+            <Icon name="next" size={18} className="text-wv-muted" />
+          ) : null}
+        </span>
+      </>
+    );
+    const frame = "flex w-full items-center gap-3 px-4 py-4 text-left";
+    return (
+      <Card className="mb-2">
+        {openRoute ? (
+          <button
+            type="button"
+            onClick={openRoute}
+            aria-label={t("next.networking.flow.openKillSwitch", {
+              name: consumer.name,
+            })}
+            className={cn(frame, "cursor-pointer active:bg-wv-row-hover")}
+          >
+            {inner}
+          </button>
+        ) : (
+          <div className={frame}>{inner}</div>
+        )}
+      </Card>
+    );
+  }
+
+  const split = legs.length > 1;
+  const footer = routeFooter(t, waysOf, consumer.route, dnsProfiles);
+
+  return (
+    <Card className="mb-2">
+      <div className="flex items-start gap-3 px-4 pt-4 pb-2">
+        <span className="min-w-0 flex-1">{title}</span>
+        <span className="flex-none pt-0.5">{head}</span>
+      </div>
+      <div className="flex flex-col gap-3 px-3 pb-1">
+        {legs.map((leg, legIndex) => (
+          <LegWay
+            key={leg.position}
+            leg={leg}
+            ways={waysOf[legIndex]!}
+            split={split}
+            consumer={consumer}
+            shared={shared}
+            name={name}
+            poolName={poolName}
+            publicLookup={publicLookup}
+            publicChecks={publicChecks}
+          />
+        ))}
+      </div>
+      {openRoute ? (
+        <button
+          type="button"
+          onClick={openRoute}
+          aria-label={t("next.networking.flow.openKillSwitch", {
+            name: consumer.name,
+          })}
+          className="flex min-h-[52px] w-full cursor-pointer items-center gap-3 px-4 text-left font-wv-mono text-[14px] text-wv-fg active:bg-wv-row-hover"
+        >
+          <span className="min-w-0 flex-1 truncate">{footer}</span>
+          <Icon name="next" size={18} className="flex-none text-wv-muted" />
+        </button>
+      ) : (
+        <div className="flex min-h-[52px] items-center px-4 font-wv-mono text-[14px] text-wv-fg">
+          {footer}
+        </div>
+      )}
+    </Card>
+  );
+});
+
+/** One leg: the ways it tried and lost, then the way it goes now, box by box. */
+function LegWay({
+  leg,
+  ways,
+  split,
+  consumer,
+  shared,
+  name,
+  poolName,
+  publicLookup,
+  publicChecks,
+}: {
+  leg: LegFlow;
+  ways: Way[];
+  split: boolean;
+  consumer: Consumer;
+  shared: Shared;
+  name: (id: number) => string;
+  poolName: (id: number | null) => string;
+  publicLookup: boolean;
+  publicChecks: ReturnType<typeof usePublicChecks>;
+}) {
+  const t = useTranslate();
+  const { onEdit } = shared;
+  const egress = shared.egresses.get(leg.egressId);
+  const holds = consumer.route?.failover === "HOLD";
+  const inUse = wayInUse(ways);
+  const carrying = leg.open > 0;
+
+  const hopOf = (step: FlowStep) => (
+    <Hop
+      key={step.key}
+      icon={step.icon}
+      title={step.title}
+      detail={step.detail}
+      state={step.state}
+      stateTestId={step.stateTestId}
+      label={step.title}
+      onOpen={onEdit && step.target ? () => onEdit(step.target!) : undefined}
+    />
+  );
+  const egressHop = (direct: boolean) =>
+    egress ? hopOf(egressStep(t, egress, direct)) : null;
+
+  const linkText = (open: boolean) => linkWords(t, leg, holds, open);
+
+  /** The proxy boxes of one rung. */
+  const rungHops = (way: Way) =>
+    rungSteps(t, leg, way, shared, name, poolName).map(hopOf);
+
+  /** Boxes one after another, with the link between each two. */
+  const linked = (boxes: ReactNode[], state: string, open: boolean) =>
+    boxes.flatMap((box, index) => [
+      ...(index > 0
+        ? [
+            <Link
+              key={`to:${index}`}
+              state={state}
+              carrying={open}
+              open={leg.open}
+            />,
+          ]
+        : []),
+      box,
+    ]);
+
+  const check = publicChecks.heldCheck(leg);
+  const publicText = publicLine(t, leg, check, name);
+  const asking = check?.kind === "asking";
+  const ends = legEnds(t, leg);
+
+  const closed = closedPath(leg.path);
+  const failed = closed ? [] : ways.slice(0, inUse);
+  const way = closed ? undefined : ways[inUse];
+
+  return (
+    <div className="flex flex-col">
+      {split ? (
+        <div className="flex items-center gap-2 px-1 pb-2 font-wv-mono text-[13px] text-wv-secondary">
+          <span>
+            {t("next.networking.flow.legShort", { position: leg.position + 1 })}
+          </span>
+          <span className="ml-auto">
+            {t("next.networking.flow.legWeight", { weight: leg.weight })}
+          </span>
+        </div>
+      ) : null}
+      {failed.map((lost) => (
+        <div key={`lost:${lost.index}`} className="flex flex-col">
+          {egressHop(false)}
+          <Link
+            state={lost.status}
+            carrying={false}
+            open={0}
+            text={linkText(false)}
+          />
+          {linked(rungHops(lost), lost.status, false)}
+          <div className="flex min-h-[36px] items-center gap-3 pl-[28px] font-wv-mono text-[13px] text-wv-warn">
+            <Icon name="moveDown" size={16} className="flex-none" />
+            {t("next.networking.flow.fallbackInUse")}
+          </div>
+        </div>
+      ))}
+      {egressHop(!!way && way.rung === null && ways.length > 1)}
+      <Link
+        state={leg.state}
+        carrying={carrying}
+        open={leg.open}
+        text={linkText(carrying)}
+        testId={networkIds.flowLeg(leg.position, leg.state)}
+      />
+      {closed ? (
+        <Hop
+          icon="lock"
+          title={t("next.networking.killSwitch")}
+          detail={t("next.networking.flow.killSwitchNote")}
+          state="BLOCKED"
+        />
+      ) : way ? (
+        <>
+          {linked(rungHops(way), leg.state, carrying)}
+          {way.rung ? (
+            <Link
+              state={leg.state}
+              carrying={carrying}
+              open={leg.open}
+              text={linkText(carrying)}
+            />
+          ) : null}
+          <Hop
+            icon={endpointIcon(consumer.kind)}
+            title={shared.endpoint?.title ?? consumer.name}
+            detail={shared.endpoint?.detail ?? ends}
+            state={shared.endpoint?.state ?? leg.state}
+            stateLabel={shared.endpoint?.label}
+          >
+            {publicText ? (
+              <span
+                data-testid={networkIds.flowPublicAddress(
+                  leg.consumer,
+                  leg.position,
+                )}
+                className="px-3 pb-2 font-wv-mono text-[12px] text-wv-muted [overflow-wrap:anywhere]"
+              >
+                {publicText}
+              </span>
+            ) : null}
+            {canCheck(leg, publicLookup) ? (
+              <span className="flex flex-col gap-1 px-3 pb-3">
+                {check?.kind === "failed" ? (
+                  <span className="font-wv-mono text-[12px] text-wv-warn [overflow-wrap:anywhere]">
+                    {t("next.networking.flow.publicFailed", {
+                      error: check.error,
+                    })}
+                  </span>
+                ) : null}
+                <SecondaryButton
+                  testId={networkIds.flowPublicCheck(
+                    leg.consumer,
+                    leg.position,
+                  )}
+                  disabled={asking}
+                  onClick={() => {
+                    if (!asking) void publicChecks.checkPublic(leg);
+                  }}
+                >
+                  {asking
+                    ? t("next.networking.flow.checkingPublic")
+                    : t("next.networking.flow.checkPublic")}
+                </SecondaryButton>
+              </span>
+            ) : null}
+          </Hop>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The connection flow at touch width: a card for each route, holding each
+ * leg's way out box by box (its egress, its proxies, the route it ends at)
+ * with the connections between them, or one line of it while it is idle.
+ * Picking a box edits what it stands for, as it does in the wide drawing.
+ *
+ * A route whose boxes fit side by side in the width the flow is given is
+ * drawn left to right; the others top to bottom.
+ */
+export const TouchFlow = memo(function TouchFlow({
+  flow,
+  egresses,
+  profiles,
+  pools,
+  consumers,
+  onEdit,
+  dnsProfiles,
+  publicLookup = false,
+  endpoint,
+}: {
+  flow: Flow;
+  egresses: Egress[];
+  profiles: ProxyProfile[];
+  pools: ProxyPool[];
+  consumers: Consumer[];
+  onEdit?: (target: FlowTarget) => void;
+  dnsProfiles?: FlowDnsProfile[];
+  publicLookup?: boolean;
+  endpoint?: FlowEndpoint;
+}) {
+  const t = useTranslate();
+  const publicChecks = usePublicChecks(flow.legs);
+  const [frame, width] = useElementWidth();
+  const shared: Shared = {
+    egresses: new Map(egresses.map((egress) => [egress.id, egress])),
+    profiles,
+    pools,
+    flow,
+    onEdit,
+    endpoint,
+  };
+  if (consumers.length === 0 && egresses.length === 0) {
+    return (
+      <EmptyState
+        title={t("next.networking.flow.emptyTitle")}
+        body={t("next.networking.flow.emptyBody")}
+      />
+    );
+  }
+  return (
+    // Its width is the space it is given, never its cards': a card drawn
+    // sideways must not hold the flow wide enough to stay sideways.
+    <div ref={frame} className="@container flex flex-col">
+      {consumers.map((consumer) => {
+        const legs = flow.legs
+          .filter((leg) => leg.consumer === consumer.key)
+          .sort((a, b) => a.position - b.position);
+        const Drawn =
+          legs.length > 0 && width >= sidewaysWidth(legs)
+            ? SideRouteCard
+            : RouteCard;
+        return (
+          <Drawn
+            key={consumer.key}
+            consumer={consumer}
+            legs={legs}
+            shared={shared}
+            dnsProfiles={dnsProfiles}
+            publicLookup={publicLookup}
+            publicChecks={publicChecks}
+          />
+        );
+      })}
+    </div>
+  );
+});

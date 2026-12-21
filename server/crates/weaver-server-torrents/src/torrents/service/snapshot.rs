@@ -26,7 +26,7 @@ use super::TorrentView;
 use super::fingerprint::ViewParts;
 use super::listing::{FileTotals, RowPick, Window};
 use crate::jobs::JobId;
-use crate::torrents::{TorrentTracker, TrackerStatus};
+use crate::torrents::{TorrentState, TorrentTracker, TrackerStatus};
 
 // The removals kept for a reader to learn from by revision. A reader that
 // last read before the oldest kept is answered as one that never read.
@@ -108,15 +108,12 @@ impl TrackerSummary {
 
 impl TorrentRow {
     // The row of `view`, read with its trackers, its tags and the bytes of
-    // each file, with the totals of its files and its prints.
+    // each file, with the totals of its files and its prints. Its
+    // attributes are in its prints, not in the row: no reader of the rows
+    // shows them.
     fn of(view: &TorrentView, totals: FileTotals, (steady, whole): (u64, u64)) -> Self {
         Self {
-            view: TorrentView {
-                files: Vec::new(),
-                file_have: Vec::new(),
-                trackers: Vec::new(),
-                ..view.clone()
-            },
+            view: view.listed(),
             totals,
             trackers: TrackerSummary::of(view),
             listed: 0,
@@ -209,6 +206,23 @@ pub struct RowSums {
     pub uploaded_bytes: u64,
     pub wasted_bytes: u64,
     pub peers: u64,
+    /// How many rows are moving data or working on their files: fetching
+    /// metadata, checking, downloading or stalled on it, seeding, moving.
+    pub active: u64,
+}
+
+// Whether a row in `state` counts as active.
+fn is_active(state: TorrentState) -> bool {
+    matches!(
+        state,
+        TorrentState::CheckingResumeData
+            | TorrentState::FetchingMetadata
+            | TorrentState::CheckingFiles
+            | TorrentState::Downloading
+            | TorrentState::Stalled
+            | TorrentState::Seeding
+            | TorrentState::Moving
+    )
 }
 
 impl RowSums {
@@ -219,6 +233,7 @@ impl RowSums {
         self.uploaded_bytes = self.uploaded_bytes.wrapping_add(view.uploaded_bytes);
         self.wasted_bytes = self.wasted_bytes.wrapping_add(view.wasted_bytes);
         self.peers = self.peers.wrapping_add(u64::from(view.peers));
+        self.active = self.active.wrapping_add(u64::from(is_active(view.state)));
     }
 
     fn take(&mut self, view: &TorrentView) {
@@ -228,6 +243,7 @@ impl RowSums {
         self.uploaded_bytes = self.uploaded_bytes.wrapping_sub(view.uploaded_bytes);
         self.wasted_bytes = self.wasted_bytes.wrapping_sub(view.wasted_bytes);
         self.peers = self.peers.wrapping_sub(u64::from(view.peers));
+        self.active = self.active.wrapping_sub(u64::from(is_active(view.state)));
     }
 }
 
@@ -398,10 +414,14 @@ impl Snapshot {
         for job_id in gone {
             moved |= rows.take(job_id, next, stamp);
         }
-        if every {
-            self.unready.store(false, Ordering::Release);
-        }
+        let readied = every && self.unready.swap(false, Ordering::AcqRel);
         self.settle(rows, moved);
+        // The rows becoming every torrent's is news to those waiting on
+        // the revision even when no row moved: they are woken, and the
+        // revision stays.
+        if readied && !moved {
+            self.revision.send_modify(|_| {});
+        }
     }
 
     // The rows of some torrents, read as a publish of every torrent reads
@@ -514,17 +534,9 @@ impl Rows {
         }
         let before = self.rows.get(&job_id).cloned();
         let tagged = before.as_ref().filter(|_| stamps.tagged > stamp);
-        let retagged;
-        let view = match tagged {
-            Some(row) if row.view.tags != view.tags => {
-                retagged = TorrentView {
-                    tags: row.view.tags.clone(),
-                    ..view.clone()
-                };
-                &retagged
-            }
-            _ => view,
-        };
+        // The tags the row keeps. The prints leave tags out, so only the
+        // row's own copy of the view takes them.
+        let tags = tagged.map_or(&view.tags, |row| &row.view.tags);
         // The reading is newer than any the row came from, whether or not
         // the row moved: an older reading that lands later does not set it.
         let kept = Stamps {
@@ -538,12 +550,15 @@ impl Rows {
         self.stamps.insert(job_id, kept);
         let prints = prints(view, totals);
         let listed = match &before {
-            Some(row) if row.view.tags != view.tags => next,
+            Some(row) if &row.view.tags != tags => next,
             Some(row) if row.whole == prints.1 => return false,
             Some(row) if row.steady == prints.0 => row.listed,
             _ => next,
         };
         let mut row = TorrentRow::of(view, totals, prints);
+        if &row.view.tags != tags {
+            row.view.tags.clone_from(tags);
+        }
         row.listed = listed;
         row.moved = next;
         row.files_moved = before.as_ref().map_or(0, |row| row.files_moved);

@@ -95,7 +95,7 @@ pub(super) fn build_job_report(
                 Some(bytes) => analyze_metainfo(bytes, now_epoch_secs).map_err(analysis_error)?,
                 None => analyze_magnet(&held_magnet(held)?, now_epoch_secs),
             };
-            (job, analysis)
+            (job, analysis.with_webrtc(held.webrtc))
         }
         (None, Some(row)) => {
             // A retired torrent keeps no metainfo: the hash it went by is
@@ -204,6 +204,7 @@ pub struct PeerCounts {
     pub connecting: u32,
     pub tcp: u32,
     pub utp: u32,
+    pub i2p: u32,
     pub outgoing: u32,
     pub incoming: u32,
     pub encrypted: u32,
@@ -217,6 +218,7 @@ impl PeerCounts {
             connecting,
             tcp: kinds.tcp,
             utp: kinds.utp,
+            i2p: kinds.i2p,
             outgoing: kinds.outgoing,
             incoming: kinds.incoming,
             encrypted: kinds.encrypted,
@@ -718,12 +720,13 @@ impl TorrentJobSection {
                 text,
                 "{}",
                 clip(&format!(
-                    "  peers {} (seeds {}) connecting {}  tcp {} utp {}  out {} in {}  enc {}",
+                    "  peers {} (seeds {}) connecting {}  tcp {} utp {} i2p {}  out {} in {}  enc {}",
                     peers.established,
                     peers.seeders,
                     peers.connecting,
                     peers.tcp,
                     peers.utp,
+                    peers.i2p,
                     peers.outgoing,
                     peers.incoming,
                     peers.encrypted,
@@ -966,6 +969,7 @@ pub struct SessionFigures {
     pub connects: Vec<(&'static str, &'static str, [u64; 6])>,
     // Nodes in the v4 and v6 tables, and requests awaiting an answer.
     pub dht: Option<(usize, usize, usize)>,
+    pub webrtc: Vec<(&'static str, u64)>,
 }
 
 impl MetricsSection {
@@ -1152,6 +1156,11 @@ impl SessionFigures {
             peers: session.peers.clone(),
             connects: session.connects.clone(),
             dht: session.dht,
+            webrtc: session
+                .webrtc
+                .iter()
+                .map(|(metric, n)| (metric.name(), *n))
+                .collect(),
         }
     }
 
@@ -1195,6 +1204,9 @@ impl SessionFigures {
             );
         }
         let _ = writeln!(text, "{}", clip(&line));
+        for (name, count) in &self.webrtc {
+            let _ = writeln!(text, "    webrtc {name} {count}");
+        }
         if let Some((v4, v6, waiting)) = self.dht {
             let _ = writeln!(text, "    dht nodes v4 {v4} v6 {v6}  waiting {waiting}");
         }

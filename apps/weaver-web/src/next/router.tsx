@@ -58,12 +58,44 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
+          path: "more/:group?",
+          ...lazyRoute(() => import("./pages/MorePage"), "MorePage"),
+        },
+        {
           path: "logs",
           ...lazyRoute(() => import("./pages/LogsPage"), "LogsPage"),
         },
         {
           path: "tools/analyzer",
           ...lazyRoute(() => import("./pages/AnalyzerPage"), "AnalyzerPage"),
+        },
+        {
+          path: "upload",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "PostingRoute",
+          ),
+        },
+        {
+          path: "upload/new/:kind",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "NewUploadRoute",
+          ),
+        },
+        {
+          path: "upload/defaults",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "PostingDefaultsRoute",
+          ),
+        },
+        {
+          path: "upload/:id",
+          ...lazyRoute(
+            () => import("./features/posting/PostingPage"),
+            "PostingJobRoute",
+          ),
         },
         {
           path: "tools/nzb-analyzer",

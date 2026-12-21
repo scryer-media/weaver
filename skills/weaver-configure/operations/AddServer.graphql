@@ -1,6 +1,7 @@
 # Write. Adds a news server. An active server is first tested against the
 # provider; a failed test saves nothing. Needs the operator's yes naming the
-# host. Login fields only through scripts/add-secret.sh. Scope: ADMIN.
+# host. Login fields only through scripts/add-secret.sh. postingAllowed
+# (default false) lets Weaver post to it. Scope: ADMIN.
 # Variables: {"input": {"host": "news.example.com", "port": 563, "tls": true,
 #   "connections": 20, "active": true, "priority": 0, "backfill": false,
 #   "retentionDays": 0}}
@@ -18,5 +19,9 @@ mutation AddServer($input: ServerInput!) {
     maxDownloadSpeed
     supportsPipelining
     tlsCipherSuite
+    postingAllowed
+    postingRoute {
+      failover
+    }
   }
 }

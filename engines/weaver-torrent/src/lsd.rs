@@ -277,6 +277,9 @@ struct LocalServiceDiscoveryInner {
     sent: AtomicU64,
     received: AtomicU64,
     peers_found: AtomicU64,
+    /// Counts registrations, for a test to wait on one.
+    #[cfg(test)]
+    registrations: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Clone)]
@@ -348,6 +351,8 @@ impl LocalServiceDiscovery {
                 sent: AtomicU64::new(0),
                 received: AtomicU64::new(0),
                 peers_found: AtomicU64::new(0),
+                #[cfg(test)]
+                registrations: tokio::sync::watch::Sender::new(0),
             }),
         };
 
@@ -542,6 +547,16 @@ cookie: {cookie}\r
             .contains_key(&info_hash)
     }
 
+    /// Waits until a stream for `info_hash` lives.
+    #[cfg(test)]
+    pub(crate) async fn wait_registered(&self, info_hash: Id20) {
+        let mut registrations = self.inner.registrations.subscribe();
+        registrations
+            .wait_for(|_| self.registered(info_hash))
+            .await
+            .expect("the sender lives with the LSD");
+    }
+
     /// Streams the peers announcing `info_hash`, and announces it on the
     /// schedule as listening on the port `announce_port` gives at each
     /// announce, if given, for as long as the stream lives.
@@ -594,6 +609,10 @@ cookie: {cookie}\r
             );
             (stream, moved_earlier)
         };
+        #[cfg(test)]
+        self.inner
+            .registrations
+            .send_modify(|count| *count = count.wrapping_add(1));
         if moved_earlier {
             self.inner.reschedule.notify_one();
         }

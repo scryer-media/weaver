@@ -16,10 +16,19 @@
 // in `mod.rs` keep every value far from overflow.
 
 use super::tables::{DOT, ESCAPE, ESCAPED};
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+use super::tables::{END_ENC, START_ENC};
 
 // Lines shorter than this skip the SIMD main loop entirely and run the scalar
 // encoder (rapidyenc src/encoder_common.h:25-28). A tier frame must keep it:
 // rapidyenc's output for these sizes comes from `do_encode_generic`.
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 pub(super) const SIMD_MIN_LINE_SIZE: usize = 12;
 
 // Write one byte and advance the cursor.
@@ -317,6 +326,13 @@ unsafe fn fix_trailing_whitespace(dst: *mut u8, p: &mut *mut u8, col: &mut isize
 // # Safety
 //
 // The `RawEncodeFn` contract, with `len >= 1`.
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 #[inline(never)]
 unsafe fn encode_short_lines(
     line_size: usize,
@@ -350,6 +366,13 @@ unsafe fn encode_short_lines(
 // The `RawEncodeFn` contract, and the main loop must keep it: `consumed <=
 // len`, every byte it reports written initialised, and no write outside the
 // budget above.
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 #[inline(always)]
 pub(super) unsafe fn encode_simd_frame<F>(
     line_size: usize,
@@ -387,6 +410,13 @@ where
 // initialised, and `start + written >= 1` whenever `is_end` may look back at
 // the last written byte (true whenever `len >= 1`: either the main loop wrote
 // something or the tail will).
+#[cfg(any(
+    test,
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(super) unsafe fn encode_tail(
@@ -461,5 +491,48 @@ pub(super) unsafe fn encode_tail(
         }
         *column = col as usize;
         dist(dst, p) as usize
+    }
+}
+
+// One step of rapidyenc's scalar tail (src/encoder_common.h:50-87) at a
+// state that is not column 0: consumes one byte, or two at a line end.
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+#[inline(always)]
+pub(super) unsafe fn scalar_step(
+    ls: isize,
+    c: &mut isize,
+    src: *const u8,
+    i: &mut usize,
+    p: &mut *mut u8,
+) {
+    unsafe {
+        let mut b = *src.add(*i);
+        *i += 1;
+        if *c < ls - 1 {
+            let e = ESCAPE[b as usize];
+            if e == 0 {
+                p.cast::<[u8; 2]>()
+                    .write_unaligned([b'=', b.wrapping_add(42 + 64)]);
+                *p = p.add(2);
+                *c += 2;
+            } else {
+                **p = e;
+                *p = p.add(1);
+                *c += 1;
+            }
+        } else {
+            if *c < ls {
+                let e = END_ENC[b as usize];
+                p.cast::<u16>().write_unaligned(e as u16);
+                *p = p.add((e >> 16) as usize);
+                b = *src.add(*i);
+                *i += 1;
+            }
+            let e = START_ENC[b as usize];
+            p.cast::<u32>()
+                .write_unaligned(0x0a0d | ((e & 0xffff) << 16));
+            *p = p.add(2 + (e >> 16) as usize);
+            *c = (e >> 16) as isize;
+        }
     }
 }

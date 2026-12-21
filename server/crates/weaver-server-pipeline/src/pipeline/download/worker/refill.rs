@@ -151,7 +151,18 @@ impl Pipeline {
         &mut self,
         request: DownloadLaneRefillRequest,
     ) {
-        self.answer_download_lane_refill(request, Instant::now(), None);
+        self.handle_download_lane_refill_request_at(request, Instant::now());
+    }
+
+    pub(in crate::pipeline) fn handle_download_lane_refill_request_at(
+        &mut self,
+        request: DownloadLaneRefillRequest,
+        now: Instant,
+    ) {
+        // A lane's ask after a park that ended an idle hold carries when that
+        // hold began: it is held only for what is left of the same window.
+        let held_since = request.idle_since;
+        self.answer_download_lane_refill(request, now, held_since);
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         self.audit_lane_holdings();
     }
@@ -160,10 +171,13 @@ impl Pipeline {
     // dispatch pass, which is where a wake lands, and from the periodic tick
     // so a hold expires even when nothing else wakes the actor.
     pub(in crate::pipeline) fn service_held_download_refills(&mut self) {
+        self.service_held_download_refills_at(Instant::now());
+    }
+
+    pub(in crate::pipeline) fn service_held_download_refills_at(&mut self, now: Instant) {
         if self.held_download_refills.is_empty() {
             return;
         }
-        let now = Instant::now();
         // Whether every idle hold would hear the same answer again. Asked
         // once for the pass, and only when a hold is idle.
         let volumes_refuse = self
@@ -303,6 +317,71 @@ impl Pipeline {
             && self.download_lane_is_live(request.lane_id)
             && now.saturating_duration_since(since) < DOWNLOAD_REFILL_IDLE_HOLD
             && !self.probe_waits_for_seat_on(request.server_idx)
+            && !self.post_waits_for_permit_on(request.server_idx)
+    }
+
+    // Whether a post waits for a permit of `server_idx` that no idle lane
+    // has been recalled for. A lane out of work there parks at once, keeping
+    // its socket, so the post's recall takes it rather than an idle hold
+    // keeping the permit for the window.
+    fn post_waits_for_permit_on(&self, server_idx: usize) -> bool {
+        self.nntp
+            .pool()
+            .post_waits_for_permit(weaver_nntp::pool::ServerId(server_idx))
+    }
+
+    // Whether `lane_id`, asking for work on `server_idx`, gives its
+    // connection up to a post waiting for a permit there. One lane is asked
+    // per post no recall has served yet ([`Self::post_waits_for_permit_on`]),
+    // not every lane: a lane already asked stays asked while the posts still
+    // need it, and leaves once they do not; another is asked only while the
+    // unserved posts outnumber the lanes already asked. A lane asked leaves
+    // the set when its park is heard (`handle_download_lane_parked`), by
+    // when its socket is idle or about to be, and its recall serves the post.
+    // While no post waits this is one atomic read.
+    pub(in crate::pipeline) fn download_lane_yields_to_post(
+        &mut self,
+        lane_id: u64,
+        server_idx: usize,
+    ) -> bool {
+        let unserved = self
+            .nntp
+            .pool()
+            .unserved_post_waits(weaver_nntp::pool::ServerId(server_idx));
+        if unserved == 0 {
+            if !self.download_lanes_yielding_to_posts.is_empty() {
+                self.download_lanes_yielding_to_posts
+                    .retain(|_, server| *server != server_idx);
+            }
+            return false;
+        }
+        // A lane that died without a park heard leaves no claim behind. The
+        // set holds at most one lane per connection.
+        let owners = &self.download_lane_owners;
+        self.download_lanes_yielding_to_posts
+            .retain(|lane, _| owners.contains_key(lane));
+        let asked_here = self
+            .download_lanes_yielding_to_posts
+            .values()
+            .filter(|server| **server == server_idx)
+            .count();
+        match self.download_lanes_yielding_to_posts.get(&lane_id) {
+            Some(server) if *server == server_idx => {
+                if asked_here <= unserved {
+                    return true;
+                }
+                self.download_lanes_yielding_to_posts.remove(&lane_id);
+                false
+            }
+            _ => {
+                if asked_here < unserved {
+                    self.download_lanes_yielding_to_posts
+                        .insert(lane_id, server_idx);
+                    return true;
+                }
+                false
+            }
+        }
     }
 
     // Articles `lane_id` has been handed and not yet produced a result for.
@@ -339,6 +418,7 @@ impl Pipeline {
             let _ = request.response_tx.send(DownloadLaneRefillResponse {
                 lease: None,
                 park_reason: LaneParkReason::Error,
+                idle_since: None,
             });
         }
     }
@@ -363,6 +443,7 @@ impl Pipeline {
             let _ = request.response_tx.send(DownloadLaneRefillResponse {
                 lease: None,
                 park_reason: LaneParkReason::Error,
+                idle_since: None,
             });
             return;
         }
@@ -373,6 +454,15 @@ impl Pipeline {
         // shares the lane with articles in flight.
         if self.probe_waits_for_seat_on(server_idx) {
             self.park_download_lane_refill(request, LaneParkReason::ProbeYield, held_since, now);
+            return;
+        }
+        // A post waits for a permit of this server and no lane has been asked
+        // to give one up for it yet. This lane takes no more work: it
+        // finishes what it holds and parks out of work, keeping its socket,
+        // so the post's recall takes it as it goes idle. Its work stays
+        // queued for the lanes that come after the post.
+        if self.download_lane_yields_to_post(lane_id, server_idx) {
+            self.park_download_lane_refill(request, LaneParkReason::NoWork, held_since, now);
             return;
         }
 
@@ -473,6 +563,7 @@ impl Pipeline {
         match response_tx.send(DownloadLaneRefillResponse {
             lease: Some(lease),
             park_reason: LaneParkReason::NoWork,
+            idle_since: None,
         }) {
             Ok(()) => {
                 self.rebook_download_lane_owner(
@@ -568,9 +659,16 @@ impl Pipeline {
         // One plan per file in the batch, not per article: a batch is cut
         // from few files.
         let mut checkpoint_plans = CheckpointPlans::default();
+        // The hashers of the files in the batch, one `Arc` each.
+        let mut hashing = crate::pipeline::HashingSnapshot::default();
         if let Some(graph) = self.graph_jobs.get(&job_id) {
             for work in &reserved {
                 let file_index = work.segment_id.file_id.file_index;
+                if !hashing.holds(file_index)
+                    && let Some(hashers) = graph.hashers_of(file_index)
+                {
+                    hashing.insert(file_index, hashers);
+                }
                 if !checkpoint_plans.holds(file_index) {
                     checkpoint_plans.insert(
                         file_index,
@@ -597,6 +695,7 @@ impl Pipeline {
                 .effective_exclude_servers(job_id, weaver_nntp::ServerSet::EMPTY),
             dial_exclude_servers,
             checkpoint_plans,
+            hashing: (!hashing.is_empty()).then_some(hashing),
             pressure_clear: pressure.state == DownloadPressureState::Clear,
             repeated: self.repeated_articles.get(&job_id).cloned(),
             works: reserved,
@@ -606,8 +705,9 @@ impl Pipeline {
     // A refill nothing could be cut for right now. The lane keeps its
     // socket and waits in the actor for the next wake — unless another
     // server could serve queued work now, in which case the slot this lane
-    // is holding is worth more to a dial there than to a wait here, or the
-    // hold has already run its course.
+    // is holding is worth more to a dial there than to a wait here, or a
+    // post waits for a permit of this server, or the hold has already run
+    // its course.
     fn hold_or_park_idle_download_lane_refill(
         &mut self,
         request: DownloadLaneRefillRequest,
@@ -617,7 +717,10 @@ impl Pipeline {
     ) {
         let since = held_since.unwrap_or(now);
         let hold_expired = now.saturating_duration_since(since) >= DOWNLOAD_REFILL_IDLE_HOLD;
-        if hold_expired || self.servable_work_on_other_server(request.server_idx, pressure) {
+        if hold_expired
+            || self.servable_work_on_other_server(request.server_idx, pressure)
+            || self.post_waits_for_permit_on(request.server_idx)
+        {
             self.park_download_lane_refill(request, LaneParkReason::NoWork, held_since, now);
             return;
         }
@@ -650,6 +753,12 @@ impl Pipeline {
                 *idle -= by;
             }
         }
+    }
+
+    // How long a lane out of work is held in all.
+    #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
+    pub(in crate::pipeline) fn download_refill_idle_hold_for_test() -> Duration {
+        DOWNLOAD_REFILL_IDLE_HOLD
     }
 
     // Whether a held refill waits for its volume's room.
@@ -708,9 +817,14 @@ impl Pipeline {
                 .sum::<usize>(),
             "download lane refill denied; lane parking"
         );
+        // A park for want of work that ended an idle hold tells the lane
+        // when the hold began, so its next ask is held only for the rest of
+        // that window. Every other park starts no window.
+        let idle_since = held_since.filter(|_| reason == LaneParkReason::NoWork);
         let _ = request.response_tx.send(DownloadLaneRefillResponse {
             lease: None,
             park_reason: reason,
+            idle_since,
         });
         self.update_queue_metrics();
     }

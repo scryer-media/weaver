@@ -2,12 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use weaver_server_core::settings::SettingsArchivePasswordsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::repository::SettingsRepositoryQueries;
-use weaver_server_core::settings::service::SettingsServiceQueries;
+use weaver_server_core::settings::service::{
+    SETTINGS_MUTATION_GUARD, SettingsEdit, SettingsServiceQueries,
+};
 
 use async_graphql::{Context, MaybeUndefined, Object, Result};
 
@@ -52,9 +53,6 @@ async fn schedule_response(
     Ok(entries.into_iter().map(Into::into).collect())
 }
 
-static SETTINGS_MUTATION_GUARD: LazyLock<tokio::sync::Mutex<()>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(()));
-
 #[derive(Default)]
 pub(crate) struct SettingsMutation;
 
@@ -72,6 +70,22 @@ impl SettingsMutation {
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_db("settings.mutation.update_web_appearance", move || {
             store.save(&db, input)
+        })
+        .await
+    }
+
+    /// Keeps a confirmation from being shown again, and answers every id
+    /// kept. An id is 1 to 64 characters of `a-z`, `0-9`, `.` and `-`
+    /// (`CONFIRMATION_ID_INVALID`); at most 64 are kept
+    /// (`CONFIRMATIONS_FULL`). An id already kept is answered as it is.
+    #[graphql(guard = "AdminGuard")]
+    async fn dismiss_confirmation(&self, ctx: &Context<'_>, id: String) -> Result<Vec<String>> {
+        let store = ctx
+            .data::<crate::settings::confirmations::DismissedConfirmations>()?
+            .clone();
+        let db = ctx.data::<Database>()?.clone();
+        spawn_blocking_db("settings.mutation.dismiss_confirmation", move || {
+            store.dismiss(&db, id)
         })
         .await
     }
@@ -165,10 +179,11 @@ impl SettingsMutation {
             .await
             .map_err(crate::observability::scheduler_error)?;
 
-        Ok(
-            crate::settings::types::HardwareProfileSettings::resolve(Some(chosen), &detected)
-                .with_in_force(handle.hardware_profile_in_force()),
-        )
+        Ok(crate::settings::types::HardwareProfileSettings::resolve(
+            Some(chosen),
+            &detected,
+            handle.hardware_profile_in_force(),
+        ))
     }
 
     /// Update general settings.
@@ -273,145 +288,144 @@ impl SettingsMutation {
             }
             None => None,
         };
+        // Posting turned on or off; a value it already has is no change.
+        let posting_update = match input.posting.and_then(|posting| posting.enabled) {
+            // A server without uploads cannot turn posting on, and nothing of
+            // the request is saved.
+            Some(true)
+                if ctx
+                    .data_opt::<weaver_server_core::posting::UploadActivity>()
+                    .is_some_and(|uploads| !uploads.available()) =>
+            {
+                return Err(graphql_error(
+                    weaver_server_core::posting::UPLOADS_UNAVAILABLE,
+                    "this server has no uploads",
+                ));
+            }
+            Some(enabled) if enabled != config.read().await.posting.enabled => Some(enabled),
+            _ => None,
+        };
         let should_reconcile_watch_folder = watch_folder_update.is_some();
         let should_update_paths =
             !normalized_intermediate_dir.is_undefined() || !normalized_complete_dir.is_undefined();
 
-        let persist_input = (
-            normalized_intermediate_dir.clone(),
-            normalized_complete_dir.clone(),
-            cleanup_after_extract,
-            max_retries,
-            watch_folder_update.clone(),
-            duplicate_policy_update.clone(),
-            enable_srrdb_lookup,
-            propagation_delay_secs,
-            seeding_update,
-            torrent_update.clone(),
-            max_concurrent_nzbs,
-            upload_cap_update,
-            delete_failed_job_files,
-            history_retention_days,
-        );
         let settings_persist = {
+            let normalized_intermediate_dir = normalized_intermediate_dir.clone();
+            let normalized_complete_dir = normalized_complete_dir.clone();
+            let watch_folder_update = watch_folder_update.clone();
+            let duplicate_policy_update = duplicate_policy_update.clone();
+            let torrent_update = torrent_update.clone();
             let db = db.clone();
             async move {
                 spawn_blocking_db(
                     "settings.mutation.update_settings.persist",
                     move || -> std::result::Result<(), weaver_server_core::StateError> {
-                        match &persist_input.0 {
+                        let mut edit = SettingsEdit::default();
+                        match &normalized_intermediate_dir {
                             MaybeUndefined::Undefined => {}
-                            MaybeUndefined::Null => db.delete_setting("intermediate_dir")?,
-                            MaybeUndefined::Value(v) => db.set_setting("intermediate_dir", v)?,
+                            MaybeUndefined::Null => edit.remove("intermediate_dir"),
+                            MaybeUndefined::Value(v) => edit.set("intermediate_dir", v),
                         }
-                        match &persist_input.1 {
+                        match &normalized_complete_dir {
                             MaybeUndefined::Undefined => {}
-                            MaybeUndefined::Null => db.delete_setting("complete_dir")?,
-                            MaybeUndefined::Value(v) => db.set_setting("complete_dir", v)?,
+                            MaybeUndefined::Null => edit.remove("complete_dir"),
+                            MaybeUndefined::Value(v) => edit.set("complete_dir", v),
                         }
-                        if let Some(v) = persist_input.2 {
-                            db.set_setting("cleanup_after_extract", &v.to_string())?;
+                        if let Some(v) = cleanup_after_extract {
+                            edit.set("cleanup_after_extract", v);
                         }
-                        if let Some(v) = persist_input.3 {
-                            db.set_setting("retry.max_retries", &v.to_string())?;
+                        if let Some(v) = max_retries {
+                            edit.set("retry.max_retries", v);
                         }
-                        if let Some(ref watch) = persist_input.4 {
+                        if let Some(ref watch) = watch_folder_update {
                             if let Some(mode) = watch.mode {
-                                db.set_setting("watch_folder.mode", mode.as_str())?;
+                                edit.set("watch_folder.mode", mode.as_str());
                             }
                             match &watch.path {
                                 MaybeUndefined::Undefined => {}
-                                MaybeUndefined::Null => db.delete_setting("watch_folder.path")?,
-                                MaybeUndefined::Value(path) => {
-                                    db.set_setting("watch_folder.path", path)?
-                                }
+                                MaybeUndefined::Null => edit.remove("watch_folder.path"),
+                                MaybeUndefined::Value(path) => edit.set("watch_folder.path", path),
                             }
                             if let Some(value) = watch.poll_interval_secs {
-                                db.set_setting(
-                                    "watch_folder.poll_interval_secs",
-                                    &value.to_string(),
-                                )?;
+                                edit.set("watch_folder.poll_interval_secs", value);
                             }
                             if let Some(value) = watch.stability_secs {
-                                db.set_setting("watch_folder.stability_secs", &value.to_string())?;
+                                edit.set("watch_folder.stability_secs", value);
                             }
                             if let Some(value) = watch.category_from_subfolders {
-                                db.set_setting(
-                                    "watch_folder.category_from_subfolders",
-                                    &value.to_string(),
-                                )?;
+                                edit.set("watch_folder.category_from_subfolders", value);
                             }
                             if let Some(value) = watch.scanning_paused {
-                                db.set_setting("watch_folder.scanning_paused", &value.to_string())?;
+                                edit.set("watch_folder.scanning_paused", value);
                             }
                         }
-                        if let Some(ref duplicate_policy) = persist_input.5 {
+                        if let Some(ref duplicate_policy) = duplicate_policy_update {
                             if let Some(value) = duplicate_policy.strict_active_or_success {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.strict_active_or_success",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.strict_failed_or_cancelled {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.strict_failed_or_cancelled",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.article_layout_active_or_success {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.article_layout_active_or_success",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.article_layout_failed_or_cancelled
                             {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.article_layout_failed_or_cancelled",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.article_set {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.article_set",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                             if let Some(value) = duplicate_policy.normalized_name {
-                                db.set_setting(
+                                edit.set(
                                     "duplicate_policy.normalized_name",
                                     weaver_server_core::jobs::DuplicateAction::from(value).as_str(),
-                                )?;
+                                );
                             }
                         }
-                        if let Some(limit) = persist_input.10 {
-                            db.set_setting("max_concurrent_nzbs", &limit.to_string())?;
+                        if let Some(limit) = max_concurrent_nzbs {
+                            edit.set("max_concurrent_nzbs", limit);
                         }
-                        if let Some(seconds) = persist_input.7 {
-                            db.set_setting("propagation_delay_secs", &seconds.to_string())?;
+                        if let Some(seconds) = propagation_delay_secs {
+                            edit.set("propagation_delay_secs", seconds);
                         }
-                        if let Some(enabled) = persist_input.6 {
-                            db.set_setting(
-                                "delivery_naming.enable_srrdb_lookup",
-                                &enabled.to_string(),
-                            )?;
+                        if let Some(enabled) = enable_srrdb_lookup {
+                            edit.set("delivery_naming.enable_srrdb_lookup", enabled);
                         }
-                        if let Some(policy) = persist_input.8 {
-                            db.save_seeding_policy(policy.as_ref())?;
+                        if let Some(policy) = seeding_update {
+                            edit.seeding(policy.as_ref());
                         }
-                        if let Some(cap) = persist_input.11 {
-                            db.save_upload_cap(cap)?;
+                        if let Some(cap) = upload_cap_update {
+                            edit.upload_cap(cap);
                         }
-                        if let Some(ref torrent) = persist_input.9 {
-                            db.save_torrent_config(torrent)?;
+                        if let Some(ref torrent) = torrent_update {
+                            edit.torrent(torrent);
                         }
-                        if let Some(delete) = persist_input.12 {
-                            db.set_setting("delete_failed_job_files", &delete.to_string())?;
+                        if let Some(delete) = delete_failed_job_files {
+                            edit.set("delete_failed_job_files", delete);
                         }
-                        if let Some(days) = persist_input.13 {
-                            db.set_setting("history_retention_days", &days.to_string())?;
+                        if let Some(days) = history_retention_days {
+                            edit.set("history_retention_days", days);
                         }
-                        Ok(())
+                        if let Some(enabled) = posting_update {
+                            edit.posting(enabled);
+                        }
+                        edit.commit(&db)
                     },
                 )
                 .await
@@ -487,8 +501,16 @@ impl SettingsMutation {
                 if let Some(cap) = upload_cap_update {
                     cfg.upload_cap = cap;
                 }
+                // The WebRTC setting, when this save changes it.
+                let webrtc_changed = torrent_update
+                    .as_ref()
+                    .filter(|torrent| torrent.webrtc != cfg.torrent.webrtc)
+                    .map(|torrent| torrent.webrtc);
                 if let Some(ref torrent) = torrent_update {
                     cfg.torrent = torrent.clone();
+                }
+                if let Some(enabled) = posting_update {
+                    cfg.posting.enabled = enabled;
                 }
 
                 let runtime_paths = should_update_paths.then(|| {
@@ -499,11 +521,11 @@ impl SettingsMutation {
                     )
                 });
                 let settings = GeneralSettings::from(&*cfg);
-                (settings, runtime_paths)
+                (settings, runtime_paths, webrtc_changed)
             },
         )
         .await;
-        let (settings, runtime_paths) = match saved {
+        let (settings, runtime_paths, webrtc_changed) = match saved {
             Ok(saved) => saved,
             Err(error) => {
                 if let (Some(was), Some(torrents)) = (wind_down_was, torrents) {
@@ -513,33 +535,55 @@ impl SettingsMutation {
             }
         };
 
-        if let Some(seconds) = propagation_delay_secs {
-            handle
-                .set_propagation_delay(seconds)
-                .await
-                .map_err(crate::observability::scheduler_error)?;
-        }
-        if let Some(limit) = max_concurrent_nzbs {
-            handle
-                .set_max_concurrent_nzbs(limit)
-                .await
-                .map_err(crate::observability::scheduler_error)?;
-        }
+        // A step that fails before posting is switched on leaves it as never
+        // switched on: saved off again, with nothing of it built yet.
+        let applied: Result<()> = async {
+            if let Some(seconds) = propagation_delay_secs {
+                handle
+                    .set_propagation_delay(seconds)
+                    .await
+                    .map_err(crate::observability::scheduler_error)?;
+            }
+            if let Some(limit) = max_concurrent_nzbs {
+                handle
+                    .set_max_concurrent_nzbs(limit)
+                    .await
+                    .map_err(crate::observability::scheduler_error)?;
+            }
+            // The pipeline re-applies the tuning on its own turn, so WebRTC's
+            // memory is counted only while the setting is on.
+            if let Some(webrtc) = webrtc_changed {
+                handle.set_webrtc(webrtc);
+            }
 
-        // Apply directory changes immediately so new jobs use them without restart.
-        if let Some((data_dir, intermediate_dir, complete_dir)) = runtime_paths {
-            let _ = handle
-                .update_runtime_paths(data_dir, intermediate_dir, complete_dir)
-                .await;
+            // Apply directory changes immediately so new jobs use them without restart.
+            if let Some((data_dir, intermediate_dir, complete_dir)) = runtime_paths {
+                let _ = handle
+                    .update_runtime_paths(data_dir, intermediate_dir, complete_dir)
+                    .await;
+            }
+            if should_reconcile_watch_folder {
+                let watch_folder = ctx.data::<WatchFolderService>()?;
+                watch_folder
+                    .reconcile_from_config()
+                    .await
+                    .map_err(watch_folder_error)?;
+            }
+            crate::torrents::reconcile(ctx).await
         }
-        if should_reconcile_watch_folder {
-            let watch_folder = ctx.data::<WatchFolderService>()?;
-            watch_folder
-                .reconcile_from_config()
-                .await
-                .map_err(watch_folder_error)?;
+        .await;
+        if let Err(error) = applied {
+            if posting_update == Some(true)
+                && let Err(undo) = switch_posting_back_off(config, db).await
+            {
+                tracing::warn!(error = %undo.message, "posting could not be saved off after the settings save failed");
+            }
+            return Err(error);
         }
-        crate::torrents::reconcile(ctx).await?;
+        if let Some(enabled) = posting_update {
+            let posting = ctx.data_opt::<weaver_server_core::posting::PostingService>();
+            apply_posting_switch(config, db, handle, posting, enabled).await?;
+        }
 
         Ok(settings)
     }
@@ -750,7 +794,7 @@ impl SettingsMutation {
         rule.transports.checked(global).map_err(invalid_input)?;
         let (routed, rules) = spawn_blocking_with(
             move || {
-                let routed = routed_rules(&db.list_tracker_rules()?);
+                let routed = previous_routes(&db)?;
                 let now = chrono::Utc::now().timestamp_millis();
                 let rules = db.save_tracker_rule(id, rule, keeps_ssl, keeps_passwords, now)?;
                 Ok::<_, weaver_server_core::StateError>(rules.map(|rules| (routed, rules)))
@@ -759,8 +803,7 @@ impl SettingsMutation {
         )
         .await?
         .map_err(tracker_rule_refusal)?;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 
     /// Delete a tracker rule. The torrents it matched follow the rule their
@@ -775,15 +818,14 @@ impl SettingsMutation {
         let _guard = SETTINGS_MUTATION_GUARD.lock().await;
         let (routed, rules) = spawn_blocking_with(
             move || {
-                let routed = routed_rules(&db.list_tracker_rules()?);
+                let routed = previous_routes(&db)?;
                 db.delete_tracker_rule(id)?;
                 Ok::<_, weaver_server_core::StateError>((routed, db.list_tracker_rules()?))
             },
             state_error,
         )
         .await?;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 
     /// What importing a tracker file, base64, would do. Nothing is kept.
@@ -837,7 +879,7 @@ impl SettingsMutation {
                     Ok(file) => file,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                let rules = db.list_tracker_rules()?;
+                let mut rules = db.list_tracker_rules()?;
                 let rule = match file.rule_in(&rules) {
                     Ok(rule) => rule,
                     Err(refusal) => return Ok(Err(refusal)),
@@ -847,21 +889,20 @@ impl SettingsMutation {
                 }
                 let routed = routed_rules(&rules);
                 let now = chrono::Utc::now().timestamp_millis();
-                match db.apply_tracker_file(&file, now) {
+                match db.apply_tracker_file_to_snapshot(&file, now, &mut rules) {
                     Err(weaver_server_core::StateError::Conflict(refusal)) => {
                         return Ok(Err(refusal));
                     }
                     applied => applied?,
                 };
-                Ok::<_, weaver_server_core::StateError>(Ok((routed, db.list_tracker_rules()?)))
+                Ok::<_, weaver_server_core::StateError>(Ok((routed, rules)))
             },
             state_error,
         )
         .await?
         .map_err(|refusal| graphql_error("CONFLICT", refusal))?;
         let (routed, rules) = rules;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 
     /// Release a rule from the tracker file that filled it, keeping every
@@ -876,7 +917,7 @@ impl SettingsMutation {
         let _guard = SETTINGS_MUTATION_GUARD.lock().await;
         let (routed, rules) = spawn_blocking_with(
             move || {
-                let routed = routed_rules(&db.list_tracker_rules()?);
+                let routed = previous_routes(&db)?;
                 let now = chrono::Utc::now().timestamp_millis();
                 if !db.unbind_tracker_rule(id, now)? {
                     return Ok(Err(format!("no tracker rule {id}")));
@@ -887,8 +928,7 @@ impl SettingsMutation {
         )
         .await?
         .map_err(not_found)?;
-        tracker_rules_saved(ctx, &routed, &rules).await?;
-        Ok(rules.into_iter().map(Into::into).collect())
+        tracker_rules_saved(ctx, &routed, rules).await
     }
 }
 
@@ -905,6 +945,14 @@ fn tracker_rule_refusal(
         TrackerRuleRefusal::NotFound(_) => "NOT_FOUND",
     };
     graphql_error(code, refusal.to_string())
+}
+
+fn previous_routes(db: &Database) -> std::result::Result<Vec<u32>, weaver_server_core::StateError> {
+    Ok(db
+        .routed_tracker_rules()?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect())
 }
 
 // The tracker rules that route their torrents themselves: each is a route
@@ -924,15 +972,26 @@ fn routed_rules(rules: &[weaver_server_core::settings::model::TrackerRule]) -> V
 async fn tracker_rules_saved(
     ctx: &Context<'_>,
     routed: &[u32],
-    rules: &[weaver_server_core::settings::model::TrackerRule],
-) -> Result<()> {
-    let routes = if routed_rules(rules) == routed {
+    rules: Vec<weaver_server_core::settings::model::TrackerRule>,
+) -> Result<Vec<crate::settings::types::TrackerRule>> {
+    let routes = if routed_rules(&rules) == routed {
         Ok(())
     } else {
         crate::proxies::refresh(ctx).await
     };
-    let reloaded = crate::torrents::reload_tracker_rules(ctx).await;
-    routes.and(reloaded)
+    let (saved, response) = spawn_blocking_with(
+        move || {
+            let response = rules.iter().cloned().map(Into::into).collect();
+            Ok((rules, response))
+        },
+        state_error,
+    )
+    .await?;
+    if let Some(torrents) = ctx.data_opt::<weaver_server_core::torrents::service::TorrentService>()
+    {
+        torrents.apply_tracker_rules(saved).await;
+    }
+    routes.map(|_| response)
 }
 
 // The bytes of an uploaded tracker file, refused past the largest a tracker
@@ -949,6 +1008,153 @@ fn decode_tracker_file(file: &str) -> Result<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(file.trim())
         .map_err(|_| invalid_input("The tracker file is not base64."))
+}
+
+// Posting turned on or off puts in force, or takes out, every server's
+// posting route: the routes reload so the socket ledger charges posting
+// routes only while posting is on, then a new pool generation builds or drops
+// the post dialers, as a posting route's save does. The caller holds the
+// settings mutation lock from reading the value it changes to here, so two
+// saves of the switch never interleave.
+async fn apply_posting_switch(
+    config: &SharedConfig,
+    db: &Database,
+    handle: &SchedulerHandle,
+    posting: Option<&weaver_server_core::posting::PostingService>,
+    enabled: bool,
+) -> Result<()> {
+    switch_posting(
+        &LivePostingSwitch {
+            config,
+            db,
+            handle,
+            posting,
+        },
+        enabled,
+    )
+    .await
+}
+
+// The steps of the posting switch once the setting is saved.
+trait PostingSwitchSteps {
+    // Tell the posting service on.
+    async fn service_on(&self) -> Result<()>;
+    // Tell the posting service off, and wait for its run under way to end.
+    async fn service_off(&self) -> Result<()>;
+    // Reload the routes and build a new pool generation for the setting as
+    // it is in memory now.
+    async fn rebuild(&self) -> Result<()>;
+    // Save posting off again, in the database and in memory.
+    async fn save_off(&self) -> Result<()>;
+}
+
+struct LivePostingSwitch<'a> {
+    config: &'a SharedConfig,
+    db: &'a Database,
+    handle: &'a SchedulerHandle,
+    posting: Option<&'a weaver_server_core::posting::PostingService>,
+}
+
+impl PostingSwitchSteps for LivePostingSwitch<'_> {
+    async fn service_on(&self) -> Result<()> {
+        if let Some(posting) = self.posting {
+            posting
+                .set_enabled(true)
+                .await
+                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn service_off(&self) -> Result<()> {
+        if let Some(posting) = self.posting {
+            posting
+                .set_enabled(false)
+                .await
+                .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+            posting.run_ended().await;
+        }
+        Ok(())
+    }
+
+    async fn rebuild(&self) -> Result<()> {
+        rebuild_posting_dialers(self.config, self.handle).await
+    }
+
+    async fn save_off(&self) -> Result<()> {
+        switch_posting_back_off(self.config, self.db).await
+    }
+}
+
+// Off, the posting service is told first and its run under way is waited
+// for to end, after the article in flight, before the dialers go. On, the
+// service is told last, once the dialers exist. When a step of switching on
+// fails, the state is put back to posting never switched on: posting saved
+// off, the service told off if it was told on, and the routes and dialers
+// rebuilt for posting off; the step's error is returned.
+async fn switch_posting(steps: &impl PostingSwitchSteps, enabled: bool) -> Result<()> {
+    if !enabled {
+        steps.service_off().await?;
+        return steps.rebuild().await;
+    }
+    let mut told_on = false;
+    let switched = match steps.rebuild().await {
+        Ok(()) => {
+            told_on = true;
+            steps.service_on().await
+        }
+        Err(error) => Err(error),
+    };
+    let Err(error) = switched else {
+        return Ok(());
+    };
+    undo_posting_on(steps, told_on).await;
+    Err(error)
+}
+
+// Put back the state of posting never switched on. Each step is tried even
+// when one before it failed; a failure is logged, and the error the caller
+// returns stays the one that failed the switch.
+async fn undo_posting_on(steps: &impl PostingSwitchSteps, told_on: bool) {
+    if let Err(error) = steps.save_off().await {
+        tracing::warn!(error = %error.message, "posting could not be saved off after switching it on failed");
+    }
+    if told_on && let Err(error) = steps.service_off().await {
+        tracing::warn!(error = %error.message, "the posting service could not be told off after switching it on failed");
+    }
+    if let Err(error) = steps.rebuild().await {
+        tracing::warn!(error = %error.message, "the routes could not be rebuilt for posting off after switching it on failed");
+    }
+}
+
+// The route reload and the new pool generation the posting switch needs.
+async fn rebuild_posting_dialers(config: &SharedConfig, handle: &SchedulerHandle) -> Result<()> {
+    if let Some(runtime) = handle.proxy_runtime() {
+        let _guard = runtime.mutations.lock().await;
+        runtime
+            .reload()
+            .await
+            .map_err(|error| graphql_error("INTERNAL", error))?;
+    }
+    crate::system::runtime::rebuild_nntp_from_config(config, handle)
+        .await
+        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?;
+    Ok(())
+}
+
+// Posting saved off again, in the database and in memory, after switching
+// it on failed.
+async fn switch_posting_back_off(config: &SharedConfig, db: &Database) -> Result<()> {
+    let db = db.clone();
+    spawn_blocking_db(
+        "settings.mutation.update_settings.posting_back_off",
+        move || {
+            db.save_posting_config(weaver_server_core::settings::PostingConfig { enabled: false })
+        },
+    )
+    .await?;
+    config.write().await.posting.enabled = false;
+    Ok(())
 }
 
 fn normalize_settings_path_update(input: &MaybeUndefined<String>) -> MaybeUndefined<String> {
@@ -1092,11 +1298,146 @@ mod tests {
         }
     }
 
+    // A posting switch whose steps act on a record of the state they leave:
+    // the setting, the service, and the routes as last built. `fail` names
+    // the step that fails, on its first call.
+    #[derive(Default)]
+    struct SwitchDouble {
+        state: std::sync::Mutex<SwitchState>,
+        fail: Option<&'static str>,
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    struct SwitchState {
+        setting_on: bool,
+        service_on: bool,
+        // Whether the routes were last built with posting on; `None` before
+        // any build.
+        routes_on: Option<bool>,
+        calls: Vec<&'static str>,
+    }
+
+    impl SwitchDouble {
+        // The setting was saved on before the switch, as the mutation saves
+        // it; the routes are as posting off built them.
+        fn saved_on(fail: &'static str) -> Self {
+            Self {
+                state: std::sync::Mutex::new(SwitchState {
+                    setting_on: true,
+                    routes_on: Some(false),
+                    ..SwitchState::default()
+                }),
+                fail: Some(fail),
+            }
+        }
+
+        fn step(&self, name: &'static str, apply: impl FnOnce(&mut SwitchState)) -> Result<()> {
+            let mut state = self.state.lock().unwrap();
+            let first = !state.calls.contains(&name);
+            state.calls.push(name);
+            if first && self.fail == Some(name) {
+                return Err(graphql_error("INTERNAL", format!("{name} failed")));
+            }
+            apply(&mut state);
+            Ok(())
+        }
+
+        fn state(&self) -> SwitchState {
+            self.state.lock().unwrap().clone()
+        }
+    }
+
+    impl PostingSwitchSteps for SwitchDouble {
+        async fn service_on(&self) -> Result<()> {
+            self.step("service_on", |state| state.service_on = true)
+        }
+
+        async fn service_off(&self) -> Result<()> {
+            self.step("service_off", |state| state.service_on = false)
+        }
+
+        async fn rebuild(&self) -> Result<()> {
+            self.step("rebuild", |state| state.routes_on = Some(state.setting_on))
+        }
+
+        async fn save_off(&self) -> Result<()> {
+            self.step("save_off", |state| state.setting_on = false)
+        }
+    }
+
+    // The state posting switched on and failed leaves: the same as posting
+    // never switched on.
+    fn never_switched_on(calls: Vec<&'static str>) -> SwitchState {
+        SwitchState {
+            setting_on: false,
+            service_on: false,
+            routes_on: Some(false),
+            calls,
+        }
+    }
+
+    // The routes fail to build after the setting was saved on: posting is
+    // saved off again and the routes are built again for posting off; the
+    // service was never told on. The error is the build's.
+    #[tokio::test]
+    async fn a_failed_build_when_switching_posting_on_leaves_it_never_switched_on() {
+        let steps = SwitchDouble::saved_on("rebuild");
+        let error = switch_posting(&steps, true).await.unwrap_err();
+        assert_eq!(error.message, "rebuild failed");
+        assert_eq!(
+            steps.state(),
+            never_switched_on(vec!["rebuild", "save_off", "rebuild"])
+        );
+    }
+
+    // The service refuses to come on after the routes were built for posting
+    // on: posting is saved off, the service told off, and the routes built
+    // again for posting off. The error is the service's.
+    #[tokio::test]
+    async fn a_failed_service_start_when_switching_posting_on_leaves_it_never_switched_on() {
+        let steps = SwitchDouble::saved_on("service_on");
+        let error = switch_posting(&steps, true).await.unwrap_err();
+        assert_eq!(error.message, "service_on failed");
+        assert_eq!(
+            steps.state(),
+            never_switched_on(vec![
+                "rebuild",
+                "service_on",
+                "save_off",
+                "service_off",
+                "rebuild"
+            ])
+        );
+    }
+
+    // Switching on with every step working builds the routes for posting on
+    // and then tells the service; switching off tells the service first.
+    #[tokio::test]
+    async fn switching_posting_on_and_off_runs_its_steps_in_order() {
+        let steps = SwitchDouble::saved_on("none");
+        switch_posting(&steps, true).await.unwrap();
+        let on = steps.state();
+        assert!(on.setting_on && on.service_on);
+        assert_eq!(on.routes_on, Some(true));
+        assert_eq!(on.calls, ["rebuild", "service_on"]);
+
+        steps.state.lock().unwrap().setting_on = false;
+        switch_posting(&steps, false).await.unwrap();
+        let off = steps.state();
+        assert!(!off.service_on);
+        assert_eq!(off.routes_on, Some(false));
+        assert_eq!(
+            off.calls,
+            ["rebuild", "service_on", "service_off", "rebuild"]
+        );
+    }
+
     fn test_config() -> SharedConfig {
         Arc::new(RwLock::new(weaver_server_core::settings::Config {
             seeding: None,
             upload_cap: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/tmp/weaver".to_string(),
             hardware_profile: None,
             intermediate_dir: None,

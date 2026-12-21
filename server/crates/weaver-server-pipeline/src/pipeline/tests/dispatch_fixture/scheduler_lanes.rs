@@ -88,6 +88,7 @@ impl DispatchFixture {
                     completion_critical: false,
                     exclude_servers: weaver_nntp::ServerSet::EMPTY,
                     avoid_server: None,
+                    place: None,
                 };
                 (segment_id, work)
             })

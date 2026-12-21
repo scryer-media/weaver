@@ -3,7 +3,11 @@
 
 pub use weaver_server_pipeline::torrents::*;
 pub use weaver_server_torrent_store::torrents::files::valid_name;
+pub use weaver_server_torrent_store::torrents::metainfo::{
+    web_seed_without_secrets, without_web_seed_secrets,
+};
 pub use weaver_server_torrent_store::torrents::rename;
+pub use weaver_server_torrent_store::torrents::saved_peers;
 pub(crate) use weaver_server_torrent_store::torrents::{
     files, intake, layout, relocate, side, writes,
 };

@@ -1098,7 +1098,12 @@ impl NamespaceWriter {
                 return Ok(());
             }
         }
-        for &set in due {
+        // The sets that rank highest go out first, one at a time: a lower
+        // set over the same members rules after them, on their word where
+        // they vouch for the members.
+        let mut due = due.to_vec();
+        due.sort_by_key(|&set| std::cmp::Reverse(tree.precedence(set)));
+        for set in due {
             // A repair writes what it rebuilds: none goes out while the job
             // waits for room.
             if self.caps.disk_held() || !lender.admit() {
@@ -1111,8 +1116,11 @@ impl NamespaceWriter {
             let Some(withheld) = withheld else {
                 continue;
             };
+            // Asked before the set leaves its node.
+            let vouched = vouched(tree, node, set);
             if let Some(mut loan) = self.lend(tree, node, set)? {
                 loan.withhold(withheld);
+                loan.vouch(vouched);
                 lender.lend(loan);
             }
         }
@@ -1192,6 +1200,13 @@ impl NamespaceWriter {
             returned.repaired.remove()?;
             return Ok(Tailed::Done(None));
         }
+        // Stopped because the job's working directory went, not by a
+        // shutdown or a stop: lent again it would stop again at once, so
+        // the job fails as its next write would.
+        if returned.gone() {
+            let _ = returned.repaired.remove();
+            return Err(self.gone().into());
+        }
         // A repair the shutdown stopped is not repaired: what it read was
         // cut short. It is rebuilt as it left, as one the loop moved under
         // is, and its set is due again, which the restored job rules.
@@ -1221,6 +1236,7 @@ impl NamespaceWriter {
         let mut effects = Vec::new();
         if let Some(rebuilt) = rebuilt {
             tree.take_back(set, rebuilt, &mut self.placing(builder), &mut effects);
+            self.touch_hashing(set);
             self.apply_all(tree, builder, segments, effects, out)?;
             // Facts keep no bytes of the volumes: the object hears them
             // again from their files, as a restored one hears them again
@@ -1254,6 +1270,7 @@ impl NamespaceWriter {
             return Ok(Tailed::Done(None));
         }
         tree.take_back(set, object, &mut self.placing(builder), &mut effects);
+        self.touch_hashing(set);
         self.apply_all(tree, builder, segments, effects, out)?;
         // A stopped repair whose object keeps no facts is taken back as it
         // came, and nothing it came to is applied.
@@ -2079,6 +2096,10 @@ impl NamespaceWriter {
                 tree.feed_proven(set, member, &self.segments);
             } else {
                 tree.feed(set, member, &self.segments);
+                self.hand_hashed(tree, set, arrival);
+                if arrival.node == NodeId::ROOT {
+                    self.touch_hashing(set);
+                }
             }
         }
         for set in covering {
@@ -2217,6 +2238,9 @@ impl NamespaceWriter {
         let mut renamed = std::mem::take(&mut self.renamed);
         renamed.clear();
         for &set in sets {
+            if node == NodeId::ROOT {
+                self.touch_hashing(set);
+            }
             self.answer_evidence(tree, segments, node, sets, set);
             let newly = tree
                 .with_recovery(set, |recovery, namespace| {
@@ -2424,6 +2448,32 @@ fn pending_covers(
                 _ => return None,
             };
             Some((set, covers))
+        })
+        .collect()
+}
+
+// The members of `node` that `set` covers and another set vouches for: one
+// that ruled them clean as they stand having checked every byte, as a PAR2
+// set the articles' checksums proved does. A bind or new bytes since void
+// that ruling, so only a standing one counts.
+fn vouched(tree: &Tree, node: NodeId, set: NodeId) -> BTreeSet<MemberId> {
+    let (Some(namespace), Some(recovery)) = (tree.namespace(node), tree.recovery(set)) else {
+        return BTreeSet::new();
+    };
+    let others: Vec<_> = tree
+        .recovery_nodes(node)
+        .into_iter()
+        .filter(|&other| other != set && !aside(tree, other))
+        .filter_map(|other| tree.recovery(other))
+        .collect();
+    if others.is_empty() {
+        return BTreeSet::new();
+    }
+    namespace
+        .members()
+        .map(|member| member.id)
+        .filter(|&member| {
+            recovery.covers(member) && others.iter().any(|other| other.vouches(member))
         })
         .collect()
 }

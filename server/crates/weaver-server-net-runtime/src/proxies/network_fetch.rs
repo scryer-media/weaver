@@ -331,7 +331,9 @@ impl NetworkRuntime {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
             Consumer::Outbound => Purpose::Outbound,
-            Consumer::Server(_) => return Err("a server's route does not carry fetches".into()),
+            Consumer::Server(_) | Consumer::Post(_) => {
+                return Err("a server's route does not carry fetches".into());
+            }
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self.route(consumer, 1, Duration::from_secs(30))?;
@@ -350,7 +352,7 @@ impl NetworkRuntime {
     ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
-            Consumer::Outbound | Consumer::Server(_) => Purpose::Outbound,
+            Consumer::Outbound | Consumer::Server(_) | Consumer::Post(_) => Purpose::Outbound,
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self

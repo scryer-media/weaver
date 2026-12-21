@@ -12,19 +12,17 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
 use weaver_server_history::history::persistence::{
-    delete_by_job_tx, insert_job_histories_tx, unique_runs,
+    delete_by_job_tx, insert_copied_job_histories_tx, unique_runs,
 };
 use weaver_server_history::history::record::JobHistoryRow;
+use weaver_server_jobs::jobs::model::CopiedHistoryStatus;
 
 pub trait TorrentsPersistenceMarkTorrentRetiringInternalQueries {
     fn mark_torrent_retiring(&self, job_id: JobId, delete_files: bool) -> Result<(), StateError>;
     fn mark_torrents_retiring(&self, marks: &[(JobId, bool)]) -> Result<(), StateError>;
     fn torrent_is_retiring(&self, job_id: JobId) -> Result<bool, StateError>;
     fn retiring_torrents(&self) -> Result<Vec<RetiringRow>, StateError>;
-    fn archive_retiring_torrents(
-        &self,
-        rows: Vec<(JobId, JobHistoryRow, Vec<HistoryFile>)>,
-    ) -> RetiringArchived;
+    fn archive_retiring_torrents(&self, rows: Vec<RetiringHistory>) -> RetiringArchived;
 }
 
 impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInternalQueries for D {
@@ -130,8 +128,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                         t.storage_dir, t.files_dir, t.adopted, t.added_at_ms, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, h.total_bytes AS had_total, \
-                        h.downloaded_bytes AS had_downloaded, h.category AS had_category, \
-                        h.metadata AS had_metadata \
+                        h.downloaded_bytes AS had_downloaded, h.category AS had_category \
                    FROM torrents t LEFT JOIN job_history h ON h.job_id = t.job_id \
                   WHERE t.retiring IS NOT NULL",
                 &[],
@@ -144,6 +141,18 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             let mut metainfo = HashMap::new();
             let mut outputs: HashMap<JobId, Vec<String>> = HashMap::new();
             let mut renamed: HashMap<JobId, super::model::Renamed> = HashMap::new();
+            // The attributes of the history rows their jobs have, which
+            // the row written for each keeps.
+            let stored_ids: Vec<i64> = ids.iter().map(|id| *id as i64).collect();
+            let mut attributes =
+                weaver_server_db::persistence::attribute_rows::JOB_HISTORY_ATTRIBUTES
+                    .load(
+                        weaver_server_db::persistence::attribute_rows::AttributeReader::Store(
+                            &datastore,
+                        ),
+                        &stored_ids,
+                    )
+                    .await?;
             for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
                 let among = vec!["{}"; chunk.len()].join(", ");
                 let args: Vec<SqlArg> = chunk.iter().map(|id| SqlArg::I64(*id as i64)).collect();
@@ -161,6 +170,9 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                     let job_id = JobId(id);
                     retiring_row(
                         row,
+                        weaver_server_db::persistence::attribute_rows::list_of(
+                            attributes.remove(&(id as i64)).unwrap_or_default(),
+                        ),
                         metainfo.remove(&job_id),
                         outputs.remove(&job_id).unwrap_or_default(),
                         renamed.remove(&job_id).unwrap_or_default(),
@@ -177,10 +189,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
     // written holds back none of the others. A row left retiring never
     // loads as a live torrent; the service shows it and writes it through
     // the kept archives (`TorrentService::retry_retiring`).
-    fn archive_retiring_torrents(
-        &self,
-        rows: Vec<(JobId, JobHistoryRow, Vec<HistoryFile>)>,
-    ) -> RetiringArchived {
+    fn archive_retiring_torrents(&self, rows: Vec<RetiringHistory>) -> RetiringArchived {
         let mut archived = RetiringArchived::default();
         if rows.is_empty() {
             return archived;
@@ -206,18 +215,13 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
 }
 
 trait TorrentsPersistenceWriteRetiringLocalQueries {
-    fn write_retiring(
-        &self,
-        rows: &[(JobId, JobHistoryRow, Vec<HistoryFile>)],
-    ) -> Result<Vec<JobId>, StateError>;
+    fn write_retiring(&self, rows: &[RetiringHistory]) -> Result<Vec<JobId>, StateError>;
 }
 
 impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries for D {
-    // `rows` to history, out of the torrents, in one transaction.
-    fn write_retiring(
-        &self,
-        rows: &[(JobId, JobHistoryRow, Vec<HistoryFile>)],
-    ) -> Result<Vec<JobId>, StateError> {
+    // `rows` to history, each with its status, out of the torrents, in one
+    // transaction.
+    fn write_retiring(&self, rows: &[RetiringHistory]) -> Result<Vec<JobId>, StateError> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some((job_id, ..)) = rows
             .iter()
@@ -235,12 +239,14 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
                 let rows = rows.clone();
                 Box::pin(async move {
                     for run in unique_runs(&rows, |(job_id, ..)| *job_id) {
-                        let entries: Vec<&JobHistoryRow> =
-                            run.iter().map(|(_, entry, _)| entry).collect();
-                        insert_job_histories_tx(tx, &entries).await?;
+                        let entries: Vec<(&JobHistoryRow, &CopiedHistoryStatus)> = run
+                            .iter()
+                            .map(|(_, entry, status, _)| (entry, status))
+                            .collect();
+                        insert_copied_job_histories_tx(tx, &entries).await?;
                         let lists = run
                             .iter()
-                            .map(|(job_id, _, files)| Ok((stored(job_id.0)?, files.as_slice())))
+                            .map(|(job_id, _, _, files)| Ok((stored(job_id.0)?, files.as_slice())))
                             .collect::<Result<Vec<_>, StateError>>()?;
                         write_histories_files_tx(tx, &lists).await?;
                         // Its torrent's file list is not read at a start:
@@ -304,12 +310,19 @@ pub struct RetiringRow {
     // Its history row as its torrents row gives it, kept from the one its
     // job has where there is one (a failed finish's status and why).
     pub(crate) history: JobHistoryRow,
+    // The status the row is written with.
+    pub(crate) status: CopiedHistoryStatus,
 }
+
+// A retiring torrent's history row as a start archives it: its job, the
+// row, the status the row is written with, and the files it lists.
+pub type RetiringHistory = (JobId, JobHistoryRow, CopiedHistoryStatus, Vec<HistoryFile>);
 
 // `row` with the metainfo its torrent keeps, sealed as kept, and the files
 // unpacking placed for it.
 fn retiring_row(
     row: &weaver_server_db::persistence::sql_runtime::SqlRow,
+    attributes: Vec<(String, String)>,
     metainfo: Option<Vec<u8>>,
     outputs: Vec<String>,
     renamed: super::model::Renamed,
@@ -322,15 +335,19 @@ fn retiring_row(
         .opt_bytes("infohash_v1")?
         .or(row.opt_bytes("infohash_v2")?);
     let had = row.opt_text("had_status")?;
-    let status = had.clone().unwrap_or_else(|| {
-        if completed.is_some() {
+    // The row its job already has keeps its status as stored, a word none
+    // of the four included: that one is written back as it is.
+    let had_row = had.is_some();
+    let status = match had {
+        Some(word) => CopiedHistoryStatus::of_stored(word),
+        None => if completed.is_some() {
             HistoryEnd::Complete
         } else {
             HistoryEnd::Cancelled
         }
-        .as_str()
-        .to_owned()
-    });
+        .status()
+        .into(),
+    };
     let storage_dir = row.opt_text("storage_dir")?;
     let history = JobHistoryRow {
         job_id: job_id.0,
@@ -340,8 +357,8 @@ fn retiring_row(
             Some(name) => name,
             None => row.text("name")?,
         },
-        status,
-        error_message: if had.is_some() {
+        status: status.as_str().to_owned(),
+        error_message: if had_row {
             row.opt_text("had_error")?
         } else {
             None
@@ -361,7 +378,7 @@ fn retiring_row(
         nzb_path: None,
         created_at: added / 1000,
         completed_at: completed.unwrap_or(added) / 1000,
-        metadata: row.opt_text("had_metadata")?,
+        metadata: attributes.into(),
         server_attribution: None,
         protocol: weaver_server_jobs::jobs::model::Protocol::Torrent,
         archived_at: None,
@@ -390,6 +407,7 @@ fn retiring_row(
             None => None,
         },
         history,
+        status,
     })
 }
 

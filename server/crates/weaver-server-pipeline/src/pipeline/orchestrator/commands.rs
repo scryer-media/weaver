@@ -15,8 +15,7 @@ impl Pipeline {
     ) -> NntpRuntimeActivation {
         let new_client = Arc::new(new_client);
         let old_client = std::mem::replace(&mut self.nntp, new_client);
-        self.shared_state
-            .set_nntp_pool(Arc::clone(self.nntp.pool()));
+        self.shared_state.set_nntp_client(Arc::clone(&self.nntp));
         // Only now is the new pool the one in use: a server whose login
         // identity or configured role it changes is asked again at once,
         // by this pool and not by the one it replaces.
@@ -422,7 +421,11 @@ impl Pipeline {
             let history = queue.clone();
             tokio::spawn(async move {
                 let result = history
-                    .delete_history(BTreeSet::from([job_id]), false)
+                    .delete_history(
+                        BTreeSet::from([job_id]),
+                        false,
+                        weaver_server_history::history::async_ops::DuplicateIdentityOnDelete::Forget,
+                    )
                     .await
                     .and_then(|mut outcome| outcome.refused.remove(&job_id).map_or(Ok(()), Err));
                 if let Err(error) = result {
@@ -570,7 +573,9 @@ impl Pipeline {
             job_id: job_id.0,
             job_hash: Some(state.job_hash.to_vec()),
             name: state.spec.name.clone(),
-            status: "cancelled".to_string(),
+            status: crate::jobs::model::HistoryStatus::Cancelled
+                .as_str()
+                .to_string(),
             // History has no Cancelled state: the row reads Failed, so it
             // names who ended it.
             error_message: origin
@@ -587,11 +592,7 @@ impl Pipeline {
             nzb_path: None,
             created_at,
             completed_at: now,
-            metadata: if state.spec.metadata.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&state.spec.metadata).ok()
-            },
+            metadata: std::sync::Arc::clone(&state.spec.metadata),
             // A cancelled job keeps whatever it managed to pull
             // before the cancel: the servers did the work, and the
             // row is the only place left to say so.
@@ -639,7 +640,9 @@ impl Pipeline {
             job_id: job_id.0,
             job_hash: info.job_hash.map(|hash| hash.to_vec()),
             name: info.name,
-            status: "cancelled".to_string(),
+            status: crate::jobs::model::HistoryStatus::Cancelled
+                .as_str()
+                .to_string(),
             error_message: origin
                 .is_user()
                 .then(|| crate::jobs::model::OPERATOR_CANCELLED_ERROR.to_string()),
@@ -654,11 +657,7 @@ impl Pipeline {
             nzb_path: None,
             created_at: (info.created_at_epoch_ms / 1000.0) as i64,
             completed_at: timestamp_secs() as i64,
-            metadata: if info.metadata.is_empty() {
-                None
-            } else {
-                serde_json::to_string(&info.metadata).ok()
-            },
+            metadata: info.metadata,
             server_attribution: None,
             protocol: info.protocol,
             archived_at: None,

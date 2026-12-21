@@ -178,7 +178,7 @@ fn finished_job(db: &Database, job_id: u64, working_directory: &Path) {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })
@@ -751,7 +751,7 @@ async fn results_are_persisted_on_the_job_and_a_rerun_replaces_them() {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })

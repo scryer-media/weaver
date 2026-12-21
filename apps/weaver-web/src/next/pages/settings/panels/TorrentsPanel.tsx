@@ -115,6 +115,8 @@ interface TrackerRule {
   dht: boolean | null;
   pex: boolean | null;
   lsd: boolean | null;
+  /** A private torrent may still use WebRTC through its own trackers. */
+  webrtc: boolean | null;
   /** Null inherits the global encryption. */
   encryption: TorrentEncryption | null;
   /** Each null inherits the global value; the rule governs its torrents' dials only. */
@@ -142,7 +144,7 @@ interface TrackerBinding {
   /** Milliseconds since the epoch. */
   importedAt: number;
   /**
-   * The fields the file locked: dht, pex, lsd, encryption, peer_tcp, peer_utp,
+   * The fields the file locked: dht, pex, lsd, webrtc, encryption, peer_tcp, peer_utp,
    * prefer_downloading, prefer_seeding, ssl.
    */
   locked: string[];
@@ -190,6 +192,7 @@ interface TrackerRuleForm {
   dht: boolean | null;
   pex: boolean | null;
   lsd: boolean | null;
+  webrtc: boolean | null;
   encryption: TorrentEncryption | null;
   peerTcp: boolean | null;
   peerUtp: boolean | null;
@@ -217,6 +220,7 @@ const NEW_TRACKER_RULE: TrackerRuleForm = {
   dht: null,
   pex: null,
   lsd: null,
+  webrtc: null,
   encryption: null,
   peerTcp: null,
   peerUtp: null,
@@ -246,6 +250,16 @@ const DISCOVERY_SWITCHES = [
     key: "lsd",
     label: "next.torrents.trackerRuleLsd",
     keywords: "lsd local peer discovery private",
+  },
+] as const;
+
+/** A rule can restrict these settings, but only the global switch can enable them. */
+const RULE_SWITCHES = [
+  ...DISCOVERY_SWITCHES,
+  {
+    key: "webrtc",
+    label: "next.torrents.webrtc",
+    keywords: "webrtc webtorrent websocket peers",
   },
 ] as const;
 
@@ -673,6 +687,7 @@ const CHANGE_LABELS: Record<string, string> = {
   dht: "next.torrents.trackerRuleDht",
   pex: "next.torrents.trackerRulePex",
   lsd: "next.torrents.trackerRuleLsd",
+  webrtc: "next.torrents.webrtc",
   encryption: "next.torrents.encryption",
   peer_tcp: "next.torrents.peerTcp",
   peer_utp: "next.torrents.peerUtp",
@@ -688,14 +703,16 @@ const CHANGE_LABELS: Record<string, string> = {
 const CHANGE_VALUES: Record<string, string> = {
   true: "next.common.on",
   false: "next.common.off",
-  prefer: "next.torrents.encryptionPrefer",
-  require: "next.torrents.encryptionRequire",
-  disabled: "next.torrents.encryptionDisabled",
+  allowed: "next.torrents.encryptionAllowed",
+  preferred: "next.torrents.encryptionPreferred",
+  require: "next.torrents.encryptionAlways",
+  disabled: "next.torrents.encryptionOff",
   any: "next.seeding.modeAny",
   all: "next.seeding.modeAll",
   stop: "next.seeding.actionStop",
   remove: "next.seeding.actionRemove",
   remove_with_data: "next.seeding.actionRemoveWithData",
+  super_seed: "next.seeding.actionSuperSeed",
 };
 
 function changeValue(
@@ -1157,6 +1174,7 @@ function useTrackerRules(
           dht: rule.dht,
           pex: rule.pex,
           lsd: rule.lsd,
+          webrtc: rule.webrtc,
           encryption: rule.encryption,
           peerTcp: rule.peerTcp,
           peerUtp: rule.peerUtp,
@@ -1200,6 +1218,7 @@ function useTrackerRules(
         dht: form.dht,
         pex: form.pex,
         lsd: form.lsd,
+        webrtc: form.webrtc,
         encryption: form.encryption,
         peerTcp: form.peerTcp,
         peerUtp: form.peerUtp,
@@ -1305,7 +1324,7 @@ function useTrackerRules(
     );
     const entries: [string, boolean, string][] = [
       ["unpack", form.unpack === null, onOff(global.unpack)],
-      ...DISCOVERY_SWITCHES.map(({ key }): [string, boolean, string] => [
+      ...RULE_SWITCHES.map(({ key }): [string, boolean, string] => [
         key,
         form[key] === null,
         onOff(global[key]),
@@ -1640,7 +1659,8 @@ function useTrackerRules(
                       ),
                     },
                   },
-                  ...DISCOVERY_SWITCHES.map(({ key, label, keywords }) => {
+                  ...RULE_SWITCHES.map(({ key, label, keywords }) => {
+                    const collapsed = privateTracker && key !== "webrtc";
                     const options = UNPACK_CHOICES.map((option) => ({
                       ...option,
                       label: t(option.label),
@@ -1667,7 +1687,7 @@ function useTrackerRules(
                             </Locked>
                           ),
                         },
-                        collapsed: privateTracker,
+                        collapsed,
                       };
                     }
                     return {
@@ -1686,8 +1706,7 @@ function useTrackerRules(
                             })),
                         },
                       }),
-                      // A private tracker's torrents use no other peer source.
-                      collapsed: privateTracker,
+                      collapsed,
                     };
                   }),
                   ((options) =>
@@ -1994,7 +2013,7 @@ function useTrackerRules(
   return { block, overlays };
 }
 
-type TorrentEncryption = "PREFER" | "REQUIRE" | "DISABLED";
+type TorrentEncryption = "ALLOWED" | "PREFERRED" | "REQUIRE" | "DISABLED";
 type PeerTransport = "TCP" | "UTP";
 
 interface TorrentConnection {
@@ -2012,6 +2031,8 @@ interface TorrentConnection {
   allowMultipleConnectionsPerIp: boolean;
   peerTcp: boolean;
   peerUtp: boolean;
+  webrtc: boolean;
+  stunServer: string;
   /** Each kept as set; used as the transport left on while the other is off. */
   preferDownloading: PeerTransport;
   preferSeeding: PeerTransport;
@@ -2060,8 +2081,8 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   basePort: 6881,
   announcePort: null,
   upnp: false,
-  encryption: "PREFER",
-  maxActiveDownloads: 3,
+  encryption: "ALLOWED",
+  maxActiveDownloads: 20,
   maxPeersTotal: 100,
   unpack: false,
   connectionsLimit: 200,
@@ -2070,6 +2091,9 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   allowMultipleConnectionsPerIp: false,
   peerTcp: true,
   peerUtp: true,
+  webrtc: false,
+  stunServer:
+    "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478",
   preferDownloading: "TCP",
   preferSeeding: "UTP",
   dhtBootstrapNodes: "dht.transmissionbt.com:6881,dht.libtorrent.org:25401",
@@ -2134,9 +2158,10 @@ const onlyTransport = (tcp: boolean, utp: boolean): PeerTransport | null =>
 
 /** Option labels are translation keys, resolved when the panel renders. */
 const ENCRYPTIONS: { value: TorrentEncryption; label: string }[] = [
-  { value: "PREFER", label: "next.torrents.encryptionPrefer" },
-  { value: "REQUIRE", label: "next.torrents.encryptionRequire" },
-  { value: "DISABLED", label: "next.torrents.encryptionDisabled" },
+  { value: "DISABLED", label: "next.torrents.encryptionOff" },
+  { value: "ALLOWED", label: "next.torrents.encryptionAllowed" },
+  { value: "PREFERRED", label: "next.torrents.encryptionPreferred" },
+  { value: "REQUIRE", label: "next.torrents.encryptionAlways" },
 ];
 
 const validPort = (port: number | null) =>
@@ -2440,6 +2465,30 @@ export function TorrentsPanel() {
                     },
                   };
                 }),
+                {
+                  id: "webrtc",
+                  label: t("next.torrents.webrtc"),
+                  help: t("next.torrents.webrtcHelp"),
+                  keywords: "webrtc webtorrent websocket peers ws wss",
+                  control: {
+                    kind: "toggle",
+                    value: values.torrent.webrtc,
+                    onChange: (webrtc) => patchTorrent({ webrtc }),
+                  },
+                },
+                {
+                  id: "stunServer",
+                  label: t("next.torrents.stunServer"),
+                  help: t("next.torrents.stunServerHelp"),
+                  keywords: "stun webrtc webtorrent udp",
+                  control: {
+                    kind: "text",
+                    mono: true,
+                    value: values.torrent.stunServer,
+                    onChange: (stunServer) => typeTorrent({ stunServer }),
+                    onCommit: commitTyped,
+                  },
+                },
                 ...TRANSPORT_PREFERENCES.map(({ key, label, keywords }) => {
                   const only = onlyTransport(
                     values.torrent.peerTcp,
@@ -2705,6 +2754,10 @@ export function TorrentsPanel() {
                     kind: "number",
                     value: values.torrent.maxActiveDownloads,
                     min: 0,
+                    suffix:
+                      values.torrent.maxActiveDownloads === 0
+                        ? t("next.networking.unlimited")
+                        : undefined,
                     onChange: (next) =>
                       patchTorrent({
                         maxActiveDownloads: Math.max(0, Math.round(next)),

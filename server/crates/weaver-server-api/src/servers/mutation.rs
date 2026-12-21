@@ -52,6 +52,11 @@ impl ServersMutation {
             weaver_server_core::proxies::Consumer::Server(0),
             crate::networking::selected_policy(input.routing.clone(), input.route.clone())?,
         )?;
+        let posting = crate::networking::selected_posting(
+            input.posting_routing.clone(),
+            input.posting_route.clone(),
+        )?;
+        crate::proxies::validate_posting_route(ctx, &posting)?;
         let normalized = NormalizedServerInput::from_input(input, None).map_err(invalid_input)?;
 
         let probe = validate_server_before_save(&normalized, &route).await?;
@@ -75,7 +80,7 @@ impl ServersMutation {
             let db = db.clone();
             let persist = async move {
                 spawn_blocking_db("servers.mutation.add_server.persist", move || {
-                    db.insert_server_with_routing(&persisted_server, routing.as_ref())
+                    db.insert_server_with_routing(&persisted_server, routing.as_ref(), &posting)
                 })
                 .await
             };
@@ -141,6 +146,11 @@ impl ServersMutation {
             weaver_server_core::proxies::Consumer::Server(id),
             crate::networking::selected_policy(input.routing.clone(), input.route.clone())?,
         )?;
+        let posting = crate::networking::selected_posting(
+            input.posting_routing.clone(),
+            input.posting_route.clone(),
+        )?;
+        crate::proxies::validate_posting_route(ctx, &posting)?;
 
         let existing =
             with_timed_config_read(config, "servers.mutation.update_server.existing", |cfg| {
@@ -195,7 +205,7 @@ impl ServersMutation {
             let db = db.clone();
             let persisted_server = server.clone();
             spawn_blocking_db("servers.mutation.update_server.persist", move || {
-                db.update_server_with_routing(&persisted_server, routing.as_ref())
+                db.update_server_with_routing(&persisted_server, routing.as_ref(), &posting)
             })
             .await?;
         }
@@ -217,6 +227,57 @@ impl ServersMutation {
 
         crate::proxies::refresh(ctx).await?;
         activate_nntp_runtime("update_server", id, config, handle).await?;
+        let snapshot = policy.snapshot(updated.id);
+        Ok(Server::from_config(&updated, snapshot.as_ref())
+            .with_tls_diagnostics(tls_diagnostics.as_ref()))
+    }
+    /// Allows or refuses posting to one server, and changes nothing else of
+    /// it: no connection test, and its routes, login and limits stay as they
+    /// are. Posting still needs the posting switch on. Unknown id:
+    /// `NOT_FOUND`.
+    #[graphql(guard = "AdminGuard")]
+    async fn set_server_posting_allowed(
+        &self,
+        ctx: &Context<'_>,
+        id: u32,
+        allowed: bool,
+    ) -> Result<Server> {
+        let config = ctx.data::<SharedConfig>()?;
+        let handle = ctx.data::<SchedulerHandle>()?;
+        let db = ctx.data::<Database>()?;
+        let policy = ctx.data::<std::sync::Arc<
+            weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry,
+        >>()?;
+        let _mutation_guard = SERVER_MUTATION_GUARD.lock().await;
+        let found = {
+            let db = db.clone();
+            spawn_blocking_db(
+                "servers.mutation.set_server_posting_allowed.persist",
+                move || db.update_server_posting_allowed(id, allowed),
+            )
+            .await?
+        };
+        if !found {
+            return Err(graphql_error("NOT_FOUND", format!("server {id} not found")));
+        }
+        let updated = with_timed_config_write(
+            config,
+            "servers.mutation.set_server_posting_allowed.apply",
+            move |cfg| {
+                cfg.servers
+                    .iter_mut()
+                    .find(|candidate| candidate.id == id)
+                    .map(|current| {
+                        current.posting_allowed = allowed;
+                        current.clone()
+                    })
+            },
+        )
+        .await
+        .ok_or_else(|| graphql_error("NOT_FOUND", format!("server {id} not found")))?;
+        info!(id, allowed, "server posting allow changed");
+        activate_nntp_runtime("set_server_posting_allowed", id, config, handle).await?;
+        let tls_diagnostics = persist_tls_diagnostics(db, id, None).await?;
         let snapshot = policy.snapshot(updated.id);
         Ok(Server::from_config(&updated, snapshot.as_ref())
             .with_tls_diagnostics(tls_diagnostics.as_ref()))
@@ -278,11 +339,15 @@ impl ServersMutation {
             .with_tls_diagnostics(tls_diagnostics.as_ref()))
     }
     /// Test a saved NNTP server using its decrypted persisted credentials.
+    /// With `posting`, the test runs over the route the server posts on: its
+    /// posting route, or its download route when it has none. The test logs
+    /// in and never posts.
     #[graphql(guard = "AdminGuard")]
     async fn test_configured_server_connection(
         &self,
         ctx: &Context<'_>,
         id: u32,
+        #[graphql(default = false)] posting: bool,
     ) -> Result<TestConnectionResult> {
         let proxy_runtime = ctx.data::<SchedulerHandle>()?.proxy_runtime();
         let _proxy_guard = match &proxy_runtime {
@@ -302,6 +367,17 @@ impl ServersMutation {
             },
         )
         .await?;
+        if posting {
+            let runtime = crate::proxies::runtime(ctx)?;
+            let post = weaver_server_core::proxies::Consumer::Post(id);
+            let policy = if runtime.routes_consumer(post) {
+                runtime.policy(post)
+            } else {
+                runtime.policy(weaver_server_core::proxies::Consumer::Server(id))
+            };
+            let route = crate::proxies::draft_route(ctx, post, Some(policy))?;
+            return Ok(probe_through_route(&server, &route).await?.into());
+        }
         let route = crate::proxies::draft_route(
             ctx,
             weaver_server_core::proxies::Consumer::Server(id),
@@ -314,23 +390,46 @@ impl ServersMutation {
         Ok(probe.into())
     }
 
-    /// Test connectivity to an NNTP server without saving it.
+    /// Test connectivity to an NNTP server without saving it. With
+    /// `posting`, the test runs over the input's posting route, or over its
+    /// download route when the input gives none. The test logs in and never
+    /// posts.
     #[graphql(guard = "AdminGuard")]
     async fn test_connection(
         &self,
         ctx: &Context<'_>,
         input: ServerInput,
+        #[graphql(default = false)] posting: bool,
     ) -> Result<TestConnectionResult> {
         let proxy_runtime = ctx.data::<SchedulerHandle>()?.proxy_runtime();
         let _proxy_guard = match &proxy_runtime {
             Some(runtime) => Some(runtime.mutations.lock().await),
             None => None,
         };
-        let route = crate::proxies::draft_route(
-            ctx,
-            weaver_server_core::proxies::Consumer::Server(0),
-            crate::networking::selected_policy(input.routing.clone(), input.route.clone())?,
-        )?;
+        let download =
+            crate::networking::selected_policy(input.routing.clone(), input.route.clone())?;
+        let route = if posting {
+            let policy = match crate::networking::selected_posting(
+                input.posting_routing.clone(),
+                input.posting_route.clone(),
+            )? {
+                weaver_server_core::servers::persistence::PostingRouteChange::Save(policy) => {
+                    Some(policy)
+                }
+                _ => download,
+            };
+            crate::proxies::draft_route(
+                ctx,
+                weaver_server_core::proxies::Consumer::Post(0),
+                policy,
+            )?
+        } else {
+            crate::proxies::draft_route(
+                ctx,
+                weaver_server_core::proxies::Consumer::Server(0),
+                download,
+            )?
+        };
         let normalized = match NormalizedServerInput::from_input(input, None) {
             Ok(normalized) => normalized,
             Err(message) => {
@@ -399,6 +498,7 @@ struct NormalizedServerInput {
     download_quota: weaver_server_core::servers::ServerDownloadQuotaConfig,
     tls_ca_cert: Option<PathBuf>,
     tls_name_mismatch_certificate_der: Option<Vec<u8>>,
+    posting_allowed: bool,
 }
 
 impl NormalizedServerInput {
@@ -455,6 +555,11 @@ impl NormalizedServerInput {
             download_quota,
             tls_ca_cert: normalize_optional_string(input.tls_ca_cert).map(PathBuf::from),
             tls_name_mismatch_certificate_der,
+            // Left out, an update keeps what is stored and an add is off.
+            posting_allowed: input
+                .posting_allowed
+                .or_else(|| fallback.map(|server| server.posting_allowed))
+                .unwrap_or(false),
         })
     }
 
@@ -488,6 +593,7 @@ impl NormalizedServerInput {
             download_quota: self.download_quota.clone(),
             tls_ca_cert: self.tls_ca_cert.clone(),
             tls_name_mismatch_certificate_der: self.tls_name_mismatch_certificate_der.clone(),
+            posting_allowed: self.posting_allowed,
         }
     }
 }
@@ -823,6 +929,7 @@ mod tests {
             seeding: None,
             upload_cap: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/tmp/weaver".to_string(),
             hardware_profile: None,
             intermediate_dir: None,
@@ -849,6 +956,8 @@ mod tests {
         ServerInput {
             route: None,
             routing: None,
+            posting_routing: async_graphql::MaybeUndefined::Undefined,
+            posting_route: async_graphql::MaybeUndefined::Undefined,
             host: "news.example.com".to_string(),
             port: 119,
             tls: false,
@@ -863,6 +972,7 @@ mod tests {
             download_quota: None,
             tls_ca_cert: None,
             tls_name_mismatch_certificate_der_base64: None,
+            posting_allowed: None,
         }
     }
 
@@ -976,6 +1086,7 @@ mod tests {
                                 weaver_server_core::servers::ServerDownloadQuotaConfig::default(),
                             tls_ca_cert: None,
                             tls_name_mismatch_certificate_der: None,
+                            posting_allowed: false,
                         });
                     },
                 )

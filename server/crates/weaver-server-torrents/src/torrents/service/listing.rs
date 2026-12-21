@@ -25,6 +25,8 @@ pub struct Shown {
     pub files: bool,
     pub trackers: bool,
     pub tags: bool,
+    /// The attributes its job was added with.
+    pub attributes: bool,
 }
 
 impl Shown {
@@ -33,18 +35,21 @@ impl Shown {
         files: false,
         trackers: false,
         tags: false,
+        attributes: false,
     };
     /// Its trackers and tags: a torrent as a list shows it.
     pub const LISTED: Self = Self {
         files: false,
         trackers: true,
         tags: true,
+        attributes: false,
     };
-    /// Its files as well.
+    /// Its files and attributes as well.
     pub const WHOLE: Self = Self {
         files: true,
         trackers: true,
         tags: true,
+        attributes: true,
     };
 }
 

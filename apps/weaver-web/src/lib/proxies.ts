@@ -6,16 +6,67 @@ import {
   directLeg,
   routeInput,
   type NetworkRoute,
+  type ProxyPool,
+  type Rung,
 } from "./networking.ts";
 export type ProxyKind =
-  "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD";
+  "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD" | "I2P";
 export const proxyLabels: Record<ProxyKind, string> = {
   HTTP_CONNECT: "HTTP CONNECT",
   HTTP3_CONNECT: "HTTP/3 CONNECT",
   SOCKS5: "SOCKS5",
   SSH: "SSH",
   WIRE_GUARD: "WireGuard",
+  I2P: "I2P",
 };
+/** Which router an I2P proxy uses: one the operator runs, or Weaver's own. */
+export type I2pMode = "EXTERNAL" | "BUILT_IN";
+const I2P_MODE_KEYS: Record<I2pMode, string> = {
+  EXTERNAL: "next.proxies.i2pModeExternal",
+  BUILT_IN: "next.proxies.i2pModeBuiltIn",
+};
+/** What a proxy is, as a route or a list shows it: its kind, and an I2P proxy's router with it. */
+export function proxyLabel(
+  t: (key: string) => string,
+  proxy: { kind: ProxyKind; i2pMode?: I2pMode | null },
+): string {
+  const kind = proxyLabels[proxy.kind];
+  return proxy.i2pMode ? `${kind} · ${t(I2P_MODE_KEYS[proxy.i2pMode])}` : kind;
+}
+
+/** The tunnels an I2P router builds for the proxy, as the daemon bounds them. */
+export type I2pTunnels = {
+  inboundQuantity: number;
+  outboundQuantity: number;
+  inboundLength: number;
+  outboundLength: number;
+  inboundLengthVariance: number;
+  outboundLengthVariance: number;
+};
+export const I2P_SAM_PORT = 7656;
+export const I2P_DEFAULT_TUNNELS: I2pTunnels = {
+  inboundQuantity: 3,
+  outboundQuantity: 3,
+  inboundLength: 3,
+  outboundLength: 3,
+  inboundLengthVariance: 0,
+  outboundLengthVariance: 0,
+};
+export const I2P_BOUNDS = {
+  quantity: { min: 1, max: 16 },
+  length: { min: 0, max: 7 },
+  variance: { min: -7, max: 7 },
+} as const;
+/**
+ * The proxies a route may use: only a torrent route reaches an I2P proxy,
+ * alone, in a pool or at the end of a chain.
+ */
+export function routeOffers<T extends { kind: ProxyKind }>(
+  items: readonly T[],
+  torrent: boolean,
+): T[] {
+  return torrent ? [...items] : items.filter((item) => item.kind !== "I2P");
+}
 export type RoutingPolicy = {
   proxyIds: number[];
   allowDirect: boolean;
@@ -119,6 +170,10 @@ export type ProxyProfile = {
   hostKeyFingerprint: string | null;
   natpmp: boolean;
   forwardedPort: number | null;
+  /** An I2P proxy's tunnels; null for every other kind. */
+  i2p: I2pTunnels | null;
+  /** An I2P proxy's router; null for every other kind. */
+  i2pMode: I2pMode | null;
   hasUsername: boolean;
   hasPassword: boolean;
   hasPrivateKey: boolean;
@@ -130,12 +185,69 @@ type ChainProfile = Pick<ProxyProfile, "id" | "kind">;
 export type ChainLimits = {
   /** The proxies the ladder's other rungs already use, pool members included. */
   taken?: ReadonlySet<number>;
+  /** What the chain must end in, as the rest of its ladder leaves it. */
+  end?: RungEnd | null;
 };
+/** Where a rung leads: into I2P, or out to the clearnet. */
+export type RungEnd = "I2P" | "CLEAR";
+type EndPool = Pick<ProxyPool, "id" | "kind">;
+function kindEnd(kind: ProxyKind | undefined): RungEnd | null {
+  return kind === undefined ? null : kind === "I2P" ? "I2P" : "CLEAR";
+}
+/** Where `rung` leads, or null while it has no target. A chain leads where its top hop does. */
+export function rungEnd(
+  rung: Rung,
+  profiles: ChainProfile[],
+  pools: EndPool[],
+): RungEnd | null {
+  if (rung.kind === "POOL")
+    return kindEnd(pools.find((pool) => pool.id === rung.poolId)?.kind);
+  const id = rung.kind === "PROXY" ? rung.proxyId : rung.chainIds.at(-1);
+  return kindEnd(profiles.find((profile) => profile.id === id)?.kind);
+}
+/**
+ * What rung `own` may lead to, as the rest of its ladder leaves it. A route
+ * that reaches I2P reaches nothing else: a direct fallback or a clearnet rung
+ * rules I2P out, and an I2P rung rules out everything else.
+ */
+export function ladderEnd(
+  rungs: Rung[],
+  own: number,
+  directFallback: boolean,
+  profiles: ChainProfile[],
+  pools: EndPool[],
+): RungEnd | null {
+  if (directFallback) return "CLEAR";
+  for (const [position, rung] of rungs.entries()) {
+    const end = position === own ? null : rungEnd(rung, profiles, pools);
+    if (end) return end;
+  }
+  return null;
+}
+/** Whether `route` reaches I2P and also leaves elsewhere, which the daemon refuses. */
+export function mixesI2p(
+  route: NetworkRoute,
+  profiles: ChainProfile[],
+  pools: EndPool[],
+): boolean {
+  const ends = new Set<RungEnd>();
+  for (const leg of route.legs) {
+    if (leg.path.kind === "DIRECT" || leg.path.directFallback)
+      ends.add("CLEAR");
+    for (const rung of leg.path.rungs) {
+      const end = rungEnd(rung, profiles, pools);
+      if (end) ends.add(end);
+    }
+  }
+  return ends.size > 1;
+}
 /**
  * Whether `profile` can sit on the hops in `beneath`, as the daemon rules it.
  * A ladder uses a proxy once. WireGuard and HTTP/3 need UDP, which only the
  * egress or a WireGuard hop beneath them carries, and only WireGuard can ride
- * a WireGuard hop.
+ * a WireGuard hop. An I2P proxy ends the chain: nothing sits on it. A chain
+ * that must lead out to the clearnet holds no I2P hop, and one that must lead
+ * into I2P takes only I2P at its third hop.
  */
 function chainHopAllows<T extends ChainProfile>(
   profiles: T[],
@@ -145,14 +257,16 @@ function chainHopAllows<T extends ChainProfile>(
 ): boolean {
   if (beneath.includes(profile.id) || limits.taken?.has(profile.id))
     return false;
-  if (
-    beneath.length === 0 ||
-    (profile.kind !== "WIRE_GUARD" && profile.kind !== "HTTP3_CONNECT")
-  )
-    return true;
+  if (limits.end === "CLEAR" && profile.kind === "I2P") return false;
+  if (limits.end === "I2P" && profile.kind !== "I2P" && beneath.length >= 2)
+    return false;
+  if (beneath.length === 0) return true;
   const carrier = profiles.find(
     (candidate) => candidate.id === beneath.at(-1),
   )?.kind;
+  if (carrier === "I2P") return false;
+  if (profile.kind !== "WIRE_GUARD" && profile.kind !== "HTTP3_CONNECT")
+    return true;
   return profile.kind === "WIRE_GUARD" && carrier === "WIRE_GUARD";
 }
 /**

@@ -89,6 +89,7 @@ async fn queued_tail_and_granted_refill_are_returned_when_the_job_becomes_inelig
                 .send(DownloadLaneRefillResponse {
                     lease: Some(next),
                     park_reason: LaneParkReason::NoWork,
+                    idle_since: None,
                 })
                 .is_ok()
         );
@@ -221,7 +222,7 @@ async fn transport_fault_after_prefetch_releases_the_granted_connection_class() 
         work.completion_critical = true;
         let mut next = test_lease(JobId(42), 0, weaver_nntp::ServerSet::EMPTY, vec![work]);
         next.completion_critical = true;
-        assert!(request.response_tx.send(DownloadLaneRefillResponse { lease: Some(next), park_reason: LaneParkReason::NoWork }).is_ok());
+        assert!(request.response_tx.send(DownloadLaneRefillResponse { lease: Some(next), park_reason: LaneParkReason::NoWork, idle_since: None }).is_ok());
         let mut returned = 0;
         loop {
             tokio::select! {
@@ -345,7 +346,7 @@ async fn a_parking_lane_returns_its_tail_before_waiting_on_its_refill() {
                 .response_tx
                 .send(DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: LaneParkReason::NoWork,
+                    park_reason: LaneParkReason::NoWork, idle_since: None,
                 })
                 .is_ok(),
             "the lane is still waiting on its refill"
@@ -461,7 +462,7 @@ async fn a_parking_lane_releases_its_idle_thread_memory_once() {
                     // No successor: the lease is done and the lane parks.
                     let _ = request.response_tx.send(DownloadLaneRefillResponse {
                         lease: None,
-                        park_reason: LaneParkReason::NoWork,
+                        park_reason: LaneParkReason::NoWork, idle_since: None,
                     });
                 }
                 Some(event) = events.recv() => {
@@ -626,7 +627,7 @@ async fn an_expired_session_keeps_its_lane_after_an_in_place_reauth() {
                 } else {
                     let _ = request.response_tx.send(DownloadLaneRefillResponse {
                         lease: successor.take(),
-                        park_reason: LaneParkReason::NoWork,
+                        park_reason: LaneParkReason::NoWork, idle_since: None,
                     });
                 }
             }
@@ -635,7 +636,7 @@ async fn an_expired_session_keeps_its_lane_after_an_in_place_reauth() {
                 if let Some(request) = held_refill.take() {
                     let _ = request.response_tx.send(DownloadLaneRefillResponse {
                         lease: successor.take(),
-                        park_reason: LaneParkReason::NoWork,
+                        park_reason: LaneParkReason::NoWork, idle_since: None,
                     });
                 }
             }
@@ -707,4 +708,107 @@ async fn an_expired_session_keeps_its_lane_after_an_in_place_reauth() {
         bodies[3] < passes[1] && passes[1] < bodies[4],
         "the in-place login follows the drained batch; saw {seen:?}"
     );
+}
+
+// A lane whose ask is parked for want of work after an idle hold is told when
+// the hold began, and the ask it makes once its pipe is dry carries that
+// start back, so the actor holds it only for what is left of the window.
+// The lane's first ask carries none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_drain_point_retry_carries_the_start_of_the_hold_its_denial_ended() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = socket.into_split();
+        writer.write_all(b"200 fixture ready\r\n").await.unwrap();
+        let mut lines = BufReader::new(reader).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line == "CAPABILITIES" {
+                writer
+                    .write_all(b"101 Capabilities\r\nVERSION 2\r\nREADER\r\n.\r\n")
+                    .await
+                    .unwrap();
+            } else if line.starts_with("GROUP ") {
+                writer
+                    .write_all(b"211 1 1 1 alt.binaries.test\r\n")
+                    .await
+                    .unwrap();
+            } else if line.starts_with("BODY ") {
+                writer.write_all(b"430 no such article\r\n").await.unwrap();
+            } else if line == "QUIT" {
+                writer.write_all(b"205 bye\r\n").await.unwrap();
+                break;
+            } else {
+                writer.write_all(b"500 unsupported\r\n").await.unwrap();
+            }
+        }
+    });
+    let nntp = Arc::new(weaver_nntp::NntpClient::new(
+        weaver_nntp::client::NntpClientConfig::single(
+            weaver_nntp::ServerConfig {
+                host: "127.0.0.1".into(),
+                port,
+                tls: false,
+                ..Default::default()
+            },
+            1,
+        ),
+    ));
+    let (event_tx, mut events) = mpsc::channel(16);
+    let (refill_tx, mut refills) = mpsc::channel(16);
+    let (parked_tx, mut parks) = mpsc::channel(16);
+    let client = Arc::clone(&nntp);
+    let worker = tokio::task::spawn_blocking(move || {
+        let mut cached = None;
+        run_owned_blocking_download_lane(
+            &mut cached,
+            OwnedLaneRun {
+                nntp: client,
+                state: test_admitted_state(JobId(42)),
+                event_tx,
+                refill_tx,
+                parked_tx,
+                initial_lease: test_lease(
+                    JobId(42),
+                    0,
+                    weaver_nntp::ServerSet::EMPTY,
+                    vec![tail_work(0, 0)],
+                ),
+            },
+        );
+    });
+    let hold_began = Instant::now();
+    let mut asked = Vec::new();
+    let park = loop {
+        tokio::select! {
+            Some(request) = refills.recv() => {
+                asked.push(request.idle_since());
+                // Parked for want of work, as after an idle hold that began
+                // at `hold_began`.
+                let _ = request.response_tx.send(DownloadLaneRefillResponse {
+                    lease: None,
+                    park_reason: LaneParkReason::NoWork,
+                    idle_since: Some(hold_began),
+                });
+            }
+            Some(event) = events.recv() => {
+                let OwnedDownloadLaneEvent::BatchComplete { ack, .. } = event else {
+                    panic!("unexpected acquisition failure");
+                };
+                if let Some(ack) = ack {
+                    ack.send(()).unwrap();
+                }
+            }
+            Some(park) = parks.recv() => break park,
+        }
+    };
+    assert_eq!(park.reason, LaneParkReason::NoWork);
+    assert_eq!(
+        asked,
+        vec![None, Some(hold_began)],
+        "the first ask carries no start; the retry carries the one it was told"
+    );
+    worker.await.unwrap();
+    server.await.unwrap();
 }

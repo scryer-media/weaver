@@ -30,7 +30,8 @@ use weaver_torrent::{
 use weaver_tunnel::bridge::ConnectionOutcome;
 use weaver_tunnel::endpoint::{DatagramSocket as TunnelSocket, DatagramTransport};
 use weaver_tunnel::pipe::{
-    DialedStream, Dialer, InboundListener as Listening, PortForwarding, Purpose, Resolution, Target,
+    DialedStream, Dialer, InboundListener as Listening, PortForwarding, Purpose, Resolution,
+    Revocable, Target,
 };
 
 use crate::proxies::PathBridge;
@@ -41,14 +42,26 @@ use weaver_server_pipeline::torrents::net::carrier;
 use weaver_server_pipeline::torrents::net::reachable;
 pub use weaver_server_pipeline::torrents::net::{Exposure, LegKind, Shape};
 
+mod i2p;
+pub use i2p::LegI2p;
+
 /// Peer sockets through a leg's dialer; a leg that pins a source address
 /// also listens and carries UDP on it, and any other leg carries UDP through
 /// its dialer when the dialer carries datagrams.
 pub struct LegSockets {
     dialer: Arc<dyn Dialer>,
+    stage: Option<Arc<Revocable>>,
     source: Option<IpAddr>,
     tunnels: Arc<PeerTunnels>,
     forwarded: Arc<Forwarded>,
+    // The I2P leg the dialer's exit is, when it is one, and the one endpoint
+    // the session reaches it through, made the first time it is asked for.
+    i2p: Option<I2pExit>,
+}
+
+struct I2pExit {
+    leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>,
+    endpoint: std::sync::OnceLock<Arc<LegI2p>>,
 }
 
 // The port the provider at the leg's tunnel forwards, for the one uTP
@@ -91,11 +104,25 @@ impl Forwarded {
 
 impl LegSockets {
     pub fn new(dialer: Arc<dyn Dialer>, kind: &LegKind) -> Self {
+        Self::on_stage(dialer, kind, None)
+    }
+
+    pub(super) fn on_stage(
+        dialer: Arc<dyn Dialer>,
+        kind: &LegKind,
+        stage: Option<Arc<Revocable>>,
+    ) -> Self {
+        let i2p = Arc::clone(&dialer).i2p().map(|leg| I2pExit {
+            leg,
+            endpoint: std::sync::OnceLock::new(),
+        });
         Self {
             dialer,
+            stage,
             source: kind.listen_ip(),
             tunnels: Arc::default(),
             forwarded: Arc::default(),
+            i2p,
         }
     }
 
@@ -250,7 +277,8 @@ impl Drop for PeerTunnel {
 struct Counted {
     read: BoxAsyncReadVectored,
     outcome: Arc<ConnectionOutcome>,
-    _rides: PeerTunnel,
+    // None for a link with no address, as an I2P one.
+    _rides: Option<PeerTunnel>,
 }
 
 impl AsyncRead for Counted {
@@ -323,6 +351,9 @@ impl LegSockets {
         }
         let Some(carrier) = self.carrier() else {
             return Box::pin(async move {
+                if self.stage.as_ref().is_some_and(|stage| stage.is_revoked()) {
+                    return Err(stopped_socket());
+                }
                 Ok(Arc::new(NoDatagrams::new(addr)) as Arc<dyn DatagramSocket>)
             });
         };
@@ -371,7 +402,9 @@ impl LegSockets {
                     })
                 }
             };
-            let carried = Carried::new(socket, addr, utp.is_some()).rebinding(rebind);
+            let mut carried = Carried::new(socket, addr, utp.is_some());
+            carried.stage = self.stage.clone();
+            let carried = carried.rebinding(rebind);
             Ok(Arc::new(match (hold, inbound) {
                 (Some(hold), Some(inbound)) if follows => {
                     carried.following(inbound, addr.ip(), slot.port.subscribe(), hold)
@@ -425,7 +458,7 @@ impl SocketFactory for LegSockets {
             let read = Counted {
                 read,
                 outcome: dialed.outcome,
-                _rides: rides,
+                _rides: Some(rides),
             };
             Ok((Box::new(read) as BoxAsyncReadVectored, write))
         })
@@ -478,10 +511,22 @@ impl SocketFactory for LegSockets {
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
         gateway_socket(&self.dialer, local)
     }
+
+    // The leg's I2P endpoint, when its exit is an I2P hop: one for the leg,
+    // however often it is asked for.
+    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
+        let exit = self.i2p.as_ref()?;
+        let endpoint = exit
+            .endpoint
+            .get_or_init(|| Arc::new(LegI2p::new(Arc::clone(&exit.leg))));
+        Some(Arc::clone(endpoint) as Arc<dyn weaver_torrent::network::I2pEndpoint>)
+    }
 }
 
 // A socket in the leg's tunnel, as the session's datagram socket.
 struct Carried {
+    // A tunnel can be replaced within the same stage. A revoked stage never returns.
+    stage: Option<Arc<Revocable>>,
     // The tunnel socket it sends and receives on now; None once stopped.
     socket: Arc<CarriedSocket>,
     // Where `socket` is bound.
@@ -828,6 +873,7 @@ impl Carried {
             .as_ref()
             .map(|sends| tokio::spawn(Arc::clone(sends).run(socket.subscribe())));
         Self {
+            stage: None,
             bind_addr: Arc::new(Mutex::new(bind_addr)),
             link_mtu,
             socket,
@@ -853,7 +899,7 @@ impl Carried {
         let placed = Arc::clone(&self.socket);
         let bind_addr = Arc::clone(&self.bind_addr);
         let link_mtu = self.link_mtu;
-        let keeper = tokio::spawn(async move {
+        let rebind = async move {
             let mut seen = placed.subscribe();
             loop {
                 let Some(current) = seen.borrow_and_update().clone() else {
@@ -929,6 +975,26 @@ impl Carried {
                         }
                     }
                 }
+            }
+        };
+        // A saved route change ends the read that drives WebRTC even
+        // when a bind in a replacement tunnel is still outstanding.
+        let stage = self.stage.clone();
+        let socket = Arc::clone(&self.socket);
+        let sends = self.sends.clone();
+        let keeper = tokio::spawn(async move {
+            let Some(stage) = stage else {
+                return rebind.await;
+            };
+            tokio::select! {
+                biased;
+                () = stage.cancelled() => {
+                    if let Some(sends) = sends {
+                        sends.stop(None);
+                    }
+                    socket.send_replace(None);
+                }
+                () = rebind => {}
             }
         });
         self.keeper = Mutex::new(Some(Abort(keeper)));
@@ -1134,11 +1200,15 @@ impl DatagramSocket for Carried {
             if let Some(mut sender) = self.send_handle() {
                 return std::future::poll_fn(|cx| sender.poll_send_to(cx, buf, target)).await;
             }
+            let revoked = || self.stage.as_ref().is_some_and(|stage| stage.is_revoked());
+            if revoked() {
+                return Err(stopped_socket());
+            }
             let socket = self.socket()?;
             match socket.send_to(buf, target).await {
                 // The tunnel stopped under the packet, which is lost with
                 // it. The socket carries on inside its replacement.
-                Err(_) if self.rebinds && socket.is_closed() => {}
+                Err(_) if self.rebinds && socket.is_closed() && !revoked() => {}
                 sent => sent?,
             }
             Ok(buf.len())
@@ -1187,6 +1257,7 @@ impl Carried {
     fn send_handle(&self) -> Option<CarriedSender> {
         self.sends.as_ref().map(|sends| CarriedSender {
             sends: Arc::clone(sends),
+            stage: self.stage.clone(),
             link_mtu: self.link_mtu,
             registration: Arc::new(()),
         })
@@ -1236,6 +1307,7 @@ impl Carried {
 
 struct CarriedSender {
     sends: Arc<CarriedSends>,
+    stage: Option<Arc<Revocable>>,
     link_mtu: Option<u16>,
     registration: Arc<()>,
 }
@@ -1270,32 +1342,35 @@ impl CarriedSender {
         let limit = self.link_mtu.map_or(65535 - headers, |mtu| {
             usize::from(mtu).saturating_sub(headers)
         });
-        let result = if pending.stopped {
-            Poll::Ready(Err(CarriedSends::error(&pending)))
-        } else if len > limit {
-            Poll::Ready(Err(weaver_torrent::network::message_size_error()))
-        } else if !pending.fits(pending.count, pending.bytes + len) {
-            // A waiter polled again keeps its place in line.
-            let at = queued.unwrap_or(pending.waiters.len());
-            pending.waiters.insert(
-                at,
-                CarriedWaiter {
-                    key: self.key(),
-                    len,
-                    waker: cx.waker().clone(),
-                },
-            );
-            Poll::Pending
-        } else {
-            pending.packets.push_back(CarriedPacket {
-                bytes: copy(),
-                target,
-                departure: departure(),
-            });
-            pending.count += 1;
-            pending.bytes += len;
-            Poll::Ready(Ok(len))
-        };
+        // A previously issued sender can be polled before the rebind
+        // task sees the revoked stage and closes the queue.
+        let result =
+            if pending.stopped || self.stage.as_ref().is_some_and(|stage| stage.is_revoked()) {
+                Poll::Ready(Err(CarriedSends::error(&pending)))
+            } else if len > limit {
+                Poll::Ready(Err(weaver_torrent::network::message_size_error()))
+            } else if !pending.fits(pending.count, pending.bytes + len) {
+                // A waiter polled again keeps its place in line.
+                let at = queued.unwrap_or(pending.waiters.len());
+                pending.waiters.insert(
+                    at,
+                    CarriedWaiter {
+                        key: self.key(),
+                        len,
+                        waker: cx.waker().clone(),
+                    },
+                );
+                Poll::Pending
+            } else {
+                pending.packets.push_back(CarriedPacket {
+                    bytes: copy(),
+                    target,
+                    departure: departure(),
+                });
+                pending.count += 1;
+                pending.bytes += len;
+                Poll::Ready(Ok(len))
+            };
         drop(pending);
         drop(previous);
         if result.is_ready() {
@@ -1490,7 +1565,7 @@ impl StreamListener for Arriving {
             let read = Counted {
                 read,
                 outcome: accepted.outcome,
-                _rides: rides,
+                _rides: Some(rides),
             };
             Ok((peer, Box::new(read) as BoxAsyncReadVectored, write))
         })
@@ -1563,7 +1638,7 @@ pub fn tracker_client(
     let base = {
         let kind = kind.clone();
         move || match &kind {
-            LegKind::Interface(name) => bound_to(reqwest::Client::builder(), name),
+            LegKind::Interface(name) => bound_to(plain_builder(&kind), name),
             kind => Ok(plain_builder(kind)),
         }
     };
@@ -1584,6 +1659,8 @@ pub type SeedBridge = Arc<dyn Fn() -> Result<PathBridge, String> + Send + Sync>;
 // held to no device.
 fn plain_builder(kind: &LegKind) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = crate::proxies::android_tls::configure(builder);
     match kind {
         LegKind::SourceAddress(address) => builder.local_address(*address),
         _ => builder,

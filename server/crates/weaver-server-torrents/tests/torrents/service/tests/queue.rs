@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::settings::TorrentLimit;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::queries::TorrentsQueries;
 
@@ -61,6 +62,70 @@ async fn the_queue_orders_torrents_and_jobs_by_when_they_were_added() {
     );
     assert_eq!(finished.0.protocol, Protocol::Torrent);
     assert_eq!(finished.1, 1);
+}
+
+// A torrent's attributes go with its job in the queue, and with a view that
+// asks for them; a list or a view that does not ask carries none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrents_attributes_go_only_where_they_are_asked_for() {
+    use crate::torrents::service::listing::{Pick, Shown, Window};
+    let rig = rig(set_clock());
+    let queue = queue();
+    let state = queue.state().clone();
+    rig.service.publish_to(queue);
+    rig.service.open().await.unwrap();
+    let attributes = vec![
+        ("tier".to_owned(), "1".to_owned()),
+        ("drone".to_owned(), "x".to_owned()),
+        ("tier".to_owned(), "2".to_owned()),
+    ];
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            metadata: attributes.clone(),
+            ..request(AddSource::Metainfo(plain("set", 1)))
+        })
+        .await
+        .unwrap();
+
+    let first = state.get_job(job_id).unwrap().metadata;
+    assert_eq!(*first, *attributes);
+    // Published again from a list of every torrent, it keeps them, and the
+    // job holds the very list the first publish gave it: a publish copies a
+    // pointer, not the attributes.
+    rig.service.publish().await;
+    let again = state.get_job(job_id).unwrap().metadata;
+    assert_eq!(*again, *attributes);
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let view = rig.service.torrent(job_id).await.unwrap().metadata;
+    assert_eq!(*view, *attributes);
+    assert!(std::sync::Arc::ptr_eq(&first, &view));
+    let bare = rig
+        .service
+        .torrent_shown(job_id, Shown::BARE)
+        .await
+        .unwrap();
+    assert!(bare.metadata.is_empty());
+    let listed = rig
+        .service
+        .picked(Pick::default(), Window::Every, Shown::LISTED)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].metadata.is_empty());
+    let asked = rig
+        .service
+        .picked(
+            Pick::default(),
+            Window::Every,
+            Shown {
+                attributes: true,
+                ..Shown::LISTED
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(*asked[0].metadata, *attributes);
 }
 
 // Each queue action by job id reaches the torrent through the queue's handle.
@@ -251,9 +316,10 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         trackers: Vec::new(),
         file_have: Vec::new(),
-        metadata: Vec::new(),
+        metadata: Default::default(),
         tags: Vec::new(),
         clock: Default::default(),
         seeding_override: None,
@@ -294,6 +360,8 @@ async fn pause_resume_and_force_are_kept() {
         .add_opened(request(AddSource::Metainfo(plain("set", 1))))
         .await
         .unwrap();
+    // A torrent still checking what was saved of it says so, paused or not.
+    super::listing::settled(&rig.service, 1).await;
     rig.service.pause(job_id).await.unwrap();
     assert_eq!(
         rig.service.torrent(job_id).await.unwrap().state,
@@ -455,6 +523,12 @@ async fn the_global_pause_reaches_the_torrents() {
         scope,
         owner,
     };
+    // The paused torrent shows its resume data being checked until its
+    // engine has it in hand; once paused there it stays so.
+    view_once(&rig.service, kept, |view| {
+        (view.state, view.stated) == (TorrentState::Paused, None)
+    })
+    .await;
     for (holds, stopped) in [
         (vec![Hold::manual(HoldOwner::All)], (true, false)),
         (
@@ -527,6 +601,7 @@ async fn a_never_pause_rule_keeps_its_torrents_seeding_through_the_schedule() {
                 client: None,
                 torrent_route: false,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -682,8 +757,9 @@ async fn a_never_pause_rule_keeps_its_torrents_seeding_through_the_schedule() {
     assert_eq!(rig.service.torrent(kept).await.unwrap().tracker_rule, None);
 }
 
-// The download limit counts the torrents still downloading, and a change to
-// it applies when the settings are taken, not at the next tick.
+// The download limit counts the torrents still downloading, no limit runs
+// them all, and a change to it applies when the settings are taken, not at
+// the next tick.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_download_limit_counts_downloading_torrents_as_it_is_set() {
     let rig = rig(set_clock());
@@ -720,11 +796,14 @@ async fn the_download_limit_counts_downloading_torrents_as_it_is_set() {
         settings.torrent.max_active_downloads = max_active_downloads;
         rig.service.set_settings(settings)
     };
-    set(1).await;
+    let count = |n| TorrentLimit::Count(std::num::NonZeroU32::new(n).unwrap());
+    set(count(1)).await;
     assert_eq!(queued().await, [false, false, true, true]);
-    set(0).await;
-    assert_eq!(queued().await, [false, true, true, true]);
-    set(3).await;
+    set(TorrentLimit::Unlimited).await;
+    assert_eq!(queued().await, [false, false, false, false]);
+    set(count(1)).await;
+    assert_eq!(queued().await, [false, false, true, true]);
+    set(count(3)).await;
     assert_eq!(queued().await, [false, false, false, false]);
 }
 
@@ -765,7 +844,8 @@ async fn the_download_queue_keeps_its_order_and_moves_as_qbittorrent_does() {
         .record
         .completed_at_ms = Some(EPOCH_MS);
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
 
     let queued = || async {
@@ -864,7 +944,8 @@ async fn an_add_reads_no_other_torrent() {
     // Not opened: no job mail is heard and nothing settles, so only what
     // the test does publishes.
     let mut settings = rig.service.settings();
-    settings.torrent.max_active_downloads = 1;
+    settings.torrent.max_active_downloads =
+        crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
     rig.service.set_settings(settings).await;
     let add = |seed: u8| {
         let service = rig.service.clone();
@@ -929,7 +1010,8 @@ impl OneSlot {
         rig.routes.set_down(Some("down"));
         rig.service.publish_to(queue());
         let mut settings = rig.service.settings();
-        settings.torrent.max_active_downloads = 1;
+        settings.torrent.max_active_downloads =
+            crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
         rig.service.set_settings(settings).await;
         Self { rig }
     }

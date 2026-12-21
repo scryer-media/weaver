@@ -416,4 +416,35 @@ mod tests {
         super::pread_exact_vectored(&file, 50_000, &mut none).unwrap();
         super::pread_exact_vectored(&file, 77, &mut []).unwrap();
     }
+
+    // Reads that end past 2 GiB, where a 32-bit off_t runs out, and that
+    // start past 4 GiB, read the bytes there: on a 32-bit target they take
+    // the one-buffer-at-a-time path. Unix only for the sparse hole, as the
+    // write tests above.
+    #[cfg(unix)]
+    #[test]
+    fn pread_exact_vectored_reads_past_2gib_and_4gib() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("f");
+        let file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let bytes: Vec<u8> = (0..20_000u32)
+            .map(|i| (i * 13 + i / 7).to_le_bytes()[0])
+            .collect();
+        for at in [(1u64 << 31) - 5_000, (1u64 << 32) + 777] {
+            file.pwrite_all(at, &bytes).unwrap();
+            let (mut a, mut b) = (vec![0; 6_000], vec![0; 14_000]);
+            let mut bufs: Vec<&mut [u8]> = vec![&mut a, &mut b];
+            super::pread_exact_vectored(&file, at, &mut bufs).unwrap();
+            assert_eq!(a, bytes[..6_000], "at {at}");
+            assert_eq!(b, bytes[6_000..], "at {at}");
+            let mut one = vec![0; 100];
+            file.pread_exact(at + 19_900, &mut one).unwrap();
+            assert_eq!(one, bytes[19_900..], "at {at}");
+        }
+    }
 }

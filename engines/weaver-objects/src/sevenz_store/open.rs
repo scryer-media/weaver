@@ -122,6 +122,7 @@ impl SevenZipStore {
             match parsed {
                 header::Parsed::Missing(range) => return self.want_header(range),
                 header::Parsed::Unverified => return,
+                header::Parsed::Refused(why) => return self.give_up(Emit::Refuse(why), out),
                 header::Parsed::Locked | header::Parsed::Broken => {
                     self.candidates[index].header_wrong = true;
                 }

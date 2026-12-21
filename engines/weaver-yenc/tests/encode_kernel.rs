@@ -307,3 +307,94 @@ fn hand_checked_rules() {
     // A column at or past the line size breaks first.
     assert_eq!(enc(4, 9, &[a], true), ("\r\nA".to_string(), 1));
 }
+
+// One forced-tier call at a source and destination alignment.
+fn encode_aligned(
+    tier: EncoderTier,
+    line_size: usize,
+    column: usize,
+    src: &[u8],
+    src_align: usize,
+    dst_align: usize,
+    is_end: bool,
+) -> (Vec<u8>, usize) {
+    let mut src_buf = vec![0u8; src.len() + 16];
+    src_buf[src_align..src_align + src.len()].copy_from_slice(src);
+    let input = &src_buf[src_align..src_align + src.len()];
+    let budget = encode_max_len(src.len(), line_size);
+    let mut out = vec![MaybeUninit::<u8>::uninit(); budget + 16];
+    let mut col = column;
+    let n = encode_body_with_tier(
+        tier,
+        line_size,
+        &mut col,
+        input,
+        &mut out[dst_align..dst_align + budget],
+        is_end,
+    )
+    .unwrap_or_else(|err| panic!("{tier}: {err}"));
+    // SAFETY: the encoder initialised the first `n` bytes after `dst_align`.
+    let bytes = out[dst_align..dst_align + n]
+        .iter()
+        .map(|b| unsafe { b.assume_init() })
+        .collect();
+    (bytes, col)
+}
+
+// Every tier against scalar at every length from 0 through well past two
+// blocks beyond the main loop's entry, at every source and destination
+// alignment 0..15, over every generator.
+#[test]
+fn tiers_match_scalar_at_every_length_and_alignment() {
+    const MAX_LEN: usize = 260;
+    let tiers: Vec<_> = EncoderTier::available()
+        .into_iter()
+        .filter(|tier| *tier != EncoderTier::Scalar)
+        .collect();
+    for tier in tiers {
+        for (d, dist) in DISTS.into_iter().enumerate() {
+            let source = gen_input(0xa119 + d as u64, MAX_LEN, dist);
+            for line_size in [64usize, 65, 128] {
+                for len in 0..=MAX_LEN {
+                    for src_align in 0..16 {
+                        let dst_align = (src_align * 5 + len) % 16;
+                        let column = [0, 1, line_size - 1, 37][(len + src_align) % 4];
+                        let is_end = (len + src_align) % 3 == 0;
+                        let src = &source[..len];
+                        let got = encode_aligned(
+                            tier, line_size, column, src, src_align, dst_align, is_end,
+                        );
+                        let want = encode_aligned(
+                            EncoderTier::Scalar,
+                            line_size,
+                            column,
+                            src,
+                            0,
+                            0,
+                            is_end,
+                        );
+                        assert_eq!(
+                            got, want,
+                            "{tier} {dist:?} line {line_size} column {column} len {len} src_align {src_align} dst_align {dst_align} end {is_end}"
+                        );
+                    }
+                }
+                for len in [66usize, 67, 68, 98, 99, 100, 131, 132, 196, 259] {
+                    for src_align in 0..16 {
+                        for dst_align in 0..16 {
+                            let src = &source[..len];
+                            let got =
+                                encode_aligned(tier, line_size, 0, src, src_align, dst_align, true);
+                            let want =
+                                encode_aligned(EncoderTier::Scalar, line_size, 0, src, 0, 0, true);
+                            assert_eq!(
+                                got, want,
+                                "{tier} {dist:?} line {line_size} len {len} src_align {src_align} dst_align {dst_align}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

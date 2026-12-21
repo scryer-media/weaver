@@ -131,6 +131,7 @@ fn config(complete_dir: &std::path::Path) -> SharedConfig {
     Arc::new(RwLock::new(Config {
         upload_cap: None,
         seeding: None,
+        posting: Default::default(),
         torrent: TorrentConfig {
             enabled: true,
             ..TorrentConfig::default()
@@ -214,7 +215,7 @@ async fn rig_on(
     } else {
         None
     };
-    rig_around(dir, db, torrents, security, handle, api)
+    rig_around(dir, db, torrents, None, security, handle, api)
 }
 
 // A torrent client over `db`, its files under `dir`, not yet started.
@@ -249,6 +250,7 @@ fn rig_around(
     dir: tempfile::TempDir,
     db: Database,
     torrents: Option<TorrentService>,
+    torrent_create: Option<TorrentCreateService>,
     security: RuntimeSecurityConfig,
     handle: SchedulerHandle,
     api: Api,
@@ -277,6 +279,7 @@ fn rig_around(
         security,
         WatchFolderService::new(db.clone(), handle.clone(), config.clone()),
         torrents,
+        torrent_create,
         RssService::new(handle, config.clone(), db.clone()),
         api,
         None,
@@ -312,6 +315,7 @@ async fn rig_loading(before: Rig) -> (Rig, TorrentService) {
         _dir,
         db,
         Some(torrents.clone()),
+        None,
         RuntimeSecurityConfig::default(),
         handle,
         Api::LATEST,
@@ -570,9 +574,10 @@ fn view(state: TorrentState) -> TorrentView {
         files: Vec::new(),
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
         file_have: Vec::new(),
         trackers: Vec::new(),
-        metadata: Vec::new(),
+        metadata: Default::default(),
         tags: Vec::new(),
         clock: Default::default(),
     }
@@ -1796,6 +1801,7 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
                 client: None,
                 torrent_route: true,
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: None,
@@ -3097,16 +3103,38 @@ async fn a_control_key_moves_only_under_the_save_folders() {
 }
 
 #[tokio::test]
+async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
+    let rig = rig().await;
+    with_control_key(&rig);
+    let form = format!(
+        "json={}",
+        url_encode(r#"{"webtorrent_stun_server":"relay.example:3478"}"#)
+    );
+    let reply = rig
+        .post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    for key in [READER, CONTROLLER, ADMIN] {
+        let reply = rig
+            .send(
+                Request::get("/api/v2/app/preferences")
+                    .header("x-api-key", key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(reply.json()["webtorrent_stun_server"], "relay.example:3478");
+    }
+}
+
+#[tokio::test]
 async fn preferences_read_and_apply_the_mapped_keys() {
     let rig = rig().await;
     let before = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(before["temp_path_enabled"], false);
     assert_eq!(before["dl_limit"], 0);
     assert_eq!(before["encryption"], 0);
-    assert_eq!(
-        before["max_active_downloads"],
-        TorrentConfig::default().max_active_downloads
-    );
+    assert_eq!(before["max_active_downloads"], 20);
     assert_eq!(
         before["max_connec_per_torrent"],
         TorrentConfig::default().max_peers_total
@@ -3120,6 +3148,11 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         before["dht_bootstrap_nodes"],
         "dht.transmissionbt.com:6881,dht.libtorrent.org:25401"
     );
+    assert_eq!(
+        before["webtorrent_stun_server"],
+        "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+    );
+    assert!(before.get("webrtc").is_none());
     assert_eq!(before["ip_filter_enabled"], false);
     assert_eq!(before["ip_filter_path"], "");
     assert_eq!(before["stop_tracker_timeout"], 5);
@@ -3141,7 +3174,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(after["max_active_downloads"], 7);
     assert_eq!(after["listen_port"], before["listen_port"]);
 
-    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
+    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
     assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
     let after = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(
@@ -3164,6 +3197,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     );
     assert_eq!(after["enable_multi_connections_from_same_ip"], true);
     assert_eq!(after["dht_bootstrap_nodes"], "router.example:6881");
+    assert_eq!(after["webtorrent_stun_server"], "stun.example:3478");
     assert_eq!(after["ip_filter_enabled"], true);
     assert_eq!(after["ip_filter_path"], "/var/lib/weaver/level1.p2p");
     let saved = rig.config.read().await.torrent.clone();
@@ -3213,25 +3247,45 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         assert_eq!(rig.config.read().await.torrent.transports, before);
     }
 
-    // qBittorrent's zero or less is no limit for connections and upload
+    // Zero or less is no limit for active downloads, connections and upload
     // slots, and a negative stop tracker timeout is none.
-    let json = r#"{"max_connec":-1,"max_uploads":0,"stop_tracker_timeout":-1}"#;
-    assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
-    let after = rig.get("/api/v2/app/preferences").await.json();
-    assert_eq!(after["max_connec"], -1);
-    assert_eq!(after["max_uploads"], -1);
-    assert_eq!(after["stop_tracker_timeout"], 0);
+    for downloads in [0, -1] {
+        rig.config.write().await.torrent.max_active_downloads =
+            TorrentLimit::Count(std::num::NonZeroU32::new(2).unwrap());
+        let json = format!(
+            r#"{{"max_active_downloads":{downloads},"max_connec":-1,"max_uploads":0,"stop_tracker_timeout":-1}}"#
+        );
+        assert_eq!(rig.set_preferences(&json).await, StatusCode::OK);
+        let after = rig.get("/api/v2/app/preferences").await.json();
+        assert_eq!(after["max_active_downloads"], -1);
+        assert_eq!(after["max_connec"], -1);
+        assert_eq!(after["max_uploads"], -1);
+        assert_eq!(after["stop_tracker_timeout"], 0);
+        let saved = rig.config.read().await.torrent.clone();
+        assert_eq!(saved.max_active_downloads, TorrentLimit::Unlimited);
+        assert_eq!(saved.connections_limit, TorrentLimit::Unlimited);
+        assert_eq!(saved.unchoke_slots_limit, TorrentLimit::Unlimited);
+    }
     let saved = rig.config.read().await.torrent.clone();
-    assert_eq!(saved.connections_limit, TorrentLimit::Unlimited);
-    assert_eq!(saved.unchoke_slots_limit, TorrentLimit::Unlimited);
+
+    for invalid in [
+        r#"{"webtorrent_stun_server":42}"#,
+        r#"{"webtorrent_stun_server":"stun://host:3478"}"#,
+    ] {
+        assert_eq!(rig.set_preferences(invalid).await, StatusCode::BAD_REQUEST);
+        assert_eq!(rig.config.read().await.torrent, saved);
+    }
+    assert_eq!(
+        rig.set_preferences(r#"{"webtorrent_stun_server":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert!(rig.config.read().await.torrent.stun_server.is_empty());
+    let saved = rig.config.read().await.torrent.clone();
 
     // Every other count is one at least, and a request with one that is not
     // takes nothing.
-    for key in [
-        "max_active_downloads",
-        "max_connec_per_torrent",
-        "connection_speed",
-    ] {
+    for key in ["max_connec_per_torrent", "connection_speed"] {
         for value in [0, -1] {
             let json = format!(r#"{{"{key}":{value},"dl_limit":4096,"max_uploads":3}}"#);
             assert_eq!(
@@ -3462,6 +3516,56 @@ async fn maindata_builds_only_the_rows_whose_view_moved() {
     assert_eq!(rows(), mark + 1);
     assert_eq!(moved["torrents"][&hash]["force_start"], true, "{moved}");
     assert!(moved["torrents"][&hash].get("name").is_none(), "{moved}");
+}
+
+// qBittorrent `SyncController` sends a torrent whose `super_seeding` changed
+// in the next incremental answer, with that key, and no other torrent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn maindata_sends_a_super_seeding_change_for_that_torrent_alone() {
+    let rig = rig().await;
+    for index in 0..3 {
+        rig.add_file(&metainfo(&format!("{index}.mkv"), 3000, false), &[])
+            .await;
+    }
+    let rows = || rig.context.inner.maindata_rows.load(Ordering::Relaxed);
+    let first = rig.get("/api/v2/sync/maindata").await.json();
+    assert_eq!(first["torrents"].as_object().unwrap().len(), 3);
+    // Polled until one finds no view moved.
+    let mut rid = first["rid"].as_u64().unwrap();
+    loop {
+        let mark = rows();
+        let poll = rig
+            .get(&format!("/api/v2/sync/maindata?rid={rid}"))
+            .await
+            .json();
+        rid = poll["rid"].as_u64().unwrap();
+        if rows() == mark {
+            break;
+        }
+    }
+
+    let hash = first["torrents"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, torrent)| torrent["name"] == "1.mkv")
+        .map(|(hash, _)| hash.clone())
+        .unwrap();
+    assert_eq!(first["torrents"][&hash]["super_seeding"], false);
+    let set = rig
+        .post(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=true"),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK);
+    let moved = rig
+        .get(&format!("/api/v2/sync/maindata?rid={rid}"))
+        .await
+        .json();
+    let torrents = moved["torrents"].as_object().unwrap();
+    assert_eq!(torrents.keys().collect::<Vec<_>>(), [&hash], "{moved}");
+    assert_eq!(torrents[&hash]["super_seeding"], true, "{moved}");
 }
 
 // A login session is a `sync/maindata` client of its own: its ids run apart
@@ -3941,6 +4045,44 @@ async fn cleared_share_limits_inherit_the_global_policy() {
     assert_eq!(rig.torrents().await[0]["ratio_limit"], -2);
 }
 
+// qBittorrent's `EnableSuperSeeding` share action is a torrent's own, read
+// back in qBittorrent's spelling; set as the global action, the preferences
+// read it as 2.
+#[tokio::test]
+async fn the_super_seed_share_action_is_set_and_read_back() {
+    let rig = rig().await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let set = rig
+        .post(
+            "/api/v2/torrents/setShareLimits",
+            &format!(
+                "hashes={hash}&ratioLimit=2&seedingTimeLimit=-2&inactiveSeedingTimeLimit=-2\
+                 &shareLimitAction=EnableSuperSeeding"
+            ),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    let view = torrents.torrents(None).await.remove(0);
+    assert_eq!(view.seeding_policy.action, SeedingAction::SuperSeed);
+    assert_eq!(view.seeding_levels.action, Level::Torrent);
+    assert_eq!(
+        rig.torrents().await[0]["share_limit_action"],
+        "EnableSuperSeeding"
+    );
+
+    rig.config.write().await.seeding = Some(
+        SeedingPolicy {
+            action: Leaf::Set(SeedingAction::SuperSeed),
+            ..SeedingPolicy::default()
+        }
+        .at_global(),
+    );
+    let preferences = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(preferences["max_ratio_act"], 2);
+}
+
 // Each limit is set alone and read back as the client reads it: 0 and any
 // negative number are no limit, which the list and the map read as 0 and
 // the properties as -1; a hash no torrent has reads -1.
@@ -4389,7 +4531,7 @@ fn a_peer_id_reads_as_its_first_eight_bytes() {
 fn a_listed_peer_shows_its_letters_connection_and_contribution() {
     let peer_id = IDENTITY.identity().peer_id;
     let peer = PeerInfo {
-        addr: "203.0.113.1:6881".parse().unwrap(),
+        addr: "203.0.113.1:6881".parse::<SocketAddr>().unwrap().into(),
         client: "Weaver 1.0".to_owned(),
         peer_id,
         connection: ConnectionKind::Utp,
@@ -4461,6 +4603,23 @@ fn a_listed_peer_shows_its_letters_connection_and_contribution() {
     assert_eq!(listed["flags"], "S E");
     assert_eq!(listed["connection"], "BT");
     assert_eq!(listed["contribution"], 0.0);
+
+    // A peer on I2P has no address: its destination is under `i2p_dest`,
+    // and `ip`, `port` and `host_name` are left out (qBittorrent
+    // `SyncController::torrentPeersAction`).
+    let on_i2p = PeerInfo {
+        addr: weaver_server_core::torrents::PeerAddress::I2p(
+            weaver_server_core::torrents::I2pHash([0; 32]),
+        ),
+        connection: ConnectionKind::I2p,
+        ..quiet
+    };
+    let listed = peer_json(&on_i2p, 1000);
+    let name = format!("{}.b32.i2p", "a".repeat(52));
+    assert_eq!(listed["i2p_dest"], name.as_str());
+    for absent in ["ip", "port", "host_name"] {
+        assert!(listed.get(absent).is_none(), "{absent}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4524,6 +4683,42 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
             .status,
         StatusCode::FORBIDDEN
     );
+}
+
+// A ban that would hold more addresses the operator banned on a torrent
+// than it may is refused as refused input is, 400 with the reason, before
+// anything is banned: on no torrent, and not in the session-wide list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_past_the_operators_bound_is_refused_whole() {
+    use weaver_server_core::torrents::saved_peers::MAX_OPERATOR_BANS;
+
+    let rig = rig().await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    rig.add_file(&metainfo("two.mkv", 3000, false), &[]).await;
+    let views = rig.context.views().await.ok().unwrap();
+    let jobs: Vec<_> = views.iter().map(|view| view.job_id).collect();
+    let ip = |n: usize| -> std::net::IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let held: Vec<std::net::IpAddr> = (0..MAX_OPERATOR_BANS).map(ip).collect();
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    torrents.ban_peers(jobs[0], &held).await.unwrap();
+
+    let refused = rig
+        .post("/api/v2/transfer/banPeers", "peers=192.0.2.1%3A6881")
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(
+        refused.body.contains(&MAX_OPERATOR_BANS.to_string()),
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        rig.db.torrent_peers(jobs[0]).unwrap().banned.len(),
+        MAX_OPERATOR_BANS
+    );
+    assert!(rig.db.torrent_peers(jobs[1]).unwrap().banned.is_empty());
+    assert!(rig.config.read().await.torrent.banned_ips.is_empty());
 }
 
 // A ban saved while `WEAVER_TORRENT_PORT` pins the listen port saves the
@@ -4750,6 +4945,34 @@ async fn file_levels_and_picking_toggles_are_set_and_reported() {
     )
     .await;
     assert_eq!(picking().await, (json!(false), json!(true)));
+
+    // qBittorrent `setSuperSeedingAction`: `value` sets it on each torrent
+    // named, and `super_seeding` reads it back.
+    let super_seeding = async || rig.torrents().await[0]["super_seeding"].clone();
+    assert_eq!(super_seeding().await, json!(false));
+    let set = rig
+        .post(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=true"),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::OK);
+    assert_eq!(super_seeding().await, json!(true));
+    let read = rig
+        .post_as(
+            "/api/v2/torrents/setSuperSeeding",
+            &format!("hashes={hash}&value=false"),
+            READER,
+        )
+        .await;
+    assert_eq!(read.status, StatusCode::FORBIDDEN);
+    assert_eq!(super_seeding().await, json!(true));
+    rig.post(
+        "/api/v2/torrents/setSuperSeeding",
+        &format!("hashes={hash}&value=false"),
+    )
+    .await;
+    assert_eq!(super_seeding().await, json!(false));
 }
 
 // A torrent whose every file is set to priority 0 has every piece it wants
@@ -5093,6 +5316,217 @@ async fn only_an_admin_exports_the_web_seeds_secrets() {
     let admin = export(ADMIN).await;
     assert_eq!(admin.status, StatusCode::OK);
     assert_eq!(admin.body.as_bytes(), added);
+}
+
+// A torrent's web seeds as `torrents/webseeds` lists them to `key`.
+async fn web_seeds_as(rig: &Rig, hash: &str, key: &str) -> Vec<String> {
+    let reply = rig
+        .send(
+            Request::get(format!("/api/v2/torrents/webseeds?hash={hash}"))
+                .header("x-api-key", key)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["url"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// Web seeds are listed, added, edited and removed by hash, as qBittorrent's
+// endpoints take them: `urls` split on `|` with the empty parts left out,
+// each URL percent-decoded and checked, the file's own seeds listed first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_seeds_are_listed_added_edited_and_removed() {
+    const OWN: &str = "https://own.invalid/files/";
+    let rig = rig().await;
+    let plain = metainfo("one.mkv", 3000, false);
+    let mut torrent = plain[..plain.len() - 1].to_vec();
+    bstr(&mut torrent, b"url-list");
+    bstr(&mut torrent, OWN.as_bytes());
+    torrent.push(b'e');
+    assert_eq!(rig.add_file(&torrent, &[]).await.status, StatusCode::OK);
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let listed = || web_seeds_as(&rig, &hash, ADMIN);
+    assert_eq!(listed().await, [OWN]);
+
+    let a = "http://a.invalid/one.mkv";
+    let b = "ftp://b.invalid/one.mkv";
+    let c = "https://c.invalid/one.mkv";
+    let post = |action: &str, form: String| {
+        let (rig, path) = (&rig, format!("/api/v2/torrents/{action}"));
+        async move { rig.post(&path, &form).await }
+    };
+    let added = post(
+        "addWebSeeds",
+        format!("hash={hash}&urls={}", url_encode(&format!("|{a}||{b}|"))),
+    )
+    .await;
+    assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
+    assert_eq!(listed().await, [OWN, a, b]);
+
+    // A part may be percent-encoded once more.
+    let again = post(
+        "addWebSeeds",
+        format!("hash={hash}&urls={}", url_encode(&url_encode(a))),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::NO_CONTENT);
+    assert_eq!(listed().await, [OWN, a, b]);
+
+    let scheme = post(
+        "addWebSeeds",
+        format!(
+            "hash={hash}&urls={}",
+            url_encode(&format!("{c}|udp://d.invalid:80"))
+        ),
+    )
+    .await;
+    assert_eq!(
+        (scheme.status, scheme.body.as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            "URL scheme must be one of [http, https, ftp]"
+        )
+    );
+    let invalid = post(
+        "addWebSeeds",
+        format!("hash={hash}&urls={}", url_encode("not a url")),
+    )
+    .await;
+    assert_eq!(
+        (invalid.status, invalid.body.as_str()),
+        (StatusCode::BAD_REQUEST, "\"not a url\" is not a valid URL")
+    );
+    // Nothing of a refused list is added.
+    assert_eq!(listed().await, [OWN, a, b]);
+
+    let edit = |orig: &str, new: &str| {
+        post(
+            "editWebSeed",
+            format!(
+                "hash={hash}&origUrl={}&newUrl={}",
+                url_encode(orig),
+                url_encode(new)
+            ),
+        )
+    };
+    let missing = edit(c, a).await;
+    assert_eq!(
+        (missing.status, missing.body.as_str()),
+        (
+            StatusCode::CONFLICT,
+            "\"https://c.invalid/one.mkv\" is not an existing URL"
+        )
+    );
+    // As qBittorrent's edit, a removal then an add: the new URL goes last.
+    let edited = edit(a, c).await;
+    assert_eq!(edited.status, StatusCode::NO_CONTENT, "{}", edited.body);
+    assert_eq!(listed().await, [OWN, b, c]);
+    let bad = edit(c, "gopher://e.invalid/").await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let bare = post(
+        "editWebSeed",
+        format!("hash={hash}&origUrl={}", url_encode(c)),
+    )
+    .await;
+    assert_eq!(bare.status, StatusCode::BAD_REQUEST);
+
+    let removed = post(
+        "removeWebSeeds",
+        format!("hash={hash}&urls={}", url_encode(&format!("{OWN}|{b}"))),
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    assert_eq!(listed().await, [c]);
+    let bad = post(
+        "removeWebSeeds",
+        format!("hash={hash}&urls={}", url_encode("ws://f.invalid/")),
+    )
+    .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+
+    let unknown = "0".repeat(40);
+    let not_found = rig
+        .get(&format!("/api/v2/torrents/webseeds?hash={unknown}"))
+        .await;
+    assert_eq!(not_found.status, StatusCode::NOT_FOUND);
+    for (action, form) in [
+        (
+            "addWebSeeds",
+            format!("hash={unknown}&urls={}", url_encode(a)),
+        ),
+        (
+            "removeWebSeeds",
+            format!("hash={unknown}&urls={}", url_encode(a)),
+        ),
+        (
+            "editWebSeed",
+            format!(
+                "hash={unknown}&origUrl={}&newUrl={}",
+                url_encode(a),
+                url_encode(c)
+            ),
+        ),
+    ] {
+        assert_eq!(
+            post(action, form).await.status,
+            StatusCode::NOT_FOUND,
+            "{action}"
+        );
+    }
+    for action in ["addWebSeeds", "removeWebSeeds"] {
+        let bare = post(action, format!("hash={hash}")).await;
+        assert_eq!(bare.status, StatusCode::BAD_REQUEST, "{action}");
+    }
+}
+
+// A web seed's user name, password, query and fragment are listed to an
+// Admin key only; a Control or Read key gets the URL without them, and a
+// seed with no URL to show is left out. A Read key changes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_admin_lists_a_web_seeds_secrets() {
+    const SECRET: &str = "https://user:pw5ecret@seed.invalid/files/?token=list5ecret#part";
+    let rig = rig().await;
+    with_control_key(&rig);
+    assert_eq!(
+        rig.add_file(&metainfo("one.mkv", 3000, false), &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let hash = rig.torrents().await[0]["hash"].as_str().unwrap().to_owned();
+    let added = rig
+        .post_as(
+            "/api/v2/torrents/addWebSeeds",
+            &format!("hash={hash}&urls={}", url_encode(SECRET)),
+            CONTROLLER,
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::NO_CONTENT, "{}", added.body);
+
+    assert_eq!(web_seeds_as(&rig, &hash, ADMIN).await, [SECRET]);
+    for key in [CONTROLLER, READER] {
+        assert_eq!(
+            web_seeds_as(&rig, &hash, key).await,
+            ["https://seed.invalid/files/"],
+            "{key}"
+        );
+    }
+    let refused = rig
+        .post_as(
+            "/api/v2/torrents/removeWebSeeds",
+            &format!("hash={hash}&urls={}", url_encode(SECRET)),
+            READER,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(web_seeds_as(&rig, &hash, ADMIN).await, [SECRET]);
 }
 
 // Bytes after the root dictionary, which the add ignored, do not stop a key
@@ -5934,6 +6368,7 @@ async fn torrents_info_filters_and_pages_as_the_whole_list() {
     assert_eq!(all[0]["name"], "00.mkv");
     assert_eq!(all[44]["name"], "44.mkv");
 }
+mod creator;
 mod rows;
 
 // Every action qBittorrent 5.3.0 takes only as a POST
@@ -6283,4 +6718,326 @@ async fn every_torrent_stopped_or_started_here_ends_a_timed_pause() {
             "{path}"
         );
     }
+}
+
+#[tokio::test]
+async fn preferences_and_bans_rollback_combined_preferences_on_failure() {
+    use weaver_server_core::persistence::sql_runtime::SqlRuntime;
+    let rig = rig().await;
+    let before = rig.db.load_config().unwrap();
+    let config = rig.config.read().await.clone();
+    let store = rig.db.datastore();
+    SqlRuntime::run_in_transaction(&store, "test.reject_share_limit", |tx| {
+        Box::pin(async move {
+            tx.execute(
+                "CREATE TRIGGER reject_share_limit BEFORE INSERT ON settings
+                 WHEN NEW.key LIKE 'seeding.%'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+                &[],
+            )
+            .await
+        })
+    })
+    .await
+    .unwrap();
+    let status = rig
+        .set_preferences(r#"{"webtorrent_stun_server":"","max_ratio":1.5,"dl_limit":6789}"#)
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let disk = rig.db.load_config().unwrap();
+    assert_eq!(disk.torrent, before.torrent);
+    assert_eq!(disk.bandwidth, before.bandwidth);
+    assert_eq!(disk.seeding, before.seeding);
+    let live = rig.config.read().await;
+    assert_eq!(live.torrent, config.torrent);
+    assert_eq!(live.bandwidth, config.bandwidth);
+    assert_eq!(live.seeding, config.seeding);
+}
+
+#[tokio::test]
+async fn preferences_and_bans_keep_config_readable_while_persisting() {
+    let rig = rig().await;
+    // Hold the same mutation guard GraphQL holds between its commit and publication.
+    let updating = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+        .lock()
+        .await;
+    let snapshot = rig.config.read().await;
+    let mut changed = snapshot.torrent.clone();
+    changed.webrtc = !changed.webrtc;
+    rig.db.save_torrent_config(&changed).unwrap();
+    let ips = ["192.0.2.10".parse().unwrap()];
+    let mut banning = std::pin::pin!(ban_session_wide(&rig.context, &ips));
+    std::future::poll_fn(|cx| {
+        assert!(banning.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(
+        rig.config.try_read().is_ok(),
+        "queued a write before saving"
+    );
+    drop(snapshot);
+    rig.config.write().await.torrent = changed.clone();
+    drop(updating);
+    banning.await.unwrap();
+    assert_eq!(
+        rig.set_preferences(r#"{"webtorrent_stun_server":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    let disk = rig.db.load_config().unwrap().torrent;
+    assert_eq!(disk.webrtc, changed.webrtc);
+    assert!(disk.banned_ips.contains(&ips[0].to_string()));
+    assert!(disk.stun_server.is_empty());
+    assert_eq!(rig.config.read().await.torrent.banned_ips, disk.banned_ips);
+}
+
+// The global share limits are written as qBittorrent's `setPreferences`
+// takes them and read back as written; a goal switched off, or negative, is
+// none, and an action past 3 is stop. Several keys land together or not at
+// all, and a key with no setting changes nothing. Only an admin key may
+// name them: a control key that names one is refused whole, rates included,
+// and keeps the rest of `setPreferences`.
+#[tokio::test]
+async fn preferences_write_the_global_share_limits() {
+    let (rig, _, _) = rig_with_a_control_key().await;
+    let read = |key: &'static str| {
+        let rig = &rig;
+        async move { rig.get("/api/v2/app/preferences").await.json()[key].clone() }
+    };
+    for (json, key, expected) in [
+        (r#"{"max_ratio":1.5}"#, "max_ratio", json!(1.5)),
+        (r#"{"max_ratio_enabled":true}"#, "max_ratio", json!(1.5)),
+        (
+            r#"{"max_ratio_enabled":false}"#,
+            "max_ratio_enabled",
+            json!(false),
+        ),
+        (r#"{"max_ratio":-3}"#, "max_ratio", json!(-1.0)),
+        (r#"{"max_ratio":0}"#, "max_ratio_enabled", json!(true)),
+        (r#"{"max_seeding_time":90}"#, "max_seeding_time", json!(90)),
+        (
+            r#"{"max_seeding_time_enabled":false}"#,
+            "max_seeding_time",
+            json!(-1),
+        ),
+        (
+            r#"{"max_seeding_time":-7}"#,
+            "max_seeding_time_enabled",
+            json!(false),
+        ),
+        (
+            r#"{"max_inactive_seeding_time":30}"#,
+            "max_inactive_seeding_time",
+            json!(30),
+        ),
+        (
+            r#"{"max_inactive_seeding_time_enabled":false}"#,
+            "max_inactive_seeding_time",
+            json!(-1),
+        ),
+        (
+            r#"{"share_limits_mode":"MatchAll"}"#,
+            "share_limits_mode",
+            json!("MatchAll"),
+        ),
+        (
+            r#"{"share_limits_mode":"Default"}"#,
+            "share_limits_mode",
+            json!("MatchAny"),
+        ),
+        (r#"{"max_ratio_act":1}"#, "max_ratio_act", json!(1)),
+        (r#"{"max_ratio_act":2}"#, "max_ratio_act", json!(2)),
+        (r#"{"max_ratio_act":3}"#, "max_ratio_act", json!(3)),
+        (r#"{"max_ratio_act":9}"#, "max_ratio_act", json!(0)),
+    ] {
+        assert_eq!(rig.set_preferences(json).await, StatusCode::OK, "{json}");
+        assert_eq!(read(key).await, expected, "{json}");
+    }
+    // Saved, and in force for torrents.
+    let saved = rig.config.read().await.seeding;
+    assert_eq!(rig.db.load_config().unwrap().seeding, saved);
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    assert_eq!(torrents.settings().seeding, saved);
+
+    // All of them at once.
+    let all = r#"{"max_ratio_enabled":true,"max_ratio":2.5,"max_seeding_time_enabled":true,"max_seeding_time":60,"max_inactive_seeding_time_enabled":true,"max_inactive_seeding_time":15,"share_limits_mode":"MatchAll","max_ratio_act":2}"#;
+    assert_eq!(rig.set_preferences(all).await, StatusCode::OK);
+    let written = rig.config.read().await.seeding.unwrap();
+    assert_eq!(
+        written,
+        SeedingPolicy {
+            ratio_goal: Leaf::Set(2.5),
+            seed_time_goal_minutes: Leaf::Set(60),
+            inactive_goal_minutes: Leaf::Set(15),
+            mode: Leaf::Set(SeedingGoalMode::All),
+            action: Leaf::Set(SeedingAction::SuperSeed),
+            ..written
+        }
+    );
+    assert_eq!(rig.db.load_config().unwrap().seeding, Some(written));
+
+    // A key with no setting here changes nothing.
+    assert_eq!(
+        rig.set_preferences(r#"{"max_active_uploads":3}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.config.read().await.seeding, Some(written));
+    assert_eq!(rig.db.load_config().unwrap().seeding, Some(written));
+
+    // One value not a number refuses the request: nothing of it is taken.
+    let bandwidth = rig.config.read().await.bandwidth;
+    assert_eq!(
+        rig.set_preferences(r#"{"max_ratio_act":0,"max_ratio":"lots","dl_limit":4096}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(rig.config.read().await.seeding, Some(written));
+    assert_eq!(rig.config.read().await.bandwidth, bandwidth);
+
+    let rates = rig.config.read().await.bandwidth;
+    for json in [
+        r#"{"max_ratio":9}"#,
+        r#"{"max_ratio_act":2,"dl_limit":8192}"#,
+        r#"{"share_limits_mode":"MatchAll","up_limit":8192}"#,
+        r#"{"max_inactive_seeding_time_enabled":true,"dl_limit":8192}"#,
+    ] {
+        let form = format!("json={}", url_encode(json));
+        for key in [READER, CONTROLLER] {
+            let refused = rig.post_as("/api/v2/app/setPreferences", &form, key).await;
+            assert_eq!(refused.status, StatusCode::FORBIDDEN, "{json}");
+        }
+        assert_eq!(rig.config.read().await.seeding, Some(written), "{json}");
+        assert_eq!(rig.config.read().await.bandwidth, rates, "{json}");
+        assert_eq!(
+            rig.db.load_config().unwrap().seeding,
+            Some(written),
+            "{json}"
+        );
+    }
+    let form = format!("json={}", url_encode(r#"{"dl_limit":8192}"#));
+    let taken = rig
+        .post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+        .await;
+    assert_eq!(taken.status, StatusCode::OK);
+    assert_eq!(read("dl_limit").await, json!(8192));
+    assert_eq!(rig.config.read().await.seeding, Some(written));
+}
+
+// qBittorrent's `encryption` reads 0 for allowed and preferred, 1 for
+// require and 2 for disabled; setting 0 keeps allowed or preferred and
+// sets allowed over the other two, and any other value is refused.
+#[tokio::test]
+async fn encryption_maps_to_qbittorrents_three_modes_both_ways() {
+    let rig = rig().await;
+    for (set, read) in [
+        (TorrentEncryption::Allowed, 0),
+        (TorrentEncryption::Preferred, 0),
+        (TorrentEncryption::Require, 1),
+        (TorrentEncryption::Disabled, 2),
+    ] {
+        rig.config.write().await.torrent.encryption = set;
+        let prefs = rig.get("/api/v2/app/preferences").await.json();
+        assert_eq!(prefs["encryption"], read, "{set:?}");
+    }
+
+    let changes = |mode: Value| {
+        let mut changes = Map::new();
+        changes.insert("encryption".to_owned(), mode);
+        changes
+    };
+    for (from, mode, to) in [
+        (TorrentEncryption::Allowed, 0, TorrentEncryption::Allowed),
+        (
+            TorrentEncryption::Preferred,
+            0,
+            TorrentEncryption::Preferred,
+        ),
+        (TorrentEncryption::Require, 0, TorrentEncryption::Allowed),
+        (TorrentEncryption::Disabled, 0, TorrentEncryption::Allowed),
+        (TorrentEncryption::Preferred, 1, TorrentEncryption::Require),
+        (TorrentEncryption::Preferred, 2, TorrentEncryption::Disabled),
+        (TorrentEncryption::Allowed, 1, TorrentEncryption::Require),
+        (TorrentEncryption::Allowed, 2, TorrentEncryption::Disabled),
+    ] {
+        let current = TorrentConfig {
+            encryption: from,
+            ..TorrentConfig::default()
+        };
+        let changed = torrent_preferences(&current, &changes(json!(mode))).unwrap();
+        assert_eq!(changed.encryption, to, "{from:?} set {mode}");
+    }
+    for refused in [json!(3), json!(-1), json!("0")] {
+        assert!(
+            torrent_preferences(&TorrentConfig::default(), &changes(refused.clone())).is_err(),
+            "{refused}"
+        );
+    }
+
+    // Through the route: 0 keeps preferred, 1 saves require, then 0 allowed.
+    rig.config.write().await.torrent.encryption = TorrentEncryption::Preferred;
+    assert_eq!(
+        rig.set_preferences(r#"{"encryption":0}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.encryption,
+        TorrentEncryption::Preferred
+    );
+    assert_eq!(
+        rig.set_preferences(r#"{"encryption":1}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.encryption,
+        TorrentEncryption::Require
+    );
+    assert_eq!(
+        rig.set_preferences(r#"{"encryption":0}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.encryption,
+        TorrentEncryption::Allowed
+    );
+}
+
+// A magnet link of exactly `bytes` bytes naming `hash`, padded with a key
+// its reader passes over.
+fn magnet_of_length(hash: &str, bytes: usize) -> String {
+    let head = format!("magnet:?xt=urn:btih:{hash}&dn=long&x.pad=");
+    format!("{head}{}", "a".repeat(bytes - head.len()))
+}
+
+// A magnet link past the submission text bound fails its add as invalid,
+// naming the bound, given as a url or as a file, never read as a file that
+// is no torrent; one at the bound is added.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_past_the_text_bound_fails_its_add() {
+    use weaver_server_core::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
+    let rig = rig().await;
+    let bound = SUBMISSION_TEXT_LIMIT_BYTES.to_string();
+    let over = magnet_of_length(&"bc".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES + 1);
+    let refused = rig
+        .post(
+            "/api/v2/torrents/add",
+            &format!("urls={}", url_encode(&over)),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(refused.body.contains(&bound), "{}", refused.body);
+    let refused = rig.add_file(over.as_bytes(), &[]).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(refused.body.contains(&bound), "{}", refused.body);
+    assert!(rig.torrents().await.is_empty());
+
+    let at = magnet_of_length(&"ab".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES);
+    let taken = rig
+        .post("/api/v2/torrents/add", &format!("urls={}", url_encode(&at)))
+        .await;
+    assert_eq!(taken.json()["success_count"], 1, "{}", taken.body);
+    let file = magnet_of_length(&"cd".repeat(20), SUBMISSION_TEXT_LIMIT_BYTES);
+    let taken = rig.add_file(file.as_bytes(), &[]).await;
+    assert_eq!(taken.json()["success_count"], 1, "{}", taken.body);
+    assert_eq!(rig.torrents().await.len(), 2);
 }

@@ -488,6 +488,7 @@ mod tests {
             plan: None,
             runtime: tokio::runtime::Handle::current(),
             server: 1,
+            direction: Default::default(),
             egress_controls: Arc::new(crate::transfer::ServerTransferRegistry::new()),
         }))
     }

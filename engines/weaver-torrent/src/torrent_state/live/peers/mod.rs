@@ -5,9 +5,11 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+use crate::peer_handle::Network;
+use crate::session::Networks;
 use std::{
     cmp::Reverse,
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     sync::{
         Arc,
@@ -27,7 +29,8 @@ use tracing::warn;
 
 use crate::{
     mse::Encryption,
-    peer_connection::WriterRequest,
+    peer_book::{BookEntry, Endpoint, I2pHash, PeerBook},
+    peer_connection::{DEFAULT_HANDSHAKE_TIMEOUT, WriterRequest},
     peer_protocol::{
         Message,
         extended::{ExtendedMessage, ut_pex::PEX_ENCRYPTION},
@@ -44,18 +47,23 @@ use self::{
     stats::{AggregatePeerStats, AggregatePeerStatsAtomic},
 };
 
+use self::bans::Bans;
+pub use self::bans::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, TooManyBans, operator_room};
+
 use super::smart_ban::{SentBlock, SmartBan};
 use crate::session_stats::incoming::{Already, Held};
 
 use super::peer::{
-    IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx, listen_address,
-    stats::atomic::PeerCountersAtomic,
+    ConnectionNo, IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx,
+    listen_address, stats::atomic::PeerCountersAtomic,
 };
 
 pub mod availability;
+mod bans;
 pub(crate) mod connect_order;
 pub(crate) mod holepunch;
 pub(crate) mod index;
+mod networks;
 pub mod stats;
 mod super_seed;
 
@@ -69,53 +77,6 @@ const PEERLIST_LOW_WATERMARK: usize = MAX_PEERLIST_SIZE * 95 / 100;
 // libtorrent `max_paused_peerlist_size`: the most peers a paused torrent's
 // peer list holds.
 pub(crate) const MAX_PAUSED_PEERLIST_SIZE: usize = 1000;
-
-// The most addresses the session keeps banned for bad data: about a
-// megabyte at most.
-pub(crate) const MAX_SESSION_BANS: usize = 16_384;
-
-/// The addresses a torrent of the session banned for sending bad data,
-/// banned on every torrent of the session for as long as it runs, and kept
-/// nowhere. One host is one address, so a ban covers every port, as each
-/// torrent's own ban does. Past [`MAX_SESSION_BANS`] the oldest is
-/// forgotten here; the torrent that banned it keeps its own ban.
-#[derive(Default)]
-pub(crate) struct SessionBans(RwLock<SessionBanList>);
-
-#[derive(Default)]
-struct SessionBanList {
-    banned: HashSet<IpAddr>,
-    // The order they were banned in, oldest first.
-    order: VecDeque<IpAddr>,
-}
-
-impl SessionBans {
-    /// Whether `ip` is banned.
-    pub(crate) fn contains(&self, ip: IpAddr) -> bool {
-        self.0.read().banned.contains(&ip)
-    }
-
-    /// Whether no address is banned.
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.read().banned.is_empty()
-    }
-
-    /// Bans `ip`; true when it was not banned before.
-    pub(crate) fn insert(&self, ip: IpAddr) -> bool {
-        let mut list = self.0.write();
-        if !list.banned.insert(ip) {
-            return false;
-        }
-        list.order.push_back(ip);
-        if list.order.len() > MAX_SESSION_BANS
-            && let Some(oldest) = list.order.pop_front()
-        {
-            list.banned.remove(&oldest);
-        }
-        true
-    }
-}
 
 /// Where a peer stands when the list must forget one; the lowest goes first
 /// (libtorrent `peer_list::is_erase_candidate`, then `compare_peer_erase`):
@@ -154,16 +115,20 @@ pub(crate) struct PeerStates {
 
     // Held while a peer joins, so the list never grows past MAX_PEERLIST_SIZE,
     // and while an address is banned, so no peer at it joins meanwhile.
+    // Held too while an entry moves to where its peer listens, which takes
+    // it out of `states` and puts it back: a reader that decides from the
+    // list takes it ([`Self::deciding`]), so it never sees a move half done.
+    // A reader that only shows the list does not.
     admission: Mutex<()>,
-    // The banned addresses: for sending bad data, or by the operator. One
-    // host is one address, as
-    // libtorrent's peer list keeps one peer per address
-    // (`allow_multiple_connections_per_ip` off): a ban covers every port.
-    // Taken last, after any other lock.
-    banned: RwLock<HashSet<IpAddr>>,
-    // The addresses the session bans for bad data sent to any of its
-    // torrents. Taken after `banned`.
-    session_bans: Arc<SessionBans>,
+    #[cfg(test)]
+    pub(crate) seams: MoveSeams,
+    // What was banned: for sending bad data, or by the operator. An
+    // operator's ban, and one for bad data made while peers at one address
+    // share one entry (`allow_multiple_connections_per_ip` off), covers the
+    // address; one for bad data made while they do not, the endpoint of
+    // the peer's entry, read as [`Ban::covers`] says. Taken last, after any
+    // other lock.
+    banned: RwLock<Bans>,
     // Wakes the connect loop when a connect candidate appears or may come due
     // sooner.
     candidates_changed: Notify,
@@ -174,7 +139,8 @@ pub(crate) struct PeerStates {
     #[cfg(test)]
     pub(crate) live_changed: Notify,
     // Held while a piece is handed to a peer to super-seed, so two peers
-    // are not handed one piece at once.
+    // are not handed one piece at once, and while super-seeding is turned
+    // on or off, so no piece is handed after it ends.
     super_seeding: Mutex<()>,
     // How many of `states` are web seeds, which are not on the peer list:
     // libtorrent keeps a web seed's peer in its `web_seed_t`, so it counts
@@ -222,11 +188,19 @@ pub(crate) struct PeerStates {
     // live state, so a handshake looks up one id, never the list. Taken
     // while an entry of `states` is held, never the other way.
     peer_ids: Mutex<HashMap<Id20, PeerHandle>>,
+    // The connections numbered so far ([`ConnectionNo`]).
+    connections_made: AtomicU64,
+    // Rings after a link to an I2P peer replaced the one it had
+    // ([`Self::replaced`]), so the replaced link's task ends at once.
+    links_replaced: Notify,
     // Bumped by every change that can alter what [`Self::pex_listed`]
     // returns: a peer going live or leaving it, and a live peer's listen
     // address or advertised PEX flags changing. Each bump comes while the
     // changed entry of `states` is held, or after the change.
     pex_version: AtomicU64,
+    // Wakes each connection's I2P PEX sender waiting for a second peer as
+    // `pex_version` moves on.
+    pub(crate) pex_moved: Notify,
     // The peers our PEX messages list, built at the version it holds, and
     // shared by every connection's message until the version moves on.
     // Never taken while an entry of `states` is held.
@@ -243,6 +217,27 @@ pub(crate) struct PeerStates {
     // What connect candidates are ordered by beyond the peers themselves;
     // see [`Self::connect_next`].
     connect_order: ConnectOrder,
+    // The torrent's row of the networks table: [`Self::admit`] takes no
+    // peer of a kind it does not hold. Moved only onto I2P (`networks.rs`).
+    networks: Mutex<Networks>,
+    // The session's book, which a hostless peer is held in while the list
+    // has it; None takes no hostless peer.
+    book: Option<Arc<PeerBook>>,
+    // The peers never connected to that the last saved list picked; see
+    // [`ResumePicks`].
+    resume_picks: ResumePicks,
+}
+
+/// Where a test holds a move of an entry, and learns that a reader waits
+/// for one.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MoveSeams {
+    /// Runs while a moving entry is out of the table, before it is back.
+    pub(crate) in_move: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Runs as a deciding reader finds the admission lock held, before it
+    /// waits for it.
+    pub(crate) reader_waits: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// The peers our PEX messages list, each where it listens, with what the
@@ -258,18 +253,20 @@ pub(crate) type PexListed = Arc<HashMap<SocketAddr, u8>>;
 #[derive(Debug, Default)]
 pub(crate) struct PeerList {
     peers: Vec<Peer>,
-    banned: HashSet<IpAddr>,
+    banned: Bans,
     smart_ban: SmartBan,
     // See [`Self::taking_trackers_alone`].
     untracked_owed: bool,
     // How many peers [`Self::taking_trackers_alone`] dropped; the run
     // founded on the list counts them.
     untracked_dropped: u32,
+    // See [`ResumePicks`]; they cross a pause with the list.
+    resume_picks: ResumePicks,
 }
 
 impl PeerList {
     /// The list a torrent is added with: a connect candidate at each of
-    /// `peers` not at a banned address, and `banned` banned (libtorrent
+    /// `peers` no ban covers by its endpoint, and `banned` banned (libtorrent
     /// `torrent::read_resume_data`, which adds each of `peers` with
     /// `peer_list::add_peer` and bans each of `banned_peers` with
     /// `peer_list::ban_peer`). Of `peers`, those in `found` a save had
@@ -279,14 +276,14 @@ impl PeerList {
     pub fn resumed(
         peers: impl IntoIterator<Item = SocketAddr>,
         found: &[SocketAddr],
-        banned: impl IntoIterator<Item = IpAddr>,
+        banned: impl IntoIterator<Item = Ban>,
     ) -> Self {
-        let banned: HashSet<IpAddr> = banned.into_iter().collect();
+        let banned: Bans = banned.into_iter().collect();
         let found: HashSet<SocketAddr> = found.iter().copied().collect();
         let mut seen = HashSet::new();
         let peers = peers
             .into_iter()
-            .filter(|addr| !banned.contains(&addr.ip()) && seen.insert(*addr))
+            .filter(|addr| !banned.covers(*addr, true) && seen.insert(*addr))
             .map(|addr| Peer::resumed(addr, found.contains(&addr)))
             .collect();
         Self {
@@ -298,37 +295,181 @@ impl PeerList {
 
     /// The peers and bans a restart is to begin with; see [`ResumePeers`].
     pub fn resume_peers(&self) -> ResumePeers {
-        let owed = self.untracked_owed;
         ResumePeers::of(
-            self.peers
-                .iter()
-                .filter_map(|peer| resume_entry(peer, owed)),
+            self.peers.iter().filter_map(resume_entry),
             &self.banned,
+            &mut self.resume_picks.0.lock(),
         )
     }
 
-    /// Bans `ip` on a list no run holds: a peer at it rejoins the next run
-    /// as no connect candidate, and is saved as its ban (libtorrent
-    /// `peer_list::ban_peer`).
+    /// The peers of `late`, a later list of the same torrent's peers, join
+    /// this one by address: a peer listed here takes in its later entry
+    /// ([`Peer::absorb`]) and, with no address to connect to yet, the one
+    /// the later entry learned; a peer new to the list joins it while it
+    /// holds fewer than [`MAX_PAUSED_PEERLIST_SIZE`]. The bans of `late`
+    /// join this list's, and a peer listed here that a ban made there
+    /// covers by its endpoint leaves; one a ban on either covers stays off.
+    /// A private torrent's list owes its untracked peers while either list
+    /// does.
+    pub(crate) fn join(&mut self, late: PeerList) {
+        let PeerList {
+            peers: late_peers,
+            banned: late_banned,
+            untracked_owed,
+            ..
+        } = late;
+        self.untracked_owed |= untracked_owed;
+        let newly_banned: Bans = late_banned
+            .into_iter()
+            .filter(|ban| self.banned.insert(*ban))
+            .collect();
+        if newly_banned != Bans::default() {
+            let smart_ban = &mut self.smart_ban;
+            self.peers.retain(|peer| {
+                let kept = !peer
+                    .addr
+                    .addr()
+                    .is_some_and(|addr| newly_banned.covers(addr, true));
+                if !kept {
+                    smart_ban.forget(peer.addr);
+                }
+                kept
+            });
+        }
+        let mut at: HashMap<PeerHandle, usize> = self
+            .peers
+            .iter()
+            .enumerate()
+            .map(|(i, peer)| (peer.addr, i))
+            .collect();
+        for peer in late_peers {
+            if peer
+                .addr
+                .addr()
+                .is_some_and(|addr| self.banned.covers(addr, true))
+            {
+                continue;
+            }
+            match at.get(&peer.addr) {
+                Some(&i) => {
+                    let listed = &mut self.peers[i];
+                    listed.absorb(&peer);
+                    if listed.outgoing_address.is_none() {
+                        listed.outgoing_address = peer.outgoing_address;
+                    }
+                }
+                None if self.peers.len() < MAX_PAUSED_PEERLIST_SIZE => {
+                    at.insert(peer.addr, self.peers.len());
+                    self.peers.push(peer);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// The peer listed at `from`, connected from there, said it listens at
+    /// `listen`: a save names it there, and a run founded on the list dials
+    /// it there, as [`PeerStates::listens_at`] gives a live entry its
+    /// address (libtorrent `peer_list::update_peer_port`). A peer not on the
+    /// list is not added.
+    pub(crate) fn listens_at(&mut self, from: SocketAddr, listen: SocketAddr) {
+        let from = PeerHandle::from(from);
+        if let Some(peer) = self.peers.iter_mut().find(|peer| peer.addr == from) {
+            peer.outgoing_address = Some(listen);
+        }
+    }
+
+    /// Bans `ip` for the operator on a list no run holds: a peer at it
+    /// rejoins the next run as no connect candidate, and is saved as its
+    /// ban (libtorrent `peer_list::ban_peer`).
     pub fn ban(&mut self, ip: IpAddr) {
-        self.banned.insert(ip);
+        self.banned.insert(Ban::Operator(ip));
+    }
+
+    /// Whether the operator may ban `ips` on the list too.
+    pub(crate) fn operator_room(&self, ips: &[IpAddr]) -> Result<(), TooManyBans> {
+        self.banned.operator_room(ips)
+    }
+
+    // Each peer that said it listens at another port of its address is
+    // listed there, taken in by a peer already listed there
+    // ([`Peer::absorb`]); see [`PeerStates::settle_where_it_listens`].
+    fn listed_where_they_listen(mut self) -> Self {
+        let (moving, staying): (Vec<Peer>, Vec<Peer>) = std::mem::take(&mut self.peers)
+            .into_iter()
+            .partition(|peer| peer.moves_to().is_some());
+        let mut at: HashMap<PeerHandle, usize> = staying
+            .iter()
+            .enumerate()
+            .map(|(i, peer)| (peer.addr, i))
+            .collect();
+        self.peers = staying;
+        for mut peer in moving {
+            let Some(to) = peer.moves_to() else {
+                continue;
+            };
+            self.smart_ban.moved(peer.addr, to);
+            match at.get(&to) {
+                Some(&i) => self.peers[i].absorb(&peer),
+                None => {
+                    peer.listed_at(to);
+                    at.insert(to, self.peers.len());
+                    self.peers.push(peer);
+                }
+            }
+        }
+        self
+    }
+
+    /// The peers at `opening`, a connection to each still opening, wait to
+    /// be dialled again as though that connection had closed `now`: the
+    /// torrent takes the connection once it opens rather than dialling a
+    /// second one (libtorrent keeps a half-open connection on its
+    /// `torrent_peer`, which is no connect candidate while it has one, and a
+    /// close starts its wait to reconnect).
+    pub(crate) fn opening(mut self, opening: &[PeerHandle], now: Instant) -> Self {
+        if !opening.is_empty() {
+            for peer in &mut self.peers {
+                if opening.contains(&peer.addr) {
+                    peer.opening_at(now);
+                }
+            }
+        }
+        self
+    }
+
+    /// The peers a tracker or the operator named.
+    pub(crate) fn tracker_or_operator_named(&self) -> std::collections::HashSet<PeerHandle> {
+        self.peers
+            .iter()
+            .filter(|peer| peer.tracker_or_operator_named())
+            .map(|peer| peer.addr)
+            .collect()
+    }
+
+    /// Whether the list holds no peer.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.peers.is_empty()
     }
 
     /// The list of a private torrent whose metadata a magnet's fetch found:
-    /// its peers that neither a tracker nor the operator named (the DHT's,
-    /// local discovery's, incoming ones) leave it once a tracker has
-    /// answered an announce of the torrent, at once when one already has,
-    /// else when the first does. Until then they stay, so a torrent whose
-    /// trackers never answer still downloads from them.
+    /// its peers that only the DHT, local discovery or peer exchange named
+    /// leave it once a tracker has answered an announce of the torrent, at
+    /// once when one already has, else when the first does. Until then they
+    /// stay, so a torrent whose trackers never answer still downloads from
+    /// them. A peer that connected to us stays, as libtorrent's
+    /// `torrent::attach_peer` takes a private torrent's incoming peers.
+    /// Once they have left, the list owes none.
     pub fn taking_trackers_alone(mut self, answered: bool) -> Self {
         if !answered {
             self.untracked_owed = true;
             return self;
         }
+        self.untracked_owed = false;
         let smart_ban = &mut self.smart_ban;
         let dropped = &mut self.untracked_dropped;
         self.peers.retain(|peer| {
-            let kept = peer.tracker_or_operator_named();
+            let kept = !peer.found_elsewhere();
             if !kept {
                 smart_ban.forget(peer.addr);
                 *dropped = dropped.saturating_add(1);
@@ -371,17 +512,26 @@ impl PeerList {
 // to fill the saved list up to this many.
 pub(crate) const RESUME_PEERS: usize = 100;
 
+// The peers never connected to that the last saved list picked, where we
+// connect to each, at most [`RESUME_PEERS`]. The next list keeps each one
+// still listed and still never connected to, and picks at random only to
+// fill the room left, so a list that did not change saves the same peers
+// and the saved value is not written again for a new draw. Weaver's own
+// saved state: no tracker or peer sees it.
+#[derive(Debug, Default)]
+struct ResumePicks(Mutex<Vec<SocketAddr>>);
+
 /// The peers and bans a restart begins with (libtorrent
 /// `add_torrent_params::peers` and `banned_peers`, which
 /// `torrent::write_resume_data` writes). The peers come back as the
-/// torrent's initial peers, the bans as its banned addresses
+/// torrent's initial peers, the bans as its bans
 /// (`AddTorrentOptions::initial_peers` and `banned_peers`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResumePeers {
     /// Where to connect to each peer, those we were connected to first.
     pub peers: Vec<SocketAddr>,
-    /// The banned addresses, in order.
-    pub banned: Vec<IpAddr>,
+    /// The bans, each as what it is, in order.
+    pub banned: Vec<Ban>,
     /// Of `peers`, those only the DHT, local discovery or peer exchange
     /// named, and, while the list owed its untracked peers
     /// ([`PeerList::taking_trackers_alone`]), every one no tracker or the
@@ -391,17 +541,20 @@ pub struct ResumePeers {
     pub found: Vec<SocketAddr>,
 }
 
-// What a saved list needs of a peer: its address, where we can connect to
-// it when we can, whether we were ever connected to it, and whether it was
-// found elsewhere (`Peer::found_elsewhere`), or, while the list `owed` its
-// untracked peers, whether it is one of them, as a restart is to owe it
-// again (`PeerList::owing_found`); or None when it is not to be
+// What a saved list needs of a peer: where it is listed, where we can
+// connect to it when we can, whether we were ever connected to it, and
+// whether it was found elsewhere (`Peer::found_elsewhere`), which a list
+// that `owed` its untracked peers owes again after a restart
+// (`PeerList::owing_found`); or None when it is not to be
 // saved: we cannot connect to it (not `connectable`), its last connection
 // failed (`failcount`), or it sent bad data (`trust_points` below zero).
 // None for a peer at no address, which is on no list.
-type ResumeEntry = (IpAddr, Option<(SocketAddr, bool, bool)>);
+type ResumeEntry = (SocketAddr, Option<(SocketAddr, bool, bool)>);
 
-fn resume_entry(peer: &Peer, owed: bool) -> Option<ResumeEntry> {
+fn resume_entry(peer: &Peer) -> Option<ResumeEntry> {
+    if !peer.addr.is_saved() {
+        return None;
+    }
     let failcount = peer.failcount();
     let saved = peer
         .outgoing_address
@@ -410,59 +563,90 @@ fn resume_entry(peer: &Peer, owed: bool) -> Option<ResumeEntry> {
             (
                 addr,
                 peer.ever_closed() || peer.connected_out().is_some(),
-                if owed {
-                    !peer.tracker_or_operator_named()
-                } else {
-                    peer.found_elsewhere()
-                },
+                peer.found_elsewhere(),
             )
         });
-    Some((peer.addr.ip()?, saved))
+    Some((peer.addr.addr()?, saved))
 }
 
 impl ResumePeers {
-    /// Bans `ip` on a saved list: its peers leave it, and its ban joins the
-    /// rest, in order (libtorrent `torrent::write_resume_data` saves a
-    /// peer at a banned address as its ban).
-    pub fn ban(&mut self, ip: IpAddr) {
-        self.peers.retain(|addr| addr.ip() != ip);
-        self.found.retain(|addr| addr.ip() != ip);
-        if let Err(at) = self.banned.binary_search(&ip) {
-            self.banned.insert(at, ip);
+    /// Bans `ban` on a saved list: the peers it covers by its endpoint
+    /// leave it, and it joins the rest as [`Bans`] holds them: an address
+    /// ban takes in the bans it covers, and past [`bans::MAX_OWN_BANS`] the
+    /// oldest the torrent made is forgotten (libtorrent
+    /// `torrent::write_resume_data` saves a banned peer as its ban).
+    pub fn ban(&mut self, ban: impl Into<Ban>) {
+        self.ban_all([ban.into()]);
+    }
+
+    /// Bans each of `bans` on a saved list, as [`ResumePeers::ban`] bans
+    /// one, the set built once.
+    pub fn ban_all(&mut self, bans: impl IntoIterator<Item = Ban>) {
+        let mut held: Bans = self.banned.iter().copied().collect();
+        let mut added = Bans::default();
+        let mut changed = false;
+        for ban in bans {
+            changed |= held.insert(ban);
+            added.insert(ban);
+        }
+        // The peers a ban given covers by its endpoint leave the list.
+        self.peers.retain(|addr| !added.covers(*addr, true));
+        self.found.retain(|addr| !added.covers(*addr, true));
+        if changed {
+            self.banned = held.held();
         }
     }
 
-    // libtorrent `torrent::write_resume_data`: a peer at a banned address is
-    // saved as its ban; every other peer to be saved that we were connected
-    // to is; and of those we never were, the first [`RESUME_PEERS`], at
-    // random, until that many are saved in all.
-    fn of(entries: impl Iterator<Item = ResumeEntry>, banned: &HashSet<IpAddr>) -> Self {
+    /// The peers the list saves at most: every peer its peer list holds
+    /// (libtorrent `max_peerlist_size`).
+    pub const MAX_PEERS: usize = MAX_PEERLIST_SIZE;
+
+    // libtorrent `torrent::write_resume_data`: a banned peer is saved as
+    // its ban; every other peer to be saved that we were connected to is;
+    // and of those we never were, until [`RESUME_PEERS`] are saved in all,
+    // those `picks` holds from the last list that are still to be saved
+    // and never connected to, then of the first [`RESUME_PEERS`] others,
+    // at random (libtorrent draws them all anew each time). `picks` is
+    // left holding this list's. A peer is banned when a ban covers where
+    // it is listed or where it listens by its endpoint, as the flag sits on
+    // its own entry ([`PeerStates::is_entry_banned`]).
+    fn of(
+        entries: impl Iterator<Item = ResumeEntry>,
+        banned: &Bans,
+        picks: &mut Vec<SocketAddr>,
+    ) -> Self {
+        let last: HashSet<SocketAddr> = picks.drain(..).collect();
         let mut saved = Vec::new();
+        let mut kept = Vec::new();
         let mut never = Vec::new();
-        for (ip, entry) in entries {
+        for (listed, entry) in entries {
             match entry {
-                _ if banned.contains(&ip) => {}
+                _ if banned.covers(listed, true) => {}
+                Some((addr, ..)) if banned.covers(addr, true) => {}
                 Some((addr, true, found)) => saved.push((addr, found)),
+                Some((addr, false, found)) if last.contains(&addr) => kept.push((addr, found)),
                 Some((addr, false, found)) if never.len() < RESUME_PEERS => {
                     never.push((addr, found));
                 }
                 Some(_) | None => {}
             }
         }
-        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut rand::rng());
         let room = RESUME_PEERS.saturating_sub(saved.len());
-        saved.extend(never.into_iter().take(room));
+        kept.truncate(room);
+        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut rand::rng());
+        let left = room - kept.len();
+        kept.extend(never.into_iter().take(left));
+        picks.extend(kept.iter().map(|(addr, _)| *addr));
+        saved.extend(kept);
         let found = saved
             .iter()
             .filter(|(_, found)| *found)
             .map(|(addr, _)| *addr)
             .collect();
         let peers = saved.into_iter().map(|(addr, _)| addr).collect();
-        let mut banned: Vec<IpAddr> = banned.iter().copied().collect();
-        banned.sort_unstable();
         Self {
             peers,
-            banned,
+            banned: banned.held(),
             found,
         }
     }
@@ -529,6 +713,103 @@ pub(crate) enum PeerIdClaim {
     Refused,
 }
 
+/// A connection the torrent took: the peer's counters, the connection's
+/// number, and the connection it replaced at the peer, open or opening,
+/// which is to be closed and cleared.
+#[derive(Debug)]
+pub(crate) struct Attached {
+    pub counters: Arc<PeerCountersAtomic>,
+    pub connection: ConnectionNo,
+    pub replaced: Option<PeerState>,
+}
+
+/// How a second link to an I2P peer settles against the one it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SecondLink {
+    /// The new link is closed; the one the peer has stays.
+    Refused,
+    /// The new link stays; the one the peer had is closed.
+    Replaces,
+}
+
+// How an incoming link to a peer that has one is taken.
+#[derive(Debug, Clone, Copy)]
+enum SecondLinks {
+    // Refused, whatever the network.
+    Refused,
+    // On I2P, settled as [`second_i2p_link`] says, with our destination's
+    // hash now, None while we have none.
+    Settled(Option<I2pHash>),
+    // No redial and no replacement by address. Peer ids settle duplicates.
+    DataChannel { ours: bool },
+}
+
+/// How long after it goes live a dial of ours to an I2P peer still settles
+/// against that peer's own ([`second_i2p_link`]): the time a link over I2P
+/// has to finish its handshake, within which one the peer opened before it
+/// took ours is handled or given up.
+pub(crate) fn i2p_dial_settles() -> std::time::Duration {
+    ConnectionKind::I2p
+        .capabilities()
+        .handshake_timeout(DEFAULT_HANDSHAKE_TIMEOUT)
+}
+
+/// The destinations a second link to an I2P peer is settled by: ours, and
+/// the peer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct I2pEnds {
+    pub ours: I2pHash,
+    pub theirs: I2pHash,
+}
+
+/// How a second link to an I2P peer settles against the link `held` the
+/// peer has: `settling` when the held one is a dial of ours being set up,
+/// or that went live less than [`i2p_dial_settles`] ago, `new_ours` when we
+/// made the new one, and `ends` the two destinations when we know our own.
+/// The one place this rule is decided.
+///
+/// A link in the same direction as the one held is refused. One in the
+/// other direction replaces the held link, but for an incoming link that
+/// meets our dial while it settles: that dial is kept, and the incoming
+/// link refused, when our destination's hash is the smaller of the two,
+/// its 32 bytes compared unsigned in order.
+///
+/// libtorrent (v2.0.15 src/peer_list.cpp:733-774, the same in v2.1.2
+/// src/peer_list.cpp:713-754, `peer_list::new_connection`) refuses a link
+/// in the same direction too. For the other direction its comment says the
+/// smaller address keeps its outgoing connection, but the code compares
+/// the new link's destination with the held link's, which are the same
+/// peer's (v2.0.15 :616, :747-751): the comparison never holds, and the
+/// held link always closes. When both sides dial at once, each closes its
+/// own dial as the other's arrives, and both links are lost.
+///
+/// Weaver breaks that tie by the two hashes, which both sides read alike,
+/// so the side with the smaller hash keeps its dial and the other takes it.
+/// The dial is kept for a time after it goes live too: the other side may
+/// have opened its link before it took ours and closed it since, and that
+/// link, handled late, would replace the one link left. A link older than
+/// that is replaced as libtorrent replaces it, so a peer that started again
+/// is taken back. Against a peer that runs libtorrent's code and has the
+/// smaller hash, both links can still be lost, and both sides dial again.
+pub(crate) fn second_i2p_link(
+    held: Held,
+    settling: bool,
+    new_ours: bool,
+    ends: Option<I2pEnds>,
+) -> SecondLink {
+    let held_ours = match held {
+        Held::Dialling | Held::Ours => true,
+        Held::Theirs => false,
+    };
+    if held_ours == new_ours {
+        return SecondLink::Refused;
+    }
+    match ends {
+        Some(ends) if held_ours && settling && ends.ours.0 < ends.theirs.0 => SecondLink::Refused,
+        _ => SecondLink::Replaces,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum IncomingRefused {
     AlreadyActive(Already),
@@ -536,13 +817,26 @@ pub(crate) enum IncomingRefused {
     Banned,
 }
 
-// The address a peer at `handle` in `state` counts at among the connected
-// addresses: it has a connection, open or opening, and is at an address
-// (a web seed is at none).
-fn connected_addr(handle: PeerHandle, state: &PeerState) -> Option<SocketAddr> {
-    handle
-        .addr()
-        .filter(|_| matches!(state, PeerState::Connecting(_) | PeerState::Live(_)))
+// The peer at `handle` in `state`, counted among the connected peers of the
+// list: it has a connection, open or opening, and is on the list (a web
+// seed is on none).
+fn connected_peer(handle: PeerHandle, state: &PeerState) -> Option<PeerHandle> {
+    Some(handle).filter(|handle| {
+        handle.is_listed() && matches!(state, PeerState::Connecting(_) | PeerState::Live(_))
+    })
+}
+
+// Where `peer`, listed at `addr`, said it listens, when that is another
+// port at its address: a peer that connected to us and told us its port.
+fn listens_elsewhere(addr: SocketAddr, peer: &Peer) -> Option<SocketAddr> {
+    peer.outgoing_address
+        .filter(|listen| *listen != addr && listen.ip() == addr.ip())
+}
+
+// The port `handle` connected from or is listed at; 0 for a peer with no
+// host of its own.
+fn port_of(handle: PeerHandle) -> u16 {
+    handle.addr().map_or(0, |addr| addr.port())
 }
 
 impl Drop for PeerStates {
@@ -554,6 +848,10 @@ impl Drop for PeerStates {
 }
 
 impl PeerStates {
+    pub(crate) fn has_peer_id(&self, peer: Id20) -> bool {
+        self.peer_ids.lock().contains_key(&peer)
+    }
+
     /// The list of a run, founded on the `list` the torrent was added with,
     /// a metadata fetch wrote into, or a pause left.
     pub fn founded_on(
@@ -574,8 +872,9 @@ impl PeerStates {
             availability: Availability::new(total_pieces),
             total_pieces,
             admission: Mutex::new(()),
+            #[cfg(test)]
+            seams: MoveSeams::default(),
             banned: RwLock::new(list.banned),
-            session_bans: Default::default(),
             candidates_changed: Notify::new(),
             went_live: Arc::new(Notify::new()),
             #[cfg(test)]
@@ -590,10 +889,16 @@ impl PeerStates {
             live: Default::default(),
             peer_ids: Default::default(),
             pex_version: AtomicU64::new(0),
+            pex_moved: Notify::new(),
+            connections_made: AtomicU64::new(0),
+            links_replaced: Notify::new(),
             pex_cache: Mutex::new(None),
             untracked_owed: AtomicBool::new(list.untracked_owed),
             untracked_leaving: Mutex::default(),
             connect_order,
+            networks: Mutex::new(Networks::PUBLIC),
+            book: None,
+            resume_picks: list.resume_picks,
         };
         for mut peer in list.peers {
             peer.rejoin(&peers);
@@ -611,16 +916,44 @@ impl PeerStates {
         self
     }
 
-    /// The list, ordering its connect candidates by `order`.
-    pub(crate) fn ordering_connects_by(mut self, order: ConnectOrder) -> Self {
-        self.connect_order = order;
+    /// The list of a torrent on `networks`: it takes no peer of a kind the
+    /// row does not hold, whoever names it.
+    pub(crate) fn on_networks(mut self, networks: Networks) -> Self {
+        *self.networks.get_mut() = networks;
+        // A paused list carried into the run keeps only the kinds the row
+        // holds.
+        let off: Vec<PeerHandle> = self
+            .states
+            .iter()
+            .map(|e| *e.key())
+            .filter(|handle| handle.network().is_some_and(|n| !networks.holds(n)))
+            .collect();
+        for handle in off {
+            if let Some((_, peer)) = self.states.remove(&handle) {
+                self.erased(handle, &peer);
+            }
+        }
         self
     }
 
-    /// The list, refusing the addresses `bans` holds as it refuses its own
-    /// banned ones.
-    pub fn sharing_session_bans(mut self, bans: Arc<SessionBans>) -> Self {
-        self.session_bans = bans;
+    /// The list, holding the hostless peers it takes in `book`.
+    pub(crate) fn in_book(mut self, book: Arc<PeerBook>) -> Self {
+        self.book = Some(book);
+        self
+    }
+
+    // A hold of `handle` in the book, for a hostless peer joining the list;
+    // None for a peer at an address, and for one the book does not name.
+    fn hold_in_book(&self, handle: PeerHandle) -> Option<BookEntry> {
+        if handle.addr().is_some() {
+            return None;
+        }
+        self.book.as_ref()?.hold(handle)
+    }
+
+    /// The list, ordering its connect candidates by `order`.
+    pub(crate) fn ordering_connects_by(mut self, order: ConnectOrder) -> Self {
+        self.connect_order = order;
         self
     }
 
@@ -636,6 +969,7 @@ impl PeerStates {
         // are finished, so every candidate is filed again in the walk the
         // change needs anyway. It flips when a download completes, or files
         // or streams are chosen anew: a handful of times a run.
+        let _deciding = self.deciding();
         self.index.lock().basis.finished = finished;
         for mut peer in self.states.iter_mut() {
             let peer = peer.value_mut();
@@ -669,6 +1003,24 @@ impl PeerStates {
         }
     }
 
+    /// Every connection closes as [`Self::close_all`] closes it, and the
+    /// list is taken as [`Self::idle_list`] takes it, each peer listed
+    /// where it said it listens while peers at one address share one entry,
+    /// as [`Self::settle_where_it_listens`] lists one whose connection
+    /// closed.
+    pub fn closed_list(&self, closed_at: Instant) -> PeerList {
+        self.close_all(closed_at);
+        let list = self.idle_list();
+        if self
+            .allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
+        {
+            list
+        } else {
+            list.listed_where_they_listen()
+        }
+    }
+
     /// The list as the next run takes it: the [`MAX_PAUSED_PEERLIST_SIZE`]
     /// peers on it that rank highest to keep, as they stand before their
     /// connections end, each without its connection; the banned addresses;
@@ -677,6 +1029,7 @@ impl PeerStates {
     /// the list during a run. Taking the list closes no connection; see
     /// [`Peer::idle`].
     pub fn idle_list(&self) -> PeerList {
+        let _deciding = self.deciding();
         let mut smart_ban = self.smart_ban.lock().clone();
         let leaving = self.untracked_leaving.lock().clone();
         let mut ranked = Vec::new();
@@ -698,6 +1051,7 @@ impl PeerStates {
             smart_ban,
             untracked_owed: self.untracked_owed.load(Ordering::Relaxed),
             untracked_dropped: 0,
+            resume_picks: ResumePicks(Mutex::new(self.resume_picks.0.lock().clone())),
         }
     }
 
@@ -710,7 +1064,7 @@ impl PeerStates {
         handle: PeerHandle,
         peer: &Peer,
     ) -> bool {
-        leaving.contains(&handle) && !peer.tracker_or_operator_named()
+        leaving.contains(&handle) && peer.found_elsewhere()
     }
 
     /// Whether the peers neither a tracker nor the operator named are still
@@ -720,8 +1074,10 @@ impl PeerStates {
     }
 
     /// A tracker answered an announce of the torrent: when
-    /// [`Self::owes_untracked`], every peer on the list that neither a
-    /// tracker nor the operator named leaves it, one with no connection at
+    /// [`Self::owes_untracked`], every peer on the list that only the DHT,
+    /// local discovery or peer exchange named leaves it (one that connected
+    /// to us stays, as libtorrent's `torrent::attach_peer` takes a private
+    /// torrent's incoming peers), one with no connection at
     /// once, one with a connection when its connection, asked to close, has
     /// closed ([`Self::untracked_closed`]). Runs once.
     pub fn drop_untracked(&self) {
@@ -732,7 +1088,7 @@ impl PeerStates {
         let named: Vec<PeerHandle> = self
             .states
             .iter()
-            .filter(|e| e.key().is_listed() && !e.value().tracker_or_operator_named())
+            .filter(|e| e.key().is_listed() && e.value().found_elsewhere())
             .map(|e| *e.key())
             .collect();
         for handle in named {
@@ -761,11 +1117,235 @@ impl PeerStates {
         }
         let _admission = self.admission.lock();
         if let Some((_, peer)) = self.states.remove_if(&handle, |_, peer| {
-            peer.connected_out().is_none() && !peer.tracker_or_operator_named()
+            peer.connected_out().is_none() && peer.found_elsewhere()
         }) {
             self.erased(handle, &peer);
             self.untracked_dropped(1);
         }
+    }
+
+    // The admission lock, for a reader that decides from the list: no move
+    // of an entry is half done while it is held.
+    fn deciding(&self) -> parking_lot::MutexGuard<'_, ()> {
+        #[cfg(test)]
+        {
+            let waits = self.seams.reader_waits.lock().clone();
+            if let Some(waits) = waits {
+                if let Some(held) = self.admission.try_lock() {
+                    return held;
+                }
+                waits();
+            }
+        }
+        self.admission.lock()
+    }
+
+    // A moving entry is out of the table: a test may hold the move here.
+    fn moving(&self) {
+        #[cfg(test)]
+        {
+            let seam = self.seams.in_move.lock().clone();
+            if let Some(seam) = seam {
+                seam();
+            }
+        }
+    }
+
+    // Where the peer listed elsewhere that listens at `listen` is listed,
+    // while peers at one address share one entry.
+    fn listed_listening_at(&self, listen: SocketAddr) -> Option<PeerHandle> {
+        if self
+            .allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        self.index.lock().listed_listening_at(listen)
+    }
+
+    /// Whether the list holds a peer at `addr`: listed there, or, while
+    /// peers at one address share one entry, listening there.
+    #[cfg(test)]
+    pub(crate) fn lists(&self, addr: SocketAddr) -> bool {
+        self.states.contains_key(&PeerHandle::from(addr))
+            || self.listed_listening_at(addr).is_some()
+    }
+
+    /// The connection `connection` to the peer at `handle` named the
+    /// peer's listen port ([`LivePeerState::told_listen_port`]).
+    pub(crate) fn told_listen_port(&self, handle: PeerHandle, connection: ConnectionNo) {
+        let news = self
+            .with_peer_mut(handle, "told listen port", |peer| {
+                if !peer.holds(connection) {
+                    return false;
+                }
+                peer.get_live_mut()
+                    .is_some_and(LivePeerState::told_listen_port)
+            })
+            .unwrap_or(false);
+        if news {
+            self.pex_changed();
+        }
+    }
+
+    /// The peer at `handle`, with no host of its own and connected, said it
+    /// accepts connections; see [`Peer::listens_at_its_handle`].
+    pub(crate) fn listens_at_its_handle(&self, handle: PeerHandle) {
+        self.with_peer_mut(handle, "listens at its handle", |peer| {
+            peer.listens_at_its_handle(self);
+        });
+    }
+
+    /// The peer at `handle`, connected, said it listens at `listen`
+    /// ([`Peer::listens_at`]). While peers at one address share one entry,
+    /// a peer listed at `listen` with no connection is this one: it joins
+    /// this entry ([`Peer::absorb`]) and leaves the list, what it sent
+    /// going with it (libtorrent `peer_list::update_peer_port` keeps one
+    /// entry per address). One being dialled stays, and the two connections
+    /// settle as [`Self::keeps_incoming`] says; the one that loses joins the
+    /// other once it has closed ([`Self::settle_where_it_listens`]).
+    ///
+    /// Returns the handle that left and the one that took it in, when one
+    /// did: the records of the blocks it sent name it there
+    /// ([`TorrentStateLive::peer_moved`](super::TorrentStateLive::peer_moved)).
+    pub(crate) fn listens_at(
+        &self,
+        handle: PeerHandle,
+        listen: SocketAddr,
+    ) -> Option<(PeerHandle, PeerHandle)> {
+        handle.dial_addr()?;
+        let connected = self.with_peer_mut(handle, "update outgoing addr", |peer| {
+            peer.listens_at(listen, self);
+            peer.connected_out().is_some()
+        });
+        let there = PeerHandle::from(listen);
+        // A peer naming a banned endpoint as where it listens: libtorrent
+        // erases the banned entry there and loses the ban
+        // (`peer_list::update_peer_port`); Weaver keeps it.
+        if connected != Some(true)
+            || there == handle
+            || self
+                .allow_multiple_connections_per_ip
+                .load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        let _admission = self.admission.lock();
+        self.join_connected(handle, there)
+    }
+
+    // The entry at `there`, with no connection, joins the connected one at
+    // `handle`, which listens there: what it sent goes with it, and it
+    // leaves the list ([`Peer::absorb`]). Returns the handle that left and
+    // the one that took it in. Called under the admission lock.
+    fn join_connected(
+        &self,
+        handle: PeerHandle,
+        there: PeerHandle,
+    ) -> Option<(PeerHandle, PeerHandle)> {
+        let (_, mut idle) = self
+            .states
+            .remove_if(&there, |_, peer| peer.connected_out().is_none())?;
+        self.unindex(there, &idle);
+        idle.set_indexed(Indexed::default());
+        self.untracked_leaving.lock().remove(&there);
+        self.smart_ban.lock().moved(there, handle);
+        self.moving();
+        let joined = self.with_peer_mut(handle, "absorb", |peer| {
+            peer.absorb(&idle);
+            peer.settle_idle(self);
+        });
+        if joined.is_some() {
+            self.count_out(there, idle.get_state());
+            Some((there, handle))
+        } else {
+            // The entry left the list meanwhile: the idle one stays.
+            self.smart_ban.lock().moved(handle, there);
+            idle.settle_idle(self);
+            self.states.insert(there, idle);
+            None
+        }
+    }
+
+    /// The peer at `handle`, its connection closed and settled, is listed
+    /// where it said it listens, when that is another port of its address
+    /// and peers at one address share one entry ([`Peer::moves_to`]): there
+    /// it is dialled, when we still want it, after the wait its close
+    /// started, its failures going with it (libtorrent
+    /// `peer_list::update_peer_port`, `is_connect_candidate`). What the list
+    /// files under the address moves too. A peer already listed there takes
+    /// it in ([`Peer::absorb`]). A peer listed where a connected one
+    /// listens, its own connection closed, joins that one: the two were
+    /// one peer reached both ways, and one connection was kept
+    /// ([`Self::listens_at`]). Every close of a peer on the list passes
+    /// here once it has settled.
+    ///
+    /// Returns the handle it left and the one it is listed at now, when it
+    /// moved: the records of the blocks it sent name it there
+    /// ([`TorrentStateLive::peer_moved`](super::TorrentStateLive::peer_moved)).
+    pub(crate) fn settle_where_it_listens(
+        &self,
+        handle: PeerHandle,
+    ) -> Option<(PeerHandle, PeerHandle)> {
+        if self
+            .allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
+        {
+            return None;
+        }
+        let _admission = self.deciding();
+        let mut to = None;
+        let Some((_, mut peer)) = self.states.remove_if(&handle, |_, peer| {
+            to = peer.moves_to();
+            to.is_some()
+        }) else {
+            return self.join_where_listened(handle);
+        };
+        let to = to?;
+        self.unindex(handle, &peer);
+        peer.set_indexed(Indexed::default());
+        self.smart_ban.lock().moved(handle, to);
+        let leaving = self.untracked_leaving.lock().remove(&handle);
+        self.moving();
+        let joined = self.with_peer_mut(to, "absorb", |there| {
+            there.absorb(&peer);
+            there.settle_idle(self);
+        });
+        if joined.is_some() {
+            self.count_out(handle, peer.get_state());
+        } else {
+            if leaving {
+                self.untracked_leaving.lock().insert(to);
+            }
+            peer.listed_at(to);
+            peer.settle_idle(self);
+            self.states.insert(to, peer);
+        }
+        self.candidates_changed.notify_one();
+        Some((handle, to))
+    }
+
+    // The entry at `handle`, its connection closed, joins the connected
+    // entry that listens at its address, if one does
+    // ([`Self::join_connected`]). Called under the admission lock.
+    fn join_where_listened(&self, handle: PeerHandle) -> Option<(PeerHandle, PeerHandle)> {
+        let live = self.listed_listening_at(handle.dial_addr()?)?;
+        if live == handle || !self.with_peer(live, |peer| peer.connected_out().is_some())? {
+            return None;
+        }
+        self.join_connected(live, handle)
+    }
+
+    /// The connection of the peer at `handle` closed at `closed_at`, in an
+    /// error when `failed`, while we are not finished
+    /// ([`Self::connection_closed`]), and the peer settles where it listens
+    /// ([`Self::settle_where_it_listens`]).
+    pub(crate) fn close(&self, handle: PeerHandle, closed_at: Instant, failed: bool) {
+        self.with_peer_mut(handle, "connection_closed", |peer| {
+            self.connection_closed(peer, closed_at, failed, false)
+        });
+        // A list with no pieces of its own: nothing else names the peer.
+        let _ = self.settle_where_it_listens(handle);
     }
 
     // `count` peers left the list as no tracker or the operator named them:
@@ -778,59 +1358,116 @@ impl PeerStates {
     }
 
     /// The peers and bans a restart is to begin with; see [`ResumePeers`].
-    /// A web seed is on no list, and is not saved.
+    /// Only a kind that is saved is (see
+    /// [`crate::peer_handle::Standing::saved`]): a web seed, on no list, is
+    /// not.
     pub fn resume_peers(&self) -> ResumePeers {
+        let _deciding = self.deciding();
         let leaving = self.untracked_leaving.lock().clone();
-        let owed = self.owes_untracked();
         let entries: Vec<_> = self
             .states
             .iter()
-            .filter(|e| {
-                e.key().is_listed() && !self.leaves_untracked(&leaving, *e.key(), e.value())
-            })
-            .filter_map(|e| resume_entry(e.value(), owed))
+            .filter(|e| e.key().is_saved() && !self.leaves_untracked(&leaving, *e.key(), e.value()))
+            .filter_map(|e| resume_entry(e.value()))
             .collect();
-        ResumePeers::of(entries.into_iter(), &self.banned.read())
+        ResumePeers::of(
+            entries.into_iter(),
+            &self.banned.read(),
+            &mut self.resume_picks.0.lock(),
+        )
     }
 
-    /// Whether peers at `ip` are banned: by this torrent, or by the session
-    /// for bad data sent to another.
-    pub fn is_banned(&self, ip: IpAddr) -> bool {
-        self.banned.read().contains(&ip) || self.session_bans.contains(ip)
+    // Whether peers at one address each have an entry, so that an endpoint
+    // ban is read by its endpoint (libtorrent reads
+    // `allow_multiple_connections_per_ip` at each `add_peer` and
+    // `new_connection`).
+    pub(crate) fn by_endpoint(&self) -> bool {
+        self.allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
     }
 
-    /// Bans `ip` for sending bad data: here, as [`Self::ban`] does, and on
-    /// every torrent of the session for as long as it runs. True when the
-    /// session had not banned it before.
-    pub fn ban_for_bad_data(&self, ip: IpAddr) -> bool {
-        self.ban(ip);
-        self.session_bans.insert(ip)
+    /// Whether this torrent banned the peer at `addr`: a ban of its
+    /// address, or of an endpoint, read as [`Ban::covers`] says by the
+    /// setting now.
+    pub fn is_banned(&self, addr: SocketAddr) -> bool {
+        self.banned.read().covers(addr, self.by_endpoint())
     }
 
-    /// The session banned `ip` for bad data another torrent was sent: every
-    /// peer at it here has its connection closed and is no connect
-    /// candidate, as [`Self::ban`] leaves it, while this torrent's own bans,
-    /// which a restart keeps, stay as they are.
-    pub fn close_session_banned(&self, ip: IpAddr) {
+    /// Whether this torrent banned every port of `ip`.
+    #[cfg(test)]
+    pub(crate) fn is_address_banned(&self, ip: IpAddr) -> bool {
+        self.banned.read().covers_address(ip)
+    }
+
+    /// Whether the entry at `handle`, which said it listens at `listen`,
+    /// is banned: a ban covers where it is listed or where it listens by
+    /// its endpoint, whatever the setting, as libtorrent's flag sits on the
+    /// one `torrent_peer`, whose port `peer_list::update_peer_port` moves to
+    /// where it listens, and `is_connect_candidate` reads that flag alone.
+    pub(crate) fn is_entry_banned(&self, handle: PeerHandle, listen: Option<SocketAddr>) -> bool {
+        let banned = self.banned.read();
+        handle
+            .addr()
+            .into_iter()
+            .chain(listen)
+            .any(|addr| banned.covers(addr, true))
+    }
+
+    /// The endpoint of the entry at `handle`: where it said it listens, at
+    /// its address, else where it is listed (libtorrent `torrent_peer::ip`,
+    /// whose port `peer_list::update_peer_port` moves to where it listens).
+    pub(crate) fn entry_endpoint(&self, handle: PeerHandle) -> Option<SocketAddr> {
+        let listed = handle.addr()?;
+        let listens = self
+            .with_peer(handle, |peer| peer.outgoing_address)
+            .flatten()
+            .filter(|listen| listen.ip() == listed.ip());
+        Some(listens.unwrap_or(listed))
+    }
+
+    /// Whether the operator may ban `ips` too.
+    pub(crate) fn operator_room(&self, ips: &[IpAddr]) -> Result<(), TooManyBans> {
+        self.banned.read().operator_room(ips)
+    }
+
+    /// Bans the entry at `handle` for the torrent's own reason (bad data, a
+    /// connection to ourselves): its endpoint while
+    /// `allow_multiple_connections_per_ip` is on, so peers at one address
+    /// each have their own entry, else its address, as libtorrent's flag
+    /// sits on that entry (`peer_list::ban_peer`). A handle at no address
+    /// bans nothing.
+    pub(crate) fn ban_entry(&self, handle: PeerHandle) {
+        let Some(ip) = handle.ip() else {
+            return;
+        };
+        // A ban made while the setting is off stays an address ban when it
+        // is turned on: libtorrent loses it there, Weaver keeps it.
+        let ban = match self.by_endpoint() {
+            true => self
+                .entry_endpoint(handle)
+                .map_or(Ban::Address(ip), Ban::Endpoint),
+            false => Ban::Address(ip),
+        };
+        self.ban(ban);
+    }
+
+    /// Bans `ban`: no peer it covers joins the list again, and every one
+    /// there now has its connection closed and is no connect candidate
+    /// (libtorrent `torrent::ban_peer`, `peer_list::ban_peer`). Past
+    /// [`bans::MAX_OWN_BANS`] bans of the torrent's own, the oldest is
+    /// forgotten.
+    pub fn ban(&self, ban: impl Into<Ban>) {
+        let ban = ban.into();
         let _admission = self.admission.lock();
-        for mut peer in self.states.iter_mut() {
-            if peer.key().ip() == Some(ip) {
-                peer.value_mut().ban(self);
-            }
-        }
-    }
-
-    /// Bans `ip`: no peer at it joins the list again, and every one there
-    /// now has its connection closed and is no connect candidate
-    /// (libtorrent `torrent::ban_peer`, `peer_list::ban_peer`).
-    pub fn ban(&self, ip: IpAddr) {
-        let _admission = self.admission.lock();
-        if !self.banned.write().insert(ip) {
+        if !self.banned.write().insert(ban) {
             return;
         }
-        warn!(%ip, "banning the peer's address");
+        warn!("banning the peer");
+        let ip = ban.ip();
         for mut peer in self.states.iter_mut() {
-            if peer.key().ip() == Some(ip) {
+            if peer.key().ip() == Some(ip)
+                && self.is_entry_banned(*peer.key(), peer.value().outgoing_address)
+            {
                 peer.value_mut().ban(self);
             }
         }
@@ -881,15 +1518,17 @@ impl PeerStates {
         self.stats.snapshot()
     }
 
-    /// `source` named `addr`: a known peer is named again, a new one joins
+    /// `source` named `peer`: a known peer is named again, a new one joins
     /// as a connect candidate (libtorrent `peer_list::add_peer`).
-    pub fn add_peer(&self, addr: SocketAddr, source: PeerSourceFlag) {
+    pub fn add_peer(&self, peer: impl Into<PeerHandle>, source: PeerSourceFlag) {
+        let peer = peer.into();
         self.admit(
-            addr,
+            peer,
             Displace::EraseCandidates,
             None,
-            |peer| peer.rediscovered(source, self),
-            || Some(Peer::new_with_outgoing_address(addr, source.into())),
+            true,
+            |known| known.rediscovered(source, self),
+            || Peer::named(peer, self.hold_in_book(peer), source.into()),
         );
         self.candidates_changed.notify_one();
     }
@@ -909,9 +1548,10 @@ impl PeerStates {
         let encrypted = flags & PEX_ENCRYPTION != 0;
         let skipped = std::cell::Cell::new(false);
         let admitted = self.admit(
-            addr,
+            addr.into(),
             Displace::EraseCandidates,
             None,
+            true,
             |peer| {
                 peer.rediscovered(PeerSourceFlag::Pex, self);
                 peer.pex_flags(flags, self);
@@ -945,9 +1585,11 @@ impl PeerStates {
     /// Whether the connection being made to the peer at `addr` tries the
     /// encrypted handshake; see [`Peer::encrypt_outgoing`]. Every connection
     /// to the peer asks here, whether it fetches metadata or pieces.
-    pub fn encrypt_outgoing(&self, addr: PeerHandle) -> bool {
-        self.with_peer_mut(addr, "encrypt_outgoing", |peer| peer.encrypt_outgoing())
-            .unwrap_or(false)
+    pub fn encrypt_outgoing(&self, addr: PeerHandle, untried: bool, plain_first: bool) -> bool {
+        self.with_peer_mut(addr, "encrypt_outgoing", |peer| {
+            peer.encrypt_outgoing(untried, plain_first)
+        })
+        .unwrap_or(untried)
     }
 
     /// A dial to the peer at `addr` tried uTP; see [`Peer::utp_dialed`].
@@ -968,61 +1610,253 @@ impl PeerStates {
     /// it no failure (libtorrent `peer_list::new_connection` leaves the
     /// failcount), and one we can connect back to joins as a connect
     /// candidate.
-    pub fn add_refused_incoming(&self, addr: SocketAddr, kind: ConnectionKind) {
+    pub fn add_refused_incoming(&self, addr: PeerHandle, kind: ConnectionKind) {
         self.admit(
             addr,
             Displace::EraseCandidates,
             None,
+            false,
             |peer| {
                 atomic_inc(&peer.stats.counters.incoming_connections);
                 peer.rediscovered(PeerSourceFlag::Incoming, self);
             },
             || {
-                listen_address(addr, kind).map(|listen| {
-                    let peer =
-                        Peer::new_with_outgoing_address(listen, PeerSourceFlag::Incoming.into());
-                    atomic_inc(&peer.stats.counters.incoming_connections);
-                    peer
-                })
+                addr.addr()
+                    .and_then(|addr| listen_address(addr, kind))
+                    .map(|listen| {
+                        let peer = Peer::new_with_outgoing_address(
+                            listen,
+                            PeerSourceFlag::Incoming.into(),
+                        );
+                        atomic_inc(&peer.stats.counters.incoming_connections);
+                        peer
+                    })
             },
         );
         self.candidates_changed.notify_one();
     }
 
     /// A peer connected to us, on our listen port `our_port`, and holds a
-    /// slot. Returns its counters.
+    /// slot. Returns its counters. A peer with a connection, open or
+    /// opening, refuses it.
     pub fn add_incoming(
         &self,
-        addr: SocketAddr,
+        addr: PeerHandle,
         peer_id: Id20,
         tx: PeerTx,
         kind: ConnectionKind,
         our_port: u16,
     ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
+        self.take_incoming(addr, peer_id, tx, kind, our_port, SecondLinks::Refused)
+            .map(|attached| attached.counters)
+    }
+
+    /// [`Self::add_incoming`] for the torrent's own connections, which
+    /// settles a duplicate I2P link as [`second_i2p_link`] says, with
+    /// `our_i2p` our destination's hash now, None while we have none. A
+    /// peer at an address keeps its one connection, and refuses this one.
+    pub(crate) fn attach_incoming(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        tx: PeerTx,
+        kind: ConnectionKind,
+        our_port: u16,
+        our_i2p: Option<I2pHash>,
+    ) -> Result<Attached, IncomingRefused> {
+        self.take_incoming(
+            addr,
+            peer_id,
+            tx,
+            kind,
+            our_port,
+            SecondLinks::Settled(our_i2p),
+        )
+    }
+
+    pub(crate) fn add_for_fetch(
+        &self,
+        checked: &crate::session::CheckedIncomingConnection,
+        tx: PeerTx,
+        our_port: u16,
+    ) -> Result<Arc<PeerCountersAtomic>, IncomingRefused> {
+        let id = checked.handshake.peer_id;
+        if checked.kind == ConnectionKind::Rtc {
+            self.attach_rtc(checked.peer, id, tx, !checked.opened_by_peer)
+                .map(|attached| attached.counters)
+        } else {
+            self.add_incoming(checked.peer, id, tx, checked.kind, our_port)
+        }
+    }
+
+    pub(crate) fn attach_rtc(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        tx: PeerTx,
+        ours: bool,
+    ) -> Result<Attached, IncomingRefused> {
+        self.take_incoming(
+            addr,
+            peer_id,
+            tx,
+            ConnectionKind::Rtc,
+            0,
+            SecondLinks::DataChannel { ours },
+        )
+    }
+
+    fn take_incoming(
+        &self,
+        addr: PeerHandle,
+        peer_id: Id20,
+        tx: PeerTx,
+        kind: ConnectionKind,
+        our_port: u16,
+        second_links: SecondLinks,
+    ) -> Result<Attached, IncomingRefused> {
+        let connection = self.next_connection();
+        let on_i2p =
+            addr.network() == Some(Network::I2p) && matches!(second_links, SecondLinks::Settled(_));
+        let ends = match second_links {
+            SecondLinks::Settled(Some(ours)) if on_i2p => self
+                .i2p_hash_of(addr)
+                .map(|theirs| I2pEnds { ours, theirs }),
+            SecondLinks::Settled(_) | SecondLinks::Refused | SecondLinks::DataChannel { .. } => {
+                None
+            }
+        };
         let admitted = self.admit(
             addr,
             Displace::AnyIdle,
             Some(our_port),
+            false,
             |peer| {
                 // The connection it has, read before the newcomer is tried.
                 let held = peer.held();
-                peer.incoming_connection(peer_id, tx.clone(), self, kind)
-                    .map(|()| peer.stats.counters.clone())
+                let settling = peer.dial_settling(i2p_dial_settles());
+                let counters = peer.stats.counters.clone();
+                if on_i2p
+                    && held.is_some_and(|held| {
+                        second_i2p_link(held, settling, false, ends) == SecondLink::Replaces
+                    })
+                {
+                    let replaced =
+                        peer.replace_with_incoming(peer_id, tx.clone(), kind, connection, self);
+                    return Ok(Attached {
+                        counters,
+                        connection,
+                        replaced: Some(replaced),
+                    });
+                }
+                peer.incoming_connection(peer_id, tx.clone(), self, kind, connection)
+                    .map(|()| {
+                        if let SecondLinks::DataChannel { ours } = second_links {
+                            peer.record_offer(ours);
+                        }
+                        Attached {
+                            counters,
+                            connection,
+                            replaced: None,
+                        }
+                    })
                     .map_err(|IncomingConnectionResult::AlreadyActive| {
-                        Already::new(held.unwrap_or(Held::Dialling), our_port, addr.port(), true)
+                        Already::new(
+                            held.unwrap_or(Held::Dialling),
+                            our_port,
+                            port_of(addr),
+                            true,
+                        )
                     })
             },
             || {
-                Some(Peer::new_live_for_incoming_connection(
+                let entry = self.hold_in_book(addr);
+                if addr.addr().is_none() && entry.is_none() {
+                    return None;
+                }
+                let mut peer = Peer::new_live_for_incoming_connection(
                     addr,
+                    entry,
                     peer_id,
                     tx.clone(),
                     kind,
-                ))
+                    connection,
+                );
+                if let SecondLinks::DataChannel { ours } = second_links {
+                    peer.record_offer(ours);
+                }
+                Some(peer)
             },
         );
+        self.settle_admitted(admitted, connection)
+    }
+
+    /// A connection we opened to `addr` for the torrent's metadata, handed
+    /// over to the torrent: the peer, on the list, is connecting over it,
+    /// and goes live as its handshake is taken. Refused when the peer is not
+    /// on the list, or is connecting or connected already; but a link to an
+    /// I2P destination that holds a link it made to us replaces that one,
+    /// as [`Self::attach_incoming`] settles it.
+    pub(crate) fn add_handed_outgoing(
+        &self,
+        addr: PeerHandle,
+        tx: PeerTx,
+    ) -> Result<Attached, IncomingRefused> {
+        let connection = self.next_connection();
+        let admitted = self.admit(
+            addr,
+            Displace::AnyIdle,
+            None,
+            false,
+            |peer| {
+                let held = peer.held();
+                let replaces = addr.network() == Some(Network::I2p)
+                    && held.is_some_and(|held| {
+                        second_i2p_link(held, false, true, None) == SecondLink::Replaces
+                    });
+                if let Some(held) = held
+                    && !replaces
+                {
+                    return Err(Already::new(held, 0, port_of(addr), true));
+                }
+                let replaced = peer.connecting(tx, connection, self);
+                Ok(Attached {
+                    counters: peer.stats.counters.clone(),
+                    connection,
+                    replaced: replaces.then_some(replaced),
+                })
+            },
+            || None,
+        );
+        self.settle_admitted(admitted, connection)
+    }
+
+    // The hash of the I2P destination at `handle`, from the book.
+    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
+        let Endpoint::I2p(hash) = self.book.as_ref()?.endpoint(handle)?;
+        Some(hash)
+    }
+
+    // A link [`Self::take_incoming`] or [`Self::add_handed_outgoing`]
+    // admitted, refused, or that replaced the peer's other link: the
+    // replaced link's task is woken to end ([`Self::replaced`]).
+    fn settle_admitted(
+        &self,
+        admitted: Admitted<Result<Attached, Already>>,
+        connection: ConnectionNo,
+    ) -> Result<Attached, IncomingRefused> {
         match admitted {
-            Admitted::Known(Ok(counters)) | Admitted::New(counters) => Ok(counters),
+            Admitted::Known(Ok(attached)) => {
+                if attached.replaced.is_some() {
+                    self.links_replaced.notify_waiters();
+                }
+                Ok(attached)
+            }
+            Admitted::New(counters) => Ok(Attached {
+                counters,
+                connection,
+                replaced: None,
+            }),
             Admitted::Known(Err(already)) | Admitted::Duplicate(already) => {
                 Err(IncomingRefused::AlreadyActive(already))
             }
@@ -1031,32 +1865,79 @@ impl PeerStates {
         }
     }
 
+    /// Resolves once another link to the peer at `handle` replaced its
+    /// connection `connection` ([`second_i2p_link`]): the peer's entry
+    /// holds another connection's number. Woken by each replacement, not
+    /// polled.
+    pub(crate) async fn replaced(&self, handle: PeerHandle, connection: ConnectionNo) {
+        loop {
+            let replacing = self.links_replaced.notified();
+            tokio::pin!(replacing);
+            replacing.as_mut().enable();
+            if self
+                .with_peer(handle, |peer| peer.connection() != connection)
+                .unwrap_or(false)
+            {
+                return;
+            }
+            replacing.await;
+        }
+    }
+
     // The one way into the list. A peer at a banned address is turned away
     // (libtorrent `peer_list::new_connection`, `peer_list::add_peer`). A
     // connection that came to `our_port` first settles who keeps the one
-    // connection to its address. A known peer is handed to `known`. A
-    // newcomer from `newcomer` joins, first pushing out the peer that ranks
-    // lowest to keep when the list is full (libtorrent `peer_list::insert_peer`,
+    // connection to its address. A known peer is handed to `known`: the one
+    // at `addr`, or, when `named` says a source named the peer where it
+    // listens and peers at one address share one entry, the one that
+    // connected to us and said it listens there (libtorrent
+    // `peer_list::add_peer` finds the entry by address alone). A newcomer
+    // from `newcomer` joins, first pushing out the peer that ranks lowest
+    // to keep when the list is full (libtorrent `peer_list::insert_peer`,
     // `new_connection`); it is refused when nobody `displace` allows is there.
     fn admit<R>(
         &self,
-        addr: SocketAddr,
+        handle: PeerHandle,
         displace: Displace,
         our_port: Option<u16>,
+        named: bool,
         known: impl FnOnce(&mut Peer) -> R,
         newcomer: impl FnOnce() -> Option<Peer>,
     ) -> Admitted<R> {
         let _admission = self.admission.lock();
-        if self.is_banned(addr.ip()) {
-            return Admitted::Banned;
-        }
-        let handle = PeerHandle::from(addr);
-        if let Some(our_port) = our_port
-            && let Err(already) = self.keeps_incoming(addr, our_port)
+        // A peer of a network the torrent is not on is never taken, from
+        // any source and in either direction.
+        if handle
+            .network()
+            .is_some_and(|network| !self.networks.lock().holds(network))
         {
-            return Admitted::Duplicate(already);
+            return Admitted::Refused;
         }
-        if let Some(r) = self.with_peer_mut(handle, "admit", known) {
+        // Bans and the one connection per address read a peer's host; a
+        // peer with none of its own is one peer at its handle.
+        if let Some(addr) = handle.addr() {
+            if self.is_banned(addr) {
+                return Admitted::Banned;
+            }
+            if let Some(our_port) = our_port
+                && let Err(already) = self.keeps_incoming(handle, addr, our_port)
+            {
+                return Admitted::Duplicate(already);
+            }
+        }
+        let mut known = Some(known);
+        let mut known_at = |at: PeerHandle| {
+            self.with_peer_mut(at, "admit", |peer| known.take().map(|known| known(peer)))
+                .flatten()
+        };
+        if let Some(r) = known_at(handle) {
+            return Admitted::Known(r);
+        }
+        if named
+            && let Some(addr) = handle.dial_addr()
+            && let Some(listed) = self.listed_listening_at(addr)
+            && let Some(r) = known_at(listed)
+        {
             return Admitted::Known(r);
         }
         let Some(mut peer) = newcomer() else {
@@ -1084,7 +1965,12 @@ impl PeerStates {
     // The connection that loses is closed, which is no failure.
     // An incoming connection that goes is returned as what it is counted
     // under.
-    fn keeps_incoming(&self, addr: SocketAddr, our_port: u16) -> Result<(), Already> {
+    fn keeps_incoming(
+        &self,
+        handle: PeerHandle,
+        addr: SocketAddr,
+        our_port: u16,
+    ) -> Result<(), Already> {
         if self
             .allow_multiple_connections_per_ip
             .load(Ordering::Relaxed)
@@ -1097,25 +1983,29 @@ impl PeerStates {
             .connected_at(addr.ip())
             .iter()
             .copied()
-            .filter(|other| *other != addr)
+            .filter(|other| *other != handle)
             .collect::<Vec<_>>();
         let Some((other, held)) = others
             .into_iter()
-            .find_map(|other| Some((other, self.with_peer(other.into(), Peer::held)??)))
+            .find_map(|other| Some((other, self.with_peer(other, Peer::held)??)))
         else {
             return Ok(());
         };
+        // Data channel ports cannot break a tie between listening ports.
+        if handle.dial_addr().is_none() || other.dial_addr().is_none() {
+            return Err(Already::new(held, our_port, port_of(other), false));
+        }
         let keep = held != Held::Theirs
-            && match our_port.cmp(&other.port()) {
+            && match our_port.cmp(&port_of(other)) {
                 std::cmp::Ordering::Less => false,
                 std::cmp::Ordering::Greater => true,
                 std::cmp::Ordering::Equal => rand::random(),
             };
         if keep {
-            self.with_peer(other.into(), Peer::disconnect);
+            self.with_peer(other, Peer::disconnect);
             Ok(())
         } else {
-            Err(Already::new(held, our_port, other.port(), false))
+            Err(Already::new(held, our_port, port_of(other), false))
         }
     }
 
@@ -1183,19 +2073,24 @@ impl PeerStates {
     /// held or the peer not yet on the list. A change that moves nothing
     /// takes no lock unless the peer is a connect candidate.
     pub(super) fn reindex(&self, peer: &mut Peer) {
-        // The index holds the peers on the list, by address.
-        let Some(addr) = peer.addr.addr().filter(|_| peer.addr.is_listed()) else {
+        // The index holds the peers on the list.
+        let addr = peer.addr;
+        if !addr.is_listed() {
             return;
-        };
+        }
         let erase = peer.connected_out().is_none().then(|| erase_rank(peer));
         let candidate = peer.is_connect_candidate();
+        let listen = addr.dial_addr().and_then(|at| listens_elsewhere(at, peer));
         let filed = peer.indexed();
-        if !candidate && !filed.candidate && erase == filed.erase {
+        if !candidate && !filed.candidate && erase == filed.erase && listen == filed.listen {
             return;
         }
         let mut index = self.index.lock();
         if erase != filed.erase {
             index.file_erase(addr, filed.erase, erase);
+        }
+        if listen != filed.listen {
+            index.file_listen(addr, filed.listen, listen);
         }
         if candidate || filed.candidate {
             let key = candidate.then(|| ConnectKey {
@@ -1204,17 +2099,19 @@ impl PeerStates {
             });
             index.file(addr, key);
         }
-        peer.set_indexed(Indexed { candidate, erase });
+        peer.set_indexed(Indexed {
+            candidate,
+            erase,
+            listen,
+        });
     }
 
     // [`Self::reindex`] from nothing: the peer's connect key is filed anew
     // even when the index holds one it thinks current.
     fn refile(&self, peer: &mut Peer) {
         let filed = peer.indexed();
-        if filed.candidate
-            && let Some(addr) = peer.addr.addr()
-        {
-            self.index.lock().file(addr, None);
+        if filed.candidate {
+            self.index.lock().file(peer.addr, None);
             peer.set_indexed(Indexed {
                 candidate: false,
                 ..filed
@@ -1226,15 +2123,13 @@ impl PeerStates {
     // `peer`, at `handle`, left the table: it leaves the index.
     fn unindex(&self, handle: PeerHandle, peer: &Peer) {
         let filed = peer.indexed();
-        // Only a peer at an address is filed.
-        let Some(addr) = handle.addr() else {
-            return;
-        };
-        if !filed.candidate && filed.erase.is_none() {
+        let addr = handle;
+        if !filed.candidate && filed.erase.is_none() && filed.listen.is_none() {
             return;
         }
         let mut index = self.index.lock();
         index.file_erase(addr, filed.erase, None);
+        index.file_listen(addr, filed.listen, None);
         if filed.candidate {
             index.file(addr, None);
         }
@@ -1295,7 +2190,6 @@ impl PeerStates {
     pub fn admit_web_seed(&self, handle: PeerHandle) -> Option<(PeerRx, PeerTx)> {
         let _admission = self.admission.lock();
         let (tx, rx) = unbounded_channel();
-        let connecting = PeerState::Connecting(tx.clone());
         if let Some(known) = self.with_peer_mut(handle, "admit_web_seed", |peer| {
             if matches!(
                 peer.get_state(),
@@ -1303,14 +2197,14 @@ impl PeerStates {
             ) {
                 return false;
             }
-            peer.set_state(connecting, self);
+            peer.connecting(tx.clone(), self.next_connection(), self);
             true
         }) {
             return known.then_some((rx, tx));
         }
         let mut peer = Peer::new_web_seed(handle);
         self.count_in(handle, peer.get_state());
-        peer.set_state(PeerState::Connecting(tx.clone()), self);
+        peer.connecting(tx.clone(), self.next_connection(), self);
         self.web_seeds.fetch_add(1, Ordering::Relaxed);
         self.states.insert(handle, peer);
         Some((rx, tx))
@@ -1327,7 +2221,7 @@ impl PeerStates {
             return true;
         }
         let victims = self.index.lock().erase_victims(displace, excess);
-        for addr in victims.into_iter().map(PeerHandle::from) {
+        for addr in victims {
             if let Some((_, peer)) = self
                 .states
                 .remove_if(&addr, |_, peer| peer.connected_out().is_none())
@@ -1341,7 +2235,7 @@ impl PeerStates {
     /// The `n` peers [`Self::erase_to`] forgets first of those `displace`
     /// allows, as the index holds them.
     #[cfg(test)]
-    fn erase_victims(&self, displace: Displace, n: usize) -> BTreeSet<SocketAddr> {
+    fn erase_victims(&self, displace: Displace, n: usize) -> BTreeSet<PeerHandle> {
         self.index
             .lock()
             .erase_victims(displace, n)
@@ -1361,21 +2255,97 @@ impl PeerStates {
     }
 
     /// Piece `piece` failed its hash check and `blocks` are its blocks as
-    /// read back: those of senders on the list are remembered. Returns the
-    /// senders that had sent a block of it before with other bytes; see
-    /// [`SmartBan::piece_failed`]. A sender no longer on the list blames
-    /// nobody (libtorrent `smart_ban_plugin::on_read_failed_block`: "there
-    /// is no peer with this address anymore").
+    /// read back: those of senders on the list are remembered, a sender
+    /// that moved under the entry that holds it now
+    /// ([`Self::for_senders`]). Returns the senders that had sent a block
+    /// of it before with other bytes; see [`SmartBan::piece_failed`]. A
+    /// sender no longer on the list blames nobody (libtorrent
+    /// `smart_ban_plugin::on_read_failed_block`: "there is no peer with
+    /// this address anymore").
     pub fn piece_failed(
         &self,
         piece: ValidPieceIndex,
         blocks: Vec<SentBlock>,
     ) -> BTreeSet<PeerHandle> {
+        let _deciding = self.deciding();
         let mut smart_ban = self.smart_ban.lock();
-        let known = blocks
-            .into_iter()
-            .filter(|b| self.states.contains_key(&b.sender()));
+        let moved = self.moved_senders_now(blocks.iter().map(SentBlock::sender));
+        let known = blocks.into_iter().filter_map(|b| {
+            if let Some(&now) = moved.get(&b.sender()) {
+                return Some(b.sent_by(now));
+            }
+            self.states.contains_key(&b.sender()).then_some(b)
+        });
         smart_ban.piece_failed(piece, known)
+    }
+
+    /// Where the peers among `senders` that are no longer listed under
+    /// their handle are listed now: while peers at one address share one
+    /// entry, a peer whose entry moved to another port of its address is
+    /// the one entry at that address, when exactly one is there (libtorrent
+    /// changes the port of the one `torrent_peer` in place,
+    /// `peer_list::update_peer_port`, and the smart ban finds a sender by
+    /// its address, `smart_ban_plugin::on_read_failed_block`). A sender
+    /// still listed, or one with several entries or none at its address,
+    /// is left out. Walks the list once, and only when a sender left it.
+    ///
+    /// `f` is called once for each peer among `senders`, with the handle it
+    /// sent under and the one it is listed at now, and once only for a peer
+    /// that sent under both. The senders are found and `f` runs under one
+    /// hold of the admission lock, so no entry moves in between and what
+    /// `f` does to the entry is not lost to a move. `f` takes no other
+    /// admission lock and makes no disk or network call.
+    pub(crate) fn for_senders(
+        &self,
+        senders: impl IntoIterator<Item = PeerHandle>,
+        mut f: impl FnMut(PeerHandle, PeerHandle),
+    ) {
+        let senders: Vec<PeerHandle> = senders.into_iter().collect();
+        let _deciding = self.deciding();
+        let moved = self.moved_senders_now(senders.iter().copied());
+        let mut done = HashSet::new();
+        for sent in senders {
+            let now = moved.get(&sent).copied().unwrap_or(sent);
+            if done.insert(now) {
+                f(sent, now);
+            }
+        }
+    }
+
+    // Where the senders that moved are listed now (see [`Self::for_senders`]),
+    // with the admission lock held.
+    fn moved_senders_now(
+        &self,
+        senders: impl IntoIterator<Item = PeerHandle>,
+    ) -> HashMap<PeerHandle, PeerHandle> {
+        let gone: HashSet<PeerHandle> = senders
+            .into_iter()
+            .filter(|s| s.ip().is_some() && !self.states.contains_key(s))
+            .collect();
+        if gone.is_empty()
+            || self
+                .allow_multiple_connections_per_ip
+                .load(Ordering::Relaxed)
+        {
+            return HashMap::new();
+        }
+        let ips: HashSet<IpAddr> = gone.iter().filter_map(|s| s.ip()).collect();
+        // The one entry at each address, or none when there are several.
+        let mut at: HashMap<IpAddr, Option<PeerHandle>> = HashMap::new();
+        for e in self.states.iter() {
+            let handle = *e.key();
+            if let Some(ip) = handle
+                .ip()
+                .filter(|ip| handle.is_listed() && ips.contains(ip))
+            {
+                at.entry(ip)
+                    .and_modify(|one| *one = None)
+                    .or_insert(Some(handle));
+            }
+        }
+        gone.into_iter()
+            .filter_map(|s| Some((s, (*at.get(&s.ip()?)?)?)))
+            .collect()
     }
 
     /// Piece `piece` passed its hash check: the records of its failures,
@@ -1419,28 +2389,36 @@ impl PeerStates {
         self.dialling.load(Ordering::Relaxed)
     }
 
+    /// The number of the next connection made to or by a peer.
+    pub(crate) fn next_connection(&self) -> ConnectionNo {
+        ConnectionNo::after(self.connections_made.fetch_add(1, Ordering::Relaxed))
+    }
+
     /// Starts connecting to the connect candidate due at `now` that ranks
     /// first ([`Peer::connect_rank`]), at an address no connection is at.
     /// Under the admission lock, so none comes from there meanwhile. A list
     /// grown to its low watermark first forgets erase candidates,
     /// lowest-ranked first, until it is under it (libtorrent
     /// `peer_list::find_connect_candidates`).
-    pub fn connect_next(&self, now: Instant) -> Option<(SocketAddr, PeerRx, PeerTx)> {
+    pub fn connect_next(&self, now: Instant) -> Option<(PeerHandle, PeerRx, PeerTx, ConnectionNo)> {
         let _admission = self.admission.lock();
         self.erase_to(Displace::EraseCandidates, PEERLIST_LOW_WATERMARK);
         loop {
             let addr = self.connect_pick(now)?;
+            if self.left_off_network(addr) {
+                continue;
+            }
             // The index is let go before the entry is taken. A peer it holds
             // that is not due after all, or is gone, is filed again from
             // what it is, so the next pick does not choose it again.
-            match self.with_peer_mut(addr.into(), "connect_next", |peer| {
+            match self.with_peer_mut(addr, "connect_next", |peer| {
                 let connecting = peer.connect_if_due(now, self);
                 if connecting.is_none() {
                     self.refile(peer);
                 }
                 connecting
             }) {
-                Some(Some((rx, tx))) => return Some((addr, rx, tx)),
+                Some(Some((rx, tx, connection))) => return Some((addr, rx, tx, connection)),
                 Some(None) => {}
                 None => self.index.lock().file(addr, None),
             }
@@ -1449,7 +2427,7 @@ impl PeerStates {
 
     // The candidate [`Self::connect_next`] connects to at `now`, as the
     // index holds it.
-    fn connect_pick(&self, now: Instant) -> Option<SocketAddr> {
+    fn connect_pick(&self, now: Instant) -> Option<PeerHandle> {
         self.rebase();
         self.index.lock().first_due(now)
     }
@@ -1457,7 +2435,7 @@ impl PeerStates {
     /// The candidate [`Self::connect_next`] connects to at `now`, without
     /// connecting.
     #[cfg(test)]
-    pub(crate) fn connect_pick_indexed(&self, now: Instant) -> Option<SocketAddr> {
+    pub(crate) fn connect_pick_indexed(&self, now: Instant) -> Option<PeerHandle> {
         self.connect_pick(now)
     }
 
@@ -1492,24 +2470,27 @@ impl PeerStates {
     /// clears every `torrent_peer::last_connected` to force a fast
     /// reconnect after leaving upload mode). One walk of the list per leave.
     pub fn reconnect_after_upload_mode(&self) {
+        let deciding = self.deciding();
         for mut e in self.states.iter_mut() {
-            let banned = e.key().ip().is_some_and(|ip| self.is_banned(ip));
+            let banned = self.is_entry_banned(*e.key(), e.value().outgoing_address);
             let peer = e.value_mut();
             if !banned && peer.forget_last_close() {
                 self.reindex(peer);
             }
         }
+        drop(deciding);
         self.candidates_changed.notify_one();
     }
 
     /// We want the peers we let go again.
     pub fn requeue_not_needed(&self) {
+        let deciding = self.deciding();
         for mut peer in self.states.iter_mut() {
             peer.value_mut().needed_again(self);
         }
+        drop(deciding);
         self.candidates_changed.notify_one();
     }
-
     pub fn with_peer<R>(&self, addr: PeerHandle, f: impl FnOnce(&Peer) -> R) -> Option<R> {
         self.states.get(&addr).map(|e| f(e.value()))
     }
@@ -1596,13 +2577,38 @@ impl PeerStates {
     /// change.
     pub(crate) fn pex_changed(&self) {
         self.pex_version.fetch_add(1, Ordering::Release);
+        self.pex_moved.notify_waiters();
+    }
+
+    /// The I2P peers an I2P PEX message names, each by its destination's
+    /// hash (libtorrent v2.1.2 src/i2p_pex.cpp:40-52, `include_peer`): every
+    /// peer connected over I2P past its handshake on a link we made, or
+    /// that named its listen port on its own link. A peer another source
+    /// named does not count by that alone. In the order the live peers
+    /// stand.
+    pub(crate) fn i2p_pex_listed(&self) -> Vec<I2pHash> {
+        let Some(book) = &self.book else {
+            return Vec::new();
+        };
+        let mut listed = Vec::new();
+        self.for_each_live(|handle, _, live| {
+            if live.connection_kind == ConnectionKind::I2p
+                && live.i2p_pex_lists()
+                && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
+            {
+                listed.push(hash);
+            }
+        });
+        listed
     }
 
     // [`Self::pex_listed`] built now, from the live peers.
     fn pex_listed_now(&self) -> HashMap<SocketAddr, u8> {
         let mut listed = HashMap::new();
-        self.for_each_live(|_, peer, live| {
-            if let Some(addr) = peer.outgoing_address {
+        self.for_each_live(|handle, peer, live| {
+            if handle.is_gossiped()
+                && let Some(addr) = peer.outgoing_address
+            {
                 listed.insert(addr, live.advertised_pex_flags());
             }
         });
@@ -1614,6 +2620,7 @@ impl PeerStates {
     pub(crate) fn pex_listed_walked(&self) -> HashMap<SocketAddr, u8> {
         self.states
             .iter()
+            .filter(|e| e.key().is_gossiped())
             .filter_map(|e| {
                 let peer = e.value();
                 let flags = peer.get_live()?.advertised_pex_flags();
@@ -1636,10 +2643,10 @@ impl PeerStates {
         for counter in [&*self.session_stats, &*self.stats] {
             counter.inc(state);
         }
-        if let Some(at) = connected_addr(addr, state) {
+        if let Some(at) = connected_peer(addr, state) {
             self.index.lock().connection_opened(at);
         }
-        if matches!(state, PeerState::Connecting(_)) && !matches!(addr, PeerHandle::WebSeed(_)) {
+        if matches!(state, PeerState::Connecting(_)) && addr.is_listed() {
             self.dialling.fetch_add(1, Ordering::Relaxed);
         }
         if let PeerState::Live(live) = state {
@@ -1659,12 +2666,12 @@ impl PeerStates {
         for counter in [&*self.session_stats, &*self.stats] {
             counter.dec(state);
         }
-        if let Some(at) = connected_addr(addr, state) {
+        if let Some(at) = connected_peer(addr, state) {
             self.index.lock().connection_closed(at);
         }
         // A dial that ends, live or not, wakes the connect loop: one waiting
         // on dials under way looks again, and waits idle once none is.
-        if matches!(state, PeerState::Connecting(_)) && !matches!(addr, PeerHandle::WebSeed(_)) {
+        if matches!(state, PeerState::Connecting(_)) && addr.is_listed() {
             self.dialling.fetch_sub(1, Ordering::Relaxed);
             self.candidates_changed.notify_one();
         }

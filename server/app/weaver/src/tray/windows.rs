@@ -21,13 +21,13 @@ use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2Controller, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2EnvironmentOptions,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CoTaskMemPWSTR,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND as ComHwnd, RECT as ComRect};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -47,6 +47,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     InvalidateRect, LOGFONTW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT,
     SRCCOPY, SelectObject, SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Recovery::{
     RESTART_NO_CRASH, RESTART_NO_HANG, RegisterApplicationRestart,
@@ -72,20 +73,27 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HMENU, HWND_TOPMOST, IDC_ARROW,
     IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MB_ICONERROR, MB_OK, MF_CHECKED,
     MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, NONCLIENTMETRICSW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETNONCLIENTMETRICS, SW_HIDE,
-    SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_CONTEXTMENU, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SMTO_ABORTIFHUNG,
+    SPI_GETNONCLIENTMETRICS, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION,
+    WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 // The window class and message ids are shared with weaver.exe, which posts
 // the restart message to this window.
 use super::tray_ipc::{
-    CLASS_NAME, OPEN_WINDOW_MESSAGE, RESTART_MESSAGE, SHUTDOWN_MESSAGE, TRAY_CALLBACK_MESSAGE,
+    CLASS_NAME, OPEN_FILE_COPYDATA_ID, OPEN_FILES_MESSAGE, OPEN_WINDOW_MESSAGE,
+    PAGE_SIGNAL_MESSAGE, RESTART_MESSAGE, SHUTDOWN_MESSAGE, TRAY_CALLBACK_MESSAGE,
     WEBVIEW_FAILED_MESSAGE,
+};
+
+use super::open_files::{
+    self, MAX_PENDING_ITEMS, OPEN_ARGUMENT, OpenTarget, PageMessage, PendingOpens,
+    open_message_json, parse_page_message,
 };
 
 use application_updater::windows_process::{
@@ -244,6 +252,7 @@ const MENU_TOGGLE_STARTUP: u32 = 6;
 const MENU_EXIT: u32 = 7;
 const MENU_OPEN_BROWSER: u32 = 8;
 
+#[derive(Debug)]
 enum LaunchMode {
     Interactive,
     Login,
@@ -252,10 +261,19 @@ enum LaunchMode {
     UnregisterStartup,
     UninstallCleanup,
     WebviewSmoke,
+    // `--open <target>`: a `.nzb` or `.torrent` file or a `magnet:` link the
+    // shell asked Weaver to open.
+    Open(OpenTarget),
+    PrintVersion,
 }
 
 pub(super) fn run() -> Result<(), String> {
-    match launch_mode()? {
+    let mode = launch_mode(std::env::args_os().skip(1))?;
+    match &mode {
+        LaunchMode::PrintVersion => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         LaunchMode::RegisterStartup => {
             let executable = std::env::current_exe()
                 .map_err(|error| format!("failed to resolve weaver-tray.exe path: {error}"))?;
@@ -268,11 +286,14 @@ pub(super) fn run() -> Result<(), String> {
             return Ok(());
         }
         LaunchMode::WebviewSmoke => return smoke::run(),
-        LaunchMode::Interactive | LaunchMode::Login => {}
+        LaunchMode::Interactive | LaunchMode::Login | LaunchMode::Open(_) => {}
     }
 
     let instance = InstanceGuard::acquire()?;
     if !instance.is_primary() {
+        if let LaunchMode::Open(target) = &mode {
+            return send_open_target_to_existing_instance(target);
+        }
         // FindWindowW is session-local. A same-session invocation opens the existing
         // window; a second session for the same user simply leaves the owner alone.
         let _ = signal_existing_instance(OPEN_WINDOW_MESSAGE);
@@ -331,14 +352,18 @@ pub(super) fn run() -> Result<(), String> {
 
     register_for_restart();
 
-    let mode = launch_mode()?;
-    let state = Box::new(TrayState::new(
+    let mut state = Box::new(TrayState::new(
         supervisor,
         matches!(mode, LaunchMode::Login),
     ));
+    if let LaunchMode::Open(target) = mode {
+        state.received_targets.push(target);
+        // SAFETY: The window was created above on this thread.
+        unsafe { PostMessageW(window, OPEN_FILES_MESSAGE, 0, 0) };
+    }
     let state = Box::into_raw(state);
     // SAFETY: The Box allocation remains alive until after the message loop exits.
-    unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, state.cast::<c_void>() as isize) };
+    unsafe { SetWindowLongPtrW(window, GWLP_USERDATA, state.cast::<c_void>() as _) };
 
     // SAFETY: State is initialized and uniquely owned by this UI thread.
     let startup_result = unsafe { (&mut *state).initialize(window) };
@@ -379,9 +404,9 @@ pub(super) fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn launch_mode() -> Result<LaunchMode, String> {
-    let mut args = std::env::args_os();
-    let _program = args.next();
+// Only the first argument chooses the mode; `--open` also takes the one
+// argument after it.
+fn launch_mode(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchMode, String> {
     match args.next() {
         None => Ok(LaunchMode::Interactive),
         Some(value) if value == "--login-start" => Ok(LaunchMode::Login),
@@ -390,15 +415,76 @@ fn launch_mode() -> Result<LaunchMode, String> {
         Some(value) if value == "--unregister-startup" => Ok(LaunchMode::UnregisterStartup),
         Some(value) if value == "--uninstall-cleanup" => Ok(LaunchMode::UninstallCleanup),
         Some(value) if value == "--webview-smoke" => Ok(LaunchMode::WebviewSmoke),
-        Some(value) if value == "--version" || value == "-V" => {
-            println!("{}", env!("CARGO_PKG_VERSION"));
-            std::process::exit(0);
+        Some(value) if value == OPEN_ARGUMENT => {
+            open_files::parse_open_argument(args).map(LaunchMode::Open)
+        }
+        Some(value) if value == "--version" || value == "-V" => Ok(LaunchMode::PrintVersion),
+        // A link may carry a tracker passkey, so one is never echoed.
+        Some(value)
+            if value
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("magnet:") =>
+        {
+            Err("unrecognized weaver-tray argument: a magnet link without --open".to_string())
         }
         Some(value) => Err(format!(
             "unrecognized weaver-tray argument: {}",
             value.to_string_lossy()
         )),
     }
+}
+
+// `--open` with a tray already running: hand the target to it and exit. The
+// path is made absolute first, because the running tray has its own working
+// directory.
+fn send_open_target_to_existing_instance(target: &OpenTarget) -> Result<(), String> {
+    let units: Vec<u16> = match target {
+        OpenTarget::File(path) => std::path::absolute(path)
+            .map_err(|error| format!("could not open {}: {error}", target.label()))?
+            .as_os_str()
+            .encode_wide()
+            .collect(),
+        OpenTarget::Magnet(link) => link.encode_utf16().collect(),
+    };
+    let payload = open_files::encode_open_target(&units)
+        .ok_or_else(|| format!("could not open {}: the path is too long", target.label()))?;
+    let class_name = wide(CLASS_NAME);
+    for _ in 0..40 {
+        // SAFETY: The class name is a valid nul-terminated UTF-16 string.
+        let window = unsafe { FindWindowW(class_name.as_ptr(), ptr::null()) };
+        if !window.is_null() {
+            let data = COPYDATASTRUCT {
+                dwData: OPEN_FILE_COPYDATA_ID,
+                cbData: payload.len() as u32,
+                lpData: payload.as_ptr() as *mut c_void,
+            };
+            let mut answer = 0usize;
+            // SAFETY: The target is a same-user Weaver tray window found by its
+            // private class; `data` and the payload it points at outlive the
+            // call, which copies them into the receiving process.
+            let sent = unsafe {
+                SendMessageTimeoutW(
+                    window,
+                    WM_COPYDATA,
+                    0,
+                    &data as *const COPYDATASTRUCT as LPARAM,
+                    SMTO_ABORTIFHUNG,
+                    10_000,
+                    &mut answer,
+                )
+            };
+            if sent == 0 || answer == 0 {
+                return Err(format!(
+                    "the running Weaver did not take {}",
+                    target.label()
+                ));
+            }
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err("another Weaver tray instance is starting but did not create its window".to_string())
 }
 
 // Ask Windows to start the tray again when it closes it for an installer
@@ -682,6 +768,13 @@ struct TrayState {
     // queued messages, so a second menu request arriving during it must be
     // dropped rather than opening a menu under the menu.
     menu_open: bool,
+    // Targets from `--open` or a second instance, not yet read.
+    received_targets: Vec<OpenTarget>,
+    // Read files and links waiting for the page.
+    pending_opens: PendingOpens,
+    // Set while the loaded page has said it can take files and links, and
+    // cleared by every navigation.
+    page_ready: bool,
 }
 
 impl TrayState {
@@ -704,6 +797,9 @@ impl TrayState {
             queue_answered: false,
             version4: false,
             menu_open: false,
+            received_targets: Vec::new(),
+            pending_opens: PendingOpens::default(),
+            page_ready: false,
         }
     }
 
@@ -760,7 +856,11 @@ impl TrayState {
         // `NOTIFYICON_VERSION_4` it restores the plain textual tooltip, and the
         // whole point of the version is that the shell suppresses that tooltip
         // and sends `NIN_POPUPOPEN` so the application can draw a richer one.
-        write_wide_buffer(&mut data.szTip, "Weaver");
+        // Filled through a copy: 32-bit Windows packs this struct, so a
+        // reference to the field could be unaligned.
+        let mut tip = data.szTip;
+        write_wide_buffer(&mut tip, "Weaver");
+        data.szTip = tip;
         // SAFETY: `data` is initialized and remains live through the system call.
         if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
             return Err(format!(
@@ -902,6 +1002,121 @@ impl TrayState {
         Ok(())
     }
 
+    // A second instance's target, checked before it is queued: the data id,
+    // the length, the kind, and for a file that it exists. Returns whether it
+    // was taken.
+    fn receive_open_target(&mut self, tray_window: HWND, data: &COPYDATASTRUCT) -> bool {
+        if data.lpData.is_null() || data.cbData == 0 {
+            return false;
+        }
+        // SAFETY: For WM_COPYDATA the system maps `cbData` bytes at `lpData`
+        // into this process for the duration of the message.
+        let payload =
+            unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
+        let Some(units) =
+            open_files::decode_open_target(data.dwData, OPEN_FILE_COPYDATA_ID, payload)
+        else {
+            return false;
+        };
+        let target = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&units);
+        let Some(target) = open_files::classify_open_target(target) else {
+            return false;
+        };
+        if let OpenTarget::File(path) = &target
+            && !path.is_file()
+        {
+            return false;
+        }
+        if self.received_targets.len() >= MAX_PENDING_ITEMS {
+            return false;
+        }
+        self.received_targets.push(target);
+        // SAFETY: The tray window is owned by this thread.
+        unsafe { PostMessageW(tray_window, OPEN_FILES_MESSAGE, 0, 0) };
+        true
+    }
+
+    // Reads the received targets, shows the window and hands what was read to
+    // the page once it is listening.
+    fn open_received_targets(&mut self, tray_window: HWND) -> Result<(), String> {
+        let mut refusals = Vec::new();
+        for target in std::mem::take(&mut self.received_targets) {
+            let queued =
+                open_files::open_target(&target).and_then(|item| self.pending_opens.push(item));
+            if let Err(refusal) = queued {
+                refusals.push(open_files::refusal_message(&target.label(), &refusal));
+            }
+        }
+        if !refusals.is_empty() {
+            show_error("Weaver", &refusals.join("\n"));
+        }
+        if self.pending_opens.is_empty() {
+            return Ok(());
+        }
+        self.open_weaver(tray_window)?;
+        if self.app_window.is_none() {
+            self.abandon_pending_opens();
+            return Ok(());
+        }
+        self.deliver_pending_opens();
+        Ok(())
+    }
+
+    // Posts every waiting item to the page once it has said it is listening.
+    fn deliver_pending_opens(&mut self) {
+        if !self.page_ready || self.pending_opens.is_empty() {
+            return;
+        }
+        let Some(webview) = self.app_window.and_then(app_webview) else {
+            return;
+        };
+        for item in self.pending_opens.take_all() {
+            let message = windows::core::HSTRING::from(open_message_json(&item));
+            // SAFETY: The webview belongs to the app window on this thread.
+            if unsafe { webview.PostWebMessageAsString(&message) }.is_err() {
+                self.page_ready = false;
+                if let Err(refusal) = self.pending_opens.push(item) {
+                    show_error("Weaver", &refusal.to_string());
+                }
+            }
+        }
+    }
+
+    // Items that can no longer reach a page: the window could not be made,
+    // so the user is told which ones were not opened.
+    fn abandon_pending_opens(&mut self) {
+        let labels: Vec<String> = self
+            .pending_opens
+            .take_all()
+            .iter()
+            .map(|item| item.label())
+            .collect();
+        if !labels.is_empty() {
+            show_error(
+                "Weaver",
+                &format!(
+                    "Weaver could not open its window, so these were not added: {}. Add them from the Weaver page in your browser.",
+                    labels.join(", ")
+                ),
+            );
+        }
+    }
+
+    fn page_signal(&mut self, signal: usize) {
+        match signal {
+            PAGE_SIGNAL_READY => {
+                self.page_ready = true;
+                self.deliver_pending_opens();
+            }
+            PAGE_SIGNAL_MAKE_DEFAULT => {
+                if let Err(error) = open_target(DEFAULT_APPS_SETTINGS) {
+                    show_error("Weaver", &error);
+                }
+            }
+            _ => self.page_ready = false,
+        }
+    }
+
     // WebView2 could not be started after the window already existed. Tear
     // the window down and fall back to the browser.
     fn webview_failed(&mut self) {
@@ -910,6 +1125,8 @@ impl TrayState {
             // holds it once it is taken out of the state.
             unsafe { DestroyWindow(window) };
         }
+        self.page_ready = false;
+        self.abandon_pending_opens();
         if let Err(error) = self.open_in_browser() {
             show_error("Weaver", &error);
         }
@@ -1327,6 +1544,22 @@ unsafe extern "system" fn window_proc(
             }
             TRAY_CALLBACK_MESSAGE => tray_callback(state, window, wparam, lparam),
             OPEN_WINDOW_MESSAGE => state.open_weaver(window),
+            // A second `--open`. Answered at once with whether it was taken;
+            // the reading happens from the message it posts.
+            WM_COPYDATA => {
+                if lparam == 0 {
+                    return 0;
+                }
+                // SAFETY: For WM_COPYDATA `lparam` points at a COPYDATASTRUCT
+                // the system owns for the duration of the message.
+                let data = unsafe { &*(lparam as *const COPYDATASTRUCT) };
+                return LRESULT::from(state.receive_open_target(window, data));
+            }
+            OPEN_FILES_MESSAGE => state.open_received_targets(window),
+            PAGE_SIGNAL_MESSAGE => {
+                state.page_signal(wparam);
+                Ok(())
+            }
             RESTART_MESSAGE => state.restart_requested_by_server(),
             WEBVIEW_FAILED_MESSAGE => {
                 state.webview_failed();
@@ -1633,7 +1866,9 @@ fn start_webview(
                             return Ok(());
                         }
                     };
-                    if let Err(error) = attach_controller(window, &controller, &url, &origin) {
+                    if let Err(error) =
+                        attach_controller(tray_window, window, &controller, &url, &origin)
+                    {
                         report_webview_failure(tray_window, &format!("WebView2 failed: {error}"));
                     }
                     Ok(())
@@ -1665,6 +1900,7 @@ fn start_webview(
 
 // Wire a freshly created controller into the app window and navigate it.
 fn attach_controller(
+    tray_window: HWND,
     window: HWND,
     controller: &ICoreWebView2Controller,
     url: &str,
@@ -1704,9 +1940,52 @@ fn attach_controller(
                 // SAFETY: Cancelling is only valid from inside this event.
                 unsafe { arguments.SetCancel(true) }?;
                 let _ = open_target(&uri);
+            } else {
+                // The new document has no listener until it says so.
+                post_page_signal(tray_window, PAGE_SIGNAL_NOT_READY);
             }
             Ok(())
         }));
+    // What the app's own document posts through `window.weaverDesktop`.
+    let page_origin = origin.to_string();
+    let message_handler =
+        WebMessageReceivedEventHandler::create(Box::new(move |_webview, arguments| {
+            let Some(arguments) = arguments else {
+                return Ok(());
+            };
+            // SAFETY: Both strings are owned by the event arguments until read
+            // out into COM task memory, which CoTaskMemPWSTR then frees.
+            let source = unsafe {
+                let mut source = PWSTR::null();
+                arguments.Source(&mut source)?;
+                CoTaskMemPWSTR::from(source).to_string()
+            };
+            let from_app = shared::http_origin(&source)
+                .is_some_and(|origin| origin.eq_ignore_ascii_case(&page_origin));
+            if !from_app {
+                return Ok(());
+            }
+            // SAFETY: As above. A message that is not a string is ignored.
+            let Ok(text) = (unsafe {
+                let mut text = PWSTR::null();
+                arguments
+                    .TryGetWebMessageAsString(&mut text)
+                    .map(|()| CoTaskMemPWSTR::from(text).to_string())
+            }) else {
+                return Ok(());
+            };
+            match parse_page_message(&text) {
+                Some(PageMessage::Ready) => post_page_signal(tray_window, PAGE_SIGNAL_READY),
+                Some(PageMessage::MakeDefaultUsenet | PageMessage::MakeDefaultAll) => {
+                    post_page_signal(tray_window, PAGE_SIGNAL_MAKE_DEFAULT);
+                }
+                None => {}
+            }
+            Ok(())
+        }));
+    let script_added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+        |_result, _id| Ok(()),
+    ));
     let new_window_handler =
         NewWindowRequestedEventHandler::create(Box::new(move |_webview, arguments| {
             let Some(arguments) = arguments else {
@@ -1772,6 +2051,12 @@ fn attach_controller(
         let mut token = 0;
         webview.add_NewWindowRequested(&new_window_handler, &mut token)?;
         let mut token = 0;
+        webview.add_WebMessageReceived(&message_handler, &mut token)?;
+        webview.AddScriptToExecuteOnDocumentCreated(
+            &windows::core::HSTRING::from(PAGE_BRIDGE_SCRIPT),
+            &script_added,
+        )?;
+        let mut token = 0;
         controller.add_AcceleratorKeyPressed(&accelerator_handler, &mut token)?;
         webview.Navigate(&windows::core::HSTRING::from(url))?;
     }
@@ -1781,6 +2066,55 @@ fn attach_controller(
     unsafe { (*state).controller = Some(controller.clone()) };
     show_and_focus(window);
     Ok(())
+}
+
+// What the page told the tray, carried in `PAGE_SIGNAL_MESSAGE`'s `wparam`.
+const PAGE_SIGNAL_NOT_READY: usize = 0;
+const PAGE_SIGNAL_READY: usize = 1;
+const PAGE_SIGNAL_MAKE_DEFAULT: usize = 2;
+
+// Windows lets an app open its default-apps page; it does not let an app
+// make itself the default.
+const DEFAULT_APPS_SETTINGS: &str = "ms-settings:defaultapps?registeredAppMachine=Weaver";
+
+// `window.weaverDesktop`, defined before any of the page's own scripts run,
+// over the WebView2 message channel.
+const PAGE_BRIDGE_SCRIPT: &str = r#"(() => {
+  const view = window.chrome?.webview;
+  if (!view || window.weaverDesktop) return;
+  Object.defineProperty(window, "weaverDesktop", {
+    value: Object.freeze({
+      platform: "windows",
+      postMessage(message) {
+        view.postMessage(String(message));
+      },
+      addEventListener(type, listener) {
+        if (type === "message" && typeof listener === "function") {
+          view.addEventListener("message", (event) => listener({ data: event.data }));
+        }
+      },
+    }),
+  });
+})();"#;
+
+fn post_page_signal(tray_window: HWND, signal: usize) {
+    // SAFETY: The tray window is owned by this thread and outlives every
+    // WebView2 callback, which are all delivered to this thread's message loop.
+    unsafe { PostMessageW(tray_window, PAGE_SIGNAL_MESSAGE, signal, 0) };
+}
+
+// The webview in the app window, once its controller is attached.
+fn app_webview(window: HWND) -> Option<ICoreWebView2> {
+    // SAFETY: The pointer was installed by WM_CREATE and is cleared by
+    // WM_DESTROY; this thread is the only one that reaches it.
+    let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) as *mut AppWindowState };
+    if state.is_null() {
+        return None;
+    }
+    // SAFETY: As above.
+    let controller = unsafe { (*state).controller.clone() }?;
+    // SAFETY: The controller belongs to this window.
+    unsafe { controller.CoreWebView2() }.ok()
 }
 
 fn report_webview_failure(tray_window: HWND, message: &str) {
@@ -1818,7 +2152,7 @@ unsafe extern "system" fn app_window_proc(
         // `create_app_window`.
         unsafe {
             let create = &*(lparam as *const CREATESTRUCTW);
-            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as _);
         }
         // SAFETY: Default processing completes window creation.
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
@@ -2302,7 +2636,7 @@ unsafe extern "system" fn flyout_window_proc(
         // `create_flyout_window`.
         unsafe {
             let create = &*(lparam as *const CREATESTRUCTW);
-            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+            SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as _);
         }
         // SAFETY: Default processing completes window creation.
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
@@ -2910,10 +3244,38 @@ mod tests {
 
     use super::{
         APP_WINDOW_CLASS, FLYOUT_CLOSE_TIMER, FLYOUT_POLL_TIMER, FLYOUT_WINDOW_CLASS,
-        HIDE_WINDOW_VIRTUAL_KEY, MENU_EXIT, MENU_OPEN, MENU_OPEN_BROWSER, MENU_OPEN_LOGS,
-        MENU_RESTART, MENU_START, MENU_STOP, MENU_TOGGLE_STARTUP, NIN_KEYSELECT, POINT,
-        callback_anchor, tray_mutex_name_for_user,
+        HIDE_WINDOW_VIRTUAL_KEY, LaunchMode, MENU_EXIT, MENU_OPEN, MENU_OPEN_BROWSER,
+        MENU_OPEN_LOGS, MENU_RESTART, MENU_START, MENU_STOP, MENU_TOGGLE_STARTUP, NIN_KEYSELECT,
+        OpenTarget, POINT, callback_anchor, launch_mode, tray_mutex_name_for_user,
     };
+
+    fn mode(arguments: &[&str]) -> Result<LaunchMode, String> {
+        launch_mode(arguments.iter().map(std::ffi::OsString::from))
+    }
+
+    #[test]
+    fn open_takes_one_file_or_magnet_link() {
+        assert!(matches!(
+            mode(&["--open", r"C:\Downloads\Show.nzb"]),
+            Ok(LaunchMode::Open(OpenTarget::File(_)))
+        ));
+        assert!(matches!(
+            mode(&["--open", r"C:\Downloads\Show.torrent"]),
+            Ok(LaunchMode::Open(OpenTarget::File(_)))
+        ));
+        assert!(matches!(
+            mode(&["--open", "magnet:?xt=urn:btih:abc"]),
+            Ok(LaunchMode::Open(OpenTarget::Magnet(_)))
+        ));
+        assert!(mode(&["--open"]).is_err());
+        assert!(mode(&["--open", r"C:\Downloads\setup.exe"]).is_err());
+        assert!(mode(&["--open", r"C:\a.nzb", r"C:\b.nzb"]).is_err());
+        // A link is never echoed back, with or without `--open`.
+        let error = mode(&["magnet:?xt=urn:btih:abc&tr=passkey"]).unwrap_err();
+        assert!(!error.contains("passkey"), "{error}");
+        assert!(matches!(mode(&[]), Ok(LaunchMode::Interactive)));
+        assert!(matches!(mode(&["--version"]), Ok(LaunchMode::PrintVersion)));
+    }
 
     #[test]
     fn every_stop_by_name_asks_for_as_long_as_the_tray_gives_its_own_server() {

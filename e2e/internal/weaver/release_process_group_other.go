@@ -7,6 +7,6 @@ package weaver
 
 import "os/exec"
 
-func configureWeaverReleaseCommandCancellation(_ *exec.Cmd) {
-	// CommandContext's direct-child cancellation is the portable fallback.
-}
+// runWeaverReleaseCommand runs a release child. CommandContext's
+// direct-child cancellation is the portable fallback.
+func runWeaverReleaseCommand(cmd *exec.Cmd) error { return cmd.Run() }

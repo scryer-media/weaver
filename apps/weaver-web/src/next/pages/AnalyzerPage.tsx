@@ -22,6 +22,9 @@ import {
   isMagnet,
   maxBytes,
 } from "../data/analyzer";
+import { Icon } from "../components/icons";
+import { PhonePanel, PhoneRow } from "../components/phone-panel";
+import { useTouchLayout } from "../components/use-touch-layout";
 import { formatSize } from "../data/format";
 import { useTorrentAddsOffered } from "../data/use-torrents-shown";
 import { runtimeIds } from "../testids";
@@ -59,6 +62,7 @@ function outcomeOf(
  */
 export function AnalyzerPage() {
   const t = useTranslate();
+  const touch = useTouchLayout();
   // While torrents are off the analyzer offers NZBs alone, even with torrent jobs left: no magnet
   // link, no .torrent in the picker.
   const torrentsOn = useTorrentAddsOffered();
@@ -159,9 +163,47 @@ export function AnalyzerPage() {
     }, failed);
   };
 
+  const copy = (current: SupportReport) =>
+    void copySupportReport(current).then((copied) =>
+      setNotice(
+        copied ? t("next.support.copied") : t("next.support.copyBlocked"),
+      ),
+    );
+  const download = (current: SupportReport) =>
+    void downloadSupportReportJson(current).then(
+      () => setNotice(t("next.support.saved")),
+      () => setNotice(t("next.support.failed")),
+    );
+
   return (
     <NextShell
       title={t("next.nav.analyzer")}
+      controlsFlyout={
+        report === null
+          ? undefined
+          : {
+              content: (close) => (
+                <PhonePanel>
+                  <PhoneRow
+                    icon="copy"
+                    label={t("next.support.copyReport")}
+                    onClick={() => {
+                      close();
+                      copy(report);
+                    }}
+                  />
+                  <PhoneRow
+                    icon="downloadFile"
+                    label={t("next.support.downloadJson")}
+                    onClick={() => {
+                      close();
+                      download(report);
+                    }}
+                  />
+                </PhonePanel>
+              ),
+            }
+      }
       note={t(torrentsOn ? "next.analyzer.note" : "next.analyzer.noteNzb")}
       controls={
         report === null ? undefined : (
@@ -169,25 +211,14 @@ export function AnalyzerPage() {
             <SecondaryButton
               testId={runtimeIds.analyzerCopyReport}
               icon="copy"
-              onClick={() => {
-                void copySupportReport(report).then((copied) =>
-                  setNotice(
-                    copied
-                      ? t("next.support.copied")
-                      : t("next.support.copyBlocked"),
-                  ),
-                );
-              }}
+              onClick={() => copy(report)}
             >
               {t("next.support.copyReport")}
             </SecondaryButton>
             <SecondaryButton
               testId={runtimeIds.analyzerDownloadJson}
               icon="downloadFile"
-              onClick={() => {
-                downloadSupportReportJson(report);
-                setNotice(t("next.support.saved"));
-              }}
+              onClick={() => download(report)}
             >
               {t("next.support.downloadJson")}
             </SecondaryButton>
@@ -225,6 +256,9 @@ export function AnalyzerPage() {
             }}
             className={cn(
               "flex h-[104px] cursor-pointer flex-col items-center justify-center gap-2 border border-dashed text-[13px]",
+              // A touch screen has nothing to drop: the zone is a button
+              // that opens the file chooser.
+              "wv-touch:h-auto wv-touch:min-h-11 wv-touch:gap-[2px] wv-touch:rounded-wv-control wv-touch:border-solid wv-touch:bg-transparent wv-touch:py-[10px] wv-touch:text-[15px]",
               dragging
                 ? "border-wv-accent bg-wv-selected text-wv-strong"
                 : "border-wv-control bg-wv-input text-wv-muted hover:border-wv-control-hover-strong",
@@ -240,14 +274,19 @@ export function AnalyzerPage() {
                 event.target.value = "";
               }}
             />
-            <span className="font-medium text-wv-fg">
+            <span className="font-medium text-wv-fg wv-touch:flex wv-touch:items-center wv-touch:gap-2">
+              {touch && !busy ? (
+                <Icon name="chooseFile" size={16} className="flex-none" />
+              ) : null}
               {busy
                 ? t("next.analyzer.analyzing")
-                : t(
-                    torrentsOn
-                      ? "next.analyzer.dropZone"
-                      : "next.analyzer.dropZoneNzb",
-                  )}
+                : touch
+                  ? t("next.files.choose")
+                  : t(
+                      torrentsOn
+                        ? "next.analyzer.dropZone"
+                        : "next.analyzer.dropZoneNzb",
+                    )}
             </span>
             {source === null ? null : (
               <span className="font-wv-mono text-[11px] text-wv-faint">
@@ -290,6 +329,7 @@ export function AnalyzerPage() {
         {report === null ? (
           <EmptyState
             title={t("next.analyzer.emptyTitle")}
+            help
             body={t(
               torrentsOn
                 ? "next.analyzer.emptyBody"

@@ -59,7 +59,14 @@ pub(super) fn tracker(seed: u64) -> PieceTracker {
         attrs: Default::default(),
     }];
     let selected = crate::chunk_tracker::compute_selected_bytes(&lengths, |_| true, &file_infos);
-    let chunks = ChunkTracker::new(have.into_dyn(), selected, lengths, &file_infos).unwrap();
+    let chunks = ChunkTracker::new(
+        have.into_dyn(),
+        selected,
+        lengths,
+        &file_infos,
+        Default::default(),
+    )
+    .unwrap();
     PieceTracker::with_rng(chunks, StdRng::seed_from_u64(seed))
 }
 
@@ -186,6 +193,9 @@ impl Swarm {
             }
             89..94 => {
                 let asked = self.asked[usize::from(id - 1)].clone();
+                // As the torrent does: the blocks it took of other peers'
+                // pieces are no longer held for it; its requests stand.
+                self.t.lapse_blocks_taken_by(who);
                 let released = self
                     .t
                     .release_piece_blocked_by(who, |c| asked.contains(c))
@@ -298,11 +308,30 @@ impl Swarm {
                 " ask=[{}]",
                 to_ask.iter().map(block).collect::<Vec<_>>().join(" ")
             );
-            for c in to_ask {
-                // Asked once: a block asked already is not asked again.
-                if self.t.may_request(p, who) && !self.asked[i].contains(&c) {
-                    self.asked[i].push(c);
+            // As the torrent does: a block that arrived is passed over, one
+            // another peer took is asked for last, and the walk stops once
+            // the piece is no longer the peer's.
+            let mut skipped = Vec::new();
+            let mut walk: std::collections::VecDeque<(ChunkInfo, bool)> =
+                to_ask.into_iter().map(|c| (c, false)).collect();
+            while let Some((c, last)) = walk.pop_front() {
+                let ask = if last {
+                    self.t.ask_last(p, who, &c)
+                } else {
+                    self.t.ask(p, who, &c)
+                };
+                match ask {
+                    // Asked once: a block asked already is not asked again.
+                    Ask::Request if !self.asked[i].contains(&c) => self.asked[i].push(c),
+                    Ask::Request => {}
+                    Ask::Arrived => skipped.push(block(&c)),
+                    // Asked after every other block of the piece.
+                    Ask::Taken => walk.push_back((c, true)),
+                    Ask::NotOurs => break,
                 }
+            }
+            if !skipped.is_empty() {
+                let _ = write!(line, " skipped=[{}]", skipped.join(" "));
             }
         }
         self.log(line);

@@ -55,6 +55,9 @@ pub enum SubmitNzbError {
     Fetch(String),
     #[error("NZB response was not valid XML")]
     NotXml,
+    /// A submission refused for what it is, worded as it is refused.
+    #[error("{0}")]
+    Invalid(String),
     #[error("invalid category: {0}")]
     InvalidCategory(#[from] weaver_server_settings::categories::CategoryValidationError),
     #[error("duplicate submission blocked")]

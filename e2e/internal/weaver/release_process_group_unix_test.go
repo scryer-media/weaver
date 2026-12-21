@@ -7,61 +7,71 @@ package weaver
 
 import (
 	"context"
-	"errors"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestCanceledWeaverReleaseCommandKillsDescendantsBeforeFinalization(t *testing.T) {
-	tmp := t.TempDir()
-	readyPath := filepath.Join(tmp, "ready")
-	leakPath := filepath.Join(tmp, "leaked")
+	// The descendant reports once it runs, so the cancel finds it already
+	// in the group.
+	cancelLeavesNoDescendant(t, `(printf r >&3; sleep 5; printf leaked >&3) & wait`)
+}
+
+// The shell reports just before it forks, so the cancel lands while the
+// descendant is being made: the first signal to the group can miss it. Each
+// round is the whole claim; the rounds are there to meet the instant.
+func TestCanceledWeaverReleaseCommandKillsADescendantBeingForked(t *testing.T) {
+	for range 25 {
+		cancelLeavesNoDescendant(t, `printf r >&3; (sleep 5; printf leaked >&3) & wait`)
+	}
+}
+
+// cancelLeavesNoDescendant runs script as a release command, cancels it once
+// it has written its ready byte to descriptor 3, and fails if anything of it
+// outlives the run. The command and its descendants hold the write end of a
+// pipe; one that outlives the cancel writes "leaked" before it ends. The read
+// end reaches its end only once every holder is gone, so the test waits on
+// the processes themselves and on no clock.
+func cancelLeavesNoDescendant(t *testing.T, script string) {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		"/bin/sh",
-		"-c",
-		`printf ready > "$READY_PATH"; (sleep 0.25; printf leaked > "$LEAK_PATH") & wait`,
-	)
-	configureWeaverReleaseCommandCancellation(cmd)
-	cmd.Env = append(
-		os.Environ(),
-		"READY_PATH="+readyPath,
-		"LEAK_PATH="+leakPath,
-	)
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	cmd.ExtraFiles = []*os.File{write}
 
 	done := make(chan error, 1)
 	go func() {
-		done <- cmd.Run()
+		done <- runWeaverReleaseCommand(cmd)
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if _, err := os.Stat(readyPath); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatal("release command did not report ready")
-		}
-		time.Sleep(10 * time.Millisecond)
+	ready := make([]byte, 1)
+	if _, err := io.ReadFull(read, ready); err != nil {
+		write.Close()
+		t.Fatalf("release command did not report ready: %v", err)
 	}
 
 	cancel()
 	if err := <-done; err == nil {
+		write.Close()
 		t.Fatal("canceled release command unexpectedly succeeded")
 	}
+	if err := write.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	time.Sleep(500 * time.Millisecond)
-	if _, err := os.Stat(leakPath); !errors.Is(err, os.ErrNotExist) {
-		if err == nil {
-			t.Fatal("release command descendant survived cancellation")
-		}
-		t.Fatalf("stat descendant leak marker: %v", err)
+	rest, err := io.ReadAll(read)
+	if err != nil {
+		t.Fatalf("read the descendants' pipe: %v", err)
+	}
+	if len(rest) != 0 {
+		t.Fatalf("release command descendant survived cancellation: it wrote %q", rest)
 	}
 }

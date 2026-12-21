@@ -26,6 +26,7 @@ pub mod snapshot;
 pub mod swarm;
 pub mod tracker;
 pub mod web_seed;
+pub mod webrtc;
 
 pub use swarm::Transport;
 

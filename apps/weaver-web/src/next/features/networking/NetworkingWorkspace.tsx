@@ -16,6 +16,7 @@ import type { Egress, NetworkFlow as Flow, ProxyPool } from "@/lib/networking";
 import type { ProxyProfile } from "@/lib/proxies";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton } from "../../components/controls";
+import { useTouchLayout } from "../../components/use-touch-layout";
 import {
   SettingsBlocks,
   usePanelStatus,
@@ -36,6 +37,7 @@ import { EgressPage } from "./EgressPage";
 import { FlowEditor } from "./FlowEditor";
 import { NetworkFlow, type FlowTarget } from "./NetworkFlow";
 import { PoolsPage } from "./PoolsPage";
+import { TouchFlow } from "./TouchFlow";
 import { RoutesPage } from "./RoutesPage";
 import { SpeedPage } from "./SpeedPage";
 import { NoticeBand } from "./presentation";
@@ -74,6 +76,21 @@ const OverviewFlow = memo(function OverviewFlow({
   onEdit: (target: FlowTarget) => void;
 }) {
   const flow = useContext(LiveFlowContext);
+  const touch = useTouchLayout();
+  if (touch) {
+    return (
+      <TouchFlow
+        flow={flow}
+        egresses={egresses}
+        profiles={profiles}
+        pools={pools}
+        consumers={consumers}
+        onEdit={onEdit}
+        publicLookup
+        dnsProfiles={dns?.profiles}
+      />
+    );
+  }
   return (
     <NetworkFlow
       flow={flow}
@@ -150,6 +167,7 @@ export function NetworkingWorkspace({
           ...consumers.map((consumer) => consumer.name),
           ...egresses.map((egress) => egress.name),
         ].join(" "),
+        touchCards: true,
         body: (
           <OverviewFlow
             egresses={egresses}
@@ -254,7 +272,7 @@ export function NetworkingWorkspace({
             <RoutesPage
               key={location.search}
               data={data}
-              consumers={consumers}
+              consumers={workspace.routeConsumers}
               flow={flow}
               action={action}
               busy={busy}

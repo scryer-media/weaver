@@ -66,8 +66,14 @@ done
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 icon_source="$script_dir/assets/weaver.icns"
 
+document_icon_source="$script_dir/assets/document.icns"
+
 if [ ! -f "$icon_source" ]; then
   echo "missing app icon at $icon_source" >&2
+  exit 1
+fi
+if [ ! -f "$document_icon_source" ]; then
+  echo "missing document icon at $document_icon_source" >&2
   exit 1
 fi
 
@@ -87,6 +93,8 @@ install -m 0755 "$weaver_binary" "$bundle/Contents/MacOS/weaver"
 # Apple's icon grid, which the raw web icon is not, and reviewed artwork should
 # not be re-rasterized by every build. assets/generate-assets.sh reproduces it.
 install -m 0644 "$icon_source" "$bundle/Contents/Resources/weaver.icns"
+# The icon Finder draws for the .nzb and .torrent files Info.plist declares.
+install -m 0644 "$document_icon_source" "$bundle/Contents/Resources/document.icns"
 
 sed -e "s/@VERSION@/$version/g" "$script_dir/Info.plist" > "$bundle/Contents/Info.plist"
 plutil -lint "$bundle/Contents/Info.plist"

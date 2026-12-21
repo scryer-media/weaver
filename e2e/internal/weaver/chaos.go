@@ -204,7 +204,9 @@ func cmdContainerRestartTest() {
 	}
 
 	weaverURL := strings.TrimRight(defaultWeaverURL(), "/") + "/"
-	waitForHTTP(weaverURL, 2*time.Minute)
+	if err := waitForWeaverHTTP(weaverURL, 2*time.Minute); err != nil {
+		log.Fatal(err)
+	}
 	containerID, err := dockerComposeServiceContainerID("weaver")
 	if err != nil {
 		log.Fatalf("resolve fresh Weaver container: %v", err)
@@ -228,7 +230,9 @@ func cmdContainerRestartTest() {
 	if err := dockerComposeRestart("weaver"); err != nil {
 		log.Fatalf("restart Docker Weaver service: %v", err)
 	}
-	waitForHTTP(weaverURL, 2*time.Minute)
+	if err := waitForWeaverHTTP(weaverURL, 2*time.Minute); err != nil {
+		log.Fatal(err)
+	}
 
 	restartedContainerID, err := dockerComposeServiceContainerID("weaver")
 	if err != nil {
@@ -371,8 +375,15 @@ func dockerComposeUpServices(services ...string) error {
 // service. TestComposeNetworkNamespaceParentsMatchTheComposeFiles checks it
 // against the Compose files on disk.
 var composeNetworkNamespaceParents = map[string]string{
-	"capture": "weaver",
-	"nyuu":    "nntp",
+	"capture":         "weaver",
+	"nntp-b":          "nntp",
+	"nyuu":            "nntp",
+	"posting-capture": "nntp",
+	"ptr-capture":     "qbittorrent-leecher",
+	// docker-compose.swarm.yml
+	"swarm-capture":              "weaver",
+	"swarm-qbt-b-capture":        "swarm-qbt-b",
+	"swarm-transmission-capture": "swarm-transmission",
 }
 
 // dockerComposeRetryCleanupArgs stops and removes the given services'
@@ -382,14 +393,7 @@ var composeNetworkNamespaceParents = map[string]string{
 // the services that join another listed service's namespace go in a first
 // rm and the rest in a second. A pass with no services is left out.
 func dockerComposeRetryCleanupArgs(services ...string) [][]string {
-	var dependents, rest []string
-	for _, service := range services {
-		if parent, ok := composeNetworkNamespaceParents[service]; ok && slices.Contains(services, parent) {
-			dependents = append(dependents, service)
-		} else {
-			rest = append(rest, service)
-		}
-	}
+	dependents, rest := splitNamespaceDependents(services)
 	var passes [][]string
 	for _, pass := range [][]string{dependents, rest} {
 		if len(pass) > 0 {
@@ -397,6 +401,19 @@ func dockerComposeRetryCleanupArgs(services ...string) [][]string {
 		}
 	}
 	return passes
+}
+
+// splitNamespaceDependents splits services into those that join another
+// listed service's network namespace and the rest, keeping their order.
+func splitNamespaceDependents(services []string) (dependents, rest []string) {
+	for _, service := range services {
+		if parent, ok := composeNetworkNamespaceParents[service]; ok && slices.Contains(services, parent) {
+			dependents = append(dependents, service)
+		} else {
+			rest = append(rest, service)
+		}
+	}
+	return dependents, rest
 }
 
 func requiresWeaverService(services []string) bool {

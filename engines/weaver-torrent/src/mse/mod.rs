@@ -25,15 +25,21 @@
 //! RC4, and nothing when it is the plaintext method. IA carries the
 //! initiator's BitTorrent handshake.
 //!
-//! The responder picks the method. Weaver as responder picks plaintext
-//! whenever the initiator offered it and the torrent's policy allows it, and
-//! RC4 only when RC4 is the one method both sides allow: under
-//! [`EncryptionPolicy::Prefer`] the handshake is always encrypted and the
-//! payload after it is RC4 only when the peer asks for nothing else; under
-//! [`EncryptionPolicy::Require`] it is always RC4. Weaver as initiator offers
-//! every method its policy allows and takes the one the responder picks,
-//! masked with those it offered: a pick of both methods is plaintext when
-//! plaintext was offered.
+//! The responder picks the method, and the payload after the handshake goes
+//! as the torrent's policy says:
+//!
+//! - [`EncryptionPolicy::Allow`]: plaintext wherever both sides allow it,
+//!   RC4 only when the peer offers or selects RC4 alone.
+//! - [`EncryptionPolicy::Prefer`]: RC4 wherever both sides allow it,
+//!   plaintext only when the peer offers or selects plaintext alone
+//!   (libtorrent `prefer_rc4`).
+//! - [`EncryptionPolicy::Require`]: RC4 always.
+//!
+//! Weaver as initiator offers every method its policy allows and takes the
+//! one the responder picks, masked with those it offered: a pick of both
+//! methods is RC4 under [`EncryptionPolicy::Prefer`], by the operator's
+//! ruling, where libtorrent's initiator runs plaintext, and plaintext under
+//! [`EncryptionPolicy::Allow`], as libtorrent's (see `accept_select`).
 
 mod dh;
 mod rc4;
@@ -65,14 +71,27 @@ pub enum EncryptionPolicy {
     #[default]
     Disabled,
     /// Outgoing: each connection to a peer tries the handshake the peer last
-    /// completed one with, encrypted until it has; one that fails makes the
-    /// next connection try the other. Incoming: accept encrypted and
-    /// plaintext.
+    /// completed one with; a peer with none is tried plain first, unless
+    /// peer exchange named it reached encrypted. One that fails makes the
+    /// next connection try the other (libtorrent `pe_enabled`). Incoming:
+    /// accept encrypted and plaintext.
     ///
     /// An encrypted handshake offers or accepts both payload methods, and
     /// plaintext wins whenever both sides allow it: the payload after the
     /// handshake is RC4-encrypted only when the peer offers or selects RC4
     /// alone.
+    Allow,
+    /// As [`Self::Allow`], except that a peer with no handshake completed is
+    /// tried encrypted first, and the plain handshake follows at once when
+    /// that one does not complete; from then on the peer is tried with the
+    /// handshake it last completed one with. Incoming: accept encrypted and
+    /// plaintext.
+    ///
+    /// An encrypted handshake offers or accepts both payload methods, and
+    /// RC4 wins whenever both sides allow it: the payload after the
+    /// handshake is plaintext only when the peer offers or selects plaintext
+    /// alone (libtorrent `prefer_rc4`). Announces say what they say under
+    /// [`Self::Allow`].
     Prefer,
     /// Every connection uses the encrypted handshake and an RC4-encrypted
     /// payload; a plain BitTorrent handshake and the plaintext payload method
@@ -86,18 +105,29 @@ impl EncryptionPolicy {
     pub fn allows(self, encryption: Encryption) -> bool {
         match self {
             EncryptionPolicy::Disabled => encryption == Encryption::None,
-            EncryptionPolicy::Prefer => true,
+            EncryptionPolicy::Allow | EncryptionPolicy::Prefer => true,
             EncryptionPolicy::Require => encryption == Encryption::Rc4,
         }
     }
 
+    /// Whether RC4 wins over plaintext when both sides allow both
+    /// (libtorrent `prefer_rc4`).
+    pub(crate) fn prefers_rc4(self) -> bool {
+        match self {
+            EncryptionPolicy::Prefer => true,
+            EncryptionPolicy::Disabled | EncryptionPolicy::Allow | EncryptionPolicy::Require => {
+                false
+            }
+        }
+    }
+
     /// The crypto methods this policy allows after the encrypted handshake
-    /// (libtorrent `allowed_enc_level`: `pe_both` under Prefer, `pe_rc4`
-    /// under Require).
+    /// (libtorrent `allowed_enc_level`: `pe_both` under Allow and Prefer,
+    /// `pe_rc4` under Require).
     fn methods(self) -> u32 {
         match self {
             EncryptionPolicy::Disabled => 0,
-            EncryptionPolicy::Prefer => CRYPTO_RC4 | CRYPTO_PLAINTEXT,
+            EncryptionPolicy::Allow | EncryptionPolicy::Prefer => CRYPTO_RC4 | CRYPTO_PLAINTEXT,
             EncryptionPolicy::Require => CRYPTO_RC4,
         }
     }
@@ -378,12 +408,14 @@ fn establish(
 }
 
 /// Run the handshake as the side that opened the connection. `initial_payload`
-/// (the BitTorrent handshake) goes in IA; `offer` is the crypto_provide bitmask.
+/// (the BitTorrent handshake) goes in IA; `offer` is the crypto_provide bitmask,
+/// and `rc4_first` says whether a select of both methods runs RC4.
 pub(crate) async fn initiate(
     mut reader: BoxAsyncReadVectored,
     mut writer: BoxAsyncWrite,
     info_hash: &Id20,
     offer: u32,
+    rc4_first: bool,
     initial_payload: &[u8],
 ) -> Result<Established, MseError> {
     let ia_len = u16::try_from(initial_payload.len())
@@ -447,7 +479,7 @@ pub(crate) async fn initiate(
     }
     wire.decrypt(pos, pad_d, &mut dec, stage).await?;
     pos += pad_d;
-    let method = accept_select(selected, offer).ok_or(MseError::BadSelect {
+    let method = accept_select(selected, offer, rc4_first).ok_or(MseError::BadSelect {
         selected,
         offered: offer,
     })?;
@@ -467,16 +499,26 @@ pub(crate) async fn initiate(
 /// The method an initiator that offered `offer` runs for the responder's
 /// crypto_select `selected`. The select is masked with the methods offered,
 /// which are the ones the policy allows: RC4 runs when RC4 alone is left,
-/// plaintext when plaintext is left, alone or with RC4; `None` when nothing
-/// offered is left. So a select of both methods is plaintext under Prefer
-/// and RC4 under Require, and a plaintext select under Require is refused
-/// (libtorrent 2.0.15 `bt_peer_connection::on_receive_impl`,
-/// src/bt_peer_connection.cpp:3175-3188, `m_rc4_encrypted` false unless the
-/// masked select is `pe_rc4`, :158).
-fn accept_select(selected: u32, offer: u32) -> Option<u32> {
+/// plaintext when plaintext alone is left, and when both are left, RC4 if
+/// `rc4_first` and else plaintext; `None` when nothing offered is left. So
+/// a select of both methods is plaintext under Allow and RC4 under Prefer
+/// and Require, and a plaintext select under Require is refused.
+///
+/// libtorrent's initiator runs plaintext on a select of both, whatever
+/// `prefer_rc4` says: `bt_peer_connection::on_receive_impl`
+/// (src/bt_peer_connection.cpp:3168-3181 in 2.0.9) sets `m_rc4_encrypted`
+/// only for a masked select of exactly `pe_rc4` or `pe_plaintext`, and it
+/// starts false (:158). Allow matches it; Require offers RC4 alone, so the
+/// masked select is RC4, as libtorrent's under `pe_forced`. Prefer runs RC4
+/// by the operator's ruling of 2026-12-15 (RC4 under Preferred), restated
+/// the same day once this difference was put to them. Changing it needs the
+/// operator's ruling.
+fn accept_select(selected: u32, offer: u32, rc4_first: bool) -> Option<u32> {
     match selected & offer & (CRYPTO_PLAINTEXT | CRYPTO_RC4) {
         0 => None,
         CRYPTO_RC4 => Some(CRYPTO_RC4),
+        CRYPTO_PLAINTEXT => Some(CRYPTO_PLAINTEXT),
+        _ if rc4_first => Some(CRYPTO_RC4),
         _ => Some(CRYPTO_PLAINTEXT),
     }
 }
@@ -569,8 +611,8 @@ pub(crate) async fn respond(
         .to_vec();
     pos += ia_len;
 
-    let selected =
-        select_method(offered, allowed).ok_or(MseError::NoCommonMethod { offered, allowed })?;
+    let selected = select_method(offered, allowed, policy.prefers_rc4())
+        .ok_or(MseError::NoCommonMethod { offered, allowed })?;
 
     let mut msg = Vec::with_capacity(14);
     msg.extend_from_slice(&VC);
@@ -591,12 +633,19 @@ pub(crate) async fn respond(
 
 /// The crypto_select a responder sends for an initiator's `offered` methods
 /// when it allows `allowed`: the least significant method both have, so
-/// plaintext over RC4 (libtorrent 2.0.15 `bt_peer_connection::on_receive_impl`,
-/// src/bt_peer_connection.cpp:3139-3161, with `prefer_rc4` at its default
-/// of false, src/settings_pack.cpp:222). `None` when they share none.
-fn select_method(offered: u32, allowed: u32) -> Option<u32> {
+/// plaintext over RC4, or the most significant, RC4 over plaintext, when
+/// `rc4_first` (libtorrent 2.0.15 `bt_peer_connection::on_receive_impl`,
+/// src/bt_peer_connection.cpp:3157-3181, `prefer_rc4`; false by default,
+/// src/settings_pack.cpp:222). `None` when they share none.
+fn select_method(offered: u32, allowed: u32, rc4_first: bool) -> Option<u32> {
     let common = offered & allowed & (CRYPTO_PLAINTEXT | CRYPTO_RC4);
-    (common != 0).then_some(common.isolate_lowest_one())
+    (common != 0).then(|| {
+        if rc4_first {
+            common.isolate_highest_one()
+        } else {
+            common.isolate_lowest_one()
+        }
+    })
 }
 
 /// Upgrade an accepted connection as `incoming` allows: an encrypted

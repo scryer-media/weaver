@@ -40,6 +40,8 @@ impl RssMutation {
     #[graphql(guard = "AdminGuard")]
     async fn add_rss_feed(&self, ctx: &Context<'_>, input: RssFeedInput) -> Result<RssFeed> {
         validate_feed_input(&input)?;
+        check_feed_name(&input.name, None)?;
+        check_template_input(&[], input.default_metadata.as_deref())?;
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
             .proxy_runtime();
@@ -111,6 +113,11 @@ impl RssMutation {
                         "database error: RSS feed {id} not found"
                     )));
                 };
+                check_feed_name(&input.name, Some(&existing.name))?;
+                check_template_input(
+                    &existing.default_metadata,
+                    input.default_metadata.as_deref(),
+                )?;
                 let row = rss_feed_row_from_update(existing, input);
                 weaver_server_core::post_processing::feed::validate_feed_script_selection(
                     &db,
@@ -158,6 +165,7 @@ impl RssMutation {
         input: RssRuleInput,
     ) -> Result<RssRule> {
         validate_rule_input(&input)?;
+        check_template_input(&[], input.metadata.as_deref())?;
 
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
@@ -194,6 +202,7 @@ impl RssMutation {
                         "database error: RSS rule {id} not found"
                     )));
                 };
+                check_template_input(&existing.metadata, input.metadata.as_deref())?;
                 let row = rss_rule_row_from_input(id, existing.feed_id, input);
                 db.update_rss_rule(&row).map_err(state_error)?;
                 Ok(RssRule::from_row(&row))
@@ -245,6 +254,22 @@ impl RssMutation {
     }
 
     // ── Schedules ───────────────────────────────────────────────────────
+}
+
+// The longest feed name, in bytes. An item's job carries it as
+// `rss.feed_name`.
+const MAX_RSS_FEED_NAME_BYTES: usize = 256;
+
+// A feed name being set or changed is at most `MAX_RSS_FEED_NAME_BYTES`. A
+// feed keeping the name it has is not refused for it, so a feed saved with
+// a longer name can still have its other fields edited.
+fn check_feed_name(name: &str, existing: Option<&str>) -> Result<()> {
+    if name.len() > MAX_RSS_FEED_NAME_BYTES && existing != Some(name) {
+        return Err(invalid_input(format!(
+            "an RSS feed name is at most {MAX_RSS_FEED_NAME_BYTES} bytes"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_feed_input(input: &RssFeedInput) -> Result<()> {
@@ -351,6 +376,23 @@ fn rss_rule_row_from_input(id: u32, feed_id: u32, input: RssRuleInput) -> RssRul
     }
 }
 
+// A template an add or update sends, held to the attribute bounds as an edit
+// of the one it replaces: refused only when it grows past a bound.
+fn check_template_input(
+    existing: &[(String, String)],
+    input: Option<&[MetadataInput]>,
+) -> Result<()> {
+    let Some(input) = input else {
+        return Ok(());
+    };
+    let template = input
+        .iter()
+        .map(|entry| (entry.key.clone(), entry.value.clone()))
+        .collect::<Vec<_>>();
+    weaver_server_core::history::attributes::check_attribute_edit(existing, &template)
+        .map_err(crate::jobs::types::attribute_limit_error)
+}
+
 fn metadata_input_to_pairs(entries: Option<Vec<MetadataInput>>) -> Vec<(String, String)> {
     entries
         .unwrap_or_default()
@@ -421,5 +463,76 @@ mod tests {
                 Some(&async_graphql::Value::from(code))
             );
         }
+    }
+
+    // A template past a bound is refused whole on add; one already stored
+    // past it may be sent back as it is, or smaller, but not grown.
+    #[test]
+    fn rss_templates_are_held_to_the_attribute_bounds() {
+        use weaver_server_core::history::attributes::MAX_ATTRIBUTES;
+        let inputs = |count: usize| {
+            (0..count)
+                .map(|at| MetadataInput {
+                    key: format!("key{at}"),
+                    value: "v".into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let pairs = |count: usize| {
+            (0..count)
+                .map(|at| (format!("key{at}"), "v".to_string()))
+                .collect::<Vec<_>>()
+        };
+        let reason = |error: async_graphql::Error| {
+            let extensions = error.extensions.expect("extensions");
+            (
+                extensions.get("code").cloned(),
+                extensions.get("reason").cloned(),
+            )
+        };
+        assert!(check_template_input(&[], None).is_ok());
+        assert!(check_template_input(&[], Some(&inputs(MAX_ATTRIBUTES))).is_ok());
+        assert_eq!(
+            reason(check_template_input(&[], Some(&inputs(MAX_ATTRIBUTES + 1))).unwrap_err()),
+            (
+                Some(async_graphql::Value::from("INVALID_INPUT")),
+                Some(async_graphql::Value::from("ATTRIBUTE_COUNT"))
+            )
+        );
+        let stored = pairs(MAX_ATTRIBUTES + 2);
+        assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 2))).is_ok());
+        assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 1))).is_ok());
+        assert!(check_template_input(&stored, Some(&inputs(MAX_ATTRIBUTES + 3))).is_err());
+    }
+
+    // A feed's name is bounded where it is set or changed, refused as
+    // invalid input as the feed's other inputs are. A feed keeping a longer
+    // name it already has is not refused for it.
+    #[test]
+    fn an_rss_feed_name_is_bounded() {
+        let code = |error: async_graphql::Error| {
+            error.extensions.expect("extensions").get("code").cloned()
+        };
+        let fits = "n".repeat(MAX_RSS_FEED_NAME_BYTES);
+        let long = "n".repeat(MAX_RSS_FEED_NAME_BYTES + 1);
+        let longer = "m".repeat(MAX_RSS_FEED_NAME_BYTES + 1);
+
+        // Create.
+        assert!(check_feed_name(&fits, None).is_ok());
+        assert_eq!(
+            code(check_feed_name(&long, None).unwrap_err()),
+            Some(async_graphql::Value::from("INVALID_INPUT"))
+        );
+        // Update: kept, changed to a long name, shortened.
+        assert!(check_feed_name(&long, Some(&long)).is_ok());
+        assert_eq!(
+            code(check_feed_name(&longer, Some(&long)).unwrap_err()),
+            Some(async_graphql::Value::from("INVALID_INPUT"))
+        );
+        assert_eq!(
+            code(check_feed_name(&long, Some("Short")).unwrap_err()),
+            Some(async_graphql::Value::from("INVALID_INPUT"))
+        );
+        assert!(check_feed_name(&fits, Some(&long)).is_ok());
     }
 }

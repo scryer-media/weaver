@@ -8,11 +8,15 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentType,
 } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
-import { NextShell } from "../../shell/NextShell";
+import { NextShell, type NextShellProps } from "../../shell/NextShell";
+import { PhoneIconButton, PhoneTopBar } from "../../shell/PhoneShell";
+import { useTouchLayout } from "../../components/use-touch-layout";
+import { cn } from "@/lib/utils";
 import { PanelListBlock } from "../../shell/rail-blocks";
 import { useNextDataSelector } from "../../data/next-data";
 import {
@@ -147,9 +151,23 @@ const PanelSlot = memo(function PanelSlot({
 });
 
 export function SettingsPage() {
-  const t = useTranslate();
   const { panel: root, "*": nested } = useParams();
-  const slug = nested ? `${root}/${nested}` : root;
+  return <SettingsScreen slug={nested ? `${root}/${nested}` : root} />;
+}
+
+/**
+ * Settings, open at the panel `slug` names, or at the list of panels with
+ * none. `Frame` draws what is around it, the app's shell by default; it is
+ * handed the bars, the notes and the content, as `NextShell` takes them.
+ */
+export function SettingsScreen({
+  slug,
+  Frame = NextShell,
+}: {
+  slug: string | undefined;
+  Frame?: ComponentType<NextShellProps>;
+}) {
+  const t = useTranslate();
   // The panels there are: without the torrents' own on a server that has no
   // torrents, where its address is one no panel answers.
   const torrents = useTorrentsState();
@@ -168,6 +186,19 @@ export function SettingsPage() {
     torrentsAvailableView(torrents, false, false, true);
   const serverCount = useNextDataSelector((data) => data.providers.length);
 
+  const touch = useTouchLayout();
+  const location = useLocation();
+  // More's search button opens a panel with the field already showing.
+  const [searchShown, setSearchShown] = useState(
+    () => (location.state as { search?: boolean } | null)?.search === true,
+  );
+  // More's list beside the panel asks for the field on the panel in view.
+  const [searchAsked, setSearchAsked] = useState(location.key);
+  if (searchAsked !== location.key) {
+    setSearchAsked(location.key);
+    if ((location.state as { search?: boolean } | null)?.search === true)
+      setSearchShown(true);
+  }
   const [search, setSearch] = useState("");
   const [registry] = useState(() => new SearchRegistry());
   const [flags, setFlagsState] = useState<PanelFlags>(CLEAN);
@@ -208,10 +239,88 @@ export function SettingsPage() {
   const searching = search.trim() !== "";
   const mounted = searching ? panels : panel ? [panel] : [];
 
+  const title = panel ? t(panel.label) : t("nav.settings");
+  const titleTag = panel?.tag === "beta" ? <BetaTag /> : undefined;
+  const saveTestId = flags.busy
+    ? settingsIds.saving
+    : flags.dirty
+      ? settingsIds.save
+      : settingsIds.saved;
+  const saveLabel = flags.busy
+    ? t("settings.saving")
+    : flags.dirty
+      ? t("next.settings.saveChanges")
+      : t("next.settings.saved");
+  const searchField = (className: string) => (
+    <TextField
+      testId={settingsIds.search}
+      label={t("next.settings.search")}
+      placeholder={t("next.settings.search")}
+      mono={false}
+      value={search}
+      onChange={setSearch}
+      className={className}
+    />
+  );
+
   return (
-    <NextShell
-      title={panel ? t(panel.label) : t("nav.settings")}
-      titleTag={panel?.tag === "beta" ? <BetaTag /> : undefined}
+    <Frame
+      title={title}
+      phoneBar={
+        <PhoneTopBar
+          title={title}
+          titleTag={titleTag}
+          back
+          actions={
+            <>
+              <PhoneIconButton
+                icon="search"
+                label={t("next.settings.search")}
+                aria-expanded={searchShown || searching}
+                onClick={() => {
+                  if (searchShown) setSearch("");
+                  setSearchShown(!searchShown);
+                }}
+                testId={settingsIds.searchOpen}
+              />
+              {flags.dirty ? (
+                <PhoneIconButton
+                  icon="revert"
+                  label={t("next.settings.revert")}
+                  disabled={flags.busy}
+                  onClick={() => actionsRef.current?.revert()}
+                  testId={settingsIds.revert}
+                />
+              ) : null}
+              <button
+                type="button"
+                data-testid={saveTestId}
+                disabled={!flags.dirty || flags.busy}
+                onClick={() => actionsRef.current?.save()}
+                className="flex h-12 flex-none cursor-pointer items-center rounded-wv-control px-3 font-wv-title text-[15px] font-semibold text-wv-accent disabled:cursor-default disabled:text-wv-disabled"
+              >
+                {flags.busy ? saveLabel : t("action.save")}
+              </button>
+            </>
+          }
+        />
+      }
+      beforeContent={
+        touch ? (
+          <>
+            {searchShown || searching ? (
+              <div className="flex-none bg-wv-chrome px-4 pb-3">
+                {searchField("w-full")}
+              </div>
+            ) : null}
+            <div
+              ref={setControlsHost}
+              className="flex flex-none flex-wrap items-center gap-2 bg-wv-chrome px-4 pb-3 empty:hidden"
+            />
+          </>
+        ) : undefined
+      }
+      titleTag={titleTag}
       note={panel?.note ? t(panel.note) : undefined}
       railMiddle={
         <PanelListBlock
@@ -221,63 +330,57 @@ export function SettingsPage() {
         />
       }
       statusRight={<span className={statusTone}>{statusRight}</span>}
+      // A touch screen has no status bar; a failed save says so here.
+      statusNote={
+        touch && flags.failed ? (flags.status ?? undefined) : undefined
+      }
       controls={
-        <>
-          {/*
+        touch ? undefined : (
+          <>
+            {/*
             A measured field, not a greedy one: `w-full` here asked for the
             whole controls row, which pushed the panel's own button and the
             Revert/Save pair onto lines of their own. Same widths the other
             top bars use, and the same min-width, so the field yields before
             the title does.
           */}
-          <TextField
-            testId={settingsIds.search}
-            label={t("next.settings.search")}
-            placeholder={t("next.settings.search")}
-            mono={false}
-            value={search}
-            onChange={setSearch}
-            className="w-[132px] min-w-[88px] sm:w-[172px] sm:min-w-[96px]"
-          />
-          {/*
+            {searchField("w-[132px] min-w-[88px] sm:w-[172px] sm:min-w-[96px]")}
+            {/*
             The panel's own actions sit between the search and the commit
             pair. `empty:hidden` keeps a panel that publishes none — most of
             them — from spending a gap on an empty slot.
           */}
-          <div
-            ref={setControlsHost}
-            className="flex flex-wrap items-center gap-[10px] empty:hidden"
-          />
-          <SecondaryButton
-            icon="revert"
-            testId={settingsIds.revert}
-            disabled={!flags.dirty || flags.busy}
-            onClick={() => actionsRef.current?.revert()}
-          >
-            {t("next.settings.revert")}
-          </SecondaryButton>
-          <PrimaryButton
-            icon="save"
-            testId={
-              flags.busy
-                ? settingsIds.saving
-                : flags.dirty
-                  ? settingsIds.save
-                  : settingsIds.saved
-            }
-            disabled={!flags.dirty || flags.busy}
-            onClick={() => actionsRef.current?.save()}
-          >
-            {flags.busy
-              ? t("settings.saving")
-              : flags.dirty
-                ? t("next.settings.saveChanges")
-                : t("next.settings.saved")}
-          </PrimaryButton>
-        </>
+            <div
+              ref={setControlsHost}
+              className="flex flex-wrap items-center gap-[10px] empty:hidden"
+            />
+            <SecondaryButton
+              icon="revert"
+              testId={settingsIds.revert}
+              disabled={!flags.dirty || flags.busy}
+              onClick={() => actionsRef.current?.revert()}
+            >
+              {t("next.settings.revert")}
+            </SecondaryButton>
+            <PrimaryButton
+              icon="save"
+              testId={saveTestId}
+              disabled={!flags.dirty || flags.busy}
+              onClick={() => actionsRef.current?.save()}
+            >
+              {saveLabel}
+            </PrimaryButton>
+          </>
+        )
       }
     >
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+      <div
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-y-auto",
+          // A tablet keeps a panel's column to 720px.
+          touch ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]" : "bg-wv-list",
+        )}
+      >
         <SettingsShellProvider
           search={search}
           actionsRef={actionsRef}
@@ -312,6 +415,6 @@ export function SettingsPage() {
           ) : null}
         </SettingsShellProvider>
       </div>
-    </NextShell>
+    </Frame>
   );
 }

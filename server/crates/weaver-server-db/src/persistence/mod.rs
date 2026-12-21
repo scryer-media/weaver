@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+pub mod attribute_rows;
 pub mod connection;
 pub mod database_target;
 pub mod encryption;
@@ -10,6 +11,8 @@ pub mod maintenance;
 pub mod sql_runtime;
 pub mod sql_services;
 pub mod sqlite_writer;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_postgres;
 pub mod wal_checkpoint;
 pub use error::StateError;
 pub use wal_checkpoint::WalCheckpointMetricsSnapshot;

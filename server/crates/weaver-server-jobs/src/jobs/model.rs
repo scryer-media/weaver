@@ -147,8 +147,10 @@ pub struct JobSpec {
     pub total_bytes: u64,
     // Optional category (e.g. "tv", "movies") for organizing downloads.
     pub category: Option<String>,
-    // Arbitrary key-value metadata attached by the submitting client.
-    pub metadata: Vec<(String, String)>,
+    // Arbitrary key-value metadata attached by the submitting client, shared
+    // with each report of the job: a report copies a pointer, and an edit
+    // builds a new list.
+    pub metadata: std::sync::Arc<[(String, String)]>,
 }
 
 impl JobSpec {
@@ -271,7 +273,7 @@ impl JobUpdate {
             FieldUpdate::Set(category) => spec.category = Some(category.clone()),
         }
 
-        self.apply_to_metadata(&mut spec.metadata);
+        self.apply_to_shared_metadata(&mut spec.metadata);
 
         match &self.password {
             FieldUpdate::Unchanged => {}
@@ -281,8 +283,24 @@ impl JobUpdate {
 
         if let Some(name) = &self.name {
             spec.name = name.clone();
-            weaver_server_base::ingest::metadata::set_renamed_title(&mut spec.metadata, name);
+            weaver_server_base::ingest::metadata::edit_shared(&mut spec.metadata, |list| {
+                weaver_server_base::ingest::metadata::set_renamed_title(list, name)
+            });
         }
+    }
+
+    /// `apply_to_metadata` on a shared list: a new list when the update
+    /// changes it, the same one when it does not.
+    pub fn apply_to_shared_metadata(
+        &self,
+        metadata: &mut weaver_server_base::ingest::metadata::SharedAttributes,
+    ) {
+        if self.metadata.is_unchanged() && self.metadata_edits.is_empty() {
+            return;
+        }
+        weaver_server_base::ingest::metadata::edit_shared(metadata, |list| {
+            self.apply_to_metadata(list)
+        });
     }
 
     pub fn apply_to_metadata(&self, metadata: &mut Vec<(String, String)>) {
@@ -559,6 +577,65 @@ const TORRENT_CLASS: ClassNames = ClassNames {
     }),
 };
 
+/// The GraphQL error code of a posting request refused because the
+/// `posting.enabled` setting is off. Posting is not a download class, so it
+/// has no `ClassNames` of its own.
+pub const POSTING_DISABLED: &str = "POSTING_DISABLED";
+
+// The codes of a posting job refused, held or failed. Stable: a caller
+// decides on the code, never on the words beside it.
+
+/// A setting is outside what can be posted with.
+pub const POSTING_SETTINGS_INVALID: &str = "POSTING_SETTINGS_INVALID";
+/// The job's inputs cannot be planned: none, unreadable, not plain names,
+/// too many, or nothing with bytes.
+pub const POSTING_PLAN_INVALID: &str = "POSTING_PLAN_INVALID";
+/// A job held: no server may be posted to.
+pub const POSTING_NO_SERVER: &str = "POSTING_NO_SERVER";
+/// A job held: every server it may post to refused the account or its
+/// login (481, 482, 452, or a 480 or 502 at login). The text names the
+/// last refusal.
+pub const POSTING_SERVER_REFUSED: &str = "POSTING_SERVER_REFUSED";
+/// A job held: every server it may post to does not allow posting (440,
+/// 500, or 483 to POST). The text names the last refusal.
+pub const POSTING_NOT_PERMITTED: &str = "POSTING_NOT_PERMITTED";
+/// An input changed between the plan and the post; the text names it.
+pub const POSTING_INPUT_CHANGED: &str = "POSTING_INPUT_CHANGED";
+/// An input could not be read during the post.
+pub const POSTING_INPUT_UNREADABLE: &str = "POSTING_INPUT_UNREADABLE";
+/// The staging folder or a file in it could not be written.
+pub const POSTING_STAGING_FAILED: &str = "POSTING_STAGING_FAILED";
+/// The recovery set could not be made.
+pub const POSTING_RECOVERY_FAILED: &str = "POSTING_RECOVERY_FAILED";
+/// A 7z job's archive could not be made.
+pub const POSTING_ARCHIVE_FAILED: &str = "POSTING_ARCHIVE_FAILED";
+/// A 7z job's rebuilt archive differs from the one its posted articles came
+/// from, so it cannot be posted on.
+pub const POSTING_ARCHIVE_CHANGED: &str = "POSTING_ARCHIVE_CHANGED";
+/// The servers did not take the job's articles. The job's failure reason
+/// says why (`REJECTED`, `SERVER_ERRORS_EXHAUSTED`, `LOST_SENDS_EXHAUSTED`,
+/// `CHECK_NEVER_FOUND`, ...),
+/// and a part that was not delivered keeps its last try.
+pub const POSTING_POST_FAILED: &str = "POSTING_POST_FAILED";
+/// The job's saved state could not be read back.
+pub const POSTING_STATE_UNREADABLE: &str = "POSTING_STATE_UNREADABLE";
+/// The NZB could not be written.
+pub const POSTING_NZB_FAILED: &str = "POSTING_NZB_FAILED";
+/// The job's state could not be saved during its run; the job is paused.
+pub const POSTING_SAVE_FAILED: &str = "POSTING_SAVE_FAILED";
+/// No posting job has that id.
+pub const POSTING_JOB_NOT_FOUND: &str = "POSTING_JOB_NOT_FOUND";
+/// The job is not in a state the request applies to.
+pub const POSTING_JOB_STATE: &str = "POSTING_JOB_STATE";
+/// No posting profile has that name.
+pub const POSTING_PROFILE_NOT_FOUND: &str = "POSTING_PROFILE_NOT_FOUND";
+/// The most posting profiles there may be exist already.
+pub const POSTING_TOO_MANY_PROFILES: &str = "POSTING_TOO_MANY_PROFILES";
+/// A job's or profile's chosen servers cannot be used: a server listed
+/// twice, a server that does not exist, or too many. The error's reason
+/// says which, and names the server.
+pub const POSTING_SERVERS_INVALID: &str = "POSTING_SERVERS_INVALID";
+
 impl Protocol {
     pub const fn names(self) -> &'static ClassNames {
         match self {
@@ -774,6 +851,120 @@ impl JobStatus {
     pub fn shortfall_stage(&self) -> Option<crate::jobs::failure_stage::PipelineFailureStage> {
         matches!(self, Self::Partial)
             .then_some(crate::jobs::failure_stage::PipelineFailureStage::Extract)
+    }
+
+    // The status the job's history row records when the job finishes with
+    // this status, or `None` for one that does not end a job. A cancel is
+    // the operator's, not a status a job reaches: its row is written as
+    // `HistoryStatus::Cancelled` directly.
+    pub fn history_status(&self) -> Option<HistoryStatus> {
+        match self {
+            Self::Complete => Some(HistoryStatus::Complete),
+            Self::Partial => Some(HistoryStatus::Partial),
+            Self::Failed { .. } => Some(HistoryStatus::Failed),
+            Self::AwaitingQueueScripts
+            | Self::Queued
+            | Self::Downloading
+            | Self::Checking
+            | Self::Verifying
+            | Self::QueuedRepair
+            | Self::Repairing
+            | Self::QueuedExtract
+            | Self::Extracting
+            | Self::Moving
+            | Self::QueuedPostProcessing
+            | Self::PostProcessing
+            | Self::Paused
+            | Self::FetchingMetadata
+            | Self::CheckingFiles
+            | Self::Seeding
+            | Self::Stalled => None,
+        }
+    }
+}
+
+// The outcome a history row records, as its `status` column stores it.
+// Every writer of a history row names one of these; `parse` is the one read
+// of the stored word back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HistoryStatus {
+    Complete,
+    Partial,
+    Failed,
+    Cancelled,
+}
+
+impl HistoryStatus {
+    pub const ALL: [Self; 4] = [Self::Complete, Self::Partial, Self::Failed, Self::Cancelled];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+
+    // `value` as a status a history row may be written with, or the error
+    // that refuses the write.
+    pub fn for_write(value: &str) -> Result<Self, weaver_server_db::persistence::StateError> {
+        Self::parse(value).ok_or_else(|| {
+            weaver_server_db::persistence::StateError::Database(format!(
+                "a history row cannot be written with status {value:?}"
+            ))
+        })
+    }
+}
+
+// The status a write that copies a history row a database already holds
+// writes it with: the stored word parsed, or, when it is none of the four,
+// the word kept as it is. A kept word is written back unchanged and moves
+// no duplicate identity; nothing reads it but the write.
+#[derive(Debug, Clone)]
+pub enum CopiedHistoryStatus {
+    Parsed(HistoryStatus),
+    Kept(KeptHistoryWord),
+}
+
+// A stored history status word that is none of the four, as a copy of its
+// row writes it back. It offers no comparison: it is only written.
+#[derive(Debug, Clone)]
+pub struct KeptHistoryWord(String);
+
+impl KeptHistoryWord {
+    pub fn as_stored(&self) -> &str {
+        &self.0
+    }
+}
+
+impl CopiedHistoryStatus {
+    // The status of a copy of a row that stores `word`.
+    pub fn of_stored(word: String) -> Self {
+        match HistoryStatus::parse(&word) {
+            Some(status) => Self::Parsed(status),
+            None => Self::Kept(KeptHistoryWord(word)),
+        }
+    }
+
+    // The word the row is written with.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Parsed(status) => status.as_str(),
+            Self::Kept(word) => word.as_stored(),
+        }
+    }
+}
+
+impl From<HistoryStatus> for CopiedHistoryStatus {
+    fn from(status: HistoryStatus) -> Self {
+        Self::Parsed(status)
     }
 }
 

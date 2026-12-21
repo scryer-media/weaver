@@ -1,0 +1,31 @@
+[package]
+name = "weaver-posting"
+description = "Usenet posting: article geometry, PAR2 sizing, derived identities, file hashes and the file-posting driver"
+publish = false
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[features]
+# The `post_bench` example: posting to a news server on this machine.
+bench-support = ["weaver-nntp/test-support"]
+
+[[example]]
+name = "post_bench"
+required-features = ["bench-support"]
+
+[dependencies]
+weaver-yenc = { path = "../weaver-yenc", default-features = false }
+weaver-nntp = { path = "../weaver-nntp" }
+weaver-nzb = { path = "../weaver-nzb" }
+par2-rs = { workspace = true }
+par3-rs = { workspace = true }
+sevenz-turbo = { workspace = true, features = ["compress"] }
+lzma-turbo = { workspace = true, features = ["enc"] }
+blake3 = { workspace = true }
+blake3-scryer-media = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+weaver-nntp = { path = "../weaver-nntp", features = ["test-support"] }

@@ -31,20 +31,17 @@ fn sample_history() -> JobHistoryRow {
         nzb_path: Some("/tmp/test.nzb".to_string()),
         created_at: 1700000000,
         completed_at: 1700001000,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     }
 }
 
-fn metadata_json(pairs: &[(&str, &str)]) -> String {
-    serde_json::to_string(
-        &pairs
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect::<Vec<_>>(),
-    )
-    .unwrap()
+fn attributes_of(pairs: &[(&str, &str)]) -> std::sync::Arc<[(String, String)]> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
 }
 
 #[test]
@@ -232,8 +229,8 @@ fn batched_bundle_delete_clears_every_child_table_and_leaves_other_jobs() {
             let id = job_id as i64;
             for (template, args) in [
                 (
-                    "INSERT INTO job_history_attributes (job_id, key, value, completed_at)
-                     VALUES ({}, 'k', 'v', 2)",
+                    "INSERT INTO job_history_attributes (job_id, position, key, value, public, completed_at)
+                     VALUES ({}, 0, 'k', 'v', 1, 2)",
                     vec![SqlArg::I64(id)],
                 ),
                 (
@@ -372,13 +369,11 @@ fn list_filters_by_multiple_statuses_category_ids_and_metadata() {
             _ => "complete".to_string(),
         };
         entry.category = Some(if i.is_multiple_of(2) { "tv" } else { "movies" }.to_string());
-        entry.metadata = Some(
-            serde_json::to_string(&vec![
-                ("scryer_title_id".to_string(), format!("title-{i}")),
-                ("source".to_string(), "scryer".to_string()),
-            ])
-            .unwrap(),
-        );
+        entry.metadata = [
+            ("scryer_title_id".to_string(), format!("title-{i}")),
+            ("source".to_string(), "scryer".to_string()),
+        ]
+        .into();
         db.insert_job_history(&entry).unwrap();
     }
 
@@ -419,16 +414,13 @@ fn history_attribute_filters_are_exact_and_indexed() {
     let mut false_positive = sample_history();
     false_positive.job_id = 1;
     false_positive.completed_at = 100;
-    false_positive.metadata = Some(metadata_json(&[(
-        "source",
-        r#"["*scryer_title_id","title-a"]"#,
-    )]));
+    false_positive.metadata = attributes_of(&[("source", r#"["*scryer_title_id","title-a"]"#)]);
     db.insert_job_history(&false_positive).unwrap();
 
     let mut match_a = sample_history();
     match_a.job_id = 2;
     match_a.completed_at = 90;
-    match_a.metadata = Some(metadata_json(&[("*scryer_title_id", "title-a")]));
+    match_a.metadata = attributes_of(&[("*scryer_title_id", "title-a")]);
     db.insert_job_history(&match_a).unwrap();
 
     let filter = HistoryFilter {
@@ -451,12 +443,12 @@ fn history_attributes_are_written_once_per_pair_and_replaced_on_rewrite() {
     let db = Database::open_in_memory().unwrap();
     let mut entry = sample_history();
     entry.job_id = 5;
-    entry.metadata = Some(metadata_json(&[
+    entry.metadata = attributes_of(&[
         ("*scryer_title_id", "title-a"),
         ("*scryer_title_id", "title-a"),
         ("*scryer_title_id", "title-b"),
         ("tag", "x"),
-    ]));
+    ]);
     db.insert_job_history(&entry).unwrap();
 
     let matching = |key: &str, value: &str| {
@@ -473,7 +465,7 @@ fn history_attributes_are_written_once_per_pair_and_replaced_on_rewrite() {
     assert_eq!(matching("*scryer_title_id", "title-b"), 1);
     assert_eq!(matching("tag", "x"), 1);
 
-    entry.metadata = Some(metadata_json(&[("tag", "y")]));
+    entry.metadata = attributes_of(&[("tag", "y")]);
     db.insert_job_history(&entry).unwrap();
     assert_eq!(matching("*scryer_title_id", "title-a"), 0);
     assert_eq!(matching("tag", "x"), 0);
@@ -484,10 +476,10 @@ fn history_attributes_are_written_once_per_pair_and_replaced_on_rewrite() {
 fn history_attribute_filters_exclude_hidden_metadata_keys() {
     let db = Database::open_in_memory().unwrap();
     let mut entry = sample_history();
-    entry.metadata = Some(metadata_json(&[
+    entry.metadata = attributes_of(&[
         (CLIENT_REQUEST_ID_ATTRIBUTE_KEY, "req-1"),
         ("public", "yes"),
-    ]));
+    ]);
     db.insert_job_history(&entry).unwrap();
 
     assert!(

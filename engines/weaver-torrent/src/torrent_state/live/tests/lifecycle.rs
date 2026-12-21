@@ -73,12 +73,13 @@ impl Harness {
         let link = seeds.link(0).unwrap();
         let addr = link.handle();
         let (rx, tx) = self.peers.admit_web_seed(addr).unwrap();
-        let counters = self
+        let (counters, connection) = self
             .peers
-            .with_peer(addr, |p| p.stats.counters.clone())
+            .with_peer(addr, |p| (p.stats.counters.clone(), p.connection()))
             .unwrap();
         let handler = PeerHandler {
             addr,
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
@@ -140,19 +141,21 @@ async fn a_web_seed_that_fails_a_piece_loses_its_file_and_serves_the_rest() {
     let (seed, mut rx, _link) = h.web_seed();
     assert_eq!(h.has(&seed), [true, true, true]);
 
-    h.take(&seed, 1);
+    // Piece 0 lies in "a" alone, every block of it from the seed: the seed
+    // is its sole sender, and known bad when it fails.
+    h.take(&seed, 0);
     for chunk in 0..CHUNKS_PER_PIECE {
-        h.send(&seed, (1, chunk), chunk == 0).await.unwrap();
+        h.send(&seed, (0, chunk), chunk == 0).await.unwrap();
     }
 
-    assert_eq!(h.missing_chunks(1), vec![0, 1, 2, 3]);
+    assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
     assert_eq!(h.trust(&seed), (-2, 1, true));
     assert!(!h.banned(&seed) && !told_to_disconnect(&mut rx));
     assert_eq!(h.has(&seed), [false, false, true]);
     assert_eq!(h.shared.web_seeds.list().len(), 1);
 
     // It goes on serving "b", and is asked for nothing of "a": what is
-    // left to take of it is piece 2, unless taking piece 1 took it first.
+    // left to take of it is piece 2, unless taking piece 0 took it first.
     let left: Vec<u32> = std::iter::from_fn(|| seed.acquire_next_piece().unwrap().piece())
         .map(|p| p.get())
         .collect();
@@ -182,9 +185,8 @@ async fn the_web_seed_of_a_single_file_torrent_that_fails_a_piece_is_banned() {
     assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
     assert!(h.banned(&seed));
     assert!(told_to_disconnect(&mut rx));
-    // The ban is the seed's, on this torrent alone: no address is banned
-    // for the session, and none is saved for a restart.
-    assert!(h._session.bad_data_bans.is_empty());
+    // The ban is the seed's, by its entry: no address is banned, and none
+    // is saved for a restart.
     assert!(h.peers.resume_peers().banned.is_empty());
     assert!(h.shared.web_seeds.list().is_empty());
     drop(link);
@@ -192,6 +194,7 @@ async fn the_web_seed_of_a_single_file_torrent_that_fails_a_piece_is_banned() {
         tokio::time::Instant::now(),
         |lacks| h.web_layout.bitfield(lacks).any(),
         false,
+        crate::session::Hosts::Ip,
     );
     assert!(due.is_empty());
 }
@@ -281,7 +284,13 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
     let connectable: SocketAddr = "127.0.0.3:6881".parse().unwrap();
     let (tx, _rx) = unbounded_channel();
     h.peers
-        .add_incoming(connectable, Id20::default(), tx, ConnectionKind::Utp, 6881)
+        .add_incoming(
+            crate::peer_handle::PeerHandle::from(connectable),
+            Id20::default(),
+            tx,
+            ConnectionKind::Utp,
+            6881,
+        )
         .unwrap();
     let banned: SocketAddr = "127.0.0.4:6881".parse().unwrap();
     h.peers.ban(banned.ip());
@@ -290,7 +299,7 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
         saved,
         crate::ResumePeers {
             peers: vec![connectable],
-            banned: vec![banned.ip()],
+            banned: vec![crate::Ban::Address(banned.ip())],
             found: Vec::new(),
         }
     );
@@ -327,7 +336,13 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
         .take(saved.peers.len())
         .collect()
         .await;
-    assert_eq!(named, [(connectable, PeerSourceFlag::ResumeData)]);
+    assert_eq!(
+        named,
+        [(
+            crate::peer_handle::PeerHandle::from(connectable),
+            PeerSourceFlag::ResumeData
+        )]
+    );
     // Saved again before it runs, the torrent keeps both.
     assert_eq!(handle.resume_peers().unwrap(), saved);
     let paused_list = handle.with_state(|s| match s {
@@ -335,6 +350,62 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
         _ => panic!("the restarted torrent is not paused"),
     });
     assert_eq!(paused_list, saved);
+}
+
+// The operator holds at most MAX_OPERATOR_BANS addresses banned on a
+// torrent, live or paused: a call that would pass it is refused whole, and
+// nothing of it is banned. An address already theirs counts once.
+#[tokio::test]
+async fn the_operators_bans_past_the_bound_are_refused_whole() {
+    use crate::{MAX_OPERATOR_BANS, TooManyBans};
+
+    let h = Harness::seeding("operator_bans_bounded").await;
+    let ip = |n: usize| -> std::net::IpAddr {
+        std::net::Ipv4Addr::from(0x0a00_0000 + u32::try_from(n).unwrap()).into()
+    };
+    let first: Vec<std::net::IpAddr> = (0..MAX_OPERATOR_BANS - 1).map(ip).collect();
+    let handle = h.handle();
+    let held = handle.try_ban_peers(&first).unwrap().unwrap();
+    assert_eq!(held.banned.len(), MAX_OPERATOR_BANS - 1);
+    let refused = Err(TooManyBans {
+        limit: MAX_OPERATOR_BANS,
+    });
+    let two = [ip(MAX_OPERATOR_BANS), ip(MAX_OPERATOR_BANS + 1)];
+    assert_eq!(handle.try_ban_peers(&two), refused);
+    assert_eq!(handle.resume_peers().unwrap(), held);
+    let full = handle
+        .try_ban_peers(&[two[0], first[0], two[0]])
+        .unwrap()
+        .unwrap();
+    assert_eq!(full.banned.len(), MAX_OPERATOR_BANS);
+    assert_eq!(handle.try_ban_peers(&[two[1]]), refused);
+    assert_eq!(handle.try_ban_peers(&[first[1]]), Ok(Some(full.clone())));
+
+    // Restarted paused with those bans, the bound holds there too.
+    let session = h._session.clone();
+    let bytes = h._torrent.as_ref().unwrap().torrent.clone();
+    session
+        .delete(crate::api::TorrentIdOrHash::Id(h.shared.id), false)
+        .await
+        .unwrap();
+    let paused = session
+        .add_torrent(
+            AddTorrent::from_bytes(bytes),
+            Some(AddTorrentOptions {
+                paused: true,
+                storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                banned_peers: full.banned.clone(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    paused.wait_until_initialized().await.unwrap();
+    assert!(paused.with_state(|s| matches!(s, crate::ManagedTorrentState::Paused(_))));
+    assert_eq!(paused.try_ban_peers(&[two[1]]), refused);
+    assert_eq!(paused.resume_peers().unwrap().banned, full.banned);
 }
 
 // libtorrent keeps a torrent's peer list in the torrent itself through every
@@ -353,7 +424,7 @@ async fn a_checked_torrent_keeps_its_peer_list_until_its_state_changes() {
         .unwrap();
     let saved = crate::ResumePeers {
         peers: vec!["127.0.0.3:6881".parse().unwrap()],
-        banned: vec!["127.0.0.4".parse().unwrap()],
+        banned: vec![crate::Ban::Address("127.0.0.4".parse().unwrap())],
         found: Vec::new(),
     };
     // Every check waits here, so the session's own check of the torrent
@@ -579,17 +650,18 @@ impl Harness {
     fn dialling(&self, addr: &str) -> PeerHandler {
         let addr: SocketAddr = addr.parse().unwrap();
         self.peers.add_peer(addr, PeerSourceFlag::Tracker);
-        let (dialled, _rx, tx) = self
+        let (dialled, _rx, tx, connection) = self
             .peers
             .connect_next(tokio::time::Instant::now())
             .unwrap();
-        assert_eq!(dialled, addr);
+        assert_eq!(dialled, crate::peer_handle::PeerHandle::from(addr));
         let counters = self
             .peers
             .with_peer(addr.into(), |p| p.stats.counters.clone())
             .unwrap();
         PeerHandler {
             addr: addr.into(),
+            connection,
             incoming: false,
             on_bitfield_notify: Default::default(),
             speaks_v2: AtomicBool::new(false),
@@ -657,7 +729,7 @@ async fn a_dial_the_runs_end_cancels_is_dialled_at_once_by_the_next_run() {
     // alone.
     let now = tokio::time::Instant::now();
     assert_eq!(
-        next.connect_next(now).map(|(addr, ..)| addr),
+        next.connect_next(now).and_then(|(addr, ..)| addr.addr()),
         Some(sock("127.0.0.1:6881"))
     );
     assert!(next.connect_next(now).is_none());

@@ -135,6 +135,7 @@ fn sample_server(id: u32) -> crate::servers::ServerConfig {
         supports_pipelining: true,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,
@@ -149,6 +150,7 @@ fn sample_config() -> Config {
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: "/old/data".into(),
         hardware_profile: None,
         intermediate_dir: Some("/old/data/intermediate".into()),
@@ -216,7 +218,7 @@ fn populate_source_db(db: &Database) {
         nzb_path: None,
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
     })
@@ -478,6 +480,8 @@ async fn logical_backup_preserves_only_terminal_duplicate_identity_graphs() {
             "INSERT INTO semantic_duplicate_candidates
                 (job_id, group_id, score, candidate_state, created_at, updated_at)
              VALUES (20002, 1, 90, 'active', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidate_attributes (job_id, position, key, value)
+             VALUES (20001, 0, 'b', '2'), (20001, 1, 'a', '1'), (20002, 0, 'c', '3')",
             "INSERT INTO forgotten_duplicate_identities (job_id, forgotten_at)
              VALUES (19999, 1)",
         ],
@@ -528,7 +532,106 @@ async fn logical_backup_preserves_only_terminal_duplicate_identity_graphs() {
     ] {
         assert_eq!(query_count(&restored, table), 1, "{table}");
     }
+    // The terminal candidate's two attributes, not the active one's.
+    assert_eq!(
+        query_count(&restored, "semantic_duplicate_candidate_attributes"),
+        2
+    );
     assert!(restored.initialize_next_job_id_counter().unwrap() > 20001);
+}
+
+// A candidate whose history entry retention pruned keeps its identity with
+// its stored source cleared, and a backup of it restores the same.
+#[tokio::test]
+async fn logical_backup_restores_a_pruned_candidate_without_its_source() {
+    let source_db = open_temp_db();
+    source_db.save_config(&sample_config()).unwrap();
+    execute_sql(
+        &source_db,
+        vec![
+            "INSERT INTO duplicate_job_snapshots
+                (job_id, lifecycle, normalized_name, admission_action, origin, created_at, updated_at)
+             VALUES (20001, 'succeeded', 'terminal', 'accept', 'api', 1, 1)",
+            "INSERT INTO semantic_duplicate_groups
+                (group_id, normalized_key, created_at, updated_at)
+             VALUES (1, 'group', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidates
+                (job_id, group_id, score, candidate_state, source_nzb_zstd, source_filename,
+                 source_password, source_category, created_at, updated_at)
+             VALUES (20001, 1, 100, 'active', X'01', 'pruned.nzb', 'secret', 'movies', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidate_attributes (job_id, position, key, value)
+             VALUES (20001, 0, 'a', '1')",
+        ],
+    );
+    source_db.insert_job_history(&finished_job(20001)).unwrap();
+    source_db
+        .delete_job_histories(
+            &[crate::JobId(20001)],
+            crate::DuplicateIdentityOnDelete::Keep,
+        )
+        .unwrap();
+    let (source_service, _, _) = build_service(source_db, sample_config());
+    let artifact = source_service
+        .create_backup(Some("pruned-secret".into()))
+        .await
+        .unwrap();
+
+    let target_root = tempfile::tempdir().unwrap();
+    let target_db = open_temp_db();
+    let mut target_config = sample_config();
+    target_config.data_dir = target_root.path().to_string_lossy().into_owned();
+    let (target_service, _, _) = build_service(target_db.clone(), target_config);
+    target_service
+        .restore_backup(
+            &artifact.path,
+            Some("pruned-secret".into()),
+            RestoreOptions {
+                data_dir: target_root.path().to_string_lossy().into_owned(),
+                intermediate_dir: None,
+                complete_dir: None,
+                category_remaps: vec![CategoryRemapInput {
+                    category_name: "movies".into(),
+                    new_dest_dir: target_root
+                        .path()
+                        .join("movies")
+                        .to_string_lossy()
+                        .into_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    drop(target_service);
+    let (restored, outcome) = apply_pending_restore(target_db, target_root.path()).unwrap();
+    assert!(outcome.is_some());
+
+    assert_eq!(query_count(&restored, "job_history"), 0);
+    assert_eq!(query_count(&restored, "semantic_duplicate_candidates"), 1);
+    assert_eq!(
+        query_count(&restored, "semantic_duplicate_candidate_attributes"),
+        0
+    );
+    let store = restored.datastore();
+    let cleared = restored
+        .run_sql_blocking_local(move || async move {
+            SqlRuntime::fetch_optional(
+                store.read_exec(),
+                "SELECT COUNT(*) FROM semantic_duplicate_candidates
+                  WHERE job_id = 20001 AND score = 100 AND source_nzb_zstd IS NULL
+                    AND source_filename IS NULL AND source_password IS NULL
+                    AND source_category IS NULL",
+                &[],
+            )
+            .await?
+            .expect("count row")
+            .i64_at(0)
+        })
+        .unwrap();
+    assert_eq!(cleared, 1);
+    restored.migrate_plaintext_credentials().unwrap();
+    restored
+        .validate_encrypted_credentials(restored.encryption_key().unwrap())
+        .unwrap();
 }
 
 #[tokio::test]
@@ -720,7 +823,7 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
                     nzb_path: None,
                     created_at: 1,
                     completed_at: 2,
-                    metadata: None,
+                    metadata: Default::default(),
                     server_attribution: None,
                     archived_at: None,
                 })
@@ -1203,6 +1306,7 @@ async fn restore_requires_category_remap_for_external_paths() {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/bootstrap".into(),
             hardware_profile: None,
             intermediate_dir: None,
@@ -1231,6 +1335,7 @@ async fn restore_requires_category_remap_for_external_paths() {
             upload_cap: None,
             seeding: None,
             torrent: Default::default(),
+            posting: Default::default(),
             data_dir: "/bootstrap".into(),
             hardware_profile: None,
             intermediate_dir: None,
@@ -1402,6 +1507,153 @@ async fn a_restore_brings_back_history_tags_and_every_tag_made() {
         restored_db.tag_snapshot().unwrap().made(),
         ["kept", "queued", "spare"]
     );
+}
+
+// A restore brings back what posting is set to: a server's leave to post
+// and its posting route, the switch, the defaults and the profiles. An
+// upload job, settled or not, is reset by the catalog's rule and does not
+// come back.
+#[tokio::test]
+async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
+    use crate::posting::store::{
+        NewUploadJob, PostingSettings, PostingStore, RunTotals, Settle, UploadCounters, UploadKind,
+        UploadStatus,
+    };
+    use crate::proxies::{
+        Consumer, LegPath, ProxiesPersistenceQueries, RouteLeg, RoutingPolicy, SYSTEM_EGRESS_ID,
+    };
+
+    let source_db = open_temp_db();
+    let mut source_config = sample_config();
+    let mut server = sample_server(1);
+    server.posting_allowed = true;
+    source_config.servers = vec![server];
+    source_config.posting.enabled = true;
+    source_db.save_config(&source_config).unwrap();
+    let route = RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Direct,
+        }],
+        ..Default::default()
+    };
+    source_db
+        .save_proxy_routing_policy(Consumer::Post(1), &route)
+        .unwrap();
+    // As stored: saving fills in the route's DNS profile.
+    let route = source_db
+        .saved_routing_policy(Consumer::Post(1))
+        .unwrap()
+        .unwrap();
+    let posting = PostingStore::new(source_db.clone());
+    let defaults = PostingSettings {
+        groups: Some(vec!["alt.binaries.test".into()]),
+        from: Some("poster <poster@example.com>".into()),
+        ..Default::default()
+    };
+    posting.save_defaults(&defaults).unwrap();
+    let profile = PostingSettings {
+        groups: Some(vec!["alt.binaries.misc".into()]),
+        ..Default::default()
+    };
+    posting.save_profile("public", &profile, &[]).unwrap();
+    let job = posting
+        .create(NewUploadJob {
+            kind: UploadKind::Usenet,
+            name: "settled".into(),
+            created_at: 1,
+            profile_name: Some("public".into()),
+            base_dir: "/old/data/upload".into(),
+            total_bytes: 10,
+            total_articles: 1,
+            staging_bytes: 0,
+            plan_format: 1,
+            plan: vec![1],
+            tags: vec!["posted".into()],
+            servers: Vec::new(),
+        })
+        .unwrap();
+    posting.start(job, 2, "/old/data/intermediate").unwrap();
+    posting
+        .settle(
+            job,
+            Settle {
+                status: UploadStatus::Posted,
+                settled_at: 3,
+                counters: UploadCounters {
+                    posted_articles: 1,
+                    ..Default::default()
+                },
+                totals: Some(RunTotals {
+                    bytes: 10,
+                    articles: 1,
+                }),
+                error: None,
+                failure: None,
+                nzb: None,
+            },
+        )
+        .unwrap();
+    assert!(posting.job(job).unwrap().is_some());
+    let (source_service, _, _) = build_service(source_db, source_config);
+    let artifact = source_service
+        .create_backup(Some("posting-secret".into()))
+        .await
+        .unwrap();
+
+    let target_root = tempfile::tempdir().unwrap();
+    let target_db = open_temp_db();
+    let mut target_config = sample_config();
+    target_config.data_dir = target_root.path().to_string_lossy().into_owned();
+    let (target_service, _, _) = build_service(target_db.clone(), target_config);
+    target_service
+        .restore_backup(
+            &artifact.path,
+            Some("posting-secret".into()),
+            RestoreOptions {
+                data_dir: target_root
+                    .path()
+                    .join("restored")
+                    .to_string_lossy()
+                    .into_owned(),
+                intermediate_dir: None,
+                complete_dir: None,
+                category_remaps: vec![CategoryRemapInput {
+                    category_name: "movies".into(),
+                    new_dest_dir: target_root
+                        .path()
+                        .join("movies")
+                        .to_string_lossy()
+                        .into_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    drop(target_service);
+
+    let (restored_db, outcome) = apply_pending_restore(target_db, target_root.path()).unwrap();
+    assert!(outcome.is_some());
+    let config = restored_db.load_config().unwrap();
+    assert!(config.posting.enabled);
+    assert_eq!(config.servers.len(), 1);
+    assert!(config.servers[0].posting_allowed);
+    assert_eq!(
+        restored_db.saved_routing_policy(Consumer::Post(1)).unwrap(),
+        Some(route)
+    );
+    let restored = PostingStore::new(restored_db.clone());
+    assert_eq!(restored.defaults().unwrap(), defaults);
+    let profiles = restored.profiles().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, "public");
+    assert_eq!(profiles[0].settings, profile);
+    assert_eq!(restored.job(job).unwrap(), None);
+    assert_eq!(query_count(&restored_db, "upload_jobs"), 0);
+    assert_eq!(query_count(&restored_db, "upload_job_state"), 0);
+    assert_eq!(query_count(&restored_db, "upload_torrents"), 0);
+    assert_eq!(query_count(&restored_db, "upload_torrent_texts"), 0);
 }
 
 #[tokio::test]
@@ -2328,7 +2580,7 @@ fn finished_job(job_id: u64) -> JobHistoryRow {
         nzb_path: Some(format!("/nzbs/job-{job_id}.nzb")),
         created_at: 1,
         completed_at: 2,
-        metadata: None,
+        metadata: Default::default(),
         server_attribution: None,
         archived_at: None,
         protocol: crate::jobs::Protocol::Nzb,
@@ -2463,4 +2715,118 @@ fn a_finished_jobs_stored_nzb_travels_with_its_history() {
         .unwrap();
     assert_eq!(none, None);
     assert_eq!(query_count(&restored, "job_nzbs"), 1);
+}
+
+// Every duplicate candidate's attribute row, in key order.
+fn candidate_attribute_rows(db: &Database) -> Vec<(i64, i64, String, String)> {
+    let store = db.datastore();
+    db.run_sql_blocking_local(move || async move {
+        SqlRuntime::fetch_all(
+            store.read_exec(),
+            "SELECT job_id, position, key, value FROM semantic_duplicate_candidate_attributes
+              ORDER BY job_id, position",
+            &[],
+        )
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.i64("job_id")?,
+                row.i64("position")?,
+                row.text("key")?,
+                row.text("value")?,
+            ))
+        })
+        .collect()
+    })
+    .unwrap()
+}
+
+// A finished duplicate candidate's attributes travel with it in a backup,
+// and the lists of a bundle written while they sat on the candidate row
+// restore to their rows: pairs in order, duplicates kept, any other element
+// passed over and text that is not a list as none.
+#[test]
+fn a_duplicate_candidates_attributes_travel_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Database::open(&root.path().join("source.db")).unwrap();
+    execute_sql(
+        &source,
+        vec![
+            "INSERT INTO duplicate_job_snapshots
+                (job_id, lifecycle, normalized_name, admission_action, origin, created_at, updated_at)
+             VALUES (51, 'succeeded', 'a', 'accept', 'api', 1, 1),
+                    (52, 'failed', 'b', 'accept', 'api', 1, 1),
+                    (53, 'cancelled', 'c', 'accept', 'api', 1, 1)",
+            "INSERT INTO semantic_duplicate_groups (group_id, normalized_key, created_at, updated_at)
+             VALUES (1, 'group', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidates
+                (job_id, group_id, score, candidate_state, created_at, updated_at)
+             VALUES (51, 1, 100, 'active', 1, 1),
+                    (52, 1, 90, 'nonblocking', 1, 1),
+                    (53, 1, 80, 'suppressed', 1, 1)",
+            "INSERT INTO semantic_duplicate_candidate_attributes (job_id, position, key, value)
+             VALUES (51, 0, 'b', '2'), (51, 1, 'a', '1'), (51, 2, 'b', '2'), (52, 0, 'c', '3')",
+        ],
+    );
+    let held = |rows: &[(i64, i64, &str, &str)]| {
+        rows.iter()
+            .map(|(job, position, key, value)| {
+                (*job, *position, (*key).to_owned(), (*value).to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let export = source.export_logical_backup().unwrap();
+    let staging = export.staging.path();
+    let tables = staging.join("tables");
+    let restored = Database::open(&root.path().join("restored.db")).unwrap();
+    restored
+        .import_logical_backup(&tables, &export.tables, export.schema_version)
+        .unwrap();
+    assert_eq!(
+        candidate_attribute_rows(&restored),
+        held(&[
+            (51, 0, "b", "2"),
+            (51, 1, "a", "1"),
+            (51, 2, "b", "2"),
+            (52, 0, "c", "3"),
+        ])
+    );
+
+    // The same bundle as a build below schema 160 wrote it: each list on its
+    // candidate row, and no table of its own.
+    std::fs::remove_file(tables.join("semantic_duplicate_candidate_attributes.ndjson")).unwrap();
+    let mut older = export.tables.clone();
+    older.remove("semantic_duplicate_candidate_attributes");
+    let candidates_path = tables.join("semantic_duplicate_candidates.ndjson");
+    let rows = std::fs::read_to_string(&candidates_path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut row: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(line).unwrap();
+            let list = match row.get("job_id").and_then(|id| id.as_i64()) {
+                Some(51) => r#"[["b","2"],["broken"],["a","1"],7,["b","2"]]"#.into(),
+                Some(52) => "not a list".into(),
+                _ => serde_json::Value::Null,
+            };
+            row.insert("source_metadata_json".into(), list);
+            serde_json::to_string(&row).unwrap()
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(&candidates_path, rows.join("\n") + "\n").unwrap();
+    older
+        .get_mut("semantic_duplicate_candidates")
+        .unwrap()
+        .columns
+        .push("source_metadata_json".into());
+    let restored = Database::open(&root.path().join("older.db")).unwrap();
+    restored
+        .import_logical_backup(&tables, &older, 159)
+        .unwrap();
+    assert_eq!(query_count(&restored, "semantic_duplicate_candidates"), 3);
+    assert_eq!(
+        candidate_attribute_rows(&restored),
+        held(&[(51, 0, "b", "2"), (51, 1, "a", "1"), (51, 2, "b", "2")])
+    );
 }

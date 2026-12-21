@@ -25,7 +25,7 @@ use crate::core::{
 };
 use crate::dht::{DhtPersistenceConfig, Id20};
 use crate::ssl::SslIdentity;
-use crate::tracker::{HttpAnnounces, Tracker, TrackerHandover};
+use crate::tracker::{HttpAnnounces, Tracker};
 use crate::upnp::PortMapEvents;
 use crate::{
     connection_slots::{
@@ -45,6 +45,7 @@ use crate::{
 };
 use anyhow::Context;
 use bytes::Bytes;
+use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -107,11 +108,12 @@ pub struct AddTorrentOptions {
     /// Initial peers to start of with.
     pub initial_peers: Option<Vec<SocketAddr>>,
 
-    /// Addresses banned from the start, as a restart saved them (libtorrent
-    /// `add_torrent_params::banned_peers`): no peer at one joins the peer
-    /// list. See [`ManagedTorrent::resume_peers`].
-    #[serde(default)]
-    pub banned_peers: Vec<IpAddr>,
+    /// Bans from the start, as a restart saved them (libtorrent
+    /// `add_torrent_params::banned_peers`): no peer one covers joins the
+    /// peer list. See
+    /// [`ManagedTorrent::resume_peers`].
+    #[serde(skip)]
+    pub banned_peers: Vec<crate::Ban>,
 
     /// Of `initial_peers`, those a save found elsewhere than the torrent's
     /// trackers and the operator (see
@@ -183,10 +185,13 @@ pub struct AddTorrentOptions {
     /// twice is a cost Weaver does not pay.
     #[serde(default = "v1_hashes_disabled_by_default")]
     pub disable_v1_hashes: bool,
-    /// Super-seed (BEP 16) while the torrent is a seed: peers are told of
-    /// no piece but the one each is handed, the rarest it lacks, and a peer
-    /// is handed the next once another peer reports the piece (libtorrent
-    /// `torrent_flags::super_seeding`). Off by default.
+    /// Super-seed (BEP 16) while the torrent holds every piece: each peer
+    /// is told of no piece but the two it is handed, the rarest it lacks,
+    /// and is handed the next once it reports one of them, or stays
+    /// uninterested (libtorrent `torrent_flags::super_seeding`). A check
+    /// that ends short of a seed turns it off
+    /// ([`ManagedTorrent::set_super_seeding`](crate::ManagedTorrent::set_super_seeding)
+    /// turns it on or off at any time). Off by default.
     #[serde(default)]
     pub super_seeding: bool,
     /// Neither announce the torrent on the DHT nor take peers from it,
@@ -194,6 +199,9 @@ pub struct AddTorrentOptions {
     /// `torrent_flags::disable_dht`). Off by default.
     #[serde(default)]
     pub disable_dht: bool,
+    /// Tracker policy may opt a torrent out of WebRTC on an enabled route.
+    #[serde(default)]
+    pub disable_webrtc: bool,
     /// Neither announce the torrent on the local network nor take peers
     /// found there (libtorrent `torrent_flags::disable_lsd`). Off by
     /// default.
@@ -204,6 +212,14 @@ pub struct AddTorrentOptions {
     /// `torrent_flags::disable_pex`). Off by default.
     #[serde(default)]
     pub disable_pex: bool,
+    /// The torrent is on I2P whatever its trackers: a restore of a torrent
+    /// that was on I2P (`ManagedTorrent::is_i2p`), which stays on it after
+    /// its trackers on I2P are gone (libtorrent's resume data keeps `i2p`,
+    /// src/write_resume_data.cpp:112, v2.0.15). Off by default, when a
+    /// tracker on I2P, among the trackers given here, the torrent's own or
+    /// a magnet link's, puts it on I2P.
+    #[serde(default)]
+    pub i2p: bool,
     /// Seed the files where the storage has them without checking them
     /// first: every piece is taken as had, whatever [`Self::checkpoint`]
     /// says, and each is checked the first time a peer asks for it. A piece
@@ -237,13 +253,106 @@ pub struct AddTorrentOptions {
     /// metadata is fetched. Not sent when the metadata is given.
     #[serde(skip)]
     pub metadata_fetch: Option<tokio::sync::oneshot::Sender<MetadataFetch>>,
-    /// The tracker task a metadata fetch of this torrent on this session
-    /// announced from (see [`ListOnlyResponse::trackers`]): a run started
-    /// by this add takes it over, so its trackers hear one torrent, and
-    /// should go by the [`Self::identity`] the fetch announced under. A
-    /// paused add, or one that fails, drops it, which sends `stopped`.
+    /// For a magnet: called once its metadata is in and before its torrent
+    /// is built, with what the fetch learned. What it answers replaces
+    /// these options' own (see [`AfterMetadata`]); an error ends the add,
+    /// which stops the torrent at its trackers. While it runs the fetch
+    /// stays as it was: its connections are kept alive, its trackers'
+    /// task runs, and a peer that connects for the magnet is taken. Not
+    /// called when the metadata is given, nor for a list-only add.
     #[serde(skip)]
-    pub tracker_handover: Option<TrackerHandover>,
+    pub metadata_hook: Option<MetadataHook>,
+}
+
+/// What a magnet's fetch learned, for [`AddTorrentOptions::metadata_hook`].
+pub struct FetchedMetadata {
+    /// Every hash of the torrent, as its metadata gives them.
+    pub info_hashes: crate::core::hash_id::InfoHashes,
+    pub info: ValidatedTorrentMetaV1Info<ByteBufOwned>,
+    /// The torrent file made of the metadata and the add's trackers.
+    pub torrent_bytes: Bytes,
+    /// Each file's level as the add gave it: its file priorities, or a
+    /// magnet link's `so=`, which leaves the files it does not name
+    /// Ignored, else every file Normal (libtorrent `parse_magnet_uri` keeps
+    /// `so=` as the add's file priorities).
+    pub file_priorities: Vec<FilePriority>,
+    /// The web seeds the add named beside the metainfo:
+    /// [`AddTorrentOptions::web_seeds`], then a magnet link's `ws`.
+    pub web_seeds: Vec<WebSeed>,
+    /// The peers and bans the torrent begins with, as a run saves its own
+    /// ([`ResumePeers`](crate::ResumePeers)): the peers the fetch knew, the
+    /// link's `x.pe` ones among them, as its list stands now (libtorrent
+    /// keeps the torrent's peer list across `torrent::set_metadata`, and
+    /// `torrent::write_resume_data` saves it).
+    pub peers: crate::ResumePeers,
+    /// The hashes another add of this torrent named, one the session ended
+    /// as a duplicate ([`crate::AddEnded`]) so this one goes on: a hybrid
+    /// added once by each of its hashes.
+    pub ended_add: Option<crate::core::hash_id::InfoHashes>,
+}
+
+/// What a magnet's add goes on with once its metadata is in, answered by
+/// [`AddTorrentOptions::metadata_hook`]: each replaces the option of the
+/// same name.
+#[derive(Default)]
+pub struct AfterMetadata {
+    pub output_folder: PathBuf,
+    pub storage_factory: Option<BoxStorageFactory>,
+    pub file_priorities: Option<Vec<FilePriority>>,
+    pub sequential: bool,
+    pub first_last_piece_first: bool,
+    pub paused: bool,
+    pub ratelimits: LimitsConfig,
+    pub ssl_identity: Option<SslIdentity>,
+    pub totals: TorrentTotals,
+    /// None keeps the add's own.
+    pub tracker_tiers: Option<Vec<Vec<Tracker>>>,
+    pub web_seeds: Vec<WebSeed>,
+    pub overwrite: bool,
+    pub owner_wakes_full_disk: bool,
+    pub super_seeding: bool,
+    pub checkpoint: Option<Checkpoint>,
+    pub seed_mode: bool,
+    pub seed_verified: Option<BF>,
+}
+
+/// [`AddTorrentOptions::metadata_hook`].
+pub type MetadataHook = Box<
+    dyn FnOnce(
+            FetchedMetadata,
+        ) -> futures::future::BoxFuture<'static, anyhow::Result<AfterMetadata>>
+        + Send
+        + Sync,
+>;
+
+impl AfterMetadata {
+    // Over `opts` and the add's `tiers`.
+    pub(super) fn apply(self, opts: &mut AddTorrentOptions, tiers: &mut Vec<Vec<Tracker>>) {
+        opts.output_folder = Some(self.output_folder.to_string_lossy().into_owned());
+        opts.sub_folder = None;
+        if self.storage_factory.is_some() {
+            opts.storage_factory = self.storage_factory;
+        }
+        opts.file_priorities = self.file_priorities;
+        opts.only_files = None;
+        opts.only_files_regex = None;
+        opts.sequential = self.sequential;
+        opts.first_last_piece_first = self.first_last_piece_first;
+        opts.paused = self.paused;
+        opts.ratelimits = self.ratelimits;
+        opts.ssl_identity = self.ssl_identity;
+        opts.totals = self.totals;
+        if let Some(tracker_tiers) = self.tracker_tiers {
+            *tiers = tracker_tiers;
+        }
+        opts.web_seeds = self.web_seeds;
+        opts.overwrite = self.overwrite;
+        opts.owner_wakes_full_disk = self.owner_wakes_full_disk;
+        opts.super_seeding = self.super_seeding;
+        opts.checkpoint = self.checkpoint;
+        opts.seed_mode = self.seed_mode;
+        opts.seed_verified = self.seed_verified;
+    }
 }
 
 const fn v1_hashes_disabled_by_default() -> bool {
@@ -284,14 +393,16 @@ impl Default for AddTorrentOptions {
             disable_v1_hashes: v1_hashes_disabled_by_default(),
             super_seeding: false,
             disable_dht: false,
+            disable_webrtc: false,
             disable_lsd: false,
             disable_pex: false,
+            i2p: false,
             seed_mode: false,
             seed_verified: None,
             owner_wakes_full_disk: false,
             ssl_identity: None,
             metadata_fetch: None,
-            tracker_handover: None,
+            metadata_hook: None,
         }
     }
 }
@@ -312,11 +423,6 @@ pub struct ListOnlyResponse {
     /// [`AddTorrentOptions::web_seeds`] (libtorrent keeps a magnet's
     /// `add_torrent_params::url_seeds` across `torrent::set_metadata`).
     pub web_seeds: Vec<WebSeed>,
-    /// The tracker task the metadata fetch announced from, held for the run
-    /// that follows on this session (see
-    /// [`AddTorrentOptions::tracker_handover`]). Dropping it first sends
-    /// `stopped`. None when the metadata was given or trackers are off.
-    pub trackers: Option<TrackerHandover>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -418,17 +524,34 @@ pub struct SessionLimits {
 /// Setting a sharing session's limits sets them for all.
 #[derive(Clone)]
 pub struct SharedLimits {
+    pub(super) rtc: crate::webtorrent::Resources,
     pub(super) slots: Arc<ConnectionSlots>,
     pub(super) checks: Arc<tokio::sync::Semaphore>,
     pub(super) http_announces: HttpAnnounces,
 }
 
 impl SharedLimits {
+    /// Fit all exits to one machine allowance, in bytes. Each direction
+    /// gets a separate window. Each concurrent setup consumes 64 KiB.
+    pub fn with_webrtc_budget(
+        mut self,
+        packets: usize,
+        window: usize,
+        handshakes: usize,
+        signalling: usize,
+    ) -> Self {
+        self.rtc = crate::webtorrent::Resources::new(weaver_webrtc::budget::Budget::with_limits(
+            packets, window, handshakes, signalling,
+        ));
+        self
+    }
+
     /// Connections within `limits`, the slack past them as
     /// [`SessionOptions::connections_slack`], and `concurrent_checks`
     /// torrents hashing their files at once (at least one).
     pub fn new(limits: SessionLimits, connections_slack: usize, concurrent_checks: usize) -> Self {
         Self {
+            rtc: crate::webtorrent::PROCESS.clone(),
             slots: Arc::new(ConnectionSlots::new(
                 limits.connections_limit,
                 connections_slack,
@@ -446,7 +569,8 @@ impl SharedLimits {
 #[derive(Clone)]
 pub struct IpFilter {
     /// The address ranges no peer is taken from or dialed at, and no web
-    /// seed is asked at (libtorrent's `ip_filter`).
+    /// seed is asked at (libtorrent's `ip_filter`). The DHT is held to them
+    /// too (libtorrent v2.1.2 `apply_filter_to_dht`, on by default).
     pub blocked: Arc<IpRanges>,
     /// No peer on a port below 1024 is dialed or kept (libtorrent
     /// `no_connect_privileged_ports`). Off by default.
@@ -485,6 +609,21 @@ impl PartialEq for IpFilter {
     }
 }
 
+/// The session's IP filter and its allowlist, as the one filter both are
+/// (libtorrent's `ip_filter`): what the session and its DHT judge an address
+/// by, read at each judgment.
+pub(crate) struct AddressFilter {
+    pub(super) held: RwLock<IpFilter>,
+    pub(super) allowlist: Option<IpRanges>,
+}
+
+impl AddressFilter {
+    /// Whether `ip` is on the blocklist or off the allowlist.
+    pub(crate) fn blocks(&self, ip: IpAddr) -> bool {
+        self.held.read().blocked.has(ip) || self.allowlist.as_ref().is_some_and(|l| !l.has(ip))
+    }
+}
+
 impl IpFilter {
     /// Whether a peer on `port` is refused.
     pub(super) fn refuses_port(&self, port: u16) -> bool {
@@ -493,6 +632,15 @@ impl IpFilter {
 }
 
 pub struct SessionOptions {
+    /// Enable WebSocket trackers and WebRTC on this route.
+    pub webrtc: bool,
+    /// Whether the route carries UDP, independently of uTP and DHT settings.
+    pub webrtc_datagrams: bool,
+    /// Routed STUN discovery: `host:port` entries separated by commas,
+    /// tried in order. Empty disables it.
+    pub stun_server: String,
+    #[cfg(test)]
+    pub(crate) rtc: Option<Arc<dyn crate::rtc::RtcEndpoint>>,
     /// DHT configuration. Set to None to disable DHT entirely.
     /// Defaults to DHT enabled with persistence.
     pub dht: Option<DhtSessionConfig>,
@@ -511,6 +659,17 @@ pub struct SessionOptions {
     /// them, and [`StoppedAnnounces::RUN_END_TIMEOUT`] for the connections.
     /// Defaults to [`StoppedAnnounces::DEFAULT_TIMEOUT`].
     pub tracker_stopped_timeout: Option<Duration>,
+
+    /// How long an HTTP tracker may go without sending a byte of its answer
+    /// before the announce fails (libtorrent
+    /// `settings_pack::tracker_receive_timeout`). Defaults to 10 seconds.
+    pub tracker_receive_timeout: Option<Duration>,
+
+    /// How long an announce, to a tracker of any protocol, may take from
+    /// start to finish before it fails, four times over for a tracker on
+    /// I2P (libtorrent `settings_pack::tracker_completion_timeout`).
+    /// Defaults to 30 seconds.
+    pub tracker_completion_timeout: Option<Duration>,
 
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
@@ -702,14 +861,28 @@ impl TrackersChanged {
 }
 
 impl SessionOptions {
+    /// A transient bind failure on a capable route leaves WebRTC enabled.
+    pub fn webrtc_available(&self) -> bool {
+        self.webrtc && self.webrtc_datagrams
+    }
+
     /// The default options of a session whose sockets `socket_factory`
     /// opens.
     pub fn new(socket_factory: Arc<dyn SocketFactory>) -> Self {
         Self {
+            #[cfg(test)]
+            rtc: None,
+            webrtc: false,
+            webrtc_datagrams: true,
+            stun_server:
+                "stun.cloudflare.com:3478,stun.l.google.com:19302,global.stun.twilio.com:3478"
+                    .into(),
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,
             disable_trackers: false,
             tracker_stopped_timeout: None,
+            tracker_receive_timeout: None,
+            tracker_completion_timeout: None,
             fastresume: false,
             persistence: None,
             identity: None,

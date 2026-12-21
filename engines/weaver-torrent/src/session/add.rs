@@ -5,10 +5,11 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+use super::FetchHandover;
 use super::options::AddTorrent;
 use super::options::AddTorrentOptions;
 use super::options::AddTorrentResponse;
-use super::options::ListOnlyResponse;
+use super::options::{FetchedMetadata, ListOnlyResponse};
 use super::peer_finder::{self, PeerAsk, TrackerAsk};
 use super::peer_sources::Discovery;
 use super::peer_sources::FetchPhase;
@@ -32,7 +33,7 @@ use crate::core::{
     hash_id::InfoHashes,
     magnet::Magnet,
     net::NamedBy,
-    torrent_metainfo::{ValidatedTorrentMetaV1Info, WebSeed, WebSeedKind},
+    torrent_metainfo::{TorrentMetaV1Info, ValidatedTorrentMetaV1Info, WebSeed, WebSeedKind},
     v2_tree::torrent_name,
 };
 use crate::dht::Id20;
@@ -40,23 +41,19 @@ use crate::ssl::SslTorrent;
 use crate::torrent_state::live::web_seed::WebSeeds;
 use crate::tracker::{Tracker, TrackerHandover, TrackerStatus, TrackerTask};
 use crate::{
-    ApiError, CreateTorrentOptions, FileInfos, ManagedTorrent, ManagedTorrentShared,
-    api_error::WithStatus,
-    create_torrent,
-    create_torrent_file::CreateTorrentResult,
+    FileInfos, ManagedTorrent, ManagedTorrentShared,
     dht_utils::{MetadataPeers, ReadMetainfoResult, read_metainfo_from_peer_receiver},
     limits::Limits,
     merge_streams::merge_streams,
     peer_connection::PeerConnectionOptions,
-    peer_info_reader::{self, FetchDht},
+    peer_info_reader::{self, FetchDht, KeptConnection},
     piece_priority::{
         FilePriority, file_priorities, file_to_piece_priorities, validate_piece_priorities,
         wanted_files,
     },
     storage::{StorageFactoryExt, filesystem::FilesystemStorageFactory},
     torrent_state::{
-        ManagedTorrentHandle, ManagedTorrentLocked, ManagedTorrentOptions, ManagedTorrentState,
-        TorrentMetadata,
+        ManagedTorrentLocked, ManagedTorrentOptions, ManagedTorrentState, TorrentMetadata,
         initializing::{Checkpoint, InitialCheck, TorrentStateInitializing, normalize_checkpoint},
         live::peers::PeerList,
         seed_mode::SeedMode,
@@ -67,15 +64,26 @@ use anyhow::{Context, bail};
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
 use futures::{FutureExt, Stream, StreamExt, future::BoxFuture, stream::BoxStream};
-use http::StatusCode;
 use parking_lot::RwLock;
 use serde::Serialize;
 use tokio::sync::Notify;
 use tracing::{Instrument, debug_span, info, trace};
 
 use super::{
+    AddEnded, FETCH_INCOMING_QUEUE, FetchRegistration, FetchingMagnet, Grown, Registered,
     ResolveMagnetResult, Session, is_bare_info_hash, torrent_from_bytes, torrent_from_url,
 };
+
+// `step`, raced against the session ending a magnet's add (`ending`).
+async fn unless_ended<T>(
+    ending: Option<&FetchingMagnet>,
+    step: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    match ending {
+        Some(magnet) => magnet.end.unless_ended(step).await,
+        None => step.await,
+    }
+}
 
 fn compute_only_files_regex<ByteBuf: AsRef<[u8]>>(
     torrent: &ValidatedTorrentMetaV1Info<ByteBuf>,
@@ -116,14 +124,8 @@ fn compute_only_files(
         }
         (None, Some(filename_re)) => {
             let only_files = compute_only_files_regex(info, &filename_re)?;
-            let selected = selected_files(&only_files, info.iter_file_lengths().count());
-            for (idx, fd) in info.iter_file_details().enumerate() {
-                if !selected[idx] {
-                    continue;
-                }
-                if !list_only {
-                    info!(filename=?fd.filename, "will download");
-                }
+            if !list_only {
+                info!(files = only_files.len(), "selected files to download");
             }
             Ok(Some(only_files))
         }
@@ -134,7 +136,7 @@ fn compute_only_files(
 // Whether each of a torrent's `files` files is one `only_files` names, one
 // flag a file, built in one pass so a pass over the files does not search
 // the list for each. An index past the files names none.
-fn selected_files(only_files: &[usize], files: usize) -> Vec<bool> {
+pub(crate) fn selected_files(only_files: &[usize], files: usize) -> Vec<bool> {
     let mut selected = vec![false; files];
     for &index in only_files {
         if let Some(flag) = selected.get_mut(index) {
@@ -228,6 +230,11 @@ struct InternalAddResult {
     metadata: Option<TorrentMetadata>,
     tracker_tiers: Vec<Vec<Tracker>>,
     name: Option<String>,
+    /// The torrent's own trackers, its file's or its magnet link's, put it
+    /// on I2P, whatever trackers the caller gave in their place
+    /// (libtorrent 2.0.15 src/torrent.cpp:314-315 reads its file's,
+    /// src/magnet_uri.cpp:350-352 its link's).
+    own_on_i2p: bool,
 }
 
 impl Session {
@@ -265,7 +272,16 @@ impl Session {
                         }
                     }
 
+                    let own_on_i2p = AddTorrentOptions::on_i2p(
+                        &magnet
+                            .trackers
+                            .iter()
+                            .filter_map(|t| url::Url::parse(t).ok())
+                            .map(|t| vec![Tracker::torrent(t)])
+                            .collect::<Vec<_>>(),
+                    );
                     InternalAddResult {
+                        own_on_i2p,
                         info_hashes: magnet.info_hashes(),
                         // Each tracker of a magnet link is a tier of its own.
                         tracker_tiers: merge_tracker_tiers(
@@ -308,9 +324,10 @@ impl Session {
                         }
                     };
 
+                    let own_tiers = metainfo_tracker_tiers(&torrent.meta);
+                    let own_on_i2p = AddTorrentOptions::on_i2p(&own_tiers);
                     let tracker_tiers = merge_tracker_tiers(
-                        own_tracker_tiers(&opts)
-                            .unwrap_or_else(|| metainfo_tracker_tiers(&torrent.meta)),
+                        own_tracker_tiers(&opts).unwrap_or(own_tiers),
                         opts.trackers
                             .iter()
                             .flatten()
@@ -326,6 +343,7 @@ impl Session {
                         )?),
                         tracker_tiers,
                         name: None,
+                        own_on_i2p,
                     }
                 }
             };
@@ -387,9 +405,15 @@ impl Session {
         let InternalAddResult {
             info_hashes,
             metadata,
-            tracker_tiers,
+            mut tracker_tiers,
             name,
+            own_on_i2p,
         } = add_res;
+        // On I2P when a restore says so, or any tracker it comes with is;
+        // trackers a metadata hook gives put it on I2P too, and a tracker
+        // added later puts it there while it runs. Nothing takes it off.
+        let rtc_enabled = self.rtc.is_some() && !opts.disable_webrtc;
+        let mut on_i2p = opts.i2p || own_on_i2p || AddTorrentOptions::on_i2p(&tracker_tiers);
         let identity = opts
             .identity
             .take()
@@ -397,7 +421,9 @@ impl Session {
         let naming = opts.naming.take().unwrap_or_else(|| self.naming());
         let dht_announce = tokio::sync::watch::channel(()).0;
 
-        let make_peer_rx = |info_hashes: InfoHashes,
+        let make_peer_rx = |opts: &AddTorrentOptions,
+                            tiers: &[Vec<Tracker>],
+                            info_hashes: InfoHashes,
                             identity: &Identity,
                             private: bool,
                             running: Option<TrackerTask>| {
@@ -409,20 +435,90 @@ impl Session {
                     announce: !opts.paused && !opts.list_only,
                     dht_announce: dht_announce.subscribe(),
                     initial_peers: own_peers(&opts.initial_peers, &opts.found_peers, private),
+                    i2p: None,
                     trackers: TrackerAsk {
                         identity,
                         naming: naming.clone(),
-                        tiers: tracker_tiers.clone(),
+                        tiers: tiers.to_vec(),
                         force_interval: opts.force_tracker_interval,
-                        private,
+                        peer_limit: opts.peer_limit,
+                        networks: AddTorrentOptions::networks(private, on_i2p)
+                            .with_rtc(rtc_enabled),
                         running,
                     },
                 },
-                Discovery::of(private, opts.disable_dht, opts.disable_lsd),
+                Discovery::added(AddTorrentOptions::networks(private, on_i2p), opts),
             )
         };
 
         let mut seen_peers = Vec::new();
+        // The add claims its ids before anything of it reaches the network:
+        // a torrent of the session, or another add under way, that answers
+        // to one of them ends it here, before any tracker, DHT node or peer
+        // is asked (libtorrent `session_impl::add_torrent_impl`,
+        // `src/session_impl.cpp:5327-5336`, returns the torrent it finds
+        // before it makes one). A magnet's claim is its fetch, which a peer
+        // that connects for the magnet joins. A listing whose metadata is
+        // known reaches nothing, and claims nothing.
+        let mut fetch_incoming = None;
+        // A magnet's end signal: the session may end the add from its claim
+        // until its torrent goes in, and each wait between races it.
+        let mut ending = None;
+        let claimed = if metadata.is_none() {
+            let peer_opts = self.merge_peer_opts(opts.peer_opts);
+            let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
+            fetch_incoming = Some(incoming_rx);
+            let magnet = Arc::new(FetchingMagnet {
+                networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(rtc_enabled),
+                peer_id: identity.peer_id,
+                peer_opts,
+                incoming: incoming_tx,
+                end: Default::default(),
+            });
+            ending = Some(magnet.clone());
+            Some(
+                self.db
+                    .write()
+                    .claim(info_hashes, peer_opts.encryption, Some(magnet)),
+            )
+        } else if opts.list_only {
+            None
+        } else {
+            Some(self.db.write().claim(info_hashes, None, None))
+        };
+        // The add's claim, until its torrent is added in its place.
+        let mut registration = match claimed {
+            Some(Registered::Fetch(key)) => Some(FetchRegistration {
+                session: Arc::downgrade(self),
+                key: Some(key),
+            }),
+            Some(Registered::Torrent(id, handle)) => {
+                return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
+            }
+            Some(Registered::Taken) => bail!("the torrent is being added already"),
+            None => None,
+        };
+        // A magnet's fetch shows its peer list where its claim is, for the
+        // WebRTC checks made before a setup for the magnet starts.
+        let fetch_incoming = fetch_incoming.zip(
+            registration
+                .as_ref()
+                .and_then(|r| self.db.read().fetch_peers(r.key?)),
+        );
+        let mut fetch_incoming =
+            fetch_incoming.map(|(rx, peers)| crate::dht_utils::FetchIncoming { rx, peers });
+        // The connections a metadata fetch kept, handed to the torrent.
+        let mut fetch_connections = Vec::new();
+        // What the fetch holds while its metadata hook runs and the torrent
+        // is built, taking the peers that connect for the magnet until the
+        // torrent is registered in its place.
+        let mut held_fetch = None;
+        // The fetch's connections still opening as its metadata came in,
+        // the torrent's once their handshakes are done, and for a private
+        // torrent the peers a tracker or the operator named, which alone
+        // of those it dialled it keeps.
+        let mut fetch_opening = crate::dht_utils::Openings::default();
+        let mut opening_named = None;
 
         // The torrent's one peer list, from its first metadata connection to
         // its last connection (libtorrent `torrent::m_peer_list`, which
@@ -435,8 +531,8 @@ impl Session {
         );
 
         // The tracker task of this torrent's metadata fetch, for the run
-        // that follows: the caller's, or this magnet's own.
-        let mut handover = opts.tracker_handover.take();
+        // that follows.
+        let mut handover = None;
         let (metadata, peer_list) = match metadata {
             // A private torrent saved while its list still owed its
             // untracked peers (a magnet's whose trackers had not answered)
@@ -446,30 +542,38 @@ impl Session {
             None => {
                 // The DHT and local discovery, when the session runs either
                 // and the torrent was not added without it.
-                let sources = Discovery::added(false, &opts);
+                let sources = Discovery::added(AddTorrentOptions::networks(false, on_i2p), &opts);
                 let discovery =
                     (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
+                // A session that listens may get the metadata from a peer
+                // that connects to it (libtorrent keeps such a magnet
+                // waiting).
                 if self.disable_trackers
                     && !discovery
-                    && opts.initial_peers.as_ref().is_none_or(Vec::is_empty)
+                    && peer_list.is_empty()
+                    && self.listen_addr.is_none()
+                    && (!rtc_enabled || on_i2p)
                 {
-                    bail!("no known way to resolve peers (no DHT, no trackers, no initial_peers)");
+                    bail!(
+                        "no known way to resolve peers (no DHT, no trackers, no initial_peers, no listener)"
+                    );
                 }
                 // Whether the torrent is private is known only once its
                 // metadata arrives: until then it is taken to be, and asks
-                // its own trackers alone.
-                handover = handover.or_else(|| {
+                // its own trackers alone, those on I2P alone for one on I2P.
+                handover = {
                     let mut trackers = TrackerAsk {
                         identity: &identity,
                         naming: naming.clone(),
                         tiers: tracker_tiers.clone(),
                         force_interval: opts.force_tracker_interval,
-                        private: true,
+                        peer_limit: opts.peer_limit,
+                        networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(rtc_enabled),
                         running: None,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
                         .map(TrackerHandover::new)
-                });
+                };
                 let fetched = handover.as_ref().map(TrackerHandover::task);
                 let table = fetched.as_ref().map(|task| task.status.clone());
                 let (unable_tx, unable) = tokio::sync::watch::channel(HashSet::new());
@@ -492,7 +596,8 @@ impl Session {
                     });
                 }
                 let asked_first =
-                    make_peer_rx(info_hashes, &identity, true, fetched).map(|source| source.peers);
+                    make_peer_rx(&opts, &tracker_tiers, info_hashes, &identity, true, fetched)
+                        .map(|source| source.peers);
                 // The DHT and local discovery, once the trackers named no
                 // peer that may still serve the metadata, each where the
                 // torrent's options let it look.
@@ -528,24 +633,34 @@ impl Session {
                     Some(first) => merge_streams(first, then).boxed(),
                     None => then,
                 };
-                let resolved_magnet = self
-                    .resolve_magnet(
+                // Ended while it fetches, the fetch is dropped where it
+                // waits, its connections with it, and the tracker task as
+                // the add returns.
+                let mut resolved_magnet = unless_ended(
+                    ending.as_deref(),
+                    self.resolve_magnet(
                         peer_info_reader::MetadataFetch::counted_in(
                             info_hashes,
                             fetch_dht,
                             self.stats.swarm.clone(),
+                            unable_tx,
                         ),
                         &identity,
                         MetadataPeers {
                             list: peer_list,
                             stream: peers,
                             order: self.connect_order(),
+                            networks: AddTorrentOptions::networks(true, on_i2p)
+                                .with_rtc(rtc_enabled),
+                            book: Arc::clone(&self.peer_book),
+                            incoming: fetch_incoming.take(),
+                            slots: self.connection_slots.clone(),
                         },
-                        &unable_tx,
                         &tracker_tiers,
                         opts.peer_opts,
-                    )
-                    .await?;
+                    ),
+                )
+                .await?;
 
                 seen_peers = resolved_magnet.seen_peers;
                 // The fetch's own discovery ends with it; its trackers carry
@@ -558,37 +673,193 @@ impl Session {
                 // tracker has answered, now when one already has, else at
                 // the first answer. While none has, they stay, so a torrent
                 // whose trackers never answer still downloads.
-                let peers = if resolved_magnet.metadata.info.info().private {
-                    let answered = handover
+                //
+                // Its connections go on with it, but for a private
+                // torrent's, only those to a peer a tracker or the operator
+                // named, or that the peer opened: one to a peer only the
+                // DHT, local discovery or peer exchange named closes. That
+                // filter on a peer's source is Weaver's own rule for a
+                // private torrent, stricter than libtorrent:
+                // `torrent::attach_peer` checks no peer source, and refuses
+                // a peer while the torrent checks its files
+                // (`torrent_not_ready`, src/torrent.cpp:8126-8130, libtorrent 2.0.15).
+                let metadata = resolved_magnet.metadata;
+                if metadata.info.info().ssl_cert.is_some() {
+                    // The magnet now requires TLS under its own CA. Stop
+                    // signalling and close the plain fetch queue before the
+                    // hook can wait, including any unfinished greetings.
+                    if let Some(task) = &handover {
+                        task.status().end_rtc_for_ssl();
+                    }
+                    self.end_rtc(metadata.info_hashes);
+                    resolved_magnet.late = None;
+                    resolved_magnet.opening = Default::default();
+                }
+                // The metadata's hashes the link did not name, a hybrid's
+                // other one, are claimed before the torrent goes on under
+                // them ([`SessionDatabase::grow_claim`]).
+                let mut ended_add = None;
+                if let Some(key) = registration.as_ref().and_then(FetchRegistration::key) {
+                    let mut db = self.db.write();
+                    if let Grown::Ended(why) = db.grow_claim(key, info_hashes, metadata.info_hashes)
+                    {
+                        return Err(why.into());
+                    }
+                    ended_add = db.ended_for(key);
+                }
+                if metadata.info.info().private {
+                    opening_named = Some(resolved_magnet.peers.tracker_or_operator_named());
+                }
+                // The peers still opening wait to be dialled as though their
+                // connection had closed now, as the torrent takes it once it
+                // opens. An SSL torrent takes no plain connection: those
+                // attempts are let go, and their peers are dialled under its
+                // identity at once.
+                let opening: &[crate::peer_handle::PeerHandle] =
+                    if metadata.info.info().ssl_cert.is_some() {
+                        &[]
+                    } else {
+                        &resolved_magnet.opening_at
+                    };
+                let (kept, peers) = carried_over(
+                    resolved_magnet.kept,
+                    resolved_magnet
+                        .peers
+                        .opening(opening, tokio::time::Instant::now()),
+                    metadata.info.info(),
+                    handover
                         .as_ref()
-                        .is_some_and(|h| a_tracker_answered(&h.status().announces()));
-                    resolved_magnet.peers.taking_trackers_alone(answered)
-                } else {
-                    resolved_magnet.peers
-                };
-                (resolved_magnet.metadata, peers)
+                        .is_some_and(|h| a_tracker_answered(&h.status().announces())),
+                );
+                match opts.metadata_hook.take().filter(|_| !opts.list_only) {
+                    Some(hook) => {
+                        let learned = FetchedMetadata {
+                            file_priorities: compute_file_priorities(
+                                &metadata.file_infos,
+                                opts.file_priorities.clone(),
+                                opts.only_files.as_deref(),
+                            )?,
+                            info_hashes: metadata.info_hashes,
+                            info: metadata.info.clone(),
+                            torrent_bytes: metadata.torrent_bytes(),
+                            web_seeds: opts.web_seeds.clone(),
+                            peers: peers.resume_peers(),
+                            ended_add,
+                        };
+                        // The fetch goes on as it was while the hook runs:
+                        // its connections kept alive, a peer that connects
+                        // for the magnet taken. An error drops it and the
+                        // tracker task, which stops the torrent there. So
+                        // does the session ending the add, dropping the hook
+                        // or the wait for the connections where it waits.
+                        let mut held = FetchHandover::new(
+                            registration.take(),
+                            kept,
+                            peers,
+                            AddTorrentOptions::networks(metadata.info.info().private, on_i2p)
+                                .with_rtc(rtc_enabled && metadata.info.info().ssl_cert.is_none()),
+                            &resolved_magnet.peer_opts,
+                            resolved_magnet.late,
+                            resolved_magnet.opening,
+                        );
+                        unless_ended(ending.as_deref(), hook(learned))
+                            .await?
+                            .apply(&mut opts, &mut tracker_tiers);
+                        // Trackers on I2P the hook gave put the torrent on
+                        // I2P: what its fetch reached off I2P goes, as a
+                        // torrent added on I2P never reached it.
+                        let fetched_off_i2p = !on_i2p;
+                        on_i2p |= AddTorrentOptions::on_i2p(&tracker_tiers);
+                        let moved_onto_i2p = fetched_off_i2p && on_i2p;
+                        if moved_onto_i2p {
+                            if let Some(task) = &handover {
+                                task.status().end_rtc_for_i2p();
+                            }
+                            self.end_rtc(metadata.info_hashes);
+                            // No further connection on the old networks
+                            // can be handed over, including a pending offer.
+                            drop(held.late.take());
+                        }
+                        let (fetch_registration, kept, list) =
+                            unless_ended(ending.as_deref(), async {
+                                Ok(held.before_build().await)
+                            })
+                            .await?;
+                        registration = fetch_registration;
+                        let (kept, list) = carried_over(
+                            kept,
+                            list,
+                            metadata.info.info(),
+                            handover
+                                .as_ref()
+                                .is_some_and(|h| a_tracker_answered(&h.status().announces())),
+                        );
+                        if !moved_onto_i2p {
+                            fetch_connections = kept;
+                            // The announce table, read again as the fetch lets
+                            // go, after an SSL torrent took the task.
+                            held_fetch =
+                                Some((held, handover.as_ref().map(|h| h.status().clone())));
+                        }
+                        (metadata, list)
+                    }
+                    None => {
+                        fetch_connections = kept;
+                        fetch_opening = resolved_magnet.opening;
+                        (metadata, peers)
+                    }
+                }
             }
         };
-        // A running torrent finds its peers from the start; an SSL torrent's
-        // are found as it goes live, under its identity. Its trackers hear
-        // it as the torrent its metadata fetch announced: that fetch's task
-        // carries on, starting from the peers it found.
-        let mut peer_rx = None;
-        if !opts.paused && !opts.list_only && metadata.info.info().ssl_cert.is_none() {
-            let private = metadata.info.info().private;
-            let trackers = handover
-                .take()
-                .and_then(TrackerHandover::take)
-                .and_then(|task| {
-                    task.take_over(
-                        metadata.info_hashes,
-                        self.announce_tiers(tracker_tiers.clone(), private),
-                    )
-                });
-            peer_rx = make_peer_rx(metadata.info_hashes, &identity, private, trackers);
+        // A torrent that will run holds its tracker task while its files
+        // are checked, and its first run takes it over as it goes live: a
+        // removal or a pause meanwhile drops it, which sends `stopped` at
+        // once (libtorrent `torrent::abort` calls `stop_announcing`,
+        // src/torrent.cpp:5022, libtorrent 2.0.15). Its trackers hear it as the
+        // torrent its metadata fetch announced: that fetch's task carries
+        // on, starting from the peers it found. A plain torrent's goes on
+        // under its hashes and tiers from here; an SSL torrent's as it goes
+        // live, under its identity (libtorrent's torrent turns SSL as its
+        // metadata arrives, torrent.cpp:1999-2008, v2.0.15, and announces
+        // on). A paused or listed one lets go of it here, which sends
+        // `stopped`.
+        let mut held_trackers = None;
+        if !opts.paused && !opts.list_only {
+            let fetched = handover.take().and_then(TrackerHandover::take);
+            held_trackers = if metadata.info.info().ssl_cert.is_some() {
+                fetched
+            } else {
+                let private = metadata.info.info().private;
+                fetched
+                    .and_then(|task| {
+                        task.take_over(
+                            metadata.info_hashes,
+                            self.announce_tiers(
+                                tracker_tiers.clone(),
+                                AddTorrentOptions::networks(private, on_i2p),
+                            ),
+                        )
+                    })
+                    .or_else(|| {
+                        self.start_trackers(
+                            metadata.info_hashes,
+                            &mut TrackerAsk {
+                                identity: &identity,
+                                naming: naming.clone(),
+                                tiers: tracker_tiers.clone(),
+                                force_interval: opts.force_tracker_interval,
+                                peer_limit: opts.peer_limit,
+                                networks: AddTorrentOptions::networks(private, on_i2p)
+                                    .with_rtc(rtc_enabled),
+                                running: None,
+                            },
+                            None,
+                            &self.told_port(None),
+                        )
+                    })
+            };
         }
 
-        trace!("Torrent metadata: {:#?}", &metadata.info.info());
         // A magnet link names some of the hashes; the metadata has them all.
         let info_hashes = metadata.info_hashes;
         let info_hash = info_hashes.best();
@@ -659,6 +930,7 @@ impl Session {
             piece_priorities[index.get_usize()] = priority;
         }
         let only_files = Some(wanted_files(&file_priorities));
+        let networks = AddTorrentOptions::networks(metadata.info.info().private, on_i2p);
 
         let output_folder = match (opts.output_folder, opts.sub_folder) {
             (None, None) => self.output_folder.join(
@@ -683,7 +955,6 @@ impl Session {
                 output_folder,
                 seen_peers,
                 web_seeds: opts.web_seeds,
-                trackers: handover,
             }));
         }
 
@@ -706,6 +977,22 @@ impl Session {
 
         let (managed_torrent, metadata) = {
             let mut g = self.db.write();
+            // The fetch leaves the index in the lock its torrent enters it
+            // under: a peer connecting meanwhile finds one or the other.
+            // One the session ended since its last wait goes no further:
+            // its claim is gone already.
+            if registration
+                .as_ref()
+                .is_some_and(|registration| !registration.stands_in(&g))
+            {
+                return Err(ending
+                    .as_deref()
+                    .map_or(AddEnded::Duplicate, |magnet| magnet.end.why())
+                    .into());
+            }
+            if let Some(registration) = registration.take() {
+                registration.release_in(&mut g);
+            }
             if let Some((id, handle)) = info_hashes
                 .ids20()
                 .find_map(|hash| g.by_hash(hash))
@@ -750,11 +1037,15 @@ impl Session {
                     ),
                     peer_limit: opts.peer_limit.or(self.peer_limit),
                     disable_v1_hashes: opts.disable_v1_hashes,
-                    super_seeding: opts.super_seeding,
+                    super_seeding: opts.super_seeding.into(),
                     sequential: opts.sequential.into(),
                     disable_dht: opts.disable_dht,
+                    disable_webrtc: opts.disable_webrtc,
                     disable_lsd: opts.disable_lsd,
                     disable_pex: opts.disable_pex,
+                    i2p: crate::torrent_state::i2p_mark::I2pMark::new(
+                        networks.holds(crate::peer_handle::Network::I2p),
+                    ),
                     owner_wakes_full_disk: opts.owner_wakes_full_disk,
                     seed: if opts.seed_mode {
                         SeedMode::over(
@@ -783,7 +1074,21 @@ impl Session {
                 naming: naming.clone(),
                 ssl,
                 run: Default::default(),
+                fetch_connections: crate::peer_info_reader::KeptWhileChecking::keeping(
+                    fetch_connections,
+                    &peer_opts,
+                ),
+                held_trackers: parking_lot::Mutex::new(held_trackers.take()),
             });
+            // A torrent that will check its files keeps the fetch's
+            // connections through the check, those that finish opening
+            // meanwhile among them, as libtorrent keeps the connections a
+            // torrent has while it checks (`torrent::set_metadata`,
+            // `torrent::files_checked`). A peer that connects to it anew is
+            // refused until it is live (`torrent::attach_peer`).
+            if !opts.paused {
+                minfo.fetch_connections.open();
+            }
 
             let initializing = Arc::new(TorrentStateInitializing::new(
                 minfo.clone(),
@@ -808,29 +1113,149 @@ impl Session {
                 shared: minfo,
                 metadata: ArcSwapOption::new(Some(metadata.clone())),
             });
+            // A peer of a connection held through the check that says where
+            // it listens is listed there, as the torrent's own connection
+            // lists it once live.
+            handle
+                .shared
+                .fetch_connections
+                .speaks_pex(handle.speaks_pex());
+            let torrent = Arc::downgrade(&handle);
+            handle
+                .shared
+                .fetch_connections
+                .listened_by(Arc::new(move |from, listen| {
+                    let Some(torrent) = torrent.upgrade() else {
+                        return;
+                    };
+                    torrent.with_state(|state| {
+                        if let ManagedTorrentState::Initializing(init) = state {
+                            init.peer_listens_at(from, listen);
+                        }
+                    });
+                }));
 
             g.add_torrent(handle.clone(), id);
             (handle, metadata)
         };
 
+        // The peers that connected for the magnet while the hook ran and
+        // the torrent was built go on with it; one that connects from now
+        // finds the torrent. An SSL torrent's took none of them.
+        // Those still opening go on to be the torrent's as their handshakes
+        // end (libtorrent `torrent::set_metadata` keeps every connection,
+        // the half-open ones among them). The peers the fetch listed since
+        // the build join the torrent's list as its own did, filtered as they
+        // were; the torrent has not started, so its list is the one its
+        // first run is founded on.
+        if let Some((held, status)) = held_fetch.take() {
+            let (late, opening, list) = held.finish().await;
+            fetch_opening = opening;
+            let (late, list) = carried_over(
+                late,
+                list,
+                metadata.info.info(),
+                status
+                    .as_ref()
+                    .is_some_and(|s| a_tracker_answered(&s.announces())),
+            );
+            managed_torrent.with_state(|state| {
+                if let ManagedTorrentState::Initializing(init) = state {
+                    init.join_peers(list);
+                }
+            });
+            self.take_fetch_connections(&managed_torrent, late);
+        }
+        if metadata.info.info().ssl_cert.is_none() && !fetch_opening.0.is_empty() {
+            self.spawn_opening(&managed_torrent, fetch_opening, opening_named);
+        }
+
         if let Some(p) = self.persistence.as_ref()
             && let Err(e) = p.store(id, &managed_torrent).await
         {
             self.db.write().remove_torrent(id);
+            drop(managed_torrent.shared.held_trackers.lock().take());
             return Err(e);
         }
 
         let _e = managed_torrent.shared.span.clone().entered();
 
         managed_torrent
-            .start(peer_rx, opts.paused)
+            .start(opts.paused)
             .context("error starting torrent")?;
 
-        if let Some(name) = metadata.info.name() {
-            info!(?name, "added torrent");
-        }
+        info!(id, "added torrent");
 
         Ok(AddTorrentResponse::Added(id, managed_torrent))
+    }
+
+    // Connections the fetch took after the torrent's build: kept while it
+    // checks, or taken by it live.
+    fn take_fetch_connections(
+        &self,
+        managed_torrent: &crate::torrent_state::ManagedTorrentHandle,
+        connections: Vec<KeptConnection>,
+    ) {
+        let many_per_ip = self
+            .allow_multiple_connections_per_ip
+            .load(std::sync::atomic::Ordering::Relaxed);
+        for kept in connections {
+            use crate::peer_info_reader::NotKept;
+            if let Err(NotKept::NotChecking(kept)) =
+                managed_torrent.keep_while_checking(kept, many_per_ip)
+                && let Some(live) = managed_torrent.live()
+            {
+                live.admit_fetch_connections(vec![*kept]);
+            }
+        }
+    }
+
+    // The fetch's connections still opening, each the torrent's once its
+    // handshakes are done; for a private torrent only one to a peer in
+    // `named`. Each holds its place under the session's cap until then, and
+    // one the torrent no longer wants, or that fails, closes.
+    fn spawn_opening(
+        self: &Arc<Self>,
+        managed_torrent: &crate::torrent_state::ManagedTorrentHandle,
+        opening: crate::dht_utils::Openings,
+        named: Option<std::collections::HashSet<crate::peer_handle::PeerHandle>>,
+    ) {
+        let session = Arc::downgrade(self);
+        let torrent = Arc::downgrade(managed_torrent);
+        let mut opening: futures::stream::FuturesUnordered<_> = opening.0.into_iter().collect();
+        let span = managed_torrent.shared.span.clone();
+        tokio::spawn(
+            async move {
+                while let Some((addr, answer)) = opening.next().await {
+                    let kept = match answer {
+                        Ok(
+                            peer_info_reader::Fetched::Kept(kept)
+                            | peer_info_reader::Fetched::Metadata(_, Some(kept)),
+                        ) => kept,
+                        Ok(peer_info_reader::Fetched::Opening(rest)) => {
+                            opening.push(Box::pin(async move { (addr, rest.await) }));
+                            continue;
+                        }
+                        Ok(_) => continue,
+                        Err(e) => {
+                            trace!(%addr, "a connection opening for the fetch failed: {e:#}");
+                            continue;
+                        }
+                    };
+                    if named.as_ref().is_some_and(|named| {
+                        !kept.handed.checked.opened_by_peer && !named.contains(&addr)
+                    }) {
+                        continue;
+                    }
+                    let (Some(session), Some(torrent)) = (session.upgrade(), torrent.upgrade())
+                    else {
+                        return;
+                    };
+                    session.take_fetch_connections(&torrent, vec![kept]);
+                }
+            }
+            .instrument(span),
+        );
     }
 
     async fn resolve_magnet(
@@ -838,16 +1263,16 @@ impl Session {
         fetch: Arc<peer_info_reader::MetadataFetch>,
         identity: &Identity,
         peers: MetadataPeers<PeerStream>,
-        unable: &tokio::sync::watch::Sender<HashSet<SocketAddr>>,
         tracker_tiers: &[Vec<Tracker>],
         peer_opts: Option<PeerConnectionOptions>,
     ) -> anyhow::Result<ResolveMagnetResult> {
+        let peer_opts = self.merge_peer_opts(peer_opts);
+        let late_fetch = fetch.clone();
         match read_metainfo_from_peer_receiver(
             identity.peer_id,
             fetch,
             peers,
-            unable,
-            Some(self.merge_peer_opts(peer_opts)),
+            Some(peer_opts),
             self.connector.clone(),
             identity.version.clone(),
         )
@@ -859,25 +1284,38 @@ impl Session {
                 rx,
                 seen,
                 peers,
+                kept,
+                opening,
+                opening_at,
+                incoming,
             } => {
-                trace!(?info, "received result from DHT");
+                trace!("received torrent metadata");
                 let info = info.validate()?;
+                let metadata = TorrentMetadata::new(
+                    info,
+                    torrent_file_from_info_bytes(info_bytes.as_ref(), tracker_tiers)?,
+                    info_bytes.0,
+                    Vec::new(),
+                )?;
+                let info_hashes = metadata.info_hashes;
                 Ok(ResolveMagnetResult {
-                    metadata: TorrentMetadata::new(
-                        info,
-                        torrent_file_from_info_bytes(info_bytes.as_ref(), tracker_tiers)?,
-                        info_bytes.0,
-                        Vec::new(),
-                    )?,
+                    metadata,
                     peer_rx: rx,
                     peers,
-                    seen_peers: {
-                        let seen = seen.into_iter().collect::<Vec<_>>();
-                        for peer in &seen {
-                            trace!(?peer, "seen")
-                        }
-                        seen
-                    },
+                    seen_peers: seen.into_iter().collect(),
+                    kept,
+                    opening,
+                    opening_at,
+                    late: incoming.map(|incoming| crate::dht_utils::LateIncoming {
+                        incoming,
+                        peer_id: identity.peer_id,
+                        fetch: late_fetch,
+                        info_hashes,
+                        peer_opts,
+                        connector: self.connector.clone(),
+                        client_name_and_version: identity.version.clone(),
+                    }),
+                    peer_opts,
                 })
             }
             ReadMetainfoResult::ChannelClosed { .. } => {
@@ -885,47 +1323,45 @@ impl Session {
             }
         }
     }
+}
 
-    pub async fn create_and_serve_torrent(
-        self: &Arc<Self>,
-        path: &Path,
-        opts: CreateTorrentOptions<'_>,
-    ) -> Result<(CreateTorrentResult, ManagedTorrentHandle), ApiError> {
-        if !path.exists() {
-            return Err(ApiError::from((
-                StatusCode::BAD_REQUEST,
-                "path doesn't exist",
-            )));
-        }
-
-        let torrent = create_torrent(path, opts, &self.spawner)
-            .await
-            .with_status(StatusCode::BAD_REQUEST)?;
-
-        let bytes = torrent.as_bytes()?;
-
-        let handle = self
-            .add_torrent(
-                AddTorrent::TorrentFileBytes(bytes.clone()),
-                Some(AddTorrentOptions {
-                    paused: false,
-                    overwrite: true,
-                    output_folder: Some(
-                        torrent
-                            .output_folder
-                            .to_str()
-                            .context("invalid utf-8")?
-                            .to_owned(),
-                    ),
-                    ..Default::default()
-                }),
-            )
-            .await?
-            .into_handle()
-            .context("error adding to session")?;
-
-        Ok((torrent, handle))
+/// The connections and the peer list a metadata fetch left, as the run of
+/// `info` takes them. The peers the fetch found stay on the list it wrote
+/// into, with what their connections left there. A private torrent's keeps
+/// those a tracker or the operator named; the others (the DHT's, local
+/// discovery's) leave once a tracker has answered, now when one already
+/// has (`answered`), else at the first answer. While none has, they stay, so
+/// a torrent whose trackers never answer still downloads.
+///
+/// Its connections go on with it, but for a private torrent's, only those
+/// to a peer a tracker or the operator named, or that the peer opened: one
+/// to a peer only the DHT, local discovery or peer exchange named closes.
+/// That filter on a peer's source is Weaver's own rule for a private
+/// torrent, stricter than libtorrent: `torrent::attach_peer` checks no peer
+/// source, and refuses a peer while the torrent checks its files
+/// (`torrent_not_ready`, src/torrent.cpp:8126-8130, libtorrent 2.0.15). An SSL
+/// torrent's connections are made under its identity,
+/// which the fetch's were not: none goes on.
+fn carried_over(
+    mut kept: Vec<KeptConnection>,
+    peers: PeerList,
+    info: &TorrentMetaV1Info<ByteBufOwned>,
+    answered: bool,
+) -> (Vec<KeptConnection>, PeerList) {
+    if info.ssl_cert.is_some() {
+        kept.clear();
+    } else if info.private {
+        let named = peers.tracker_or_operator_named();
+        kept.retain(|kept| {
+            kept.handed.checked.opened_by_peer || named.contains(&kept.handed.checked.peer)
+        });
     }
+    let peers = if info.private {
+        peers.taking_trackers_alone(answered)
+    } else {
+        peers
+    };
+    (kept, peers)
 }
 
 /// The peers a torrent's own list hands each of its runs: those it was
@@ -951,6 +1387,40 @@ fn own_peers(
 #[cfg(test)]
 mod tests {
     use super::selected_files;
+
+    // A private magnet whose tracker answered: a peer its fetch listed that
+    // no tracker or the operator named is not on the torrent's list, neither
+    // from the list the torrent was built on nor from the fetch's later one,
+    // filtered as the build's was before it joins. A named peer is on it
+    // once.
+    #[test]
+    fn a_private_magnets_late_peers_join_filtered_as_its_own() {
+        use crate::{
+            buffers::ByteBufOwned, core::torrent_metainfo::TorrentMetaV1Info,
+            torrent_state::live::peers::PeerList,
+        };
+        let info = TorrentMetaV1Info::<ByteBufOwned> {
+            private: true,
+            ..Default::default()
+        };
+        let named: std::net::SocketAddr = "127.0.0.1:6881".parse().unwrap();
+        let found: std::net::SocketAddr = "127.0.0.2:6881".parse().unwrap();
+        let late_found: std::net::SocketAddr = "127.0.0.3:6881".parse().unwrap();
+        let (_, mut list) = super::carried_over(
+            Vec::new(),
+            PeerList::resumed([named, found], &[found], []),
+            &info,
+            true,
+        );
+        let (_, late) = super::carried_over(
+            Vec::new(),
+            PeerList::resumed([named, found, late_found], &[found, late_found], []),
+            &info,
+            true,
+        );
+        list.join(late);
+        assert_eq!(list.addrs(), vec![named]);
+    }
 
     // The flags built once say what searching the list for each file said,
     // over seeded lists with repeats, gaps and indexes past the files.

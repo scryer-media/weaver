@@ -193,10 +193,9 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = [
 ];
 
 /**
- * The panels there are: every one while the server has torrents, and all but
- * the torrents' own while it has none or has not said. The rail, the search
- * and a direct visit all go by this list, so a panel left out of it is, to
- * each of them, a panel that does not exist.
+ * The panels there are: every one while the server has torrents, and all
+ * but the torrents' own while it lacks them or has not said. The rail, the search and a direct visit all go by this list, so a
+ * panel left out of it is, to each of them, a panel that does not exist.
  */
 export function settingsPanels(torrentsAvailable: boolean): PanelDefinition[] {
   return withoutTorrentOnly(

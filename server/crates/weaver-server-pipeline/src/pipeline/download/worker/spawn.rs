@@ -191,6 +191,7 @@ impl Pipeline {
                             } else {
                                 Vec::new()
                             },
+                            hashed: Default::default(),
                         },
                         source: SegmentSource { servers },
                     });

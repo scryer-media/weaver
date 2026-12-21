@@ -711,19 +711,47 @@ func describeGraphQLAttempt(resp *http.Response, err error) string {
 }
 
 func waitForHTTP(url string, timeout time.Duration) {
+	if err := waitForHTTPErr(url, timeout); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// httpWaitError is a readiness wait that ran out. Answered reports whether
+// any request got an HTTP response at all; when none did, nothing on the
+// host reached the server behind url.
+type httpWaitError struct {
+	URL      string
+	Timeout  time.Duration
+	Answered bool
+	Last     string
+}
+
+func (e *httpWaitError) Error() string {
+	return fmt.Sprintf("timeout waiting for %s (last: %s)", e.URL, e.Last)
+}
+
+// waitForHTTPErr waits until url answers 200, as waitForHTTP does, and
+// returns an *httpWaitError instead of exiting, so the caller's deferred
+// evidence capture and teardown still run.
+func waitForHTTPErr(url string, timeout time.Duration) error {
 	client := &http.Client{Timeout: 3 * time.Second}
 	deadline := time.Now().Add(timeout)
+	waitErr := &httpWaitError{URL: url, Timeout: timeout, Last: "no attempt"}
 	for time.Now().Before(deadline) {
 		resp, err := client.Get(url)
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
-				return
+				return nil
 			}
+			waitErr.Answered = true
+			waitErr.Last = fmt.Sprintf("status %d", resp.StatusCode)
+		} else {
+			waitErr.Last = err.Error()
 		}
 		mustSleepWithSuspendDetection(time.Second, fmt.Sprintf("waiting for HTTP %s", url))
 	}
-	log.Fatalf("timeout waiting for %s", url)
+	return waitErr
 }
 
 func defaultWeaverURL() string {

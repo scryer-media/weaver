@@ -1023,9 +1023,12 @@ impl RoutingTable {
     /// IPv6. Each node enters as a new one would, so the table keeps every
     /// bucket's limit and at most `DEFAULT_MAX_SIZE` nodes, whatever the
     /// saved file says: a table saved with 8-node buckets loads whole, and
-    /// a larger or altered one loads within the bounds.
-    pub fn of_family(self, is_v4: bool) -> Self {
-        let keeps = |addr: SocketAddr| addr.is_ipv4() == is_v4 && !is_v4_mapped(addr);
+    /// a larger or altered one loads within the bounds. A node at an address
+    /// `blocked` is left out.
+    pub fn of_family(self, is_v4: bool, blocked: impl Fn(IpAddr) -> bool) -> Self {
+        let keeps = |addr: SocketAddr| {
+            addr.is_ipv4() == is_v4 && !is_v4_mapped(addr) && !blocked(addr.ip())
+        };
         let max_size = self.buckets.max_size.min(Self::DEFAULT_MAX_SIZE);
         let mut table = Self::new(self.id, Some(max_size));
         for node in self.iter().filter(|n| keeps(n.addr)) {
@@ -1634,7 +1637,7 @@ mod tests {
             far = leaf(far_nodes.clone()),
         );
         let saved: RoutingTable = serde_json::from_str(&json).unwrap();
-        let mut table = saved.of_family(true);
+        let mut table = saved.of_family(true, |_| false);
         assert_eq!(table.len(), 11);
         for (id, _) in far_nodes.iter().chain(&near_nodes) {
             assert!(table.iter().any(|n| n.id == *id));
@@ -1658,7 +1661,7 @@ mod tests {
         let json = serde_json::to_string(&table).unwrap();
         let loaded = serde_json::from_str::<RoutingTable>(&json)
             .unwrap()
-            .of_family(true);
+            .of_family(true, |_| false);
         // The same buckets, but for the empty one the extra nodes offered
         // split off near our id.
         let held = |t: &RoutingTable| {
@@ -1693,7 +1696,7 @@ mod tests {
         );
         let saved: RoutingTable = serde_json::from_str(&json).unwrap();
         assert_eq!(saved.iter().count(), 4096);
-        let loaded = saved.of_family(true);
+        let loaded = saved.of_family(true, |_| false);
         assert!(loaded.len() <= RoutingTable::DEFAULT_MAX_SIZE);
         assert_eq!(loaded.len(), loaded.iter().count());
         for b in loaded.iter_buckets() {
@@ -2074,11 +2077,11 @@ mod tests {
             SocketAddr::from(([5, 6, 0, 1], 6881)),
         );
         table.add_node(Id20::new([0x81; 20]), "[2001:db8::1]:6881".parse().unwrap());
-        let v6 = table.clone().of_family(false);
+        let v6 = table.clone().of_family(false, |_| false);
         assert_eq!(v6.len(), 1);
         assert!(v6.iter().all(|n| n.addr.is_ipv6()));
         assert_eq!(v6.entries(), 0);
-        let v4 = table.clone().of_family(true);
+        let v4 = table.clone().of_family(true, |_| false);
         assert_eq!(v4.len(), 1);
         assert!(v4.iter().all(|n| n.addr.is_ipv4()));
 
@@ -2089,10 +2092,23 @@ mod tests {
             .replace("\"5.6.0.1:6881\"", "\"[::ffff:5.6.0.1]:6881\"");
         let saved: RoutingTable = serde_json::from_str(&json).unwrap();
         assert!(saved.iter().any(|n| super::is_v4_mapped(n.addr)));
-        assert_eq!(saved.clone().of_family(true).len(), 0);
-        let v6 = saved.of_family(false);
+        assert_eq!(saved.clone().of_family(true, |_| false).len(), 0);
+        let v6 = saved.of_family(false, |_| false);
         assert_eq!(v6.len(), 1);
         assert!(v6.iter().all(|n| !super::is_v4_mapped(n.addr)));
+    }
+
+    // A restored table leaves out the nodes the IP filter blocks (libtorrent
+    // v2.1.2 node.cpp:217, `node::bootstrap` over the saved nodes).
+    #[test]
+    fn a_restored_table_drops_the_nodes_the_ip_filter_blocks() {
+        let blocked = SocketAddr::from(([5, 6, 0, 1], 6881));
+        let kept = SocketAddr::from(([5, 7, 0, 1], 6881));
+        let mut table = RoutingTable::new(Id20::new([0; 20]), None);
+        table.add_node(Id20::new([0x80; 20]), blocked);
+        table.add_node(Id20::new([0x81; 20]), kept);
+        let table = table.of_family(true, |ip| ip == blocked.ip());
+        assert_eq!(table.iter().map(|n| n.addr).collect::<Vec<_>>(), [kept]);
     }
 
     // Nodes that are in the table but have not answered, as restored ones,

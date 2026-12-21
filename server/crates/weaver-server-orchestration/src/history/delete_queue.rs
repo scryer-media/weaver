@@ -231,7 +231,7 @@ mod tests {
             nzb_path: None,
             created_at: completed_at - 10,
             completed_at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
             protocol: crate::jobs::Protocol::Nzb,
@@ -387,6 +387,61 @@ mod tests {
         assert_eq!(db.prune_history_by_age_paged(1, NOW, 10).unwrap(), 1);
         assert_eq!(queued_targets(&db), vec![(1, false), (2, false)]);
         assert_eq!(db.list_history_delete_operations(false).unwrap().len(), 2);
+    }
+
+    // A pass's new operation keeps the entries' duplicate identity; a
+    // refused operation the pass queues again keeps the choice it was stored
+    // with, an operator's forgetting delete included.
+    #[tokio::test]
+    async fn a_rearmed_operation_keeps_its_identity_choice() {
+        use crate::DuplicateIdentityOnDelete;
+        let refuse = |db: &Database, id: u64| {
+            let claimed = db.next_history_delete_operation().unwrap().unwrap();
+            db.mark_history_delete_target_state(
+                claimed.id,
+                id,
+                crate::AsyncOperationTargetState::Failed,
+                Some("refused"),
+            )
+            .unwrap();
+            db.finalize_history_delete_operation(claimed.id).unwrap();
+            claimed
+        };
+
+        // Retention's own operation, refused, then queued again: it keeps.
+        let db = Database::open_in_memory().unwrap();
+        db.insert_job_history(&row(1, "complete", 1)).unwrap();
+        assert_eq!(db.prune_history_by_age_paged(1, NOW, 10).unwrap(), 1);
+        let retention = refuse(&db, 1);
+        assert_eq!(
+            retention.duplicate_identity,
+            DuplicateIdentityOnDelete::Keep
+        );
+        assert_eq!(db.prune_history_by_age_paged(1, NOW, 10).unwrap(), 1);
+        let again = db.next_history_delete_operation().unwrap().unwrap();
+        assert_eq!(again.id, retention.id);
+        assert_eq!(again.duplicate_identity, DuplicateIdentityOnDelete::Keep);
+
+        // An operator's delete, refused, then queued again by a retention
+        // pass: it still forgets.
+        let db = Database::open_in_memory().unwrap();
+        db.insert_job_history(&row(3, "complete", 3)).unwrap();
+        let operator = db
+            .insert_history_delete_operation(&[3], false, false)
+            .unwrap();
+        let claimed = refuse(&db, 3);
+        assert_eq!(claimed.id, operator);
+        assert_eq!(
+            claimed.duplicate_identity,
+            DuplicateIdentityOnDelete::Forget
+        );
+        assert_eq!(db.prune_history_by_age_paged(1, NOW, 10).unwrap(), 1);
+        let rearmed = db.next_history_delete_operation().unwrap().unwrap();
+        assert_eq!(rearmed.id, operator);
+        assert_eq!(
+            rearmed.duplicate_identity,
+            DuplicateIdentityOnDelete::Forget
+        );
     }
 
     // Status retention read a page at a time queues the rows the unpaged

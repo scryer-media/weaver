@@ -166,6 +166,7 @@ pub async fn refused_probe_for_first_article(
         pressure_clear: true,
         repeated: None,
         works: vec![work],
+        hashing: None,
     };
     pipeline.active_download_connections = 1;
     pipeline.active_download_passes.insert(job);
@@ -244,7 +245,7 @@ pub async fn run_seated_lanes(pipeline: &mut Pipeline) {
             Some(request) = pipeline.download_refill_rx.recv() => {
                 let _ = request.response_tx.send(crate::pipeline::DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: crate::pipeline::download::LaneParkReason::NoWork,
+                    park_reason: crate::pipeline::download::LaneParkReason::NoWork, idle_since: None,
                 });
             }
             Some(parked) = pipeline.download_lane_parked_rx.recv() => {
@@ -375,6 +376,7 @@ pub async fn with_an_article_lost_by(
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place: None,
         })
         .await;
     (temp_dir, pipeline, scenario, job, lost)
@@ -414,6 +416,7 @@ pub async fn try_refused_first_lane(pipeline: &mut Pipeline, job: JobId) -> Pend
         pressure_clear: true,
         repeated: None,
         works: vec![work],
+        hashing: None,
     };
     pipeline.active_download_connections = 1;
     pipeline.active_download_passes.insert(job);
@@ -790,6 +793,7 @@ async fn finish_failed_article(
             retry_count,
             exclude_servers,
             release_connection_slot: true,
+            place: None,
         })
         .await;
     segment_id

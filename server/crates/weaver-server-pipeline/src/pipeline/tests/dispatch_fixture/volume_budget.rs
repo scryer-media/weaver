@@ -70,6 +70,7 @@ fn arrived(
             yenc_name: filename,
             checkpoint_plan: weaver_yenc::CheckpointPlan::None,
             segments: Vec::new(),
+            hashed: Default::default(),
         })),
         attempts: Vec::new(),
         lane_observation: None,
@@ -78,6 +79,7 @@ fn arrived(
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: false,
+        place: None,
     }
 }
 
@@ -99,6 +101,7 @@ fn failed(lane_id: u64, work: &DownloadWork, failure: VolumeFetchFailure) -> Dow
         retry_count: 0,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         release_connection_slot: false,
+        place: None,
     }
 }
 
@@ -170,6 +173,7 @@ fn ask(pipeline: &mut Pipeline, lane_id: u64) -> RoomRefill {
         server_idx: 0,
         supports_pipelining: true,
         current_mode: DownloadLaneMode::Pipelined { depth: 8 },
+        idle_since: None,
         response_tx,
     });
     RoomRefill(response_rx)
@@ -380,6 +384,7 @@ impl DispatchFixture {
                 server_idx: 0,
                 supports_pipelining: false,
                 current_mode: DownloadLaneMode::Sequential,
+                idle_since: None,
                 response_tx,
             });
     }

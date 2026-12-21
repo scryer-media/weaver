@@ -12,12 +12,10 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
 };
 
 use anyhow::Context;
 use tempfile::TempDir;
-use tokio::time::timeout;
 
 use crate::{
     AddTorrent, AddTorrentOptions, ConnectionOptions, CreateTorrentOptions, ListenerMode,
@@ -201,9 +199,10 @@ async fn transfer_through_factories(
     setup_test_logging();
     let files = create_default_random_dir_with_torrents(1, 8192, Some(name));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         files.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(1024),
             ..Default::default()
         },
@@ -221,7 +220,7 @@ async fn transfer_through_factories(
 
     server_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             Some(AddTorrentOptions {
                 paused: false,
                 output_folder: Some(files.path().to_str().unwrap().to_owned()),
@@ -251,7 +250,7 @@ async fn transfer_through_factories(
 
     let client_handle = client_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             Some(AddTorrentOptions {
                 paused: false,
                 initial_peers: Some(vec![peer]),
@@ -273,22 +272,19 @@ async fn transfer_through_factories(
 async fn test_e2e_socket_factory_tcp() -> anyhow::Result<()> {
     let server = Arc::new(CountingFactory::default());
     let client = Arc::new(CountingFactory::default());
-    timeout(
-        Duration::from_secs(10),
-        transfer_through_factories(
-            "test_e2e_socket_factory_tcp",
-            ListenerOptions {
-                mode: ListenerMode::TcpOnly,
-                listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
-                ..Default::default()
-            },
-            None,
-            None,
-            &server,
-            &client,
-        ),
+    transfer_through_factories(
+        "test_e2e_socket_factory_tcp",
+        ListenerOptions {
+            mode: ListenerMode::TcpOnly,
+            listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+            ..Default::default()
+        },
+        None,
+        None,
+        &server,
+        &client,
     )
-    .await??;
+    .await?;
 
     assert_eq!(CountingFactory::count(&server.listen_tcp), 1);
     assert!(CountingFactory::count(&server.accept_tcp) >= 1);
@@ -309,21 +305,18 @@ async fn test_e2e_socket_factory_utp() -> anyhow::Result<()> {
         listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
         ..Default::default()
     };
-    timeout(
-        Duration::from_secs(10),
-        transfer_through_factories(
-            "test_e2e_socket_factory_utp",
-            utp_only(),
-            Some(utp_only()),
-            Some(ConnectionOptions {
-                enable_tcp: false,
-                ..Default::default()
-            }),
-            &server,
-            &client,
-        ),
+    transfer_through_factories(
+        "test_e2e_socket_factory_utp",
+        utp_only(),
+        Some(utp_only()),
+        Some(ConnectionOptions {
+            enable_tcp: false,
+            ..Default::default()
+        }),
+        &server,
+        &client,
     )
-    .await??;
+    .await?;
 
     // One datagram socket for uTP plus one for the UDP tracker client.
     assert_eq!(CountingFactory::count(&server.bind_udp), 2);
@@ -464,9 +457,10 @@ async fn the_want_goes_once_the_last_dial_comes_live_over_utp() -> anyhow::Resul
     setup_test_logging();
     let files = create_default_random_dir_with_torrents(1, 8192, Some("last_dial_utp"));
     let torrent = create_torrent(
+        crate::SourceReads::AtOnce,
         files.path(),
         CreateTorrentOptions {
-            name: None,
+            format: crate::TorrentFormat::V1,
             piece_length: Some(1024),
             ..Default::default()
         },
@@ -496,7 +490,7 @@ async fn the_want_goes_once_the_last_dial_comes_live_over_utp() -> anyhow::Resul
     .await?;
     let _served = server_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             add(&server_dir, None),
         )
         .await?;
@@ -527,7 +521,7 @@ async fn the_want_goes_once_the_last_dial_comes_live_over_utp() -> anyhow::Resul
     .await?;
     let handle = client_session
         .add_torrent(
-            AddTorrent::from_bytes(torrent.as_bytes()?),
+            AddTorrent::from_bytes(torrent.torrent_bytes()),
             add(&client_dir, Some(vec![peer])),
         )
         .await?

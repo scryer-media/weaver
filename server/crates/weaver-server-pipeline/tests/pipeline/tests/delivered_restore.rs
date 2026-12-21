@@ -13,7 +13,8 @@ use weaver_server_pipeline::pipeline::tests::{
     control_fixture::{CompletedMove, move_in_flight, start_move_to_complete},
     delivery_fixture::*,
     history_fixture::{database, finished_jobs},
-    insert_active_job, new_direct_pipeline, new_direct_pipeline_at_roots,
+    insert_active_job, insert_delivered_job_from, new_direct_pipeline,
+    new_direct_pipeline_at_roots,
     queue_fixture::report_all,
     queue_scale_fixture::enqueue,
     retire_pipeline_database,
@@ -423,4 +424,90 @@ async fn a_resumed_move_leaves_the_consumed_input_it_was_told_to_leave() {
         working_dir.join(&pinned).join("held").exists(),
         "the consumed input left the working directory"
     );
+}
+
+// A move resumed after a restart runs the delivery rename pass without the
+// graph that ruled the job's recovery sets. Its payload, large enough to be
+// named after the job, reached the destination before the restart; the
+// moving row says, or does not, that a recovery set with readable names
+// describes it. Returns the delivered file names.
+async fn resumed_rename(job_id: JobId, job_name: &str, recovery_named: bool) -> Vec<String> {
+    use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, intermediate_dir, complete_dir) = new_direct_pipeline(&temp).await;
+    enable_delivery_renaming(&mut pipeline).await;
+    let destination = complete_dir.join(sanitize_dirname(job_name));
+    // The restored job is named after its stored NZB, as a submitted one is.
+    let nzb_file_name = format!("{job_name}.nzb");
+    let working_dir = insert_delivered_job_from(
+        &mut pipeline,
+        job_id,
+        job_name,
+        "large.log",
+        b"payload",
+        Some(&nzb_file_name),
+    )
+    .await;
+    tokio::fs::write(working_dir.join("sidecar.nfo"), b"sidecar")
+        .await
+        .unwrap();
+    stamp_working_dir(&intermediate_dir, &working_dir, job_id)
+        .await
+        .unwrap();
+    // The payload moves first, whole, and the move goes no further, as the
+    // restart would have stopped it.
+    let large = vec![7u8; 12 * 1024 * 1024];
+    let first_moved = destination.join("large.log");
+    let source = working_dir.join("large.log");
+    before_first_move(&pipeline, move |_| {
+        std::fs::remove_file(&source).unwrap();
+        std::fs::write(&first_moved, &large).unwrap();
+    });
+    let (_, done) = until_the_move(&mut pipeline, job_id, working_dir).await;
+    assert!(!done.succeeded());
+    database(&pipeline).flush_write_queue().await.unwrap();
+    if recovery_named {
+        let db = database(&pipeline).clone();
+        tokio::task::spawn_blocking(move || {
+            let mut facts = db.job_post_processing_facts(job_id.0).unwrap().unwrap();
+            facts.recovery_named = Some("large.log".to_string());
+            db.record_job_post_processing_facts(job_id.0, &facts)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    retire_pipeline_database(pipeline).await;
+
+    let (mut restored, _, _) = new_direct_pipeline(&temp).await;
+    enable_delivery_renaming(&mut restored).await;
+    let mut restored = restore_into(restored, &temp, &intermediate_dir, job_id).await;
+    settle_moves(&mut restored).await;
+    finished_once(&mut restored, job_id, &complete_dir).await;
+    let mut names: Vec<String> = std::fs::read_dir(&destination)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        // The destination's ownership marker is not a delivered file.
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+// The moving row names the payload as one a readable recovery set
+// describes: the resumed move keeps its name, as the move that began with
+// the graph would have.
+#[tokio::test]
+async fn a_resumed_move_keeps_the_name_a_readable_recovery_set_gave_its_payload() {
+    let names = resumed_rename(JobId(10307), "Slate Harbour Named", true).await;
+    assert_eq!(names, ["large.log", "sidecar.nfo"]);
+}
+
+// The same move with no such file on its row names the payload after the
+// job, as a delivery no recovery set describes is named.
+#[tokio::test]
+async fn a_resumed_move_names_a_payload_no_recovery_set_named_after_the_job() {
+    let names = resumed_rename(JobId(10308), "Slate Harbour Named", false).await;
+    assert_eq!(names, ["Slate Harbour Named.log", "sidecar.nfo"]);
 }

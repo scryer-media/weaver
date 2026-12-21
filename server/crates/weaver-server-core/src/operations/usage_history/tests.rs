@@ -636,7 +636,8 @@ fn assert_finished_counts(db: &Database) {
         (6, "complete", 500),
         (7, "failed", 3_000),
     ] {
-        db.insert_job_history(&crate::JobHistoryRow {
+        // As stored: no writer uses `paused`.
+        db.insert_stored_job_history(&crate::JobHistoryRow {
             protocol: crate::jobs::Protocol::Nzb,
             job_id: id,
             job_hash: None,
@@ -654,7 +655,7 @@ fn assert_finished_counts(db: &Database) {
             nzb_path: None,
             created_at: at - 10,
             completed_at: at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         })
@@ -704,6 +705,7 @@ async fn open_postgres_usage_test_db(
         .connect(&base_url)
         .await
         .unwrap();
+    weaver_server_db::persistence::test_postgres::ensure_pg_trgm_in_public(&admin).await;
     let admin = StoreDatastore::Postgres { pool: admin };
     SqlRuntime::execute(admin.write_exec(), &format!("CREATE SCHEMA {schema}"), &[])
         .await
@@ -1035,7 +1037,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
             nzb_path: None,
             created_at: at - 10,
             completed_at: at,
-            metadata: None,
+            metadata: Default::default(),
             server_attribution: None,
             archived_at: None,
         })
@@ -1088,6 +1090,7 @@ fn configured_server(
         supports_pipelining: false,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,

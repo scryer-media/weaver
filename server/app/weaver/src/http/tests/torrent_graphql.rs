@@ -191,6 +191,7 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         auth_cache: auth_cache.clone(),
         api_key_cache: api_key_cache.clone(),
         appearance: Default::default(),
+        dismissed_confirmations: Default::default(),
         security: RuntimeSecurityConfig::default(),
         rss: weaver_server_api::RssService::new(handle.handle.clone(), config.clone(), db.clone()),
         watch_folder: weaver_server_core::watch_folder::WatchFolderService::new(
@@ -213,6 +214,8 @@ async fn endpoint(dir: &std::path::Path, db: Database, torrents: TorrentService)
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
         vpn_accounts: None,
+        posting: None,
+        torrent_create: None,
     });
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))

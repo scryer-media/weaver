@@ -59,7 +59,7 @@ export default function SecurityUpgradePage({
         body="This version lets you choose how browsers get in. Pick one, or keep what you have. Changeable later in Settings → Security."
       />
 
-      <fieldset className="flex flex-col gap-2">
+      <fieldset role="radiogroup" className="flex flex-col gap-2">
         <legend className="mb-2.5">
           <Eyebrow tone="rail">Who can open Weaver?</Eyebrow>
         </legend>
@@ -81,7 +81,7 @@ export default function SecurityUpgradePage({
           {CONTAINER_BIND_NOTE}
         </p>
       ) : state.bindEditable ? (
-        <fieldset className="flex flex-col gap-2">
+        <fieldset role="radiogroup" className="flex flex-col gap-2">
           <legend className="mb-2.5">
             <Eyebrow tone="rail">How can I access Weaver?</Eyebrow>
           </legend>

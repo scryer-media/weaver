@@ -26,6 +26,7 @@ import {
   type FlowTarget,
 } from "@/next/features/networking/NetworkFlow";
 import { RouteEditor } from "@/next/features/networking/RouteEditor";
+import { TouchFlow } from "@/next/features/networking/TouchFlow";
 import { ProxyEditorFor } from "@/next/pages/settings/panels/ProxiesPanel";
 import {
   directLeg,
@@ -135,6 +136,7 @@ const profile = (
   hostKeyFingerprint: null,
   natpmp: false,
   forwardedPort: null,
+  i2p: null,
   hasUsername: false,
   hasPassword: false,
   hasPrivateKey: kind === "WIRE_GUARD",
@@ -597,13 +599,16 @@ const client = new Client({
                   ? data
                   : name === "NetworkFlow" || name === "NetworkFlowUpdates"
                     ? { networkFlow: flow }
-                    : name === "TestVia"
-                      ? {
-                          testVia: testVia(
-                            operation.variables as TestVariables,
-                          ),
-                        }
-                      : {},
+                    : name === "VpnProxyOrigins"
+                      ? // No VPN account is linked.
+                        { vpnProviderAccounts: [], vpnProxyLinks: [] }
+                      : name === "TestVia"
+                        ? {
+                            testVia: testVia(
+                              operation.variables as TestVariables,
+                            ),
+                          }
+                        : {},
             stale: false,
             hasNext: false,
           });
@@ -613,6 +618,8 @@ const client = new Client({
 });
 const action: NetworkingAction = async () => null;
 const width = Number(new URLSearchParams(location.search).get("width") ?? 1400);
+// With `?touch`, the flow is drawn as it is at touch width.
+const touch = new URLSearchParams(location.search).has("touch");
 function Fixture() {
   const [route, setRoute] = useState(initial);
   const [down, setDown] = useState(false);
@@ -632,16 +639,28 @@ function Fixture() {
         }}
       >
         <button onClick={() => setDown(!down)}>Toggle all down</button>
-        <NetworkFlow
-          flow={flow}
-          egresses={egresses}
-          profiles={profiles}
-          pools={pools}
-          consumers={consumers}
-          onEdit={setEditing}
-          traffic
-          trace
-        />
+        {touch ? (
+          <TouchFlow
+            flow={flow}
+            egresses={egresses}
+            profiles={profiles}
+            pools={pools}
+            consumers={consumers}
+            onEdit={setEditing}
+            publicLookup
+          />
+        ) : (
+          <NetworkFlow
+            flow={flow}
+            egresses={egresses}
+            profiles={profiles}
+            pools={pools}
+            consumers={consumers}
+            onEdit={setEditing}
+            traffic
+            trace
+          />
+        )}
         <FlowEditor
           target={editing}
           onClose={() => setEditing(null)}

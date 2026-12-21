@@ -36,6 +36,11 @@ pub fn twelve_core_machine() -> SystemProfile {
 }
 
 pub async fn pipeline_on_twelve_cores(temp_dir: &TempDir) -> Pipeline {
+    pipeline_on_twelve_cores_with_webrtc(temp_dir, false).await
+}
+
+// The same machine with the saved WebRTC setting as `webrtc`.
+pub async fn pipeline_on_twelve_cores_with_webrtc(temp_dir: &TempDir, webrtc: bool) -> Pipeline {
     let (pipeline, _, _) = new_direct_pipeline_on_machine(
         temp_dir.path().join("data"),
         temp_dir.path().join("intermediate"),
@@ -45,6 +50,7 @@ pub async fn pipeline_on_twelve_cores(temp_dir: &TempDir) -> Pipeline {
         20,
         None,
         twelve_core_machine(),
+        webrtc,
     )
     .await;
     pipeline
@@ -70,7 +76,7 @@ pub async fn schedule(pipeline: &mut Pipeline, profile: Option<HardwareProfile>)
 
 // Everything a profile decides, as the next activity would find it.
 pub fn assert_limits_of(pipeline: &Pipeline, profile: HardwareProfile) {
-    let tuning = profile.tuning(pipeline.tuner.system_profile());
+    let tuning = profile.tuning(pipeline.tuner.system_profile(), pipeline.webrtc);
     assert_eq!(pipeline.tuner.profile_tuning(), tuning);
     assert_eq!(
         pipeline.tuner.params().decode_thread_count,
@@ -88,6 +94,7 @@ pub fn assert_limits_of(pipeline: &Pipeline, profile: HardwareProfile) {
             server: 1,
             leg: 0,
             probing: false,
+            direction: weaver_tunnel::pipe::NntpDirection::Download,
         }),
         Some(weaver_tunnel::wireguard::TcpBuffers::new(
             tuning.wireguard_usenet_receive_bytes,
@@ -158,7 +165,7 @@ pub async fn resolved_holds(
         HostFacts::probe(
             &temp_dir.path().join("intermediate"),
             HardwareProfile::Balanced
-                .tuning(pipeline.tuner.system_profile())
+                .tuning(pipeline.tuner.system_profile(), pipeline.webrtc)
                 .direct_store_resident_default_cap_bytes,
         ),
     )

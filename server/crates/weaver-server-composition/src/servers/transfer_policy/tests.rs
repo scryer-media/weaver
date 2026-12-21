@@ -46,6 +46,7 @@ fn quota_server(id: u32) -> ServerConfig {
         supports_pipelining: true,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,
@@ -574,6 +575,106 @@ fn an_egress_rate_is_the_tightest_limit_and_its_quota_state_a_floor() {
     // Past the hard cap they stop.
     registry.record_egress_upload(egress.id, 100);
     assert_eq!(rate(Direction::Upload, Some(1_000_000), None), Some(0));
+}
+
+// Posting is held to and charged on the egress's own upload rate and count:
+// past the soft cap it holds rather than trickles, a reset lets it go again,
+// and a limit of zero holds it. Every hold names the egress.
+#[test]
+fn posting_is_admitted_charged_and_held_on_the_egress_upload_policy() {
+    use weaver_nntp::upload::{UploadGrant, UploadHold, UploadHoldCode, UploadPolicy};
+    use weaver_server_net_runtime::servers::posting_upload::PostingUploadPolicy;
+
+    let db = Database::open_in_memory().unwrap();
+    let mut egress = upload_capped_egress(&db);
+    let registry = std::sync::Arc::new(ServerTransferPolicyRegistry::new(db, &[]).unwrap());
+    registry
+        .reconfigure_egresses(std::slice::from_ref(&egress))
+        .unwrap();
+    let posting = PostingUploadPolicy::new(&registry);
+    let held = |code| {
+        Err(UploadHold {
+            code,
+            egress: "Upload capped".into(),
+        })
+    };
+
+    assert_eq!(
+        posting.admit(egress.id),
+        Ok(UploadGrant {
+            egress: Some(4_000),
+            global: None,
+        })
+    );
+    posting.lane(egress.id, true);
+    assert!(registry.posting_upload().active());
+
+    // One count: what posting sends is the egress's upload usage.
+    posting.charge(egress.id, 99);
+    assert_eq!(registry.egress_upload_bytes(egress.id), Some(99));
+    assert_eq!(registry.posting_upload().sent(egress.id), 99);
+    assert!(posting.admit(egress.id).is_ok());
+
+    // Past the soft cap: held, where seeding would trickle.
+    let mut changes = registry.subscribe_changes();
+    changes.borrow_and_update();
+    posting.charge(egress.id, 1);
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(posting.admit(egress.id), held(UploadHoldCode::Quota));
+    posting.charge(egress.id, 100);
+    assert_eq!(posting.admit(egress.id), held(UploadHoldCode::Quota));
+
+    // A reset lets it go again.
+    registry.reset_egress_usage(egress.id).unwrap();
+    assert!(posting.admit(egress.id).is_ok());
+
+    // A limit of zero, the egress's or the global one, holds it.
+    egress.upload_bps = Some(0);
+    registry
+        .reconfigure_egresses(std::slice::from_ref(&egress))
+        .unwrap();
+    assert_eq!(posting.admit(egress.id), held(UploadHoldCode::LimitZero));
+    egress.upload_bps = None;
+    registry
+        .reconfigure_egresses(std::slice::from_ref(&egress))
+        .unwrap();
+    assert_eq!(
+        posting.admit(egress.id),
+        Ok(UploadGrant {
+            egress: None,
+            global: None,
+        })
+    );
+    registry.posting_upload().share_global(Some(0), false, 0);
+    assert_eq!(posting.admit(egress.id), held(UploadHoldCode::LimitZero));
+    registry
+        .posting_upload()
+        .share_global(Some(1_000), false, 0);
+    assert_eq!(
+        posting.admit(egress.id),
+        Ok(UploadGrant {
+            egress: None,
+            global: Some(1_000),
+        })
+    );
+
+    posting.lane(egress.id, false);
+    assert!(!registry.posting_upload().active());
+}
+
+// What posting waits on resolves when the global grant opens.
+#[tokio::test]
+async fn posting_hears_its_global_grant_open() {
+    use weaver_nntp::upload::UploadPolicy;
+    use weaver_server_net_runtime::servers::posting_upload::PostingUploadPolicy;
+
+    let db = Database::open_in_memory().unwrap();
+    let registry = std::sync::Arc::new(ServerTransferPolicyRegistry::new(db, &[]).unwrap());
+    let posting = PostingUploadPolicy::new(&registry);
+    registry.posting_upload().share_global(Some(0), false, 0);
+    let change = posting.changes();
+    registry.posting_upload().share_global(Some(1), false, 0);
+    change.await;
 }
 
 #[test]

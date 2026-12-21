@@ -7,13 +7,13 @@
 
 //! The RC4 stream cipher, as the encrypted peer handshake uses it.
 
-/// One entry of the state. On x86-64 each entry has a 32-bit word of its
+/// One entry of the state. On x86 each entry has a 32-bit word of its
 /// own, so a read of one entry never shares a word with a recent store to a
 /// neighbour; AMD cores hold such a read back until the store is done.
 /// Elsewhere a byte.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 type Cell = u32;
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 type Cell = u8;
 
 /// RC4 state. Encryption and decryption are the same operation.
@@ -62,7 +62,7 @@ impl Rc4 {
     pub fn apply(&mut self, buf: &mut [u8]) {
         #[cfg(test)]
         self.count(buf.len());
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if std::arch::is_x86_feature_detected!("sse4.1") {
             // SAFETY: the CPU has SSE4.1, checked just above.
             unsafe { self.apply_ahead(buf) };
@@ -114,9 +114,15 @@ impl Rc4 {
     /// the chain from one `j` to the next. The round starts where `i + 1` is
     /// a multiple of 16, so every `i` offset is a constant, and the sixteen
     /// keystream bytes are gathered in one SSE register and XORed in at once.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[target_feature(enable = "sse4.1")]
     fn apply_ahead(&mut self, buf: &mut [u8]) {
+        #[cfg(target_arch = "x86")]
+        use core::arch::x86::{
+            __m128i, _mm_insert_epi8, _mm_loadu_si128, _mm_setzero_si128, _mm_storeu_si128,
+            _mm_xor_si128,
+        };
+        #[cfg(target_arch = "x86_64")]
         use core::arch::x86_64::{
             _mm_cvtsi128_si64, _mm_extract_epi64, _mm_insert_epi8, _mm_setzero_si128,
         };
@@ -181,11 +187,24 @@ impl Rc4 {
                 step!(13);
                 step!(14);
                 step!(15);
-                let (lo, hi) = round.split_at_mut(8);
-                let lo: &mut [u8; 8] = lo.try_into().unwrap();
-                let hi: &mut [u8; 8] = hi.try_into().unwrap();
-                *lo = (u64::from_le_bytes(*lo) ^ _mm_cvtsi128_si64(v) as u64).to_le_bytes();
-                *hi = (u64::from_le_bytes(*hi) ^ _mm_extract_epi64::<1>(v) as u64).to_le_bytes();
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let (lo, hi) = round.split_at_mut(8);
+                    let lo: &mut [u8; 8] = lo.try_into().unwrap();
+                    let hi: &mut [u8; 8] = hi.try_into().unwrap();
+                    *lo = (u64::from_le_bytes(*lo) ^ _mm_cvtsi128_si64(v) as u64).to_le_bytes();
+                    *hi =
+                        (u64::from_le_bytes(*hi) ^ _mm_extract_epi64::<1>(v) as u64).to_le_bytes();
+                }
+                // 32-bit x86 has no 64-bit general register: the round is
+                // XORed in one vector instead.
+                #[cfg(target_arch = "x86")]
+                {
+                    let p = round.as_mut_ptr().cast::<__m128i>();
+                    // SAFETY: `round` is 16 bytes; the unaligned load and
+                    // store stay inside it.
+                    unsafe { _mm_storeu_si128(p, _mm_xor_si128(_mm_loadu_si128(p), v)) };
+                }
                 d = d.wrapping_sub(16);
                 b = nb;
             }
@@ -661,13 +680,13 @@ mod tests {
         }
     }
 
-    /// The read-ahead loop and the word loop (on x86-64 the fallback for a
+    /// The read-ahead loop and the word loop (on x86 the fallback for a
     /// CPU without SSE4.1) against the reference, with the loop changed from
     /// one call to the next so each picks up where the other left off.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
     #[test]
     fn rc4_read_ahead_and_fallback_loops_match_the_reference_from_any_point() {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         let ahead = std::arch::is_x86_feature_detected!("sse4.1");
         #[cfg(target_arch = "aarch64")]
         let ahead = true;
@@ -690,7 +709,7 @@ mod tests {
                 let mut got = plain.clone();
                 let mut want = plain;
                 if ahead && rng.below(2) == 0 {
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
                     // SAFETY: the CPU has SSE4.1, checked above.
                     unsafe {
                         c.apply_ahead(&mut got)

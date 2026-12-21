@@ -30,7 +30,7 @@ pub const TIERS: [Tier; 8] = [
 // Whether this CPU has every feature the tier's kernel is compiled with.
 // The same gates as `x86_tier` applies, without its slow-CPU preferences.
 pub fn runs(tier: Tier) -> bool {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         use std::arch::is_x86_feature_detected as has;
         match tier {
@@ -43,14 +43,27 @@ pub fn runs(tier: Tier) -> bool {
             Tier::Avx2 => {
                 has!("avx2") && has!("bmi1") && has!("bmi2") && has!("popcnt") && has!("lzcnt")
             }
+            #[cfg(target_arch = "x86_64")]
             Tier::Avx512Vbmi2 => vbmi2_tier_available(),
+            // The AVX-512 tier is built for x86-64 only.
+            #[cfg(target_arch = "x86")]
+            Tier::Avx512Vbmi2 => false,
         }
     }
     #[cfg(target_arch = "aarch64")]
     {
         matches!(tier, Tier::Scalar | Tier::Neon)
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        tier == Tier::Scalar || (tier == Tier::Neon && arm::neon_available())
+    }
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         tier == Tier::Scalar
     }
@@ -232,26 +245,26 @@ fn run_tier(
     if output.len() < input.len() {
         return decode_kernel_scalar(input, output, st, d, p, s);
     }
-    // SAFETY: `runs` checked every feature the kernel is compiled with, and
-    // `output` holds at least `input.len()` bytes, as `decode_kernel` ensures.
-    unsafe {
-        match tier {
-            #[cfg(target_arch = "x86_64")]
-            Tier::Sse2 => decode_kernel_sse2(input, output, st, d, p, s),
-            #[cfg(target_arch = "x86_64")]
-            Tier::Ssse3 => decode_kernel_ssse3(input, output, st, d, p, s),
-            #[cfg(target_arch = "x86_64")]
-            Tier::Sse41 => decode_kernel_sse41(input, output, st, d, p, s),
-            #[cfg(target_arch = "x86_64")]
-            Tier::Avx => decode_kernel_avx(input, output, st, d, p, s),
-            #[cfg(target_arch = "x86_64")]
-            Tier::Avx2 => decode_kernel_avx2(input, output, st, d, p, s),
-            #[cfg(target_arch = "x86_64")]
-            Tier::Avx512Vbmi2 => decode_kernel_avx512_vbmi2(input, output, st, d, p, s),
-            #[cfg(target_arch = "aarch64")]
-            Tier::Neon => decode_kernel_neon(input, output, st, d, p, s),
-            _ => decode_kernel_scalar(input, output, st, d, p, s),
-        }
+    // SAFETY (each arm): `runs` checked every feature the kernel is compiled
+    // with, and `output` holds at least `input.len()` bytes, as
+    // `decode_kernel` ensures. Per arm, so a target with no vector tier has
+    // no unsafe block.
+    match tier {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Tier::Sse2 => unsafe { decode_kernel_sse2(input, output, st, d, p, s) },
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Tier::Ssse3 => unsafe { decode_kernel_ssse3(input, output, st, d, p, s) },
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Tier::Sse41 => unsafe { decode_kernel_sse41(input, output, st, d, p, s) },
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Tier::Avx => unsafe { decode_kernel_avx(input, output, st, d, p, s) },
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        Tier::Avx2 => unsafe { decode_kernel_avx2(input, output, st, d, p, s) },
+        #[cfg(target_arch = "x86_64")]
+        Tier::Avx512Vbmi2 => unsafe { decode_kernel_avx512_vbmi2(input, output, st, d, p, s) },
+        #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+        Tier::Neon => unsafe { decode_kernel_neon(input, output, st, d, p, s) },
+        _ => decode_kernel_scalar(input, output, st, d, p, s),
     }
 }
 

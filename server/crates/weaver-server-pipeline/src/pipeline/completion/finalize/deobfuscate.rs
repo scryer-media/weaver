@@ -66,6 +66,65 @@ pub struct DeliveryNamingPlan {
     pub job_display_name: String,
     // `Some` only when the operator opted into the outbound lookup.
     pub srrdb: Option<SrrdbInputs>,
+    // What the job's PAR2 and PAR3 sets say of the names they describe.
+    pub recovery: RecoveryNames,
+}
+
+// What the job's PAR2 and PAR3 sets describe, read once off the graph as the
+// plan is built: a delivered file a set names among readable names keeps its
+// name (`weaver_nzb::RecoveryNaming`).
+#[derive(Clone, Debug, Default)]
+pub struct RecoveryNames {
+    // For each set, whether every name it describes is strictly obfuscated.
+    pub sets_obfuscated: Vec<bool>,
+    // The sets (indexes into `sets_obfuscated`) that describe each delivered
+    // file, by its normalized, lowercased delivery-relative path.
+    pub sets_by_path: HashMap<String, Vec<usize>>,
+    // The length the graph holds for each described file, by the same key;
+    // an unknown length counts as 0.
+    pub length_by_path: HashMap<String, u64>,
+}
+
+impl RecoveryNames {
+    // What a resumed move knows without its graph: the one file the sets
+    // kept by name (`largest_readable`), described by one readable set.
+    pub fn kept(path: &str) -> Self {
+        let key = path.to_ascii_lowercase();
+        Self {
+            sets_obfuscated: vec![false],
+            length_by_path: HashMap::from([(key.clone(), 0)]),
+            sets_by_path: HashMap::from([(key, vec![0])]),
+        }
+    }
+
+    // The largest described file whose name a readable set keeps, by its
+    // key, or none. The rename pass renames only the delivery's largest
+    // file, so this is the one fact about the sets a move resumed without
+    // its graph needs. Ties go to the lesser key, so the answer is stable.
+    pub fn largest_readable(&self) -> Option<&str> {
+        self.sets_by_path
+            .keys()
+            .filter(|path| self.naming(path) == weaver_nzb::RecoveryNaming::DescribedReadable)
+            .map(|path| {
+                (
+                    self.length_by_path.get(path).copied().unwrap_or(0),
+                    path.as_str(),
+                )
+            })
+            .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(a.1)))
+            .map(|(_, path)| path)
+    }
+
+    // What the sets say of the file delivered at `relative_path`.
+    pub fn naming(&self, relative_path: &str) -> weaver_nzb::RecoveryNaming {
+        weaver_nzb::RecoveryNaming::of(
+            self.sets_by_path
+                .get(&relative_path.to_ascii_lowercase())
+                .into_iter()
+                .flatten()
+                .filter_map(|set| self.sets_obfuscated.get(*set).copied()),
+        )
+    }
 }
 
 // The CRC32s the archives' headers stated for their members, keyed by the
@@ -127,6 +186,7 @@ pub async fn rename_obfuscated_members(
             relative_path,
             bytes: *bytes,
             content_extension: *extension,
+            recovery: plan.recovery.naming(relative_path),
         })
         .collect();
     // A full name too long for the record of full file names is not copied

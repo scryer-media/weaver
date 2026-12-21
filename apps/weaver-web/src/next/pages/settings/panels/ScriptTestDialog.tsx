@@ -301,7 +301,7 @@ export function ScriptTestDialog({
         </>
       }
     >
-      <div className={`${BAND} ${NOTE}`}>
+      <div className={`${BAND} ${NOTE} wv-touch:hidden`}>
         {t("next.postProcessing.testNote")}
       </div>
       {starting ? (

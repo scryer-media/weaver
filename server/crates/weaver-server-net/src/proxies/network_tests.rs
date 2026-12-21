@@ -2,7 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::proxies::{Consumer, EgressBinding, NetworkRefusal, TorrentRouteFault, TorrentScope};
+use crate::proxies::{
+    Consumer, DEFAULT_I2P_SAM_PORT, EgressBinding, I2pMode, I2pTunnels, NetworkRefusal,
+    TorrentRouteFault, TorrentScope,
+};
 
 fn route(weights: &[u8], failover: Failover) -> Route {
     Route {
@@ -39,6 +42,8 @@ fn profile(id: u32, kind: ProxyKind) -> ProxyProfile {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: Default::default(),
     }
@@ -651,6 +656,423 @@ fn a_torrent_route_is_one_leg_of_at_most_eight_exits() {
             torrent.validate_route(&saved).err(),
             refused.map(NetworkRefusal::TorrentRouteExit),
             "{saved:?}"
+        );
+    }
+}
+
+fn chain_route(rung: Rung) -> Route {
+    Route {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![rung],
+                direct_fallback: false,
+            },
+        }],
+        failover: Failover::Redistribute,
+    }
+}
+
+// An I2P proxy takes the router's default tunnels, keeps them only for its
+// own kind, refuses each value out of range by its code, and takes no
+// credentials.
+#[test]
+fn an_i2p_proxy_takes_default_tunnels_and_refuses_values_out_of_range() {
+    let mut i2p = profile(1, ProxyKind::I2p);
+    i2p.port = DEFAULT_I2P_SAM_PORT;
+    assert_eq!(i2p.i2p_tunnels(), Some(I2pTunnels::default()));
+    assert_eq!(
+        I2pTunnels::default(),
+        I2pTunnels {
+            inbound_quantity: 3,
+            outbound_quantity: 3,
+            inbound_length: 3,
+            outbound_length: 3,
+            inbound_length_variance: 0,
+            outbound_length_variance: 0,
+        }
+    );
+    assert_eq!(i2p.validate(), Ok(()));
+    // The bounds themselves are taken.
+    for tunnels in [
+        I2pTunnels {
+            inbound_quantity: 1,
+            outbound_quantity: 16,
+            inbound_length: 0,
+            outbound_length: 7,
+            inbound_length_variance: -7,
+            outbound_length_variance: 7,
+        },
+        I2pTunnels {
+            inbound_quantity: 16,
+            outbound_quantity: 1,
+            inbound_length: 7,
+            outbound_length: 0,
+            inbound_length_variance: 7,
+            outbound_length_variance: -7,
+        },
+    ] {
+        i2p.i2p = Some(tunnels);
+        assert_eq!(i2p.validate(), Ok(()), "{tunnels:?}");
+    }
+    let base = I2pTunnels::default();
+    for (tunnels, refusal) in [
+        (
+            I2pTunnels {
+                inbound_quantity: 0,
+                ..base
+            },
+            NetworkRefusal::ProxyI2pQuantityRange,
+        ),
+        (
+            I2pTunnels {
+                outbound_quantity: 17,
+                ..base
+            },
+            NetworkRefusal::ProxyI2pQuantityRange,
+        ),
+        (
+            I2pTunnels {
+                inbound_length: 8,
+                ..base
+            },
+            NetworkRefusal::ProxyI2pLengthRange,
+        ),
+        (
+            I2pTunnels {
+                outbound_length: 8,
+                ..base
+            },
+            NetworkRefusal::ProxyI2pLengthRange,
+        ),
+        (
+            I2pTunnels {
+                inbound_length_variance: -8,
+                ..base
+            },
+            NetworkRefusal::ProxyI2pVarianceRange,
+        ),
+        (
+            I2pTunnels {
+                outbound_length_variance: 8,
+                ..base
+            },
+            NetworkRefusal::ProxyI2pVarianceRange,
+        ),
+    ] {
+        i2p.i2p = Some(tunnels);
+        // Nothing is clamped: the settings are refused as given.
+        assert_eq!(i2p.validate_config(), Err(refusal.clone()), "{tunnels:?}");
+        assert_eq!(i2p.validate(), Err(refusal), "{tunnels:?}");
+    }
+    i2p.i2p = None;
+    i2p.secrets.username = Some("someone".into());
+    assert_eq!(
+        i2p.validate(),
+        Err(NetworkRefusal::ProxyI2pCredentialUnsupported)
+    );
+    i2p.secrets = Default::default();
+    // It lists no DNS servers of its own: the router answers.
+    i2p.dns_servers = vec!["192.0.2.53".parse().unwrap()];
+    assert_eq!(i2p.validate(), Err(NetworkRefusal::ProxyDnsServerInvalid));
+    i2p.dns_servers.clear();
+    assert!(i2p.tunnel_dns().is_empty());
+
+    // Another kind keeps no tunnel settings.
+    let mut socks = profile(2, ProxyKind::Socks5);
+    socks.i2p = Some(I2pTunnels {
+        inbound_quantity: 0,
+        ..base
+    });
+    assert_eq!(socks.i2p_tunnels(), None);
+    assert_eq!(socks.validate(), Ok(()));
+}
+
+// An I2P profile's tunnels round-trip through the stored settings, and a
+// profile of another kind stores none, so its stored form is unchanged.
+#[test]
+fn i2p_tunnels_round_trip_through_the_stored_settings() {
+    let mut i2p = profile(1, ProxyKind::I2p);
+    i2p.i2p = Some(I2pTunnels {
+        inbound_quantity: 5,
+        outbound_quantity: 2,
+        inbound_length: 1,
+        outbound_length: 4,
+        inbound_length_variance: -2,
+        outbound_length_variance: 3,
+    });
+    let stored = serde_json::to_string(&i2p).unwrap();
+    assert!(stored.contains(r#""kind":"I2p""#), "{stored}");
+    assert!(
+        stored.contains(r#""i2p":{"inboundQuantity":5,"outboundQuantity":2,"inboundLength":1,"outboundLength":4,"inboundLengthVariance":-2,"outboundLengthVariance":3}"#),
+        "{stored}"
+    );
+    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    assert_eq!(read.kind, ProxyKind::I2p);
+    assert_eq!(read.i2p, i2p.i2p);
+
+    let socks = serde_json::to_string(&profile(2, ProxyKind::Socks5)).unwrap();
+    assert!(!socks.contains("i2p"), "{socks}");
+    // An I2P profile stored without tunnels reads with the defaults.
+    let mut bare = profile(3, ProxyKind::I2p);
+    bare.i2p = None;
+    let read: ProxyProfile = serde_json::from_str(&serde_json::to_string(&bare).unwrap()).unwrap();
+    assert_eq!(read.i2p_tunnels(), Some(I2pTunnels::default()));
+    // Saving the same settings keeps the revision.
+    assert_eq!(i2p.saved_revision(Some(&i2p)), Some(i2p.revision));
+    let mut changed = i2p.clone();
+    changed.i2p = Some(I2pTunnels::default());
+    assert_eq!(changed.saved_revision(Some(&i2p)), Some(i2p.revision + 1));
+}
+
+// An I2P proxy's mode: a profile stored before the mode existed reads as
+// External and keeps its stored form and revision; Built-in, with no host
+// or port, is refused by its own code, on any kind.
+#[test]
+fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
+    let mut i2p = profile(1, ProxyKind::I2p);
+    i2p.port = DEFAULT_I2P_SAM_PORT;
+    assert_eq!(i2p.i2p_mode, I2pMode::External);
+    let stored = serde_json::to_string(&i2p).unwrap();
+    assert!(!stored.contains("i2p_mode"), "{stored}");
+    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    assert_eq!(read.i2p_mode, I2pMode::External);
+    assert_eq!(i2p.check_i2p_mode(), Ok(()));
+    assert_eq!(i2p.validate(), Ok(()));
+
+    let mut built_in = i2p.clone();
+    built_in.i2p_mode = I2pMode::BuiltIn;
+    built_in.host.clear();
+    built_in.port = 0;
+    let stored = serde_json::to_string(&built_in).unwrap();
+    assert!(stored.contains(r#""i2p_mode":"BuiltIn""#), "{stored}");
+    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    assert_eq!(read.i2p_mode, I2pMode::BuiltIn);
+    assert_eq!(
+        built_in.check_i2p_mode(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    assert_eq!(
+        built_in.validate_config(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    assert_eq!(
+        built_in.validate(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+    // Changing the mode is a change of settings.
+    assert_eq!(built_in.saved_revision(Some(&i2p)), Some(i2p.revision + 1));
+
+    let mut socks = profile(2, ProxyKind::Socks5);
+    socks.i2p_mode = I2pMode::BuiltIn;
+    assert_eq!(
+        socks.validate(),
+        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+}
+
+// An I2P proxy ends every chain it is in: it may sit above other proxies,
+// and nothing sits above it. Alone or in a pool, it is a hop of its own.
+#[test]
+fn an_i2p_proxy_is_only_the_last_hop_of_a_chain() {
+    let egresses = HashMap::from([(0, EgressInterface::system())]);
+    let profiles = HashMap::from([
+        (1, profile(1, ProxyKind::I2p)),
+        (2, profile(2, ProxyKind::Socks5)),
+        (3, profile(3, ProxyKind::WireGuard)),
+        (4, profile(4, ProxyKind::Ssh)),
+        (5, profile(5, ProxyKind::I2p)),
+    ]);
+    let pools = HashMap::from([(
+        7,
+        ProxyPool {
+            id: 7,
+            name: "routers".into(),
+            kind: ProxyKind::I2p,
+            member_ids: vec![1, 5],
+            enabled: true,
+        },
+    )]);
+    let check = |rung: Rung| chain_route(rung).validate_references(&egresses, &profiles, &pools);
+    assert_eq!(check(Rung::Proxy { id: 1 }), Ok(()));
+    assert_eq!(check(Rung::Pool { id: 7 }), Ok(()));
+    assert_eq!(check(Rung::Chain { ids: vec![2, 1] }), Ok(()));
+    assert_eq!(check(Rung::Chain { ids: vec![3, 4, 1] }), Ok(()));
+    for ids in [vec![1, 2], vec![1, 3], vec![2, 1, 4], vec![1, 5]] {
+        assert_eq!(
+            check(Rung::Chain { ids: ids.clone() }),
+            Err(NetworkRefusal::RouteI2pLastHop),
+            "{ids:?}"
+        );
+    }
+}
+
+// Only a torrent route reaches an I2P proxy, alone, at the end of a chain or
+// as a pool member; every other consumer's route is refused, naming it.
+#[test]
+fn only_a_torrent_route_reaches_an_i2p_proxy() {
+    let profiles = HashMap::from([
+        (1, profile(1, ProxyKind::I2p)),
+        (2, profile(2, ProxyKind::Socks5)),
+    ]);
+    let pools = HashMap::from([
+        (
+            7,
+            ProxyPool {
+                id: 7,
+                name: "routers".into(),
+                kind: ProxyKind::I2p,
+                member_ids: vec![1],
+                enabled: true,
+            },
+        ),
+        (
+            8,
+            ProxyPool {
+                id: 8,
+                name: "gateways".into(),
+                kind: ProxyKind::Socks5,
+                member_ids: vec![2],
+                enabled: true,
+            },
+        ),
+    ]);
+    let reaching = [
+        Rung::Proxy { id: 1 },
+        Rung::Chain { ids: vec![2, 1] },
+        Rung::Pool { id: 7 },
+    ];
+    let others = [
+        Consumer::Server(3),
+        Consumer::Post(3),
+        Consumer::Rss(4),
+        Consumer::Outbound,
+    ];
+    for rung in &reaching {
+        let route = chain_route(rung.clone());
+        for consumer in others {
+            assert_eq!(
+                consumer.validate_route_proxies(&route, &profiles, &pools),
+                Err(NetworkRefusal::RouteI2pTorrentOnly(consumer)),
+                "{rung:?} {consumer:?}"
+            );
+        }
+        for scope in [
+            TorrentScope::Default,
+            TorrentScope::Category(2),
+            TorrentScope::TrackerRule(5),
+        ] {
+            assert_eq!(
+                Consumer::Torrent(scope).validate_route_proxies(&route, &profiles, &pools),
+                Ok(()),
+                "{rung:?} {scope:?}"
+            );
+        }
+    }
+    for rung in [Rung::Proxy { id: 2 }, Rung::Pool { id: 8 }] {
+        let route = chain_route(rung);
+        for consumer in others {
+            assert_eq!(
+                consumer.validate_route_proxies(&route, &profiles, &pools),
+                Ok(())
+            );
+        }
+    }
+    let direct = route(&[100], Failover::Redistribute);
+    assert_eq!(
+        Consumer::Outbound.validate_route_proxies(&direct, &profiles, &pools),
+        Ok(())
+    );
+}
+
+// A torrent route that reaches I2P reaches nothing else: every rung ends in
+// I2P, no leg goes direct, and no pool holds a clearnet proxy beside an I2P
+// one.
+#[test]
+fn a_route_that_reaches_i2p_reaches_nothing_else() {
+    let profiles = HashMap::from([
+        (1, profile(1, ProxyKind::I2p)),
+        (2, profile(2, ProxyKind::Socks5)),
+        (3, profile(3, ProxyKind::I2p)),
+    ]);
+    let pool = |id, kind, member_ids| ProxyPool {
+        id,
+        name: format!("pool-{id}"),
+        kind,
+        member_ids,
+        enabled: true,
+    };
+    let pools = HashMap::from([
+        (7, pool(7, ProxyKind::I2p, vec![1, 3])),
+        (8, pool(8, ProxyKind::Socks5, vec![2])),
+        // Stored before its members were checked against its kind.
+        (9, pool(9, ProxyKind::I2p, vec![3, 2])),
+    ]);
+    let ladder = |rungs: Vec<Rung>, direct_fallback| Route {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs,
+                direct_fallback,
+            },
+        }],
+        failover: Failover::Redistribute,
+    };
+    let torrent = Consumer::Torrent(TorrentScope::Default);
+    let check = |route: &Route| torrent.validate_route_proxies(route, &profiles, &pools);
+    for route in [
+        ladder(vec![Rung::Proxy { id: 1 }, Rung::Pool { id: 7 }], false),
+        ladder(
+            vec![Rung::Chain { ids: vec![2, 1] }, Rung::Proxy { id: 3 }],
+            false,
+        ),
+        // Clearnet only is no concern of this rule.
+        ladder(vec![Rung::Proxy { id: 2 }, Rung::Pool { id: 8 }], true),
+    ] {
+        assert_eq!(check(&route), Ok(()), "{route:?}");
+    }
+    for route in [
+        ladder(vec![Rung::Proxy { id: 1 }], true),
+        ladder(vec![Rung::Proxy { id: 1 }, Rung::Proxy { id: 2 }], false),
+        ladder(vec![Rung::Pool { id: 7 }, Rung::Pool { id: 8 }], false),
+        ladder(
+            vec![
+                Rung::Chain { ids: vec![2, 1] },
+                Rung::Chain { ids: vec![3, 2] },
+            ],
+            false,
+        ),
+        ladder(vec![Rung::Pool { id: 9 }], false),
+        Route {
+            legs: vec![
+                RouteLeg {
+                    egress_id: 0,
+                    weight: 50,
+                    path: LegPath::Ladder {
+                        rungs: vec![Rung::Proxy { id: 1 }],
+                        direct_fallback: false,
+                    },
+                },
+                RouteLeg {
+                    egress_id: 0,
+                    weight: 50,
+                    path: LegPath::Direct,
+                },
+            ],
+            failover: Failover::Redistribute,
+        },
+    ] {
+        assert_eq!(
+            check(&route),
+            Err(NetworkRefusal::RouteI2pNotMixed),
+            "{route:?}"
+        );
+        // Another consumer is refused for reaching I2P at all.
+        assert_eq!(
+            Consumer::Outbound.validate_route_proxies(&route, &profiles, &pools),
+            Err(NetworkRefusal::RouteI2pTorrentOnly(Consumer::Outbound)),
         );
     }
 }

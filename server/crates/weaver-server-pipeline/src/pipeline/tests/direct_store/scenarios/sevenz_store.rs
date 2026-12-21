@@ -195,7 +195,7 @@ fn sevenz_job_spec_stating(
             .map(|segment| u64::from(segment.bytes))
             .sum(),
         category: None,
-        metadata: vec![],
+        metadata: Default::default(),
         files,
     }
 }

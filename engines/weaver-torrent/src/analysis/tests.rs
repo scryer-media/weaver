@@ -423,10 +423,64 @@ fn a_private_torrent_without_trackers_is_flagged() {
 }
 
 #[test]
+fn a_plaintext_websocket_tracker_is_announced_to_as_a_secure_one_is() {
+    let report = analyze_magnet_link(
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=ws://tracker.example.org",
+        NOW,
+    )
+    .unwrap()
+    .with_webrtc(true);
+    assert!(!report.red_flags.contains(&RedFlag::NoTrackers));
+    assert!(!report.to_text().contains("not announced to"));
+}
+
+#[test]
+fn rtc_analysis_follows_the_effective_switch() {
+    let mut v1 = V1::new(&[("a.mkv", 20_000)]);
+    v1.private = true;
+    v1.tiers = vec![vec!["wss://tracker.example.org/announce".to_owned()]];
+    let link =
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=wss://tracker.example.org";
+    for report in [v1.report(), analyze_magnet_link(link, NOW).unwrap()] {
+        assert!(report.to_text().contains("not announced to"));
+        let enabled = report.with_webrtc(true);
+        assert!(!enabled.to_text().contains("not announced to"));
+        assert!(!enabled.red_flags.iter().any(|flag| matches!(
+            flag,
+            RedFlag::NoTrackers
+                | RedFlag::PrivateWithoutTrackers
+                | RedFlag::UnusableTrackers { .. }
+        )));
+        assert!(
+            enabled
+                .with_webrtc(false)
+                .to_text()
+                .contains("not announced to")
+        );
+    }
+    let mut ssl = v1.report();
+    ssl.about.ssl = true;
+    assert!(
+        ssl.with_webrtc(true)
+            .red_flags
+            .contains(&RedFlag::PrivateWithoutTrackers)
+    );
+    v1.tiers
+        .push(vec!["http://example.i2p/announce".to_owned()]);
+    assert!(
+        v1.report()
+            .with_webrtc(true)
+            .red_flags
+            .contains(&RedFlag::UnusableTrackers { trackers: 1 })
+    );
+}
+
+#[test]
 fn trackers_weaver_cannot_reach_are_flagged() {
     let mut v1 = V1::new(&[("a.mkv", 20_000)]);
     v1.tiers = vec![
         vec!["wss://tracker.example.org/announce".to_owned()],
+        vec!["ftp://unsupported.example.org/announce".to_owned()],
         vec!["udp://192.168.1.20:6969/announce".to_owned()],
         vec!["http://127.0.0.1:8080/announce".to_owned()],
     ];
@@ -434,7 +488,7 @@ fn trackers_weaver_cannot_reach_are_flagged() {
     assert!(
         report
             .red_flags
-            .contains(&RedFlag::UnusableTrackers { trackers: 1 })
+            .contains(&RedFlag::UnusableTrackers { trackers: 2 })
     );
     assert!(
         report
@@ -449,7 +503,12 @@ fn trackers_weaver_cannot_reach_are_flagged() {
         .collect();
     assert_eq!(
         kinds,
-        vec![HostKind::Name, HostKind::LocalAddress, HostKind::Loopback]
+        vec![
+            HostKind::Name,
+            HostKind::Name,
+            HostKind::LocalAddress,
+            HostKind::Loopback
+        ]
     );
     assert_eq!(report.trackers.trackers[0].scheme, Scheme::Wss);
 }

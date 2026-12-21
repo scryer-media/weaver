@@ -33,6 +33,7 @@ import (
 
 	"github.com/scryer-media/weaver/e2e/internal/composeutil"
 	"github.com/scryer-media/weaver/e2e/internal/containerengine"
+	"github.com/scryer-media/weaver/e2e/internal/trackerrig"
 )
 
 type weaverReleaseFlowKind string
@@ -80,6 +81,15 @@ type weaverReleaseFlowSpec struct {
 	// and puts the instant a stage left in the clock's while-stopped file on
 	// the e2e clock before Weaver starts again.
 	ClockWhileStopped bool
+	// NoCorpus marks a flow that reads no file of the fixture corpus: it
+	// seeds nothing and makes its own payloads.
+	NoCorpus bool
+}
+
+// releaseFlowsNeedCorpus reports whether any of the flows reads the fixture
+// corpus. A run of flows that read none does not check or build it.
+func releaseFlowsNeedCorpus(specs []weaverReleaseFlowSpec) bool {
+	return slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return !spec.NoCorpus })
 }
 
 var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
@@ -115,6 +125,14 @@ var weaverReleaseFlowSpecs = []weaverReleaseFlowSpec{
 	proxyRoutingReleaseFlow(),
 	torrentsReleaseFlow(),
 	uiTorrentsReleaseFlow(),
+	// Each stage brings a private tracker up fresh, and the seeding goals
+	// wait out real announce intervals.
+	trackerReleaseFlow("tracker-unit3d", "private-tracker-unit3d", false, 150*time.Minute),
+	trackerReleaseFlow("tracker-ocelot", "private-tracker-ocelot", true, 180*time.Minute),
+	swarmPublicReleaseFlow(),
+	swarmI2PReleaseFlow(),
+	webTorrentReleaseFlow(),
+	torrentUploadReleaseFlow(),
 	encryptionKeyReleaseFlow(),
 	behaviorReleaseFlow("duplicate-and-queue-policy", 7*time.Minute),
 	behaviorReleaseFlow("queue-state-and-control", 14*time.Minute),
@@ -365,8 +383,10 @@ func runWeaverReleaseGate(parent context.Context, mode string) error {
 	if err != nil {
 		return err
 	}
-	emitProgressEvent(progressEvent{Kind: "phase_note", Detail: "checking corpus"})
-	ensureFixtureProfiles("release-gate")
+	if releaseFlowsNeedCorpus(specs) {
+		emitProgressEvent(progressEvent{Kind: "phase_note", Detail: "checking corpus"})
+		ensureFixtureProfiles("release-gate")
+	}
 	runDir, err := newWeaverReleaseGateRunDir()
 	if err != nil {
 		return err
@@ -429,7 +449,7 @@ func runWeaverReleaseGate(parent context.Context, mode string) error {
 			_ = writeWeaverReleaseJSON(manifestPath, manifest)
 			return fmt.Errorf("prepare networking fixture images before release fanout: %w", err)
 		}
-		if slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return isTorrentFlow(spec.Name) }) {
+		if slices.ContainsFunc(specs, func(spec weaverReleaseFlowSpec) bool { return isTorrentFlow(spec.Name) || isSwarmFlow(spec.Name) }) {
 			if err := ensureTorrentPeerImage(); err != nil {
 				manifest.FinishedAt = time.Now().UTC()
 				manifest.Status = "failed"
@@ -597,6 +617,24 @@ func assignWeaverReleaseNetworkSubnets(
 				return err
 			}
 		}
+		if usesTrackerRig(phase.Flow) {
+			if err := writeTrackerFlowOverride(phase); err != nil {
+				return err
+			}
+		}
+		if phase.Flow == webTorrentFlow {
+			if err := prepareWebTorrentFlow(phase); err != nil {
+				return err
+			}
+		}
+		if isSwarmFlow(phase.Flow) {
+			if err := swarmFlowImagesHeld(phase.Flow); err != nil {
+				return err
+			}
+			if err := writeSwarmFlowOverride(phase); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -619,13 +657,32 @@ func weaverReleaseFetchableNetworkCandidates(phases []*weaverReleasePhase) []str
 	return candidates
 }
 
+// weaverReleaseNetworkOctetsEnv names the second octets of 10.x.y.0/24 a
+// release gate takes its subnets from, comma separated: a full run gives
+// each release gate phase its own, since each picks its subnets before it
+// makes them.
+const weaverReleaseNetworkOctetsEnv = "E2E_WEAVER_RELEASE_NETWORK_OCTETS"
+
+func weaverReleaseNetworkOctets() []int {
+	var octets []int
+	for _, field := range strings.Split(os.Getenv(weaverReleaseNetworkOctetsEnv), ",") {
+		if octet, err := strconv.Atoi(strings.TrimSpace(field)); err == nil && octet >= 0 && octet <= 255 {
+			octets = append(octets, octet)
+		}
+	}
+	if len(octets) == 0 {
+		return []int{250, 249, 248, 247}
+	}
+	return octets
+}
+
 func weaverReleaseNetworkCandidates(phases []*weaverReleasePhase) []string {
 	hasher := fnv.New32a()
 	for _, phase := range phases {
 		_, _ = hasher.Write([]byte(phase.Project))
 	}
 	start := int(hasher.Sum32() % 256)
-	secondOctets := []int{250, 249, 248, 247}
+	secondOctets := weaverReleaseNetworkOctets()
 	candidates := make([]string, 0, len(secondOctets)*256)
 	for _, second := range secondOctets {
 		for offset := range 256 {
@@ -634,6 +691,19 @@ func weaverReleaseNetworkCandidates(phases []*weaverReleasePhase) []string {
 		}
 	}
 	return candidates
+}
+
+// weaverReleaseDefaultSpecs is the default set, extended flows left out,
+// without the flows in skip.
+func weaverReleaseDefaultSpecs(skip []string) []weaverReleaseFlowSpec {
+	out := make([]weaverReleaseFlowSpec, 0, len(weaverReleaseFlowSpecs))
+	for _, spec := range weaverReleaseFlowSpecs {
+		if spec.ExtendedOnly || slices.Contains(skip, spec.Name) {
+			continue
+		}
+		out = append(out, cloneWeaverReleaseFlowSpec(spec))
+	}
+	return out
 }
 
 func resolveWeaverReleaseGateSpecs(mode string) ([]weaverReleaseFlowSpec, error) {
@@ -650,21 +720,23 @@ func resolveWeaverReleaseGateSpecs(mode string) ([]weaverReleaseFlowSpec, error)
 		}
 		return out, nil
 	case "", "all", "datastore-matrix":
-		out := make([]weaverReleaseFlowSpec, 0, len(weaverReleaseFlowSpecs))
-		for _, spec := range weaverReleaseFlowSpecs {
-			if spec.ExtendedOnly {
-				continue
-			}
-			out = append(out, cloneWeaverReleaseFlowSpec(spec))
-		}
-		return out, nil
-	default:
-		spec, ok := weaverReleaseFlowSpecFor(mode)
-		if !ok {
-			return nil, fmt.Errorf("unknown Weaver release-gate flow %q", mode)
-		}
-		return []weaverReleaseFlowSpec{spec}, nil
+		return weaverReleaseDefaultSpecs(nil), nil
 	}
+	// all-except=a,b: the default set without the flows named.
+	if names, ok := strings.CutPrefix(mode, "all-except="); ok {
+		skip := strings.Split(names, ",")
+		for _, name := range skip {
+			if _, ok := weaverReleaseFlowSpecFor(name); !ok {
+				return nil, fmt.Errorf("unknown Weaver release-gate flow %q", name)
+			}
+		}
+		return weaverReleaseDefaultSpecs(skip), nil
+	}
+	spec, ok := weaverReleaseFlowSpecFor(mode)
+	if !ok {
+		return nil, fmt.Errorf("unknown Weaver release-gate flow %q", mode)
+	}
+	return []weaverReleaseFlowSpec{spec}, nil
 }
 
 func newWeaverReleasePhases(runDir string, specs []weaverReleaseFlowSpec) ([]*weaverReleasePhase, error) {
@@ -876,7 +948,6 @@ func runWeaverReleasePhase(parent context.Context, phase *weaverReleasePhase, qu
 			err = createErr
 		} else {
 			cmd := exec.CommandContext(ctx, exe, "release-flow", phase.Flow, phase.Datastore)
-			configureWeaverReleaseCommandCancellation(cmd)
 			cmd.Dir = e2eDir()
 			env := phase.env()
 			if deadline, ok := ctx.Deadline(); ok {
@@ -888,7 +959,7 @@ func runWeaverReleasePhase(parent context.Context, phase *weaverReleasePhase, qu
 			cmd.Stderr = io.MultiWriter(logFile, os.Stderr)
 			_, _ = fmt.Fprintf(logFile, "flow queued at %s, started at %s after %s in the queue\n",
 				queuedAt.UTC().Format(time.RFC3339), started.UTC().Format(time.RFC3339), queueWait.Round(time.Second))
-			err = cmd.Run()
+			err = runWeaverReleaseCommand(cmd)
 			_ = logFile.Close()
 		}
 	}
@@ -900,13 +971,12 @@ func runWeaverReleasePhase(parent context.Context, phase *weaverReleasePhase, qu
 		finalizeStarted := time.Now()
 		finalizeCtx, finalizeCancel := context.WithTimeout(context.Background(), time.Minute)
 		finalizeCmd := exec.CommandContext(finalizeCtx, exe, "release-finalize")
-		configureWeaverReleaseCommandCancellation(finalizeCmd)
 		finalizeCmd.Dir = e2eDir()
 		finalizeCmd.Env = mergeChildEnv(os.Environ(), phase.env())
 		passFullRunLock(finalizeCmd)
 		finalizeCmd.Stdout = os.Stdout
 		finalizeCmd.Stderr = os.Stderr
-		finalizeErr := finalizeCmd.Run()
+		finalizeErr := runWeaverReleaseCommand(finalizeCmd)
 		finalizeCancel()
 		if errors.Is(finalizeCtx.Err(), context.DeadlineExceeded) {
 			finalizeErr = fmt.Errorf("release-flow finalizer exceeded one minute")
@@ -1031,13 +1101,25 @@ func (phase *weaverReleasePhase) env() map[string]string {
 			files = append(files, filepath.Join(e2eDir(), file))
 		}
 		env["COMPOSE_FILE"] = composeutil.ComposeFileValue(append(files, phase.ComposeOverride)...)
-		if phase.Spec.NetworkLayout == weaverNetworkLayoutDefault && phase.Flow != "proxy-routing" {
+		// The WebTorrent override also names its bridge and Weaver's
+		// bootstrap hosts, which a move would rewrite away.
+		if phase.Spec.NetworkLayout == weaverNetworkLayoutDefault && phase.Flow != "proxy-routing" && phase.Flow != webTorrentFlow {
 			// The override is the subnet alone, so stack-up may move it.
 			env[stackNetworkOverrideEnv] = phase.ComposeOverride
 		}
 	}
 	if len(phase.Spec.ComposeFiles) > 0 {
 		env["E2E_RUST_TOOLCHAIN"] = weaverPinnedRustToolchain(weaverRepoPath())
+	}
+	if usesTrackerRig(phase.Flow) {
+		// The rig's compose file requires its run directory for every
+		// command; each rig stage sets its own below this one.
+		env["PTR_RUN_DIR"] = filepath.Join(phase.RunDir, "ptr")
+	}
+	if isSwarmFlow(phase.Flow) {
+		// The swarm's compose file requires its run directory for every
+		// command.
+		env[swarmRunDirEnv] = swarmFlowRunDir(phase.RunDir)
 	}
 	if phase.Datastore == string(weaverDatastorePostgres) {
 		env["E2E_WEAVER_DATABASE_URL"] = "postgres://weaver:weaver-pass@weaver-postgres:5432/weaver?sslmode=require"
@@ -1073,6 +1155,10 @@ func cmdWeaverReleaseFlow(args []string) {
 
 const weaverReleaseDiagnosticsMarker = "diagnostics-capture.json"
 
+// weaverReleaseFinalizeEvidenceBudget is the part of the finalizer's minute
+// that evidence capture may use before the project is removed regardless.
+const weaverReleaseFinalizeEvidenceBudget = 30 * time.Second
+
 func cmdWeaverReleaseFinalize(args []string) {
 	if len(args) != 0 {
 		log.Fatalf("usage: %s release-finalize", cliProgramName)
@@ -1080,8 +1166,19 @@ func cmdWeaverReleaseFinalize(args []string) {
 	if artifactsDir := strings.TrimSpace(os.Getenv("E2E_WEAVER_PLAYWRIGHT_ARTIFACTS_DIR")); artifactsDir != "" {
 		artifactsDir = absolutePath(artifactsDir)
 		if _, err := os.Stat(filepath.Join(artifactsDir, weaverReleaseDiagnosticsMarker)); err != nil {
-			if err := captureWeaverReleaseDiagnostics(artifactsDir); err != nil {
-				log.Printf("warning: capture parent release-flow evidence: %v", err)
+			// The parent kills the finalizer at one minute. Evidence from a
+			// stack whose ports do not answer can take longer than that
+			// (each NNTP counter read retries), so it gets part of the
+			// minute and the project's removal keeps the rest.
+			captured := make(chan error, 1)
+			go func() { captured <- captureWeaverReleaseDiagnostics(artifactsDir) }()
+			select {
+			case err := <-captured:
+				if err != nil {
+					log.Printf("warning: capture parent release-flow evidence: %v", err)
+				}
+			case <-time.After(weaverReleaseFinalizeEvidenceBudget):
+				log.Printf("warning: parent release-flow evidence still incomplete after %s; removing the project", weaverReleaseFinalizeEvidenceBudget)
 			}
 		}
 	}
@@ -1099,14 +1196,39 @@ func cleanupExactWeaverReleaseProject() error {
 		return errors.New("E2E_PROJECT is required for exact Weaver release cleanup")
 	}
 
+	// A tracker rig sidecar shares a service's namespace; compose does not
+	// know it, so it goes first or that service cannot be removed.
+	sidecarErr := removeTrackerRigSidecars(project)
 	firstDownErr := dockerComposeDown()
 	containerErr := removeExactWeaverReleaseProjectContainers(project)
 	finalDownErr := dockerComposeDown()
-	if containerErr != nil || finalDownErr != nil {
-		return errors.Join(firstDownErr, containerErr, finalDownErr)
+	if sidecarErr != nil || containerErr != nil || finalDownErr != nil {
+		return errors.Join(sidecarErr, firstDownErr, containerErr, finalDownErr)
 	}
 	if firstDownErr != nil {
 		log.Printf("initial exact project teardown needed a one-off-container cleanup retry: %v", firstDownErr)
+	}
+	return nil
+}
+
+// removeTrackerRigSidecars removes the containers a tracker rig started
+// outside compose for project. A killed flow leaves them; nothing else
+// removes them.
+func removeTrackerRigSidecars(project string) error {
+	listCmd := containerengine.Command(append([]string{"ps", "-aq"}, trackerrig.SidecarFilters(project)...)...)
+	listCmd.Dir = e2eDir()
+	output, err := listCmd.Output()
+	if err != nil {
+		return fmt.Errorf("list tracker rig sidecars for %s: %w", project, err)
+	}
+	ids := strings.Fields(string(output))
+	if len(ids) == 0 {
+		return nil
+	}
+	removeCmd := containerengine.Command(append([]string{"rm", "-f", "-v"}, ids...)...)
+	removeCmd.Dir = e2eDir()
+	if output, err := removeCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("remove tracker rig sidecars for %s: %w\n%s", project, err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }
@@ -1129,18 +1251,64 @@ func removeExactWeaverReleaseProjectContainers(project string) error {
 		return nil
 	}
 
-	removeArgs := append([]string{"rm", "-f"}, containerIDs...)
-	removeCmd := containerengine.Command(removeArgs...)
-	removeCmd.Dir = e2eDir()
-	if output, err := removeCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf(
-			"remove exact project containers for %s: %w\n%s",
-			project,
-			err,
-			strings.TrimSpace(string(output)),
-		)
+	// The engine refuses to remove a container while another still joins
+	// its network namespace, so those that join one go in a pass first.
+	inspectCmd := containerengine.Command(append([]string{
+		"inspect", "--format", `{{.Id}} {{index .Config.Labels "com.docker.compose.service"}}`,
+	}, containerIDs...)...)
+	inspectCmd.Dir = e2eDir()
+	inspected, err := inspectCmd.Output()
+	if err != nil {
+		return fmt.Errorf("inspect exact project containers for %s: %w", project, err)
+	}
+	for _, pass := range exactProjectRemovalPasses(string(inspected)) {
+		removeCmd := containerengine.Command(append([]string{"rm", "-f"}, pass...)...)
+		removeCmd.Dir = e2eDir()
+		if output, err := removeCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf(
+				"remove exact project containers for %s: %w\n%s",
+				project,
+				err,
+				strings.TrimSpace(string(output)),
+			)
+		}
 	}
 	return nil
+}
+
+// exactProjectRemovalPasses reads `<id> <compose service>` lines and returns
+// the container ids in removal passes: those whose service joins the
+// namespace of another service present, then the rest. A pass with nothing
+// in it is left out.
+func exactProjectRemovalPasses(inspected string) [][]string {
+	var ids, services []string
+	for _, line := range strings.Split(inspected, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		service := ""
+		if len(fields) > 1 {
+			service = fields[1]
+		}
+		ids = append(ids, fields[0])
+		services = append(services, service)
+	}
+	var dependents, rest []string
+	for i, id := range ids {
+		if parent, ok := composeNetworkNamespaceParents[services[i]]; ok && slices.Contains(services, parent) {
+			dependents = append(dependents, id)
+		} else {
+			rest = append(rest, id)
+		}
+	}
+	var passes [][]string
+	for _, pass := range [][]string{dependents, rest} {
+		if len(pass) > 0 {
+			passes = append(passes, pass)
+		}
+	}
+	return passes
 }
 
 func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datastore weaverDatastore) (err error) {
@@ -1150,7 +1318,7 @@ func runWeaverReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec, datas
 		case "adaptive-dispatch":
 			cmdAdaptiveDispatchTest()
 			return nil
-		case "torrents":
+		case "torrents", "tracker-unit3d", "tracker-ocelot", swarmFlowName, swarmI2PFlowName, webTorrentFlow, torrentUploadFlow:
 			return runWeaverBrowserReleaseFlow(ctx, spec, datastore)
 		default:
 			return fmt.Errorf("release flow %s has no command runner", spec.Name)
@@ -1172,7 +1340,11 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 			err = errors.Join(err, fmt.Errorf("capture release evidence: %w", evidenceErr))
 		}
 		if !envBool("E2E_KEEP_STACKS", false) {
-			if downErr := timeWeaverReleaseStage("teardown", weaverReleaseStageLifecycle, dockerComposeDown); downErr != nil {
+			teardown := dockerComposeDown
+			if isSwarmFlow(spec.Name) {
+				teardown = func() error { return swarmFlowTeardown(spec.Services) }
+			}
+			if downErr := timeWeaverReleaseStage("teardown", weaverReleaseStageLifecycle, teardown); downErr != nil {
 				err = errors.Join(err, downErr)
 			}
 		}
@@ -1210,6 +1382,18 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 	if spec.Name == "ui-torrents" {
 		return runWeaverUITorrentsReleaseFlow(ctx, spec, datastore, artifactsDir)
 	}
+	if spec.Name == torrentUploadFlow {
+		return runWeaverUploadReleaseFlow(ctx, spec, datastore, artifactsDir)
+	}
+	if isTrackerFlow(spec.Name) {
+		return runWeaverTrackerReleaseFlow(ctx, spec, datastore, artifactsDir)
+	}
+	if spec.Name == webTorrentFlow {
+		return runWebTorrentFlow(ctx, spec, datastore, artifactsDir)
+	}
+	if isSwarmFlow(spec.Name) {
+		return runWeaverSwarmReleaseFlow(ctx, spec, datastore, artifactsDir)
+	}
 	if spec.Name == "rate-limits" {
 		if err := ensureLocalWeaverPlaywrightImage(); err != nil {
 			return err
@@ -1221,6 +1405,15 @@ func runWeaverBrowserReleaseFlow(ctx context.Context, spec weaverReleaseFlowSpec
 			return err
 		}
 		return runWeaverBandwidthAndServerQuotasReleaseFlow(ctx, spec, datastore)
+	}
+	// The archives go to this phase's fixtures directory, the one its
+	// Playwright container mounts.
+	if spec.Name == nzbArchiveFlow {
+		if err := timeWeaverReleaseStage("nzb-archives", weaverReleaseStageLifecycle, func() error {
+			return buildNzbArchiveFixtures(ctx)
+		}); err != nil {
+			return fmt.Errorf("build NZB archive fixtures: %w", err)
+		}
 	}
 	if len(spec.SeedFixtures) > 0 {
 		if err := timeWeaverReleaseStage("seed", weaverReleaseStageLifecycle, func() error {
@@ -1281,7 +1474,9 @@ func runWeaverUIPersistenceReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_UI_STAGE", "after-restart")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "after-restart")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1312,7 +1507,9 @@ func runWeaverRateLimitsReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_RATE_LIMIT_STAGE", "restart-verify")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "restart-verify")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1343,7 +1540,9 @@ func runWeaverBandwidthAndServerQuotasReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
+	if err := waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second); err != nil {
+		return err
+	}
 	setEnv("E2E_WEAVER_QUOTA_STAGE", "restart-verify")
 	setEnv("E2E_WEAVER_ARTIFACT_STAGE", "restart-verify")
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
@@ -1415,7 +1614,9 @@ func runWeaverRuntimeObservabilityReleaseFlow(
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(strings.TrimRight(defaultWeaverURL(), "/")+"/weaver/", 90*time.Second)
+	if err := waitForWeaverHTTP(strings.TrimRight(defaultWeaverURL(), "/")+"/weaver/", 90*time.Second); err != nil {
+		return err
+	}
 	if err := runWeaverReleasePlaywright(ctx, spec.PlaywrightScript); err != nil {
 		return fmt.Errorf("verify non-root runtime behavior: %w", err)
 	}
@@ -1456,8 +1657,9 @@ func startWeaverReleaseStack(spec weaverReleaseFlowSpec, datastore weaverDatasto
 	if err := waitForDockerServiceReady("weaver", 90*time.Second); err != nil {
 		return err
 	}
-	waitForHTTP(defaultWeaverURL(), 90*time.Second)
-	return nil
+	// An error, not an exit: the flow's deferred evidence capture and
+	// teardown must still run.
+	return waitForWeaverHTTP(defaultWeaverURL(), 90*time.Second)
 }
 
 // releaseServiceHostPorts names the variables that publish each service's
@@ -1559,6 +1761,9 @@ func weaverReleaseStackSetsItsOwnClock(stack int64) bool {
 // down. A volume left without its containers still holds an old clock, so
 // it counts as something to reset.
 func resetWeaverReleaseProject() error {
+	if err := removeTrackerRigSidecars(composeProject()); err != nil {
+		return err
+	}
 	ps := containerengine.Command(dockerComposeArgs("ps", "-a", "-q")...)
 	ps.Dir = e2eDir()
 	containers, psErr := ps.Output()

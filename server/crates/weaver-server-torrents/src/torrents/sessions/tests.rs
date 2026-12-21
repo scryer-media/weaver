@@ -4,8 +4,10 @@
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
+mod i2p_leg;
 mod outgoing_utp;
 mod pool_members;
+mod rtc_path;
 mod system_utp;
 mod tcp_want;
 
@@ -22,6 +24,35 @@ use super::*;
 use crate::proxies::{RouteLeg, TorrentScope};
 use crate::torrents::identity::IDENTITY;
 use crate::torrents::net::NoDatagrams;
+
+#[tokio::test]
+async fn webrtc_ports_remain_reserved_through_wind_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = Arc::new(FakeRoutes::default());
+    let sessions = Sessions::new(
+        routes.clone(),
+        env(dir.path()),
+        Database::open_in_memory().unwrap(),
+    );
+    let reserved = || routes.webrtc_ports.load(Ordering::SeqCst);
+    let mut config = any_port();
+    config.enabled = true;
+    config.webrtc = true;
+    sessions.set_config(config.clone());
+    assert!(reserved());
+    config.enabled = false;
+    sessions.set_config(config.clone());
+    assert!(reserved(), "sessions are still winding down");
+    sessions.turn(false).await;
+    assert!(!reserved());
+    // Restore a saved wind-down with intake still disabled.
+    sessions.turn(true).await;
+    assert!(reserved());
+    config.webrtc = false;
+    sessions.set_config(config);
+    assert!(!reserved());
+    sessions.turn(false).await;
+}
 
 // A profile saved again behind the same proxy, under a route's open
 // session, revokes the leg the session opened on. The route's key names the
@@ -74,6 +105,61 @@ async fn a_route_whose_leg_is_revoked_opens_again_on_the_new_leg() {
     assert_eq!(sessions.view(&plan.key).await.unwrap().held, None);
     assert!(sessions.outdated().await.is_empty());
     sessions.stop_all().await;
+    network.shutdown().await;
+}
+
+// WebRTC uses a dedicated port or shares uTP's. A saved change of exit
+// must end even a read already waiting on either one.
+#[tokio::test]
+async fn a_saved_socks5_change_ends_the_old_webrtc_socket() {
+    use weaver_tunnel::test_support::{loopback, proxy::ProxyServerDouble};
+
+    let routes = FakeRoutes::default();
+    let (db, network) = on_network(&routes);
+    routes.through_legs.store(true, Ordering::SeqCst);
+    let plan = routes.plan(TorrentScope::Default);
+    let open = async |port, revision| {
+        db.save_proxy_profile(&crate::proxies::ProxyProfile {
+            revision,
+            ..loopback_proxy(port)
+        })
+        .unwrap();
+        network.reload().await.unwrap();
+        routes.open(&plan, 8).await.unwrap()
+    };
+    let peer = loopback::bind_udp(([127, 0, 0, 1], 0)).await.unwrap();
+    let target = peer.local_addr().unwrap();
+    let bind = SocketAddr::from(([0, 0, 0, 0], 0));
+    let first = ProxyServerDouble::start_udp(None, false).await;
+    let second = ProxyServerDouble::start_udp(None, false).await;
+    let old = open(first.addr.port(), 2).await;
+    let socket = old.factory.bind_udp(bind).await.unwrap();
+    let mut bytes = [0; 64];
+    rtc_path::exchange(&*socket, &peer, &first, 1).await;
+    assert!(second.relay_outbound().is_none());
+
+    let shared = old.factory.bind_utp(bind, 1024).await.unwrap();
+    let mut sender = shared.sender().unwrap();
+    let mut shared_bytes = [0; 64];
+    let mut shared_read = shared.recv_from(&mut shared_bytes);
+    let mut reading = socket.recv_from(&mut bytes);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(reading.as_mut().poll(&mut cx).is_pending());
+    assert!(shared_read.as_mut().poll(&mut cx).is_pending());
+    let new = open(second.addr.port(), 3).await;
+    assert!(old.leg.as_ref().unwrap().stage.is_revoked());
+    assert!(socket.send_to(b"stale", target).await.is_err());
+    assert!(reading.await.is_err());
+    assert!(shared_read.await.is_err());
+    assert!(matches!(
+        sender.poll_send_to(&mut cx, b"stale", target),
+        std::task::Poll::Ready(Err(_))
+    ));
+    assert!(old.factory.bind_udp(bind).await.is_err());
+    assert!(old.names.resolve("127.0.0.1", 3478).await.is_err());
+
+    let replacement = new.factory.bind_udp(bind).await.unwrap();
+    rtc_path::exchange(&*replacement, &peer, &second, 2).await;
     network.shutdown().await;
 }
 
@@ -720,13 +806,12 @@ async fn a_route_reads_as_opening_while_its_leg_has_not_answered() {
         view.unwrap().held.map(|held| held.reason),
         Some(TorrentRouteReason::Opening)
     );
-    let read = Mutex::new(Vec::new());
     assert_eq!(
-        polled(std::pin::pin!(sessions.read_into(&read))),
+        polled(std::pin::pin!(sessions.refresh_series())),
         Some(()),
         "the exporter reads while a route's leg has not answered"
     );
-    assert_eq!(read.lock().unwrap().len(), 1);
+    assert_eq!(sessions.series().len(), 1);
 
     let second = opening(Arc::clone(&sessions), plan.clone());
     routes.unanswered.send_replace(false);
@@ -1370,7 +1455,8 @@ async fn a_base_port_change_listens_on_the_new_port_while_the_old_stopped_announ
     let stopping: Vec<(bool, bool)> = sessions
         .closing
         .lock()
-        .iter()
+        .active
+        .values()
         .map(|stopping| (*stopping.swarm.borrow(), *stopping.stopped.borrow()))
         .collect();
     assert_eq!(stopping, [(true, false)]);
@@ -1454,7 +1540,7 @@ async fn a_new_session_waits_on_a_stopping_one_only_for_a_port_it_shares() {
     let closing = Closing::default();
     let (stopped, waiting) = tokio::sync::watch::channel(false);
     // Listening on 6881 and 6882, it maps 51413.
-    closing.lock().push(Stopping {
+    closing.lock().insert(Stopping {
         route: plan.key.clone(),
         ports: vec![6881, 6882, 51_413],
         moved: false,
@@ -1500,7 +1586,7 @@ async fn a_new_session_reads_its_routes_dht_table_only_once_the_stopping_one_wro
     let closing = Closing::default();
     let (stopped, waiting) = tokio::sync::watch::channel(false);
     let (swarm_stopped, swarm) = tokio::sync::watch::channel(false);
-    closing.lock().push(Stopping {
+    closing.lock().insert(Stopping {
         route: plan.key.clone(),
         ports: vec![6881],
         moved: false,
@@ -1545,6 +1631,116 @@ fn count(count: u32) -> TorrentLimit {
 
 fn speed(speed: u32) -> std::num::NonZeroU32 {
     std::num::NonZeroU32::new(speed).unwrap()
+}
+
+#[tokio::test]
+async fn session_work_attaching_only_samples_the_new_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = Arc::new(FakeRoutes::default());
+    routes.route(TorrentScope::Category(1), 9);
+    let sessions = Sessions::new(
+        routes.clone(),
+        env(dir.path()),
+        Database::open_in_memory().unwrap(),
+    );
+    let a = routes.plan(TorrentScope::Default);
+    let b = routes.plan(TorrentScope::Category(1));
+    let identity = IDENTITY.identity();
+    let first = sessions.session(&a, &identity).await.unwrap();
+    sessions.read_attached(&a.key).await;
+    // Mark the sample so a second snapshot is observable without timing.
+    sessions.samples().get_mut(&a.key).unwrap().uptime_seconds = u64::MAX;
+    sessions.session(&b, &IDENTITY.identity()).await.unwrap();
+    sessions.read_attached(&b.key).await;
+    for _ in 0..10_000 {
+        let reused = sessions.session(&a, &identity).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &reused));
+        sessions.read_attached(&a.key).await;
+    }
+    let rows = sessions.series();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.open));
+    assert_eq!(sessions.samples()[&a.key].uptime_seconds, u64::MAX);
+    sessions.refresh_series().await;
+    assert_ne!(sessions.samples()[&a.key].uptime_seconds, u64::MAX);
+    sessions.drop_route(&a.key).await;
+    assert!(!sessions.samples().contains_key(&a.key));
+    assert!(!sessions.configured().open.contains_key(&a.key));
+    sessions.session(&a, &identity).await.unwrap();
+    sessions.read_attached(&a.key).await;
+    assert!(sessions.samples()[&a.key].open);
+    sessions.stop_all().await;
+}
+
+#[tokio::test]
+async fn session_work_opening_applies_configuration_only_to_the_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = Arc::new(FakeRoutes::default());
+    routes.route(TorrentScope::Category(1), 9);
+    let sessions = Sessions::new(
+        routes.clone(),
+        env(dir.path()),
+        Database::open_in_memory().unwrap(),
+    );
+    let a = routes.plan(TorrentScope::Default);
+    let b = routes.plan(TorrentScope::Category(1));
+    let first = sessions.session(&a, &IDENTITY.identity()).await.unwrap();
+    // A session-local marker. Connection limits are shared across routes.
+    let original = first.allows_multiple_connections_per_ip();
+    first.set_allow_multiple_connections_per_ip(!original);
+    let second = sessions.session(&b, &IDENTITY.identity()).await.unwrap();
+    assert_eq!(second.allows_multiple_connections_per_ip(), original);
+    assert_eq!(first.allows_multiple_connections_per_ip(), !original);
+    // The old add path reapplied the configuration to every session.
+    sessions.configured().lay_over();
+    assert_eq!(first.allows_multiple_connections_per_ip(), original);
+    sessions.set_config(TorrentConfig {
+        allow_multiple_connections_per_ip: !original,
+        connection_speed: speed(19),
+        ..TorrentConfig::default()
+    });
+    assert_eq!(first.allows_multiple_connections_per_ip(), !original);
+    assert_eq!(second.allows_multiple_connections_per_ip(), !original);
+    assert_eq!(first.limits().connection_speed, speed(19));
+    assert_eq!(second.limits(), first.limits());
+    sessions.stop_all().await;
+}
+
+#[test]
+fn session_work_retirement_removes_only_its_own_generation() {
+    let plan = FakeRoutes::default().plan(TorrentScope::Default);
+    let closing = Closing::default();
+    let generation = || {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let id = closing.lock().insert(Stopping {
+            route: plan.key.clone(),
+            ports: vec![6881],
+            moved: true,
+            stopped,
+            swarm: tokio::sync::watch::channel(true).1,
+        });
+        (id, stop)
+    };
+    let (a, first) = generation();
+    let (b, second) = generation();
+    let mut waiting = std::pin::pin!(closing.moved_released(&plan));
+    assert_eq!(polled(waiting.as_mut()), None);
+    let (c, _later) = generation();
+    first.send_replace(true);
+    second.send_replace(true);
+    closing.lock().finished(b);
+    assert_eq!(closing.lock().active.len(), 2);
+    assert_eq!(polled(waiting.as_mut()), None);
+    closing.lock().finished(a);
+    assert_eq!(polled(waiting), Some(()));
+    let mut stops = closing.lock();
+    assert_eq!(stops.holding(&[6881, 6881]).len(), 1);
+    stops.finished(c);
+    assert!(stops.active.is_empty());
+    assert!(stops.ports.is_empty());
+    assert!(stops.tables.is_empty());
+    assert!(stops.moved.is_empty());
+    assert!(stops.barriers.is_empty());
 }
 
 // A session opens under the settings, and an open one takes the limits as
@@ -1829,6 +2025,59 @@ async fn every_route_shares_one_blocklist_load() {
     sessions.stop_all().await;
 }
 
+#[tokio::test]
+async fn webrtc_requires_route_datagrams_even_with_utp_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut torrent = TorrentConfig {
+        webrtc: true,
+        ..TorrentConfig::default()
+    };
+    torrent.transports.utp = false;
+    let mut route = leg(LegKind::Ladder);
+    route.factory = Arc::new(Nowhere);
+    let options = |route: &OpenLeg| {
+        session_options(
+            route,
+            6881,
+            dir.path(),
+            75,
+            &torrent,
+            IpFilter::default(),
+            &IDENTITY.identity(),
+        )
+    };
+    assert!(!route.shape.datagrams);
+    let unsupported = options(&route);
+    assert!(unsupported.webrtc);
+    assert!(!unsupported.webrtc_available());
+    let session = Session::new_with_opts(dir.path().join("output"), unsupported)
+        .await
+        .unwrap();
+    let url = "wss://tracker.invalid/announce";
+    let torrent = session
+        .add_torrent(
+            weaver_torrent::AddTorrent::from_bytes(announcing(url)),
+            Some(operators(url)),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    torrent.wait_until_initialized().await.unwrap();
+    let rows = torrent.tracker_announces();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].not_used,
+        Some(weaver_torrent::tracker::TrackerUnused::NoDatagrams)
+    );
+    assert_eq!(rows[0].fails, 0);
+    assert!(rows[0].last.is_none() && rows[0].next_announce.is_none());
+    session.stop().await;
+
+    route.shape.datagrams = true;
+    assert!(options(&route).webrtc_available());
+}
+
 #[test]
 fn the_built_session_options_carry_the_configured_values() {
     let dir = tempfile::tempdir().unwrap();
@@ -1837,6 +2086,8 @@ fn the_built_session_options_carry_the_configured_values() {
         unchoke_slots_limit: count(12),
         connection_speed: speed(55),
         allow_multiple_connections_per_ip: true,
+        webrtc: true,
+        stun_server: "stun.example:3478".to_owned(),
         dht_bootstrap_nodes: " router.example:6881, 192.0.2.9:25401 ,".to_owned(),
         stop_tracker_timeout_secs: 0,
         ..TorrentConfig::default()
@@ -1855,6 +2106,8 @@ fn the_built_session_options_carry_the_configured_values() {
         filter.clone(),
         &IDENTITY.identity(),
     );
+    assert!(options.webrtc);
+    assert_eq!(options.stun_server, "stun.example:3478");
     assert_eq!(options.connections_limit, 450);
     assert_eq!(options.unchoke_slots_limit, 12);
     assert_eq!(options.connection_speed.get(), 55);
@@ -1883,6 +2136,22 @@ fn the_built_session_options_carry_the_configured_values() {
         IpFilter::default(),
         &IDENTITY.identity(),
     );
+    // WebRTC peers are on by default.
+    assert!(defaults.webrtc);
+    // Changing the STUN endpoint only requires reopening an enabled session.
+    let env = env(dir.path());
+    let shape = leg(LegKind::System).shape;
+    let opening = |config: &TorrentConfig| Opening::of(&env, config, shape);
+    let mut changed = torrent.clone();
+    changed.stun_server.clear();
+    assert_ne!(opening(&torrent), opening(&changed));
+    let without_stun = opening(&changed);
+    changed.webrtc = false;
+    assert_ne!(without_stun, opening(&changed));
+    let disabled = opening(&changed);
+    changed.stun_server.clone_from(&torrent.stun_server);
+    assert_eq!(disabled, opening(&changed));
+
     assert_eq!(defaults.connections_limit, 200);
     assert_eq!(defaults.unchoke_slots_limit, 8);
     assert_eq!(defaults.connection_speed.get(), 30);
@@ -2610,6 +2879,9 @@ async fn a_closed_route_lets_go_of_its_dht_socket_before_it_opens_again() {
     let after = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
     assert!(after.get_dht().is_some());
     assert_eq!(*log.lock().unwrap(), ["bound", "dropped", "bound"]);
+    // With WebRTC on, its endpoint shares the DHT socket and lives as long
+    // as the session: the stopped session's socket goes with its last handle.
+    drop(after);
     sessions.stop_all().await;
     assert_eq!(
         *log.lock().unwrap(),

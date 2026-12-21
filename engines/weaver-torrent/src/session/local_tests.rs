@@ -47,7 +47,7 @@ fn check_once(session: &std::sync::Arc<Session>, addr: &str) -> Option<String> {
     session
         .clone()
         .check_incoming_connection(
-            addr.parse().unwrap(),
+            addr.parse::<std::net::SocketAddr>().unwrap().into(),
             ConnectionKind::Tcp,
             false,
             reader,
@@ -559,6 +559,76 @@ async fn an_incoming_connection_from_a_filtered_address_is_refused_unread() {
     session.stop().await;
 }
 
+// The session's DHT is held to the blocklist as it changes and to the
+// allowlist, the one filter its peers are (libtorrent v2.1.2
+// `session_impl::get_dht_ip_filter`, with `apply_filter_to_dht` on).
+#[tokio::test]
+async fn the_dht_is_held_to_the_ip_filter_as_it_changes() {
+    use crate::core::net::DatagramSocket;
+    use crate::session_stats::dht::DhtIgnored;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    const PING: &[u8] = b"d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t2:aa1:y1:qe";
+    let loopback = IpAddr::from(Ipv4Addr::LOCALHOST);
+    let blocking = IpFilter {
+        blocked: Arc::new(crate::IpRanges::of_inclusive([(loopback, loopback)])),
+        ..IpFilter::default()
+    };
+    // What the DHT has ignored of a datagram from `node`, once it has read it.
+    async fn ignored_one_more(session: &Session, node: &Arc<dyn DatagramSocket>, before: u64) {
+        let dht = session.dht.as_ref().unwrap();
+        let to = (Ipv4Addr::LOCALHOST, dht.listen_addr().port()).into();
+        node.send_to(PING, to).await.unwrap();
+        while dht.counted().ignored[DhtIgnored::Filtered as usize] == before {
+            tokio::task::yield_now().await;
+        }
+    }
+    async fn answered(session: &Session, node: &Arc<dyn DatagramSocket>) {
+        let dht = session.dht.as_ref().unwrap();
+        let to = (Ipv4Addr::LOCALHOST, dht.listen_addr().port()).into();
+        node.send_to(PING, to).await.unwrap();
+        let mut buf = [0u8; 1024];
+        let (len, _) = node.recv_from(&mut buf).await.unwrap();
+        assert!(len > 0);
+    }
+    let options = |allowlist_url| SessionOptions {
+        dht: Some(crate::DhtSessionConfig {
+            bootstrap_addrs: Some(Vec::new()),
+            port: None,
+            persistence: None,
+        }),
+        persistence: None,
+        disable_trackers: true,
+        disable_local_service_discovery: true,
+        ipv4_only: true,
+        ip_filter: blocking.clone(),
+        allowlist_url,
+        ..crate::test_support::session_options()
+    };
+
+    let dir = TempDir::with_prefix("dht_filtered").unwrap();
+    let session = Session::new_with_opts(dir.path().into(), options(None))
+        .await
+        .unwrap();
+    let node = crate::test_support::loopback_udp().await;
+    ignored_one_more(&session, &node, 0).await;
+    session.set_ip_filter(IpFilter::default());
+    answered(&session, &node).await;
+    session.set_ip_filter(blocking.clone());
+    ignored_one_more(&session, &node, 1).await;
+    session.stop().await;
+
+    // Off the allowlist, with nothing blocked.
+    let allowed = ip_list(&dir, "allow.txt", "10.0.0.0-10.0.0.255");
+    let allowed = url::Url::from_file_path(allowed).unwrap().to_string();
+    let session = Session::new_with_opts(dir.path().into(), options(Some(allowed)))
+        .await
+        .unwrap();
+    session.set_ip_filter(IpFilter::default());
+    ignored_one_more(&session, &node, 0).await;
+    session.stop().await;
+}
+
 // An IPv4-only session refuses an IPv6 peer whichever way the connection
 // goes. libtorrent's session has no listen socket of a family it does not
 // connect over, so `incoming_connection` never sees such a peer and posts
@@ -695,44 +765,57 @@ async fn each_listener_socket_counts_its_incoming_connections_under_its_kind() {
     session.stop().await;
 }
 
-// An address one torrent banned for bad data is banned on every torrent
-// of the session, by address whatever its port, as libtorrent bans one
-// peer per address (peer_list.cpp:446-459 `ban_peer`, found by address
-// in `add_peer` with `allow_multiple_connections_per_ip` off,
-// peer_list.cpp:654-664, and refused in `new_connection`,
-// peer_list.cpp:700-703). libtorrent bans it on the one torrent
-// (torrent.cpp:11531-11542); here the session refuses it everywhere
-// while it runs.
+// A ban for bad data covers the torrent the data was sent to, as
+// libtorrent's does: `torrent::ban_peer` (torrent.cpp:11961-11972) marks the
+// one `torrent_peer` of that torrent's `peer_list` (`peer_list::ban_peer`,
+// peer_list.cpp:422-434), and the session keeps no list a hash failure
+// feeds. On the banning torrent the address is no connect candidate
+// (`is_connect_candidate`, peer_list.cpp:483), a tracker naming it again,
+// at any port, finds the banned entry by address (`add_peer`,
+// peer_list.cpp:1225-1237), and its next connection is refused
+// (`new_connection`, peer_list.cpp:682-686). Another torrent of the session,
+// private or public, dials it and takes its connection.
 #[tokio::test]
-async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torrent() {
+async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     let (dir, session, a) = seeding_with(10, 0, crate::limits::LimitKind::Unlimited).await;
-    let b = crate::create_torrent(
-        dir.path(),
-        crate::CreateTorrentOptions {
-            piece_length: Some(32768),
-            ..Default::default()
-        },
-        &crate::spawn_utils::BlockingSpawner::new(1),
-    )
-    .await
-    .unwrap()
-    .as_bytes()
-    .unwrap();
-    let b = session
-        .add_torrent(
-            AddTorrent::from_bytes(b),
-            Some(AddTorrentOptions {
-                output_folder: Some(dir.path().to_str().unwrap().to_owned()),
-                overwrite: true,
+    let mut others = Vec::new();
+    for private in [false, true] {
+        let b = crate::create_torrent(
+            crate::SourceReads::AtOnce,
+            dir.path(),
+            crate::CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
+                piece_length: Some(32768),
+                meta: crate::create::TorrentMeta {
+                    private,
+                    ..Default::default()
+                },
                 ..Default::default()
-            }),
+            },
+            &crate::spawn_utils::BlockingSpawner::new(1),
         )
         .await
         .unwrap()
-        .into_handle()
-        .unwrap();
-    b.wait_until_completed().await.unwrap();
-    let (a, b) = (a.live().unwrap(), b.live().unwrap());
+        .torrent_bytes();
+        let b = session
+            .add_torrent(
+                AddTorrent::from_bytes(b),
+                Some(AddTorrentOptions {
+                    output_folder: Some(dir.path().to_str().unwrap().to_owned()),
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        b.wait_until_completed().await.unwrap();
+        let b = b.live().unwrap();
+        assert_eq!(b.info().info().private, private);
+        others.push(b);
+    }
+    let a = a.live().unwrap();
     let state = |torrent: &crate::torrent_state::TorrentStateLive, addr: &str| {
         torrent
             .per_peer_stats_snapshot(
@@ -744,14 +827,44 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torren
             .get(addr)
             .map(|peer| peer.state)
     };
+    // A connection from `addr` the listener took and checked for `torrent`;
+    // what the torrent's list makes of it.
+    let connects = |torrent: &std::sync::Arc<crate::torrent_state::TorrentStateLive>,
+                    addr: &str| {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let (reader, writer) = crate::peer_info_reader::tests::halves(ours);
+        let addr: std::net::SocketAddr = addr.parse().unwrap();
+        let checked = super::CheckedIncomingConnection {
+            opened_by_peer: true,
+            kind: crate::stream_connect::ConnectionKind::Tcp,
+            peer: crate::peer_handle::PeerHandle::from(addr),
+            reader,
+            writer: writer.into(),
+            read_buf: crate::read_buf::ReadBuf::new(),
+            handshake: crate::peer_protocol::Handshake::new(
+                torrent.info_hash(),
+                super::Id20::new([7; 20]),
+            ),
+            encryption: crate::mse::Encryption::None,
+            meter: Default::default(),
+        };
+        let slot = session.connection_slots.try_accept().unwrap();
+        let added = torrent.add_incoming_peer(checked, slot, None).unwrap();
+        (added, theirs)
+    };
+    let tracker = crate::type_aliases::PeerSourceFlag::Tracker;
 
-    // B knows the liar at one port before A bans it.
-    b.add_peer(
-        "127.0.0.7:6881".parse().unwrap(),
-        crate::type_aliases::PeerSourceFlag::Tracker,
+    // A and each other torrent know the liar at one port before A bans it.
+    a.add_peer(
+        "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
     );
-    assert_eq!(state(&b, "127.0.0.7:6881"), Some("queued"));
-
+    for b in &others {
+        b.add_peer(
+            "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+            tracker,
+        );
+    }
     a.ban_for_bad_data(
         "127.0.0.7:6881"
             .parse::<std::net::SocketAddr>()
@@ -759,25 +872,42 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_banned_on_every_torren
             .into(),
     );
 
-    // Nothing below awaits, so no connection is attempted meanwhile.
-    // On B the peer it knew is no connect candidate, and the address at
-    // another port joins B's list no more, so it is never dialled.
-    assert_eq!(state(&b, "127.0.0.7:6881"), Some("dead"));
-    b.add_peer(
-        "127.0.0.7:7000".parse().unwrap(),
-        crate::type_aliases::PeerSourceFlag::Tracker,
+    // Nothing below awaits, so no connection is attempted meanwhile. On A
+    // the peer is no connect candidate, a tracker naming it again at its
+    // port or another adds no candidate, and its connection is refused.
+    assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
+    a.add_peer(
+        "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
     );
-    assert_eq!(state(&b, "127.0.0.7:7000"), None);
-    // An incoming connection from it, at any port, is refused unread.
-    let refusal = check_once(&session, "127.0.0.7:7000").expect("refused unread");
-    assert!(refusal.contains("is banned"), "{refusal}");
-    // Another address is untouched.
-    b.add_peer(
-        "127.0.0.8:6881".parse().unwrap(),
-        crate::type_aliases::PeerSourceFlag::Tracker,
+    assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
+    a.add_peer(
+        "127.0.0.7:7000".parse::<std::net::SocketAddr>().unwrap(),
+        tracker,
     );
-    assert_eq!(state(&b, "127.0.0.8:6881"), Some("queued"));
-    assert_eq!(check_once(&session, "127.0.0.8:6881"), None);
+    assert_eq!(state(&a, "127.0.0.7:7000"), None);
+    let (added, _theirs) = connects(&a, "127.0.0.7:50000");
+    assert!(
+        matches!(added, crate::torrent_state::AddIncomingPeerResult::Banned),
+        "refused"
+    );
+    // The session does not refuse it unread: the torrent it greets judges.
+    assert_eq!(check_once(&session, "127.0.0.7:50001"), None);
+
+    // Each other torrent still dials it, and takes its connection.
+    for b in &others {
+        let private = b.info().info().private;
+        assert_eq!(state(b, "127.0.0.7:6881"), Some("queued"), "{private}");
+        assert!(
+            !b.peer_states()
+                .is_address_banned("127.0.0.7".parse().unwrap())
+        );
+        let (added, _theirs) = connects(b, "127.0.0.7:50000");
+        assert!(
+            matches!(added, crate::torrent_state::AddIncomingPeerResult::Added),
+            "{private}"
+        );
+    }
     session.stop().await;
 }
 
@@ -797,8 +927,10 @@ fn idle_web_seed() -> crate::WebSeed {
 async fn a_web_seed_banned_on_one_torrent_is_usable_on_another() {
     let (dir, session, a) = seeding_with(10, 0, crate::limits::LimitKind::Unlimited).await;
     let b = crate::create_torrent(
+        crate::SourceReads::AtOnce,
         dir.path(),
         crate::CreateTorrentOptions {
+            format: crate::TorrentFormat::V1,
             piece_length: Some(32768),
             ..Default::default()
         },
@@ -806,8 +938,7 @@ async fn a_web_seed_banned_on_one_torrent_is_usable_on_another() {
     )
     .await
     .unwrap()
-    .as_bytes()
-    .unwrap();
+    .torrent_bytes();
     let b = session
         .add_torrent(
             AddTorrent::from_bytes(b),
@@ -832,7 +963,12 @@ async fn a_web_seed_banned_on_one_torrent_is_usable_on_another() {
         torrent
             .shared
             .web_seeds
-            .due(tokio::time::Instant::now(), |_| true, false)
+            .due(
+                tokio::time::Instant::now(),
+                |_| true,
+                false,
+                crate::session::Hosts::Ip,
+            )
             .len()
     };
     assert!(a.web_seeds().is_empty());
@@ -862,7 +998,12 @@ async fn a_banned_web_seed_stays_banned_across_a_pause() {
     assert!(torrent.web_seeds().is_empty());
     assert!(
         seeds
-            .due(tokio::time::Instant::now(), |_| true, false)
+            .due(
+                tokio::time::Instant::now(),
+                |_| true,
+                false,
+                crate::session::Hosts::Ip
+            )
             .is_empty()
     );
     assert!(seeds.link(0).is_none());
@@ -932,23 +1073,6 @@ async fn a_completed_torrent_with_no_one_to_dial_holds_no_tcp_want() {
     released.await.unwrap();
     assert!(!torrent.live().unwrap().tcp_wants.holds());
     session.stop().await;
-}
-
-// At its bound the session forgets its oldest ban for bad data.
-#[test]
-fn the_session_forgets_its_oldest_ban_for_bad_data_at_its_bound() {
-    use crate::torrent_state::live::peers::{MAX_SESSION_BANS, SessionBans};
-    let bans = SessionBans::default();
-    let ip = |n: usize| std::net::IpAddr::from(u32::try_from(n).unwrap().to_be_bytes());
-    for n in 0..MAX_SESSION_BANS {
-        assert!(bans.insert(ip(n)));
-    }
-    assert!(!bans.insert(ip(0)));
-    assert!(bans.contains(ip(0)));
-    assert!(bans.insert(ip(MAX_SESSION_BANS)));
-    assert!(!bans.contains(ip(0)));
-    assert!(bans.contains(ip(1)));
-    assert!(bans.contains(ip(MAX_SESSION_BANS)));
 }
 
 // libtorrent `session_impl::set_ip_filter` and `update_privileged_ports`
@@ -1028,6 +1152,61 @@ async fn trackers_are_held_to_the_ip_filter_only_while_it_applies_to_them() {
     session.stop().await;
 }
 
+// A magnet's WebSocket tracker is one tracker among the others: an
+// announce it accepted is an answer that named no peer, so the fetch goes
+// on to the DHT and local discovery; one listed but not used is skipped;
+// one not yet answered keeps the fetch on its trackers.
+#[test]
+fn a_websocket_tracker_settles_a_fetch_as_any_tracker_does() {
+    use super::FetchPhase;
+    use crate::{AnnounceError, AnnounceErrorKind, LastAnnounce, TrackerAnnounce};
+    let none = Default::default();
+    let failed = TrackerAnnounce {
+        url: "http://tracker.example/announce".into(),
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Err(AnnounceError {
+                kind: AnnounceErrorKind::Failed,
+                message: "refused".to_owned(),
+            }),
+        }),
+        ..Default::default()
+    };
+    for scheme in ["ws", "wss"] {
+        let url = format!("{scheme}://tracker.example/announce");
+        let mut accepted = answered_naming(Vec::new());
+        accepted[0].url = url.clone();
+        assert!(accepted[0].is_websocket());
+        assert_eq!(
+            FetchPhase::of(&accepted, &none, true),
+            FetchPhase::Discovery,
+            "{scheme} accepted"
+        );
+
+        let unused = TrackerAnnounce {
+            url: url.clone(),
+            not_used: Some(crate::tracker::TrackerUnused::Disabled),
+            ..Default::default()
+        };
+        assert_eq!(
+            FetchPhase::of(&[unused, failed.clone()], &none, true),
+            FetchPhase::Discovery,
+            "{scheme} unused"
+        );
+
+        let pending = TrackerAnnounce {
+            url,
+            in_flight: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            FetchPhase::of(&[pending, failed.clone()], &none, true),
+            FetchPhase::Trackers,
+            "{scheme} pending"
+        );
+    }
+}
+
 #[test]
 fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
     use super::FetchPhase::{self, Discovery, Trackers, Waiting};
@@ -1043,11 +1222,18 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
                 seeders: None,
                 leechers: None,
                 downloaded: None,
-                peers: ports.iter().copied().map(peer).collect(),
+                peers: ports.iter().copied().map(peer).map(Into::into).collect(),
                 warning: None,
             }),
         }),
         ..Default::default()
+    };
+    let answered_i2p = |ports: &[u16]| {
+        let mut table = answered(ports);
+        if let Some(Ok(ok)) = table.last.as_mut().map(|l| &mut l.result) {
+            ok.peers.push(crate::AnnouncedPeer::I2p);
+        }
+        table
     };
     let failed = || TrackerAnnounce {
         last: Some(LastAnnounce {
@@ -1104,6 +1290,9 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         ),
         // A peer found unable that no answer named settles nothing.
         (vec![unasked()], unable(&[1]), true, Trackers),
+        // An I2P peer named is never found unable: it keeps the fetch on its
+        // trackers.
+        (vec![answered_i2p(&[1])], unable(&[1]), false, Trackers),
     ] {
         assert_eq!(
             FetchPhase::of(&table, &unable, discovery),
@@ -1111,6 +1300,380 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
             "{table:?}, unable {unable:?}, discovery {discovery}"
         );
     }
+}
+
+// The fetch's phase follows its peers found unable both ways while it asks
+// its trackers alone: the one peer they named found unable settles them,
+// and found able again (a later extended handshake names ut_metadata)
+// takes the fetch back to them. With discovery to go on to, the fetch goes
+// on once settled, and a peer found able after that takes it back to
+// nothing.
+#[tokio::test]
+async fn a_fetch_asks_its_trackers_again_when_a_peer_found_unable_can_serve() {
+    use super::FetchPhase::{self, Discovery, Trackers, Waiting};
+    use crate::{AnnounceOk, LastAnnounce, TrackerAnnounce};
+
+    let peer = std::net::SocketAddr::from(([10, 0, 0, 1], 1));
+    let table = vec![TrackerAnnounce {
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Ok(AnnounceOk {
+                interval: std::time::Duration::from_secs(1800),
+                min_interval: std::time::Duration::from_secs(60),
+                seeders: None,
+                leechers: None,
+                downloaded: None,
+                peers: vec![peer.into()],
+                warning: None,
+            }),
+        }),
+        ..Default::default()
+    }];
+    for discovery in [false, true] {
+        let fetch = crate::peer_info_reader::MetadataFetch::new(
+            crate::peer_info_reader::tests::metadata(10).1,
+            None,
+        );
+        let (_table, table_rx) = tokio::sync::watch::channel(table.clone());
+        let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+        let follow = tokio::spawn(super::peer_sources::follow_fetch(
+            Some(table_rx),
+            fetch.unable.subscribe(),
+            discovery,
+            phase_tx,
+            None,
+        ));
+        let settled = if discovery { Discovery } else { Waiting };
+        let mut reach = async |to: FetchPhase| {
+            let reached = *phase.wait_for(|now| *now == to).await.unwrap();
+            assert_eq!(reached, to);
+        };
+
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(peer)));
+        reach(settled).await;
+        assert!(fetch.found_able(peer));
+        if discovery {
+            // Gone on: the follower has returned, and the phase stays.
+            follow.await.unwrap();
+            assert_eq!(*phase.borrow(), Discovery);
+            continue;
+        }
+        reach(Trackers).await;
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(peer)));
+        reach(Waiting).await;
+        follow.abort();
+    }
+}
+
+// A peer at the address a tracker named, found unable, connects to us from
+// an ephemeral port, states the named port as where it listens and names
+// ut_metadata, in one handshake or in two: the named address is able again
+// and the fetch asks its trackers again; a stale failed connection to it
+// changes nothing while the peer stands.
+#[tokio::test]
+async fn a_fetch_asks_its_trackers_again_when_an_incoming_peer_listens_where_they_named() {
+    use super::FetchPhase::{Trackers, Waiting};
+    use crate::{AnnounceOk, LastAnnounce, TrackerAnnounce};
+
+    let listen = std::net::SocketAddr::from(([10, 0, 0, 1], 6881));
+    let from = std::net::SocketAddr::from(([10, 0, 0, 1], 50_123));
+    let table = vec![TrackerAnnounce {
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Ok(AnnounceOk {
+                interval: std::time::Duration::from_secs(1800),
+                min_interval: std::time::Duration::from_secs(60),
+                seeders: None,
+                leechers: None,
+                downloaded: None,
+                peers: vec![listen.into()],
+                warning: None,
+            }),
+        }),
+        ..Default::default()
+    }];
+    for later in [false, true] {
+        let fetch = crate::peer_info_reader::MetadataFetch::new(
+            crate::peer_info_reader::tests::metadata(10).1,
+            None,
+        );
+        let (_table, table_rx) = tokio::sync::watch::channel(table.clone());
+        let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+        let follow = tokio::spawn(super::peer_sources::follow_fetch(
+            Some(table_rx),
+            fetch.unable.subscribe(),
+            false,
+            phase_tx,
+            None,
+        ));
+
+        assert!(fetch.found_unable(crate::peer_handle::PeerHandle::from(listen)));
+        phase.wait_for(|now| *now == Waiting).await.unwrap();
+        let standing = crate::peer_info_reader::tests::incoming_names_ut_metadata(
+            &fetch,
+            from,
+            listen.port(),
+            later,
+        );
+        phase.wait_for(|now| *now == Trackers).await.unwrap();
+        assert!(!fetch.found_unable_by_failure(crate::peer_handle::PeerHandle::from(listen)));
+        let unable = fetch.unable.borrow().clone();
+        assert!(unable.is_empty(), "later {later}");
+        // With discovery to go on to, the fetch stays on its trackers too.
+        assert_eq!(super::FetchPhase::of(&table, &unable, true), Trackers);
+        drop(standing);
+        follow.abort();
+    }
+}
+
+/// An announce table whose one tracker answered, naming `peers`.
+fn answered_naming(peers: Vec<std::net::SocketAddr>) -> Vec<crate::TrackerAnnounce> {
+    use crate::{AnnounceOk, LastAnnounce, TrackerAnnounce};
+    vec![TrackerAnnounce {
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Ok(AnnounceOk {
+                interval: std::time::Duration::from_secs(1800),
+                min_interval: std::time::Duration::from_secs(60),
+                seeders: None,
+                leechers: None,
+                downloaded: None,
+                peers: peers.into_iter().map(Into::into).collect(),
+                warning: None,
+            }),
+        }),
+        ..Default::default()
+    }]
+}
+
+/// A connection of `fetch`'s to `addr`, dialled over `connector` as a
+/// fetch's connections are, kept up as long as libtorrent keeps a quiet
+/// one (`settings_pack::peer_timeout`).
+fn dial_for(
+    fetch: &Arc<crate::peer_info_reader::MetadataFetch>,
+    connector: &Arc<crate::stream_connect::StreamConnector>,
+    addr: std::net::SocketAddr,
+) -> tokio::task::JoinHandle<anyhow::Result<crate::peer_info_reader::Fetched>> {
+    let options = crate::peer_connection::PeerConnectionOptions {
+        read_write_timeout: Some(std::time::Duration::from_secs(120)),
+        ..Default::default()
+    };
+    tokio::spawn(crate::peer_info_reader::read_metainfo_from_peer(
+        crate::peer_handle::PeerHandle::from(addr),
+        Arc::new(crate::torrent_state::live::peers::PeerStates::founded_on(
+            crate::torrent_state::live::peers::PeerList::default(),
+            Default::default(),
+            0,
+        )),
+        crate::core::hash_id::Id20::new([1; 20]),
+        fetch.clone(),
+        Some(options),
+        crate::spawn_utils::BlockingSpawner::new(1),
+        connector.clone(),
+        "test".to_owned(),
+        crate::test_support::slots().try_open().unwrap(),
+    ))
+}
+
+/// An extended handshake naming ut_metadata and no metadata_size.
+fn naming_no_size() -> crate::peer_protocol::Message<'static> {
+    use crate::peer_protocol::extended::{ExtendedMessage, handshake::ExtendedHandshake};
+    crate::peer_protocol::Message::Extended(ExtendedMessage::Handshake(ExtendedHandshake::new()))
+}
+
+// The one peer the trackers named names ut_metadata and no metadata_size,
+// and rejects a request: it is fetching the metadata itself. The fetch
+// goes on from its trackers at the reject, to discovery or to waiting; the
+// peer stays connected and is asked again after its limit (libtorrent
+// `ut_metadata_peer_plugin::on_extended`, `dont_have`: a minute). Once it
+// names a size, or sends a piece, it may serve: a waiting fetch asks its
+// trackers again, and the metadata arrives over it.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_goes_on_when_its_one_named_peer_rejects_without_a_size() {
+    use super::FetchPhase::{Discovery, Trackers, Waiting};
+    use crate::peer_info_reader::{Fetched, MetadataFetch, tests as reader};
+
+    let (info, hashes) = reader::metadata(10);
+    let size = u32::try_from(info.len()).unwrap();
+    let peer_addr = reader::addr(1);
+    for discovery in [false, true] {
+        for by_piece in [false, true] {
+            let fetch = MetadataFetch::new(hashes, None);
+            let (_table, table_rx) = tokio::sync::watch::channel(answered_naming(vec![peer_addr]));
+            let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+            let follow = tokio::spawn(super::peer_sources::follow_fetch(
+                Some(table_rx),
+                fetch.unable.subscribe(),
+                discovery,
+                phase_tx,
+                None,
+            ));
+            let (connector, mut dials) = reader::connector().await;
+            let run = dial_for(&fetch, &connector, peer_addr);
+            let (dialled, stream) = dials.recv().await.unwrap();
+            assert_eq!(dialled, peer_addr);
+            let mut peer = reader::MockPeer::greet(stream, hashes).await;
+            peer.send(naming_no_size()).await;
+            assert_eq!(peer.next_request().await, Some(0));
+            assert_eq!(*phase.borrow(), Trackers);
+            assert!(fetch.unable.borrow().is_empty());
+
+            peer.send_reject(0).await;
+            let settled = if discovery { Discovery } else { Waiting };
+            phase.wait_for(|now| *now == settled).await.unwrap();
+            let rejected = tokio::time::Instant::now();
+            // Still connected, and asked again once its limit passed.
+            assert_eq!(peer.next_request().await, Some(0));
+            assert!(tokio::time::Instant::now() >= rejected + std::time::Duration::from_secs(60));
+
+            if by_piece {
+                peer.send_piece(&info, 0).await;
+            } else {
+                peer.send_extended_handshake(size).await;
+            }
+            let mut unable = fetch.unable.subscribe();
+            unable.wait_for(|unable| unable.is_empty()).await.unwrap();
+            if discovery {
+                // Gone on: the phase stays.
+                follow.await.unwrap();
+                assert_eq!(*phase.borrow(), Discovery);
+            } else {
+                phase.wait_for(|now| *now == Trackers).await.unwrap();
+                follow.abort();
+            }
+            if !by_piece {
+                peer.send_piece(&info, 0).await;
+            }
+            let Fetched::Metadata((_, info_bytes), _) = run.await.unwrap().unwrap() else {
+                panic!("no metadata, discovery {discovery}, by piece {by_piece}");
+            };
+            assert_eq!(info_bytes.as_ref(), info.as_ref());
+        }
+    }
+}
+
+// The one peer the trackers named shows the extension bit, then sends
+// keepalives and no extended handshake. The fetch goes on from its
+// trackers at the BitTorrent handshake's bound and not before, the peer
+// still connected; its late extended handshake naming ut_metadata shows it
+// may serve: a waiting fetch asks its trackers again, and the peer is asked
+// and gives the metadata.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_goes_on_when_its_one_named_peer_sends_no_extended_handshake_in_time() {
+    use super::FetchPhase::{Discovery, Trackers, Waiting};
+    use crate::peer_connection::DEFAULT_HANDSHAKE_TIMEOUT;
+    use crate::peer_info_reader::{Fetched, MetadataFetch, tests as reader};
+    use crate::peer_protocol::Message;
+    use std::time::Duration;
+
+    let (info, hashes) = reader::metadata(10);
+    let size = u32::try_from(info.len()).unwrap();
+    let peer_addr = reader::addr(1);
+    for discovery in [false, true] {
+        let fetch = MetadataFetch::new(hashes, None);
+        let (_table, table_rx) = tokio::sync::watch::channel(answered_naming(vec![peer_addr]));
+        let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+        let follow = tokio::spawn(super::peer_sources::follow_fetch(
+            Some(table_rx),
+            fetch.unable.subscribe(),
+            discovery,
+            phase_tx,
+            None,
+        ));
+        let (connector, mut dials) = reader::connector().await;
+        let run = dial_for(&fetch, &connector, peer_addr);
+        let (_, stream) = dials.recv().await.unwrap();
+        let mut peer = reader::MockPeer::greet(stream, hashes).await;
+        while fetch.shaken() < 1 {
+            tokio::task::yield_now().await;
+        }
+        let shaken = tokio::time::Instant::now();
+
+        peer.send(Message::KeepAlive).await;
+        tokio::time::advance(DEFAULT_HANDSHAKE_TIMEOUT - Duration::from_millis(1)).await;
+        peer.send(Message::KeepAlive).await;
+        tokio::task::yield_now().await;
+        assert_eq!(*phase.borrow(), Trackers);
+        assert!(fetch.unable.borrow().is_empty());
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let settled = if discovery { Discovery } else { Waiting };
+        phase.wait_for(|now| *now == settled).await.unwrap();
+        assert_eq!(
+            tokio::time::Instant::now(),
+            shaken + DEFAULT_HANDSHAKE_TIMEOUT
+        );
+        assert_eq!(*fetch.unable.borrow(), [peer_addr].into());
+
+        peer.send_extended_handshake(size).await;
+        let mut unable = fetch.unable.subscribe();
+        unable.wait_for(|unable| unable.is_empty()).await.unwrap();
+        if discovery {
+            follow.await.unwrap();
+            assert_eq!(*phase.borrow(), Discovery);
+        } else {
+            phase.wait_for(|now| *now == Trackers).await.unwrap();
+            follow.abort();
+        }
+        let piece = peer.next_request().await.unwrap();
+        peer.send_piece(&info, piece).await;
+        let Fetched::Metadata((_, info_bytes), _) = run.await.unwrap().unwrap() else {
+            panic!("no metadata, discovery {discovery}");
+        };
+        assert_eq!(info_bytes.as_ref(), info.as_ref());
+    }
+}
+
+// The trackers named a peer that rejects without a size and one that has
+// the metadata: the fetch stays on its trackers throughout, and the
+// metadata arrives.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_stays_on_its_trackers_while_one_named_peer_of_two_rejects() {
+    use super::FetchPhase::Trackers;
+    use crate::peer_info_reader::{Fetched, MetadataFetch, tests as reader};
+
+    let (info, hashes) = reader::metadata(10);
+    let size = u32::try_from(info.len()).unwrap();
+    let (rejecting, good) = (reader::addr(1), reader::addr(2));
+    let fetch = MetadataFetch::new(hashes, None);
+    let (_table, table_rx) = tokio::sync::watch::channel(answered_naming(vec![rejecting, good]));
+    let (phase_tx, mut phase) = tokio::sync::watch::channel(Trackers);
+    let follow = tokio::spawn(super::peer_sources::follow_fetch(
+        Some(table_rx),
+        fetch.unable.subscribe(),
+        true,
+        phase_tx,
+        None,
+    ));
+    let (connector, mut dials) = reader::connector().await;
+    let rejecting_run = dial_for(&fetch, &connector, rejecting);
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut first = reader::MockPeer::greet(stream, hashes).await;
+    first.send(naming_no_size()).await;
+    assert_eq!(first.next_request().await, Some(0));
+    first.send_reject(0).await;
+    let mut unable = fetch.unable.subscribe();
+    unable
+        .wait_for(|unable| unable.contains(&rejecting))
+        .await
+        .unwrap();
+    assert!(!phase.has_changed().unwrap());
+    assert_eq!(*phase.borrow_and_update(), Trackers);
+
+    let good_run = dial_for(&fetch, &connector, good);
+    let (_, stream) = dials.recv().await.unwrap();
+    let mut second = reader::MockPeer::greet(stream, hashes).await;
+    second.send_extended_handshake(size).await;
+    let piece = second.next_request().await.unwrap();
+    second.send_piece(&info, piece).await;
+    let Fetched::Metadata((_, info_bytes), _) = good_run.await.unwrap().unwrap() else {
+        panic!("no metadata");
+    };
+    assert_eq!(info_bytes.as_ref(), info.as_ref());
+    assert!(!phase.has_changed().unwrap());
+    assert_eq!(*phase.borrow(), Trackers);
+    rejecting_run.abort();
+    follow.abort();
 }
 
 #[test]

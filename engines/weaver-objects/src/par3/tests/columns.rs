@@ -374,3 +374,29 @@ fn a_member_changed_since_the_plan_is_planned_again() {
     assert_eq!(repaired.plans, 2, "{repaired:?}");
     assert_eq!(job.store.members[&member], data);
 }
+
+// A set whose every file another set already ruled clean as it stands rules
+// clean as well and reads no member back; its ruling says it read nothing.
+// Without that word it reads the member back to rule.
+#[test]
+fn a_set_another_set_vouched_for_reads_nothing_back() {
+    let ruled = |job: &Job<Par3>| {
+        let mut sets = Vec::new();
+        job.object.sets(&mut sets);
+        sets.iter()
+            .map(|set| (set.outcome, set.read))
+            .collect::<Vec<_>>()
+    };
+    let (mut job, member, _) = lost_articles(8, 1, &[], &[]);
+    job.store.vouched.insert(member);
+    let vouched = repair(&mut job, None, false);
+    assert_eq!(vouched.outcome, RepairOutcome::Clean, "{vouched:?}");
+    assert_eq!((vouched.reads, vouched.read_bytes), (0, 0), "{vouched:?}");
+    assert_eq!(ruled(&job), [(Some(RepairOutcome::Clean), false)]);
+
+    let (mut job, _, _) = lost_articles(8, 1, &[], &[]);
+    let own = repair(&mut job, None, false);
+    assert_eq!(own.outcome, RepairOutcome::Clean, "{own:?}");
+    assert!(own.reads > 0, "{own:?}");
+    assert_eq!(ruled(&job), [(Some(RepairOutcome::Clean), true)]);
+}

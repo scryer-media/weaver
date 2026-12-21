@@ -747,6 +747,56 @@ async fn a_pause_with_blocks_queued_writes_none_after_it_and_returns_their_buffe
     assert_eq!(owner.disk.outstanding(), 0);
 }
 
+// A block queued for the disk is being written from the moment it is
+// queued, before a disk thread takes it up: its owner rejects the rest of
+// the piece, the piece goes back holding the block, and the next peer is
+// asked only for the rest (libtorrent `peer_connection::incoming_piece`
+// calls `piece_picker::mark_as_writing` before `async_write`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_block_queued_for_the_disk_stays_with_its_piece_when_the_piece_goes_back() {
+    let storage = GatedStorageFactory::default();
+    let h = Harness::build_on(
+        "queued_block_kept",
+        0x00,
+        isolated_session_opts(false),
+        storage.clone_box(),
+    )
+    .await;
+    let (holder, _holder_rx) = h.peer_with("127.0.0.1:6881", &[1]).await;
+    let (owner, _owner_rx) = h.peer_with("127.0.0.2:6881", &[0]).await;
+    let (next, _next_rx) = h.peer_with("127.0.0.3:6881", &[0]).await;
+
+    // A write of piece 1 holds the torrent's disk turn: what is queued
+    // after it waits.
+    h.take(&holder, 1);
+    let (mut entered, release) = storage.gate.arm();
+    h.send_block(&holder, (1, 0)).await;
+    entered.recv().await.unwrap();
+
+    h.take(&owner, 0);
+    h.send_block(&owner, (0, 0)).await;
+    let rest = h.chunk(0, 1);
+    h.peers
+        .with_live_mut(owner.addr, "test", |live| live.add_inflight_request(rest))
+        .unwrap();
+    owner.on_rejected(request(0, 1)).unwrap();
+    assert!(h.queued_pieces().contains(&0));
+
+    h.take(&next, 0);
+    let asked: Vec<u32> = h
+        .lock_read("test")
+        .get_pieces()
+        .unwrap()
+        .chunks_to_request(h.piece(0), next.addr)
+        .map(|c| c.chunk_index)
+        .collect();
+    assert_eq!(asked, vec![1, 2, 3]);
+
+    release.send(()).unwrap();
+    h.settled().await;
+    assert_eq!(h.missing_chunks(0), vec![1, 2, 3]);
+}
+
 // A connection whose blocks fill the pool to its high mark, one write of
 // its own already outstanding, stops reading; once its writes are done it
 // reads again (libtorrent `peer_connection::incoming_piece` sets `bw_disk`,
@@ -1099,7 +1149,7 @@ async fn a_landed_piece_dropped_before_its_check_goes_back_to_the_queue() {
         .with_live_mut(owner.addr, "test", |live| live.add_inflight_request(info))
         .unwrap();
     let chunk = owner
-        .received_block(0, last * CHUNK_SIZE, CHUNK_SIZE as usize)
+        .received_block(0, last * CHUNK_SIZE, CHUNK_SIZE as usize, CHUNK_SIZE.into())
         .unwrap();
     let start = (last * CHUNK_SIZE) as usize;
     let block = h.content[start..start + CHUNK_SIZE as usize].to_vec();

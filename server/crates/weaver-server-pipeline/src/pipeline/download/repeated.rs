@@ -43,6 +43,7 @@ impl Template {
             yenc_name: self.name.clone(),
             checkpoint_plan: self.plan.clone(),
             segments: self.segments.clone(),
+            hashed: Default::default(),
         }
     }
 }
@@ -579,6 +580,7 @@ mod tests {
             yenc_name: "payload.bin".into(),
             checkpoint_plan: weaver_yenc::CheckpointPlan::None,
             segments: Vec::new(),
+            hashed: Default::default(),
         }
     }
 
@@ -601,6 +603,7 @@ mod tests {
             completion_critical: false,
             exclude_servers: weaver_nntp::ServerSet::EMPTY,
             avoid_server: None,
+            place: None,
         }
     }
 

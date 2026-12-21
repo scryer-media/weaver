@@ -7,19 +7,6 @@ pub fn db_err(e: impl std::fmt::Display) -> StateError {
     StateError::Database(e.to_string())
 }
 
-pub fn encode_metadata(entries: &[(String, String)]) -> Result<Option<String>, StateError> {
-    if entries.is_empty() {
-        Ok(None)
-    } else {
-        serde_json::to_string(entries).map(Some).map_err(db_err)
-    }
-}
-
-pub fn decode_metadata(raw: Option<String>) -> Vec<(String, String)> {
-    raw.and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or_default()
-}
-
 pub fn encode_categories(values: &[String]) -> Result<Option<String>, StateError> {
     if values.is_empty() {
         Ok(None)

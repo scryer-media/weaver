@@ -83,6 +83,63 @@ pub struct ServerTransferSnapshot {
     pub throttle_wait: Duration,
 }
 
+// Where rate pacing and the per-BODY inactivity budget read the time: the
+// real clock, except in a test that gives its own. One clock serves both,
+// so a rate wait and the budget it is excluded from agree on how long it
+// took. A read costs one call through a function pointer.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TransferClock {
+    now: fn() -> Instant,
+    // How a rate wait passes: `None` waits on the rate condvar for the
+    // delay, woken early by a change; `Some` moves this clock on by the
+    // delay at once.
+    #[cfg(test)]
+    pass: Option<fn(Duration)>,
+}
+
+impl TransferClock {
+    pub(crate) const REAL: Self = Self {
+        now: Instant::now,
+        #[cfg(test)]
+        pass: None,
+    };
+
+    #[inline]
+    pub(crate) fn now(&self) -> Instant {
+        (self.now)()
+    }
+
+    // A clock of this thread that stands still except across a rate wait,
+    // which moves it on by the wait's delay without sleeping. Time spent on
+    // I/O and work is never counted.
+    #[cfg(test)]
+    pub(crate) const WAITS_ONLY: Self = Self {
+        now: waits_only::now,
+        pass: Some(waits_only::pass),
+    };
+}
+
+#[cfg(test)]
+mod waits_only {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+    thread_local! {
+        static WAITED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    pub(super) fn now() -> Instant {
+        *ORIGIN.get_or_init(Instant::now) + WAITED.get()
+    }
+
+    pub(super) fn pass(delay: Duration) {
+        WAITED.set(WAITED.get().saturating_add(delay));
+    }
+}
+
 // Per-BODY inactivity budget.
 //
 // A transfer that is still delivering bytes is never timed out: the deadline
@@ -101,6 +158,7 @@ pub(crate) struct ActiveTransferBudget {
     limit: Duration,
     deadline: Instant,
     stop: Option<Arc<AtomicBool>>,
+    clock: TransferClock,
 }
 
 // Far enough that an unrepresentable deadline never expires within the life
@@ -117,7 +175,22 @@ impl ActiveTransferBudget {
             limit,
             deadline: Self::deadline_from(now, limit),
             stop: None,
+            clock: TransferClock::REAL,
         }
+    }
+
+    // A budget that reads `clock`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(clock: TransferClock, limit: Duration) -> Self {
+        Self {
+            clock,
+            ..Self::new_at(clock.now(), limit)
+        }
+    }
+
+    // The time on this budget's clock.
+    pub(crate) fn now(&self) -> Instant {
+        self.clock.now()
     }
 
     pub(crate) fn with_stop(mut self, stop: Option<Arc<AtomicBool>>) -> Self {
@@ -143,7 +216,7 @@ impl ActiveTransferBudget {
     }
 
     pub(crate) fn remaining(&self) -> Duration {
-        self.remaining_at(Instant::now())
+        self.remaining_at(self.now())
     }
 
     // Budget left as of a clock reading the caller already took.
@@ -164,7 +237,10 @@ pub(crate) fn active_transfer_read_timeout(
     command_timeout: Duration,
     budget: Option<&ActiveTransferBudget>,
 ) -> crate::error::Result<(Duration, bool)> {
-    active_transfer_read_timeout_at(Instant::now(), command_timeout, budget)
+    let Some(budget) = budget else {
+        return Ok((command_timeout, false));
+    };
+    active_transfer_read_timeout_at(budget.now(), command_timeout, Some(budget))
 }
 
 // [`active_transfer_read_timeout`] against a clock reading the caller took
@@ -274,6 +350,10 @@ pub struct ServerTransferRegistry {
     quota_metering_overrides: RwLock<HashMap<StableServerId, bool>>,
     // BODY bytes every holder received, counted as they come off the wire.
     received: Arc<AtomicU64>,
+    // Posting's uploads through these holders, once a policy admits them.
+    upload: RwLock<Option<Arc<crate::upload::UploadMeter>>>,
+    // What its holders pace their rates by.
+    clock: TransferClock,
 }
 
 impl Default for ServerTransferRegistry {
@@ -296,6 +376,8 @@ impl ServerTransferRegistry {
             quota_metering: AtomicBool::new(true),
             quota_metering_overrides: RwLock::new(HashMap::new()),
             received: Arc::default(),
+            upload: RwLock::new(None),
+            clock: TransferClock::REAL,
         }
     }
 
@@ -310,11 +392,41 @@ impl ServerTransferRegistry {
             quota_metering: AtomicBool::new(true),
             quota_metering_overrides: RwLock::new(HashMap::new()),
             received: Arc::default(),
+            upload: RwLock::new(None),
+            clock: self.clock,
         }
     }
 
     pub fn scope(&self) -> TransferScope {
         self.scope
+    }
+
+    // An empty registry whose holders pace their rates by `clock`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(clock: TransferClock) -> Self {
+        Self {
+            clock,
+            ..Self::default()
+        }
+    }
+
+    // Admit, charge and pace posting's uploads through these holders by
+    // `policy`. The first policy set stays: lanes already holding its meter
+    // keep sharing one schedule with every lane after them.
+    pub fn set_upload_policy(
+        &self,
+        policy: Arc<dyn crate::upload::UploadPolicy>,
+    ) -> Arc<crate::upload::UploadMeter> {
+        let mut upload = self.upload.write().expect("transfer registry poisoned");
+        Arc::clone(upload.get_or_insert_with(|| crate::upload::UploadMeter::new(policy)))
+    }
+
+    // What paces posting's uploads through these holders, once set.
+    pub fn upload_meter(&self) -> Option<Arc<crate::upload::UploadMeter>> {
+        self.upload
+            .read()
+            .expect("transfer registry poisoned")
+            .clone()
     }
 
     // BODY bytes every holder of this registry received since it was made,
@@ -361,7 +473,7 @@ impl ServerTransferRegistry {
         let scope = self.scope;
         let mut controls = self.controls.write().expect("transfer registry poisoned");
         Arc::clone(controls.entry(id).or_insert_with(|| {
-            let control = ServerTransferControl::new(id, scope, capacity, received);
+            let control = ServerTransferControl::new(id, scope, capacity, received, self.clock);
             control
                 .quota_metering
                 .store(self.quota_metering_of(id), Ordering::Release);
@@ -515,6 +627,9 @@ pub struct ServerTransferControl {
     id: StableServerId,
     scope: TransferScope,
     pub(crate) socket_budget: Arc<crate::socket_budget::SocketBudget>,
+    // The sockets of the server's posting route, when it has one of its own,
+    // shared across pool generations as the download route's are.
+    pub(crate) post_socket_budget: Arc<crate::socket_budget::SocketBudget>,
     pub(crate) recovery: Arc<crate::recovery::RecoveryGate>,
     state: Mutex<TransferState>,
     blocking_changed: Condvar,
@@ -528,6 +643,8 @@ pub struct ServerTransferControl {
     rate_bytes_per_sec: AtomicU64,
     rate_schedule: AtomicU64,
     rate_origin: Instant,
+    // What `rate_origin` and every rate wait are read on.
+    clock: TransferClock,
     rate_wait_lock: Mutex<()>,
     rate_changed: Condvar,
     // False while quota metering is suspended.
@@ -608,12 +725,14 @@ impl ServerTransferControl {
         scope: TransferScope,
         registry_capacity: Arc<RegistryCapacitySignal>,
         registry_received: Arc<AtomicU64>,
+        clock: TransferClock,
     ) -> Self {
         let (capacity_changed, _) = watch::channel(1);
         Self {
             id,
             scope,
             socket_budget: crate::socket_budget::SocketBudget::new(0),
+            post_socket_budget: crate::socket_budget::SocketBudget::new(0),
             recovery: Arc::default(),
             state: Mutex::new(TransferState {
                 initialized: false,
@@ -634,7 +753,8 @@ impl ServerTransferControl {
             quota_epoch: AtomicU64::new(0),
             rate_bytes_per_sec: AtomicU64::new(0),
             rate_schedule: AtomicU64::new(1_u64 << RATE_SCHEDULE_EPOCH_SHIFT),
-            rate_origin: Instant::now(),
+            rate_origin: clock.now(),
+            clock,
             rate_wait_lock: Mutex::new(()),
             rate_changed: Condvar::new(),
             quota_metering: AtomicBool::new(true),
@@ -934,6 +1054,15 @@ impl ServerTransferControl {
         });
     }
 
+    // Blocking rate waits that went past the fast path, over the control's
+    // life.
+    #[cfg(test)]
+    pub(crate) fn rate_waits_begun(&self) -> u64 {
+        self.path_counters
+            .rate_wait_lock_acquisitions
+            .load(Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     fn path_snapshot(&self) -> TransferPathSnapshot {
         TransferPathSnapshot {
@@ -1083,6 +1212,19 @@ impl ServerTransferControl {
         self.reserve_rate_with_clock(bytes, || self.rate_now_micros())
     }
 
+    // The rate in force, bytes per second; zero is no limit.
+    pub(crate) fn rate_bytes_per_sec(&self) -> u64 {
+        self.rate_bytes_per_sec.load(Ordering::Acquire)
+    }
+
+    // When `bytes` reserved now, on the rate schedule's clock as `now` reads
+    // it, may go; `None` without a rate.
+    #[cfg(test)]
+    pub(crate) fn reserve_rate_at(&self, bytes: u64, now: impl Fn() -> u64) -> Option<u64> {
+        self.reserve_rate_with_clock(bytes, now)
+            .map(|ticket| ticket.target_micros)
+    }
+
     fn reserve_rate_with_clock(&self, bytes: u64, now: impl Fn() -> u64) -> Option<RateTicket> {
         if bytes == 0 {
             return None;
@@ -1136,8 +1278,9 @@ impl ServerTransferControl {
     fn rate_now_micros(&self) -> u64 {
         RATE_BURST_MICROS
             .saturating_add(
-                self.rate_origin
-                    .elapsed()
+                self.clock
+                    .now()
+                    .saturating_duration_since(self.rate_origin)
                     .as_micros()
                     .min(RATE_SCHEDULE_TARGET_MASK as u128) as u64,
             )
@@ -1219,35 +1362,64 @@ impl ServerTransferControl {
             if delay.is_zero() {
                 break;
             }
-            let wait_started = Instant::now();
+            let wait_started = self.clock.now();
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = changed.changed() => {}
             }
-            waited = waited.saturating_add(wait_started.elapsed());
+            waited =
+                waited.saturating_add(self.clock.now().saturating_duration_since(wait_started));
         }
         self.add_throttle_wait(waited);
         waited
     }
 
-    fn wait_blocking(&self, mut ticket: RateTicket) -> Duration {
+    fn wait_blocking(&self, ticket: RateTicket) -> Duration {
+        self.wait_blocking_or_stop(ticket, None).0
+    }
+
+    // Ring every blocking rate wait on this control, so each looks again at
+    // its schedule and at the stop it waits with.
+    pub(crate) fn wake_rate_waiters(&self) {
+        let _waiters = self
+            .rate_wait_lock
+            .lock()
+            .expect("server transfer rate wait state poisoned");
+        self.rate_changed.notify_all();
+    }
+
+    // As `wait_blocking`, ended early once `stop` is set: it is read under
+    // the wait's lock, so a stop that sets it and then rings
+    // `wake_rate_waiters` is never missed. Returns the time waited, and
+    // whether the wait ended on the stop.
+    fn wait_blocking_or_stop(
+        &self,
+        mut ticket: RateTicket,
+        stop: Option<&AtomicBool>,
+    ) -> (Duration, bool) {
+        let stopped = || stop.is_some_and(|stop| stop.load(Ordering::Acquire));
         let schedule = self.rate_schedule.load(Ordering::Acquire);
         if schedule >> RATE_SCHEDULE_EPOCH_SHIFT == ticket.epoch
             && (self.rate_bytes_per_sec.load(Ordering::Acquire) == 0
                 || ticket.target_micros <= self.rate_now_micros())
         {
-            return Duration::ZERO;
+            return (Duration::ZERO, false);
         }
         #[cfg(test)]
         self.path_counters
             .rate_wait_lock_acquisitions
             .fetch_add(1, Ordering::Relaxed);
         let mut waited = Duration::ZERO;
+        let mut ended_on_stop = false;
         let mut wait_guard = self
             .rate_wait_lock
             .lock()
             .expect("server transfer rate wait state poisoned");
         loop {
+            if stopped() {
+                ended_on_stop = true;
+                break;
+            }
             let schedule = self.rate_schedule.load(Ordering::Acquire);
             if schedule >> RATE_SCHEDULE_EPOCH_SHIFT != ticket.epoch {
                 let Some(refreshed) = self.reserve_rate(ticket.bytes) else {
@@ -1264,17 +1436,25 @@ impl ServerTransferControl {
             if delay.is_zero() {
                 break;
             }
-            let wait_started = Instant::now();
+            let wait_started = self.clock.now();
+            #[cfg(test)]
+            if let Some(pass) = self.clock.pass {
+                pass(delay);
+                waited =
+                    waited.saturating_add(self.clock.now().saturating_duration_since(wait_started));
+                continue;
+            }
             let (next, _) = self
                 .rate_changed
                 .wait_timeout(wait_guard, delay)
                 .expect("server transfer rate wait state poisoned");
             wait_guard = next;
-            waited = waited.saturating_add(wait_started.elapsed());
+            waited =
+                waited.saturating_add(self.clock.now().saturating_duration_since(wait_started));
         }
         drop(wait_guard);
         self.add_throttle_wait(waited);
-        waited
+        (waited, ended_on_stop)
     }
 
     fn add_throttle_wait(&self, waited: Duration) {
@@ -1369,6 +1549,16 @@ impl RateCharge {
 
     pub(crate) fn wait_blocking(self) -> Duration {
         self.control.wait_blocking(self.ticket)
+    }
+
+    // As `wait_blocking`, ended once `stop` is set. The stop rings this
+    // level's control through `wake_rate_waiters`.
+    pub(crate) fn wait_blocking_or_stop(self, stop: &AtomicBool) -> (Duration, bool) {
+        self.control.wait_blocking_or_stop(self.ticket, Some(stop))
+    }
+
+    pub(crate) fn control(&self) -> &Arc<ServerTransferControl> {
+        &self.control
     }
 }
 

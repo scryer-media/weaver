@@ -462,7 +462,7 @@ async fn a_block_that_arrives_after_its_cancel_restarts_the_wait_for_the_next() 
 impl Harness {
     /// Whether the peer stats snapshot shows the peer at `peer` snubbed.
     fn snubbed(&self, peer: &PeerHandler) -> bool {
-        self.per_peer_stats_snapshot(Default::default()).peers[&peer.addr.to_string()].snubbed
+        self.per_peer_stats_snapshot(Default::default()).peers[&peer.addr.snapshot_key()].snubbed
     }
 }
 

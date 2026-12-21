@@ -558,7 +558,10 @@ async fn the_tables_pick_is_the_walk_of_every_record_on_postgres() {
         return;
     };
     tokio::task::spawn_blocking(move || {
-        let db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+        let mut db = Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap();
+        // The records' metainfo is stored sealed, which takes a key; the
+        // in-memory database the SQLite run opens generates its own.
+        db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
         picks_are_the_walk_of_every_record(&db);
     })
     .await
@@ -625,11 +628,13 @@ fn outputs_page_is_the_window(db: &Database) {
         storage_dir: None,
         policy_override: None,
         unpack: None,
-        metadata: Vec::new(),
+        metadata: Default::default(),
         upload_limit: None,
         download_limit: None,
         sequential: false,
         first_last_piece_first: false,
+        super_seeding: false,
+        i2p: false,
         save_path: None,
         content_layout: None,
         files_dir: None,
@@ -732,11 +737,13 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             storage_dir: None,
             policy_override: None,
             unpack: None,
-            metadata: Vec::new(),
+            metadata: Default::default(),
             upload_limit: None,
             download_limit: None,
             sequential: false,
             first_last_piece_first: false,
+            super_seeding: false,
+            i2p: false,
             save_path: None,
             content_layout: None,
             files_dir: None,

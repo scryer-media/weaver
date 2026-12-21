@@ -8,7 +8,8 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_fo
 use weaver_server_rss::rss::queries::RssInternalQueries;
 use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow, RssSeenItemRow};
 
-use weaver_server_rss::rss::repository::{encode_categories, encode_metadata};
+use weaver_server_db::persistence::attribute_rows::{RSS_FEED_ATTRIBUTES, RSS_RULE_ATTRIBUTES};
+use weaver_server_rss::rss::repository::encode_categories;
 
 use weaver_server_db::persistence::encryption::EncryptionKey;
 use weaver_server_torrent_store::torrents::sealed::SEAL_PAGE;
@@ -267,30 +268,34 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
 
         let datastore = self.borrow().datastore();
-        let metadata = encode_metadata(&feed.default_metadata)?;
         let encrypted_password =
             encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)
                 .map_err(StateError::Database)?;
         let encrypted_url = sealed_feed_url(self.borrow(), feed)?;
-        let args = rss_feed_args(feed, metadata, encrypted_password, encrypted_url);
+        let args = rss_feed_args(feed, encrypted_password, encrypted_url);
         let routing = routing.cloned();
         let consumer = crate::proxies::Consumer::Rss(feed.id);
         let (feed_id, scripts) = (feed.id, feed.scripts.clone());
+        let attributes = feed.default_metadata.clone();
         let result = self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
                 let args = args.clone(); let routing = routing.clone();
                 let scripts = scripts.clone();
+                let attributes = attributes.clone();
                 Box::pin(async move {
             crate::proxies::lock_network(tx).await?;
             tx.execute(
                 "INSERT INTO rss_feeds
                     (id, name, url, enabled, poll_interval_secs, username, password, default_category,
-                     default_metadata, etag, last_modified, last_polled_at, last_success_at, last_error,
+                     etag, last_modified, last_polled_at, last_success_at, last_error,
                      consecutive_failures)
-                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                 &args,
             )
             .await?;
+            RSS_FEED_ATTRIBUTES
+                .set(tx, i64::from(feed_id), &attributes)
+                .await?;
             weaver_server_postproc::post_processing::instances::set_feed_scripts_tx(tx, feed_id, &scripts).await?;
             crate::proxies::persistence::write_routing(tx, consumer, routing.as_ref())
                 .await?;
@@ -316,34 +321,42 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
 
         let datastore = self.borrow().datastore();
-        let metadata = encode_metadata(&feed.default_metadata)?;
         let encrypted_password =
             encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)
                 .map_err(StateError::Database)?;
         let encrypted_url = sealed_feed_url(self.borrow(), feed)?;
-        let mut args = rss_feed_args(feed, metadata, encrypted_password, encrypted_url);
+        let mut args = rss_feed_args(feed, encrypted_password, encrypted_url);
         let id = args.remove(0);
         args.push(id);
         let routing = routing.cloned();
         let consumer = crate::proxies::Consumer::Rss(feed.id);
         let (feed_id, scripts) = (feed.id, feed.scripts.clone());
+        let attributes = feed.default_metadata.clone();
         let result = self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
                 let args = args.clone();
                 let routing = routing.clone();
                 let scripts = scripts.clone();
+                let attributes = attributes.clone();
                 Box::pin(async move {
                     crate::proxies::lock_network(tx).await?;
-                    tx.execute(
-                        "UPDATE rss_feeds
+                    let changed = tx
+                        .execute(
+                            "UPDATE rss_feeds
                     SET name = {}, url = {}, enabled = {}, poll_interval_secs = {}, username = {},
-                        password = {}, default_category = {}, default_metadata = {}, etag = {},
+                        password = {}, default_category = {}, etag = {},
                         last_modified = {}, last_polled_at = {}, last_success_at = {},
                         last_error = {}, consecutive_failures = {}
                   WHERE id = {}",
-                        &args,
-                    )
-                    .await?;
+                            &args,
+                        )
+                        .await?;
+                    // A feed that is gone takes no rows.
+                    if changed > 0 {
+                        RSS_FEED_ATTRIBUTES
+                            .set(tx, i64::from(feed_id), &attributes)
+                            .await?;
+                    }
                     weaver_server_postproc::post_processing::instances::set_feed_scripts_tx(
                         tx, feed_id, &scripts,
                     )
@@ -406,17 +419,24 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
     fn insert_rss_rule(&self, rule: &RssRuleRow) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         let args = rss_rule_args(rule)?;
+        let (rule_id, attributes) = (i64::from(rule.id), rule.metadata.clone());
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::execute(
-                datastore.write_exec(),
-                "INSERT INTO rss_rules
+            SqlRuntime::run_in_transaction(&datastore, "insert_rss_rule", |tx| {
+                let args = args.clone();
+                let attributes = attributes.clone();
+                Box::pin(async move {
+                    tx.execute(
+                        "INSERT INTO rss_rules
                     (id, feed_id, sort_order, enabled, action, title_regex, item_categories,
-                     min_size_bytes, max_size_bytes, category_override, metadata)
-                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                &args,
-            )
-            .await?;
-            Ok(())
+                     min_size_bytes, max_size_bytes, category_override)
+                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                        &args,
+                    )
+                    .await?;
+                    RSS_RULE_ATTRIBUTES.set(tx, rule_id, &attributes).await
+                })
+            })
+            .await
         })
     }
 
@@ -425,18 +445,30 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         let mut args = rss_rule_args(rule)?;
         let id = args.remove(0);
         args.push(id);
+        let (rule_id, attributes) = (i64::from(rule.id), rule.metadata.clone());
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::execute(
-                datastore.write_exec(),
-                "UPDATE rss_rules
+            SqlRuntime::run_in_transaction(&datastore, "update_rss_rule", |tx| {
+                let args = args.clone();
+                let attributes = attributes.clone();
+                Box::pin(async move {
+                    let changed = tx
+                        .execute(
+                            "UPDATE rss_rules
                     SET feed_id = {}, sort_order = {}, enabled = {}, action = {}, title_regex = {},
                         item_categories = {}, min_size_bytes = {}, max_size_bytes = {},
-                        category_override = {}, metadata = {}
+                        category_override = {}
                   WHERE id = {}",
-                &args,
-            )
-            .await?;
-            Ok(())
+                            &args,
+                        )
+                        .await?;
+                    // A rule that is gone takes no rows.
+                    if changed > 0 {
+                        RSS_RULE_ATTRIBUTES.set(tx, rule_id, &attributes).await?;
+                    }
+                    Ok(())
+                })
+            })
+            .await
         })
     }
 
@@ -713,7 +745,6 @@ fn sealed_feed_url(db: &SqlDatabase, feed: &RssFeedRow) -> Result<String, StateE
 
 fn rss_feed_args(
     feed: &RssFeedRow,
-    metadata: Option<String>,
     encrypted_password: Option<String>,
     encrypted_url: String,
 ) -> Vec<SqlArg> {
@@ -726,7 +757,6 @@ fn rss_feed_args(
         SqlArg::OptText(feed.username.clone()),
         SqlArg::OptText(encrypted_password),
         SqlArg::OptText(feed.default_category.clone()),
-        SqlArg::OptText(metadata),
         SqlArg::OptText(feed.etag.clone()),
         SqlArg::OptText(feed.last_modified.clone()),
         SqlArg::OptI64(feed.last_polled_at),
@@ -738,7 +768,6 @@ fn rss_feed_args(
 
 fn rss_rule_args(rule: &RssRuleRow) -> Result<Vec<SqlArg>, StateError> {
     let categories = encode_categories(&rule.item_categories)?;
-    let metadata = encode_metadata(&rule.metadata)?;
     Ok(vec![
         SqlArg::I64(i64::from(rule.id)),
         SqlArg::I64(i64::from(rule.feed_id)),
@@ -750,7 +779,6 @@ fn rss_rule_args(rule: &RssRuleRow) -> Result<Vec<SqlArg>, StateError> {
         SqlArg::OptI64(rule.min_size_bytes.map(|value| value as i64)),
         SqlArg::OptI64(rule.max_size_bytes.map(|value| value as i64)),
         SqlArg::OptText(rule.category_override.clone()),
-        SqlArg::OptText(metadata),
     ])
 }
 

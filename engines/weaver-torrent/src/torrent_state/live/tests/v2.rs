@@ -348,10 +348,10 @@ fn leaves(torrent: &V2TestTorrent, index: u32) -> Vec<Id32> {
 }
 
 // libtorrent torrent::piece_failed asks for the block hashes of a v2
-// piece whose bad blocks are not known (verify_block_hashes); once they
-// come, hash_picker::add_hashes names the blocks that differ, and
-// torrent::piece_failed penalises their senders alone, as known bad
-// (penalize_peers). Weaver blames no one before.
+// piece whose bad blocks are not known (verify_block_hashes), and
+// penalises every sender of the piece, none as known bad when more than
+// one sent it (penalize_peers). Once the hashes come, Weaver penalises
+// the senders of the blocks that differ, as known bad.
 async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid: bool) {
     let torrent = two_pieces(hybrid);
     let h = Harness::v2("leaves_blame_bad_blocks", &torrent).await;
@@ -360,13 +360,14 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
     let (good, mut good_rx) = h.peer("127.0.0.2:6881");
 
     // `bad` sends the first half, its second block corrupt, `good` the
-    // second: the piece fails, is downloaded again, and no one is
-    // blamed yet.
+    // second: the piece fails, is downloaded again, and each sender
+    // loses two points and goes on parole, neither banned.
     h.fail_shared(&bad, &good).await;
     for peer in [&bad, &good] {
-        assert_eq!(h.trust(peer), (0, 0, false));
+        assert_eq!(h.trust(peer), (-2, 1, true));
         assert!(!h.banned(peer));
     }
+    assert!(!told_to_disconnect(&mut bad_rx) && !told_to_disconnect(&mut good_rx));
     assert_eq!(
         h.get_failed_bytes(),
         u64::from(PIECE_LENGTH),
@@ -387,7 +388,7 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
     assert_eq!(shape(request), (0, 0, CHUNKS_PER_PIECE, 1));
 
     // Leaves that do not prove the piece drop the peer, and blame no
-    // one.
+    // one more.
     let mut wrong = leaves(&torrent, 0);
     wrong[1] = merkle::hash_block(b"wrong");
     assert!(
@@ -395,11 +396,12 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
             .on_hashes(Hashes::new(request, &wrong).as_borrowed())
             .is_err()
     );
-    assert_eq!(h.trust(&bad), (0, 0, false));
+    assert_eq!(h.trust(&bad), (-2, 1, true));
     h.layer_fetch.forget(v2_peer.addr);
 
-    // The leaves come: the sender of the block that differs is
-    // penalised and banned; the other keeps its standing.
+    // The leaves come: the sender of the block that differs is banned,
+    // with no more points lost for the piece than at its failure; the
+    // other is not touched.
     let (other, mut other_rx) = h.peer_speaking("127.0.0.4:6881", true);
     let mut other_fetch: Task<'_> = Box::pin(other.fetch_layers());
     assert_eq!(
@@ -411,7 +413,7 @@ async fn the_leaves_of_a_failed_v2_piece_blame_only_its_bad_blocks_sender(hybrid
         .unwrap();
     assert_eq!(h.trust(&bad), (-2, 1, true));
     assert!(h.banned(&bad) && told_to_disconnect(&mut bad_rx));
-    assert_eq!(h.trust(&good), (0, 0, false));
+    assert_eq!(h.trust(&good), (-2, 1, true));
     assert!(!h.banned(&good) && !told_to_disconnect(&mut good_rx));
 
     // The leaves are wanted no more.
@@ -457,7 +459,7 @@ async fn a_failed_v2_piece_that_passes_before_its_leaves_come_blames_by_the_good
     assert!(h.missing_chunks(0).is_empty());
     assert!(h.banned(&bad));
     assert!(!h.banned(&good) && !h.banned(&third));
-    assert_eq!(h.trust(&good), (0, 0, false));
+    assert_eq!(h.trust(&good), (-2, 1, true));
     let (v2_peer, _rx) = h.peer_speaking("127.0.0.4:6881", true);
     assert!(matches!(
         h.layer_fetch.pick(
@@ -472,7 +474,9 @@ async fn a_failed_v2_piece_that_passes_before_its_leaves_come_blames_by_the_good
 }
 
 // libtorrent torrent::piece_failed: a piece one peer sent all of names
-// that peer, with no block hashes to wait for.
+// that peer as known bad at once, and its block hashes are asked for
+// all the same (verify_block_hashes). When they come, the peer loses no
+// more points for the piece.
 #[tokio::test]
 async fn the_sole_sender_of_a_failed_v2_piece_is_banned_at_once() {
     let torrent = two_pieces(false);
@@ -486,17 +490,79 @@ async fn the_sole_sender_of_a_failed_v2_piece_is_banned_at_once() {
     assert_eq!(h.missing_chunks(0), vec![0, 1, 2, 3]);
     assert_eq!(h.trust(&peer), (-2, 1, true));
     assert!(h.banned(&peer) && told_to_disconnect(&mut rx));
-    let (v2_peer, _rx) = h.peer_speaking("127.0.0.2:6881", true);
-    assert!(matches!(
-        h.layer_fetch.pick(
-            v2_peer.addr,
-            0,
-            |_| true,
-            Duration::ZERO,
-            tokio::time::Instant::now()
-        ),
-        Pick::Wait(None)
-    ));
+    assert!(h.refused("127.0.0.1:50000"));
+
+    // A peer that speaks v2 is asked for the piece's leaves.
+    let (v2_peer, mut v2_rx) = h.peer_speaking("127.0.0.2:6881", true);
+    let mut fetch: Task<'_> = Box::pin(v2_peer.fetch_layers());
+    let request = next_hash_request(&mut fetch, &mut v2_rx).await;
+    assert_eq!(
+        request.root,
+        file_hashes(&torrent.files[0].1, PIECE_LENGTH.into())
+            .0
+            .unwrap()
+    );
+    assert_eq!(shape(request), (0, 0, CHUNKS_PER_PIECE, 1));
+    v2_peer
+        .on_hashes(Hashes::new(request, &leaves(&torrent, 0)).as_borrowed())
+        .unwrap();
+    assert_eq!(h.trust(&peer), (-2, 1, true));
+    assert!(h.banned(&peer));
+}
+
+// A peer that sent a bad block of a failed v2 piece and whose entry moved
+// before the leaves came, as a peer that connected to us moves to where
+// it listens when its connection closes (libtorrent's blocks keep their
+// `torrent_peer`, `peer_list::update_peer_port`): the leaves blame it
+// where it is now, it is banned there, and its next connection is
+// refused.
+#[tokio::test]
+async fn the_leaves_blame_a_bad_sender_where_its_entry_moved() {
+    let torrent = two_pieces(false);
+    let h = Harness::v2("leaves_blame_a_moved_sender", &torrent).await;
+    tokio::time::pause();
+    let (bad, _bad_rx) = h.peer("127.0.0.1:50000");
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let listen: SocketAddr = "127.0.0.1:7000".parse().unwrap();
+    h.peers.listens_at(bad.addr, listen);
+    h.fail_shared(&bad, &good).await;
+    assert_eq!(h.trust(&bad), (-2, 1, true));
+    let piece = h.lengths.validate_piece_index(0).unwrap();
+    assert!(h.layer_fetch.failed_senders(piece).contains(&bad.addr));
+
+    // Its connection closes: its entry moves to where it listens, and the
+    // records of its blocks go with it.
+    let was = bad.addr;
+    bad.on_peer_died(None).unwrap();
+    assert!(h.peers.with_peer(was, |_| ()).is_none());
+    let moved = PeerHandle::from(listen);
+    assert_eq!(
+        h.peers.with_peer(moved, |p| {
+            let trust = p.trust();
+            (trust.points(), trust.hashfails(), trust.on_parole())
+        }),
+        Some((-2, 1, true))
+    );
+    let senders = h.layer_fetch.failed_senders(piece);
+    assert!(senders.contains(&moved) && !senders.contains(&was));
+
+    // The leaves come: it is banned where it is, with no more points lost.
+    let (v2_peer, mut v2_rx) = h.peer_speaking("127.0.0.3:6881", true);
+    let mut fetch: Task<'_> = Box::pin(v2_peer.fetch_layers());
+    let request = next_hash_request(&mut fetch, &mut v2_rx).await;
+    v2_peer
+        .on_hashes(Hashes::new(request, &leaves(&torrent, 0)).as_borrowed())
+        .unwrap();
+    assert!(h.peers.is_address_banned(listen.ip()));
+    assert_eq!(
+        h.peers.with_peer(moved, |p| {
+            let trust = p.trust();
+            (trust.points(), trust.hashfails(), trust.on_parole())
+        }),
+        Some((-2, 1, true))
+    );
+    assert!(h.refused("127.0.0.1:50001"));
+    assert!(!h.banned(&good));
 }
 
 #[tokio::test]
@@ -511,4 +577,146 @@ async fn a_hash_request_for_a_v1_torrent_drops_the_peer() {
         proof_layers: 0,
     };
     assert!(peer.on_hash_request(request).is_err());
+}
+
+/// A v2 torrent, a hybrid when `hybrid` holds, whose first file ends
+/// 1000 bytes into piece 1: the rest of piece 1 is padding, three of its
+/// blocks padding alone.
+fn padded(hybrid: bool) -> V2TestTorrent {
+    let mut torrent = V2TestTorrent::new(
+        vec![
+            ("a", payload(PIECE_LENGTH as usize + 1000, 4)),
+            ("b", payload(PIECE_LENGTH as usize, 5)),
+        ],
+        u64::from(PIECE_LENGTH),
+    );
+    torrent.hybrid = hybrid;
+    torrent
+}
+
+impl Harness {
+    /// The blocks of piece `index` a peer would be asked for now, each as
+    /// (index in the piece, length).
+    fn asked(&self, index: u32) -> Vec<(u32, u32)> {
+        self.live
+            .lock_read("test")
+            .get_pieces()
+            .unwrap()
+            .missing_chunks(self.piece(index))
+            .map(|c| (c.chunk_index, c.size))
+            .collect()
+    }
+
+    /// `peer` is asked for, and sends, block `chunk` of piece `index` as
+    /// the torrent asks for it, its first byte flipped when `corrupt`.
+    async fn send_asked(
+        &self,
+        peer: &PeerHandler,
+        (index, chunk): (u32, u32),
+        corrupt: bool,
+    ) -> anyhow::Result<()> {
+        let info = self
+            .live
+            .lock_read("test")
+            .get_pieces()
+            .unwrap()
+            .missing_chunks(self.piece(index))
+            .find(|c| c.chunk_index == chunk)
+            .unwrap();
+        self.peers
+            .with_live_mut(peer.addr, "test", |live| live.add_inflight_request(info))
+            .unwrap();
+        let start = (index * PIECE_LENGTH + info.offset) as usize;
+        let mut block = self.content[start..start + info.size as usize].to_vec();
+        if corrupt {
+            block[0] ^= 0xff;
+        }
+        peer.on_received_piece(Piece::from_data(index, info.offset, &block[..]))
+            .await
+    }
+}
+
+// libtorrent piece_picker::add_download_piece holds a piece's blocks of
+// padding alone finished, and torrent::to_req cuts the block a file ends
+// in at the file's end for a torrent without v1 hashes: piece 1 is asked
+// for as its one block of payload, whole in a hybrid, cut in a v2.
+#[tokio::test]
+async fn a_padded_v2_piece_is_asked_for_up_to_its_file_end() {
+    let h = Harness::v2("padded_v2_asked", &padded(false)).await;
+    assert_eq!(
+        h.asked(0),
+        [
+            (0, CHUNK_SIZE),
+            (1, CHUNK_SIZE),
+            (2, CHUNK_SIZE),
+            (3, CHUNK_SIZE)
+        ]
+    );
+    assert_eq!(h.asked(1), [(0, 1000)]);
+}
+
+#[tokio::test]
+async fn a_padded_hybrid_piece_is_asked_for_by_whole_blocks_of_payload() {
+    let h = Harness::v2("padded_hybrid_asked", &padded(true)).await;
+    assert_eq!(h.asked(1), [(0, CHUNK_SIZE)]);
+}
+
+// A padded piece that fails its check is fetched again, its payload
+// alone, and passes on the good copy.
+async fn a_failed_padded_piece_is_fetched_again(hybrid: bool) {
+    let h = Harness::v2("padded_fetched_again", &padded(hybrid)).await;
+    tokio::time::pause();
+    let (bad, _bad_rx) = h.peer("127.0.0.1:6881");
+    let (good, _good_rx) = h.peer("127.0.0.2:6881");
+    let asked = h.asked(1);
+
+    h.take(&bad, 1);
+    h.send_asked(&bad, (1, 0), true).await.unwrap();
+    assert!(!h.have(1));
+    assert_eq!(h.get_failed_bytes(), u64::from(PIECE_LENGTH));
+    assert_eq!(h.asked(1), asked);
+
+    h.take(&good, 1);
+    h.send_asked(&good, (1, 0), false).await.unwrap();
+    assert!(h.have(1));
+    assert!(h.asked(1).is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_padded_v2_piece_is_fetched_again() {
+    a_failed_padded_piece_is_fetched_again(false).await;
+}
+
+#[tokio::test]
+async fn a_failed_padded_hybrid_piece_is_fetched_again() {
+    a_failed_padded_piece_is_fetched_again(true).await;
+}
+
+// libtorrent peer_connection::incoming_piece: in a hybrid a block of
+// padding alone is a block of the piece, held finished, so a copy a
+// peer sends is redundant and the peer kept; in a v2 it is no block
+// torrent::to_req makes, and the peer is dropped. The whole block a v2
+// file ends in, padding with it, is no block asked for either.
+#[tokio::test]
+async fn a_block_of_padding_alone_is_redundant_in_a_hybrid() {
+    let h = Harness::v2("padding_alone_hybrid", &padded(true)).await;
+    tokio::time::pause();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    h.take(&peer, 1);
+    let redundant = h.get_redundant_bytes();
+    h.send(&peer, (1, 3), false).await.unwrap();
+    assert_eq!(h.get_redundant_bytes() - redundant, u64::from(CHUNK_SIZE));
+    assert_eq!(h.asked(1), [(0, CHUNK_SIZE)]);
+    assert!(!h.have(1));
+}
+
+#[tokio::test]
+async fn a_block_of_padding_alone_drops_the_peer_in_a_v2() {
+    let h = Harness::v2("padding_alone_v2", &padded(false)).await;
+    tokio::time::pause();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    h.take(&peer, 1);
+    assert!(h.send(&peer, (1, 3), false).await.is_err());
+    assert!(h.send(&peer, (1, 0), false).await.is_err());
+    assert_eq!(h.asked(1), [(0, 1000)]);
 }

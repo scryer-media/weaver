@@ -1599,6 +1599,33 @@ fn a_seek_under_a_compressed_folder_is_unseekable() {
     assert!(extents.is_empty());
 }
 
+#[test]
+fn an_oversize_header_refuses_the_job_without_asking_for_a_key() {
+    for encrypted in [false, true] {
+        let bytes = archive(if encrypted { aes() } else { copy() }, encrypted);
+        let limited = store().within(weaver_graph::Budget {
+            memory_bytes: Some(1),
+            threads: 1,
+            ..Default::default()
+        });
+        let mut owner = Owner::single(limited, bytes);
+        owner.frames(0, 4096);
+        owner.close(0);
+        assert_eq!(asks(&owner), 0);
+        assert!(
+            owner.said.iter().any(|said| matches!(
+                said,
+                Emit::Refuse(Why::TooLarge {
+                    allowed: Some(1),
+                    ..
+                })
+            )),
+            "{:?}",
+            owner.said
+        );
+    }
+}
+
 // A 7z decode holds to the memory it was granted, and to the decoder's own
 // limits only when it was granted none.
 #[test]

@@ -13,10 +13,10 @@
 use crate::decode::{DecodeState, RapidyencDecodeEnd, RapidyencDecodeState};
 use crate::error::YencError;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 type DecodeRunFn = fn(&[u8], usize, &mut [u8], usize) -> (usize, usize);
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 type DecodeKernelFn = unsafe fn(
     &[u8],
     &mut [u8],
@@ -432,9 +432,9 @@ fn decode_kernel(
         );
     }
 
-    // Exactly one of the three blocks below survives `cfg` on any given target,
+    // Exactly one of the four blocks below survives `cfg` on any given target,
     // and it is this function's tail expression there.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         unsafe {
             dispatch_x86_decode_kernel()(
@@ -462,7 +462,38 @@ fn decode_kernel(
         }
     }
 
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        if arm::neon_available() {
+            // SAFETY: NEON was detected, and `output` holds the input's length.
+            unsafe {
+                decode_kernel_neon(
+                    input,
+                    output,
+                    state,
+                    dot_unstuffing,
+                    preserve_pending,
+                    search_end,
+                )
+            }
+        } else {
+            decode_kernel_scalar(
+                input,
+                output,
+                state,
+                dot_unstuffing,
+                preserve_pending,
+                search_end,
+            )
+        }
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         decode_kernel_scalar(
             input,
@@ -509,9 +540,10 @@ impl SelectedDecoderTier {
 // Split out of [`dispatch_x86_decode_kernel`] so the tier decision has one
 // home: the dispatcher and the [`selected_decoder_tier`] reporting surface
 // read the same answer and cannot drift.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum X86Tier {
+    #[cfg(target_arch = "x86_64")]
     Vbmi2,
     Avx2,
     Avx,
@@ -521,11 +553,14 @@ enum X86Tier {
     Scalar,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn x86_tier() -> X86Tier {
+    // The AVX-512 tier is built for x86-64 only.
+    #[cfg(target_arch = "x86_64")]
     if vbmi2_tier_available() {
-        X86Tier::Vbmi2
-    } else if is_x86_feature_detected!("avx2")
+        return X86Tier::Vbmi2;
+    }
+    if is_x86_feature_detected!("avx2")
         // decode_kernel_avx2's attribute already carries the BMI sets;
         // its gate must too, or a CPUID-masked host demoted out of the
         // VBMI2 arm above would land on a kernel emitting andn/popcnt
@@ -561,9 +596,10 @@ fn x86_tier() -> X86Tier {
 
 // Return the exact SIMD tier selected by the production decoder dispatcher.
 pub fn selected_decoder_tier() -> SelectedDecoderTier {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         match x86_tier() {
+            #[cfg(target_arch = "x86_64")]
             X86Tier::Vbmi2 => SelectedDecoderTier::Avx512Vbmi2,
             X86Tier::Avx2 => SelectedDecoderTier::Avx2,
             X86Tier::Avx => SelectedDecoderTier::Avx,
@@ -579,7 +615,21 @@ pub fn selected_decoder_tier() -> SelectedDecoderTier {
         SelectedDecoderTier::Neon
     }
 
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(target_arch = "arm")]
+    {
+        if arm::neon_available() {
+            SelectedDecoderTier::Neon
+        } else {
+            SelectedDecoderTier::Scalar
+        }
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm"
+    )))]
     {
         SelectedDecoderTier::Scalar
     }
@@ -619,13 +669,14 @@ mod selected_decoder_tier_tests {
 //
 // Argument-dependent routing (the compact-output scalar fallback) stays at the
 // call site — only the CPU-feature decision is cached here.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 fn dispatch_x86_decode_kernel() -> DecodeKernelFn {
     use std::sync::OnceLock;
 
     static DISPATCH: OnceLock<DecodeKernelFn> = OnceLock::new();
     *DISPATCH.get_or_init(|| match x86_tier() {
+        #[cfg(target_arch = "x86_64")]
         X86Tier::Vbmi2 => decode_kernel_avx512_vbmi2 as DecodeKernelFn,
         X86Tier::Avx2 => decode_kernel_avx2 as DecodeKernelFn,
         X86Tier::Avx => decode_kernel_avx as DecodeKernelFn,
@@ -667,7 +718,7 @@ pub(crate) fn vbmi2_tier_available() -> bool {
 // and `final_state_after_block` are called once per 64-byte block from every
 // tier kernel, so leaving them to fat LTO made the BMI-widening win a
 // link-time-configuration accident rather than a property of the code.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline]
 fn fix_eq_mask(mask: u64, mask_shift1: u64) -> u64 {
     let start = mask & !mask_shift1;
@@ -676,7 +727,7 @@ fn fix_eq_mask(mask: u64, mask_shift1: u64) -> u64 {
     (odd_groups ^ even) & mask
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline]
 fn final_state_after_block(
     raw_breaks: u64,
@@ -706,7 +757,12 @@ fn final_state_after_block(
     }
 }
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(
+    target_arch = "x86",
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "arm"
+))]
 fn compact_table_16() -> &'static [[u8; 16]; 32768] {
     use std::sync::OnceLock;
 
@@ -754,13 +810,19 @@ pub fn decode_normal_run(
     output: &mut [u8],
     dst_start: usize,
 ) -> (usize, usize) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         return dispatch_x86_decode_normal_run()(input, start, output, dst_start);
     }
 
     #[cfg(target_arch = "aarch64")]
     {
+        return unsafe { decode_normal_run_neon(input, start, output, dst_start) };
+    }
+
+    #[cfg(target_arch = "arm")]
+    if arm::neon_available() {
+        // SAFETY: NEON was detected.
         return unsafe { decode_normal_run_neon(input, start, output, dst_start) };
     }
 
@@ -775,17 +837,20 @@ pub fn decode_normal_run(
 
 mod scalar;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86_avx2;
 #[cfg(target_arch = "x86_64")]
 mod x86_avx512;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86_common;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86_sse;
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
+
+#[cfg(target_arch = "arm")]
+pub(crate) mod arm;
 
 #[cfg(test)]
 mod tests;
@@ -817,14 +882,16 @@ fn avx2_raw_asm() -> bool {
     cfg!(weaver_yenc_raw_asm)
 }
 
+#[cfg(target_arch = "arm")]
+use arm::{decode_kernel_neon, decode_normal_run_neon};
 #[cfg(target_arch = "aarch64")]
 use neon::*;
 use scalar::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use x86_avx2::*;
 #[cfg(target_arch = "x86_64")]
 use x86_avx512::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use x86_common::*;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use x86_sse::*;

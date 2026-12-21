@@ -369,7 +369,8 @@ async fn a_removed_turn_holder_lets_the_next_start() {
             on_loopback(&rig.routes);
             rig.service.open().await.unwrap();
             let mut settings = rig.service.settings();
-            settings.torrent.max_active_downloads = 1;
+            settings.torrent.max_active_downloads =
+                crate::settings::TorrentLimit::Count(std::num::NonZeroU32::MIN);
             rig.service.set_settings(settings).await;
             let base = || request(AddSource::Metainfo(Vec::new()));
             let holder = add(
@@ -436,6 +437,7 @@ async fn a_hold_and_a_never_pause_rule_apply() {
                         client: None,
                         torrent_route: false,
                         dht: None,
+                        webrtc: None,
                         pex: None,
                         lsd: None,
                         encryption: None,

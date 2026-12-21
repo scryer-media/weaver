@@ -3,9 +3,51 @@
 
 use super::{
     FULL_FILE_NAMES_MAX_BYTES, FULL_FILE_NAMES_METADATA_KEY, FileRename, FullFileName,
-    ORIGINAL_TITLE_METADATA_KEY, append_full_file_names_metadata, append_original_title_metadata,
-    full_file_names, full_file_names_record, original_release_title, record_file_renames,
+    ORIGINAL_TITLE_METADATA_KEY, SharedAttributes, append_full_file_names_metadata,
+    append_original_title_metadata, edit_shared, full_file_names, full_file_names_record,
+    original_release_title, record_file_renames,
 };
+
+// A shared list serializes to the bytes the list it replaced did, and reads
+// back from them.
+#[test]
+fn a_shared_list_serializes_as_the_list_it_replaced() {
+    let list = vec![
+        ("tier".to_string(), "1".to_string()),
+        ("rss.feed_name".to_string(), "feed".to_string()),
+        ("tier".to_string(), "2".to_string()),
+    ];
+    let shared: SharedAttributes = list.clone().into();
+    let bytes = serde_json::to_vec(&list).unwrap();
+    assert_eq!(serde_json::to_vec(&shared).unwrap(), bytes);
+    let read: SharedAttributes = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(*read, *list);
+    let empty: SharedAttributes = Default::default();
+    assert_eq!(serde_json::to_vec(&empty).unwrap(), b"[]");
+}
+
+// An edit gives its holder a new list and leaves every other holder's as it
+// was.
+#[test]
+fn an_edit_builds_a_new_list_and_leaves_the_old_one() {
+    let mut held: SharedAttributes = vec![("tier".to_string(), "1".to_string())].into();
+    let other = held.clone();
+    assert!(std::sync::Arc::ptr_eq(&held, &other));
+    let length = edit_shared(&mut held, |list| {
+        list.push(("drone".to_string(), "x".to_string()));
+        list.len()
+    });
+    assert_eq!(length, 2);
+    assert!(!std::sync::Arc::ptr_eq(&held, &other));
+    assert_eq!(*other, [("tier".to_string(), "1".to_string())]);
+    assert_eq!(
+        *held,
+        [
+            ("tier".to_string(), "1".to_string()),
+            ("drone".to_string(), "x".to_string()),
+        ]
+    );
+}
 
 #[test]
 fn appends_original_title_metadata_once() {

@@ -1230,7 +1230,11 @@ async fn name_older_history_releases(
     source_schema_version: i64,
 ) -> Result<(), StateError> {
     if source_schema_version < history_search_key_v88::SCHEMA_VERSION {
-        history_search_key_v88::fill_history_search_columns(conn).await?;
+        history_search_key_v88::fill_history_search_columns(
+            conn,
+            history_search_key_v88::HistoryAttributesAt::AttributeRows,
+        )
+        .await?;
     }
     // A bundle written before history was pruned by age restores history
     // that was never pruned, which keeps all of it as an upgrade does.
@@ -1296,7 +1300,11 @@ fn import_table_order(
     if older_source {
         return Ok(export
             .iter()
-            .filter(|table| expected.contains_key(*table))
+            .filter(|table| {
+                expected
+                    .get(*table)
+                    .is_some_and(|source| !left_for_older_shape(table, source))
+            })
             .cloned()
             .collect());
     }
@@ -1351,10 +1359,12 @@ async fn import_sqlite_table(
         .map(|column| column.name.clone())
         .collect::<BTreeSet<_>>();
     let history_nzbs = carries_history_nzbs(table, source);
+    let carried = carried_attribute_column(table, source);
     let unknown = source_columns
         .iter()
         .filter(|column| !target.contains(*column))
         .filter(|column| !(history_nzbs && column.as_str() == HISTORY_NZB_COLUMN))
+        .filter(|column| carried != Some(column.as_str()))
         .cloned()
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
@@ -1410,6 +1420,16 @@ async fn import_sqlite_table(
                 line_number + 1
             ))
         })?;
+        if let Some(column) = carried {
+            for (sql, args) in carried_attribute_statements(
+                table,
+                column,
+                &object,
+                crate::persistence::sql_runtime::SqlEngine::Sqlite,
+            )? {
+                SqlConn::Sqlite(&mut *conn).execute(&sql, &args).await?;
+            }
+        }
         if let Some(nzb) = history_nzbs.then(|| history_nzb(&object)).flatten() {
             let query = sqlx::query("INSERT INTO job_nzbs (job_id, nzb_zstd) VALUES (?, ?)");
             let query = bind_sqlite_value(query, object.get("job_id").unwrap_or(&JsonValue::Null))?;
@@ -1445,6 +1465,168 @@ fn history_nzb(object: &serde_json::Map<String, JsonValue>) -> Option<&JsonValue
         .filter(|value| !value.is_null())
 }
 
+// A bundle written before a job's, a feed's, a rule's or a duplicate
+// candidate's attributes had rows
+// of their own carries them as a JSON list on the owner's row: the column
+// of `table` that holds it, when the bundle's rows have it. Each row's list
+// is restored to the rows the migrations that moved them write.
+fn carried_attribute_column(table: &str, source: &TablePartMetadata) -> Option<&'static str> {
+    let column = match table {
+        "active_jobs" | "torrents" | "job_history" | "rss_rules" => "metadata",
+        "rss_feeds" => "default_metadata",
+        "semantic_duplicate_candidates" => "source_metadata_json",
+        _ => return None,
+    };
+    source
+        .columns
+        .iter()
+        .any(|name| name == column)
+        .then_some(column)
+}
+
+// A bundle written before migration 159 holds the public pairs of each
+// finished job, once each, in a table of another shape; the history rows'
+// own lists give every pair, so that table is not restored.
+fn left_for_older_shape(table: &str, source: &TablePartMetadata) -> bool {
+    table == "job_history_attributes" && !source.columns.iter().any(|name| name == "position")
+}
+
+// The statements that write the attribute rows of `object`, a row of
+// `table` read from a bundle, from its list in `column`, as the migrations
+// carry one: its readable pairs, and text that is not a list as none.
+fn carried_attribute_statements(
+    table: &str,
+    column: &str,
+    object: &JsonMap<String, JsonValue>,
+    engine: crate::persistence::sql_runtime::SqlEngine,
+) -> Result<Vec<(String, Vec<crate::persistence::sql_runtime::SqlArg>)>, StateError> {
+    use crate::persistence::sql_runtime::{SqlArg, max_rows_for_engine};
+    let Some(JsonValue::String(text)) = object.get(column) else {
+        return Ok(Vec::new());
+    };
+    let owner_column = match table {
+        "rss_feeds" | "rss_rules" => "id",
+        _ => "job_id",
+    };
+    let owner = object
+        .get(owner_column)
+        .and_then(JsonValue::as_i64)
+        .ok_or_else(|| StateError::Database(format!("backup row {table} has no {owner_column}")))?;
+    let Some(list) =
+        weaver_server_migrations::schema_migrations::attribute_lists::readable_pairs(text)
+    else {
+        tracing::warn!(
+            table,
+            owner,
+            "a restored row's attributes do not read; it keeps none"
+        );
+        return Ok(Vec::new());
+    };
+    // Each target's rows, as the values each row binds.
+    let mut targets: Vec<(&str, &str, Vec<Vec<SqlArg>>)> = Vec::new();
+    match table {
+        "active_jobs" | "torrents" => {
+            let (rows, names) = weaver_server_jobs::jobs::attribute_store::stored_rows(&list);
+            targets.push((
+                "job_attributes",
+                "job_id, position, key, value",
+                rows.into_iter()
+                    .map(|(position, key, value)| {
+                        vec![
+                            SqlArg::I64(owner),
+                            SqlArg::I64(position),
+                            SqlArg::Text(key.to_string()),
+                            SqlArg::Text(value.to_string()),
+                        ]
+                    })
+                    .collect(),
+            ));
+            targets.push((
+                "job_full_file_names",
+                "job_id, position, name, full_name",
+                names
+                    .into_iter()
+                    .enumerate()
+                    .map(|(position, entry)| {
+                        vec![
+                            SqlArg::I64(owner),
+                            SqlArg::I64(position as i64),
+                            SqlArg::Text(entry.name),
+                            SqlArg::Text(entry.full_name),
+                        ]
+                    })
+                    .collect(),
+            ));
+        }
+        "job_history" => {
+            let completed_at = object
+                .get("completed_at")
+                .and_then(JsonValue::as_i64)
+                .unwrap_or(0);
+            targets.push((
+                "job_history_attributes",
+                "job_id, position, key, value, public, completed_at",
+                list.iter()
+                    .enumerate()
+                    .map(|(position, (key, value))| {
+                        vec![
+                            SqlArg::I64(owner),
+                            SqlArg::I64(position as i64),
+                            SqlArg::Text(key.clone()),
+                            SqlArg::Text(value.clone()),
+                            SqlArg::I64(i64::from(
+                                crate::history::is_public_history_attribute_key(key),
+                            )),
+                            SqlArg::I64(completed_at),
+                        ]
+                    })
+                    .collect(),
+            ));
+        }
+        "rss_feeds" | "rss_rules" | "semantic_duplicate_candidates" => {
+            let (target, columns) = match table {
+                "rss_feeds" => ("rss_feed_attributes", "feed_id, position, key, value"),
+                "rss_rules" => ("rss_rule_attributes", "rule_id, position, key, value"),
+                _ => (
+                    "semantic_duplicate_candidate_attributes",
+                    "job_id, position, key, value",
+                ),
+            };
+            targets.push((
+                target,
+                columns,
+                list.iter()
+                    .enumerate()
+                    .map(|(position, (key, value))| {
+                        vec![
+                            SqlArg::I64(owner),
+                            SqlArg::I64(position as i64),
+                            SqlArg::Text(key.clone()),
+                            SqlArg::Text(value.clone()),
+                        ]
+                    })
+                    .collect(),
+            ));
+        }
+        _ => {}
+    }
+    let mut statements = Vec::new();
+    for (target, columns, rows) in targets {
+        let Some(width) = rows.first().map(Vec::len) else {
+            continue;
+        };
+        let row = format!("({})", vec!["{}"; width].join(", "));
+        for chunk in rows.chunks(max_rows_for_engine(engine, width)) {
+            let values = vec![row.as_str(); chunk.len()].join(", ");
+            statements.push((
+                format!("INSERT INTO {target} ({columns}) VALUES {values}"),
+                chunk.iter().flatten().cloned().collect(),
+            ));
+        }
+    }
+    Ok(statements)
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "writer gate: Postgres, no writer gate"
@@ -1464,10 +1646,12 @@ async fn import_postgres_table(
         .map(|column| column.name.as_str())
         .collect::<BTreeSet<_>>();
     let history_nzbs = carries_history_nzbs(table, source);
+    let carried = carried_attribute_column(table, source);
     let unknown = source_columns
         .iter()
         .filter(|column| !target_names.contains(column.as_str()))
         .filter(|column| !(history_nzbs && column.as_str() == HISTORY_NZB_COLUMN))
+        .filter(|column| carried != Some(column.as_str()))
         .cloned()
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
@@ -1532,6 +1716,16 @@ async fn import_postgres_table(
                 line_number + 1
             ))
         })?;
+        if let Some(column) = carried {
+            for (sql, args) in carried_attribute_statements(
+                table,
+                column,
+                &object,
+                crate::persistence::sql_runtime::SqlEngine::Postgres,
+            )? {
+                SqlConn::Postgres(tx).execute(&sql, &args).await?;
+            }
+        }
         if let Some(nzb) = history_nzbs.then(|| history_nzb(&object)).flatten() {
             let query =
                 sqlx::query("INSERT INTO job_nzbs (job_id, nzb_zstd) VALUES ($1::bigint, $2)");
@@ -2273,6 +2467,8 @@ mod logical_reader_tests {
             revision: 0,
             natpmp: false,
             forwarded_port: None,
+            i2p: None,
+            i2p_mode: Default::default(),
             secrets: ProxySecrets {
                 private_key: Some(key(1)),
                 ..Default::default()
@@ -3090,7 +3286,7 @@ mod logical_reader_tests {
                 nzb_path: None,
                 created_at: 1,
                 completed_at: 2,
-                metadata: None,
+                metadata: Default::default(),
                 server_attribution: None,
                 archived_at: None,
                 protocol: crate::jobs::Protocol::Nzb,

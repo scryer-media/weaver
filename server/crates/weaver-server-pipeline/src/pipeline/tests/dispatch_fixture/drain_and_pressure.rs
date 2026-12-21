@@ -120,6 +120,7 @@ impl DispatchFixture {
                 retry_count: 0,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,
                 release_connection_slot: false,
+                place: None,
             })
             .await;
     }
@@ -167,6 +168,7 @@ impl DispatchFixture {
                         yenc_name: "owned.bin".to_string(),
                         checkpoint_plan: weaver_yenc::CheckpointPlan::None,
                         segments: Vec::new(),
+                        hashed: Default::default(),
                     })),
                     attempts: vec![],
                     lane_observation: None,
@@ -175,6 +177,7 @@ impl DispatchFixture {
                     retry_count: 0,
                     exclude_servers: weaver_nntp::ServerSet::from([]),
                     release_connection_slot: false,
+                    place: None,
                 }],
                 unrequested_works: vec![],
                 stats: weaver_nntp::blocking::BlockingLaneStats::default(),

@@ -86,6 +86,7 @@ fn client_with_a_behind(route: Arc<GatedTunnel>, port: u16) -> Arc<weaver_nntp::
             egress_controls: Arc::new(weaver_nntp::transfer::ServerTransferRegistry::new()),
             runtime: direct.runtime.clone(),
             server: 1,
+            direction: Default::default(),
         }),
         ..Default::default()
     };
@@ -248,7 +249,7 @@ async fn a_lane_refused_for_a_full_tunnel_presses_until_its_next_dial_resolves()
             Some(request) = lane.refills.recv() => {
                 let _ = request.response_tx.send(DownloadLaneRefillResponse {
                     lease: None,
-                    park_reason: LaneParkReason::NoWork,
+                    park_reason: LaneParkReason::NoWork, idle_since: None,
                 });
             }
             Some(_) = lane.parks.recv() => break,

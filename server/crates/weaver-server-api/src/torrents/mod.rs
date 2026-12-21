@@ -36,6 +36,7 @@ fn shown_of(field: &Lookahead<'_>) -> Shown {
         files: false,
         trackers: field.field("trackers").exists(),
         tags: field.field("tags").exists(),
+        attributes: false,
     }
 }
 
@@ -59,6 +60,81 @@ pub struct QueueTorrentRows(Option<Arc<SharedRows>>);
 struct SharedRows {
     ids: Vec<JobId>,
     rows: OnceLock<HashMap<JobId, Arc<TorrentRow>>>,
+    magnets: MagnetShare,
+}
+
+/// The magnet links and web seeds a list of torrents shares: each read in
+/// one load for every torrent of the list, and only when one of them asks
+/// for its `magnetLink` or its `webSeeds`. A torrent read alone has none,
+/// and loads its own.
+#[derive(Clone, Default)]
+pub struct MagnetShare(Option<Arc<SharedMagnets>>);
+
+struct SharedMagnets {
+    ids: Vec<JobId>,
+    links: tokio::sync::OnceCell<HashMap<JobId, String>>,
+    web_seeds: tokio::sync::OnceCell<HashMap<JobId, Vec<String>>>,
+}
+
+impl std::fmt::Debug for MagnetShare {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("MagnetShare")
+    }
+}
+
+impl MagnetShare {
+    /// One share of the links of `ids`.
+    pub(crate) fn of(ids: Vec<JobId>) -> Self {
+        Self(Some(Arc::new(SharedMagnets {
+            ids,
+            links: tokio::sync::OnceCell::new(),
+            web_seeds: tokio::sync::OnceCell::new(),
+        })))
+    }
+
+    /// `items`, each holding one share of the links of them all.
+    fn share(items: &mut [TorrentGql]) {
+        let shared = Self::of(items.iter().map(|item| JobId(item.id)).collect());
+        for item in items {
+            item.magnets = shared.clone();
+        }
+    }
+
+    /// The magnet link of the torrent `id` as the caller may read it: from
+    /// the share's one load when there is a share, else from a load of its
+    /// own.
+    pub(crate) async fn link(&self, ctx: &Context<'_>, id: u64) -> Result<String> {
+        let scope = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
+        let service = service(ctx)?;
+        let job_id = JobId(id);
+        let found = match &self.0 {
+            Some(shared) => shared
+                .links
+                .get_or_init(|| service.magnet_links(&shared.ids, scope))
+                .await
+                .get(&job_id)
+                .cloned(),
+            None => service.magnet_links(&[job_id], scope).await.remove(&job_id),
+        };
+        found.ok_or_else(|| not_found(format!("torrent {id} left before its link was read")))
+    }
+
+    /// The web seeds of the torrent `id`, whole: from the share's one load
+    /// when there is a share, else from a load of its own.
+    pub(crate) async fn web_seeds(&self, ctx: &Context<'_>, id: u64) -> Result<Vec<String>> {
+        let service = service(ctx)?;
+        let job_id = JobId(id);
+        let found = match &self.0 {
+            Some(shared) => shared
+                .web_seeds
+                .get_or_init(|| service.web_seeds_of(&shared.ids))
+                .await
+                .get(&job_id)
+                .cloned(),
+            None => service.web_seeds_of(&[job_id]).await.remove(&job_id),
+        };
+        found.ok_or_else(|| not_found(format!("torrent {id} left before its web seeds were read")))
+    }
 }
 
 impl std::fmt::Debug for QueueTorrentRows {
@@ -86,6 +162,7 @@ impl QueueTorrentRows {
             return;
         }
         let shared = Self(Some(Arc::new(SharedRows {
+            magnets: MagnetShare::of(ids.clone()),
             ids,
             rows: OnceLock::new(),
         })));
@@ -109,6 +186,10 @@ pub(crate) fn queue_torrent(
     };
     let snapshot = service.snapshot();
     let job_id = JobId(id);
+    let magnets = rows
+        .0
+        .as_ref()
+        .map_or_default(|shared| shared.magnets.clone());
     let row = match &rows.0 {
         Some(shared) => shared
             .rows
@@ -123,7 +204,10 @@ pub(crate) fn queue_torrent(
             .cloned(),
         None => snapshot.rows_of([&job_id]).into_iter().next(),
     };
-    Ok(row.map(|row| TorrentGql::of(row.view.clone(), row.totals.one_file)))
+    Ok(row.map(|row| TorrentGql {
+        magnets,
+        ..TorrentGql::of(row.view.clone(), row.totals.one_file)
+    }))
 }
 
 // The torrent `id` a mutation changed, as `field` selects it.

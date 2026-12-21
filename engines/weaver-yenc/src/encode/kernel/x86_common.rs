@@ -134,7 +134,7 @@ pub(super) fn locate_one(m: u64, r: usize) -> (usize, usize) {
 
 // Output-space '=' positions of a 32-byte block escaped by `m`.
 #[inline(always)]
-fn out_eq32(m: u64) -> u64 {
+pub(super) fn out_eq32(m: u64) -> u64 {
     let mut eq = 0u64;
     let mut off = 0usize;
     let mut g = 0;
@@ -865,9 +865,9 @@ pub(super) unsafe fn main_loop<B: Dense>(
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(all(test, any(target_arch = "x86", target_arch = "x86_64")))]
 mod dense_tests {
-    use std::arch::x86_64::*;
+    use super::super::x86_arch::*;
 
     use super::super::ssse3::{dense_eq32, dense32};
     use super::out_eq32;

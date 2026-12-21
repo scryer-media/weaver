@@ -167,10 +167,10 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
                 Box::pin(async move {
                     let lookup = match tx {
                         SqlTx::Postgres(_) => {
-                            "SELECT name, metadata FROM job_history WHERE job_id = {} FOR UPDATE"
+                            "SELECT name, completed_at FROM job_history WHERE job_id = {} FOR UPDATE"
                         }
                         SqlTx::Sqlite(_) => {
-                            "SELECT name, metadata FROM job_history WHERE job_id = {}"
+                            "SELECT name, completed_at FROM job_history WHERE job_id = {}"
                         }
                     };
                     let row = tx.fetch_optional(lookup, &[SqlArg::I64(job_id)]).await?;
@@ -181,14 +181,22 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
                         || !update.metadata_edits.is_empty()
                         || update.name.is_some()
                     {
-                        let mut metadata = super::attributes::parse_history_metadata(
-                            row.opt_text("metadata")?.as_deref(),
+                        use weaver_server_db::persistence::attribute_rows::{
+                            AttributeReader, JOB_HISTORY_ATTRIBUTES, list_of,
+                        };
+                        let stored = list_of(
+                            JOB_HISTORY_ATTRIBUTES
+                                .load_one(AttributeReader::Tx(&mut *tx), job_id)
+                                .await?,
                         );
+                        let mut metadata = stored.clone();
                         update.apply_to_metadata(&mut metadata);
+                        super::attributes::check_attribute_edit(&stored, &metadata)
+                            .map_err(|limit| StateError::Refused(limit.into()))?;
                         if let Some(name) = &update.name {
                             weaver_server_base::ingest::metadata::set_renamed_title(&mut metadata, name);
                         }
-                        Some(weaver_server_jobs::jobs::metadata_json::metadata_json(&metadata)?)
+                        Some(metadata)
                     } else {
                         None
                     };
@@ -214,19 +222,24 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
                     }
                     if let Some(metadata) = metadata {
                         // The full release name and search key follow the
-                        // row's name and metadata, and a rename always
-                        // rewrites the metadata.
+                        // row's name and attributes, and a rename always
+                        // rewrites the attributes. The attribute rows the
+                        // History filters read are the list itself.
                         let name = match &update_name {
                             Some(name) => name.clone(),
                             None => row.text("name")?,
                         };
                         let (release_name, search_key) =
-                            super::attributes::history_search_columns(&name, metadata.as_deref());
+                            super::attributes::history_search_columns(&name, &metadata);
+                        super::persistence::write_history_attributes_tx(
+                            tx,
+                            &[(job_id as u64, row.i64("completed_at")?, &metadata)],
+                        )
+                        .await?;
                         tx.execute(
-                            "UPDATE job_history SET metadata = {}, release_name = {}, search_key = {}
+                            "UPDATE job_history SET release_name = {}, search_key = {}
                               WHERE job_id = {}",
                             &[
-                                SqlArg::OptText(metadata),
                                 SqlArg::Text(release_name),
                                 SqlArg::Text(search_key),
                                 SqlArg::I64(job_id),

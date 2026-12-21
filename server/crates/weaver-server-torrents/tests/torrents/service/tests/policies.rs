@@ -178,9 +178,10 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
                 client: None,
                 torrent_route: false,
                 dht: Some(false),
+                webrtc: None,
                 pex: Some(false),
                 lsd: Some(false),
-                encryption: Some(TorrentEncryption::Prefer),
+                encryption: Some(TorrentEncryption::Preferred),
                 upload_cap: Leaf::Off,
                 forced: true,
                 ssl: None,
@@ -239,6 +240,7 @@ async fn a_tracker_rules_privacy_terms_reach_its_torrents() {
         .update_tracker_rule(
             &TrackerRule {
                 dht: None,
+                webrtc: None,
                 pex: None,
                 lsd: None,
                 encryption: Some(TorrentEncryption::Require),
@@ -305,6 +307,7 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
                 name: "*.example-tracker.test".into(),
                 host_patterns: vec!["*.example-tracker.test".into()],
                 dht: Some(false),
+                webrtc: None,
                 pex: Some(false),
                 lsd: None,
                 ..TrackerRule::default()
@@ -340,6 +343,7 @@ async fn a_tracker_rules_dht_pex_and_lsd_each_reach_its_torrents() {
         .update_tracker_rule(
             &TrackerRule {
                 dht: None,
+                webrtc: None,
                 pex: Some(true),
                 lsd: Some(false),
                 ..rule
@@ -382,6 +386,7 @@ async fn a_global_peer_source_switch_holds_over_every_tracker_rule() {
                 name: "*.example-tracker.test".into(),
                 host_patterns: vec!["*.example-tracker.test".into()],
                 dht: Some(true),
+                webrtc: None,
                 pex: None,
                 lsd: Some(false),
                 ..TrackerRule::default()
@@ -1228,6 +1233,9 @@ async fn a_file_wanted_again_while_the_load_runs_reopens_the_torrent_last() {
     rig.service.stop().await;
 
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    // The test's own ticks are the only ones: the background tick the
+    // load's end starts waits until the test ends.
+    let _ticks = again.hold_tick().await;
     again.hold_load(true);
     again.start_seated().await.unwrap();
     again
@@ -1570,10 +1578,20 @@ async fn a_completion_whose_write_failed_keeps_its_count_through_its_checkpoint(
     rig.db.enable_queue_scripts_for_test(rig.dir.path());
     rig.service.open().await.unwrap();
     let (job_id, bytes) = two_with_one_aside(&rig).await;
-    super::super::COMPLETION_FAILS.store(true, Release);
+    rig.service
+        .inner
+        .holds
+        .seams
+        .completion_fails
+        .store(true, Release);
     first_file_had(&rig, job_id, &bytes, |stored| stored.download_ends == 1).await;
     assert!(
-        !super::super::COMPLETION_FAILS.swap(false, AcqRel),
+        !rig.service
+            .inner
+            .holds
+            .seams
+            .completion_fails
+            .swap(false, AcqRel),
         "the completion's own write was refused"
     );
     // Its time is not written again: a reopen's write may have gone since.
@@ -1666,4 +1684,113 @@ async fn a_seed_mode_torrent_runs_no_end_at_its_first_finish_and_one_at_its_reop
         2
     );
     rig.service.stop().await;
+}
+
+// Super-seeding set on a seed is stored, reaches its session at once, comes
+// back with it after a restart, and is turned off in a batch as alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn super_seeding_reaches_a_seeds_session_and_outlives_a_restart() {
+    let (metainfo, data) = placed_torrent();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let save = rig.dir.path().join("seeded");
+    std::fs::create_dir_all(save.join("placed")).unwrap();
+    std::fs::write(save.join("placed/a.bin"), &data).unwrap();
+    let (job_id, view) = seeding_placed(
+        &rig,
+        metainfo,
+        Placement {
+            save_path: Some(save.to_string_lossy().into_owned()),
+            ..Placement::default()
+        },
+    )
+    .await;
+    assert!(!view.super_seeding);
+    let handle = handle_of(&rig.service, job_id).await;
+    assert!(!handle.super_seeding());
+
+    rig.service.set_super_seeding(job_id, true).await.unwrap();
+    assert!(handle.super_seeding());
+    assert!(rig.db.get_torrent(job_id).unwrap().unwrap().super_seeding);
+    assert!(rig.service.torrent(job_id).await.unwrap().super_seeding);
+    let other = JobId(job_id.0 + 1);
+    assert_eq!(
+        rig.service.set_super_seeding(other, true).await,
+        Err(ActionError::NotFound(other))
+    );
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&again).await;
+    let handle = handle_of(&again, job_id).await;
+    handle.wait_until_initialized().await.unwrap();
+    assert!(handle.super_seeding());
+    // A seed's check keeps it, and a pass leaves it as it is.
+    again.tick().await;
+    again.restored().await;
+    assert!(rig.db.get_torrent(job_id).unwrap().unwrap().super_seeding);
+    assert!(again.torrent(job_id).await.unwrap().super_seeding);
+
+    let outcome = again
+        .set_many(vec![(job_id, TorrentSetting::SuperSeeding(false))])
+        .await;
+    assert_eq!(outcome.get(&job_id), Some(&Ok(())));
+    assert!(!handle.super_seeding());
+    assert!(!rig.db.get_torrent(job_id).unwrap().unwrap().super_seeding);
+    assert!(!again.torrent(job_id).await.unwrap().super_seeding);
+    again.stop().await;
+}
+
+// Set on a torrent short of a seed, super-seeding waits; the check at its
+// next start ends short of a seed and turns it off, and the next pass
+// keeps it off (libtorrent `torrent::files_checked`).
+#[tokio::test(start_paused = true)]
+async fn a_check_short_of_a_seed_turns_super_seeding_off_for_good() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let bytes = metainfo("lone", &[("lone/a.bin", &[1; 3000])], 1024, false);
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    let handle = handle_of(&rig.service, job_id).await;
+    handle.wait_until_initialized().await.unwrap();
+    rig.service.set_super_seeding(job_id, true).await.unwrap();
+    assert!(handle.super_seeding());
+    assert!(rig.db.get_torrent(job_id).unwrap().unwrap().super_seeding);
+    rig.service.stop().await;
+
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    let jobs = queue();
+    again.publish_to(jobs.clone());
+    reopen(&again).await;
+    let handle = handle_of(&again, job_id).await;
+    handle.wait_until_initialized().await.unwrap();
+    assert!(!handle.super_seeding());
+    again.tick().await;
+    again.restored().await;
+    assert!(!rig.db.get_torrent(job_id).unwrap().unwrap().super_seeding);
+    assert!(!again.torrent(job_id).await.unwrap().super_seeding);
+
+    // Record and session agree: the next pass writes nothing and publishes
+    // nothing.
+    let mut changes = jobs.state().subscribe_job_changes();
+    changes.borrow_and_update();
+    let revision = again.snapshot().revision();
+    let counts = *again.inner.pass_counts.borrow();
+    let taken = rig.db.writes_taken();
+    again.tick().await;
+    again.restored().await;
+    let after = *again.inner.pass_counts.borrow();
+    assert_eq!(
+        (after.passes - counts.passes, after.writes - counts.writes),
+        (1, 0)
+    );
+    assert_eq!(rig.db.writes_taken(), taken);
+    assert_eq!(again.snapshot().revision(), revision);
+    assert!(!changes.has_changed().unwrap());
+    again.stop().await;
 }

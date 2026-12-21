@@ -145,6 +145,7 @@ fn config(modes: &[Mode], budget: Duration) -> (ServerConfig, Arc<AtomicUsize>) 
         )),
         runtime: tokio::runtime::Handle::current(),
         server: 0,
+        direction: Default::default(),
     });
     let config = ServerConfig {
         host: "nntp-review.invalid".into(),

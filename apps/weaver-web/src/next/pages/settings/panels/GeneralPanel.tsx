@@ -19,6 +19,7 @@ import {
   useLanguageSettings,
   useTranslate,
 } from "@/lib/context/translate-context";
+import { desktopApp, makeDesktopDefault } from "@/lib/desktop-bridge";
 import { AVAILABLE_LANGUAGES } from "@/lib/i18n";
 import {
   DEFAULT_DUPLICATE_POLICY,
@@ -28,6 +29,7 @@ import {
   type DuplicatePolicy,
 } from "@/next/features/duplicates/duplicate-policy";
 import { useUpdateCheck } from "@/next/features/updates/use-update-check";
+import { useTorrentAddsOffered } from "@/next/data/use-torrents-shown";
 import { Leaf, Rocket, Scale } from "lucide-react";
 import {
   initialProfile,
@@ -220,6 +222,7 @@ const DUPLICATE_FIELDS: {
 
 export function GeneralPanel() {
   const t = useTranslate();
+  const torrentsOn = useTorrentAddsOffered();
   const { uiLanguage, setLanguagePreference } = useLanguageSettings();
   const [{ data, fetching }] = useQuery<{ settings: GeneralSettings }>({
     query: SETTINGS_QUERY,
@@ -501,6 +504,30 @@ export function GeneralPanel() {
         onChange: setLanguagePreference,
       },
     },
+    ...(desktopApp() === null
+      ? []
+      : [
+          {
+            id: "defaultApp",
+            label: t(
+              torrentsOn
+                ? "next.general.defaultAppTorrents"
+                : "next.general.defaultApp",
+            ),
+            keywords: "default app open nzb torrent magnet file association",
+            control: {
+              kind: "custom" as const,
+              control: (
+                <SecondaryButton
+                  testId={settingsIds.makeDefaultApp}
+                  onClick={() => makeDesktopDefault(torrentsOn)}
+                >
+                  {t("next.general.makeDefault")}
+                </SecondaryButton>
+              ),
+            },
+          },
+        ]),
   ];
 
   const blocks: (SettingsBlock | null)[] = [
@@ -785,6 +812,7 @@ export function GeneralPanel() {
           kind: "section",
           id: "duplicates",
           title: t("next.general.duplicates"),
+          noteIsHelp: true,
           note: t("next.general.duplicatesNote"),
           fields: DUPLICATE_FIELDS.map(({ key, label, help }) => ({
             id: key,
@@ -892,7 +920,7 @@ function PerformanceProfile({
       {saved.selected === null ? (
         <p
           data-testid={settingsIds.profileUnconfirmed}
-          className="text-[11.5px] text-wv-dim"
+          className="text-[11.5px] text-wv-dim wv-touch:hidden"
         >
           {t("next.performance.notConfirmed")}
         </p>
@@ -914,13 +942,13 @@ function UpdateCheck() {
   const t = useTranslate();
   const { busy, summary, failed, check } = useUpdateCheck();
   return (
-    <div className="flex min-w-0 max-w-full flex-col items-end gap-2">
+    <div className="flex min-w-0 max-w-full flex-col items-end gap-2 wv-touch:items-start">
       <SecondaryButton icon="refresh" disabled={busy} onClick={check}>
         {t("next.general.checkNow")}
       </SecondaryButton>
       <span
         role="status"
-        className={`max-w-full text-right text-[12.5px] whitespace-normal [overflow-wrap:anywhere] ${failed ? "text-wv-error" : "text-wv-dim"}`}
+        className={`max-w-full text-right text-[12.5px] wv-touch:text-left whitespace-normal [overflow-wrap:anywhere] ${failed ? "text-wv-error" : "text-wv-dim"}`}
       >
         {summary}
       </span>

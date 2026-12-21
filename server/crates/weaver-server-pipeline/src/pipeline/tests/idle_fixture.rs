@@ -28,6 +28,7 @@ pub async fn idle_pipeline(
         upload_cap: None,
         seeding: None,
         torrent: Default::default(),
+        posting: Default::default(),
         data_dir: data_dir.display().to_string(),
         hardware_profile: None,
         intermediate_dir: Some(intermediate_dir.display().to_string()),
@@ -158,6 +159,7 @@ fn queued_work(job_id: JobId) -> DownloadWork {
         completion_critical: false,
         exclude_servers: weaver_nntp::ServerSet::EMPTY,
         avoid_server: None,
+        place: None,
     }
 }
 

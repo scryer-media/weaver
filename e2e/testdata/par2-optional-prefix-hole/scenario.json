@@ -22,6 +22,6 @@
     "RepairFailed"
   ],
   "expectedOutputBLAKE3": {
-    "E2E Test PAR2 Optional Prefix Hole.mkv": "8139650c53be5684ab9cf20e34996fcfb510f118ee652ad7b949c32e8cb8b08a"
+    "test-media.mkv": "8139650c53be5684ab9cf20e34996fcfb510f118ee652ad7b949c32e8cb8b08a"
   }
 }

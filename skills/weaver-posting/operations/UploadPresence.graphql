@@ -1,0 +1,14 @@
+# Whether the server has uploads and posting is on, and which upload jobs exist or run.
+# Scope: READ.
+# Variables: none.
+query UploadPresence {
+  uploadPresence {
+    available
+    enabled
+    jobs
+    running
+    torrentJobs
+    torrentRunning
+    revision
+  }
+}

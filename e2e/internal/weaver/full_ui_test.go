@@ -307,32 +307,106 @@ func TestFullSuitePreparesOneSharedWeaverImage(t *testing.T) {
 		{Command: "test-all"},
 	}
 	calls := 0
-	await := prepareFullSuiteWeaverImageWith(phases, func() error {
+	images := startFullRunImages(phases, func() error {
 		calls++
 		return nil
-	})
-	if await == nil {
+	}, nil)
+	if images == nil {
 		t.Fatal("container-backed phases did not start shared image preparation")
 	}
-	if err := await(); err != nil {
-		t.Fatalf("first image waiter: %v", err)
-	}
-	if err := await(); err != nil {
-		t.Fatalf("second image waiter: %v", err)
+	for _, phase := range phases {
+		if err := images.await(phase); err != nil {
+			t.Fatalf("%s image waiter: %v", phase.Command, err)
+		}
 	}
 	if calls != 1 {
 		t.Fatalf("prepared local Weaver image %d times, want 1", calls)
 	}
 
 	calls = 0
-	if await := prepareFullSuiteWeaverImageWith(
+	if images := startFullRunImages(
 		[]*fullPhaseContext{{Command: "test-all"}},
 		func() error { calls++; return nil },
-	); await != nil {
+		nil,
+	); images != nil {
 		t.Fatal("native-only phase selection unexpectedly prepared a Docker image")
 	}
 	if calls != 0 {
 		t.Fatalf("native-only phase selection prepared local Weaver image %d times", calls)
+	}
+	// Nothing to prepare: no phase waits.
+	var none *fullRunImages
+	if err := none.await(&fullPhaseContext{Command: "test-all"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every phase, whether it uses the images or not, waits until the shared
+// preparation has ended before it starts its stack.
+func TestEveryFullPhaseWaitsForTheSharedImages(t *testing.T) {
+	phases := []*fullPhaseContext{{Command: "release-gate"}, {Command: "test-all"}, {Command: "filesystem"}}
+	release := make(chan struct{})
+	images := startFullRunImages(phases, func() error {
+		<-release
+		return nil
+	}, nil)
+	waited := make(chan *fullPhaseContext, len(phases))
+	for _, phase := range phases {
+		go func() {
+			if err := images.await(phase); err != nil {
+				t.Errorf("%s: %v", phase.Command, err)
+			}
+			waited <- phase
+		}()
+	}
+	select {
+	case phase := <-waited:
+		t.Fatalf("%s went on while the images were still being prepared", phase.Command)
+	default:
+	}
+	close(release)
+	for range phases {
+		<-waited
+	}
+}
+
+// A failed preparation fails only the phases that use what failed; the
+// others run.
+func TestFailedImagePreparationFailsOnlyThePhasesThatUseIt(t *testing.T) {
+	weaverPhase := &fullPhaseContext{Command: "container-restart"}
+	rigPhase := &fullPhaseContext{Command: "release-gate", Args: []string{"tracker-unit3d"}}
+	plainGate := &fullPhaseContext{Command: "release-gate", Args: []string{"torrents"}}
+	native := &fullPhaseContext{Command: "test-all"}
+	phases := []*fullPhaseContext{weaverPhase, rigPhase, plainGate, native}
+
+	images := startFullRunImages(phases, func() error { return errors.New("buildkit failed") }, func() error { return nil })
+	for _, phase := range []*fullPhaseContext{weaverPhase, rigPhase, plainGate} {
+		if err := images.await(phase); err == nil || !strings.Contains(err.Error(), "prepare local Weaver image: buildkit failed") {
+			t.Fatalf("%v: %v", phase.Args, err)
+		}
+	}
+	if err := images.await(native); err != nil {
+		t.Fatalf("a native phase failed with the image: %v", err)
+	}
+
+	images = startFullRunImages(phases, func() error { return nil }, func() error { return errors.New("no clone") })
+	if err := images.await(rigPhase); err == nil || !strings.Contains(err.Error(), "prepare tracker rig images: no clone") {
+		t.Fatalf("rig phase: %v", err)
+	}
+	for _, phase := range []*fullPhaseContext{weaverPhase, plainGate, native} {
+		if err := images.await(phase); err != nil {
+			t.Fatalf("%s %v failed with the rig images: %v", phase.Command, phase.Args, err)
+		}
+	}
+
+	// Rig images alone, with no phase needing the Weaver image, still gate.
+	built := false
+	images = startFullRunImages([]*fullPhaseContext{native}, func() error { t.Fatal("prepared the Weaver image"); return nil }, func() error { built = true; return nil })
+	if images == nil {
+		t.Fatal("rig images to build started no preparation")
+	}
+	if err := images.await(native); err != nil || !built {
+		t.Fatalf("await %v, built %v", err, built)
 	}
 }
 
@@ -419,6 +493,7 @@ func TestFullPhaseContextsIncludeContainerAndManagedRestarts(t *testing.T) {
 		{name: "Functional Postgres", command: "test-all", datastore: "postgres"},
 		{name: "Restart Postgres", command: "restart-all", datastore: "postgres"},
 		{name: "Restart SQLite", command: "restart-all", datastore: "sqlite"},
+		{name: "Posting Gate", command: "posting", datastore: "sqlite", skipSeed: true},
 		{name: "Filesystem Gate", command: "filesystem", datastore: "sqlite", skipSeed: true},
 		{name: "TCP Chaos", command: "tcp-chaos", datastore: "sqlite"},
 		{name: "NNTP Chaos", command: "chaos-test", datastore: "sqlite"},
@@ -427,6 +502,12 @@ func TestFullPhaseContextsIncludeContainerAndManagedRestarts(t *testing.T) {
 		{name: "TLS NNTP", command: "tls-test", datastore: "sqlite"},
 		{name: "Container Restart", command: "container-restart", datastore: "sqlite", skipSeed: true},
 		{name: "Product Behavior Gate", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "Torrents", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "UNIT3D Tracker", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "Public Swarm", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "I2P Swarm", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "WebTorrent", command: "release-gate", datastore: "sqlite", skipSeed: true},
+		{name: "Torrent Upload", command: "release-gate", datastore: "sqlite", skipSeed: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("expected %d phases, got %d: %#v", len(want), len(got), got)
@@ -1029,8 +1110,8 @@ func TestFullPhaseJobsCountsTheGateSlot(t *testing.T) {
 			if got := cap(slots.general); got != tt.wantGeneral {
 				t.Fatalf("general slots = %d, want %d", got, tt.wantGeneral)
 			}
-			if got := cap(slots.gate); got != 1 {
-				t.Fatalf("gate slots = %d, want 1", got)
+			if got, want := cap(slots.gate), 1; got != want {
+				t.Fatalf("gate slots = %d, want %d", got, want)
 			}
 		})
 	}
@@ -1067,6 +1148,17 @@ func TestFullPhaseSlotsRunTheGateBesideThreeSuites(t *testing.T) {
 	if got := len(slots.general); got != 3 {
 		t.Fatalf("general slots held = %d after the gate started, want 3", got)
 	}
+	// A torrent flow with a row of its own waits for a general slot like
+	// any other suite, not beside the gate.
+	for _, name := range fullOwnRowReleaseFlows {
+		flow := &fullPhaseContext{Name: name, Command: "release-gate", Args: []string{name}}
+		if slots.slotFor(flow) != slots.general {
+			t.Fatalf("torrent flow %s does not wait on the general slots", name)
+		}
+		if tryTake(flow) {
+			t.Fatalf("torrent flow %s started while three suites held the general slots", name)
+		}
+	}
 	if tryTake(gate) {
 		t.Fatal("the gate's slot admitted a second gate")
 	}
@@ -1084,6 +1176,7 @@ func TestFullPhasesStartFunctionalFirstThenSlowestFirst(t *testing.T) {
 		"Functional Postgres",
 		"Restart Postgres",
 		"Restart SQLite",
+		"Posting Gate",
 		"Filesystem Gate",
 		"TCP Chaos",
 		"NNTP Chaos",
@@ -1092,6 +1185,12 @@ func TestFullPhasesStartFunctionalFirstThenSlowestFirst(t *testing.T) {
 		"TLS NNTP",
 		"Container Restart",
 		"Product Behavior Gate",
+		"Torrents",
+		"UNIT3D Tracker",
+		"Public Swarm",
+		"I2P Swarm",
+		"WebTorrent",
+		"Torrent Upload",
 	}
 	got := make([]string, 0, len(fullPhaseDefinitions))
 	for _, def := range fullPhaseDefinitions {
@@ -1121,8 +1220,9 @@ func TestFullPhaseQueuesKeepTheListedOrderPerPool(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(queues[slots.gate]); !slices.Equal(got, []string{"Product Behavior Gate"}) {
-		t.Fatalf("gate queue = %q, want only the Product Behavior Gate", got)
+	gates := []string{"Product Behavior Gate", "Torrents", "UNIT3D Tracker", "Public Swarm", "I2P Swarm", "WebTorrent", "Torrent Upload"}
+	if got := names(queues[slots.gate]); !slices.Equal(got, gates) {
+		t.Fatalf("gate queue = %q, want the release gates %q", got, gates)
 	}
 	general := names(queues[slots.general])
 	var want []string
@@ -1136,13 +1236,37 @@ func TestFullPhaseQueuesKeepTheListedOrderPerPool(t *testing.T) {
 	}
 }
 
+// The torrent flows split out of the Product Behavior Gate run their
+// datastores at once, and the gate keeps the rest of the ten.
 func TestFullRunSetsTenReleaseFlowsUnlessTheOperatorSetsAWidth(t *testing.T) {
-	phase := &fullPhaseContext{Name: "Release Gate", Command: "release-gate", RunDir: t.TempDir()}
-
 	t.Setenv("E2E_WEAVER_RELEASE_GATE_JOBS", "")
-	if got, want := phase.env()["E2E_WEAVER_RELEASE_GATE_JOBS"], "10"; got != want {
-		t.Fatalf("release-gate jobs = %q, want %q", got, want)
+	want := map[string]string{
+		"Product Behavior Gate": "3",
+		"Torrents":              "2",
+		"UNIT3D Tracker":        "1",
+		"Public Swarm":          "1",
+		"I2P Swarm":             "1",
+		"WebTorrent":            "1",
+		"Torrent Upload":        "1",
 	}
+	total := 0
+	for _, def := range fullPhaseDefinitions {
+		if def.command != "release-gate" {
+			continue
+		}
+		phase := &fullPhaseContext{Name: def.name, Command: def.command, Args: def.args, RunDir: t.TempDir()}
+		got := phase.env()["E2E_WEAVER_RELEASE_GATE_JOBS"]
+		if got != want[def.name] {
+			t.Fatalf("%s release-gate jobs = %q, want %q", def.name, got, want[def.name])
+		}
+		jobs, _ := strconv.Atoi(got)
+		total += jobs
+	}
+	if total != fullRunReleaseGateJobs {
+		t.Fatalf("release-gate jobs total %d, want %d", total, fullRunReleaseGateJobs)
+	}
+
+	phase := &fullPhaseContext{Name: "Release Gate", Command: "release-gate", RunDir: t.TempDir()}
 
 	t.Setenv("E2E_WEAVER_RELEASE_GATE_JOBS", "12")
 	if got, ok := phase.env()["E2E_WEAVER_RELEASE_GATE_JOBS"]; ok {
@@ -1226,5 +1350,62 @@ func TestFullDashboardFrameCarriesNoScreenClear(t *testing.T) {
 	frame := dashboard.buildFrameLocked()
 	if strings.Contains(frame, "\x1b[J") || strings.Contains(frame, "\x1b[H") {
 		t.Fatalf("frame text carries a clear or cursor-home: %q", frame)
+	}
+}
+
+// Each torrent flow runs alone in a gate of its own, the Product Behavior
+// Gate runs the default set without them, ui-torrents included, and each
+// gate takes its subnets from its own second octet.
+func TestFullRunSplitsTheTorrentFlowsIntoGatesOfTheirOwn(t *testing.T) {
+	octets := map[string]bool{}
+	var product []weaverReleaseFlowSpec
+	for _, def := range fullPhaseDefinitions {
+		if def.command != "release-gate" {
+			continue
+		}
+		if len(def.args) != 1 {
+			t.Fatalf("%s args = %q, want one mode", def.name, def.args)
+		}
+		specs, err := resolveWeaverReleaseGateSpecs(def.args[0])
+		if err != nil {
+			t.Fatalf("%s: %v", def.name, err)
+		}
+		if def.name == "Product Behavior Gate" {
+			product = specs
+			continue
+		}
+		if len(specs) != 1 || !slices.Contains(fullOwnRowReleaseFlows, specs[0].Name) {
+			t.Fatalf("%s runs %d flows, want one torrent flow", def.name, len(specs))
+		}
+		octet := def.extraEnv[weaverReleaseNetworkOctetsEnv]
+		if octet == "" || octets[octet] {
+			t.Fatalf("%s subnet octet %q is missing or shared", def.name, octet)
+		}
+		octets[octet] = true
+	}
+	names := make([]string, 0, len(product))
+	for _, spec := range product {
+		names = append(names, spec.Name)
+	}
+	for _, name := range fullOwnRowReleaseFlows {
+		if slices.Contains(names, name) {
+			t.Fatalf("the Product Behavior Gate still runs %s", name)
+		}
+	}
+	if !slices.Contains(names, "ui-torrents") {
+		t.Fatalf("the Product Behavior Gate lost ui-torrents: %q", names)
+	}
+	if got, want := len(product)+len(fullOwnRowReleaseFlows), len(weaverReleaseDefaultSpecs(nil)); got != want {
+		t.Fatalf("split gates run %d flows, want the default set's %d", got, want)
+	}
+	if _, err := resolveWeaverReleaseGateSpecs("all-except=no-such-flow"); err == nil {
+		t.Fatal("an unknown flow to leave out was accepted")
+	}
+
+	t.Setenv(weaverReleaseNetworkOctetsEnv, "244")
+	for _, subnet := range weaverReleaseNetworkCandidates(nil) {
+		if !strings.HasPrefix(subnet, "10.244.") {
+			t.Fatalf("candidate %s is off the phase's octet", subnet)
+		}
 	}
 }

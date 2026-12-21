@@ -29,6 +29,8 @@ fn profile(id: u32, kind: ProxyKind) -> ProxyProfile {
         host_key_fingerprint: None,
         natpmp: false,
         forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
         revision: 1,
         secrets: Default::default(),
     }
@@ -152,6 +154,43 @@ fn usenet_asks_every_connection_unless_its_route_holds() {
     assert_eq!(ledger[&tunnel(1)].nntp, 0);
 }
 
+// A server's posting route on its own tunnel charges that tunnel, and the
+// download route's tunnel keeps its own charge. On one tunnel the two share
+// the server's one cap, so they charge it once. Without a posting route the
+// server posts on its download route and no other tunnel is charged.
+#[test]
+fn a_posting_route_charges_the_tunnel_its_posts_leave_by() {
+    let profiles = profiles(&[1, 2], &[]);
+    let connections = HashMap::from([(1, 10)]);
+    let on = |id| route(vec![Rung::Proxy { id }], Failover::Hold);
+
+    let ledger = socket_ledger(
+        &[(Consumer::Server(1), on(1)), (Consumer::Post(1), on(2))],
+        &profiles,
+        &HashMap::new(),
+        &connections,
+    );
+    assert_eq!(ledger[&tunnel(1)].nntp, 11);
+    assert_eq!(ledger[&tunnel(2)].nntp, 11);
+
+    let ledger = socket_ledger(
+        &[(Consumer::Server(1), on(1)), (Consumer::Post(1), on(1))],
+        &profiles,
+        &HashMap::new(),
+        &connections,
+    );
+    assert_eq!(ledger[&tunnel(1)].nntp, 11);
+
+    let ledger = socket_ledger(
+        &[(Consumer::Server(1), on(1))],
+        &profiles,
+        &HashMap::new(),
+        &connections,
+    );
+    assert_eq!(ledger[&tunnel(1)].nntp, 11);
+    assert!(!ledger.contains_key(&tunnel(2)));
+}
+
 // A chain of WireGuard hops is a session per hop; the connections open in
 // the last one. A SOCKS or HTTP hop, and a route with no WireGuard hop,
 // take nothing of any tunnel.
@@ -271,6 +310,7 @@ fn a_two_mib_usenet_buffer_is_charged_what_the_tunnel_always_holds_for_it() {
         server: 1,
         leg: 0,
         probing: false,
+        direction: weaver_tunnel::pipe::NntpDirection::Download,
     })
     .expect("a usenet socket asks its own buffers");
     assert_eq!(buffers.receive(), receive);
@@ -1139,6 +1179,58 @@ async fn a_70_30_split_converges_and_then_closes_nothing() {
     assert_eq!((connections.len(), peers.len()), (133, 57));
 }
 
+#[test]
+fn extra_webrtc_ports_never_spend_the_tunnel_overhead_or_reserve() {
+    use weaver_tunnel::pipe::datagram_bytes;
+    let mut tunnel = TunnelSockets {
+        torrent_sessions: 5,
+        ..TunnelSockets::new(0, 1, 1420)
+    };
+    let base = tunnel.torrent_kept();
+    assert_eq!(base, 5 * torrent_session_bytes(1420));
+    tunnel.webrtc = true;
+    assert!(tunnel.torrent_kept() > base);
+    assert!(tunnel.kept() <= WIREGUARD_INSTANCE_BYTES);
+    assert!(WIREGUARD_INSTANCE_BYTES - tunnel.kept() < datagram_bytes(1420));
+}
+
+#[test]
+fn webrtc_ports_fit_beside_a_full_tunnel() {
+    use weaver_tunnel::pipe::{SessionSockets, SocketClass, datagram_bytes, listener_bytes};
+    for sessions in [1, 3] {
+        let tunnel = TunnelSockets {
+            torrent_sessions: sessions,
+            webrtc: true,
+            ..TunnelSockets::new(0, 1, 1420)
+        };
+        let sockets =
+            SessionSockets::new(tunnel.budget(), std::sync::Arc::new(fixed_split(Some(50))));
+        let _connections: Vec<_> = std::iter::from_fn(|| {
+            sockets
+                .take(SocketClass::Nntp, usenet_socket_bytes())
+                .ok()
+                .flatten()
+        })
+        .collect();
+        let mut held = Vec::new();
+        for _ in 0..sessions {
+            for bytes in [listener_bytes(); 2]
+                .into_iter()
+                .chain([datagram_bytes(1420); 9])
+            {
+                let Ok(Some(socket)) = sockets.take(SocketClass::TorrentSession, bytes) else {
+                    panic!("no room for the session's WebRTC sockets");
+                };
+                held.push(socket);
+            }
+        }
+        assert_eq!(
+            sockets.held(SocketClass::TorrentSession),
+            tunnel.torrent_kept()
+        );
+    }
+}
+
 // A torrent session's listeners and datagram sockets are kept off the split,
 // so they all bind beside usenet holding every byte it can, and a give-back
 // asks torrents only for peers they can close. At 90/10 with one session and
@@ -1369,6 +1461,7 @@ fn server(id: u32, connections: u16, active: bool) -> crate::servers::ServerConf
         supports_pipelining: true,
         pipelining_depth: None,
         tls_name_mismatch_certificate_der: None,
+        posting_allowed: false,
         priority: 0,
         backfill: false,
         retention_days: 0,
@@ -1391,10 +1484,11 @@ fn every_save_past_a_tunnels_fit_succeeds() {
         ..Default::default()
     };
     // 449 fit beside the reserve.
-    db.insert_server_with_routing(&server(1, 500, true), Some(&through_tunnel))
+    let keep = crate::servers::persistence::PostingRouteChange::Keep;
+    db.insert_server_with_routing(&server(1, 500, true), Some(&through_tunnel), &keep)
         .unwrap();
     db.update_server(&server(1, 1000, true)).unwrap();
-    db.insert_server_with_routing(&server(2, 100, false), Some(&through_tunnel))
+    db.insert_server_with_routing(&server(2, 100, false), Some(&through_tunnel), &keep)
         .unwrap();
     db.set_server_active(2, true).unwrap();
     db.save_proxy_routing_policy(Consumer::Torrent(TorrentScope::Default), &through_tunnel)
