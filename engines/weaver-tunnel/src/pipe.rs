@@ -659,6 +659,16 @@ pub struct NoRouteVia {
     pub(crate) said: String,
 }
 
+impl NoRouteVia {
+    // No route through `via`, as the system said it.
+    pub fn new(via: impl Into<String>, said: impl Into<String>) -> Self {
+        Self {
+            via: via.into(),
+            said: said.into(),
+        }
+    }
+}
+
 // A dial a hop refused because its proxy reaches only names ending in
 // `suffix`, and `host` is an address or another name. Nothing was sent.
 #[derive(Debug, thiserror::Error)]

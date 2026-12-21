@@ -498,7 +498,7 @@ impl weaver_tunnel::pipe::Dialer for Stage {
             ))),
             Beneath::NoRoute => Err(DialError::Egress(io::Error::new(
                 io::ErrorKind::NetworkUnreachable,
-                "no route via eth3: network is unreachable",
+                weaver_tunnel::pipe::NoRouteVia::new("eth3", "network is unreachable"),
             ))),
             Beneath::Answers => {
                 let (near, mut far) = tokio::io::duplex(1024);
