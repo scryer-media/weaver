@@ -7,7 +7,7 @@
 // reading while a job waits for room. A look that finds nothing to run
 // writes nothing and publishes nothing.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -97,18 +97,18 @@ pub(crate) struct RunFolders {
 
 // The runner's wait for room on every disk a walk kept a job for: each
 // root's, and each staging folder that lies on none of theirs. Any of them
-// gaining room for what a job kept there needs makes a walk due.
+// gaining room for what a job kept there needs makes a walk due. Each is
+// keyed by its disk, so a job kept is one lookup however many wait.
 struct DiskWait {
     capacity: Option<Arc<StorageCapacity>>,
     reserve: u64,
-    roots: Vec<RootWait>,
-    paths: Vec<PathWait>,
+    roots: HashMap<StorageRoot, RootWait>,
+    paths: HashMap<PathBuf, PathWait>,
 }
 
 // The wait on one root's disk, and whether the walk under way kept a job
 // for it.
 struct RootWait {
-    root: StorageRoot,
     wait: StartWait,
     kept: bool,
 }
@@ -116,7 +116,6 @@ struct RootWait {
 // The wait on a folder off the roots' disks, with the least a job kept
 // there needs on it, and whether the walk under way kept a job for it.
 struct PathWait {
-    path: PathBuf,
     need: u64,
     kept: bool,
 }
@@ -134,7 +133,7 @@ impl DiskWait {
     fn held(&self) -> Option<&Arc<StorageCapacity>> {
         self.capacity
             .as_ref()
-            .filter(|_| !self.paths.is_empty() || self.roots.iter().any(|root| root.wait.held()))
+            .filter(|_| !self.paths.is_empty() || self.roots.values().any(|root| root.wait.held()))
     }
 
     fn release(&mut self) {
@@ -151,33 +150,33 @@ impl DiskWait {
             return;
         };
         let reserve = self.reserve;
-        self.roots.retain_mut(|waiting| {
+        self.roots.retain(|&on, waiting| {
             if !root(waiting) {
                 return true;
             }
             let rule = StartRule {
-                working: waiting.root,
-                output: waiting.root,
+                working: on,
+                output: on,
                 reserve,
             };
             waiting.wait.wait(&capacity, rule, false);
             false
         });
-        self.paths.retain(|waiting| {
+        self.paths.retain(|on, waiting| {
             if !path(waiting) {
                 return true;
             }
-            capacity.release_path(&waiting.path);
+            capacity.release_path(on);
             false
         });
     }
 
     // A walk begins: no disk has a job kept for it yet.
     fn begin(&mut self) {
-        for root in &mut self.roots {
+        for root in self.roots.values_mut() {
             root.kept = false;
         }
-        for path in &mut self.paths {
+        for path in self.paths.values_mut() {
             path.kept = false;
         }
     }
@@ -186,7 +185,7 @@ impl DiskWait {
     // longer waited on. A walk that kept none leaves the waits as they are.
     fn settle(&mut self) {
         let kept =
-            self.roots.iter().any(|root| root.kept) || self.paths.iter().any(|path| path.kept);
+            self.roots.values().any(|root| root.kept) || self.paths.values().any(|path| path.kept);
         if kept {
             self.release_where(|root| !root.kept, |path| !path.kept);
         }
@@ -198,35 +197,24 @@ impl DiskWait {
         match disk {
             Disk::Root(root) => {
                 let rule = self.rule_on(*root);
-                let index = match self.roots.iter().position(|waiting| waiting.root == *root) {
-                    Some(index) => index,
-                    None => {
-                        self.roots.push(RootWait {
-                            root: *root,
-                            wait: StartWait::default(),
-                            kept: false,
-                        });
-                        self.roots.len() - 1
-                    }
-                };
-                let waiting = &mut self.roots[index];
+                let waiting = self.roots.entry(*root).or_insert_with(|| RootWait {
+                    wait: StartWait::default(),
+                    kept: false,
+                });
                 waiting.kept = true;
                 waiting.wait.kept(capacity, rule, refused);
             }
             Disk::Path(path) => {
                 let need = refused.figures().0.unwrap_or(0);
-                match self.paths.iter_mut().find(|waiting| waiting.path == *path) {
+                match self.paths.get_mut(path) {
                     Some(waiting) => {
                         waiting.need = waiting.need.min(need);
                         waiting.kept = true;
                     }
                     None => {
                         capacity.hold_path(path);
-                        self.paths.push(PathWait {
-                            path: path.clone(),
-                            need,
-                            kept: true,
-                        });
+                        self.paths
+                            .insert(path.clone(), PathWait { need, kept: true });
                     }
                 }
             }
@@ -236,8 +224,8 @@ impl DiskWait {
     // A disk rang while the queue waits: whether a walk is due.
     fn ring(&mut self, capacity: &StorageCapacity) -> bool {
         let reserve = self.reserve;
-        let path_room = self.paths.iter().any(|waiting| {
-            capacity.path_look(&waiting.path).is_some_and(|look| {
+        let path_room = self.paths.iter().any(|(on, waiting)| {
+            capacity.path_look(on).is_some_and(|look| {
                 look.good
                     && look
                         .shown
@@ -245,10 +233,10 @@ impl DiskWait {
             })
         });
         let mut root_room = false;
-        for waiting in &mut self.roots {
+        for (&on, waiting) in &mut self.roots {
             let rule = StartRule {
-                working: waiting.root,
-                output: waiting.root,
+                working: on,
+                output: on,
                 reserve,
             };
             root_room |= waiting.wait.ring(capacity, rule);
@@ -491,8 +479,8 @@ pub(crate) async fn run(inner: Arc<Inner>) {
     let mut disk = DiskWait {
         capacity: inner.env.capacity.clone(),
         reserve: inner.env.reserve,
-        roots: Vec::new(),
-        paths: Vec::new(),
+        roots: HashMap::new(),
+        paths: HashMap::new(),
     };
     let mut buffer: Option<Arc<PostingBuffer>> = None;
     loop {
@@ -915,27 +903,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
     let (plan, checkpoint) = match state {
         Ok(state) => state,
         Err(text) => {
-            let control = inner.control();
-            let counters = row.as_ref().map(|row| row.counters).unwrap_or_default();
-            // The settle drops the job's state, so the staging it names goes
-            // first, from whatever part of that state still decodes.
-            if let Some(staging) = row.as_ref().and_then(staging_of) {
-                delete_staging(inner, id, &staging);
-            }
-            inner.store.settle(
-                id,
-                Settle {
-                    status: UploadStatus::Failed,
-                    settled_at: inner.env.clock.unix_ms(),
-                    counters,
-                    totals: None,
-                    error: Some((codes::POSTING_STATE_UNREADABLE.to_owned(), text)),
-                    failure: None,
-                    nzb: None,
-                },
-            )?;
-            inner.refresh_activity(&control);
-            inner.changed();
+            settle_unreadable(inner, id, text)?;
             return Ok(Pick::Again);
         }
     };
@@ -966,6 +934,37 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
         connections,
         chosen,
     })))
+}
+
+// Job `id`, picked, has a saved state that does not decode: it fails as
+// POSTING_STATE_UNREADABLE. A job cancelled, paused or removed since it
+// was picked is no longer the pick's to settle, and is left as it is.
+pub(crate) fn settle_unreadable(inner: &Inner, id: u64, text: String) -> Result<(), StateError> {
+    let control = inner.control();
+    let row = inner.store.job(id)?;
+    let Some(row) = row.filter(|row| row.status == UploadStatus::Queued) else {
+        return Ok(());
+    };
+    // The settle drops the job's state, so the staging it names goes
+    // first, from whatever part of that state still decodes.
+    if let Some(staging) = staging_of(&row) {
+        delete_staging(inner, id, &staging);
+    }
+    inner.store.settle(
+        id,
+        Settle {
+            status: UploadStatus::Failed,
+            settled_at: inner.env.clock.unix_ms(),
+            counters: row.counters,
+            totals: None,
+            error: Some((codes::POSTING_STATE_UNREADABLE.to_owned(), text)),
+            failure: None,
+            nzb: None,
+        },
+    )?;
+    inner.refresh_activity(&control);
+    inner.changed();
+    Ok(())
 }
 
 // A job's saved plan and checkpoint, each decoded under its own format
