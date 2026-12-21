@@ -912,6 +912,18 @@ impl TorrentService {
             presence.note(&torrent);
             *presence != was
         });
+        // The look its store's handover began may have ended, its disk not
+        // told, before the torrent was here: a reading looks again only for
+        // the torrents it finds here, and found none. So it is looked up as
+        // it joins, under the lock a reading's looks wait on, unless a look
+        // is out or it is listed to be looked up again.
+        if self.inner.env.capacity.is_some()
+            && !torrent.complete()
+            && let Some(intake) = &torrent.intake
+            && intake.room().place().is_none()
+        {
+            self.look_for_place(torrent.record.job_id, intake, super::files_dir(&torrent));
+        }
         live.insert(torrent.record.job_id, torrent);
     }
 
