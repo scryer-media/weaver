@@ -2498,8 +2498,13 @@ impl Dialer for SessionHop {
         if let Some(leg) = self.provider.i2p() {
             let peer = crate::i2p::Peer::of_host(&target.host).checked()?;
             let open = Box::pin(async move {
-                leg.open(peer, target.port, crate::i2p::session::Caller::SHARED)
-                    .await
+                leg.open(
+                    peer,
+                    target.port,
+                    crate::i2p::session::Caller::SHARED,
+                    crate::i2p::session::FirstBytes::NONE,
+                )
+                .await
             });
             return self
                 .dial_to(SessionDial::I2p(open, Some(target)), started, resolved)

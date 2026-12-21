@@ -3227,3 +3227,125 @@ async fn streams_that_close_give_back_their_charge_and_their_tables_room() {
         pair.a.room()
     );
 }
+
+// What a dial sends first: a BitTorrent handshake's length.
+const FIRST: &[u8; 68] = &[0x13; 68];
+
+// The SYN `out` carries, decoded as the peer reads it.
+fn syn_of(pair: &Pair, out: &Outbound) -> Packet {
+    let packet = Decoded::standalone(&out.data, pair.a.local.hash(), pair.b.local.hash(), 1)
+        .unwrap()
+        .received
+        .packet;
+    assert!(packet.syn);
+    packet
+}
+
+// Reads what `right` holds now, without waiting.
+fn held(right: &mut Stream) -> Vec<u8> {
+    let mut got = Vec::new();
+    let mut buf = [0; 256];
+    while let Poll::Ready(Ok(n)) = once(right.read(&mut buf)) {
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..n]);
+    }
+    got
+}
+
+#[tokio::test]
+async fn the_first_bytes_ride_the_syn_once_and_a_resent_syn_carries_them_again() {
+    let mut pair = Pair::new();
+    pair.b.listen(8080).unwrap();
+    let (id, left) = pair
+        .a
+        .open_with(
+            &mut pair.env,
+            pair.remote.clone(),
+            3211,
+            8080,
+            Bytes::from_static(FIRST),
+        )
+        .unwrap();
+    let mut left = left.stream;
+    let first = pair.a.output(&pair.env).await.unwrap().unwrap();
+    assert_eq!(syn_of(&pair, &first).payload, &FIRST[..]);
+    assert!(pair.a.output(&pair.env).await.unwrap().is_none());
+    let flight = pair.a.flows[&id].tx.flight();
+    assert_eq!(flight, pacing::cost(first.data.len()));
+    pair.sim
+        .advance(pair.a.next_deadline().unwrap() - pair.env.now());
+    let resent = pair.a.output(&pair.env).await.unwrap().unwrap();
+    assert_eq!(resent.data, first.data);
+    assert_eq!(pair.a.flows[&id].tx.flight(), flight);
+    assert_eq!(pair.a.flows[&id].sent_bytes, FIRST.len() as u64);
+    // Both copies arrive: the peer has the first bytes once.
+    for copy in [first, resent] {
+        pair.b
+            .input(&mut pair.env, pair.a.local.hash(), copy.data)
+            .await
+            .unwrap();
+    }
+    let (_, right) = pair.b.accept().unwrap();
+    let mut right = right.stream;
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert!(pair.a.is_established(id).unwrap());
+    left.write_all(b"next").await.unwrap();
+    while forward(&mut pair.env, &mut pair.a, &mut pair.b).await {}
+    let mut want = FIRST.to_vec();
+    want.extend_from_slice(b"next");
+    assert_eq!(held(&mut right), want);
+}
+
+#[tokio::test]
+async fn the_first_bytes_are_delivered_once_when_the_answer_beats_the_resend() {
+    let mut pair = Pair::new();
+    pair.b.listen(8080).unwrap();
+    let (id, left) = pair
+        .a
+        .open_with(
+            &mut pair.env,
+            pair.remote.clone(),
+            3211,
+            8080,
+            Bytes::from_static(FIRST),
+        )
+        .unwrap();
+    let mut left = left.stream;
+    let syn = pair.a.output(&pair.env).await.unwrap().unwrap();
+    pair.b
+        .input(&mut pair.env, pair.a.local.hash(), syn.data.clone())
+        .await
+        .unwrap();
+    let (_, right) = pair.b.accept().unwrap();
+    let mut right = right.stream;
+    assert!(forward(&mut pair.env, &mut pair.b, &mut pair.a).await);
+    assert!(pair.a.is_established(id).unwrap());
+    // The answer came first: no SYN goes again, and a late copy of the
+    // first one delivers nothing more.
+    if let Some(deadline) = pair.a.next_deadline() {
+        pair.sim.advance(deadline - pair.env.now());
+    }
+    while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+        let packet = Decoded::standalone(&out.data, pair.a.local.hash(), pair.b.local.hash(), 1)
+            .unwrap()
+            .received
+            .packet;
+        assert!(!packet.syn);
+        pair.b
+            .input(&mut pair.env, pair.a.local.hash(), out.data)
+            .await
+            .unwrap();
+    }
+    pair.b
+        .input(&mut pair.env, pair.a.local.hash(), syn.data)
+        .await
+        .unwrap();
+    left.write_all(b"next").await.unwrap();
+    while forward(&mut pair.env, &mut pair.a, &mut pair.b).await {}
+    let mut want = FIRST.to_vec();
+    want.extend_from_slice(b"next");
+    assert_eq!(held(&mut right), want);
+    assert_eq!(pair.a.flows[&id].sent_bytes, (FIRST.len() + 4) as u64);
+}

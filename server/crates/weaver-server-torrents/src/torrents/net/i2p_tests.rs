@@ -24,6 +24,7 @@ impl I2pLeg for NamedOnly {
         _: Peer<'_>,
         _: u16,
         _: weaver_tunnel::i2p::session::Caller,
+        _: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
         panic!("unexpected open")
     }

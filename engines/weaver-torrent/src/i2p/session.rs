@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{mpsc, watch};
 use weaver_tunnel::bridge::ConnectionOutcome;
-use weaver_tunnel::i2p::session::{Fault, NoSessionCause};
+use weaver_tunnel::i2p::session::{Fault, FirstBytes, NoSessionCause};
 use weaver_tunnel::i2p::{I2pLeg, Peer, SESSION_RETRY_FIRST, SessionState};
 use weaver_tunnel::pipe::{
     DialError, Dialed, DialedStream, InboundListener, PeerIdentity, cooldown_from,
@@ -102,17 +102,21 @@ impl I2pSession {
         self.local.clone()
     }
 
-    /// A stream to the destination whose hash is `to`, for `caller`.
+    /// A stream to the destination whose hash is `to`, for `caller`, that
+    /// sends `first` before anything else.
     pub async fn connect(
         &self,
         to: DestHash,
         caller: weaver_tunnel::i2p::session::Caller,
+        first: FirstBytes<'_>,
     ) -> Result<Halves, DialError> {
         // The open runs as a task of its own: its future is not Sync, and
         // the session's are.
         let leg = Arc::clone(&self.leg);
+        let first = first.bytes().to_vec();
         let mut open = Abort(tokio::spawn(async move {
-            leg.open(Peer::Hash(to), 0, caller).await
+            let first = FirstBytes::new(&first).expect("copied from bytes within the bound");
+            leg.open(Peer::Hash(to), 0, caller, first).await
         }));
         let dialed = match (&mut open.0).await {
             Ok(opened) => opened?,

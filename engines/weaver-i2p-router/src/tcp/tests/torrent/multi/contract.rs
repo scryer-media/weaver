@@ -269,8 +269,9 @@ async fn forward(mut session: Session, address: &AddressHandle, state: &Controls
         tokio::select! {
             command=session.next_operation()=>match command {
                 None=>return,
-                Some(Operation::Connect{peer,port,reply})=>{
-                    let stream=address.connect_hash(DestHash::new(peer),port, weaver_i2p_proto::session::Caller::SHARED).await;
+                Some(Operation::Connect{peer,port,first,reply})=>{
+                    let first=weaver_i2p_proto::session::FirstBytes::new(&first).unwrap();
+                    let stream=address.connect_first(DestHash::new(peer),port, weaver_i2p_proto::session::Caller::SHARED, first).await;
                     let _=reply.send(stream.map(|s|linked::Opened{stream:Box::new(s.stream),read_mark:Default::default()}).map_err(error));
                 }
                 Some(Operation::Listen{incoming,reply})=>{

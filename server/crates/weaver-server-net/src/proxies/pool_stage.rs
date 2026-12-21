@@ -1234,8 +1234,10 @@ impl I2pLeg for PinnedI2p {
         peer: Peer<'_>,
         port: u16,
         caller: weaver_tunnel::i2p::session::Caller,
+        first: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
-        self.pinned(|| self.leg.open(peer, port, caller)).await
+        self.pinned(|| self.leg.open(peer, port, caller, first))
+            .await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, weaver_tunnel::TunnelError> {
         self.leg.listen().await

@@ -29,8 +29,8 @@ use tokio::{
     task::JoinHandle,
 };
 use weaver_i2p_proto::session::{
-    Blocked, Caller, Capabilities, DatagramKinds, Fault, Lost, NameFault, NoSessionCause, Received,
-    RouterDownCause, Sender, Table,
+    Blocked, Caller, Capabilities, DatagramKinds, Fault, FirstBytes, Lost, NameFault,
+    NoSessionCause, Received, RouterDownCause, Sender, Table,
 };
 use weaver_i2p_router::{
     Opened, Stream,
@@ -456,7 +456,7 @@ impl TunnelProvider for BuiltInLeg {
             Named::Destination(destination) => Peer::Destination(destination),
         };
         self.prepare().await?;
-        let opened = I2pLeg::open(self, peer, port, Caller::SHARED)
+        let opened = I2pLeg::open(self, peer, port, Caller::SHARED, FirstBytes::NONE)
             .await
             .map_err(super::leg::opened_by_host)?;
         Ok(opened.stream.into_tunnel())
@@ -477,17 +477,23 @@ impl I2pLeg for BuiltInLeg {
         Self::CAPABILITIES
     }
 
-    async fn open(&self, peer: Peer<'_>, port: u16, caller: Caller) -> Result<Dialed, DialError> {
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: Caller,
+        first: FirstBytes<'_>,
+    ) -> Result<Dialed, DialError> {
         let peer = self.named(peer)?;
         // Without a live address there is no session to open on, whether
         // none was made, the leg ended it or the router did.
         let (address, users) = self.current().await.map_err(Gone::no_session)?;
         let opened = match peer {
-            Named::Hash(hash) => address.connect_hash(hash, port, caller).await,
+            Named::Hash(hash) => address.connect_first(hash, port, caller, first).await,
             Named::Destination(destination) => {
                 let bytes = base64_decode(destination.as_base64())
                     .map_err(|_| DialError::I2p(Fault::Name(NameFault::Invalid)))?;
-                address.connect(&bytes, port, caller).await
+                address.connect(&bytes, port, caller, first).await
             }
         };
         Ok(dialed(opened.map_err(failed)?, users))

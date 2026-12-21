@@ -398,6 +398,7 @@ async fn a_wireguard_tunnel_beneath_carries_the_legs_handle_to_its_bridge() {
             weaver_tunnel::i2p::Peer::Hash(destination.hash()),
             0,
             weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
@@ -1314,6 +1315,7 @@ async fn a_built_in_i2p_proxy_without_sources_never_uses_sam() {
                 weaver_tunnel::i2p::Peer::Hash(weaver_tunnel::i2p::DestHash::new([8; 32])),
                 0,
                 weaver_tunnel::i2p::session::Caller::SHARED,
+                weaver_tunnel::i2p::session::FirstBytes::NONE,
             )
             .await
             .is_err()
@@ -1450,6 +1452,7 @@ async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
             weaver_tunnel::i2p::Peer::Hash(destination.hash()),
             0,
             weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
@@ -1459,6 +1462,7 @@ async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
             weaver_tunnel::i2p::Peer::Destination(&destination),
             0,
             weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
@@ -1493,6 +1497,7 @@ async fn the_legs_handle_reaches_a_hash_or_a_destination_as_the_route_does() {
             weaver_tunnel::i2p::Peer::Hash(destination.hash()),
             0,
             weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         )
         .await
     else {
@@ -1517,6 +1522,7 @@ async fn a_route_edit_ends_what_the_legs_handle_opened() {
             weaver_tunnel::i2p::Peer::Hash(peer.local_hash().unwrap()),
             0,
             weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
@@ -1557,6 +1563,7 @@ async fn a_peer_accepted_through_the_route_is_named_by_its_hash() {
                 weaver_tunnel::i2p::Peer::Hash(me),
                 0,
                 weaver_tunnel::i2p::session::Caller::SHARED,
+                weaver_tunnel::i2p::session::FirstBytes::NONE,
             )
             .await
             .unwrap();

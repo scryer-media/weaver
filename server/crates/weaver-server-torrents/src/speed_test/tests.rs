@@ -1679,6 +1679,7 @@ impl weaver_tunnel::i2p::I2pLeg for I2pOnly {
         _: weaver_tunnel::i2p::Peer<'_>,
         _: u16,
         _: weaver_tunnel::i2p::session::Caller,
+        _: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
         panic!("a speed test never opens an I2P stream")
     }

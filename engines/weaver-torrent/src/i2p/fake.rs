@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, watch};
 
 use weaver_tunnel::TunnelError;
 use weaver_tunnel::i2p::session::{
-    Capabilities, DatagramKind, DatagramKinds, Fault, NameFault, NoSessionCause, Origin, Received,
-    Sender, Unreached,
+    Capabilities, DatagramKind, DatagramKinds, Fault, FirstBytes, NameFault, NoSessionCause,
+    Origin, Received, Sender, Unreached,
 };
 use weaver_tunnel::i2p::{Destination, I2pDatagrams, LocalSession, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
@@ -65,6 +65,10 @@ pub(crate) struct FakeEndpoint {
     dht: Mutex<Option<DhtWire>>,
     /// Whom each stream it was asked to open was for, in order.
     pub callers: Mutex<Vec<weaver_tunnel::i2p::session::Caller>>,
+    /// What each stream it was asked to open sent first, in order. The
+    /// stream delivers it to the peer before anything else, as a router
+    /// does from its SYN.
+    pub firsts: Mutex<Vec<Vec<u8>>>,
 }
 
 /// A datagram an endpoint's port sent.
@@ -239,6 +243,7 @@ impl FakeI2p {
             binds: AtomicUsize::new(0),
             dht: Mutex::new(None),
             callers: Mutex::new(Vec::new()),
+            firsts: Mutex::new(Vec::new()),
         });
         endpoint.open(1);
         endpoint
@@ -401,9 +406,15 @@ impl I2pLeg for FakeEndpoint {
         peer: Peer<'_>,
         port: u16,
         caller: weaver_tunnel::i2p::session::Caller,
+        first: FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
         self.callers.lock().push(caller);
-        self.stream_to(hash_of(peer)?, port).await.map(dialed)
+        self.firsts.lock().push(first.bytes().to_vec());
+        let mut stream = self.stream_to(hash_of(peer)?, port).await?;
+        tokio::io::AsyncWriteExt::write_all(&mut stream, first.bytes())
+            .await
+            .map_err(DialError::Destination)?;
+        Ok(dialed(stream))
     }
 
     // A port taking Datagram1 is a DHT node's query port, and one taking

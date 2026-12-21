@@ -178,9 +178,9 @@ impl PeerTransport for I2pTransport {
             if local.hash == hash {
                 return Err(Error::ConnectingToOurselves);
             }
-            let caller = tally.caller();
+            let (caller, first) = (tally.caller(), tally.first());
             let (read, write) = tally
-                .count(self.session.connect(hash, caller))
+                .count(self.session.connect(hash, caller, first))
                 .await
                 .map_err(Error::I2pConnect)?;
             debug!(%to, "connected over I2P");

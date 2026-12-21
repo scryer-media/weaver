@@ -347,6 +347,44 @@ impl fmt::Debug for Caller {
     }
 }
 
+/// What an open sends before anything else on its stream, at most
+/// [`FirstBytes::MAX`] bytes: the opening message of the protocol it
+/// carries, so a peer that reads that message before it answers has it
+/// with the stream's first packet. [`FirstBytes::NONE`] for an open with
+/// nothing to say first.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct FirstBytes<'a>(&'a [u8]);
+
+impl<'a> FirstBytes<'a> {
+    /// The most an open sends first: room beside a SYN in its signed
+    /// packet, and more than a BitTorrent handshake's 68 bytes.
+    pub const MAX: usize = 128;
+
+    /// Nothing to send first.
+    pub const NONE: FirstBytes<'static> = FirstBytes(&[]);
+
+    /// `bytes` to send first, or `None` past [`Self::MAX`].
+    pub fn new(bytes: &'a [u8]) -> Option<Self> {
+        (bytes.len() <= Self::MAX).then_some(Self(bytes))
+    }
+
+    /// The bytes to send first.
+    pub fn bytes(self) -> &'a [u8] {
+        self.0
+    }
+
+    /// Whether there is nothing to send first.
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for FirstBytes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FirstBytes({} bytes)", self.0.len())
+    }
+}
+
 /// A datagram a bound port received: its kind, who sent it, from which of
 /// its ports, and what it holds. A port receives only the kinds it was
 /// bound for.

@@ -14,6 +14,7 @@ use std::{
 
 use bytes::Bytes;
 use tokio::sync::Notify;
+use weaver_i2p_proto::session::FirstBytes;
 use weaver_i2p_proto::streaming::{self as wire, Local, MTU, Packet, Verifier};
 use zeroize::Zeroizing;
 
@@ -246,9 +247,14 @@ struct Flow {
     // What holds the next send, and since when.
     held: Option<(limits::Limit, Instant)>,
     // The only distinct signed packets are the SYN (at most 540 bytes
-    // with our 391-byte destination) and FIN (115). Reserve both in case
-    // a queued SYN retransmission outlives its ACK. Retries share bytes.
+    // with our 391-byte destination, and the first bytes beside it) and FIN
+    // (115). Reserve both in case a queued SYN retransmission outlives its
+    // ACK. Retries share bytes.
     signed: Arc<Charge>,
+    // What our SYN carries, at most `FirstBytes::MAX`: held until the SYN
+    // is sent, then only in the SYN the window keeps, so a retransmission
+    // carries it again and it is delivered once.
+    first: Bytes,
     limits: Option<Box<limits::Limits>>,
     // Payload bytes first sent; the receive side counts its own.
     sent_bytes: u64,
@@ -524,6 +530,7 @@ impl Streams {
         Some((flow.peer, flow.mail.open()))
     }
 
+    #[cfg(test)]
     pub fn open(
         &mut self,
         env: &mut impl Env,
@@ -531,6 +538,21 @@ impl Streams {
         from_port: u16,
         to_port: u16,
     ) -> Result<(u32, Opened)> {
+        self.open_with(env, peer, from_port, to_port, Bytes::new())
+    }
+
+    /// As [`Self::open`], with `first` in the SYN: at most
+    /// [`FirstBytes::MAX`] bytes, delivered to the peer before anything the
+    /// stream is given to send.
+    pub fn open_with(
+        &mut self,
+        env: &mut impl Env,
+        peer: Bytes,
+        from_port: u16,
+        to_port: u16,
+        first: Bytes,
+    ) -> Result<(u32, Opened)> {
+        debug_assert!(first.len() <= FirstBytes::MAX);
         self.active()?;
         if self.unreported.len() >= self.limit() {
             return Err(at_limit());
@@ -538,6 +560,7 @@ impl Streams {
         let verifier = Verifier::destination(&peer)?;
         let mut this = self.hold_slots()?;
         let mut flow = this.allocate(env, verifier, from_port, to_port)?;
+        flow.first = first;
         this.join(&mut flow)?;
         let id = flow.id;
         let handle = flow.mail.open();
@@ -697,6 +720,7 @@ impl Streams {
             dup_mark: None,
             ack_moved: None,
             signed: Arc::new(self.budget.charge(Class::Control, SIGNED_BYTES)?),
+            first: Bytes::new(),
             limits,
             sent_bytes: 0,
             choke_said: false,

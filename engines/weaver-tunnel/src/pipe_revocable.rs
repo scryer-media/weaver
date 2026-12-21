@@ -339,8 +339,11 @@ impl crate::i2p::I2pLeg for RevocableI2p {
         peer: crate::i2p::Peer<'_>,
         port: u16,
         caller: crate::i2p::session::Caller,
+        first: crate::i2p::session::FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
-        self.held.open(self.leg.open(peer, port, caller)).await
+        self.held
+            .open(self.leg.open(peer, port, caller, first))
+            .await
     }
     async fn listen(&self) -> Result<Box<dyn super::InboundListener>, TunnelError> {
         if self.held.is_revoked() {

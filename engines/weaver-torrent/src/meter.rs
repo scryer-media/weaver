@@ -55,6 +55,12 @@ impl Meter {
     pub fn sent(&self) -> u64 {
         self.sent.load(Ordering::Relaxed)
     }
+
+    /// Counts `n` bytes sent on the connection before it was metered: what
+    /// its transport sent with the open.
+    pub fn count_sent(&self, n: usize) {
+        self.sent.fetch_add(n as u64, Ordering::Relaxed);
+    }
 }
 
 struct Metered<T> {

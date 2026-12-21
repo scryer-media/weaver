@@ -1040,6 +1040,7 @@ async fn a_whole_destination_is_opened_without_a_lookup_and_is_never_a_host() {
             crate::i2p::Peer::Destination(&them),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
@@ -1093,7 +1094,8 @@ async fn a_whole_destination_is_opened_without_a_lookup_and_is_never_a_host() {
             &dialer,
             crate::i2p::Peer::Destination(&huge),
             0,
-            crate::i2p::session::Caller::SHARED
+            crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE
         )
         .await,
         Err(DialError::I2p(Fault::Name(NameFault::TooLong)))
@@ -1413,6 +1415,7 @@ async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_no
             crate::i2p::Peer::Hash(destination(9).hash()),
             80,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await;
         let Err(DialError::I2p(said)) = opened else {
@@ -1503,6 +1506,7 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
                     crate::i2p::Peer::Destination(&them),
                     80,
                     crate::i2p::session::Caller::SHARED,
+                    crate::i2p::session::FirstBytes::NONE,
                 )
                 .await
                 .is_ok(),
@@ -1551,6 +1555,7 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
         crate::i2p::Peer::Hash(them.hash()),
         0,
         crate::i2p::session::Caller::SHARED,
+        crate::i2p::session::FirstBytes::NONE,
     )
     .await
     {

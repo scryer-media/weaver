@@ -124,7 +124,13 @@ impl I2pLeg for FakeLeg {
     fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
         weaver_tunnel::i2p::session::Capabilities::default()
     }
-    async fn open(&self, peer: Peer<'_>, _: u16, _: Caller) -> Result<Dialed, DialError> {
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        _: u16,
+        _: Caller,
+        _: weaver_tunnel::i2p::session::FirstBytes<'_>,
+    ) -> Result<Dialed, DialError> {
         let hash = match peer {
             Peer::Hash(hash) => hash,
             Peer::Destination(destination) => destination.hash(),
@@ -272,7 +278,11 @@ async fn a_peer_is_dialled_by_its_hash_and_a_failure_names_none() {
     let (leg, _) = fake(&controls, false);
     let endpoint = I2pSession::new(leg);
     let (mut read, _write) = endpoint
-        .connect(DestHash::new([4; 32]), Caller::SHARED)
+        .connect(
+            DestHash::new([4; 32]),
+            Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
+        )
         .await
         .unwrap();
     let mut hello = [0; 5];
@@ -280,7 +290,11 @@ async fn a_peer_is_dialled_by_its_hash_and_a_failure_names_none() {
     assert_eq!(&hello, b"hello");
 
     let refused = endpoint
-        .connect(DestHash::new([9; 32]), Caller::SHARED)
+        .connect(
+            DestHash::new([9; 32]),
+            Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
+        )
         .await
         .err()
         .unwrap();

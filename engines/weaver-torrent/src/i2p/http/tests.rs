@@ -71,7 +71,13 @@ impl I2pLeg for Hosted {
         Capabilities::default()
     }
 
-    async fn open(&self, peer: Peer<'_>, port: u16, caller: Caller) -> Result<Dialed, DialError> {
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: Caller,
+        _: weaver_tunnel::i2p::session::FirstBytes<'_>,
+    ) -> Result<Dialed, DialError> {
         let host = match peer {
             Peer::Hash(hash) => hash.b32_host(),
             Peer::Destination(destination) => destination.hash().b32_host(),

@@ -102,6 +102,7 @@ impl Fixture {
                     peer,
                     port: 9,
                     caller: weaver_i2p_proto::session::Caller::SHARED,
+                    first: bytes::Bytes::new(),
                     reply,
                     gone,
                 },

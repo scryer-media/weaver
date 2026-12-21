@@ -494,7 +494,12 @@ async fn application(handle: RouterHandle, client: &str, length: u8) {
     assert!(peer.line().await == "ACCEPTING");
     transfer(
         address
-            .connect(&remote, 0, weaver_i2p_proto::session::Caller::SHARED)
+            .connect(
+                &remote,
+                0,
+                weaver_i2p_proto::session::Caller::SHARED,
+                weaver_i2p_proto::session::FirstBytes::NONE,
+            )
             .await
             .unwrap()
             .stream,

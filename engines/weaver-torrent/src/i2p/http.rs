@@ -377,7 +377,12 @@ pub(crate) async fn get(
     complete(&mut headers, url)?;
     let decode = headers.get(header::ACCEPT_ENCODING) == Some(&HeaderValue::from_static(ENCODINGS));
     let dialed = leg
-        .open(peer, url.port().unwrap_or(PORT), caller)
+        .open(
+            peer,
+            url.port().unwrap_or(PORT),
+            caller,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
+        )
         .await
         .map_err(HttpFault::Open)?;
     if let Some(progress) = progress {

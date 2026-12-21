@@ -307,6 +307,7 @@ impl Flow {
         let (kind, charge) = if self.tx.next == 0 {
             packet.syn = true;
             packet.mtu = Some(MTU as u16);
+            packet.payload = self.first.clone();
             (Kind::Control, None)
         } else if self.standalone_ack(now) {
             // A full reverse-direction packet would omit the selective ACK.

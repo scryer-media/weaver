@@ -376,3 +376,65 @@ async fn the_longest_i2p_pex_message_goes_out_whole() {
     }
     task.abort();
 }
+
+// An I2P dial hands the plain handshake to the stream's open, which sends it
+// in the SYN, so an I2P peer has it with the first packet (i2psnark reads
+// the protocol string before it answers, PeerAcceptor.java:64-75). It is
+// sent once, under every policy, and counted as sent as the socket's bytes
+// are.
+#[tokio::test(start_paused = true)]
+async fn an_i2p_dial_sends_its_handshake_once_with_the_open() {
+    for policy in [
+        EncryptionPolicy::Disabled,
+        EncryptionPolicy::Allow,
+        EncryptionPolicy::Prefer,
+        EncryptionPolicy::Require,
+    ] {
+        let (a, b) = FakeI2p::pair();
+        let i2p = Arc::new(I2pTransport::new(
+            Arc::clone(&a) as Arc<dyn I2pLeg>,
+            Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
+            None,
+        ));
+        let peer = i2p.intern(b.hash().unwrap()).unwrap();
+        let connector = StreamConnector::new(StreamConnectorArgs {
+            enable_tcp: true,
+            encryption: policy,
+            i2p: Some(i2p),
+            ..StreamConnectorArgs::over(Arc::new(Unanswered))
+        })
+        .await
+        .unwrap();
+        let mut handshake = [0; 68];
+        let len = Handshake::new(Id20::new(HASH), Id20::new([1; 20]))
+            .serialize_unchecked_len(&mut handshake);
+        let (link, meter, encryption) = connector
+            .connect_link(
+                peer,
+                crate::stream_connect::Transports::Any,
+                crate::stream_connect::Guard::Mse(policy),
+                &Id20::new(HASH),
+                &handshake[..len],
+                |_, _| true,
+                DEFAULT_CONNECT_TIMEOUT,
+                DEFAULT_HANDSHAKE_TIMEOUT,
+                None,
+                &crate::stream_connect::UtpSeen::default(),
+                None,
+                weaver_tunnel::i2p::session::Caller::SHARED,
+            )
+            .await
+            .unwrap();
+        assert!(!encryption.is_encrypted(), "{policy:?}");
+        assert_eq!(*a.firsts.lock(), [handshake[..len].to_vec()], "{policy:?}");
+        assert_eq!(meter.sent(), len as u64, "{policy:?}");
+        let mut write = link.write.into_plain().unwrap();
+        write.write_all(b"next").await.unwrap();
+        let (mut read, _write) = taken(&b).await;
+        let mut got = vec![0; len + 4];
+        read.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got[..len], &handshake[..len], "{policy:?}");
+        assert_eq!(&got[len..], b"next", "{policy:?}");
+        assert_eq!(meter.sent(), len as u64 + 4, "{policy:?}");
+    }
+}

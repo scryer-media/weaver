@@ -21,6 +21,7 @@ pub enum Operation {
     Connect {
         peer: [u8; 32],
         port: u16,
+        first: Bytes,
         reply: oneshot::Sender<Result<Opened>>,
     },
     Listen {
@@ -126,10 +127,15 @@ impl Session {
         };
         Some(match command {
             Command::Connect {
-                peer, port, reply, ..
+                peer,
+                port,
+                first,
+                reply,
+                ..
             } => Operation::Connect {
                 peer: *peer.as_bytes(),
                 port,
+                first,
                 reply,
             },
             Command::Listen {
