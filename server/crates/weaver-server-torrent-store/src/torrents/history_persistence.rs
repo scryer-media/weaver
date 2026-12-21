@@ -126,6 +126,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                 datastore.read_exec(),
                 "SELECT t.job_id, t.retiring, t.name, t.custom_name, t.infohash_v1, t.infohash_v2, \
                         t.storage_dir, t.files_dir, t.adopted, t.added_at_ms, \
+                        CASE WHEN t.move_to IS NOT NULL THEN t.save_path END AS download_dir, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, h.total_bytes AS had_total, \
                         h.downloaded_bytes AS had_downloaded, h.category AS had_category \
@@ -302,6 +303,9 @@ pub struct RetiringRow {
     pub(crate) metainfo: Option<Vec<u8>>,
     pub(crate) storage_dir: Option<String>,
     pub(crate) files_dir: Option<String>,
+    // The folder it downloads in before it moves under its save path: set
+    // only while a move is owed.
+    pub(crate) download_dir: Option<String>,
     pub(crate) outputs: Vec<String>,
     // The names its renamed files go by, by file: its files are removed
     // under those.
@@ -398,6 +402,7 @@ fn retiring_row(
             }),
         storage_dir,
         files_dir: row.opt_text("files_dir")?,
+        download_dir: row.opt_text("download_dir")?,
         outputs,
         renamed,
         // Never written: what was there before is not known, and the

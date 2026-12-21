@@ -728,6 +728,49 @@ async fn a_torrent_completes_out_of_the_incomplete_folder() {
     rig.service.stop().await;
 }
 
+// A torrent whose removal with its files is finished at a start takes the
+// folder made for it under the incomplete folder, and nothing beside it: an
+// unmarked folder there stays, and so does the incomplete folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_finished_at_a_start_takes_its_incomplete_folder() {
+    use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let incomplete = rig.dir.path().join("incomplete");
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let files: [(&str, &[u8]); 1] = [("a.bin", &[0x5a_u8; 300])];
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            paused: true,
+            ..request(AddSource::Metainfo(metainfo("later", &files, 16_384, true)))
+        })
+        .await
+        .unwrap();
+    let folder = incomplete.join(job_id.0.to_string());
+    std::fs::write(folder.join("later/a.bin"), [0x5a_u8; 300]).unwrap();
+    rig.service.stop().await;
+    let sibling = incomplete.join("sibling");
+    std::fs::create_dir_all(&sibling).unwrap();
+    let empty = incomplete.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    rig.db.mark_torrent_retiring(job_id, true).unwrap();
+
+    let db = rig.db.clone();
+    let work = rig.dir.path().join("work");
+    let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.len(), 1);
+    assert!(!folder.exists(), "its own folder went with its files");
+    assert!(sibling.is_dir() && empty.is_dir(), "unmarked folders stay");
+    assert!(incomplete.is_dir(), "the incomplete folder itself stays");
+}
+
 // A single file under `Original` or `NoSubfolder`, added with no save path,
 // goes straight into its category's directory, and a copy of it already
 // there is taken as its own: the check as it is added finds every piece.

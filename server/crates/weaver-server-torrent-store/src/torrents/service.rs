@@ -42,6 +42,9 @@ pub struct Deletion {
     // The torrent's unpacking directory, under its root, removed whole only
     // while its marker names the torrent's job.
     pub work: Option<(PathBuf, PathBuf, JobId)>,
+    // The folder made for the torrent to download in before it moves,
+    // removed once it is empty and only while its marker names `owner`.
+    pub download_dir: Option<PathBuf>,
 }
 
 // What a deletion of the files takes: each listed file not among those
@@ -76,6 +79,7 @@ pub fn deletion(
         kept_dirs,
         claimed,
         work: None,
+        download_dir: None,
     }
 }
 
@@ -199,6 +203,7 @@ fn retiring_deletion(
     };
     deletion.owner = Some(job_id);
     deletion.work = Some((work.to_path_buf(), unpacking_dir(work, job_id), job_id));
+    deletion.download_dir = row.download_dir.as_deref().map(PathBuf::from);
     deletion
 }
 
@@ -626,6 +631,17 @@ pub fn delete_written(deletion: &Deletion) {
             None => {
                 let _ = std::fs::remove_dir(folder);
             }
+        }
+    }
+    // The folder it downloaded in goes last, once the files under it went,
+    // and only while its marker names the torrent's job: never a folder the
+    // marker does not prove, and never through a link.
+    if let (Some(dir), Some(owner)) = (&deletion.download_dir, deletion.owner) {
+        use weaver_server_jobs::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
+        if output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
+            && let Err(error) = remove_emptied_output_dir(dir, owner)
+        {
+            tracing::debug!(dir = %dir.display(), error = %error, "a torrent's download folder stays");
         }
     }
 }
