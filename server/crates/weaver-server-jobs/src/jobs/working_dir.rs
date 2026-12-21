@@ -71,8 +71,25 @@ pub fn claim_working_dir(
     name: &str,
 ) -> std::io::Result<ClaimedWorkingDir> {
     std::fs::create_dir_all(intermediate_dir)?;
+    #[cfg(target_os = "android")]
+    hide_from_media_scan(intermediate_dir);
     claim_under_root(intermediate_dir, job_id, name)
 }
+
+// Android lists every video and audio file in shared storage for other
+// apps, a half-downloaded one included. A `.nomedia` file in a folder keeps
+// the folder and all below it out of that list. Written once: a file that
+// is there is left alone, and a failure costs only the hiding.
+#[cfg(any(target_os = "android", test))]
+fn hide_from_media_scan(root: &Path) {
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(NO_MEDIA_FILE));
+}
+
+#[cfg(any(target_os = "android", test))]
+const NO_MEDIA_FILE: &str = ".nomedia";
 
 // The claim itself, under a root that is there: nothing here makes the root.
 fn claim_under_root(
@@ -105,6 +122,8 @@ pub fn claim_named_working_dir(root: &Path, path: &Path, job_id: JobId) -> std::
         return Ok(existed);
     }
     std::fs::create_dir_all(root)?;
+    #[cfg(target_os = "android")]
+    hide_from_media_scan(root);
     let _claims = claims();
     std::fs::create_dir_all(path)?;
     mark_weaver_owned_working_dir(root, path, job_id)?;
@@ -1391,5 +1410,37 @@ async fn remove_staging_dir(
             crate::jobs::error::SchedulerError::Conflict(error.to_string()),
         ),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod media_scan_tests {
+    use super::*;
+
+    #[test]
+    fn the_no_media_file_is_written_once_and_job_lookups_pass_it() {
+        let root = std::env::temp_dir().join(format!("weaver-no-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.as_path();
+        hide_from_media_scan(root);
+        let marker = root.join(NO_MEDIA_FILE);
+        assert!(marker.is_file());
+
+        // One that is there is left as it is.
+        std::fs::write(&marker, b"kept").unwrap();
+        hide_from_media_scan(root);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"kept");
+
+        // A root that is not there fails quietly.
+        hide_from_media_scan(&root.join("missing"));
+        assert!(!root.join("missing").exists());
+
+        let claimed = claim_working_dir(root, JobId(7), "job").unwrap();
+        assert_eq!(
+            find_job_working_dir(root, JobId(7)).unwrap(),
+            Some(claimed.path)
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
