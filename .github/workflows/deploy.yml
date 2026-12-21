@@ -1777,8 +1777,13 @@ jobs:
     name: rust-package-android
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    needs: [rust-build-android]
+    needs: [rust-build-android, verify-release-tag]
     if: ${{ always() && needs.rust-build-android.result == 'success' }}
+    # The signing key is read only for a verified release tag, or for a
+    # beta dispatched from a protected branch. Every other run builds the
+    # debug app.
+    env:
+      SIGNED: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/weaver-v') && needs.verify-release-tag.result == 'success') || (github.event_name == 'workflow_dispatch' && github.ref_protected) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Android build tools
@@ -1798,13 +1803,13 @@ jobs:
         with:
           name: android-server-armeabi-v7a-${{ github.run_id }}
           path: target/android/server/armeabi-v7a
-      - name: Build app for a pull request
-        if: ${{ github.event_name == 'pull_request' }}
+      - name: Build debug app
+        if: ${{ env.SIGNED != 'true' }}
         run: |
           packaging/android/build.sh --prebuilt target/android/server --bundle
           mv target/android/weaver-debug-universal.apk weaver-android.apk
       - name: Build signed app
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ env.SIGNED == 'true' }}
         env:
           BETA: ${{ github.event_name == 'workflow_dispatch' && github.run_number || '' }}
           KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
@@ -1834,7 +1839,7 @@ jobs:
       # with any other neither updates an installed app nor installs as a
       # verified one.
       - name: Check package signer
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ env.SIGNED == 'true' }}
         env:
           SIGNER_SHA256: 19a4491ca2700345112d36957e451c600391d4edaf80af624a8b547878b6da4f
         run: |
@@ -1855,7 +1860,7 @@ jobs:
       # For the Play Console only; no device installs a bundle. Its name stays
       # outside the weaver-* pattern the release collects its assets by.
       - name: Upload Google Play bundle
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ env.SIGNED == 'true' && github.event_name == 'push' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: google-play-bundle-${{ github.run_id }}
