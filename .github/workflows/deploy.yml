@@ -3,6 +3,11 @@ name: ci
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      android_beta:
+        description: "Android beta number, 1 to 98: one above the last beta of this version"
+        type: string
+        default: ""
   push:
     tags:
       - "weaver-v*"
@@ -1771,8 +1776,10 @@ jobs:
   # devices, signed on a release with the app's own key. Android only updates
   # an app from the key it was first installed with, so that key never changes.
   # A run started by hand builds a beta signed with that same key, so testers
-  # can install it and update to the release. Pull requests build the same
-  # package with a throwaway key.
+  # can install it and update to the release. The beta's number is given when
+  # the run is started: each one needs a number above the last, since a store
+  # takes a version code once and a device only installs a higher one. Pull
+  # requests build the same package with a throwaway key.
   rust-package-android:
     name: rust-package-android
     runs-on: ubuntu-26.04
@@ -1811,7 +1818,7 @@ jobs:
       - name: Build signed app
         if: ${{ env.SIGNED == 'true' }}
         env:
-          BETA: ${{ github.event_name == 'workflow_dispatch' && github.run_number || '' }}
+          BETA: ${{ github.event_name == 'workflow_dispatch' && inputs.android_beta || '' }}
           KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE }}
           WEAVER_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
           WEAVER_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
@@ -1826,12 +1833,16 @@ jobs:
           trap 'rm -f "$WEAVER_ANDROID_KEYSTORE"' EXIT
           (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$WEAVER_ANDROID_KEYSTORE")
           unset KEYSTORE_BASE64
-          if [ -n "$BETA" ]; then
-            packaging/android/build.sh --release --prebuilt target/android/server --beta "$BETA"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if [ -z "$BETA" ]; then
+              echo "A signed beta needs the android_beta number given when the run is started" >&2
+              exit 1
+            fi
+            packaging/android/build.sh --release --prebuilt target/android/server --bundle --beta "$BETA"
           else
             packaging/android/build.sh --release --prebuilt target/android/server --bundle
-            mv target/android/weaver-release.aab weaver-android.aab
           fi
+          mv target/android/weaver-release.aab weaver-android.aab
           mv target/android/weaver-release-universal.apk weaver-android.apk
       - name: Show package signer
         run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs weaver-android.apk'
@@ -1860,7 +1871,7 @@ jobs:
       # For the Play Console only; no device installs a bundle. Its name stays
       # outside the weaver-* pattern the release collects its assets by.
       - name: Upload Google Play bundle
-        if: ${{ env.SIGNED == 'true' && github.event_name == 'push' }}
+        if: ${{ env.SIGNED == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: google-play-bundle-${{ github.run_id }}
