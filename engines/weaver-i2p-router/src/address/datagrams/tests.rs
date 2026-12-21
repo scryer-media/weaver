@@ -22,6 +22,10 @@ fn signed(local: &Local, to_port: u16, payload: &[u8]) -> Bytes {
 }
 
 fn opened(data: &Bytes, carrier: DestHash) -> Opened {
+    opened_from(data, Origin::Known(carrier))
+}
+
+fn opened_from(data: &Bytes, carrier: Origin) -> Opened {
     match split(carrier, &mut vec![data.clone()]).pop() {
         Some(Inbound::Datagram(opened)) => opened,
         Some(Inbound::Lost(loss)) => panic!("{loss:?}"),
@@ -66,7 +70,7 @@ fn split_takes_datagram_cloves_and_leaves_the_rest_in_order() {
         broken.into(),
         with_protocol(&stream, 99),
     ];
-    let found = split(DestHash::new([5; 32]), &mut data);
+    let found = split(Origin::Known(DestHash::new([5; 32])), &mut data);
     assert_eq!(data, [stream.clone(), with_protocol(&stream, 99)]);
     let kinds: Vec<_> = found
         .iter()
@@ -131,17 +135,22 @@ fn a_raw_datagram_reaches_only_its_port_within_the_queue_and_budget() {
     ports.bind(7000, RAW, tx, &mut outbox).unwrap();
     outbox.take();
     let peer = DestHash::new([5; 32]);
-    let envelope = |to_port| Opened::raw(datagram::unwrap(&raw(to_port, b"reply")).unwrap());
+    let envelope = |to_port| {
+        Opened::raw(
+            datagram::unwrap(&raw(to_port, b"reply")).unwrap(),
+            Origin::Known(peer),
+        )
+    };
     let used = budget.used(Class::Streams);
     for _ in 0..queue + 1 {
-        ports.deliver(peer, envelope(7000), &budget, &mut outbox);
+        ports.deliver(envelope(7000), &budget, &mut outbox);
     }
-    ports.deliver(peer, envelope(7001), &budget, &mut outbox);
+    ports.deliver(envelope(7001), &budget, &mut outbox);
     assert_eq!(budget.used(Class::Streams), used + queue * 5);
     let first = rx.try_recv().unwrap();
     assert_eq!(
         (first.peer, first.from_port, &first.payload[..]),
-        (peer, 6969, &b"reply"[..])
+        (Origin::Known(peer), 6969, &b"reply"[..])
     );
     let start = Instant::now();
     ports.report(start, &mut outbox);
@@ -167,7 +176,7 @@ fn a_raw_datagram_reaches_only_its_port_within_the_queue_and_budget() {
     assert_eq!(budget.used(Class::Streams), used);
     // A closed port is unbound when a datagram next comes for it.
     drop(rx);
-    ports.deliver(peer, envelope(7000), &budget, &mut outbox);
+    ports.deliver(envelope(7000), &budget, &mut outbox);
     assert_eq!(events(&mut outbox), [Event::Unbound]);
     assert_eq!(ports.bound(), 0);
 }
@@ -184,15 +193,20 @@ fn a_port_holds_unread_datagrams_up_to_the_address_share_at_each_delivery() {
     let _second = budget.address();
     let share = budget.datagrams_per_address();
     let peer = DestHash::new([5; 32]);
-    let envelope = || Opened::raw(datagram::unwrap(&raw(7000, b"reply")).unwrap());
+    let envelope = || {
+        Opened::raw(
+            datagram::unwrap(&raw(7000, b"reply")).unwrap(),
+            Origin::Known(peer),
+        )
+    };
     for _ in 0..share + 1 {
-        ports.deliver(peer, envelope(), &budget, &mut outbox);
+        ports.deliver(envelope(), &budget, &mut outbox);
     }
     assert_eq!(ports.unreported(DatagramLoss::Full), 1);
     // Reading one makes room for one.
     drop(rx.try_recv().unwrap());
-    ports.deliver(peer, envelope(), &budget, &mut outbox);
-    ports.deliver(peer, envelope(), &budget, &mut outbox);
+    ports.deliver(envelope(), &budget, &mut outbox);
+    ports.deliver(envelope(), &budget, &mut outbox);
     assert_eq!(ports.unreported(DatagramLoss::Full), 2);
 }
 
@@ -245,21 +259,11 @@ fn a_port_receives_only_the_kinds_it_was_bound_for() {
     ports.bind(7001, RAW, tx, &mut outbox).unwrap();
     let peer = DestHash::new([5; 32]);
     let used = budget.used(Class::Streams);
-    ports.deliver(
-        peer,
-        opened(&raw(7000, b"reply"), peer),
-        &budget,
-        &mut outbox,
-    );
+    ports.deliver(opened(&raw(7000, b"reply"), peer), &budget, &mut outbox);
     assert!(queries.try_recv().is_err());
     assert_eq!(ports.unreported(DatagramLoss::Unexpected), 1);
     assert_eq!(budget.used(Class::Streams), used);
-    ports.deliver(
-        peer,
-        opened(&raw(7001, b"reply"), peer),
-        &budget,
-        &mut outbox,
-    );
+    ports.deliver(opened(&raw(7001, b"reply"), peer), &budget, &mut outbox);
     let got = replies.try_recv().unwrap();
     assert_eq!(
         (got.kind, &got.payload[..]),
@@ -268,15 +272,20 @@ fn a_port_receives_only_the_kinds_it_was_bound_for() {
     // A Datagram1 reaches the query port, not the raw one.
     let sender = local(6);
     let query = opened(&signed(&sender, 7001, b"ping"), sender.hash());
-    ports.deliver(sender.hash(), query, &budget, &mut outbox);
+    ports.deliver(query, &budget, &mut outbox);
     assert!(replies.try_recv().is_err());
     assert_eq!(ports.unreported(DatagramLoss::Unexpected), 2);
     let query = opened(&signed(&sender, 7000, b"ping"), sender.hash());
-    ports.deliver(sender.hash(), query, &budget, &mut outbox);
+    ports.deliver(query, &budget, &mut outbox);
     let got = queries.try_recv().unwrap();
     assert_eq!(
         (got.kind, got.peer, got.from_port, &got.payload[..]),
-        (DatagramKind::Datagram1, sender.hash(), 6881, &b"ping"[..])
+        (
+            DatagramKind::Datagram1,
+            Origin::Known(sender.hash()),
+            6881,
+            &b"ping"[..]
+        )
     );
 }
 
@@ -316,12 +325,53 @@ fn split_verifies_a_datagram1_against_its_carrier() {
         (broken.into(), DatagramLoss::Malformed),
     ];
     for (data, expected) in cases {
-        let found = split(sender.hash(), &mut vec![data]);
+        let found = split(Origin::Known(sender.hash()), &mut vec![data]);
         assert!(
             matches!(found[..], [Inbound::Lost(loss)] if loss == expected),
             "{expected:?}"
         );
     }
+}
+
+// Garlic that named no sender: a raw datagram reaches its port with no
+// sender, and a Datagram1 is verified against the destination it carries
+// and named by it, so a forged one is still refused.
+#[test]
+fn a_datagram_from_garlic_that_named_no_sender() {
+    let budget = Budget::new(64).unwrap();
+    let mut outbox = Outbox::default();
+    let mut ports = Ports::default();
+    let (tx, mut queries) = mpsc::channel(budget.datagrams_per_address());
+    ports.bind(7000, SIGNED, tx, &mut outbox).unwrap();
+    let (tx, mut replies) = mpsc::channel(budget.datagrams_per_address());
+    ports.bind(7001, RAW, tx, &mut outbox).unwrap();
+    ports.deliver(
+        opened_from(&raw(7001, b"reply"), Origin::Unnamed),
+        &budget,
+        &mut outbox,
+    );
+    let got = replies.try_recv().unwrap();
+    assert_eq!(
+        (got.kind, got.peer, &got.payload[..]),
+        (DatagramKind::Raw, Origin::Unnamed, &b"reply"[..])
+    );
+    let sender = local(6);
+    ports.deliver(
+        opened_from(&signed(&sender, 7000, b"ping"), Origin::Unnamed),
+        &budget,
+        &mut outbox,
+    );
+    let got = queries.try_recv().unwrap();
+    assert_eq!(got.peer, Origin::Known(sender.hash()));
+    let mut tampered = datagram::unwrap(&signed(&sender, 7000, b"ping"))
+        .unwrap()
+        .body;
+    *tampered.last_mut().unwrap() ^= 1;
+    let forged = datagram::wrap(Kind::Datagram1, 6881, 7000, &tampered).unwrap();
+    assert!(matches!(
+        split(Origin::Unnamed, &mut vec![forged])[..],
+        [Inbound::Lost(DatagramLoss::Forged)]
+    ));
 }
 
 // What a port holds of a Datagram1 is the body it came in, charged whole
@@ -336,7 +386,6 @@ fn a_datagram1_waiting_is_charged_whole_and_given_back() {
     let sender = local(6);
     let used = budget.used(Class::Streams);
     ports.deliver(
-        sender.hash(),
         opened(&signed(&sender, 7000, b"announce_peer"), sender.hash()),
         &budget,
         &mut outbox,
@@ -393,7 +442,7 @@ async fn a_dropped_recv_takes_nothing_and_the_next_one_gets_the_datagram() {
         incoming
             .try_send(Received {
                 kind: DatagramKind::Raw,
-                peer: DestHash::new([2; 32]),
+                peer: Origin::Known(DestHash::new([2; 32])),
                 from_port: 9,
                 payload: Bytes::from_static(b"hello"),
                 _charge: charge,
@@ -405,7 +454,7 @@ async fn a_dropped_recv_takes_nothing_and_the_next_one_gets_the_datagram() {
     drop(second);
     let got = port.recv().await.unwrap();
     assert_eq!((got.kind, got.from_port), (DatagramKind::Raw, 9));
-    assert_eq!(got.peer, DestHash::new([2; 32]));
+    assert_eq!(got.peer, Origin::Known(DestHash::new([2; 32])));
     assert_eq!(got.payload.as_ref(), b"hello");
     // A read waiting as the address closes says Down, and so does the next.
     let mut waiting = Box::pin(port.recv());

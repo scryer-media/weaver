@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use weaver_tunnel::i2p::session::{Capabilities, DatagramKind, DatagramKinds, Sender};
+use weaver_tunnel::i2p::session::{Capabilities, DatagramKind, DatagramKinds, Origin, Sender};
 use weaver_tunnel::i2p::{I2pDatagrams, I2pLeg, Peer};
 use weaver_tunnel::pipe::DialError;
 
@@ -38,8 +38,10 @@ pub(crate) enum Carry {
 /// A datagram one of the node's ports took.
 pub(crate) struct Inbound {
     /// For [`Carry::Repliable`], the signer's destination; for
-    /// [`Carry::Raw`], the destination whose session carried it.
-    pub from: DestHash,
+    /// [`Carry::Raw`], the destination whose session carried it, or none
+    /// when its session named no sender (i2psnark sends raw datagrams
+    /// without its lease set).
+    pub from: Origin,
     pub from_port: u16,
     pub carry: Carry,
     pub payload: Bytes,

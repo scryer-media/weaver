@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use weaver_i2p_proto::{
     datagram::{self, Datagram1, Datagram2, Datagram3, Kind},
-    session::{DatagramKind, DatagramKinds},
+    session::{DatagramKind, DatagramKinds, Origin},
     streaming::Local,
 };
 
@@ -74,10 +74,11 @@ impl Sender {
 }
 
 /// A datagram received on a port. `peer` is the destination whose garlic
-/// session carried it; for a Datagram1, its signer too.
+/// session carried it, or none for a raw one whose session named no
+/// sender; for a Datagram1, its verified signer.
 pub struct Received {
     pub kind: DatagramKind,
-    pub peer: DestHash,
+    pub peer: Origin,
     pub from_port: u16,
     pub payload: Bytes,
     _charge: Charge,
@@ -227,6 +228,7 @@ pub(super) enum Inbound {
 /// A raw datagram or a verified Datagram1, for the port it was sent to.
 pub(super) struct Opened {
     kind: Kind,
+    from: Origin,
     from_port: u16,
     to_port: u16,
     /// The decompressed body, held whole: a Datagram1's destination and
@@ -236,9 +238,10 @@ pub(super) struct Opened {
 }
 
 impl Opened {
-    fn raw(envelope: datagram::Envelope) -> Self {
+    fn raw(envelope: datagram::Envelope, carrier: Origin) -> Self {
         Self {
             kind: envelope.kind,
+            from: carrier,
             from_port: envelope.from_port,
             to_port: envelope.to_port,
             body: envelope.body.into(),
@@ -246,16 +249,22 @@ impl Opened {
         }
     }
 
-    /// Verify a Datagram1 against `carrier`, whose session brought it.
+    /// Verify a Datagram1 against `carrier`, whose session brought it, or
+    /// against the destination it carries when no session named one.
     fn datagram1(
         envelope: datagram::Envelope,
-        carrier: DestHash,
+        carrier: Origin,
     ) -> std::result::Result<Self, DatagramLoss> {
-        let read = Datagram1::verify_from(&envelope.body, carrier).map_err(loss)?;
+        let read = match carrier {
+            Origin::Known(carrier) => Datagram1::verify_from(&envelope.body, carrier),
+            Origin::Unnamed => Datagram1::verify(&envelope.body),
+        }
+        .map_err(loss)?;
         let payload_at = envelope.body.len() - read.payload.len();
+        let from = Origin::Known(read.from_hash);
         Ok(Self {
             payload_at,
-            ..Self::raw(envelope)
+            ..Self::raw(envelope, from)
         })
     }
 }
@@ -281,12 +290,12 @@ const fn loss(error: datagram::Error) -> DatagramLoss {
 /// A raw datagram and a Datagram1 are decompressed; a Datagram1 is
 /// verified, one signature, and must be signed by `carrier`, the
 /// destination whose session carried it.
-pub(super) fn split(carrier: DestHash, data: &mut Vec<Bytes>) -> Vec<Inbound> {
+pub(super) fn split(carrier: Origin, data: &mut Vec<Bytes>) -> Vec<Inbound> {
     let mut found = Vec::new();
     data.retain(|clove| {
         let item = match clove.get(13).copied().and_then(Kind::from_protocol) {
             Some(Kind::Raw) => match datagram::unwrap(clove) {
-                Ok(envelope) => Inbound::Datagram(Opened::raw(envelope)),
+                Ok(envelope) => Inbound::Datagram(Opened::raw(envelope, carrier)),
                 Err(_) => Inbound::Lost(DatagramLoss::Malformed),
             },
             Some(Kind::Datagram1) => {
@@ -370,16 +379,9 @@ impl Ports {
     }
 
     /// Hands a datagram to the port it was sent to, if that port takes its
-    /// kind. `peer` is the destination whose session carried it; for a
-    /// Datagram1, its signer too, as `split` checked. The whole body is
-    /// charged while it waits to be read.
-    pub(super) fn deliver(
-        &mut self,
-        peer: DestHash,
-        opened: Opened,
-        budget: &Budget,
-        events: &mut Outbox,
-    ) {
+    /// kind, from the sender `split` named. The whole body is charged while
+    /// it waits to be read.
+    pub(super) fn deliver(&mut self, opened: Opened, budget: &Budget, events: &mut Outbox) {
         let Some(at) = self
             .bound
             .iter()
@@ -407,7 +409,7 @@ impl Ports {
         payload.advance(opened.payload_at);
         let item = Received {
             kind,
-            peer,
+            peer: opened.from,
             from_port: opened.from_port,
             payload,
             _charge: charge,

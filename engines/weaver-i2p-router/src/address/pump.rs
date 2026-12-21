@@ -28,7 +28,11 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use weaver_i2p_proto::{lease::Lease, session::Caller, streaming::Local};
+use weaver_i2p_proto::{
+    lease::Lease,
+    session::{Caller, Origin},
+    streaming::Local,
+};
 
 #[cfg(test)]
 mod tests;
@@ -1475,13 +1479,15 @@ impl<E: Env + Sync> Pump<E> {
                             // decompress on this worker pass. A signed close or
                             // reset may still require the previous stream key.
                             let datagrams = datagrams::split(received.peer, &mut received.data);
-                            let decoded = match received.data.as_slice() {
-                                [data] => crate::streaming::Decoded::standalone(
-                                    data,
-                                    received.peer,
-                                    crypto.keys.hash,
-                                    now,
-                                ),
+                            let decoded = match (received.peer, received.data.as_slice()) {
+                                (Origin::Known(peer), [data]) => {
+                                    crate::streaming::Decoded::standalone(
+                                        data,
+                                        peer,
+                                        crypto.keys.hash,
+                                        now,
+                                    )
+                                }
                                 _ => None,
                             };
                             if decoded.is_some() {
@@ -1513,30 +1519,32 @@ impl<E: Env + Sync> Pump<E> {
                     // including the padding of the final tunnel cell.
                     let cells = bytes.div_ceil(weaver_i2p_proto::tunnel::MAX_FRAGMENTS_BYTES);
                     self.received_cells.fetch_add(cells as u64, Relaxed);
-                    if received.learned {
-                        self.streams.leases_changed(received.peer);
-                    }
-                    if let Some(frame) = decoded {
-                        let _ =
-                            self.streams
-                                .decoded(self.env.as_mut().unwrap(), received.peer, frame);
-                    }
-                    for data in received.data {
-                        let _ = self
-                            .streams
-                            .input(self.env.as_mut().unwrap(), received.peer, data)
-                            .await;
+                    // Streams need a sender to answer: garlic that named
+                    // none carries datagrams only.
+                    if let Origin::Known(peer) = received.peer {
+                        if received.learned {
+                            self.streams.leases_changed(peer);
+                        }
+                        if let Some(frame) = decoded {
+                            let _ = self
+                                .streams
+                                .decoded(self.env.as_mut().unwrap(), peer, frame);
+                        }
+                        for data in received.data {
+                            let _ = self
+                                .streams
+                                .input(self.env.as_mut().unwrap(), peer, data)
+                                .await;
+                        }
                     }
                     if !datagrams.is_empty() {
                         let crypto = self.crypto.as_mut().unwrap();
                         for item in datagrams {
                             match item {
-                                datagrams::Inbound::Datagram(opened) => self.ports.deliver(
-                                    received.peer,
-                                    opened,
-                                    &crypto.budget,
-                                    &mut crypto.events,
-                                ),
+                                datagrams::Inbound::Datagram(opened) => {
+                                    self.ports
+                                        .deliver(opened, &crypto.budget, &mut crypto.events)
+                                }
                                 datagrams::Inbound::Lost(loss) => self.ports.lost(loss),
                             }
                         }
@@ -1544,9 +1552,9 @@ impl<E: Env + Sync> Pump<E> {
                     }
                     drop(charge);
                     self.finish();
-                    if received.reply {
+                    if let (true, Origin::Known(from)) = (received.reply, received.peer) {
                         if let Some((item, path)) = self.next_stream().await? {
-                            let (peer, matched) = (item.peer, item.peer == received.peer);
+                            let (peer, matched) = (item.peer, item.peer == from);
                             self.transmit_on(peer, Some(item), path).await?;
                             let now = seconds(self.env.as_ref().unwrap())?;
                             self.renew(peer, now).await?;
@@ -1554,7 +1562,7 @@ impl<E: Env + Sync> Pump<E> {
                                 return Ok(());
                             }
                         }
-                        self.transmit(received.peer, None).await?;
+                        self.transmit(from, None).await?;
                     }
                 }
             }

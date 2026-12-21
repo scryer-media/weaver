@@ -75,6 +75,7 @@ use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tokio_util::task::TaskTracker;
 use tracing::debug_span;
+use weaver_tunnel::i2p::session::Origin;
 use weaver_tunnel::pipe::DialError;
 
 use crate::core::hash_id::Id20;
@@ -1323,7 +1324,12 @@ impl Node {
     }
 
     fn inbound(&mut self, datagram: Inbound, now: Instant) {
-        if !self.limiter.admit(datagram.from, now) {
+        // Garlic that names no sender is paced by the router for all
+        // senders together, and carries only raw datagrams: an answer or
+        // an announce, each matched by what it holds.
+        if let Origin::Known(from) = datagram.from
+            && !self.limiter.admit(from, now)
+        {
             return self.counters.dropped(Dropped::Limited);
         }
         let Ok(message) = codec::decode(&datagram.payload) else {
@@ -1368,12 +1374,14 @@ impl Node {
             self.store.announce(info_hash, node.hash, seed, now);
             return self.reply(&node, tid, &Answer::Pong, now);
         }
-        let Some(port) = QueryPort::new(datagram.from_port) else {
+        // A query is a Datagram1, and that names its signer.
+        let (Some(port), Origin::Known(hash)) = (QueryPort::new(datagram.from_port), datagram.from)
+        else {
             return self.counters.dropped(Dropped::Unbound);
         };
         let node = CompactNode {
             id: from,
-            hash: datagram.from,
+            hash,
             port,
         };
         if !from.binds(&node.hash, port) || node.hash == self.own.hash {

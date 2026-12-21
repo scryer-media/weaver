@@ -352,12 +352,43 @@ impl fmt::Debug for Caller {
 /// bound for.
 pub struct Received {
     pub kind: DatagramKind,
-    /// Raw: the destination whose session carried it. Datagram1: the
-    /// signer the datagram was verified against, which is that destination
-    /// too; never a hash the datagram only claims.
-    pub peer: crate::DestHash,
+    /// Who sent it; never a hash the datagram only claims.
+    pub peer: Origin,
     pub from_port: u16,
     pub payload: bytes::Bytes,
+}
+
+/// Who sent a datagram, as far as the router can tell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Raw: the destination whose session carried it. Datagram1: the
+    /// signer the datagram was verified against, which is that destination
+    /// too when a session named it.
+    Known(crate::DestHash),
+    /// A raw datagram whose garlic opened a session with no lease set and
+    /// no session held its key: nothing names its sender, as i2pd hands
+    /// one on (Garlic.cpp:545-551).
+    Unnamed,
+}
+
+impl Origin {
+    /// The sender, when one is named.
+    pub fn known(self) -> Option<crate::DestHash> {
+        match self {
+            Self::Known(hash) => Some(hash),
+            Self::Unnamed => None,
+        }
+    }
+}
+
+// A sender's destination is never written.
+impl fmt::Debug for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Known(_) => f.write_str("Known"),
+            Self::Unnamed => f.write_str("Unnamed"),
+        }
+    }
 }
 
 // A datagram names no destination when written.

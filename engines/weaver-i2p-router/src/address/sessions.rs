@@ -29,9 +29,14 @@ use weaver_i2p_proto::{
         self, Ephemeral, Initiator, Responder, Session, Suite, TagChange,
         payload::{self, Block},
     },
+    session::Origin,
 };
 
 const PER_PEER: usize = 4;
+/// The most openings that name no sender read in a second: i2pd reads one
+/// incoming session each 200 ms (`INCOMING_SESSIONS_MINIMAL_INTERVAL`,
+/// Garlic.h:62, Garlic.cpp:545-551).
+const UNNAMED: u8 = 5;
 /// As i2pd's `ECIESX25519_INACTIVITY_TIMEOUT` and `_RESTART_TIMEOUT`: a
 /// send on a session that has received nothing for 90 s, and was set up
 /// more than 120 s ago, opens a new session instead. The far end may have
@@ -124,6 +129,9 @@ pub(super) struct Crypto {
     lru: BTreeSet<(Rank, Slot)>,
     tick: u64,
     recent: Replay,
+    // The second openings that named no sender were last read in, and how
+    // many were read in it.
+    unnamed: (u32, u8),
     openings: Openings,
     // Pending dials by peer. A peer with a live stream or a pending dial
     // is committed: its sessions are promised what they hold, and one
@@ -238,7 +246,9 @@ enum Phase {
 }
 
 pub(super) struct Received {
-    pub peer: DestHash,
+    /// The destination whose session carried it, or none for an opening
+    /// that named no sender.
+    pub peer: Origin,
     pub data: Vec<Bytes>,
     pub reply: bool,
     pub learned: bool,
@@ -328,6 +338,7 @@ impl Crypto {
             unreadable: None,
             timers: BTreeSet::new(),
             recent: Replay::default(),
+            unnamed: (0, 0),
             openings: Openings::new(),
             promises: HashMap::new(),
             committed_held: 0,
@@ -1712,10 +1723,13 @@ impl Crypto {
                 }
             }
         }
-        let peer = known
+        let Some(peer) = known
             .map(|slot| slot.0)
             .or_else(|| record.as_ref().map(|r| r.hash()))
-            .because(Discard::UnknownSender)?;
+        else {
+            let (_, _, key) = opening.because(Discard::UnknownSender)?;
+            return self.unnamed(key, data, now);
+        };
         if peer == self.keys.hash {
             return Err(Dropped::new(Discard::NotForUs));
         }
@@ -1757,20 +1771,7 @@ impl Crypto {
             if !self.settle() {
                 return Err(Dropped::of(Error::Sessions, Discard::Busy));
             }
-            // A period's first key allocates its bucket, charged with the
-            // sessions it guards; refused, the key is not recorded.
-            let recorded = self.recent.admits(now) && {
-                let grow = self.recent.growth(now);
-                self.held += grow;
-                (self.settle() && {
-                    self.recent.open(now);
-                    true
-                }) || {
-                    self.held -= grow;
-                    self.settle();
-                    false
-                }
-            };
+            let recorded = self.recordable(now);
             let displace = if recorded {
                 Displace::Any
             } else {
@@ -1809,10 +1810,56 @@ impl Crypto {
             reply = false;
         }
         Ok(Received {
-            peer,
+            peer: Origin::Known(peer),
             data,
             reply,
             learned,
+        })
+    }
+
+    /// Whether an opening's key may be recorded against replay at `now`. A
+    /// period's first key allocates its bucket, charged with the sessions
+    /// it guards; refused, the key is not recorded.
+    fn recordable(&mut self, now: u32) -> bool {
+        self.recent.admits(now) && {
+            let grow = self.recent.growth(now);
+            self.held += grow;
+            (self.settle() && {
+                self.recent.open(now);
+                true
+            }) || {
+                self.held -= grow;
+                self.settle();
+                false
+            }
+        }
+    }
+
+    /// An opening that named no sender: no lease set came with it, and no
+    /// session holds its key. As i2pd reads one (Garlic.cpp:545-551), its
+    /// datagrams are handed on with no sender named. Nothing is installed
+    /// and nothing answers it, so a sender that wants an answer opens again
+    /// with its lease set. At most [`UNNAMED`] are read a second, and each
+    /// is recorded against replay before its data is taken.
+    fn unnamed(
+        &mut self,
+        key: [u8; 32],
+        data: Vec<Bytes>,
+        now: u32,
+    ) -> std::result::Result<Received, Dropped> {
+        if self.unnamed.0 != now {
+            self.unnamed = (now, 0);
+        }
+        if self.unnamed.1 >= UNNAMED || !self.recordable(now) {
+            return Err(Dropped::of(Error::Busy, Discard::Busy));
+        }
+        self.unnamed.1 += 1;
+        self.recent.insert(&key, now);
+        Ok(Received {
+            peer: Origin::Unnamed,
+            data,
+            reply: false,
+            learned: false,
         })
     }
 }
@@ -1883,9 +1930,15 @@ mod tests {
                 .send(&mut env, target, Some(b"\0\0\0\x03one"), NOW)
                 .unwrap();
             assert_eq!(a.peers[&a.primary(target).unwrap()].remote.kem, Some(kem));
-            assert_eq!(b.receive(parse(&open), NOW).unwrap().peer, source);
+            assert_eq!(
+                b.receive(parse(&open), NOW).unwrap().peer,
+                Origin::Known(source)
+            );
             let reply = b.send(&mut env, source, None, NOW).unwrap();
-            assert_eq!(a.receive(parse(&reply), NOW).unwrap().peer, target);
+            assert_eq!(
+                a.receive(parse(&reply), NOW).unwrap().peer,
+                Origin::Known(target)
+            );
             let mut renewed = a.leases.clone();
             renewed[0].tunnel += 10;
             a.publish(&renewed, NOW + 1).unwrap();
@@ -1933,7 +1986,7 @@ mod tests {
         delayed.expiration_ms += 1;
         let got = b.receive(delayed, NOW).unwrap();
         assert!(got.reply);
-        assert_eq!(got.peer, alice);
+        assert_eq!(got.peer, Origin::Known(alice));
         assert_eq!(got.data[0].as_ref(), b"\0\0\0\x05start");
         assert_eq!(
             b.receive(parse(&open), NOW).err().map(|d| d.reason),
@@ -2062,7 +2115,7 @@ mod tests {
                 .send(&mut env, remote.keys.hash, Some(b"\0\0\0\x03one"), NOW + 1)
                 .unwrap();
             let got = remote.receive(parse(&packet), NOW + 1).unwrap();
-            assert_eq!(got.peer, local.keys.hash);
+            assert_eq!(got.peer, Origin::Known(local.keys.hash));
             assert_eq!(got.data[0].as_ref(), b"\0\0\0\x03one");
         }
         let peak = busy.tags.capacity();
@@ -2740,7 +2793,7 @@ mod tests {
         let key = ratchet::replay_key(&parse(&open).payload[4..]).unwrap();
         let got = a.receive(parse(&open), NOW).unwrap();
         assert!(got.reply);
-        assert_eq!(got.peer, b.keys.hash);
+        assert_eq!(got.peer, Origin::Known(b.keys.hash));
         assert_eq!(got.data[0].as_ref(), b"\0\0\0\x05hello");
         assert!(a.primary(b.keys.hash).is_some());
         assert!(a.cache.get(b.keys.hash, NOW).is_some());
@@ -2748,7 +2801,10 @@ mod tests {
         assert!(!a.recent.contains(&key, NOW));
         // The answer completes the session on the opener's side.
         let reply = a.send(&mut env, b.keys.hash, None, NOW).unwrap();
-        assert_eq!(b.receive(parse(&reply), NOW).unwrap().peer, a.keys.hash);
+        assert_eq!(
+            b.receive(parse(&reply), NOW).unwrap().peer,
+            Origin::Known(a.keys.hash)
+        );
         assert!(b.can_seal_inline(a.keys.hash, NOW));
     }
 
@@ -2774,7 +2830,10 @@ mod tests {
         assert_eq!(a.primary(b.keys.hash), primary);
         // The session the first copy opened still answers.
         let reply = a.send(&mut env, b.keys.hash, None, NOW).unwrap();
-        assert_eq!(b.receive(parse(&reply), NOW).unwrap().peer, a.keys.hash);
+        assert_eq!(
+            b.receive(parse(&reply), NOW).unwrap().peer,
+            Origin::Known(a.keys.hash)
+        );
     }
 
     #[test]
@@ -2887,7 +2946,10 @@ mod tests {
                 .unwrap();
             assert!(a.receive(parse(&open), NOW).unwrap().reply);
             let reply = a.send(env, b.keys.hash, None, NOW).unwrap();
-            assert_eq!(b.receive(parse(&reply), NOW).unwrap().peer, a.keys.hash);
+            assert_eq!(
+                b.receive(parse(&reply), NOW).unwrap().peer,
+                Origin::Known(a.keys.hash)
+            );
         }
         assert_eq!(a.by_peer[&peers[0].keys.hash].len(), PER_PEER);
         peers
@@ -3182,7 +3244,7 @@ mod tests {
         assert_ne!(a.primary(right), Some(old));
         let got = b.receive(parse(&open), now).unwrap();
         assert!(got.reply);
-        assert_eq!(got.peer, left);
+        assert_eq!(got.peer, Origin::Known(left));
         assert_eq!(got.data[0].as_ref(), b"\0\0\0\x04open");
         let reply = b.send(&mut env, left, None, now).unwrap();
         a.receive(parse(&reply), now).unwrap();
@@ -3554,6 +3616,87 @@ mod tests {
         assert!(a.primary(b.keys.hash).is_some());
         assert!(a.primary(c.keys.hash).is_none());
         assert!(a.primary(d.keys.hash).is_none());
+    }
+
+    // An opening from `from` to `to` that carries `data` and no lease set,
+    // as i2psnark sends a raw DHT datagram (`setSendLeaseSet(false)`).
+    fn bare_opening(
+        env: &mut impl Env,
+        from: &Crypto,
+        to: &Crypto,
+        data: &[u8],
+        id: u32,
+    ) -> crate::tunnels::Standard {
+        let record = lease::LeaseSet::parse(&to.local)
+            .unwrap()
+            .verify(NOW)
+            .unwrap();
+        let remote = record.preferred();
+        let expiry = u64::from(NOW) * 1000 + 60_000;
+        let blocks = [
+            Block::DateTime(NOW),
+            Block::Destination(
+                to.keys.hash,
+                Message {
+                    kind: MessageType::Data,
+                    id,
+                    expiration_ms: expiry,
+                    payload: data,
+                },
+            ),
+            Block::Padding(&[]),
+        ];
+        let payload = payload::encode(&blocks).unwrap();
+        let ephemeral = Ephemeral::generate(|b| env.fill(b)).unwrap();
+        let (_, sealed) = Initiator::start(
+            suite(remote.kem),
+            from.keys.secret(remote),
+            &remote.public,
+            ephemeral,
+            &payload,
+        )
+        .unwrap();
+        const PREFIX: usize = Header::Standard.size() + 4;
+        let mut wire = vec![0; PREFIX];
+        wire.extend_from_slice(&sealed);
+        let length = (wire.len() - PREFIX) as u32;
+        wire[Header::Standard.size()..PREFIX].copy_from_slice(&length.to_be_bytes());
+        crate::tunnels::Standard::garlic(wire, id, expiry).unwrap()
+    }
+
+    // An opening with no lease set is read once with no sender named, as
+    // i2pd reads one: nothing is installed or answered, a replay of it is
+    // refused, and no more than `UNNAMED` are read a second.
+    #[test]
+    fn an_opening_with_no_lease_set_is_read_once_and_names_no_sender() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(44);
+        let a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let open = bare_opening(&mut env, &a, &b, b"\0\0\0\x05query", 1);
+        let read = |b: &mut Crypto, wire: &crate::tunnels::Standard, at| {
+            b.receive(Message::parse(Header::Standard, wire, 65535).unwrap(), at)
+        };
+        let got = read(&mut b, &open, NOW).unwrap();
+        assert_eq!(got.peer, Origin::Unnamed);
+        assert!(!got.reply && !got.learned);
+        assert_eq!(got.data, [Bytes::from_static(b"\0\0\0\x05query")]);
+        assert!(b.peers.is_empty());
+        assert_eq!(
+            read(&mut b, &open, NOW).err().map(|d| d.reason),
+            Some(Discard::Replayed)
+        );
+        for id in 2..=u32::from(UNNAMED) {
+            let open = bare_opening(&mut env, &a, &b, b"\0\0\0\x01x", id);
+            assert_eq!(read(&mut b, &open, NOW).unwrap().peer, Origin::Unnamed);
+        }
+        let past = bare_opening(&mut env, &a, &b, b"\0\0\0\x01x", 99);
+        assert_eq!(
+            read(&mut b, &past, NOW).err().map(|d| d.reason),
+            Some(Discard::Busy)
+        );
+        // Refused, it was not recorded: the next second reads it.
+        assert_eq!(read(&mut b, &past, NOW + 1).unwrap().peer, Origin::Unnamed);
+        assert!(b.peers.is_empty());
     }
 
     #[test]

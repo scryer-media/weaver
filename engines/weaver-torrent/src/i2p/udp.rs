@@ -486,7 +486,7 @@ impl Shared {
         let Entry::Occupied(waiter) = pending.entry(tid) else {
             return;
         };
-        if waiter.get().from != Some(got.peer) {
+        if waiter.get().from != got.peer.known() {
             return;
         }
         let _ = waiter.remove().reply.send(Ok(Reply {

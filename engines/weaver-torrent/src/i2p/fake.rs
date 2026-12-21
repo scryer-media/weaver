@@ -16,8 +16,8 @@ use tokio::sync::{mpsc, watch};
 
 use weaver_tunnel::TunnelError;
 use weaver_tunnel::i2p::session::{
-    Capabilities, DatagramKind, DatagramKinds, Fault, NameFault, NoSessionCause, Received, Sender,
-    Unreached,
+    Capabilities, DatagramKind, DatagramKinds, Fault, NameFault, NoSessionCause, Origin, Received,
+    Sender, Unreached,
 };
 use weaver_tunnel::i2p::{Destination, I2pDatagrams, LocalSession, Peer, SessionState};
 use weaver_tunnel::pipe::{DialError, Dialed, DialedStream, InboundListener, PeerIdentity};
@@ -99,7 +99,7 @@ impl FakeDatagrams {
     pub fn reply(&self, from: DestHash, from_port: u16, payload: &[u8]) {
         let _ = self.replies.send(Received {
             kind: weaver_i2p_proto::session::DatagramKind::Raw,
-            peer: from,
+            peer: Origin::Known(from),
             from_port,
             payload: bytes::Bytes::copy_from_slice(payload),
         });
@@ -177,6 +177,11 @@ impl FakeDht {
     /// A datagram to the node, from port `from_port` of `from`: a
     /// repliable one to its query port, a raw one to the port after.
     pub fn deliver(&self, from: DestHash, from_port: u16, carry: Carry, payload: &[u8]) {
+        self.deliver_from(Origin::Known(from), from_port, carry, payload)
+    }
+
+    /// As [`Self::deliver`], from garlic that may name no sender.
+    pub fn deliver_from(&self, from: Origin, from_port: u16, carry: Carry, payload: &[u8]) {
         let (port, kind) = match carry {
             Carry::Repliable => (&self.queries, DatagramKind::Datagram1),
             Carry::Raw => (&self.replies, DatagramKind::Raw),

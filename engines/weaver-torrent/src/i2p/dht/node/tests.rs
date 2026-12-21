@@ -1040,3 +1040,47 @@ async fn walks_past_the_burst_begin_one_each_start_every() {
 }
 
 mod kept;
+
+// i2psnark sends its answers and announces raw without its lease set, so
+// the router names no sender for them: an answer is matched by its
+// transaction and an announce by its token, as when a sender is named.
+#[tokio::test(start_paused = true)]
+async fn raw_datagrams_whose_garlic_named_no_sender_are_answers_and_announces() {
+    let mut h = harness().await;
+    let peer = node_with_id(id(&[0x80], 1), 9000, 1);
+    h.node.ping(peer.hash, peer.port);
+    let sent = h.query_to(&peer).await;
+    let t = decoded(&sent).tid.to_vec();
+    let pong = codec::response(&t, &peer.id, &Answer::Pong);
+    h.far.deliver_from(Origin::Unnamed, 9000, Carry::Raw, &pong);
+
+    let info_hash = Id20::new([0x55; 20]);
+    let get = Ask::GetPeers {
+        info_hash: &info_hash,
+        noseed: false,
+    };
+    h.ask(&peer, tid(1), &get);
+    let sent = h.reply_to(&peer).await;
+    let token = response(&sent).token.unwrap().to_vec();
+    let announce = codec::query(
+        &tid(2),
+        &peer.id,
+        &Ask::AnnouncePeer {
+            info_hash: &info_hash,
+            token: &token,
+            seed: false,
+        },
+    );
+    h.far
+        .deliver_from(Origin::Unnamed, 9000, Carry::Raw, &announce);
+    let sent = h.reply_to(&peer).await;
+    assert_eq!(response(&sent).from, h.own.id);
+    let stats = h.node.stats();
+    assert_eq!(stats.answered(Method::Ping), 1);
+    assert_eq!(stats.nodes, 1);
+
+    let other = node_with_id(id(&[0x40], 2), 9100, 2);
+    h.ask(&other, tid(3), &get);
+    let sent = h.reply_to(&other).await;
+    assert_eq!(response(&sent).values, vec![peer.hash]);
+}

@@ -1324,7 +1324,7 @@ mod datagram_ports {
         let got = rx.try_recv().unwrap();
         assert_eq!(
             (got.peer, got.from_port, &got.payload[..]),
-            (remote.keys.hash, 6969, &b"peers"[..])
+            (Origin::Known(remote.keys.hash), 6969, &b"peers"[..])
         );
         assert!(rx.try_recv().is_err());
         for loss in [
@@ -1382,7 +1382,7 @@ mod datagram_ports {
             (got.kind, got.peer, got.from_port, &got.payload[..]),
             (
                 DatagramKind::Datagram1,
-                remote.keys.hash,
+                Origin::Known(remote.keys.hash),
                 6881,
                 &b"ping"[..]
             )

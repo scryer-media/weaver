@@ -4,7 +4,7 @@
 use super::*;
 use crate::i2p::contract::{I2pNetwork, LegUnderTest};
 use weaver_i2p_proto::DestHash;
-use weaver_i2p_proto::session::{DatagramKind, Unsupported};
+use weaver_i2p_proto::session::{DatagramKind, Origin, Unsupported};
 use weaver_i2p_router::address::loopback::Network;
 
 const RAW: DatagramKinds = DatagramKinds::NONE.with(DatagramKind::Raw);
@@ -420,14 +420,24 @@ async fn a_raw_datagram_reaches_only_a_port_bound_for_raw_on_another_address() {
     let raw = replies.recv().await.unwrap();
     assert_eq!(
         (raw.kind, raw.peer, raw.from_port, &raw.payload[..]),
-        (DatagramKind::Raw, answerer_hash, 9000, &b"reply"[..])
+        (
+            DatagramKind::Raw,
+            Origin::Known(answerer_hash),
+            9000,
+            &b"reply"[..]
+        )
     );
     // The Datagram1 sent after the misdirected raw one is the next and only
     // datagram the query port hands on.
     let query = queries.recv().await.unwrap();
     assert_eq!(
         (query.kind, query.peer, query.from_port, &query.payload[..]),
-        (DatagramKind::Datagram1, answerer_hash, 9000, &b"query"[..])
+        (
+            DatagramKind::Datagram1,
+            Origin::Known(answerer_hash),
+            9000,
+            &b"query"[..]
+        )
     );
     from.send(Peer::Hash(asker_hash), 7001, Sender::Raw, b"last")
         .unwrap();
