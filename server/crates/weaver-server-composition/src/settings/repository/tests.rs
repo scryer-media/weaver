@@ -275,6 +275,11 @@ fn config_roundtrip() {
             action: Leaf::Set(crate::settings::SeedingAction::Remove),
         }),
         torrent: crate::settings::TorrentConfig {
+            incomplete_dir: Some(std::env::temp_dir().join("weaver-incomplete")),
+            dont_count_slow_torrents: true,
+            slow_download_rate_kib: 7,
+            slow_inactive_secs: 45,
+            content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,
             base_port_pinned: false,
@@ -344,6 +349,8 @@ fn config_roundtrip() {
             tls_ca_cert: None,
         }],
         categories: vec![CategoryConfig {
+            incomplete: weaver_server_settings::categories::IncompleteFolder::Folder("/srv/incomplete/tv".to_owned()),
+            content_layout: Some(crate::settings::model::ContentLayout::Original),
             upload_cap: Default::default(),
             seeding: Some(crate::settings::SeedingPolicy {
                 ratio_goal: Leaf::Set(1.0),
@@ -508,6 +515,8 @@ fn category_crud() {
     let db = Database::open_in_memory().unwrap();
 
     let cat = CategoryConfig {
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         seeding: None,
         torrent_route: false,
@@ -545,6 +554,8 @@ fn next_category_id_empty() {
 fn a_database_without_torrent_settings_loads_the_defaults() {
     let db = Database::open_in_memory().unwrap();
     db.insert_category(&CategoryConfig {
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         id: 1,
         name: "TV".to_string(),
@@ -1741,6 +1752,8 @@ fn route_rows(db: &Database) -> Vec<String> {
 fn a_removed_route_owner_takes_its_route_row() {
     let db = Database::open_in_memory().unwrap();
     let category = |id: u32| CategoryConfig {
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         seeding: None,
         torrent_route: true,

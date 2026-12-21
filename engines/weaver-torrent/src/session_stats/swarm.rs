@@ -348,6 +348,8 @@ counted! {
         /// The torrent's own list: added with it, or saved by a restart.
         ResumeData => "resume_data",
         Incoming => "incoming",
+        /// The operator, by hand.
+        Operator => "operator",
     }
 }
 
@@ -360,6 +362,7 @@ impl PeerSource {
             PeerSourceFlag::Lsd => Self::Lsd,
             PeerSourceFlag::ResumeData => Self::ResumeData,
             PeerSourceFlag::Incoming => Self::Incoming,
+            PeerSourceFlag::Operator => Self::Operator,
         }
     }
 }

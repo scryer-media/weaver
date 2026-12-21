@@ -3,7 +3,9 @@
 
 use async_graphql::{InputObject, MaybeUndefined, SimpleObject};
 
-use crate::settings::types::{LeafGql, LeafInput, SeedingPolicyInput, SeedingPolicySettings};
+use crate::settings::types::{
+    LeafGql, LeafInput, SeedingPolicyInput, SeedingPolicySettings, TorrentContentLayoutGql,
+};
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct Category {
@@ -20,6 +22,15 @@ pub struct Category {
     pub unpack: Option<bool>,
     /// The upload cap its torrents take in place of the global one.
     pub upload_cap: LeafGql<u64>,
+    /// How its torrents' files are laid out when their add does not say;
+    /// null inherits the global layout.
+    pub content_layout: Option<TorrentContentLayoutGql>,
+    /// The folder its torrents download in when their add names none;
+    /// null when it has none of its own.
+    pub incomplete_dir: Option<String>,
+    /// Whether its torrents download in no incomplete folder, whatever the
+    /// global one; it wins over a folder.
+    pub incomplete_off: bool,
 }
 
 impl From<&weaver_server_core::categories::CategoryConfig> for Category {
@@ -33,6 +44,9 @@ impl From<&weaver_server_core::categories::CategoryConfig> for Category {
             torrent_route: c.torrent_route,
             unpack: c.unpack,
             upload_cap: LeafGql::of(c.upload_cap),
+            content_layout: c.content_layout.map(Into::into),
+            incomplete_dir: c.incomplete.dir().map(str::to_owned),
+            incomplete_off: c.incomplete.is_off(),
         }
     }
 }
@@ -50,6 +64,14 @@ pub struct CategoryInput {
     pub unpack: MaybeUndefined<bool>,
     /// Left out keeps the category's cap.
     pub upload_cap: Option<LeafInput<u64>>,
+    /// Left out keeps the category's layout; null makes it inherit.
+    pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
+    /// An absolute path. Left out keeps the category's folder; null or
+    /// empty makes it inherit.
+    pub incomplete_dir: MaybeUndefined<String>,
+    /// Whether its torrents download in no incomplete folder. Left out
+    /// keeps the category's choice; true wins over a folder.
+    pub incomplete_off: Option<bool>,
 }
 
 /// The torrent settings a category input leaves on its category.
@@ -58,6 +80,8 @@ pub(crate) struct CategoryTorrentFields {
     pub torrent_route: bool,
     pub unpack: Option<bool>,
     pub upload_cap: weaver_server_core::settings::Leaf<u64>,
+    pub content_layout: Option<weaver_server_core::settings::model::ContentLayout>,
+    pub incomplete: weaver_server_core::categories::IncompleteFolder,
 }
 
 impl CategoryInput {
@@ -86,11 +110,48 @@ impl CategoryInput {
             None => current.map_or_else(Default::default, |category| category.upload_cap),
             Some(cap) => cap.into_leaf()?,
         };
+        let content_layout = match self.content_layout {
+            MaybeUndefined::Undefined => current.and_then(|category| category.content_layout),
+            MaybeUndefined::Null => None,
+            MaybeUndefined::Value(layout) => Some(layout.into()),
+        };
+        let incomplete_dir = match &self.incomplete_dir {
+            MaybeUndefined::Undefined => {
+                current.and_then(|category| category.incomplete.dir().map(str::to_owned))
+            }
+            MaybeUndefined::Null => None,
+            MaybeUndefined::Value(dir) => incomplete_dir(dir)?,
+        };
+        let incomplete_off = self
+            .incomplete_off
+            .unwrap_or_else(|| current.is_some_and(|category| category.incomplete.is_off()));
+        let incomplete = weaver_server_core::categories::IncompleteFolder::stored(
+            incomplete_dir,
+            incomplete_off,
+        );
         Ok(CategoryTorrentFields {
             seeding,
             torrent_route,
             unpack,
             upload_cap,
+            content_layout,
+            incomplete,
         })
     }
+}
+
+/// A folder torrents download in, as an input names it: blank is none, and
+/// one named must be an absolute path.
+pub(crate) fn incomplete_dir(dir: &str) -> async_graphql::Result<Option<String>> {
+    let dir = dir.trim();
+    if dir.is_empty() {
+        return Ok(None);
+    }
+    if !std::path::Path::new(dir).is_absolute() {
+        return Err(crate::auth::graphql_error(
+            "INVALID_INPUT",
+            "the incomplete folder must be an absolute path",
+        ));
+    }
+    Ok(Some(dir.to_owned()))
 }

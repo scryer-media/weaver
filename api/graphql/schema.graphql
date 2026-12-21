@@ -516,6 +516,21 @@ type Category {
 	The upload cap its torrents take in place of the global one.
 	"""
 	uploadCap: BpsLeaf!
+	"""
+	How its torrents' files are laid out when their add does not say;
+	null inherits the global layout.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	The folder its torrents download in when their add names none;
+	null when it has none of its own.
+	"""
+	incompleteDir: String
+	"""
+	Whether its torrents download in no incomplete folder, whatever the
+	global one; it wins over a folder.
+	"""
+	incompleteOff: Boolean!
 }
 
 input CategoryInput {
@@ -529,6 +544,20 @@ input CategoryInput {
 	Left out keeps the category's cap.
 	"""
 	uploadCap: BpsLeafInput
+	"""
+	Left out keeps the category's layout; null makes it inherit.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	An absolute path. Left out keeps the category's folder; null or
+	empty makes it inherit.
+	"""
+	incompleteDir: String
+	"""
+	Whether its torrents download in no incomplete folder. Left out
+	keeps the category's choice; true wins over a folder.
+	"""
+	incompleteOff: Boolean
 }
 
 """
@@ -3733,6 +3762,13 @@ type MutationRoot {
 	whose port is ignored.
 	"""
 	banTorrentPeer(id: Int!, address: String!): Torrent!
+	"""
+	Hand `peers`, each an IP socket address (an IPv6 one in brackets), to
+	the running torrent, which dials them on its route. Returns how many
+	it took: none while it does not run. A private torrent, a host name,
+	or more than 100 peers is refused.
+	"""
+	addTorrentPeers(id: Int!, peers: [String!]!): Int!
 	"""
 	Set both of the torrent's own limits in bytes per second, in force on
 	its peers at once. As `setBandwidth`: null or left out is no limit, 0
@@ -8388,6 +8424,25 @@ enum TorrentClient {
 }
 
 """
+How a torrent's files are laid out in the folder they go to.
+"""
+enum TorrentContentLayout {
+	"""
+	As the torrent lists them: a single file sits alone, several sit in
+	the torrent's folder.
+	"""
+	ORIGINAL
+	"""
+	In a folder of the torrent's own, however it lists them.
+	"""
+	SUBFOLDER
+	"""
+	Without the torrent's folder.
+	"""
+	NO_SUBFOLDER
+}
+
+"""
 Which hashes a made torrent carries.
 """
 enum TorrentCreateFormat {
@@ -8871,6 +8926,10 @@ enum TorrentPeerSource {
 	The peer connected to us.
 	"""
 	INCOMING
+	"""
+	The operator, by hand.
+	"""
+	OPERATOR
 }
 
 """
@@ -9405,6 +9464,32 @@ type TorrentSettings {
 	Absent, one is chosen at random and kept.
 	"""
 	sslPort: Int
+	"""
+	How an added torrent's files are laid out when neither the add nor
+	its category says. Null puts each torrent in a folder Weaver makes
+	for it.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	The folder an added torrent downloads in when neither the add nor
+	its category names one, each in a folder of its own, moved where it
+	goes once complete. Null downloads where it goes.
+	"""
+	incompleteDir: String
+	"""
+	Whether a torrent left slow takes no download slot: it runs on, and
+	the next queued one starts.
+	"""
+	dontCountSlowTorrents: Boolean!
+	"""
+	The download rate, in KiB/s, a running torrent stays under to be
+	slow.
+	"""
+	slowDownloadRateKib: Int!
+	"""
+	How long, in seconds, it stays under that rate before it is slow.
+	"""
+	slowInactiveSecs: Int!
 }
 
 input TorrentSettingsInput {
@@ -9461,6 +9546,23 @@ input TorrentSettingsInput {
 	Null leaves the port to be chosen at random and kept.
 	"""
 	sslPort: Int
+	"""
+	Null puts each torrent in a folder Weaver makes for it.
+	"""
+	contentLayout: TorrentContentLayout
+	"""
+	An absolute path; null or empty for none.
+	"""
+	incompleteDir: String
+	dontCountSlowTorrents: Boolean
+	"""
+	KiB/s.
+	"""
+	slowDownloadRateKib: Int
+	"""
+	Seconds.
+	"""
+	slowInactiveSecs: Int
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

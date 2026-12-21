@@ -12,7 +12,9 @@ use crate::observability::{
     with_timed_config_write,
 };
 use weaver_server_core::Database;
-use weaver_server_core::categories::{CategoryConfig, Made, category_writes, make_category};
+use weaver_server_core::categories::{
+    CategoryConfig, Made, category_writes, make_category, remove_categories,
+};
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::watch_folder::WatchFolderService;
 
@@ -56,6 +58,8 @@ impl CategoriesMutation {
             torrent_route: fields.torrent_route,
             unpack: fields.unpack,
             upload_cap: fields.upload_cap,
+            content_layout: fields.content_layout,
+            incomplete: fields.incomplete,
             ..CategoryConfig::named(name.clone())
         };
         let added = match make_category(&held, config, db, category)
@@ -137,6 +141,8 @@ impl CategoriesMutation {
                     torrent_route: fields.torrent_route,
                     unpack: fields.unpack,
                     upload_cap: fields.upload_cap,
+                    content_layout: fields.content_layout,
+                    incomplete: fields.incomplete,
                 })
             },
         )
@@ -179,48 +185,24 @@ impl CategoriesMutation {
     async fn remove_category(&self, ctx: &Context<'_>, id: u32) -> Result<Vec<Category>> {
         let config = ctx.data::<SharedConfig>()?;
         let db = ctx.data::<Database>()?;
-        let _held = category_writes().await;
-
-        with_timed_config_read(
-            config,
-            "categories.mutation.remove_category.validate",
-            |cfg| {
-                if cfg.categories.iter().any(|category| category.id == id) {
-                    Ok(())
-                } else {
-                    Err(graphql_error(
-                        "NOT_FOUND",
-                        format!("category {id} not found"),
-                    ))
-                }
-            },
-        )
-        .await?;
-
-        {
-            let db = db.clone();
-            let deleted =
-                spawn_blocking_db("categories.mutation.remove_category.persist", move || {
-                    db.delete_category(id)
-                })
-                .await?;
-            if !deleted {
-                return Err(graphql_error(
-                    "NOT_FOUND",
-                    format!("category {id} not found"),
-                ));
-            }
+        let held = category_writes().await;
+        let removed = remove_categories(&held, config, db, &[id])
+            .await
+            .map_err(state_error)?;
+        if removed.is_empty() {
+            return Err(graphql_error(
+                "NOT_FOUND",
+                format!("category {id} not found"),
+            ));
         }
-
-        let remaining = with_timed_config_write(
-            config,
-            "categories.mutation.remove_category.apply",
-            move |cfg| {
-                cfg.categories.retain(|category| category.id != id);
-                cfg.categories.iter().map(Category::from).collect()
-            },
-        )
-        .await;
+        let remaining: Vec<Category> = config
+            .read()
+            .await
+            .categories
+            .iter()
+            .map(Category::from)
+            .collect();
+        drop(held);
 
         info!(id, "category removed");
         reconcile_watch_folder(ctx).await?;
@@ -294,8 +276,10 @@ mod tests {
                     |cfg| {
                         cfg.categories
                             .push(weaver_server_core::categories::CategoryConfig {
+                                incomplete: Default::default(),
                                 seeding: None,
                                 upload_cap: Default::default(),
+                                content_layout: None,
                                 torrent_route: false,
                                 unpack: None,
                                 id: 1,

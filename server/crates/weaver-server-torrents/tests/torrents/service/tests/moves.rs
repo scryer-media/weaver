@@ -459,6 +459,390 @@ async fn a_torrent_laid_out_without_its_folder_has_the_files_in_the_save_path() 
     rig.service.stop().await;
 }
 
+// The layout an add takes is its own, else its category's, else the global
+// one, settled once as it is added and kept with it. With none set the
+// torrent keeps none, and its files go in a folder claimed for it under
+// its category's directory, as before any of them existed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_layout_is_the_adds_then_its_categorys_then_the_global_one() {
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let add = |name: &str, category: Option<&str>, layout: Option<ContentLayout>| {
+        let category = category.map(str::to_owned);
+        let metainfo = metainfo(name, &[("a.bin", b"data".as_slice())], 16_384, true);
+        let service = &rig.service;
+        async move {
+            service
+                .add_opened(AddRequest {
+                    category,
+                    paused: true,
+                    placement: Placement {
+                        layout,
+                        ..Placement::default()
+                    },
+                    ..request(AddSource::Metainfo(metainfo))
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let stored = |job_id: JobId| rig.db.get_torrent(job_id).unwrap().unwrap();
+
+    let unset = add("unset", Some("tv"), None).await;
+    let record = stored(unset);
+    assert_eq!(record.content_layout, None);
+    assert_eq!(record.files_dir, None);
+    assert_eq!(
+        record.storage_dir.as_deref(),
+        Some(
+            rig.dir
+                .path()
+                .join("complete/tv/unset")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+
+    let mut settings = rig.service.settings();
+    settings.torrent.content_layout = Some(ContentLayout::NoSubfolder);
+    settings
+        .categories
+        .edit(|list| list[0].content_layout = Some(ContentLayout::Original));
+    rig.service.set_settings(settings).await;
+
+    let global = add("global", None, None).await;
+    let category = add("category", Some("tv"), None).await;
+    let own = add("own", Some("tv"), Some(ContentLayout::Subfolder)).await;
+    assert_eq!(
+        [global, category, own].map(|job_id| stored(job_id).content_layout),
+        [
+            Some(ContentLayout::NoSubfolder),
+            Some(ContentLayout::Original),
+            Some(ContentLayout::Subfolder),
+        ]
+    );
+    rig.service.stop().await;
+}
+
+// With no incomplete folder set anywhere an add is placed as it always was:
+// no download path, nothing to move, its files in a folder claimed under its
+// category's directory. One that turns the download path off is placed the
+// same with a folder set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_add_with_no_incomplete_folder_is_placed_as_before() {
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let add = |name: &str, no_download_path: bool| {
+        let metainfo = metainfo(name, &[("a.bin", b"data".as_slice())], 16_384, true);
+        let service = &rig.service;
+        async move {
+            service
+                .add_opened(AddRequest {
+                    category: Some("tv".into()),
+                    paused: true,
+                    placement: Placement {
+                        no_download_path,
+                        ..Placement::default()
+                    },
+                    ..request(AddSource::Metainfo(metainfo))
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let placed = |job_id: JobId| {
+        let record = rig.db.get_torrent(job_id).unwrap().unwrap();
+        (
+            record.save_path,
+            record.move_to,
+            record.content_layout,
+            record.files_dir,
+            record.storage_dir,
+        )
+    };
+    let under = |name: &str| {
+        Some(
+            rig.dir
+                .path()
+                .join("complete/tv")
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let unset = add("unset", false).await;
+    assert_eq!(placed(unset), (None, None, None, None, under("unset")));
+
+    let incomplete = rig.dir.path().join("incomplete");
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let off = add("off", true).await;
+    assert_eq!(placed(off), (None, None, None, None, under("off")));
+    assert!(!incomplete.exists());
+    rig.service.stop().await;
+}
+
+// The folder an add downloads in is its own download path, else its
+// category's incomplete folder, else the global one: a folder of its own
+// there named for its job and marked its job's, moving where it would have
+// gone with none. A category that turned it off takes none, one that
+// inherits takes the global one, and a seeding add takes none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_one() {
+    use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner};
+    use weaver_server_settings::categories::IncompleteFolder;
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let (global, own_folder, adds) = (
+        rig.dir.path().join("incomplete"),
+        rig.dir.path().join("tv-incomplete"),
+        rig.dir.path().join("asked"),
+    );
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(global.clone());
+    rig.service.set_settings(settings).await;
+    let add = |name: &str, category: Option<&str>, placement: Placement| {
+        let category = category.map(str::to_owned);
+        let metainfo = metainfo(name, &[("a.bin", b"data".as_slice())], 16_384, true);
+        let service = &rig.service;
+        async move {
+            service
+                .add_opened(AddRequest {
+                    category,
+                    paused: true,
+                    placement,
+                    ..request(AddSource::Metainfo(metainfo))
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let text = |path: &Path| Some(path.to_string_lossy().into_owned());
+    let stored = |job_id: JobId| rig.db.get_torrent(job_id).unwrap().unwrap();
+
+    let first = add("first", None, Placement::default()).await;
+    let record = stored(first);
+    let folder = global.join(first.0.to_string());
+    assert_eq!(record.save_path, text(&folder));
+    assert_eq!(record.move_to, text(&rig.dir.path().join("complete")));
+    assert_eq!(record.content_layout, Some(ContentLayout::Subfolder));
+    assert_eq!(record.storage_dir, text(&folder.join("first")));
+    assert_eq!(output_dir_owner(&folder), Some(OutputDirOwner::Job(first)));
+
+    let mut settings = rig.service.settings();
+    settings.categories.edit(|list| {
+        list[0].incomplete = IncompleteFolder::Folder(own_folder.to_string_lossy().into_owned());
+    });
+    rig.service.set_settings(settings).await;
+    let category = add("category", Some("tv"), Placement::default()).await;
+    let record = stored(category);
+    assert_eq!(
+        record.save_path,
+        text(&own_folder.join(category.0.to_string()))
+    );
+    assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
+
+    let own = add(
+        "own",
+        Some("tv"),
+        Placement {
+            download_path: text(&adds),
+            ..Placement::default()
+        },
+    )
+    .await;
+    let record = stored(own);
+    assert_eq!(record.save_path, text(&adds));
+    assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
+    assert_eq!(record.content_layout, None);
+
+    // A category that turned the folder off downloads in none, whatever the
+    // global one.
+    let mut settings = rig.service.settings();
+    settings
+        .categories
+        .edit(|list| list[0].incomplete = IncompleteFolder::Off);
+    rig.service.set_settings(settings).await;
+    let off = add("off", Some("tv"), Placement::default()).await;
+    let record = stored(off);
+    assert_eq!(record.move_to, None);
+    assert_eq!(record.save_path, None);
+    assert!(!global.join(off.0.to_string()).exists());
+    // One that inherits takes the global one.
+    let mut settings = rig.service.settings();
+    settings
+        .categories
+        .edit(|list| list[0].incomplete = IncompleteFolder::Inherit);
+    rig.service.set_settings(settings).await;
+    let inherits = add("inherits", Some("tv"), Placement::default()).await;
+    let record = stored(inherits);
+    assert_eq!(
+        record.save_path,
+        text(&global.join(inherits.0.to_string()))
+    );
+    assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
+
+    let seeding = add(
+        "seeding",
+        Some("tv"),
+        Placement {
+            seed_mode: true,
+            ..Placement::default()
+        },
+    )
+    .await;
+    assert_eq!(stored(seeding).move_to, None);
+    rig.service.stop().await;
+}
+
+// A torrent that downloads in the incomplete folder moves, once complete,
+// to the folder it would have had without one, and the rows say so; the
+// folder made for it there goes. One removed with its files before it
+// completes takes that folder with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_completes_out_of_the_incomplete_folder() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let incomplete = rig.dir.path().join("incomplete");
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let data: Vec<u8> = (0..65_536u32).map(|at| (at % 233) as u8).collect();
+    let files: [(&str, &[u8]); 1] = [("a.bin", &data)];
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            ..request(AddSource::Metainfo(metainfo("show", &files, 16_384, false)))
+        })
+        .await
+        .unwrap();
+    let folder = incomplete.join(job_id.0.to_string());
+    let final_dir = rig.dir.path().join("complete/tv/show");
+    let final_text = final_dir.to_string_lossy().into_owned();
+    let mut published = rig.service.inner.published.subscribe();
+    fetch_pieces(&rig.service, job_id, &data, None, |_| {}).await;
+    published
+        .wait_for(|_| {
+            let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+            stored.storage_dir.as_deref() == Some(final_text.as_str()) && !folder.exists()
+        })
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(final_dir.join("a.bin")).unwrap(), data);
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(stored.move_to, None);
+    let view = rig.service.torrent(job_id).await.unwrap();
+    assert_eq!(view.storage_dir.as_deref(), Some(final_text.as_str()));
+
+    let unfinished = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            paused: true,
+            ..request(AddSource::Metainfo(metainfo("later", &files, 16_384, true)))
+        })
+        .await
+        .unwrap();
+    let folder = incomplete.join(unfinished.0.to_string());
+    assert!(folder.join("later").is_dir());
+    rig.service.remove(unfinished, true).await.unwrap();
+    assert!(!folder.exists());
+    assert!(incomplete.is_dir(), "the incomplete folder itself stays");
+    rig.service.stop().await;
+}
+
+// A torrent whose removal with its files is finished at a start takes the
+// folder made for it under the incomplete folder, and nothing beside it: an
+// unmarked folder there stays, and so does the incomplete folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_finished_at_a_start_takes_its_incomplete_folder() {
+    use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let incomplete = rig.dir.path().join("incomplete");
+    let mut settings = rig.service.settings();
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let files: [(&str, &[u8]); 1] = [("a.bin", &[0x5a_u8; 300])];
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            paused: true,
+            ..request(AddSource::Metainfo(metainfo("later", &files, 16_384, true)))
+        })
+        .await
+        .unwrap();
+    let folder = incomplete.join(job_id.0.to_string());
+    std::fs::write(folder.join("later/a.bin"), [0x5a_u8; 300]).unwrap();
+    rig.service.stop().await;
+    let sibling = incomplete.join("sibling");
+    std::fs::create_dir_all(&sibling).unwrap();
+    let empty = incomplete.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    rig.db.mark_torrent_retiring(job_id, true).unwrap();
+
+    let db = rig.db.clone();
+    let work = rig.dir.path().join("work");
+    let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.len(), 1);
+    assert!(!folder.exists(), "its own folder went with its files");
+    assert!(sibling.is_dir() && empty.is_dir(), "unmarked folders stay");
+    assert!(incomplete.is_dir(), "the incomplete folder itself stays");
+}
+
+// A single file under `Original` or `NoSubfolder`, added with no save path,
+// goes straight into its category's directory, and a copy of it already
+// there is taken as its own: the check as it is added finds every piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_single_file_already_in_its_category_folder_is_found_whole() {
+    let data: Vec<u8> = (0..65_536u32).map(|at| (at % 239) as u8).collect();
+    let metainfo = metainfo("film.mkv", &[("film.mkv", data.as_slice())], 16_384, true);
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let mut settings = rig.service.settings();
+    settings
+        .categories
+        .edit(|list| list[0].content_layout = Some(ContentLayout::Original));
+    rig.service.set_settings(settings).await;
+    let folder = rig.dir.path().join("complete/tv");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("film.mkv"), &data).unwrap();
+
+    let handle = queue();
+    let mut changes = handle.state().subscribe_job_changes();
+    rig.service.publish_to(handle);
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            ..request(AddSource::Metainfo(metainfo))
+        })
+        .await
+        .unwrap();
+    let view = seeding_view(&rig.service, &mut changes, job_id).await;
+    let total = data.len() as u64;
+    assert_eq!(
+        (view.have_bytes, view.downloaded_bytes, view.progress),
+        (total, 0, 1.0)
+    );
+    assert_eq!(
+        view.files_dir.as_deref(),
+        Some(folder.to_string_lossy().as_ref())
+    );
+    assert_eq!(std::fs::read(folder.join("film.mkv")).unwrap(), data);
+    rig.service.stop().await;
+}
+
 // qBittorrent `TorrentImpl::setSavePath`, libtorrent `torrent::move_storage`:
 // files that sat straight in their save path move straight into the new
 // one, the torrent's save path and files directory follow them, and it
@@ -1007,6 +1391,7 @@ fn relative_paths_resolve_under_the_default_save_path() {
     let placed = |save: Option<&str>, download: Option<&str>| {
         let placement = absolute_placement(
             &Placement {
+                no_download_path: false,
                 save_path: save.map(str::to_owned),
                 download_path: download.map(str::to_owned),
                 layout: Some(ContentLayout::NoSubfolder),

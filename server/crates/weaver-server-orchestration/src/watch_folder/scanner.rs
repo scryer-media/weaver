@@ -1044,6 +1044,8 @@ mod tests {
 
     fn category(name: &str) -> CategoryConfig {
         CategoryConfig {
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,

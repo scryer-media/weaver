@@ -76,6 +76,8 @@ fn sample_config() -> Config {
             tls_ca_cert: None,
         }],
         categories: vec![CategoryConfig {
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,

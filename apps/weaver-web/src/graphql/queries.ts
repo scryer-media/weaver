@@ -1746,6 +1746,19 @@ export const CATEGORIES_QUERY = gql`
   ${CATEGORY_FIELDS}
 `;
 
+// The category editor's list: every category with where its torrents are placed.
+export const CATEGORY_EDITOR_QUERY = gql`
+  query CategoryEditor {
+    categories {
+      ...CategoryFields
+      contentLayout
+      incompleteDir
+      incompleteOff
+    }
+  }
+  ${CATEGORY_FIELDS}
+`;
+
 export const ADD_CATEGORY_MUTATION = gql`
   mutation AddCategory($input: CategoryInput!) {
     addCategory(input: $input) {
@@ -1858,6 +1871,11 @@ const TORRENT_SETTINGS_FIELDS = `
       filterTrackers
       sslEnabled
       sslPort
+      contentLayout
+      incompleteDir
+      dontCountSlowTorrents
+      slowDownloadRateKib
+      slowInactiveSecs
     }
   }
   ${SEEDING_POLICY_FIELDS}
@@ -2294,6 +2312,13 @@ export const BAN_TORRENT_PEER_MUTATION = gql`
     banTorrentPeer(id: $id, address: $address) {
       id
     }
+  }
+`;
+
+/** Peers the operator names, each an IP address and port, handed to a running torrent. */
+export const ADD_TORRENT_PEERS_MUTATION = gql`
+  mutation AddTorrentPeers($id: Int!, $peers: [String!]!) {
+    addTorrentPeers(id: $id, peers: $peers)
   }
 `;
 

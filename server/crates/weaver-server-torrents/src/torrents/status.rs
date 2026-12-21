@@ -99,6 +99,12 @@ pub enum Engine {
 }
 
 impl Engine {
+    /// Running in its session past any check: neither starting, checking,
+    /// paused nor stopped.
+    pub fn running(&self) -> bool {
+        matches!(self, Self::Live { .. })
+    }
+
     /// Every piece it wants is had (libtorrent `torrent::is_finished`).
     pub fn finished(&self) -> bool {
         matches!(
@@ -430,6 +436,10 @@ pub struct Queued {
     /// Under a tracker rule that never pauses, still downloading or with
     /// its seeding goal to meet.
     pub runs_through_schedule: bool,
+    /// Running, its download rate stayed under the slow threshold for the
+    /// whole timer, while slow torrents take no slot (libtorrent
+    /// `torrent::is_inactive` under `dont_count_slow_torrents`).
+    pub slow: bool,
 }
 
 impl Queued {
@@ -444,9 +454,10 @@ impl Queued {
 }
 
 /// Each torrent's turn, in queue order, starting from `slots`: of those no
-/// hold stops, every forced or seeding one runs, and as many of the rest
-/// that are not paused as `slots` holds. Only a torrent still downloading
-/// takes a slot, or a rank. With them, the queue's end as the walk left it.
+/// hold stops, every forced, seeding or slow one runs, and as many of the
+/// rest that are not paused as `slots` holds. Only a torrent still
+/// downloading, and not slow, takes a slot; each one still downloading
+/// takes a rank. With them, the queue's end as the walk left it.
 pub fn turns(torrents: &[Queued], mut slots: Slots, holds: &HoldSet) -> (Vec<Turn>, Slots) {
     let turns = torrents
         .iter()
@@ -502,8 +513,9 @@ impl Slots {
         }
     }
 
-    // Whether `torrent` runs: taking a slot if it is still downloading and
-    // not forced.
+    // Whether `torrent` runs: taking a slot if it is still downloading,
+    // not forced and not slow. A slow torrent runs on beside the limit
+    // (libtorrent `session_impl::recalculate_auto_managed_torrents`).
     fn admit(&mut self, torrent: &Queued, holds: &HoldSet) -> bool {
         if holds.reason_for(torrent.target()).is_some() {
             return false;
@@ -513,6 +525,9 @@ impl Slots {
         }
         if torrent.paused {
             return false;
+        }
+        if torrent.slow {
+            return true;
         }
         match &mut self.left {
             None => true,
@@ -1182,6 +1197,7 @@ mod tests {
             forced,
             paused,
             runs_through_schedule: false,
+            slow: false,
         };
         let torrents = [
             torrent(1, true, false, false),
@@ -1237,6 +1253,7 @@ mod tests {
             forced: false,
             paused: false,
             runs_through_schedule: false,
+            slow: false,
         };
         let torrents = [
             torrent(1, true),
@@ -1264,6 +1281,162 @@ mod tests {
         assert!(unlimited.iter().all(|turn| turn.active));
     }
 
+    // Only a torrent running in its session past any check can be slow:
+    // not one starting, checking its files, paused or stopped.
+    #[test]
+    fn only_a_live_engine_runs() {
+        assert!(
+            Engine::Live {
+                finished: false,
+                peers: 0,
+                upload_mode: false
+            }
+            .running()
+        );
+        for engine in [
+            Engine::Absent,
+            Engine::Starting,
+            Engine::Checking,
+            Engine::Paused { finished: false },
+            Engine::NeedsCertificate,
+            Engine::Error("gone".into()),
+        ] {
+            assert!(!engine.running(), "{engine:?}");
+        }
+    }
+
+    // A slow torrent runs on and takes no slot, so the next one waiting
+    // starts; it still takes its rank. Paused, it runs no more than any.
+    #[test]
+    fn a_slow_torrent_runs_beside_the_limit() {
+        let torrent = |id, slow, paused| Queued {
+            job_id: JobId(id),
+            seeding: false,
+            forced: false,
+            paused,
+            runs_through_schedule: false,
+            slow,
+        };
+        let walk = |torrents: &[Queued]| {
+            let (turns, _) = turns(
+                torrents,
+                Slots::new(TorrentLimit::Count(NonZeroU32::new(1).unwrap())),
+                &HoldSet::default(),
+            );
+            turns
+                .iter()
+                .map(|turn| (turn.active, turn.rank))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            walk(&[torrent(1, false, false), torrent(2, false, false)]),
+            [(true, Some(1)), (false, Some(2))]
+        );
+        assert_eq!(
+            walk(&[torrent(1, true, false), torrent(2, false, false)]),
+            [(true, Some(1)), (true, Some(2))]
+        );
+        assert_eq!(
+            walk(&[torrent(1, true, true), torrent(2, false, false)]),
+            [(false, Some(1)), (true, Some(2))]
+        );
+        // Recovered, it counts again and the walk in queue order decides.
+        assert_eq!(
+            walk(&[
+                torrent(1, false, false),
+                torrent(2, true, false),
+                torrent(3, false, false)
+            ]),
+            [(true, Some(1)), (true, Some(2)), (false, Some(3))]
+        );
+    }
+
+    // With no torrent slow, as when slow torrents are counted, the walk
+    // gives every turn the walk before slow torrents gave, over seeded
+    // queues of every mix, limit and hold.
+    #[test]
+    fn with_no_slow_torrent_the_turns_are_the_walk_before_it() {
+        use crate::jobs::{Hold, HoldScope};
+
+        // The walk as it was before slow torrents.
+        fn before(torrents: &[Queued], mut left: Option<u32>, holds: &HoldSet) -> Vec<Turn> {
+            let mut ranked = 0;
+            torrents
+                .iter()
+                .map(|torrent| {
+                    let rank = (!torrent.seeding).then(|| {
+                        ranked += 1;
+                        ranked
+                    });
+                    let active = if holds.reason_for(torrent.target()).is_some() {
+                        false
+                    } else if torrent.forced || torrent.seeding {
+                        true
+                    } else if torrent.paused {
+                        false
+                    } else {
+                        match &mut left {
+                            None => true,
+                            Some(0) => false,
+                            Some(left) => {
+                                *left -= 1;
+                                true
+                            }
+                        }
+                    };
+                    Turn { active, rank }
+                })
+                .collect()
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let holds = [
+            HoldSet::default(),
+            {
+                let mut holds = HoldSet::default();
+                holds.hold(Hold {
+                    origin: HoldOrigin::Scheduled,
+                    scope: HoldScope::Everything,
+                    owner: HoldOwner::Class(crate::torrents::CLASS),
+                });
+                holds
+            },
+        ];
+        for _ in 0..500 {
+            let torrents: Vec<Queued> = (0..next() % 40)
+                .map(|id| {
+                    let bits = next();
+                    Queued {
+                        job_id: JobId(id),
+                        seeding: bits & 1 != 0,
+                        forced: bits & 6 == 6,
+                        paused: bits & 24 == 24,
+                        runs_through_schedule: bits & 32 != 0,
+                        slow: false,
+                    }
+                })
+                .collect();
+            let limit = next() % 12;
+            for holds in &holds {
+                for max_active in [
+                    TorrentLimit::Unlimited,
+                    TorrentLimit::Count(NonZeroU32::new(limit as u32 + 1).unwrap()),
+                ] {
+                    let (now, _) = turns(&torrents, Slots::new(max_active), holds);
+                    let left = max_active.count().map(NonZeroU32::get);
+                    assert_eq!(now, before(&torrents, left, holds));
+                }
+                let (none, _) = turns(&torrents, Slots::none(), holds);
+                assert_eq!(none, before(&torrents, Some(0), holds));
+            }
+        }
+    }
+
     // The schedule's torrent pause leaves a torrent that seeds through it;
     // the operator's pause, a speed test's and a pause of the downloads
     // reach it as they reach any other.
@@ -1286,6 +1459,7 @@ mod tests {
             forced: false,
             paused: false,
             runs_through_schedule: true,
+            slow: false,
         };
         let plain = Queued {
             job_id: JobId(2),

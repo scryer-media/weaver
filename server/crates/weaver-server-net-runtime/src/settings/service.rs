@@ -13,9 +13,9 @@ use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
-    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction,
-    SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
+    Config, ContentLayout, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig,
+    PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting,
+    SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -190,6 +190,18 @@ impl SettingsEdit {
             ("torrent.dht", torrent.dht.to_string()),
             ("torrent.lsd", torrent.lsd.to_string()),
             ("torrent.pex", torrent.pex.to_string()),
+            (
+                "torrent.dont_count_slow_torrents",
+                torrent.dont_count_slow_torrents.to_string(),
+            ),
+            (
+                "torrent.slow_download_rate_kib",
+                torrent.slow_download_rate_kib.to_string(),
+            ),
+            (
+                "torrent.slow_inactive_secs",
+                torrent.slow_inactive_secs.to_string(),
+            ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
             (
@@ -239,6 +251,19 @@ impl SettingsEdit {
             (
                 "torrent.banned_ips",
                 (!torrent.banned_ips.is_empty()).then(|| torrent.banned_ips.join("\n")),
+            ),
+            (
+                "torrent.content_layout",
+                torrent
+                    .content_layout
+                    .map(|layout| layout.as_str().to_owned()),
+            ),
+            (
+                "torrent.incomplete_dir",
+                torrent
+                    .incomplete_dir
+                    .as_deref()
+                    .map(|dir| dir.to_string_lossy().into_owned()),
             ),
         ] {
             self.optional(key, value);
@@ -834,6 +859,18 @@ fn torrent_config_from_settings(
         ssl_enabled: parsed_setting(settings, "torrent.ssl_enabled")
             .unwrap_or(defaults.ssl_enabled),
         ssl_port: parsed_setting(settings, "torrent.ssl_port"),
+        content_layout: settings
+            .get("torrent.content_layout")
+            .and_then(|v| ContentLayout::parse(v)),
+        incomplete_dir: settings
+            .get("torrent.incomplete_dir")
+            .map(std::path::PathBuf::from),
+        dont_count_slow_torrents: parsed_setting(settings, "torrent.dont_count_slow_torrents")
+            .unwrap_or(defaults.dont_count_slow_torrents),
+        slow_download_rate_kib: parsed_setting(settings, "torrent.slow_download_rate_kib")
+            .unwrap_or(defaults.slow_download_rate_kib),
+        slow_inactive_secs: parsed_setting(settings, "torrent.slow_inactive_secs")
+            .unwrap_or(defaults.slow_inactive_secs),
     }
 }
 

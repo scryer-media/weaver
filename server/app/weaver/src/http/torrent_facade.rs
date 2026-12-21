@@ -33,8 +33,8 @@ use weaver_server_core::auth::{
     ApiKeyCache, CallerScope, LoginAuthCache, generate_api_key, hash_api_key,
 };
 use weaver_server_core::categories::{
-    CategoryConfig, Made, category_writes, completion_parent, make_category,
-    validate_category_path_component,
+    CategoryConfig, IncompleteFolder, Made, category_writes, completion_parent, make_category,
+    remove_categories as remove_categories_by_id, validate_category_path_component,
 };
 use weaver_server_core::ingest::classify::{magnet_too_long, oversized_magnet};
 use weaver_server_core::ingest::{Kind, classify};
@@ -1223,6 +1223,7 @@ fn torrents_required(action: &str) -> &'static [&'static str] {
         // without it the limit is left as it is.
         "setShareLimits" => &["hashes", "ratioLimit", "seedingTimeLimit"],
         "setSuperSeeding" | "setForceStart" => &["hashes", "value"],
+        "addPeers" => &["hashes", "peers"],
         // Sonarr and Radarr send `deleteFiles` only to delete the data;
         // without it the files are kept, as `delete` reads it.
         "delete" => &["hashes"],
@@ -1314,8 +1315,7 @@ async fn torrents(
         "categories" => axum::Json(categories(&*ctx.inner.config.read().await)).into_response(),
         "createCategory" => create_category(ctx, params, scope).await,
         "editCategory" => edit_category(ctx, params, scope).await,
-        // A category is removed in Weaver's settings, beside what it routes.
-        "removeCategories" => unavailable("Removing a category"),
+        "removeCategories" => remove_categories(ctx, params).await,
         "setShareLimits" => set_share_limits(ctx, params).await,
         "uploadLimit" => rate_limits(ctx, params, |view| view.upload_limit).await,
         "downloadLimit" => rate_limits(ctx, params, |view| view.download_limit).await,
@@ -1357,7 +1357,7 @@ async fn torrents(
         "removeWebSeeds" => ctx
             .api()
             .without_result(edit_web_seeds(ctx, params, false).await),
-        "addPeers" => unavailable("Adding peers"),
+        "addPeers" => add_peers(ctx, params).await,
         "pieceHashes" | "pieceStates" | "pieceAvailability" => unavailable("Piece detail"),
         "rename" => rename(ctx, params).await,
         "renameFile" => rename_file(ctx, params).await,
@@ -3517,13 +3517,14 @@ fn placement(params: &Params) -> Placement {
             }
         }),
     };
+    let use_download_path = params.flag_value("useDownloadPath");
     Placement {
         save_path: path("savepath"),
         layout,
-        download_path: path("downloadPath")
-            .filter(|_| params.flag_value("useDownloadPath").unwrap_or(true)),
+        download_path: path("downloadPath").filter(|_| use_download_path.unwrap_or(true)),
         seed_mode: params.flag("seedMode").unwrap_or(false)
             || params.flag("skip_checking").unwrap_or(false),
+        no_download_path: use_download_path == Some(false),
     }
 }
 
@@ -4041,13 +4042,24 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
     let fields = json!({
         "dht": dht,
         "save_path": config.complete_dir(),
-        "temp_path_enabled": false,
-        "temp_path": "",
+        "temp_path_enabled": torrent.incomplete_dir.is_some(),
+        "temp_path": torrent
+            .incomplete_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         "auto_tmm_enabled": false,
+        "torrent_content_layout": content_layout_name(torrent.content_layout),
         "queueing_enabled": true,
         // An add without `addToTopOfQueue` goes to the bottom.
         "add_to_top_of_queue": false,
         "max_active_downloads": limit(torrent.max_active_downloads),
+        "dont_count_slow_torrents": torrent.dont_count_slow_torrents,
+        "slow_torrent_dl_rate_threshold": torrent.slow_download_rate_kib,
+        // Weaver keeps no seed queue, so no upload threshold: qBittorrent's
+        // default.
+        "slow_torrent_ul_rate_threshold": 2,
+        "slow_torrent_inactive_timer": torrent.slow_inactive_secs,
         "max_active_uploads": -1,
         "max_active_torrents": -1,
         "listen_port": torrent.base_port,
@@ -4104,6 +4116,13 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
     )
 }
 
+// The global content layout as qBittorrent names it. Unset, each torrent
+// goes in a folder of its own, which is `Subfolder` for an add with no save
+// path, so it reads as that.
+fn content_layout_name(layout: Option<ContentLayout>) -> &'static str {
+    layout.unwrap_or(ContentLayout::Subfolder).as_str()
+}
+
 // A limit as qBittorrent reports one, -1 for none.
 fn limit(limit: TorrentLimit) -> i64 {
     limit.count().map_or(-1, |count| i64::from(count.get()))
@@ -4149,6 +4168,24 @@ fn torrent_preferences(
     // Weaver has no seed queue, so only the download limit has a home.
     if let Some(downloads) = limit("max_active_downloads")? {
         torrent.max_active_downloads = downloads;
+    }
+    // Slow torrents (qBittorrent `IgnoreSlowTorrentsForQueueing`): the
+    // download rate in KiB/s and the timer in seconds. The upload
+    // threshold has no home and is taken and kept nowhere.
+    let unsigned = |name: &str| -> Result<Option<u32>, String> {
+        number(name)?
+            .map(|value| u32::try_from(value).map_err(|_| out_of_range(name)))
+            .transpose()
+    };
+    if let Some(ignore) = flag("dont_count_slow_torrents") {
+        torrent.dont_count_slow_torrents = ignore;
+    }
+    if let Some(kib) = unsigned("slow_torrent_dl_rate_threshold")? {
+        torrent.slow_download_rate_kib = kib;
+    }
+    unsigned("slow_torrent_ul_rate_threshold")?;
+    if let Some(secs) = unsigned("slow_torrent_inactive_timer")? {
+        torrent.slow_inactive_secs = secs;
     }
     if let Some(peers) = count("max_connec_per_torrent")? {
         torrent.max_peers_total = peers.get();
@@ -4234,6 +4271,51 @@ fn torrent_preferences(
     }
     if let Some(block) = flag("block_peers_on_privileged_ports") {
         torrent.block_privileged_ports = block;
+    }
+    // qBittorrent's `torrent_content_layout`. The name read back for an
+    // unset layout leaves it unset, so a client that writes back what it
+    // read changes nothing.
+    if let Some(layout) = changes.get("torrent_content_layout") {
+        let layout = layout
+            .as_str()
+            .and_then(ContentLayout::parse)
+            .ok_or_else(|| out_of_range("torrent_content_layout"))?;
+        if layout.as_str() != content_layout_name(torrent.content_layout) {
+            torrent.content_layout = Some(layout);
+        }
+    }
+    // qBittorrent's `temp_path_enabled` and `temp_path`: the folder an
+    // added torrent downloads in. Turned off it is none; a path written
+    // while it stays off is not kept, and one turned on needs a path.
+    let enabled = match changes.get("temp_path_enabled") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_bool()
+                .ok_or_else(|| out_of_range("temp_path_enabled"))?,
+        ),
+    };
+    let path = match changes.get("temp_path") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .map(str::trim)
+                .ok_or_else(|| out_of_range("temp_path"))?,
+        ),
+    };
+    match (enabled, path) {
+        (Some(false), _) => torrent.incomplete_dir = None,
+        (Some(true), Some(path)) if !path.is_empty() => {
+            torrent.incomplete_dir = Some(path.into());
+        }
+        (Some(true), _) if torrent.incomplete_dir.is_none() => {
+            return Err(out_of_range("temp_path"));
+        }
+        (None, Some(path)) if !path.is_empty() && torrent.incomplete_dir.is_some() => {
+            torrent.incomplete_dir = Some(path.into());
+        }
+        _ => {}
     }
     torrent.checked().map_err(|errors| errors.join("\n"))
 }
@@ -4358,6 +4440,11 @@ async fn set_preferences(
         Ok(changed) => changed,
         Err(error) => return text(StatusCode::BAD_REQUEST, error),
     };
+    // The folder torrents download in is an admin's, as a category's
+    // folder is: a lesser key may write back only what it read.
+    if torrent.incomplete_dir != config.torrent.incomplete_dir && !scope.is_admin() {
+        return forbidden();
+    }
     // The global seeding terms are saved as the web's settings save them.
     let torrent = (torrent != config.torrent).then_some(torrent);
     let seeding = seeding.filter(|policy| config.seeding != Some(*policy));
@@ -4473,7 +4560,11 @@ pub(super) fn categories(config: &Config) -> Value {
                 json!({
                     "name": category.name,
                     "savePath": category_dir(config, category).to_string_lossy(),
-                    "download_path": Value::Null,
+                    "download_path": match &category.incomplete {
+                        IncompleteFolder::Inherit => Value::Null,
+                        IncompleteFolder::Off => json!(false),
+                        IncompleteFolder::Folder(dir) => json!(dir),
+                    },
                     "ratio_limit": ratio,
                     "seeding_time_limit": minutes(seeding.seed_time_goal_minutes),
                     "inactive_seeding_time_limit": minutes(seeding.inactive_goal_minutes),
@@ -4488,9 +4579,10 @@ pub(super) fn categories(config: &Config) -> Value {
 
 // The parameters of `createCategory` and `editCategory` past the name. In
 // Weaver a category's folder and goals are an administrator's to set.
-const CATEGORY_OPTIONS: [&str; 7] = [
+const CATEGORY_OPTIONS: [&str; 8] = [
     "savePath",
     "downloadPathEnabled",
+    "downloadPath",
     "ratioLimit",
     "seedingTimeLimit",
     "inactiveSeedingTimeLimit",
@@ -4498,15 +4590,26 @@ const CATEGORY_OPTIONS: [&str; 7] = [
     "shareLimitAction",
 ];
 
-// A category's folder and seeding goals with the options the request sets
-// applied: an empty `savePath` is the category's default folder, a
-// relative one is under the complete folder.
+// What `category_options` reads of a category.
+struct CategoryOptions {
+    dest_dir: Option<String>,
+    seeding: Option<SeedingPolicy>,
+    incomplete: IncompleteFolder,
+}
+
+// A category's folder, download folder and seeding goals with the options
+// the request sets applied: an empty `savePath` is the category's default
+// folder, a relative one is under the complete folder. `downloadPathEnabled`
+// false turns the download folder off for the category, true with a
+// `downloadPath` gives it its own (an absolute path), and true with none, or
+// an empty value, has it take the global one. Left out keeps it, and a value
+// that is not `true` or `false` is refused, as qBittorrent's are.
 fn category_options(
     config: &Config,
     params: &Params,
     scope: CallerScope,
     current: Option<&CategoryConfig>,
-) -> Result<(Option<String>, Option<SeedingPolicy>), Box<Response>> {
+) -> Result<CategoryOptions, Box<Response>> {
     if CATEGORY_OPTIONS
         .iter()
         .any(|name| params.get(name).is_some())
@@ -4514,9 +4617,33 @@ fn category_options(
     {
         return Err(Box::new(forbidden()));
     }
-    if params.flag("downloadPathEnabled") == Some(true) {
-        return Err(Box::new(unavailable("A download path")));
-    }
+    let enabled = match params.get("downloadPathEnabled").map(str::trim) {
+        None => None,
+        Some("") => Some(None),
+        Some(_) => match params.flag_value("downloadPathEnabled") {
+            Some(enabled) => Some(Some(enabled)),
+            None => {
+                return Err(Box::new(text(
+                    StatusCode::BAD_REQUEST,
+                    "'downloadPathEnabled' parameter has invalid value",
+                )));
+            }
+        },
+    };
+    let incomplete = match (enabled, params.get("downloadPath").map(str::trim)) {
+        (None, _) => current.map_or_else(Default::default, |category| category.incomplete.clone()),
+        (Some(None), _) | (Some(Some(true)), None | Some("")) => IncompleteFolder::Inherit,
+        (Some(Some(false)), _) => IncompleteFolder::Off,
+        (Some(Some(true)), Some(path)) if Path::new(path).is_absolute() => {
+            IncompleteFolder::Folder(path.to_owned())
+        }
+        (Some(Some(true)), Some(_)) => {
+            return Err(Box::new(text(
+                StatusCode::BAD_REQUEST,
+                "downloadPath must be an absolute path",
+            )));
+        }
+    };
     let dest_dir = match params.get("savePath").map(str::trim) {
         None => current.and_then(|category| category.dest_dir.clone()),
         Some("") => None,
@@ -4529,7 +4656,11 @@ fn category_options(
         ),
     };
     let seeding = share_policy(params, current.and_then(|category| category.seeding), true)?;
-    Ok((dest_dir, seeding))
+    Ok(CategoryOptions {
+        dest_dir,
+        seeding,
+        incomplete,
+    })
 }
 
 // qBittorrent `createCategoryAction`.
@@ -4547,7 +4678,7 @@ async fn create_category(
     };
     let inner = &ctx.inner;
     let held = category_writes().await;
-    let (dest_dir, seeding) = {
+    let options = {
         let config = inner.config.read().await;
         if config
             .categories
@@ -4562,8 +4693,9 @@ async fn create_category(
         }
     };
     let category = CategoryConfig {
-        dest_dir,
-        seeding,
+        dest_dir: options.dest_dir,
+        seeding: options.seeding,
+        incomplete: options.incomplete,
         ..CategoryConfig::named(name)
     };
     match make_category(&held, &inner.config, &inner.db, category).await {
@@ -4598,9 +4730,10 @@ async fn edit_category(
             return text(StatusCode::NOT_FOUND, "Category does not exist");
         };
         match category_options(&config, params, scope, Some(current)) {
-            Ok((dest_dir, seeding)) => CategoryConfig {
-                dest_dir,
-                seeding,
+            Ok(options) => CategoryConfig {
+                dest_dir: options.dest_dir,
+                seeding: options.seeding,
+                incomplete: options.incomplete,
                 ..current.clone()
             },
             Err(response) => return *response,
@@ -4625,6 +4758,92 @@ async fn edit_category(
     }
     ctx.categories_changed().await;
     ok()
+}
+
+// qBittorrent `removeCategoriesAction`: the categories named, one a line,
+// each removed with its torrent route; a name Weaver does not have is
+// skipped. The names are matched in one read of the settings.
+async fn remove_categories(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+    let wanted: HashSet<&str> = params
+        .get("categories")
+        .unwrap_or_default()
+        .split('\n')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return ok();
+    }
+    let inner = &ctx.inner;
+    let held = category_writes().await;
+    let ids: Vec<u32> = inner
+        .config
+        .read()
+        .await
+        .categories
+        .iter()
+        .filter(|category| wanted.contains(category.name.as_str()))
+        .map(|category| category.id)
+        .collect();
+    let removed = match remove_categories_by_id(&held, &inner.config, &inner.db, &ids).await {
+        Ok(removed) => removed,
+        Err(error) => return internal(error),
+    };
+    drop(held);
+    if removed.is_empty() {
+        return ok();
+    }
+    ctx.categories_changed().await;
+    // A category is a torrent route's consumer.
+    if let Some(runtime) = inner.handle.proxy_runtime()
+        && let Err(error) = runtime.reload().await
+    {
+        return internal(error);
+    }
+    ok()
+}
+
+// qBittorrent `addPeersAction`: `|`-separated peers, each an IP socket
+// address (an IPv6 one in brackets), handed to each torrent `hashes`
+// names. A host name is not a peer: none is looked up. Each torrent's
+// answer counts the peers it took and the rest of those named as failed:
+// a private torrent, or one that does not run, takes none.
+async fn add_peers(ctx: &TorrentFacadeContext, params: &Params) -> Response {
+    use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
+    let named: Vec<&str> = params.get("peers").unwrap_or_default().split('|').collect();
+    if named.len() > MAX_OPERATOR_PEERS {
+        return text(
+            StatusCode::BAD_REQUEST,
+            format!("At most {MAX_OPERATOR_PEERS} peers may be added at once"),
+        );
+    }
+    let peers: Vec<SocketAddr> = named
+        .iter()
+        .filter_map(|peer| peer.trim().parse::<SocketAddr>().ok())
+        .collect();
+    if peers.is_empty() {
+        return text(StatusCode::BAD_REQUEST, "No valid peers were specified");
+    }
+    let Some(torrents) = &ctx.inner.torrents else {
+        return axum::Json(json!({})).into_response();
+    };
+    let views = match ctx.targets(params).await {
+        Ok(views) => views,
+        Err(response) => return *response,
+    };
+    let job_ids: Vec<_> = views.iter().map(|view| view.job_id).collect();
+    let handed = torrents.add_peers_many(&job_ids, &peers).await;
+    let results: Map<String, Value> = views
+        .iter()
+        .filter_map(|view| {
+            let added = *handed.get(&view.job_id)?;
+            Some((
+                view.infohash.clone(),
+                json!({ "added": added, "failed": named.len() - added }),
+            ))
+        })
+        .collect();
+    axum::Json(Value::Object(results)).into_response()
 }
 
 // The download limit is what torrents are held to this tick: their share of

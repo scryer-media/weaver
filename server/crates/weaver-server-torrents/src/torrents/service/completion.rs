@@ -641,7 +641,11 @@ impl TorrentService {
             (
                 (
                     self.queue_resume(torrent, now, true),
-                    torrent.record.move_to.take(),
+                    torrent
+                        .record
+                        .move_to
+                        .take()
+                        .map(|to| (to, torrent.record.save_path.clone())),
                 ),
                 downloaded,
                 finished.then_some(occurrence),
@@ -660,12 +664,21 @@ impl TorrentService {
         // One that downloaded under its download path moves under its save
         // path now, over any file of the same name there (qBittorrent
         // `TorrentImpl::handleTorrentFinished` and `adjustStorageLocation`).
-        if let Some(to) = move_to {
+        if let Some((to, from)) = move_to {
             if let Err(error) = self.db(move |db| db.clear_torrent_move_to(job_id)).await {
                 tracing::warn!(job_id = job_id.0, error = %error, "could not record a torrent's move");
             }
-            if let Err(error) = self.move_storage(job_id, to, Existing::Replace).await {
-                tracing::warn!(job_id = job_id.0, error = %error, "a complete torrent did not move under its save path");
+            match self.move_storage(job_id, to, Existing::Replace).await {
+                // The folder weaver made for it to download in goes once
+                // its files have left it.
+                Ok(()) => {
+                    if let Some(from) = from {
+                        super::drop_download_dir(from, job_id).await;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(job_id = job_id.0, error = %error, "a complete torrent did not move under its save path");
+                }
             }
         }
         // Raised where its files now are, once any move is over.

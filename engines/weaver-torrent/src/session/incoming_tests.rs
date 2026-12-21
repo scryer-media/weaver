@@ -3092,6 +3092,64 @@ async fn a_peer_that_connected_and_is_then_named_is_one_entry_redialled_where_it
     session.stop().await;
 }
 
+// A peer the operator names is handed to the running torrent's own list,
+// marked as theirs, and dialled through the torrent's connect path
+// (libtorrent `torrent_handle::connect_peer`). A private torrent takes
+// none: it takes peers from its trackers alone.
+#[tokio::test(start_paused = true)]
+async fn an_operator_peer_is_dialled_and_a_private_torrent_takes_none() {
+    use crate::{
+        create::{CreateTorrentOptions, TorrentMeta, create_torrent},
+        spawn_utils::BlockingSpawner,
+        tests::embedder_util::TestTorrent,
+        type_aliases::PeerSourceFlag,
+    };
+    let t = TestTorrent::new("operator_peer", 3 * 16384 + 100, 16384)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("operator_peer").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let (handle, live) = running(&session, &t, false).await;
+    let named: std::net::SocketAddr = "10.0.0.9:6881".parse().unwrap();
+    assert_eq!(handle.add_operator_peers(&[named]), 1);
+    let (dialled, _stream) = dials.recv().await.unwrap();
+    assert_eq!(dialled, named);
+    assert_eq!(
+        live.peer_states().with_peer(named.into(), |peer| peer
+            .sources()
+            .iter()
+            .collect::<Vec<_>>()),
+        Some(vec![PeerSourceFlag::Operator])
+    );
+
+    let private = TestTorrent {
+        torrent: create_torrent(
+            crate::SourceReads::AtOnce,
+            t.dir.path(),
+            CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
+                piece_length: Some(16384),
+                meta: TorrentMeta {
+                    private: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap()
+        .torrent_bytes(),
+        dir: TempDir::with_prefix("operator_peer_private").unwrap(),
+        content: Vec::new(),
+    };
+    let (handle, live) = running(&session, &private, false).await;
+    assert!(handle.is_private());
+    assert_eq!(handle.add_operator_peers(&[named]), 0);
+    assert_eq!(live.peer_states().with_peer(named.into(), |_| ()), None);
+    session.stop().await;
+}
+
 // A peer that connected to us and said where it listens, and that no
 // source ever names, is dialled there once its connection has closed and
 // the wait the close started has passed, while we still want it, as

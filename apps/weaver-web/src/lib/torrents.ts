@@ -20,6 +20,31 @@ export const unpackChoice = (unpack: boolean | null): string =>
 export const unpackOf = (choice: string): boolean | null =>
   choice === "on" ? true : choice === "off" ? false : null;
 
+/** How a torrent's files are laid out in the folder they go to. */
+export type TorrentContentLayout = "ORIGINAL" | "SUBFOLDER" | "NO_SUBFOLDER";
+
+const CONTENT_LAYOUTS: { value: TorrentContentLayout; label: string }[] = [
+  { value: "ORIGINAL", label: "next.torrents.layoutOriginal" },
+  { value: "SUBFOLDER", label: "next.torrents.layoutSubfolder" },
+  { value: "NO_SUBFOLDER", label: "next.torrents.layoutNoSubfolder" },
+];
+
+/** The select's value for a layout; null is the level's unset choice. */
+export const layoutChoice = (layout: TorrentContentLayout | null): string =>
+  layout ?? "";
+
+export const layoutOf = (choice: string): TorrentContentLayout | null =>
+  CONTENT_LAYOUTS.find((layout) => layout.value === choice)?.value ?? null;
+
+/** The layout choices, the unset one first under `unsetLabel`. */
+export const contentLayoutOptions = (t: Translate, unsetLabel: string) => [
+  { value: "", label: t(unsetLabel) },
+  ...CONTENT_LAYOUTS.map((layout) => ({
+    value: layout.value,
+    label: t(layout.label),
+  })),
+];
+
 /** A torrent's state as the daemon names it. */
 export type TorrentState =
   | "QUEUED"

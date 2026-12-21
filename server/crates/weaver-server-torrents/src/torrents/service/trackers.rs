@@ -50,6 +50,12 @@ pub struct PeerSources {
 
 /// The schemes a web seed may be fetched over (qBittorrent
 /// `SUPPORTED_WEB_SEED_SCHEMES`).
+/// The most peers the operator names in one call.
+pub const MAX_OPERATOR_PEERS: usize = 100;
+
+/// Why a private torrent takes no peer the operator names.
+pub const PRIVATE_TAKES_NO_PEERS: &str = "a private torrent takes peers from its trackers alone";
+
 pub const WEB_SEED_SCHEMES: [&str; 3] = ["http", "https", "ftp"];
 
 /// A web seed URL the operator names, read as qBittorrent's
@@ -401,6 +407,55 @@ impl TorrentService {
             }
         }
         failed
+    }
+
+    /// Hand `peers`, which the operator named, to each of `job_ids` that
+    /// runs, under one hold of the torrents (libtorrent
+    /// `torrent_handle::connect_peer`): each is dialled through the
+    /// torrent's own connect path, on its route. The count handed to each
+    /// torrent here: none to a private torrent, which takes peers from its
+    /// trackers alone, nor to one that does not run (queued, paused, in no
+    /// session, a magnet with no metadata yet). A torrent not here is left
+    /// out.
+    pub async fn add_peers_many(
+        &self,
+        job_ids: &[JobId],
+        peers: &[std::net::SocketAddr],
+    ) -> HashMap<JobId, usize> {
+        self.ensure(job_ids).await;
+        let live = self.inner.live.lock().await;
+        job_ids
+            .iter()
+            .filter_map(|job_id| {
+                let torrent = live.get(job_id)?;
+                let handed = match &torrent.attached {
+                    Some(attached) if !torrent.record.private => {
+                        attached.handle.add_operator_peers(peers)
+                    }
+                    _ => 0,
+                };
+                Some((*job_id, handed))
+            })
+            .collect()
+    }
+
+    /// [`Self::add_peers_many`] for one torrent: how many it was handed,
+    /// or why it took none. A private torrent is refused.
+    pub async fn add_peers(
+        &self,
+        job_id: JobId,
+        peers: &[std::net::SocketAddr],
+    ) -> Result<usize, ActionError> {
+        self.ensure(&[job_id]).await;
+        let live = self.inner.live.lock().await;
+        let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        if torrent.record.private {
+            return Err(ActionError::Invalid(PRIVATE_TAKES_NO_PEERS.to_owned()));
+        }
+        Ok(torrent
+            .attached
+            .as_ref()
+            .map_or(0, |attached| attached.handle.add_operator_peers(peers)))
     }
 
     /// The torrent's trackers, each with how announcing to it went.

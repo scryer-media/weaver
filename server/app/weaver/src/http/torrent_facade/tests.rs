@@ -1048,6 +1048,7 @@ fn an_add_reads_where_the_files_are_and_how_they_are_laid_out() {
     assert_eq!(
         placed,
         Placement {
+            no_download_path: false,
             save_path: Some("/data/seed".into()),
             layout: Some(ContentLayout::Subfolder),
             download_path: Some("/data/incomplete".into()),
@@ -1772,6 +1773,8 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
             upload_cap: None,
             complete_dir: rig._dir.path().join("complete"),
             categories: vec![CategoryConfig {
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 id: 7,
                 name: "tv".into(),
@@ -3129,6 +3132,266 @@ async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
             .await;
         assert_eq!(reply.json()["webtorrent_stun_server"], "relay.example:3478");
     }
+}
+
+// qBittorrent `torrent_content_layout`. Unset reads as `Subfolder`, and that
+// name written back leaves it unset; a layout set is saved and read back.
+#[tokio::test]
+async fn the_content_layout_is_read_and_set_as_qbittorrent_names_it() {
+    let rig = rig().await;
+    let layout = || async {
+        rig.get("/api/v2/app/preferences").await.json()["torrent_content_layout"].clone()
+    };
+    assert_eq!(layout().await, "Subfolder");
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"Subfolder"}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.db.load_config().unwrap().torrent.content_layout, None);
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"NoSubfolder"}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.content_layout,
+        Some(ContentLayout::NoSubfolder)
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.content_layout,
+        Some(ContentLayout::NoSubfolder)
+    );
+    assert_eq!(layout().await, "NoSubfolder");
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"Flat"}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(layout().await, "NoSubfolder");
+}
+
+// qBittorrent's `temp_path_enabled` and `temp_path` are the folder added
+// torrents download in: read as saved, set by an admin key, turned off as
+// none, and refused relative or turned on with no path. A lesser key may
+// write back what it read, and no more. An add with `useDownloadPath` false
+// downloads where it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_incomplete_folder_is_qbittorrents_temp_path() {
+    let (rig, complete, _tv) = rig_with_a_control_key().await;
+    let incomplete = rig._dir.path().join("incomplete");
+    let read = || async {
+        let preferences = rig.get("/api/v2/app/preferences").await.json();
+        (
+            preferences["temp_path_enabled"].clone(),
+            preferences["temp_path"].clone(),
+        )
+    };
+    assert_eq!(read().await, (json!(false), json!("")));
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":true}"#).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":true,"temp_path":"incomplete"}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let set = json!({
+        "temp_path_enabled": true,
+        "temp_path": incomplete.to_string_lossy(),
+    })
+    .to_string();
+    assert_eq!(rig.set_preferences(&set).await, StatusCode::OK);
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.incomplete_dir,
+        Some(incomplete.clone())
+    );
+    assert_eq!(
+        read().await,
+        (json!(true), json!(incomplete.to_string_lossy()))
+    );
+    let as_control = |json: &str| {
+        let form = format!("json={}", url_encode(json));
+        let rig = &rig;
+        async move {
+            rig.post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+                .await
+        }
+    };
+    assert_eq!(as_control(&set).await.status, StatusCode::OK);
+    assert_eq!(
+        as_control(r#"{"temp_path_enabled":false}"#).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    let kept = rig
+        .add_file(
+            &metainfo("kept.mkv", 3000, false),
+            &[("useDownloadPath", "false")],
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    let fetched = rig.add_file(&metainfo("fetched.mkv", 3000, false), &[]).await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    let listed = rig.torrents().await;
+    let saved = |name: &str| {
+        let torrent = listed
+            .iter()
+            .find(|torrent| torrent["name"] == name)
+            .unwrap();
+        PathBuf::from(torrent["save_path"].as_str().unwrap())
+    };
+    assert!(saved("kept.mkv").starts_with(&complete), "{listed:?}");
+    assert!(saved("fetched.mkv").starts_with(&incomplete), "{listed:?}");
+
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":false,"temp_path":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.db.load_config().unwrap().torrent.incomplete_dir, None);
+    assert_eq!(read().await, (json!(false), json!("")));
+}
+
+// qBittorrent `createCategory` and `editCategory` take a category's download
+// path as `downloadPathEnabled` and `downloadPath`, and `categories` lists
+// it as `download_path`: null where it takes the global one, false where it
+// is off, and the path where it has its own. Enabled with no path, or an
+// empty `downloadPathEnabled`, is the global one; a relative path or a
+// value that is not a boolean is refused; naming neither keeps it.
+#[tokio::test]
+async fn a_categorys_download_path_is_created_edited_and_listed() {
+    let rig = rig().await;
+    let folder = rig._dir.path().join("tv-incomplete");
+    let folder_text = folder.to_string_lossy().into_owned();
+    let created = rig
+        .post(
+            "/api/v2/torrents/createCategory",
+            &format!(
+                "category=tv&downloadPathEnabled=true&downloadPath={}",
+                url_encode(&folder_text)
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let listed = || async {
+        rig.get("/api/v2/torrents/categories").await.json()["tv"]["download_path"].clone()
+    };
+    assert_eq!(listed().await, json!(folder_text));
+    let edit = |form: &str| {
+        let form = format!("category=tv{form}");
+        let rig = &rig;
+        async move { rig.post("/api/v2/torrents/editCategory", &form).await }
+    };
+    assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(
+        edit("&downloadPathEnabled=true&downloadPath=relative")
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(
+        edit("&downloadPathEnabled=true&downloadPath=").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, Value::Null);
+    assert_eq!(
+        edit(&format!(
+            "&downloadPathEnabled=true&downloadPath={}",
+            url_encode(&folder_text)
+        ))
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(
+        edit("&downloadPathEnabled=false").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!(false));
+    assert_eq!(
+        rig.db.load_config().unwrap().categories[0].incomplete,
+        IncompleteFolder::Off
+    );
+    assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, json!(false), "naming neither keeps it off");
+    assert_eq!(
+        edit("&downloadPathEnabled=maybe").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(listed().await, json!(false));
+    assert_eq!(edit("&downloadPathEnabled=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, Value::Null);
+    assert_eq!(
+        rig.db.load_config().unwrap().categories[0].incomplete,
+        IncompleteFolder::Inherit
+    );
+    let off = rig
+        .post(
+            "/api/v2/torrents/createCategory",
+            "category=films&downloadPathEnabled=false",
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.body);
+    assert_eq!(
+        rig.get("/api/v2/torrents/categories").await.json()["films"]["download_path"],
+        json!(false)
+    );
+}
+
+// qBittorrent's slow torrent keys: off, 2 KiB/s and 60 seconds until
+// set; the upload threshold reads as qBittorrent's default and a write of
+// it is taken and kept nowhere; a negative value is refused whole.
+#[tokio::test]
+async fn slow_torrent_preferences_read_and_apply_in_qbittorrents_units() {
+    let rig = rig().await;
+    let before = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(
+        [
+            &before["dont_count_slow_torrents"],
+            &before["slow_torrent_dl_rate_threshold"],
+            &before["slow_torrent_ul_rate_threshold"],
+            &before["slow_torrent_inactive_timer"],
+        ],
+        [&json!(false), &json!(2), &json!(2), &json!(60)]
+    );
+    let json = r#"{"dont_count_slow_torrents":true,"slow_torrent_dl_rate_threshold":8,"slow_torrent_ul_rate_threshold":40,"slow_torrent_inactive_timer":120}"#;
+    assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
+    let saved = rig.config.read().await.torrent.clone();
+    assert_eq!(
+        (
+            saved.dont_count_slow_torrents,
+            saved.slow_download_rate_kib,
+            saved.slow_inactive_secs
+        ),
+        (true, 8, 120)
+    );
+    let after = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(
+        [
+            &after["dont_count_slow_torrents"],
+            &after["slow_torrent_dl_rate_threshold"],
+            &after["slow_torrent_ul_rate_threshold"],
+            &after["slow_torrent_inactive_timer"],
+        ],
+        [&json!(true), &json!(8), &json!(2), &json!(120)]
+    );
+    for refused in [
+        r#"{"slow_torrent_dl_rate_threshold":-1}"#,
+        r#"{"slow_torrent_inactive_timer":-1}"#,
+        r#"{"slow_torrent_ul_rate_threshold":-1,"dont_count_slow_torrents":false}"#,
+    ] {
+        assert_eq!(
+            rig.set_preferences(refused).await,
+            StatusCode::BAD_REQUEST,
+            "{refused}"
+        );
+    }
+    assert_eq!(rig.config.read().await.torrent, saved);
 }
 
 #[tokio::test]
@@ -4685,6 +4948,133 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
         rig.post_as("/api/v2/transfer/banPeers", "peers=127.0.0.3%3A1", READER)
             .await
             .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+// `torrents/addPeers` hands IP socket addresses to each torrent named and
+// answers, by hash, how many each took and how many of those named it did
+// not: a private torrent takes none. A host name is no peer, a call past
+// the bound is refused, and one naming no valid peer is refused as
+// qBittorrent refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_are_added_by_hand_and_a_private_torrent_takes_none() {
+    use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
+
+    let rig = rig().await;
+    rig.add_file(&metainfo("open.mkv", 3000, false), &[]).await;
+    rig.add_file(&metainfo("closed.mkv", 3000, true), &[]).await;
+    let listed = rig.torrents().await;
+    let hash_of = |private: bool| -> String {
+        listed.iter().find(|row| row["private"] == private).unwrap()["hash"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (open, closed) = (hash_of(false), hash_of(true));
+
+    // Three named: two addresses and a host name, which is not looked up.
+    let added = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!(
+                "hashes={open}%7C{closed}&peers=10.0.0.9%3A6881%7C%5B%3A%3A9%5D%3A6881%7Cpeer.example%3A6881"
+            ),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let answer = added.json();
+    assert_eq!(
+        answer[&closed],
+        serde_json::json!({"added": 0, "failed": 3})
+    );
+    let took = answer[&open]["added"].as_u64().unwrap();
+    assert!(took <= 2, "{answer}");
+    assert_eq!(answer[&open]["failed"].as_u64().unwrap(), 3 - took);
+    assert_eq!(answer.as_object().unwrap().len(), 2);
+
+    let none = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers=peer.example%3A6881%7C10.0.0.9"),
+        )
+        .await;
+    assert_eq!(
+        (none.status, none.body.as_str()),
+        (StatusCode::BAD_REQUEST, "No valid peers were specified")
+    );
+    let past: Vec<String> = (0..=MAX_OPERATOR_PEERS)
+        .map(|n| format!("10.0.{}.{}%3A6881", n / 250, n % 250 + 1))
+        .collect();
+    let refused = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers={}", past.join("%7C")),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        rig.post_as(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers=10.0.0.9%3A6881"),
+            READER
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+// `torrents/removeCategories` removes each category named, one a line,
+// from the settings and the database; a name Weaver does not have is
+// skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn categories_named_are_removed_and_unknown_ones_skipped() {
+    let rig = rig().await;
+    for name in ["tv", "movies", "music"] {
+        assert_eq!(
+            rig.post(
+                "/api/v2/torrents/createCategory",
+                &format!("category={name}")
+            )
+            .await
+            .status,
+            StatusCode::OK
+        );
+    }
+    let removed = rig
+        .post(
+            "/api/v2/torrents/removeCategories",
+            "categories=tv%0Anowhere%0Amusic",
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    let listed = rig.get("/api/v2/torrents/categories").await.json();
+    let names: Vec<&String> = listed.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["movies"]);
+    let saved: Vec<String> = rig
+        .db
+        .load_config()
+        .unwrap()
+        .categories
+        .into_iter()
+        .map(|category| category.name)
+        .collect();
+    assert_eq!(saved, ["movies"]);
+    assert_eq!(
+        rig.post("/api/v2/torrents/removeCategories", "categories=nowhere")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.post_as(
+            "/api/v2/torrents/removeCategories",
+            "categories=movies",
+            READER
+        )
+        .await
+        .status,
         StatusCode::FORBIDDEN
     );
 }

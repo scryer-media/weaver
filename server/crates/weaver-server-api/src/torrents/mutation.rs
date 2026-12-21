@@ -388,6 +388,39 @@ impl TorrentsMutation {
         changed_torrent(ctx, id).await
     }
 
+    /// Hand `peers`, each an IP socket address (an IPv6 one in brackets), to
+    /// the running torrent, which dials them on its route. Returns how many
+    /// it took: none while it does not run. A private torrent, a host name,
+    /// or more than 100 peers is refused.
+    #[graphql(guard = "ControlGuard")]
+    async fn add_torrent_peers(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        peers: Vec<String>,
+    ) -> Result<u32> {
+        use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
+        if peers.len() > MAX_OPERATOR_PEERS {
+            return Err(graphql_error(
+                "INVALID_INPUT",
+                format!("at most {MAX_OPERATOR_PEERS} peers may be added at once"),
+            ));
+        }
+        let peers = peers
+            .iter()
+            .map(|peer| {
+                peer.trim().parse::<SocketAddr>().map_err(|_| {
+                    graphql_error("INVALID_INPUT", "a peer is not an IP address and port")
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let added = service(ctx)?
+            .add_peers(JobId(id), &peers)
+            .await
+            .map_err(action_error)?;
+        Ok(u32::try_from(added).unwrap_or(u32::MAX))
+    }
+
     /// Set both of the torrent's own limits in bytes per second, in force on
     /// its peers at once. As `setBandwidth`: null or left out is no limit, 0
     /// lets nothing through, and a value past the largest stored one is

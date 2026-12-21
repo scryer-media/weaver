@@ -770,6 +770,11 @@ impl TorrentService {
                 torrent.speeds = reading.speeds;
                 torrent.peers = reading.peers;
                 torrent.keep(reading);
+                // A changed mark takes effect at this pass's seating, which
+                // comes after every torrent's reading.
+                if torrent.mark_slow(&cx.settings.torrent, cx.now) {
+                    tracing::debug!(job_id = job_id.0, slow = torrent.slow(), "torrent slow mark changed");
+                }
                 if let Some(resume) = torrent.take_resume(cx.now, cx.at_once) {
                     gathered.taken.push(Taken::Resume(job_id, resume));
                 }

@@ -384,6 +384,8 @@ async fn a_job_on_two_volumes_is_written_by_each_volumes_own_thread() {
     )
     .await;
     pipeline.config.write().await.categories = vec![crate::categories::CategoryConfig {
+        incomplete: Default::default(),
+        content_layout: None,
         id: 0,
         name: "movies".to_string(),
         dest_dir: Some(movies.display().to_string()),
@@ -1509,6 +1511,8 @@ async fn a_job_on_a_full_volume_stops_while_a_job_on_another_volume_is_dispatche
     )
     .await;
     pipeline.config.write().await.categories = vec![crate::categories::CategoryConfig {
+        incomplete: Default::default(),
+        content_layout: None,
         id: 0,
         name: "movies".to_string(),
         dest_dir: Some(movies.display().to_string()),
@@ -1887,6 +1891,8 @@ async fn a_volume_short_of_room_leaves_the_lanes_room_to_jobs_on_other_volumes()
     )
     .await;
     pipeline.config.write().await.categories = vec![crate::categories::CategoryConfig {
+        incomplete: Default::default(),
+        content_layout: None,
         id: 0,
         name: "movies".to_string(),
         dest_dir: Some(movies.display().to_string()),
@@ -2320,6 +2326,8 @@ async fn delivered_apart(
     )
     .await;
     pipeline.config.write().await.categories = vec![crate::categories::CategoryConfig {
+        incomplete: Default::default(),
+        content_layout: None,
         id: 0,
         name: "movies".to_string(),
         dest_dir: Some(movies.display().to_string()),

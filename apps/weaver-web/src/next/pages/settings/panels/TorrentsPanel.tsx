@@ -20,6 +20,10 @@ import {
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import {
   UNPACK_CHOICES,
+  contentLayoutOptions,
+  layoutChoice,
+  layoutOf,
+  type TorrentContentLayout,
   routeExposureText,
   routeReasonText,
   type TorrentRouteReason,
@@ -2050,6 +2054,14 @@ interface TorrentConnection {
   sslEnabled: boolean;
   /** Null while the sessions choose one at random and keep it. */
   sslPort: number | null;
+  /** Null puts each torrent in a folder Weaver makes for it. */
+  contentLayout: TorrentContentLayout | null;
+  /** Where added torrents download before they move; null downloads in place. */
+  incompleteDir: string | null;
+  /** Whether a torrent left slow takes no download slot. */
+  dontCountSlowTorrents: boolean;
+  slowDownloadRateKib: number;
+  slowInactiveSecs: number;
 }
 
 /** The torrent settings as read: the form's, and what the daemon reports. */
@@ -2108,6 +2120,11 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   filterTrackers: false,
   sslEnabled: false,
   sslPort: null,
+  contentLayout: null,
+  incompleteDir: null,
+  dontCountSlowTorrents: false,
+  slowDownloadRateKib: 2,
+  slowInactiveSecs: 60,
 };
 
 /** The SSL port an operator's own starts from. */
@@ -2765,6 +2782,47 @@ export function TorrentsPanel() {
                   },
                 },
                 {
+                  id: "dontCountSlowTorrents",
+                  label: t("next.torrents.dontCountSlowTorrents"),
+                  keywords: "slow torrents queue inactive",
+                  control: {
+                    kind: "toggle",
+                    value: values.torrent.dontCountSlowTorrents,
+                    onChange: (dontCountSlowTorrents) =>
+                      patchTorrent({ dontCountSlowTorrents }),
+                  },
+                },
+                {
+                  id: "slowDownloadRateKib",
+                  label: t("next.torrents.slowDownloadRate"),
+                  keywords: "slow torrents rate threshold",
+                  control: {
+                    kind: "number",
+                    value: values.torrent.slowDownloadRateKib,
+                    min: 0,
+                    suffix: "KiB/s",
+                    onChange: (next) =>
+                      patchTorrent({
+                        slowDownloadRateKib: Math.max(0, Math.round(next)),
+                      }),
+                  },
+                },
+                {
+                  id: "slowInactiveSecs",
+                  label: t("next.torrents.slowInactiveTimer"),
+                  keywords: "slow torrents timer inactive",
+                  control: {
+                    kind: "number",
+                    value: values.torrent.slowInactiveSecs,
+                    min: 0,
+                    suffix: t("next.general.seconds"),
+                    onChange: (next) =>
+                      patchTorrent({
+                        slowInactiveSecs: Math.max(0, Math.round(next)),
+                      }),
+                  },
+                },
+                {
                   id: "unpack",
                   label: t("next.torrents.unpack"),
                   keywords: "unpack extract archive",
@@ -2772,6 +2830,35 @@ export function TorrentsPanel() {
                     kind: "toggle",
                     value: values.torrent.unpack,
                     onChange: (unpack) => patchTorrent({ unpack }),
+                  },
+                },
+                {
+                  id: "contentLayout",
+                  label: t("next.torrents.contentLayout"),
+                  keywords: "content layout subfolder folder original",
+                  control: {
+                    kind: "select",
+                    value: layoutChoice(values.torrent.contentLayout),
+                    options: contentLayoutOptions(
+                      t,
+                      "next.torrents.layoutWeaver",
+                    ),
+                    onChange: (choice) =>
+                      patchTorrent({ contentLayout: layoutOf(choice) }),
+                  },
+                },
+                {
+                  id: "incompleteDir",
+                  label: t("next.torrents.incompleteDir"),
+                  keywords: "incomplete temp download path folder",
+                  control: {
+                    kind: "path",
+                    value: values.torrent.incompleteDir ?? "",
+                    onChange: (next) =>
+                      typeTorrent({
+                        incompleteDir: next.trim() === "" ? null : next,
+                      }),
+                    onCommit: commitTyped,
                   },
                 },
               ],

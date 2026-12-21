@@ -832,6 +832,47 @@ impl PostingConfig {
     }
 }
 
+/// How a torrent's files are laid out under the directory they go to
+/// (qBittorrent `TorrentContentLayout`): as the metainfo lists them, under a
+/// folder of their own however it lists them, or with the metainfo's folder
+/// stripped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContentLayout {
+    Original,
+    Subfolder,
+    NoSubfolder,
+}
+
+impl ContentLayout {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Subfolder => "Subfolder",
+            Self::NoSubfolder => "NoSubfolder",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "Original" => Some(Self::Original),
+            "Subfolder" => Some(Self::Subfolder),
+            "NoSubfolder" => Some(Self::NoSubfolder),
+            _ => None,
+        }
+    }
+
+    // Whether the files of a torrent that is `single_file` go under a folder
+    // of their own (qBittorrent `SessionImpl::addTorrent_impl` adds or strips
+    // the metainfo's root folder).
+    pub const fn foldered(self, single_file: bool) -> bool {
+        match self {
+            Self::Original => !single_file,
+            Self::Subfolder => true,
+            Self::NoSubfolder => false,
+        }
+    }
+}
+
 // The torrent client (`[torrent]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -912,9 +953,37 @@ pub struct TorrentConfig {
     // next port its slot names. Absent, the sessions choose one at random
     // and keep it.
     pub ssl_port: Option<u16>,
+    // How an added torrent's files are laid out when neither the add nor its
+    // category says. Absent, a torrent goes in a folder Weaver makes for it.
+    pub content_layout: Option<ContentLayout>,
+    // The folder an added torrent downloads in when neither the add nor its
+    // category names one: each in a folder of its own there, moved where it
+    // goes once complete. Absent, it downloads where it goes.
+    pub incomplete_dir: Option<PathBuf>,
+    // Whether a torrent left slow takes no download slot: it runs on, and
+    // the next queued one starts (libtorrent `dont_count_slow_torrents`).
+    pub dont_count_slow_torrents: bool,
+    // The download rate, in KiB/s, a running torrent stays under to be slow
+    // (libtorrent `inactive_down_rate`).
+    pub slow_download_rate_kib: u32,
+    // How long, in seconds, it stays under that rate before it is slow
+    // (libtorrent `auto_manage_startup`'s inactivity timer).
+    pub slow_inactive_secs: u32,
 }
 
 impl TorrentConfig {
+    // The download rate under which a running torrent is slow, in bytes
+    // per second.
+    pub fn slow_download_rate(&self) -> u64 {
+        u64::from(self.slow_download_rate_kib) * 1024
+    }
+
+    // How long a running torrent stays under that rate before it is slow,
+    // in milliseconds.
+    pub fn slow_inactive_ms(&self) -> i64 {
+        i64::from(self.slow_inactive_secs) * 1000
+    }
+
     // The bootstrap nodes as the DHT takes them (libtorrent
     // `session_impl::update_dht_bootstrap_nodes`, `parse_comma_separated_string_port`).
     pub fn dht_bootstrap_nodes(&self) -> Vec<String> {
@@ -968,6 +1037,9 @@ impl TorrentConfig {
             .map(str::trim)
             .filter(|blocklist| !blocklist.is_empty())
             .map(str::to_owned);
+        self.incomplete_dir = self
+            .incomplete_dir
+            .filter(|dir| !dir.as_os_str().is_empty());
         self.validate()?;
         Ok(self)
     }
@@ -994,6 +1066,13 @@ impl TorrentConfig {
                     "torrent.dht_bootstrap_nodes: {node} is not host:port"
                 ));
             }
+        }
+        if self
+            .incomplete_dir
+            .as_ref()
+            .is_some_and(|dir| !dir.is_absolute())
+        {
+            errors.push("torrent.incomplete_dir must be an absolute path".to_owned());
         }
         for entry in &self.banned_ips {
             if banned_range(entry).is_none() {
@@ -1076,6 +1155,12 @@ impl Default for TorrentConfig {
             filter_trackers: false,
             ssl_enabled: false,
             ssl_port: None,
+            content_layout: None,
+            incomplete_dir: None,
+            // qBittorrent's defaults: off, 2 KiB/s, a minute.
+            dont_count_slow_torrents: false,
+            slow_download_rate_kib: 2,
+            slow_inactive_secs: 60,
         }
     }
 }

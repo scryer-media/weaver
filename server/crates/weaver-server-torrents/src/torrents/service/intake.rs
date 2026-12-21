@@ -41,7 +41,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
 use weaver_server_auth::auth::CallerScope;
-use weaver_server_settings::categories::CategoryConfig;
+use weaver_server_settings::categories::{CategoryConfig, IncompleteFolder};
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
 };
@@ -144,6 +144,9 @@ pub struct Placement {
     /// unchecked, and checks each piece as a peer first asks for it
     /// (libtorrent `torrent_flags::seed_mode`).
     pub seed_mode: bool,
+    /// The add turned a download path off: none from its category or the
+    /// settings either (qBittorrent `useDownloadPath` false).
+    pub no_download_path: bool,
 }
 
 // `placement` with its paths absolute, as qBittorrent
@@ -240,7 +243,16 @@ fn placement_as(
     {
         return Err(AddError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()));
     }
-    Ok(placement)
+    // The layout the add names, else its category's, else the global one;
+    // none of them leaves it as weaver's own.
+    let layout = placement
+        .layout
+        .or_else(|| category.and_then(|category| category.content_layout))
+        .or(settings.torrent.content_layout);
+    Ok(Placement {
+        layout,
+        ..placement
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -631,6 +643,21 @@ impl TorrentService {
                 self.duplicate(parsed.hashes).await?;
                 let (settings, category) = self.made(settings, category).await?;
                 let job_id = self.reserve().await?;
+                let incomplete = self
+                    .incomplete_placement(
+                        &settings,
+                        category.as_ref(),
+                        &request.placement,
+                        Some(&parsed.manifest),
+                        job_id,
+                    )
+                    .await?;
+                let download_dir = incomplete
+                    .as_ref()
+                    .and_then(|placement| placement.download_path.clone());
+                if let Some(placement) = incomplete {
+                    request.placement = placement;
+                }
                 let mut record = self.record(
                     job_id,
                     &request,
@@ -640,7 +667,7 @@ impl TorrentService {
                     TorrentSource::Metainfo,
                     Some(bytes),
                 );
-                let (dir, files_dir, adopted) = self
+                let placed = self
                     .place(
                         &settings,
                         category.as_ref(),
@@ -648,7 +675,16 @@ impl TorrentService {
                         &parsed.manifest,
                         job_id,
                     )
-                    .await?;
+                    .await;
+                let (dir, files_dir, adopted) = match placed {
+                    Ok(placed) => placed,
+                    Err(error) => {
+                        if let Some(download_dir) = &download_dir {
+                            give_back(download_dir, job_id).await;
+                        }
+                        return Err(error);
+                    }
+                };
                 record.storage_dir = Some(dir.clone());
                 record.files_dir = files_dir;
                 record.seed_mode = request.placement.seed_mode;
@@ -672,6 +708,9 @@ impl TorrentService {
                     Ok(torrent) => torrent,
                     Err(error) => {
                         give_back(&dir, job_id).await;
+                        if let Some(download_dir) = &download_dir {
+                            give_back(download_dir, job_id).await;
+                        }
                         return Err(error);
                     }
                 };
@@ -737,6 +776,21 @@ impl TorrentService {
                     return Err(AddError::NoNetwork(NEEDS_DHT.into()));
                 }
                 let job_id = self.reserve().await?;
+                let incomplete = self
+                    .incomplete_placement(
+                        &settings,
+                        category.as_ref(),
+                        &request.placement,
+                        None,
+                        job_id,
+                    )
+                    .await?;
+                let download_dir = incomplete
+                    .as_ref()
+                    .and_then(|placement| placement.download_path.clone());
+                if let Some(placement) = incomplete {
+                    request.placement = placement;
+                }
                 let name = magnet
                     .name
                     .clone()
@@ -765,9 +819,18 @@ impl TorrentService {
                 // whichever fetch brings it (libtorrent keeps a magnet's
                 // `url_seeds` with the torrent from its add).
                 let pending = link_web_seeds(&magnet.web_seeds);
-                let mut torrent = self
+                let mut torrent = match self
                     .insert(record, &trackers, &Adopted::default(), None, peers, pending)
-                    .await?;
+                    .await
+                {
+                    Ok(torrent) => torrent,
+                    Err(error) => {
+                        if let Some(download_dir) = &download_dir {
+                            give_back(download_dir, job_id).await;
+                        }
+                        return Err(error);
+                    }
+                };
                 self.tag_added(job_id, &request.tags).await;
                 let listed = Arc::clone(&torrent.trackers);
                 torrent
@@ -1017,6 +1080,92 @@ impl TorrentService {
         self.db(|db| db.reserve_next_job_id())
             .await
             .map_err(|error| AddError::State(state_error(error)))
+    }
+
+    // Where an add downloads when neither it nor anything it names gives a
+    // download path: a folder of its own, named for its job, made and
+    // marked now under its category's incomplete folder, else the global
+    // one unless the category turned it off, moving once complete to where it would have gone without one
+    // (qBittorrent's category and session download paths). None for an add
+    // with a download path of its own, one that turned the download path
+    // off, one that seeds what is there, with no incomplete folder set, or
+    // whose files are already where they go: it stays as `placement` asks.
+    // With no save path the torrent goes where its category's would; with
+    // no layout either, in a folder of its own there, as weaver lays it.
+    async fn incomplete_placement(
+        &self,
+        settings: &TorrentSettings,
+        category: Option<&CategoryConfig>,
+        placement: &Placement,
+        manifest: Option<&Manifest>,
+        job_id: JobId,
+    ) -> Result<Option<Placement>, AddError> {
+        if placement.download_path.is_some() || placement.no_download_path || placement.seed_mode {
+            return Ok(None);
+        }
+        let incomplete = match category.map(|category| &category.incomplete) {
+            Some(IncompleteFolder::Off) => None,
+            Some(IncompleteFolder::Folder(dir)) => Some(PathBuf::from(dir)),
+            Some(IncompleteFolder::Inherit) | None => settings.torrent.incomplete_dir.clone(),
+        };
+        let Some(incomplete) = incomplete else {
+            return Ok(None);
+        };
+        let (save_path, layout) = match (&placement.save_path, placement.layout) {
+            (Some(save_path), layout) => (PathBuf::from(save_path), layout),
+            (None, layout) => (
+                completion_parent(
+                    &settings.complete_dir,
+                    &settings.categories,
+                    category.map(|category| category.name.as_str()),
+                )
+                .map_err(AddError::Invalid)?,
+                layout.or(Some(ContentLayout::Subfolder)),
+            ),
+        };
+        // Files already where they go are checked there, not fetched again
+        // elsewhere. A folder weaver claims is new, and holds none.
+        if let Some(manifest) = manifest {
+            let foldered = layout
+                .unwrap_or(ContentLayout::Original)
+                .foldered(manifest.single_file);
+            let there = match (&placement.save_path, foldered) {
+                (Some(_), true) => Some(save_path.join(admission::output_name(manifest))),
+                (None, true) => None,
+                (_, false) => Some(save_path.clone()),
+            };
+            if let Some(there) = there {
+                let names = manifest.paths.clone();
+                let adopted =
+                    tokio::task::spawn_blocking(move || files::adopted(&there, &names))
+                        .await
+                        .map_err(|error| AddError::State(error.to_string()))?;
+                if !adopted.files.is_empty() {
+                    return Ok(None);
+                }
+            }
+        }
+        let dir = claim_complete_destination_path(
+            &incomplete,
+            &job_id.0.to_string(),
+            job_id,
+            &HashSet::new(),
+        )
+        .await
+        .map_err(|error| {
+            AddError::State(format!("could not make the torrent's download folder: {error}"))
+        })?;
+        let db = self.inner.db.clone();
+        let marked = dir.clone();
+        tokio::task::spawn_blocking(move || mark_storage(&db, &marked, job_id, false))
+            .await
+            .map_err(|error| AddError::State(error.to_string()))?;
+        Ok(Some(Placement {
+            save_path: Some(save_path.to_string_lossy().into_owned()),
+            layout,
+            download_path: Some(dir.to_string_lossy().into_owned()),
+            ..placement.clone()
+        }))
     }
 
     // The torrent's directory under its category's parent, taken on disk

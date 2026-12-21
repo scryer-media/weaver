@@ -530,6 +530,9 @@ pub fn queued(settings: &TorrentSettings, rules: &live::Rules, torrent: &Live, n
         // One whose files are missing runs nowhere, so takes no slot.
         paused: !torrent.resumed() || torrent.files_missing,
         runs_through_schedule,
+        // Marked only while slow torrents take no slot; a mark left from
+        // before they did counts for nothing.
+        slow: settings.torrent.dont_count_slow_torrents && torrent.slow(),
     }
 }
 
@@ -543,6 +546,11 @@ fn take_turn(torrent: &mut Live, queued: &Queued, turn: status::Turn, holds: &Ho
         .then(|| holds.reason_for(queued.target()))
         .flatten();
     torrent.queued = !turn.active && torrent.resumed() && torrent.paused_by.is_none();
+    // Paused, queued or held, it is slow no more, and its timer starts
+    // again from its next start.
+    if !turn.active || torrent.paused_by.is_some() || !torrent.resumed() {
+        torrent.clear_slow();
+    }
 }
 
 // A torrent's files under `layout`: the names they go by, `renamed`'s
@@ -1790,6 +1798,27 @@ async fn give_back(dir: &str, job_id: JobId) {
             tracing::debug!(dir, error = %error, "a claimed torrent directory stays");
         }
         Err(error) => tracing::debug!(dir, error = %error, "a claimed torrent directory stays"),
+    }
+}
+
+// Removes the folder weaver made for a torrent to download in, `dir`, once
+// it holds nothing but the marker naming the torrent's job. A folder the
+// marker does not prove that job's stays, empty or not: a download path an
+// add named is the caller's. Off the runtime.
+pub(super) async fn drop_download_dir(dir: String, job_id: JobId) {
+    let path = PathBuf::from(&dir);
+    let removed = tokio::task::spawn_blocking(move || {
+        use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
+        if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
+            return Ok(false);
+        }
+        remove_emptied_output_dir(&path, job_id)
+    })
+    .await;
+    match removed {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
+        Err(error) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
     }
 }
 

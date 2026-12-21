@@ -2615,3 +2615,20 @@ kind = "sql"
 file = "migrations/0168_i2p_dht_nodes/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 169
+description = "Category torrent content layout and incomplete folder"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0169_category_torrent_placement/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0169_category_torrent_placement/postgres.sql"
+engine = "postgres"
+scope = "all"

@@ -971,6 +971,25 @@ impl ManagedTorrent {
         self.live().map_or_default(|live| live.peer_infos())
     }
 
+    /// Hands each of `peers`, which the operator named, to the running
+    /// torrent's peer list (libtorrent `torrent_handle::connect_peer`): it
+    /// is dialled through the torrent's own connect path, on its route,
+    /// under its filters. Returns how many were handed: none while the
+    /// torrent does not run, and none for a private torrent, which takes
+    /// peers from its trackers alone.
+    pub fn add_operator_peers(&self, peers: &[SocketAddr]) -> usize {
+        if self.is_private() {
+            return 0;
+        }
+        let Some(live) = self.live() else {
+            return 0;
+        };
+        for peer in peers {
+            live.add_peer(*peer, crate::PeerSourceFlag::Operator);
+        }
+        peers.len()
+    }
+
     /// Bans each of `ips` on the torrent's peer list: a connection to a
     /// peer at one closes now, and none is made or taken from then on,
     /// across a pause and a restart (libtorrent `torrent::ban_peer`).

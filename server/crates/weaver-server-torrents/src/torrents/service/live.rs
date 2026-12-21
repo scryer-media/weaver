@@ -10,6 +10,7 @@ use super::tick::Leveling;
 use super::views::TorrentPieces;
 use super::{PEERS_EVERY_MS, Reading, TIMES_EVERY_MS, files_of, on_disk, times_offset_ms};
 use crate::jobs::handle::HoldOrigin;
+use crate::settings::TorrentConfig;
 use crate::settings::model::TrackerRule;
 use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Intake;
@@ -218,6 +219,11 @@ pub struct Live {
     // The operator's level for each file, as stored.
     pub levels: Vec<FilePriority>,
     pub(super) speeds: (u64, u64),
+    // Since when its download rate has stayed under the slow threshold
+    // while it could be slow, and whether that has lasted the whole timer:
+    // in memory only, never stored (libtorrent `torrent::m_inactive`).
+    slow_since: Option<i64>,
+    slow: bool,
     // Its established peers, the seeders among them, and the peers still
     // in their handshake.
     pub(super) peers: (u32, u32, u32),
@@ -437,6 +443,8 @@ impl Live {
             paused_by: None,
             levels: Vec::new(),
             speeds: (0, 0),
+            slow_since: None,
+            slow: false,
             peers: (0, 0, 0),
             moving: None,
             start_held: false,
@@ -527,6 +535,49 @@ impl Live {
     // a piece failed and it left seed mode.
     pub(super) fn seeding(&self) -> bool {
         status::seeding(self.complete(), &self.engine) || self.record.seed_mode
+    }
+
+    // Whether it is marked slow.
+    pub fn slow(&self) -> bool {
+        self.slow
+    }
+
+    pub(super) fn clear_slow(&mut self) {
+        self.slow_since = None;
+        self.slow = false;
+    }
+
+    // Whether it may become slow: it holds a turn and runs in its session
+    // with its metadata, past any check, not paused, queued, held, seeding
+    // or forced.
+    fn may_be_slow(&self) -> bool {
+        self.resumed()
+            && !self.queued
+            && self.paused_by.is_none()
+            && !self.seeding()
+            && !self.record.forced
+            && self.fetching.is_none()
+            && self.attached.is_some()
+            && self.engine.running()
+    }
+
+    // Its slow mark after a reading at `now` under `torrent`, as libtorrent
+    // `torrent::second_tick` and `on_inactivity_tick` keep it: slow once its
+    // download rate has stayed under the threshold for the whole timer,
+    // and not at the first reading at or over it, which starts the timer
+    // again. Returns whether the mark changed.
+    pub(super) fn mark_slow(&mut self, torrent: &TorrentConfig, now: i64) -> bool {
+        let was = self.slow;
+        if !torrent.dont_count_slow_torrents
+            || !self.may_be_slow()
+            || self.speeds.0 >= torrent.slow_download_rate()
+        {
+            self.clear_slow();
+        } else {
+            let since = *self.slow_since.get_or_insert(now);
+            self.slow = now.saturating_sub(since) >= torrent.slow_inactive_ms();
+        }
+        self.slow != was
     }
 
     // Whether it has download work in hand: running, not queued, short of a

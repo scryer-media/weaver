@@ -41,46 +41,7 @@ impl TorrentSource {
     }
 }
 
-/// How a torrent's files are laid out under the directory they go to
-/// (qBittorrent `TorrentContentLayout`): as the metainfo lists them, under a
-/// folder of their own however it lists them, or with the metainfo's folder
-/// stripped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ContentLayout {
-    Original,
-    Subfolder,
-    NoSubfolder,
-}
-
-impl ContentLayout {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Original => "Original",
-            Self::Subfolder => "Subfolder",
-            Self::NoSubfolder => "NoSubfolder",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "Original" => Some(Self::Original),
-            "Subfolder" => Some(Self::Subfolder),
-            "NoSubfolder" => Some(Self::NoSubfolder),
-            _ => None,
-        }
-    }
-
-    // Whether the files of a torrent that is `single_file` go under a folder
-    // of their own (qBittorrent `SessionImpl::addTorrent_impl` adds or strips
-    // the metainfo's root folder).
-    pub const fn foldered(self, single_file: bool) -> bool {
-        match self {
-            Self::Original => !single_file,
-            Self::Subfolder => true,
-            Self::NoSubfolder => false,
-        }
-    }
-}
+pub use weaver_server_settings::settings::model::ContentLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

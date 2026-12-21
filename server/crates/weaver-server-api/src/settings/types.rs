@@ -1819,6 +1819,40 @@ impl From<PeerTransportGql> for weaver_server_core::settings::PeerTransport {
     }
 }
 
+/// How a torrent's files are laid out in the folder they go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentContentLayout")]
+pub enum TorrentContentLayoutGql {
+    /// As the torrent lists them: a single file sits alone, several sit in
+    /// the torrent's folder.
+    Original,
+    /// In a folder of the torrent's own, however it lists them.
+    Subfolder,
+    /// Without the torrent's folder.
+    NoSubfolder,
+}
+
+impl From<weaver_server_core::settings::model::ContentLayout> for TorrentContentLayoutGql {
+    fn from(value: weaver_server_core::settings::model::ContentLayout) -> Self {
+        use weaver_server_core::settings::model::ContentLayout;
+        match value {
+            ContentLayout::Original => Self::Original,
+            ContentLayout::Subfolder => Self::Subfolder,
+            ContentLayout::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
+impl From<TorrentContentLayoutGql> for weaver_server_core::settings::model::ContentLayout {
+    fn from(value: TorrentContentLayoutGql) -> Self {
+        match value {
+            TorrentContentLayoutGql::Original => Self::Original,
+            TorrentContentLayoutGql::Subfolder => Self::Subfolder,
+            TorrentContentLayoutGql::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct TorrentSettings {
     pub enabled: bool,
@@ -1881,6 +1915,22 @@ pub struct TorrentSettings {
     /// The first route's SSL port; each further route takes the next.
     /// Absent, one is chosen at random and kept.
     pub ssl_port: Option<u16>,
+    /// How an added torrent's files are laid out when neither the add nor
+    /// its category says. Null puts each torrent in a folder Weaver makes
+    /// for it.
+    pub content_layout: Option<TorrentContentLayoutGql>,
+    /// The folder an added torrent downloads in when neither the add nor
+    /// its category names one, each in a folder of its own, moved where it
+    /// goes once complete. Null downloads where it goes.
+    pub incomplete_dir: Option<String>,
+    /// Whether a torrent left slow takes no download slot: it runs on, and
+    /// the next queued one starts.
+    pub dont_count_slow_torrents: bool,
+    /// The download rate, in KiB/s, a running torrent stays under to be
+    /// slow.
+    pub slow_download_rate_kib: u32,
+    /// How long, in seconds, it stays under that rate before it is slow.
+    pub slow_inactive_secs: u32,
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
@@ -1924,6 +1974,14 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             filter_trackers: value.filter_trackers,
             ssl_enabled: value.ssl_enabled,
             ssl_port: value.ssl_port,
+            content_layout: value.content_layout.map(Into::into),
+            incomplete_dir: value
+                .incomplete_dir
+                .as_ref()
+                .map(|dir| dir.display().to_string()),
+            dont_count_slow_torrents: value.dont_count_slow_torrents,
+            slow_download_rate_kib: value.slow_download_rate_kib,
+            slow_inactive_secs: value.slow_inactive_secs,
         }
     }
 }
@@ -1969,6 +2027,15 @@ pub struct TorrentSettingsInput {
     pub ssl_enabled: Option<bool>,
     /// Null leaves the port to be chosen at random and kept.
     pub ssl_port: MaybeUndefined<u16>,
+    /// Null puts each torrent in a folder Weaver makes for it.
+    pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
+    /// An absolute path; null or empty for none.
+    pub incomplete_dir: MaybeUndefined<String>,
+    pub dont_count_slow_torrents: Option<bool>,
+    /// KiB/s.
+    pub slow_download_rate_kib: Option<u32>,
+    /// Seconds.
+    pub slow_inactive_secs: Option<u32>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2118,6 +2185,24 @@ impl TorrentSettingsInput {
         }
         if !self.ssl_port.is_undefined() {
             torrent.ssl_port = self.ssl_port.value().copied();
+        }
+        if !self.content_layout.is_undefined() {
+            torrent.content_layout = self.content_layout.value().copied().map(Into::into);
+        }
+        match &self.incomplete_dir {
+            MaybeUndefined::Undefined => {}
+            MaybeUndefined::Null => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) if dir.trim().is_empty() => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) => torrent.incomplete_dir = Some(dir.trim().into()),
+        }
+        if let Some(ignore) = self.dont_count_slow_torrents {
+            torrent.dont_count_slow_torrents = ignore;
+        }
+        if let Some(kib) = self.slow_download_rate_kib {
+            torrent.slow_download_rate_kib = kib;
+        }
+        if let Some(secs) = self.slow_inactive_secs {
+            torrent.slow_inactive_secs = secs;
         }
     }
 }

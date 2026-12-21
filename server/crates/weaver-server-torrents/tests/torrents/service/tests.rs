@@ -72,6 +72,7 @@ mod routes;
 mod scale_bench;
 mod scripts;
 mod settings;
+mod slow;
 mod trackers;
 mod unpacking;
 mod views;
@@ -215,6 +216,8 @@ fn service_over(
         upload_cap: None,
         complete_dir: dir.join("complete"),
         categories: vec![CategoryConfig {
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             id: 1,
             name: "tv".into(),
@@ -1090,6 +1093,8 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         upload_cap: None,
         complete_dir: PathBuf::from("/complete"),
         categories: vec![CategoryConfig {
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Leaf::Inherit,
             id: 1,
             name: "tv".into(),
