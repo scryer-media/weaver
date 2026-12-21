@@ -176,6 +176,7 @@ pub async fn a_peer_is_reached_by_hash(network: impl I2pNetwork) {
             super::Peer::Hash(them),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
@@ -196,10 +197,42 @@ pub async fn a_peer_is_reached_by_destination(network: impl I2pNetwork) {
             super::Peer::Destination(&them),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
     carries(dialed.stream, &*listener, destination_of(&dialer).hash()).await;
+    dialer.route.shutdown().await;
+    peer.route.shutdown().await;
+}
+
+/// What an open sends first reaches the peer once, before anything the
+/// stream sends after it.
+pub async fn the_first_bytes_arrive_once_before_the_rest(network: impl I2pNetwork) {
+    let (dialer, peer) = (up(&network).await, up(&network).await);
+    let them = destination_of(&peer).hash();
+    let listener = peer.leg.listen().await.unwrap();
+    network.accepting(them).await;
+    let first = [0x13; 68];
+    let dialed = dialer
+        .leg
+        .open(
+            super::Peer::Hash(them),
+            0,
+            crate::i2p::session::Caller::SHARED,
+            super::session::FirstBytes::new(&first).unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut outgoing = dialed.stream;
+    outgoing.write_all(b"next").await.unwrap();
+    outgoing.shutdown().await.unwrap();
+    let (mut accepted, _) = listener.accept_identified().await.unwrap();
+    let mut got = Vec::new();
+    accepted.stream.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got.len(), first.len() + 4);
+    assert_eq!(&got[..first.len()], &first);
+    assert_eq!(&got[first.len()..], b"next");
     dialer.route.shutdown().await;
     peer.route.shutdown().await;
 }
@@ -256,6 +289,7 @@ pub async fn a_closed_listener_lets_go(network: impl I2pNetwork) {
             super::Peer::Hash(me),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap();
@@ -279,6 +313,7 @@ pub async fn a_session_the_router_ends_ends_its_streams(network: impl I2pNetwork
             super::Peer::Hash(them),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap()
@@ -296,6 +331,7 @@ pub async fn a_session_the_router_ends_ends_its_streams(network: impl I2pNetwork
             super::Peer::Hash(them),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await;
     assert!(
@@ -324,6 +360,7 @@ pub async fn a_session_the_leg_ends_goes_down(network: impl I2pNetwork) {
             super::Peer::Destination(&them),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await;
     assert!(
@@ -407,6 +444,7 @@ pub async fn a_revoked_route_ends_its_streams_and_listener(network: impl I2pNetw
             super::Peer::Destination(&target),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await
         .unwrap()
@@ -439,7 +477,8 @@ pub async fn a_revoked_route_ends_its_streams_and_listener(network: impl I2pNetw
             .open(
                 super::Peer::Destination(&target),
                 0,
-                crate::i2p::session::Caller::SHARED
+                crate::i2p::session::Caller::SHARED,
+                crate::i2p::session::FirstBytes::NONE
             )
             .await,
         Err(DialError::Skipped(_))
@@ -449,7 +488,8 @@ pub async fn a_revoked_route_ends_its_streams_and_listener(network: impl I2pNetw
             .open(
                 super::Peer::Hash(target.hash()),
                 0,
-                crate::i2p::session::Caller::SHARED
+                crate::i2p::session::Caller::SHARED,
+                crate::i2p::session::FirstBytes::NONE
             )
             .await,
         Err(DialError::Skipped(_))
@@ -485,6 +525,7 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
             super::Peer::Hash(DestHash::new([7; 32])),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await;
     assert!(
@@ -517,6 +558,7 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
             super::Peer::Hash(gone.hash()),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await;
     assert!(
@@ -530,6 +572,7 @@ pub async fn each_failure_has_its_typed_error(network: impl I2pNetwork) {
             super::Peer::Destination(&gone),
             0,
             crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
         )
         .await;
     assert!(
@@ -570,6 +613,7 @@ macro_rules! i2p_leg_contract {
             a_session_goes_from_creating_to_up,
             a_peer_is_reached_by_hash,
             a_peer_is_reached_by_destination,
+            the_first_bytes_arrive_once_before_the_rest,
             a_tracker_is_reached_by_name_and_by_b32_name,
             inbound_and_outbound_tunnels_reach_the_router_as_set,
             a_closed_listener_lets_go,

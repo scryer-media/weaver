@@ -559,6 +559,7 @@ async fn full_packet_queues_allow_replacement_and_only_the_latest_publication() 
                 peer: DestHash::new([i as u8; 32]),
                 port: 1,
                 caller: weaver_i2p_proto::session::Caller::SHARED,
+                first: bytes::Bytes::new(),
                 reply,
                 gone,
             })

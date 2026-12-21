@@ -201,6 +201,7 @@ impl I2pLeg for Provider {
         peer: Peer<'_>,
         port: u16,
         caller: weaver_tunnel::i2p::session::Caller,
+        first: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
         if self.0.closed.load(Ordering::Acquire) {
             return Err(DialError::I2p(Unavailable::Closed.fault()));
@@ -208,7 +209,7 @@ impl I2pLeg for Provider {
         self.leg()
             .await
             .map_err(|cause| DialError::I2p(cause.fault()))?
-            .open(peer, port, caller)
+            .open(peer, port, caller, first)
             .await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {

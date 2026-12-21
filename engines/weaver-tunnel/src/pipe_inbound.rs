@@ -158,8 +158,11 @@ impl crate::i2p::I2pLeg for HopI2p {
         peer: crate::i2p::Peer<'_>,
         port: u16,
         caller: crate::i2p::session::Caller,
+        first: crate::i2p::session::FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
-        self.hop.dial_i2p(self.leg.open(peer, port, caller)).await
+        self.hop
+            .dial_i2p(self.leg.open(peer, port, caller, first))
+            .await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.hop.prepare().await.map_err(|error| match error {
@@ -248,8 +251,9 @@ impl crate::i2p::I2pLeg for RungI2p {
         peer: crate::i2p::Peer<'_>,
         port: u16,
         caller: crate::i2p::session::Caller,
+        first: crate::i2p::session::FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
-        self.opened(self.leg.open(peer, port, caller).await)
+        self.opened(self.leg.open(peer, port, caller, first).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Ok(Box::new(RungListener {

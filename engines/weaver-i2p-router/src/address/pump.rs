@@ -447,6 +447,8 @@ struct Dial {
     peer: DestHash,
     until: Instant,
     port: u16,
+    // What the SYN carries.
+    first: Bytes,
     reply: oneshot::Sender<Result<Opened>>,
     // The open stream, once its SYN is out.
     stream: Option<(u32, Opened)>,
@@ -609,10 +611,13 @@ impl<E: Env + Sync> Pump<E> {
             self.end(id);
             return;
         }
-        match self
-            .streams
-            .open(self.env.as_mut().unwrap(), destination, 0, dial.port)
-        {
+        match self.streams.open_with(
+            self.env.as_mut().unwrap(),
+            destination,
+            0,
+            dial.port,
+            dial.first.clone(),
+        ) {
             Ok((stream, opened)) => {
                 dial.stream = Some((stream, opened));
                 self.by_stream.insert(stream, id);
@@ -844,6 +849,7 @@ impl<E: Env + Sync> Pump<E> {
                 peer,
                 port,
                 caller,
+                first,
                 reply,
                 gone,
             } => {
@@ -874,6 +880,7 @@ impl<E: Env + Sync> Pump<E> {
                     Dial {
                         peer,
                         port,
+                        first,
                         reply,
                         until,
                         stream: None,

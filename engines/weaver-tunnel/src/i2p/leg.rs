@@ -3,7 +3,8 @@
 
 use tokio::sync::watch;
 use weaver_i2p_proto::session::{
-    Caller, Capabilities, DatagramKind, DatagramKinds, Fault, Received, Sender, Unsupported,
+    Caller, Capabilities, DatagramKind, DatagramKinds, Fault, FirstBytes, Received, Sender,
+    Unsupported,
 };
 
 use super::{DestHash, Destination, I2pTunnelProvider, SessionState};
@@ -79,8 +80,16 @@ pub trait I2pLeg: Send + Sync {
     fn session_state(&self) -> watch::Receiver<SessionState>;
     /// What the session can do beyond streams.
     fn capabilities(&self) -> Capabilities;
-    /// Opens a stream to `peer` at `port`, for `caller`.
-    async fn open(&self, peer: Peer<'_>, port: u16, caller: Caller) -> Result<Dialed, DialError>;
+    /// Opens a stream to `peer` at `port`, for `caller`, that sends `first`
+    /// before anything else: in its first packet where the router allows,
+    /// so a peer that reads it before answering has it at once.
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: Caller,
+        first: FirstBytes<'_>,
+    ) -> Result<Dialed, DialError>;
     /// Listens at the session's destination. Each accepted stream comes with
     /// the hash of the peer's destination.
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError>;
@@ -145,8 +154,21 @@ impl I2pLeg for I2pTunnelProvider {
         Capabilities::default()
     }
     // A SAM bridge shares its opens as it does; it is not told the caller.
-    async fn open(&self, peer: Peer<'_>, port: u16, _: Caller) -> Result<Dialed, DialError> {
-        let stream = self.open_stream(peer, port).await?;
+    // SAM has no way to put bytes in the SYN: `first` is the stream's first
+    // write once it is connected.
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        _: Caller,
+        first: FirstBytes<'_>,
+    ) -> Result<Dialed, DialError> {
+        let mut stream = self.open_stream(peer, port).await?;
+        if !first.is_empty() {
+            tokio::io::AsyncWriteExt::write_all(&mut stream, first.bytes())
+                .await
+                .map_err(DialError::Destination)?;
+        }
         let read_mark = stream.read_mark();
         Ok(Dialed {
             stream: DialedStream::Tunnel(Box::new(stream)),

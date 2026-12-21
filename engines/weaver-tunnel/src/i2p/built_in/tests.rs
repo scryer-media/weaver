@@ -186,8 +186,14 @@ async fn the_leg_names_its_own_state_apart_from_the_routers() {
         panic!("a leg with no address listened")
     };
     assert_eq!(built_in(&error), Some(BuiltInFault::NoAddress), "{error}");
-    let Err(error) =
-        I2pLeg::open(&leg, Peer::Hash(DestHash::new([7; 32])), 80, Caller::SHARED).await
+    let Err(error) = I2pLeg::open(
+        &leg,
+        Peer::Hash(DestHash::new([7; 32])),
+        80,
+        Caller::SHARED,
+        crate::i2p::session::FirstBytes::NONE,
+    )
+    .await
     else {
         panic!("a leg with no address opened")
     };
@@ -209,10 +215,16 @@ async fn the_leg_names_its_own_state_apart_from_the_routers() {
         assert_eq!(built_in(&error), Some(BuiltInFault::LegClosed), "{error}");
     }
     for error in [
-        I2pLeg::open(&leg, Peer::Hash(DestHash::new([7; 32])), 80, Caller::SHARED)
-            .await
-            .err()
-            .expect("a shut leg opened"),
+        I2pLeg::open(
+            &leg,
+            Peer::Hash(DestHash::new([7; 32])),
+            80,
+            Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
+        )
+        .await
+        .err()
+        .expect("a shut leg opened"),
         I2pLeg::bind_datagrams(&leg, 6881, RAW)
             .await
             .err()
@@ -333,7 +345,12 @@ async fn a_names_table_held_through_a_panic_still_answers_by_name() {
     assert!(!harness.names.is_locked());
     let leg = harness.leg(I2pSessionOptions::default()).leg;
     let Err(error) = leg
-        .open(Peer::Name("not-known.i2p"), 80, Caller::SHARED)
+        .open(
+            Peer::Name("not-known.i2p"),
+            80,
+            Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
+        )
         .await
     else {
         panic!("an unknown name was opened")

@@ -158,9 +158,13 @@ impl Streams {
         // Reschedule before awaiting signatures. If cancelled, the
         // original data and sequence number still belong to the stream.
         self.ready.push(id);
-        let signed = out.packet.syn || out.packet.close;
+        let syn = out.packet.syn;
+        let signed = syn || out.packet.close;
+        // A SYN's payload is the first bytes, counted once: a SYN sent
+        // again is the one the window kept.
         let payload = match out.kind {
             Kind::Data => out.packet.payload.len() as u64,
+            Kind::Control if syn => out.packet.payload.len() as u64,
             Kind::Control | Kind::Ack => 0,
         };
         let choke = out.packet.delay.map(|delay| delay >= window::CHOKE_DELAY);
@@ -209,6 +213,9 @@ impl Streams {
             }
         }
         flow.sent_bytes += payload;
+        if syn {
+            flow.first = Bytes::new();
+        }
         if let Some(choke) = choke
             && choke != flow.choke_said
         {

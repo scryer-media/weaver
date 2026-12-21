@@ -582,6 +582,16 @@ impl StreamConnector {
         let expired = AtomicBool::new(false);
         let started = tokio::sync::Notify::new();
         let connect_timeout = dialled(to).capabilities().connect_timeout(connect_timeout);
+        // An I2P stream carries the plain handshake in its first packet: an
+        // I2P peer reads the handshake before it answers, and the stream is
+        // already encrypted, so it takes no MSE. Under TLS the handshake
+        // follows the TLS handshake.
+        let first = match guard {
+            Guard::Mse(_) if dialled(to) == ConnectionKind::I2p => {
+                weaver_tunnel::i2p::session::FirstBytes::new(handshake)
+            }
+            _ => None,
+        };
         let Link {
             kind,
             peer,
@@ -592,7 +602,15 @@ impl StreamConnector {
             rtc,
         } = {
             let dial = self.dial_noting(
-                to, transports, &expired, wants, seen, &started, order, caller,
+                to,
+                transports,
+                &expired,
+                wants,
+                seen,
+                &started,
+                order,
+                caller,
+                first.unwrap_or_default(),
             );
             tokio::pin!(dial);
             let deadline = tokio::time::sleep(connect_timeout);
@@ -616,6 +634,10 @@ impl StreamConnector {
         }
         let rw_timeout = caps.handshake_timeout(handshake_timeout);
         let (meter, r, mut w) = Meter::wrap(r, w);
+        let sent_first = first.is_some() && kind == ConnectionKind::I2p;
+        if sent_first {
+            meter.count_sent(handshake.len());
+        }
         let link = |read, write| Link {
             kind,
             peer,
@@ -648,8 +670,10 @@ impl StreamConnector {
 
         let stats = &self.stats.encryption;
         // A link its transport already encrypts (a WebRTC data channel, an
-        // I2P stream) takes no MSE over it.
+        // I2P stream) takes no MSE over it, nor one whose open carried the
+        // plain handshake.
         let encrypted = !caps.encrypted
+            && !sent_first
             && match policy {
                 EncryptionPolicy::Disabled => false,
                 EncryptionPolicy::Allow => encrypt(false, caps.plain_first),
@@ -658,6 +682,9 @@ impl StreamConnector {
             };
         if !encrypted {
             stats.plaintext(1);
+            if sent_first {
+                return Ok((link(r, w.into()), meter, Encryption::None));
+            }
             with_timeout(
                 crate::IoStep::Writing,
                 rw_timeout,
@@ -728,13 +755,15 @@ impl StreamConnector {
             &started,
             None,
             weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         )
         .await
     }
 
     // `dial`, in `order` or else the session's dial order, for `caller`,
     // with a failed uTP attempt noted in `seen`, and `started` told as TCP
-    // starts behind a failed uTP attempt.
+    // starts behind a failed uTP attempt. A peer with no address is opened
+    // sending `first`.
     #[allow(clippy::too_many_arguments)]
     async fn dial_noting(
         &self,
@@ -746,9 +775,12 @@ impl StreamConnector {
         started: &tokio::sync::Notify,
         order: Option<DialOrder>,
         caller: weaver_tunnel::i2p::session::Caller,
+        first: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<Link> {
         let Some(addr) = to.dial_addr() else {
-            return self.dial_hostless(to, transports, expired, caller).await;
+            return self
+                .dial_hostless(to, transports, expired, caller, first)
+                .await;
         };
         let addr = crate::network::canonical_socket_addr(addr);
         if addr.port() == 0 {
@@ -771,6 +803,7 @@ impl StreamConnector {
             stat: self.get_stat(kind, is_v6),
             expired,
             caller,
+            first: weaver_tunnel::i2p::session::FirstBytes::NONE,
         };
         let utp = Noting {
             inner: &self.utp,
@@ -815,6 +848,7 @@ impl StreamConnector {
         transports: Transports,
         expired: &AtomicBool,
         caller: weaver_tunnel::i2p::session::Caller,
+        first: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<Link> {
         let uncounted = SingleStatAtomic::default();
         dial::race(
@@ -824,6 +858,7 @@ impl StreamConnector {
                 stat: &uncounted,
                 expired,
                 caller,
+                first,
             },
             to,
             transports,
@@ -1553,6 +1588,7 @@ mod tests {
                 &started,
                 None,
                 weaver_tunnel::i2p::session::Caller::SHARED,
+                weaver_tunnel::i2p::session::FirstBytes::NONE,
             )
         );
         assert_eq!(seen.get(), None);
@@ -1593,6 +1629,7 @@ mod tests {
             &started,
             None,
             weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         );
         tokio::pin!(dial);
         let dialed = tokio::select! {
@@ -1664,6 +1701,7 @@ mod tests {
                     &started,
                     Some(DialOrder::UtpOnly),
                     weaver_tunnel::i2p::session::Caller::SHARED,
+                    weaver_tunnel::i2p::session::FirstBytes::NONE,
                 )
                 .await
                 .err()
@@ -1747,6 +1785,7 @@ mod tests {
                 &started,
                 Some(DialOrder::TcpFirst),
                 weaver_tunnel::i2p::session::Caller::SHARED,
+                weaver_tunnel::i2p::session::FirstBytes::NONE,
             )
         );
         accepted.unwrap();
@@ -1842,6 +1881,7 @@ mod tests {
                     stat: connector.get_stat(ConnectionKind::Tcp, false),
                     expired: &expired,
                     caller: weaver_tunnel::i2p::session::Caller::SHARED,
+                    first: weaver_tunnel::i2p::session::FirstBytes::NONE,
                 };
                 assert!(transport.dial(peer, tally).await.unwrap().is_none());
             }

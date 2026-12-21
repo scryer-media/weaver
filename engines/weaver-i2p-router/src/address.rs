@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
-use weaver_i2p_proto::session::Caller;
+use weaver_i2p_proto::session::{Caller, FirstBytes};
 
 pub(crate) const PENDING: usize = 32;
 pub(crate) const FIFO_SLACK: usize = 4;
@@ -242,6 +242,8 @@ pub(crate) enum Command {
         /// Whose open this is: pending lookups are shared fairly between
         /// callers.
         caller: Caller,
+        /// What the SYN carries: at most `FirstBytes::MAX` bytes.
+        first: Bytes,
         reply: oneshot::Sender<Result<Opened>>,
         /// Closes when the caller stops waiting.
         gone: oneshot::Receiver<()>,
@@ -464,6 +466,18 @@ impl AddressHandle {
         }
     }
     pub async fn connect_hash(&self, peer: DestHash, port: u16, caller: Caller) -> Result<Opened> {
+        self.connect_first(peer, port, caller, FirstBytes::NONE)
+            .await
+    }
+    /// As [`Self::connect_hash`], with `first` in the stream's SYN, so the
+    /// peer has it before anything the stream sends after.
+    pub async fn connect_first(
+        &self,
+        peer: DestHash,
+        port: u16,
+        caller: Caller,
+        first: FirstBytes<'_>,
+    ) -> Result<Opened> {
         self.check()?;
         let (reply, rx) = oneshot::channel();
         // Held until this call returns or is dropped.
@@ -473,6 +487,7 @@ impl AddressHandle {
                 peer,
                 port,
                 caller,
+                first: Bytes::copy_from_slice(first.bytes()),
                 reply,
                 gone,
             })
@@ -482,8 +497,14 @@ impl AddressHandle {
             _=tokio::time::sleep(OPEN_BOUND)=>Err(Error::Unreachable),
         }
     }
-    pub async fn connect(&self, destination: &[u8], port: u16, caller: Caller) -> Result<Opened> {
-        self.connect_hash(names::destination(destination)?, port, caller)
+    pub async fn connect(
+        &self,
+        destination: &[u8],
+        port: u16,
+        caller: Caller,
+        first: FirstBytes<'_>,
+    ) -> Result<Opened> {
+        self.connect_first(names::destination(destination)?, port, caller, first)
             .await
     }
     pub async fn listen(&self) -> Result<Listener> {

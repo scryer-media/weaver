@@ -4833,6 +4833,7 @@ async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics()
                     crate::i2p::Peer::Hash(peer.hash()),
                     0,
                     crate::i2p::session::Caller::SHARED,
+                    crate::i2p::session::FirstBytes::NONE,
                 )
                 .await
             } else {
@@ -4840,6 +4841,7 @@ async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics()
                     crate::i2p::Peer::Destination(&peer),
                     0,
                     crate::i2p::session::Caller::SHARED,
+                    crate::i2p::session::FirstBytes::NONE,
                 )
                 .await
             }
@@ -4855,7 +4857,8 @@ async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics()
                 leg.open(
                     crate::i2p::Peer::Hash(peer.hash()),
                     0,
-                    crate::i2p::session::Caller::SHARED
+                    crate::i2p::session::Caller::SHARED,
+                    crate::i2p::session::FirstBytes::NONE
                 )
                 .await,
                 Err(DialError::Skipped(_))
