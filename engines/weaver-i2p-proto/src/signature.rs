@@ -4,10 +4,8 @@
 //! I2P signatures. Only destinations can use DSA. Only SU3 uses RSA.
 
 use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, SHA512, digest};
-use dsa::{BoxedUint, signature::hazmat::PrehashVerifier};
 use ed25519_dalek::{Signature, VerifyingKey};
-use rsa::{Pkcs1v15Sign, PublicKey};
-use std::sync::LazyLock;
+use rsa::{BoxedUint, Pkcs1v15Sign, PublicKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InvalidSignature;
@@ -49,26 +47,12 @@ const G: [u8; 128] = [
     0xb3, 0xdb, 0xb1, 0x4a, 0x90, 0x5e, 0x7b, 0x2b, 0x3e, 0x93, 0xbe, 0x47, 0x08, 0xcb, 0xcc, 0x82,
 ];
 
-/// Heap a DSA check holds at most. Its integers are at most 2048 bits
-/// (256 bytes): `dsa` 0.7's `verify_prehashed` holds fewer than 32 of them
-/// at once, beside two exponent windows of sixteen 1024-bit values. Counted
-/// from that source; an Ed25519 check holds none.
+/// Heap a DSA check is charged for. The native check holds less: the group,
+/// the key and the signature as integers of at most 1024 bits, one Montgomery
+/// context for the modulus and the windows of two 160-bit exponentiations.
+/// The charge predates it and is kept as the upper bound; an Ed25519 check
+/// holds none.
 pub const DSA_SCRATCH: usize = 32 * 256 + 2 * 16 * 128;
-
-/// The group is checked once; a group that fails its check verifies nothing.
-static GROUP: LazyLock<Option<dsa::Components>> = LazyLock::new(|| {
-    let [p, q, g] = [P.as_slice(), &Q, &G].map(|b| number(b).ok());
-    dsa::Components::from_components(p?, q?, g?).ok()
-});
-
-fn number(bytes: &[u8]) -> Result<BoxedUint, InvalidSignature> {
-    let bits = bytes
-        .len()
-        .checked_mul(8)
-        .and_then(|bits| u32::try_from(bits).ok())
-        .ok_or(InvalidSignature)?;
-    BoxedUint::from_be_slice(bytes, bits).map_err(|_| InvalidSignature)
-}
 
 /// Verify a legacy destination signature, encoded as two fixed-width integers.
 /// Expensive. Run this on the bounded verification workers.
@@ -77,17 +61,132 @@ pub fn dsa_sha1(
     message: &[u8],
     signature: &[u8; 40],
 ) -> Result<(), InvalidSignature> {
-    if key >= &P {
+    let small = key[..127].iter().all(|byte| *byte == 0) && key[127] < 2;
+    if small || key >= &P {
         return Err(InvalidSignature);
     }
-    let group = GROUP.as_ref().ok_or(InvalidSignature)?.clone();
+    let hash = digest(&SHA1_FOR_LEGACY_USE_ONLY, message);
     let (r, s) = signature.split_at(20);
-    let sig = dsa::Signature::from_components(number(r)?, number(s)?).ok_or(InvalidSignature)?;
-    let public =
-        dsa::VerifyingKey::from_components(group, number(key)?).map_err(|_| InvalidSignature)?;
-    public
-        .verify_prehash(digest(&SHA1_FOR_LEGACY_USE_ONLY, message).as_ref(), &sig)
-        .map_err(|_| InvalidSignature)
+    native::verify(key, hash.as_ref(), r, s)
+        .filter(|valid| *valid)
+        .map(|_| ())
+        .ok_or(InvalidSignature)
+}
+
+/// DSA over the fixed I2P group on the native library `aws-lc-rs` links.
+/// `aws-lc-rs` has no DSA entry and the default `aws-lc-sys` bindings leave
+/// these functions out, so they are declared here under that version's symbol
+/// prefix: a version change that misses this module fails at link.
+#[allow(unsafe_code)]
+mod native {
+    use super::{G, P, Q};
+    use aws_lc_sys::{BIGNUM, BN_bin2bn, BN_free, DSA, DSA_SIG, ERR_clear_error};
+    use std::os::raw::c_int;
+    use std::ptr::null_mut;
+
+    unsafe extern "C" {
+        #[link_name = "aws_lc_0_48_0_DSA_new"]
+        fn DSA_new() -> *mut DSA;
+        #[link_name = "aws_lc_0_48_0_DSA_free"]
+        fn DSA_free(dsa: *mut DSA);
+        #[link_name = "aws_lc_0_48_0_DSA_set0_pqg"]
+        fn DSA_set0_pqg(dsa: *mut DSA, p: *mut BIGNUM, q: *mut BIGNUM, g: *mut BIGNUM) -> c_int;
+        #[link_name = "aws_lc_0_48_0_DSA_set0_key"]
+        fn DSA_set0_key(dsa: *mut DSA, public: *mut BIGNUM, private: *mut BIGNUM) -> c_int;
+        #[link_name = "aws_lc_0_48_0_DSA_SIG_new"]
+        fn DSA_SIG_new() -> *mut DSA_SIG;
+        #[link_name = "aws_lc_0_48_0_DSA_SIG_free"]
+        fn DSA_SIG_free(sig: *mut DSA_SIG);
+        #[link_name = "aws_lc_0_48_0_DSA_SIG_set0"]
+        fn DSA_SIG_set0(sig: *mut DSA_SIG, r: *mut BIGNUM, s: *mut BIGNUM) -> c_int;
+        #[link_name = "aws_lc_0_48_0_DSA_do_check_signature"]
+        fn DSA_do_check_signature(
+            valid: *mut c_int,
+            digest: *const u8,
+            digest_len: usize,
+            sig: *const DSA_SIG,
+            dsa: *const DSA,
+        ) -> c_int;
+    }
+
+    /// An integer this module owns until a `set0` call takes it.
+    struct Number(*mut BIGNUM);
+
+    impl Number {
+        fn new(bytes: &[u8]) -> Option<Self> {
+            // SAFETY: reads exactly `bytes.len()` bytes and returns a new
+            // integer, or null when it cannot allocate one.
+            let number = unsafe { BN_bin2bn(bytes.as_ptr(), bytes.len(), null_mut()) };
+            (!number.is_null()).then_some(Self(number))
+        }
+    }
+
+    impl Drop for Number {
+        fn drop(&mut self) {
+            // SAFETY: the integer came from `BN_bin2bn` and is still owned.
+            unsafe { BN_free(self.0) }
+        }
+    }
+
+    struct Key(*mut DSA);
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: the key came from `DSA_new`; freeing it frees what it took.
+            unsafe { DSA_free(self.0) }
+        }
+    }
+
+    struct Signature(*mut DSA_SIG);
+
+    impl Drop for Signature {
+        fn drop(&mut self) {
+            // SAFETY: the signature came from `DSA_SIG_new`.
+            unsafe { DSA_SIG_free(self.0) }
+        }
+    }
+
+    /// Whether `(r, s)` signs `hash` under `public`. `None` when the library
+    /// could not run the check.
+    pub(super) fn verify(public: &[u8], hash: &[u8], r: &[u8], s: &[u8]) -> Option<bool> {
+        let checked = check(public, hash, r, s);
+        if checked.is_none() {
+            // SAFETY: clears this thread's error queue, which a failed call fills.
+            unsafe { ERR_clear_error() }
+        }
+        checked
+    }
+
+    fn check(public: &[u8], hash: &[u8], r: &[u8], s: &[u8]) -> Option<bool> {
+        let [p, q, g] = [Number::new(&P)?, Number::new(&Q)?, Number::new(&G)?];
+        let [public, r, s] = [Number::new(public)?, Number::new(r)?, Number::new(s)?];
+        // SAFETY: each pointer is null or a live object of its own type. A
+        // `set0` call that returns 1 owns the integers it was given, so they
+        // are forgotten here and freed with their owner; one that fails took
+        // none, and they drop here. Nothing is retained past the call.
+        unsafe {
+            let key = Key(DSA_new());
+            let sig = Signature(DSA_SIG_new());
+            if key.0.is_null() || sig.0.is_null() {
+                return None;
+            }
+            if DSA_set0_pqg(key.0, p.0, q.0, g.0) != 1 {
+                return None;
+            }
+            std::mem::forget([p, q, g]);
+            if DSA_set0_key(key.0, public.0, null_mut()) != 1 {
+                return None;
+            }
+            std::mem::forget(public);
+            if DSA_SIG_set0(sig.0, r.0, s.0) != 1 {
+                return None;
+            }
+            std::mem::forget([r, s]);
+            let mut valid = 0;
+            let ran = DSA_do_check_signature(&mut valid, hash.as_ptr(), hash.len(), sig.0, key.0);
+            (ran == 1).then_some(valid == 1)
+        }
+    }
 }
 
 /// SU3 type 6 signs the SHA-512 digest without a DigestInfo prefix
@@ -110,3 +209,6 @@ pub fn su3_rsa4096(
     )
     .map_err(|_| InvalidSignature)
 }
+
+#[cfg(test)]
+mod tests;
