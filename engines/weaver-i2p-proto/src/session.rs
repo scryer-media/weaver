@@ -539,6 +539,8 @@ pub enum Blocked {
     NoTransport,
     /// Its storage is unavailable.
     Storage,
+    /// Its own record cannot be built from its identity.
+    LocalRecord,
 }
 
 impl fmt::Display for Blocked {
@@ -550,6 +552,7 @@ impl fmt::Display for Blocked {
             Self::UnreadableIdentity => "its identity cannot be read",
             Self::NoTransport => "it has no transport to use",
             Self::Storage => "its storage is unavailable",
+            Self::LocalRecord => "its own record cannot be built",
         })
     }
 }

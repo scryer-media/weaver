@@ -132,6 +132,7 @@ const fn blocked(reason: Reason) -> Option<Blocked> {
         Reason::UnreadableIdentity => Blocked::UnreadableIdentity,
         Reason::NoTransport => Blocked::NoTransport,
         Reason::Storage => Blocked::Storage,
+        Reason::LocalRecord => Blocked::LocalRecord,
         Reason::RandomUnavailable => return None,
     })
 }

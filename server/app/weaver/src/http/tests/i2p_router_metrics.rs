@@ -207,7 +207,7 @@ const STATES: [&str; 10] = [
     "blocked",
     "stopping",
 ];
-const REASONS: [(Reason, &str); 7] = [
+const REASONS: [(Reason, &str); 8] = [
     (Reason::NeedsSources, "needs_sources"),
     (Reason::InvalidSources, "invalid_sources"),
     (Reason::BootstrapFailed, "bootstrap_failed"),
@@ -215,6 +215,7 @@ const REASONS: [(Reason, &str); 7] = [
     (Reason::NoTransport, "no_transport"),
     (Reason::Storage, "storage"),
     (Reason::RandomUnavailable, "random_unavailable"),
+    (Reason::LocalRecord, "local_record"),
 ];
 
 fn status(state: &str, reason: Option<&str>) -> Vec<String> {

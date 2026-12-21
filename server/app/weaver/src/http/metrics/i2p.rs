@@ -54,6 +54,7 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
         Reason::NoTransport => "no_transport",
         Reason::Storage => "storage",
         Reason::RandomUnavailable => "random_unavailable",
+        Reason::LocalRecord => "local_record",
     });
 
     let Some(d) = diagnostics else { return };

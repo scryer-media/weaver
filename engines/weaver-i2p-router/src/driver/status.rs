@@ -60,7 +60,7 @@ impl State {
             // nothing here asks the operator to replace it.
             Error::Storage(
                 recovery::Error::Key | recovery::Error::Record(_) | recovery::Error::Compress,
-            ) => Self::Degraded,
+            ) => Self::Blocked(Reason::LocalRecord),
             Error::Storage(
                 recovery::Error::Store(_)
                 | recovery::Error::Page

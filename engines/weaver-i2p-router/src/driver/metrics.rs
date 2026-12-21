@@ -100,6 +100,9 @@ pub enum Reason {
     /// the process's and a failed one stays failed: nothing clears it, so
     /// every later start is refused until the process restarts.
     RandomUnavailable,
+    /// The router's own record cannot be built or signed from the saved
+    /// identity. The identity itself is sound and is kept.
+    LocalRecord,
 }
 
 #[derive(Clone, Copy, Default, Debug)]

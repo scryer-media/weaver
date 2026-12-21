@@ -354,6 +354,7 @@ fn a_router_that_cannot_start_says_why() {
         Reason::NoTransport,
         Reason::Storage,
         Reason::RandomUnavailable,
+        Reason::LocalRecord,
     ];
     let said: std::collections::HashSet<String> = reasons
         .into_iter()
@@ -368,6 +369,7 @@ fn a_router_that_cannot_start_says_why() {
         (Reason::UnreadableIdentity, Blocked::UnreadableIdentity),
         (Reason::NoTransport, Blocked::NoTransport),
         (Reason::Storage, Blocked::Storage),
+        (Reason::LocalRecord, Blocked::LocalRecord),
     ] {
         assert_eq!(
             RouterUnavailable::Blocked(reason).fault(),

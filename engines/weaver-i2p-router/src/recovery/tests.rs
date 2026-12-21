@@ -417,7 +417,7 @@ async fn a_record_that_cannot_be_built_keeps_the_saved_identity() {
     let failure = crate::driver::Error::Storage(failed.unwrap_err());
     assert_eq!(
         crate::driver::State::failure(&failure),
-        crate::driver::State::Degraded
+        crate::driver::State::Blocked(crate::driver::Reason::LocalRecord)
     );
     // No published address: the route cause reaches the caller unchanged.
     let publication = run.publication(&lab.env, b'L').unwrap().await;

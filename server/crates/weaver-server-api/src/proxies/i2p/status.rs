@@ -32,6 +32,7 @@ enum I2pBlockedReason {
     NoTransport,
     Storage,
     RandomUnavailable,
+    LocalRecord,
 }
 
 impl From<Reason> for I2pBlockedReason {
@@ -44,6 +45,7 @@ impl From<Reason> for I2pBlockedReason {
             Reason::NoTransport => Self::NoTransport,
             Reason::Storage => Self::Storage,
             Reason::RandomUnavailable => Self::RandomUnavailable,
+            Reason::LocalRecord => Self::LocalRecord,
         }
     }
 }

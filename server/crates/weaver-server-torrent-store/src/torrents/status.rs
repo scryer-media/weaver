@@ -223,7 +223,8 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                                 | Blocked::BootstrapFailed
                                 | Blocked::UnreadableIdentity
                                 | Blocked::NoTransport
-                                | Blocked::Storage,
+                                | Blocked::Storage
+                                | Blocked::LocalRecord,
                             )
                             | RouterDownCause::Failed,
                         )
@@ -343,6 +344,8 @@ pub const fn i2p_cause(fault: Fault) -> TrackerI2pCause {
             Blocked::UnreadableIdentity => TrackerI2pCause::RouterUnreadableIdentity,
             Blocked::NoTransport => TrackerI2pCause::RouterNoTransport,
             Blocked::Storage => TrackerI2pCause::RouterStorage,
+            // No cause of its own yet; never the identity reset.
+            Blocked::LocalRecord => TrackerI2pCause::RouterFailed,
         },
         Fault::Lost(Lost::Control(fault)) | Fault::Router(fault) => router(fault),
         Fault::Busy(Table::Address | Table::Sessions | Table::Records) => {
@@ -1020,6 +1023,9 @@ mod tests {
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
                 Blocked::Storage,
             )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::LocalRecord,
+            )))),
             i2p(Fault::Lost(Lost::Closed)),
             i2p(Fault::Lost(Lost::Revoked)),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Failed))),
@@ -1126,6 +1132,7 @@ mod tests {
             ),
             (blocked(Blocked::NoTransport), C::RouterNoTransport),
             (blocked(Blocked::Storage), C::RouterStorage),
+            (blocked(Blocked::LocalRecord), C::RouterFailed),
             (Fault::Busy(Table::Address), C::RouterFull),
             (Fault::Busy(Table::Sessions), C::RouterFull),
             (Fault::Busy(Table::Records), C::RouterFull),

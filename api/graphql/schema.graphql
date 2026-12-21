@@ -1951,6 +1951,7 @@ enum I2pBlockedReason {
 	NO_TRANSPORT
 	STORAGE
 	RANDOM_UNAVAILABLE
+	LOCAL_RECORD
 }
 
 type I2pBootstrap {

@@ -1257,6 +1257,7 @@ fn router_health(
                 Reason::RandomUnavailable => "random source unavailable",
                 Reason::NoTransport => "no usable transport",
                 Reason::Storage => "storage unavailable",
+                Reason::LocalRecord => "own record cannot be built",
             },
         ),
     };
