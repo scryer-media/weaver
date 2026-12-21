@@ -503,6 +503,9 @@ fn idle_requests_and_listeners_register_no_timers_and_wake_on_revocation() {
                 assert!(!hidden.service_maintenance(&clock, clock.now(), false, &mut save, |_| {}));
                 sim.advance(interval);
                 hidden.timer_woke();
+                // A turn signs the hidden record again once it is due, before
+                // anything else; that is a signing, never a timer or a write.
+                hidden.turn_signs_hidden(&clock, clock.now()).await;
                 assert!(hidden.service_maintenance(&clock, clock.now(), false, &mut save, |_| {}));
                 assert!(save.is_none(), "idle maintenance submitted a write");
                 let stats = hidden.diagnostics(Owner::Router);

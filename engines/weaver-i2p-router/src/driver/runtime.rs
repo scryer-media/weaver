@@ -308,6 +308,12 @@ impl Active<'_> {
         }
     }
 
+    /// What a turn does first: the hidden record's signing, when due.
+    #[cfg(test)]
+    pub(crate) async fn turn_signs_hidden(&mut self, env: &impl Env, now: Instant) {
+        self.refresh_hidden(env, &mut [None, None], now).await;
+    }
+
     pub(crate) fn timer_woke(&mut self) {
         self.progress.wakeups = self.progress.wakeups.saturating_add(1);
     }
