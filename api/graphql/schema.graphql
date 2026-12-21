@@ -522,8 +522,10 @@ type Category {
 	"""
 	contentLayout: TorrentContentLayout
 	"""
-	The folder its torrents download in when their add names none;
-	null when it has none of its own.
+	The folder its torrents download in when their add names none: an
+	absolute path as it is, a relative one under the global incomplete
+	folder, and empty for a folder named for the category there; null
+	when it has none of its own.
 	"""
 	incompleteDir: String
 	"""
@@ -549,8 +551,9 @@ input CategoryInput {
 	"""
 	contentLayout: TorrentContentLayout
 	"""
-	An absolute path. Left out keeps the category's folder; null or
-	empty makes it inherit.
+	An absolute path, a path under the global incomplete folder, or
+	empty for a folder named for the category there. Left out keeps the
+	category's folder; null makes it inherit.
 	"""
 	incompleteDir: String
 	"""

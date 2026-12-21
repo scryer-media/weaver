@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useId, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
   DELETE_PROXY_MUTATION,
@@ -78,7 +79,6 @@ import {
   VpnServerPicker,
   useProviderAccountsBlock,
 } from "./VpnAccounts";
-import { I2pRouterSettings } from "./I2pRouterSettings";
 
 /**
  * Proxies: the tunnels a provider or a feed may be routed through.
@@ -364,6 +364,9 @@ function proxyInput(form: ProxyForm) {
   };
 }
 
+/** The built-in I2P router's own settings page. */
+const I2P_ROUTER_PAGE = "/settings/torrents/i2p";
+
 export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
   const t = useTranslate();
   const [{ data, fetching }, reexecute] = useQuery<{
@@ -372,7 +375,8 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
     query: PROXY_PROFILES_QUERY,
   });
   const [editingId, setEditingId] = useState<number | "new" | null>(null);
-  const [routerOpen, setRouterOpen] = useState(false);
+  const navigate = useNavigate();
+  const openRouter = () => void navigate(I2P_ROUTER_PAGE);
   const [testingId, setTestingId] = useState<number | null>(null);
   const [removing, setRemoving] = useState<ProxyProfile | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -557,7 +561,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
           <SecondaryButton
             testId={testIds.tableAction("i2p-router")}
             icon="edit"
-            onClick={() => setRouterOpen(true)}
+            onClick={openRouter}
           >
             {t("next.common.edit")}
           </SecondaryButton>
@@ -571,12 +575,6 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
       {accounts.dialogs}
-      {routerOpen && (
-        <I2pRouterSettings
-          profiles={profiles}
-          onClose={() => setRouterOpen(false)}
-        />
-      )}
 
       {editingId === null ? null : (
         <ProxyEditor
@@ -590,7 +588,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
           onChanged={changed}
           onBuiltIn={() => {
             setEditingId(null);
-            setRouterOpen(true);
+            openRouter();
           }}
           onShowAccounts={() => {
             setEditingId(null);
@@ -673,23 +671,18 @@ export function ProxyEditorFor({
     query: PROXY_PROFILES_QUERY,
   });
   const { origins } = useProxyOrigins();
-  const [routerOpen, setRouterOpen] = useState(false);
+  const navigate = useNavigate();
   const profile = data?.proxyProfiles.find((candidate) => candidate.id === id);
-  if (routerOpen) {
-    return (
-      <I2pRouterSettings
-        profiles={data?.proxyProfiles ?? []}
-        onClose={onClose}
-      />
-    );
-  }
   return profile ? (
     <ProxyEditor
       id={id}
       profile={profile}
       origin={origins.get(id)}
       onClose={onClose}
-      onBuiltIn={() => setRouterOpen(true)}
+      onBuiltIn={() => {
+        onClose();
+        void navigate(I2P_ROUTER_PAGE);
+      }}
       onChanged={() => {
         void reexecute({ requestPolicy: "network-only" });
         onChanged();

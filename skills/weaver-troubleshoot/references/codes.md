@@ -193,13 +193,13 @@ quote `message`).
 | `TRACKER_UNREACHED` | The tracker was not found on I2P or did not answer | Wait; it is retried. Lasting: the tracker is offline |
 | `TRACKER_INCOMPATIBLE` | The tracker's lease set cannot be used | Report the tracker |
 | `NO_TUNNELS` | The router has no tunnels yet | Router state: `i2p-router.json` in the diagnostics bundle (`bundle.md`) |
-| `NAME_UNKNOWN` | The router knows no destination by the tracker's name | The operator adds the name to the router's names (Settings → Proxies), or uses the `.b32.i2p` URL |
+| `NAME_UNKNOWN` | The router knows no destination by the tracker's name | The operator adds the name to the router's names (Settings → Torrents → I2P), or uses the `.b32.i2p` URL |
 | `NAME_INVALID` | The tracker's host is not an I2P name | The tracker URL is wrong |
 | `SESSION_STARTING` | The route's I2P session is still opening | Wait |
 | `NO_SESSION` | No I2P session is up on the route | Check the route and its I2P proxy |
 | `ROUTER_STOPPED` | The I2P router is not running, stopped, or is stopping | Router state: `i2p-router.json` (`bundle.md`); the operator checks the I2P proxy in Settings → Proxies |
 | `ROUTER_FAILED` | The I2P router failed to start or to take new settings | `i2p-router.json` (`bundle.md`) and the logs |
-| `ROUTER_NEEDS_SOURCES`, `ROUTER_INVALID_SOURCES`, `ROUTER_BOOTSTRAP_FAILED`, `ROUTER_UNREADABLE_IDENTITY`, `ROUTER_NO_TRANSPORT`, `ROUTER_STORAGE` | The I2P router cannot start, for the reason named (`I2pBlockedReason`) | The operator fixes that reason in Settings → Proxies |
+| `ROUTER_NEEDS_SOURCES`, `ROUTER_INVALID_SOURCES`, `ROUTER_BOOTSTRAP_FAILED`, `ROUTER_UNREADABLE_IDENTITY`, `ROUTER_NO_TRANSPORT`, `ROUTER_STORAGE` | The I2P router cannot start, for the reason named (`I2pBlockedReason`) | The operator fixes that reason in Settings → Torrents → I2P |
 | `ROUTER_FULL` | The router has no room for another stream, lookup or session | Wait; lasting: more router memory |
 | `NAMES_FULL` | The router's name table is full | The operator removes names |
 | `PORT_IN_USE` | The tracker's datagram port is bound already | Report it |
@@ -212,7 +212,7 @@ quote `message`).
 | `SAM_ERROR` | The external router refused, or broke its protocol | Check the external router's logs and version |
 
 A private torrent uses its trackers only: no DHT, no peer exchange, no local
-discovery. For the others, Settings → Torrents has a **DHT**, **PEX** and
+discovery. For the others, Settings → Torrents → General has a **DHT**, **PEX** and
 **LSD** switch; one that is off is off for every torrent, whatever its
 tracker rule says. `exposure.dht` says whether a route runs the DHT.
 

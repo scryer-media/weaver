@@ -209,7 +209,7 @@ decides.
      peer source.
    - No tracker and `exposure.dht` false on its route → a public torrent has
      no peer source from the DHT; the operator checks the **DHT** switch in
-     Settings → Torrents and the route.
+     Settings → Torrents → General and the route.
    - Trackers `WORKING` but `swarmSeeds` 0 → no seeder exists. Not a Weaver
      fault.
    - Trackers `WORKING`, seeders exist, `connectedPeers` 0, route `exposure.inbound`

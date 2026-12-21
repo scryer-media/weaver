@@ -44,30 +44,47 @@ pub struct CategoryConfig {
     pub incomplete: IncompleteFolder,
 }
 
-// A category's incomplete folder: the global one, none, or its own.
+// A category's incomplete folder, as qBittorrent's category download path
+// (`SessionImpl::categoryDownloadPath`, sessionimpl.cpp:1083-1113): the
+// global one, none, a folder named for the category under the global one,
+// or a path of its own, an absolute one as it is and a relative one under
+// the global one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IncompleteFolder {
     #[default]
     Inherit,
     Off,
+    Named,
     Folder(String),
+}
+
+// Why a category's incomplete folder gives no safe folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IncompleteFolderError {
+    #[error("the category's name gives no safe folder name")]
+    UnsafeName,
+    #[error("a relative incomplete folder must stay under the global one")]
+    UnsafeRelative,
 }
 
 impl IncompleteFolder {
     // The choice its stored folder and off flag make: off wins over a
-    // folder, and no folder inherits.
+    // folder, an empty folder is one named for the category, and no folder
+    // inherits. No path is empty, so the empty one stands for no other.
     pub fn stored(dir: Option<String>, off: bool) -> Self {
         match (off, dir) {
             (true, _) => Self::Off,
+            (false, Some(dir)) if dir.is_empty() => Self::Named,
             (false, Some(dir)) => Self::Folder(dir),
             (false, None) => Self::Inherit,
         }
     }
 
-    // Its own folder, when it names one.
+    // The folder it stores: empty for one named for the category.
     pub fn dir(&self) -> Option<&str> {
         match self {
+            Self::Named => Some(""),
             Self::Folder(dir) => Some(dir),
             Self::Inherit | Self::Off => None,
         }
@@ -76,6 +93,77 @@ impl IncompleteFolder {
     pub fn is_off(&self) -> bool {
         matches!(self, Self::Off)
     }
+
+    // Whether it gives a safe folder for the category `name`: a folder
+    // named for it needs a name that cleans to one plain folder name, and a
+    // relative path only plain folder names.
+    pub fn check(&self, name: &str) -> Result<(), IncompleteFolderError> {
+        match self {
+            Self::Inherit | Self::Off => Ok(()),
+            Self::Named => folder_name(name).map(drop),
+            Self::Folder(dir) if std::path::Path::new(dir).is_absolute() => Ok(()),
+            Self::Folder(dir) => relative(dir).map(drop),
+        }
+    }
+
+    // The folder the category `name`'s torrents download in, with
+    // `global` the global incomplete folder: none when it is off, or when
+    // it needs the global one and none is set.
+    pub fn resolve(
+        &self,
+        name: &str,
+        global: Option<&std::path::Path>,
+    ) -> Result<Option<std::path::PathBuf>, IncompleteFolderError> {
+        match self {
+            Self::Off => Ok(None),
+            Self::Inherit => Ok(global.map(std::path::Path::to_path_buf)),
+            Self::Named => {
+                let folder = folder_name(name)?;
+                Ok(global.map(|global| global.join(folder)))
+            }
+            Self::Folder(dir) if std::path::Path::new(dir).is_absolute() => {
+                Ok(Some(std::path::PathBuf::from(dir)))
+            }
+            Self::Folder(dir) => {
+                let dir = relative(dir)?;
+                Ok(global.map(|global| global.join(dir)))
+            }
+        }
+    }
+}
+
+// The category `name` as one folder name, cleaned as a category's folder
+// is (`sanitize_path_component`, as qBittorrent's `toValidFileName`).
+fn folder_name(name: &str) -> Result<String, IncompleteFolderError> {
+    let name = name.trim();
+    if matches!(name, "" | "." | "..") {
+        return Err(IncompleteFolderError::UnsafeName);
+    }
+    let folder = weaver_model::files::sanitize_path_component(name);
+    let mut parts = std::path::Path::new(&folder).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(folder),
+        _ => Err(IncompleteFolderError::UnsafeName),
+    }
+}
+
+// A relative path of plain folder names only, its `.` parts dropped.
+fn relative(dir: &str) -> Result<std::path::PathBuf, IncompleteFolderError> {
+    use std::path::Component;
+    let mut plain = std::path::PathBuf::new();
+    for part in std::path::Path::new(dir).components() {
+        match part {
+            Component::Normal(part) => plain.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(IncompleteFolderError::UnsafeRelative);
+            }
+        }
+    }
+    if plain.as_os_str().is_empty() {
+        return Err(IncompleteFolderError::UnsafeRelative);
+    }
+    Ok(plain)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -269,6 +357,87 @@ impl CategoryConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each choice's folder, with and without a global one, as qBittorrent's
+    // `categoryDownloadPath`.
+    #[test]
+    fn an_incomplete_folder_resolves_as_qbittorrents_category_download_path() {
+        use std::path::{Path, PathBuf};
+        let global = Some(Path::new("/srv/incomplete"));
+        let cases = [
+            (IncompleteFolder::Inherit, Some("/srv/incomplete"), None),
+            (IncompleteFolder::Off, None, None),
+            (IncompleteFolder::Named, Some("/srv/incomplete/TV HD"), None),
+            (
+                IncompleteFolder::Folder("/mnt/fast/tv".into()),
+                Some("/mnt/fast/tv"),
+                Some("/mnt/fast/tv"),
+            ),
+            (
+                IncompleteFolder::Folder("shows/./hd".into()),
+                Some("/srv/incomplete/shows/hd"),
+                None,
+            ),
+        ];
+        for (folder, with_global, without) in cases {
+            assert_eq!(
+                folder.resolve("TV HD", global),
+                Ok(with_global.map(PathBuf::from)),
+                "{folder:?} with a global folder"
+            );
+            assert_eq!(
+                folder.resolve("TV HD", None),
+                Ok(without.map(PathBuf::from)),
+                "{folder:?} with none"
+            );
+            assert_eq!(folder.check("TV HD"), Ok(()));
+        }
+        // A name is cleaned as a category's folder is.
+        assert_eq!(
+            IncompleteFolder::Named.resolve("tv/hd", global),
+            Ok(Some(PathBuf::from("/srv/incomplete/tv_hd")))
+        );
+    }
+
+    #[test]
+    fn an_incomplete_folder_that_leaves_the_global_one_is_refused() {
+        for dir in ["../outside", "shows/../../outside", ".", "./"] {
+            let folder = IncompleteFolder::Folder(dir.into());
+            assert_eq!(
+                folder.check("tv"),
+                Err(IncompleteFolderError::UnsafeRelative),
+                "{dir:?}"
+            );
+            assert_eq!(
+                folder.resolve("tv", Some(std::path::Path::new("/srv"))),
+                Err(IncompleteFolderError::UnsafeRelative),
+                "{dir:?}"
+            );
+        }
+        for name in ["..", ".", " ", ""] {
+            assert_eq!(
+                IncompleteFolder::Named.check(name),
+                Err(IncompleteFolderError::UnsafeName),
+                "{name:?}"
+            );
+        }
+    }
+
+    // Stored as a folder column and an off flag; the empty folder is the
+    // one named for the category, and every choice reads back as itself.
+    #[test]
+    fn every_incomplete_folder_survives_its_columns() {
+        for folder in [
+            IncompleteFolder::Inherit,
+            IncompleteFolder::Off,
+            IncompleteFolder::Named,
+            IncompleteFolder::Folder("/abs".into()),
+            IncompleteFolder::Folder("rel/dir".into()),
+        ] {
+            let stored = IncompleteFolder::stored(folder.dir().map(str::to_owned), folder.is_off());
+            assert_eq!(stored, folder);
+        }
+    }
 
     #[test]
     fn category_path_component_validation_is_cross_platform_and_lossless() {

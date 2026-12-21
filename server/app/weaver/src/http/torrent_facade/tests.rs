@@ -3232,7 +3232,9 @@ async fn the_incomplete_folder_is_qbittorrents_temp_path() {
         )
         .await;
     assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
-    let fetched = rig.add_file(&metainfo("fetched.mkv", 3000, false), &[]).await;
+    let fetched = rig
+        .add_file(&metainfo("fetched.mkv", 3000, false), &[])
+        .await;
     assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
     let listed = rig.torrents().await;
     let saved = |name: &str| {
@@ -3256,10 +3258,13 @@ async fn the_incomplete_folder_is_qbittorrents_temp_path() {
 
 // qBittorrent `createCategory` and `editCategory` take a category's download
 // path as `downloadPathEnabled` and `downloadPath`, and `categories` lists
-// it as `download_path`: null where it takes the global one, false where it
-// is off, and the path where it has its own. Enabled with no path, or an
-// empty `downloadPathEnabled`, is the global one; a relative path or a
-// value that is not a boolean is refused; naming neither keeps it.
+// it as `download_path` as qBittorrent's `CategoryOptions::toJSON` does:
+// null where it takes the global one, false where it is off, and the path as
+// given where it is on, empty for a folder named for the category. A
+// relative path is kept as given, one that leaves the global folder or a
+// value that is not a boolean is refused, an empty `downloadPathEnabled` is
+// the global one, and naming neither keeps it. Each reads back from the
+// store as it was saved.
 #[tokio::test]
 async fn a_categorys_download_path_is_created_edited_and_listed() {
     let rig = rig().await;
@@ -3278,7 +3283,13 @@ async fn a_categorys_download_path_is_created_edited_and_listed() {
     let listed = || async {
         rig.get("/api/v2/torrents/categories").await.json()["tv"]["download_path"].clone()
     };
+    let stored = || {
+        rig.db.load_config().unwrap().categories[0]
+            .incomplete
+            .clone()
+    };
     assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(stored(), IncompleteFolder::Folder(folder_text.clone()));
     let edit = |form: &str| {
         let form = format!("category=tv{form}");
         let rig = &rig;
@@ -3287,17 +3298,32 @@ async fn a_categorys_download_path_is_created_edited_and_listed() {
     assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
     assert_eq!(listed().await, json!(folder_text));
     assert_eq!(
-        edit("&downloadPathEnabled=true&downloadPath=relative")
+        edit("&downloadPathEnabled=true&downloadPath=shows%2Fhd")
             .await
             .status,
-        StatusCode::BAD_REQUEST
+        StatusCode::OK
     );
-    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(listed().await, json!("shows/hd"));
+    assert_eq!(stored(), IncompleteFolder::Folder("shows/hd".into()));
+    let escaping = edit("&downloadPathEnabled=true&downloadPath=..%2Foutside").await;
+    assert_eq!(
+        escaping.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        escaping.body
+    );
+    assert_eq!(listed().await, json!("shows/hd"), "a refused edit keeps it");
     assert_eq!(
         edit("&downloadPathEnabled=true&downloadPath=").await.status,
         StatusCode::OK
     );
-    assert_eq!(listed().await, Value::Null);
+    assert_eq!(listed().await, json!(""));
+    assert_eq!(stored(), IncompleteFolder::Named);
+    assert_eq!(
+        edit("&downloadPathEnabled=true").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!(""), "enabled with no path is named");
     assert_eq!(
         edit(&format!(
             "&downloadPathEnabled=true&downloadPath={}",
@@ -3313,10 +3339,7 @@ async fn a_categorys_download_path_is_created_edited_and_listed() {
         StatusCode::OK
     );
     assert_eq!(listed().await, json!(false));
-    assert_eq!(
-        rig.db.load_config().unwrap().categories[0].incomplete,
-        IncompleteFolder::Off
-    );
+    assert_eq!(stored(), IncompleteFolder::Off);
     assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
     assert_eq!(listed().await, json!(false), "naming neither keeps it off");
     assert_eq!(
@@ -3326,10 +3349,7 @@ async fn a_categorys_download_path_is_created_edited_and_listed() {
     assert_eq!(listed().await, json!(false));
     assert_eq!(edit("&downloadPathEnabled=").await.status, StatusCode::OK);
     assert_eq!(listed().await, Value::Null);
-    assert_eq!(
-        rig.db.load_config().unwrap().categories[0].incomplete,
-        IncompleteFolder::Inherit
-    );
+    assert_eq!(stored(), IncompleteFolder::Inherit);
     let off = rig
         .post(
             "/api/v2/torrents/createCategory",

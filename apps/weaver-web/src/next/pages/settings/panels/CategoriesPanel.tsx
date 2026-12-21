@@ -76,7 +76,10 @@ interface Category {
   incompleteOff?: boolean;
 }
 
-/** A category's incomplete folder: the global one, none, or its own. */
+/**
+ * A category's incomplete folder: the global one, none, or its own; its own
+ * left empty is a folder named for it under the global one.
+ */
 type IncompleteChoice = "inherit" | "off" | "folder";
 
 interface CategoryForm {
@@ -116,7 +119,7 @@ const formOf = (category: Category): CategoryForm => ({
   contentLayout: category.contentLayout ?? null,
   incompleteChoice: category.incompleteOff
     ? "off"
-    : category.incompleteDir
+    : category.incompleteDir != null
       ? "folder"
       : "inherit",
   incompleteDir: category.incompleteDir ?? "",
@@ -208,7 +211,7 @@ export function CategoriesPanel() {
             incompleteOff: form.incompleteChoice === "off",
             incompleteDir:
               form.incompleteChoice === "folder"
-                ? form.incompleteDir.trim() || null
+                ? form.incompleteDir.trim()
                 : null,
           }
         : {}),

@@ -20,10 +20,9 @@ import { Card, GroupHeading } from "../components/cards";
 import { Icon, type IconName } from "../components/icons";
 import { WV } from "../data/palette";
 import {
-  PANEL_GROUPS,
+  groupOf,
   settingsPanels,
   settingsRail,
-  type PanelGroup,
 } from "../pages/settings/panels";
 import { RailShortcuts } from "./RailShortcuts";
 import { useSignOut } from "./use-sign-out";
@@ -38,14 +37,6 @@ export function useMoreSettings() {
       settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
     [t, serverCount, torrents],
   );
-}
-
-/** The group a grouped settings row stands for, from the panel it opens. */
-export function groupOf(to: string): PanelGroup | null {
-  const head = to.slice("/settings/".length).split("/")[0];
-  return head !== undefined && head in PANEL_GROUPS
-    ? (head as PanelGroup)
-    : null;
 }
 
 /**

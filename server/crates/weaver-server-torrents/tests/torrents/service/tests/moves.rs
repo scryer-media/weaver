@@ -680,10 +680,7 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
     rig.service.set_settings(settings).await;
     let inherits = add("inherits", Some("tv"), Placement::default()).await;
     let record = stored(inherits);
-    assert_eq!(
-        record.save_path,
-        text(&global.join(inherits.0.to_string()))
-    );
+    assert_eq!(record.save_path, text(&global.join(inherits.0.to_string())));
     assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
 
     let seeding = add(
@@ -696,6 +693,89 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
     )
     .await;
     assert_eq!(stored(seeding).move_to, None);
+    rig.service.stop().await;
+}
+
+// A category's incomplete folder is placed as qBittorrent's category
+// download path (`categoryDownloadPath`): on with no path, a folder named for
+// the category under the global one; a relative path under the global one;
+// an absolute path as it is. With no global folder, only an absolute path
+// gives one: the others download in place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_categorys_incomplete_folder_resolves_as_qbittorrents_download_path() {
+    use weaver_server_settings::categories::IncompleteFolder;
+    let rig = rig(set_clock());
+    rig.routes.set_down(Some("down"));
+    rig.service.open().await.unwrap();
+    let (global, own_folder) = (
+        rig.dir.path().join("incomplete"),
+        rig.dir.path().join("tv-incomplete"),
+    );
+    let text = |path: &Path| Some(path.to_string_lossy().into_owned());
+    let added = std::sync::atomic::AtomicUsize::new(0);
+    let add_with = |folder: IncompleteFolder, global: Option<PathBuf>| {
+        let service = &rig.service;
+        let db = &rig.db;
+        let name = format!(
+            "add-{}",
+            added.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        async move {
+            let mut settings = service.settings();
+            settings.torrent.incomplete_dir = global;
+            settings.categories.edit(|list| list[0].incomplete = folder);
+            service.set_settings(settings).await;
+            let metainfo = metainfo(&name, &[("a.bin", b"data".as_slice())], 16_384, true);
+            let job_id = service
+                .add_opened(AddRequest {
+                    category: Some("tv".into()),
+                    paused: true,
+                    ..request(AddSource::Metainfo(metainfo))
+                })
+                .await
+                .unwrap();
+            (job_id, db.get_torrent(job_id).unwrap().unwrap())
+        }
+    };
+    let cases = [
+        (IncompleteFolder::Named, Some(global.join("tv")), None),
+        (
+            IncompleteFolder::Folder("shows/hd".into()),
+            Some(global.join("shows/hd")),
+            None,
+        ),
+        (
+            IncompleteFolder::Folder(own_folder.to_string_lossy().into_owned()),
+            Some(own_folder.clone()),
+            Some(own_folder.clone()),
+        ),
+        (IncompleteFolder::Inherit, Some(global.clone()), None),
+        (IncompleteFolder::Off, None, None),
+    ];
+    for (folder, with_global, without) in cases {
+        for (global, expected) in [(Some(global.clone()), with_global), (None, without)] {
+            let (job_id, record) = add_with(folder.clone(), global.clone()).await;
+            let label = format!("{folder:?} with global {global:?}");
+            match expected {
+                Some(base) => {
+                    assert_eq!(
+                        record.save_path,
+                        text(&base.join(job_id.0.to_string())),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        record.move_to,
+                        text(&rig.dir.path().join("complete/tv")),
+                        "{label}"
+                    );
+                }
+                None => {
+                    assert_eq!(record.save_path, None, "{label}");
+                    assert_eq!(record.move_to, None, "{label}");
+                }
+            }
+        }
+    }
     rig.service.stop().await;
 }
 

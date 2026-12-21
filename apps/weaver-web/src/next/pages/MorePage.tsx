@@ -14,10 +14,17 @@ import { testIds } from "@/next/testids";
 import { Card } from "../components/cards";
 import { useSettingsPanes } from "../components/use-panes";
 import { useTouchLayout } from "../components/use-touch-layout";
-import { PANEL_GROUPS, type PanelGroup } from "./settings/panels";
+import {
+  groupOf,
+  isTorrentOnlyGroup,
+  PANEL_GROUPS,
+  type PanelGroup,
+} from "./settings/panels";
+import { torrentsAvailableView } from "../data/torrents-shown";
+import { useTorrentsState } from "../data/use-torrents-shown";
 import { NextShell } from "../shell/NextShell";
 import { PhoneIconButton, PhoneTopBar } from "../shell/PhoneShell";
-import { groupOf, MoreList, MoreRow, useMoreSettings } from "../shell/MoreList";
+import { MoreList, MoreRow, useMoreSettings } from "../shell/MoreList";
 
 /**
  * Everything the bottom bar has no room for, at phone width: the server's
@@ -83,9 +90,17 @@ function PaneRedirect({ to, shown }: { to: string; shown: boolean }) {
 function PhoneGroup({ group }: { group: PanelGroup }) {
   const t = useTranslate();
   const settings = useMoreSettings();
+  const torrents = useTorrentsState();
   const entry = settings.find((item) => groupOf(item.to) === group);
   const title = t(PANEL_GROUPS[group].label);
-  if (entry === undefined) return <Navigate to="/more" replace />;
+  // A group of torrent panels waits for the server's answer, as a direct
+  // visit to one of its panels does.
+  if (entry === undefined) {
+    return isTorrentOnlyGroup(group) &&
+      torrentsAvailableView(torrents, false, false, true) ? null : (
+      <Navigate to="/more" replace />
+    );
+  }
   return (
     <NextShell title={title} phoneBar={<PhoneTopBar title={title} back />}>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-4">
