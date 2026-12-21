@@ -3920,6 +3920,22 @@ export const nextFr: LocaleDictionary = {
   "next.posting.recovery.PAR_2_AND_PAR_3": "PAR2 et PAR3",
   "next.posting.packaging.DIRECT": "Direct",
   "next.posting.packaging.SEVEN_Z": "Archive 7z",
+  "next.posting.encrypt": "Chiffrer avec un mot de passe",
+  "next.posting.generatePassword": "Générer un mot de passe",
+  "next.posting.archivePassword": "Mot de passe de l’archive",
+  "next.posting.passwordInNzb": "Mettre le mot de passe dans le NZB",
+  "next.posting.passwordInNzbShort": "Mot de passe dans le NZB",
+  "next.posting.showPassword": "Afficher le mot de passe",
+  "next.posting.hidePassword": "Masquer le mot de passe",
+  "next.posting.copyPassword": "Copier le mot de passe",
+  "next.posting.refusal.EMPTY": "Saisissez un mot de passe ou générez-en un.",
+  "next.posting.refusal.TOO_LONG": "Le mot de passe dépasse 128 caractères.",
+  "next.posting.refusal.CONTROL_CHARACTER":
+    "Le mot de passe contient un caractère de contrôle.",
+  "next.posting.refusal.NEEDS_7Z":
+    "Un mot de passe nécessite l’empaquetage 7z.",
+  "next.posting.refusal.POSTING_PASSWORD_NEEDS_KEY":
+    "Weaver n’a pas de clé de chiffrement enregistrée et ne peut donc pas conserver le mot de passe.",
   "next.posting.field.packaging": "Empaquetage",
   "next.posting.field.compress": "Compresser",
   "next.posting.planArchive": "Archive",

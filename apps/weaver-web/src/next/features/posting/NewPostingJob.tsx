@@ -6,6 +6,7 @@ import { useNavigate } from "react-router";
 import { useClient, useMutation, useQuery } from "urql";
 import {
   CREATE_POSTING_JOB_MUTATION,
+  NEW_ARCHIVE_PASSWORD_QUERY,
   POSTING_LAYERS_QUERY,
   POSTING_PLAN_QUERY,
   POSTING_SERVER_CHOICES_QUERY,
@@ -26,10 +27,13 @@ import { RowIconButton } from "../../components/rows";
 import { formatCount, formatSize } from "../../data/format";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
+import { PasswordInput } from "./ArchivePassword";
 import {
   EMPTY_LAYER,
   draftReady,
+  inheritedValue,
   jobInput,
+  passwordReady,
   layerInput,
   layerOf,
   planEmptyText,
@@ -92,6 +96,7 @@ const EMPTY_DRAFT: PostingJobDraft = {
   profile: null,
   overrides: EMPTY_LAYER,
   servers: null,
+  password: null,
 };
 
 /** `over` laid on `under`: each field `over` sets, and the rest from `under`. */
@@ -164,13 +169,45 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     setBusy(false);
   };
 
+  // A password only for a job that packs a 7z archive; Weaver's own
+  // default posts files as they are.
+  const sevenZ =
+    (draft.overrides.packaging ??
+      inheritedValue("packaging", profile, defaults) ??
+      "DIRECT") === "SEVEN_Z";
+  const input = () => jobInput(draft, sevenZ);
+
+  // A password made by the server, in place of the one typed.
+  const generate = async () => {
+    setError(null);
+    const result = await client
+      .query<{ newArchivePassword: string }>(
+        NEW_ARCHIVE_PASSWORD_QUERY,
+        {},
+        { requestPolicy: "network-only" },
+      )
+      .toPromise();
+    if (result.error) return failed(result.error);
+    const text = result.data?.newArchivePassword;
+    if (text === undefined) return;
+    setDraft((held) => ({
+      ...held,
+      password: {
+        generate: true,
+        text,
+        inNzb: held.password?.inNzb ?? true,
+      },
+    }));
+    setPlan(null);
+  };
+
   const preview = async () => {
     setBusy(true);
     setError(null);
     const result = await client
       .query<{ postingPlan: PostingPlan | null }>(
         POSTING_PLAN_QUERY,
-        { input: jobInput(draft) },
+        { input: input() },
         { requestPolicy: "network-only" },
       )
       .toPromise();
@@ -182,7 +219,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   const start = async () => {
     setBusy(true);
     setError(null);
-    const result = await createJob({ input: jobInput(draft) });
+    const result = await createJob({ input: input() });
     if (result.error) return failed(result.error);
     setBusy(false);
     const id = (result.data as { createPostingJob?: { id: number } })
@@ -230,7 +267,75 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
   }
 
   const adjusted = Object.keys(layerInput(draft.overrides)).length > 0;
-  const canPlan = !busy && fieldsValid && draftReady(draft);
+  const canPlan =
+    !busy &&
+    fieldsValid &&
+    draftReady(draft) &&
+    (!sevenZ || passwordReady(draft));
+  const password = draft.password ?? null;
+  const passwordFields: FieldSpec[] = !sevenZ
+    ? []
+    : [
+        {
+          id: "posting-encrypt",
+          label: t("next.posting.encrypt"),
+          control: {
+            kind: "toggle",
+            value: password !== null,
+            onChange: (on) =>
+              change({
+                password: on
+                  ? { generate: false, text: "", inNzb: true }
+                  : null,
+              }),
+          },
+        },
+        ...(password
+          ? ([
+              {
+                id: "posting-generate-password",
+                label: t("next.posting.generatePassword"),
+                control: {
+                  kind: "toggle",
+                  value: password.generate,
+                  onChange: (on: boolean) =>
+                    on
+                      ? void generate()
+                      : change({
+                          password: { ...password, generate: false, text: "" },
+                        }),
+                },
+              },
+              {
+                id: "posting-password",
+                label: t("next.posting.archivePassword"),
+                control: {
+                  kind: "custom",
+                  control: (
+                    <PasswordInput
+                      value={password.text}
+                      onChange={(text) =>
+                        change({
+                          password: { ...password, generate: false, text },
+                        })
+                      }
+                    />
+                  ),
+                },
+              },
+              {
+                id: "posting-password-in-nzb",
+                label: t("next.posting.passwordInNzb"),
+                control: {
+                  kind: "toggle",
+                  value: password.inNzb,
+                  onChange: (inNzb: boolean) =>
+                    change({ password: { ...password, inNzb } }),
+                },
+              },
+            ] satisfies FieldSpec[])
+          : []),
+      ];
   const jobFields: FieldSpec[] = [
     {
       id: "posting-name",
@@ -339,6 +444,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           },
         ]
       : []),
+    ...passwordFields,
   ];
 
   return (
