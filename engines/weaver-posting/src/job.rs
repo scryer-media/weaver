@@ -547,14 +547,16 @@ pub fn plan_job(
         Packaging::Direct => {
             let sizes: Vec<u64> = walked.files.iter().map(|file| file.size).collect();
             let (par2, par3) = recovery_shapes(&sizes, &settings)?;
-            let recovery_files = par2
+            // The payload's posted names are kept apart from these.
+            let mut recovery = par2
                 .as_ref()
-                .map_or(0, |shape| par2_names(name, shape).len())
-                + par3
-                    .as_ref()
-                    .map_or(0, |shape| par3_names(name, shape).len());
+                .map(|shape| par2_names(name, shape))
+                .unwrap_or_default();
+            if let Some(shape) = &par3 {
+                recovery.extend(par3_names(name, shape));
+            }
             let total_files =
-                u32::try_from(walked.files.len() + recovery_files).unwrap_or(u32::MAX);
+                u32::try_from(walked.files.len() + recovery.len()).unwrap_or(u32::MAX);
             let renames = name_walked(
                 &mut walked,
                 Rules {
@@ -564,6 +566,7 @@ pub fn plan_job(
                         article_bytes: settings.article_bytes,
                         line_length: settings.line_length,
                         total_files,
+                        recovery: &recovery,
                     }),
                 },
             );
