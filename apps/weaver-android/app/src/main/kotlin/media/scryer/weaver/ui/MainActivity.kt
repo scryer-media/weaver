@@ -344,7 +344,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             render()
             return
         }
-        if (intent.action != Intent.ACTION_VIEW && intent.action != Intent.ACTION_SEND) return
+        if (intent.action !in INCOMING_ACTIONS) return
         val sources = Incoming.sources(intent, LogShare.authority(this))
         setIntent(Intent(Intent.ACTION_MAIN))
         if (sources.isEmpty()) {
@@ -607,6 +607,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
 
     companion object {
         const val ACTION_SHOW_DEVICE = "media.scryer.weaver.action.SHOW_DEVICE"
+        private val INCOMING_ACTIONS = setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)
         private const val STATE_HANDLED = "intent_handled"
         private const val MAX_RENDERER_LOSSES = 3
 

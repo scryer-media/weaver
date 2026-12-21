@@ -46,6 +46,14 @@ object Incoming {
                     listOfNotNull(Bridge.findMagnet(intent.getStringExtra(Intent.EXTRA_TEXT))?.let(Source::Link))
                 }
             }
+            Intent.ACTION_SEND_MULTIPLE ->
+                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    .orEmpty()
+                    .asSequence()
+                    .filter { it.scheme == ContentResolver.SCHEME_CONTENT }
+                    .take(Bridge.MAX_OPEN_ITEMS)
+                    .flatMap { content(it, null, ownAuthority) }
+                    .toList()
             else -> emptyList()
         }
     }
