@@ -25,7 +25,6 @@ import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useLoginEnabled } from "@/lib/login-required";
 import { cn } from "@/lib/utils";
-import { androidPackageUrl } from "@/next/features/updates/update-notification";
 import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
@@ -291,9 +290,7 @@ function WideShell({
       {update === undefined ? null : (
         <UpdateBlock
           version={update.version}
-          url={
-            androidApp() === null ? update.url : androidPackageUrl(update.url)
-          }
+          url={update.url}
           inApp={upgradeInApp}
           onNavigate={onDismiss}
         />

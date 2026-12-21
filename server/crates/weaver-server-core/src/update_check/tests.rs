@@ -532,7 +532,7 @@ async fn a_disabled_check_never_polls_and_says_so() {
 
     assert_eq!(
         service.status().last_error.as_deref(),
-        Some(DISABLED_NOTICE)
+        Some(ChecksOffReason::TurnedOffByEnvironment.notice())
     );
     assert!(!service.status().checking);
 
@@ -634,7 +634,109 @@ async fn check_now_never_polls_when_checks_are_off() {
     let status = service.check_now().await;
 
     assert_eq!(fetcher.calls(), 0);
-    assert_eq!(status.last_error.as_deref(), Some(DISABLED_NOTICE));
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some(ChecksOffReason::TurnedOffByEnvironment.notice())
+    );
+}
+
+// --- where checks are off -----------------------------------------------
+
+#[test]
+fn checks_run_unless_the_environment_or_the_platform_turns_them_off() {
+    assert_eq!(release_checks_off(false, None), None);
+    assert_eq!(release_checks_off(false, Some("1")), None);
+    assert_eq!(release_checks_off(false, Some("true")), None);
+    for value in ["0", "false", "FALSE"] {
+        assert_eq!(
+            release_checks_off(false, Some(value)),
+            Some(ChecksOffReason::TurnedOffByEnvironment)
+        );
+    }
+    for value in [None, Some("1"), Some("0")] {
+        assert_eq!(
+            release_checks_off(true, value),
+            Some(ChecksOffReason::NotOfferedOnPlatform),
+            "Android never checks, whatever the environment says"
+        );
+    }
+}
+
+#[test]
+fn each_reason_has_its_own_notice() {
+    assert_eq!(
+        ChecksOffReason::TurnedOffByEnvironment.notice(),
+        "release checks are turned off by WEAVER_UPDATE_CHECK=0"
+    );
+    assert_ne!(
+        ChecksOffReason::NotOfferedOnPlatform.notice(),
+        ChecksOffReason::TurnedOffByEnvironment.notice()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows() {
+    let db = Database::open_in_memory().expect("in-memory database");
+    // A release an earlier version's check recorded.
+    let recorded = serde_json::json!({
+        "latest_version": FUTURE_VERSION,
+        "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0",
+        "published_at_epoch_ms": 1_700_000_000_000i64,
+        "last_successful_check_at_epoch_ms": 1_700_000_000_000i64,
+        "etag": "\"recorded\""
+    });
+    db.set_setting(UPDATE_CHECK_SETTING_KEY, &recorded.to_string())
+        .expect("seed persisted state");
+    let fetcher = ScriptedFetcher::new(vec![fetched(FUTURE_VERSION)]);
+    let service = UpdateCheckService::with_fetcher_off(
+        db,
+        fetcher.clone(),
+        Some(ChecksOffReason::NotOfferedOnPlatform),
+    );
+
+    let status = service.status();
+    assert!(!service.enabled());
+    assert!(!status.update_available);
+    assert!(status.latest_version.is_none());
+    assert!(status.release_url.is_none());
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some(ChecksOffReason::NotOfferedOnPlatform.notice())
+    );
+
+    let task = service.start_background_loop();
+    tokio::time::advance(CHECK_INTERVAL * 4).await;
+    assert!(service.run_check().await.unwrap().is_none());
+    let checked = service.check_now().await;
+
+    assert_eq!(
+        fetcher.calls(),
+        0,
+        "no request at start-up, on the loop or on request"
+    );
+    assert!(!checked.update_available);
+    assert!(checked.release_url.is_none());
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn turned_off_by_the_environment_still_shows_the_stored_release() {
+    let db = Database::open_in_memory().expect("in-memory database");
+    let recorded = serde_json::json!({
+        "latest_version": FUTURE_VERSION,
+        "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0",
+    });
+    db.set_setting(UPDATE_CHECK_SETTING_KEY, &recorded.to_string())
+        .expect("seed persisted state");
+    let service = UpdateCheckService::with_fetcher_off(
+        db,
+        ScriptedFetcher::new(vec![fetched(FUTURE_VERSION)]),
+        Some(ChecksOffReason::TurnedOffByEnvironment),
+    );
+
+    let status = service.status();
+    assert!(status.update_available);
+    assert!(status.release_url.is_some());
 }
 
 // --- the fetch over Default outbound -------------------------------------

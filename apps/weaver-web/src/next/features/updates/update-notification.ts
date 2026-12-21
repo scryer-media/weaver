@@ -28,11 +28,15 @@ export interface UpdateStatus {
  * a URL to open. A status that claims an update but carries no release URL
  * (a partially-populated snapshot, or a checker that has not finished its first
  * successful fetch) renders nothing rather than a dead link.
+ *
+ * The Android app never shows one: its package is updated by the store or by
+ * hand, never prompted from inside Weaver.
  */
 export function releaseNotification(
   status: UpdateStatus | undefined,
+  inAndroidApp: boolean,
 ): { version: string; url: string } | undefined {
-  if (!status?.updateAvailable) {
+  if (inAndroidApp || !status?.updateAvailable) {
     return undefined;
   }
   const version = status.latestVersion;
@@ -41,18 +45,4 @@ export function releaseNotification(
     return undefined;
   }
   return { version, url };
-}
-
-/**
- * The release's Android package, from the address of its page on GitHub.
- *
- * Someone in the Android app installs a release by opening this one file, so
- * the app's link goes to it rather than to a page that lists every platform.
- * An address of any other shape is returned as it came.
- */
-export function androidPackageUrl(releaseUrl: string): string {
-  return releaseUrl.replace(
-    /^(https:\/\/github\.com\/[^/]+\/[^/]+\/releases)\/tag\/([^/?#]+)$/,
-    "$1/download/$2/weaver-android.apk",
-  );
 }

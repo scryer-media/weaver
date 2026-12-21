@@ -49,15 +49,47 @@ const RELEASE_TAG_PREFIX: &str = "weaver-v";
 // Turns the release check off entirely when set to `0`.
 const ENV_UPDATE_CHECK: &str = "WEAVER_UPDATE_CHECK";
 
-// What the status reports while the check is switched off, so a deployment
-// that never polls is distinguishable from one whose polls keep failing.
-const DISABLED_NOTICE: &str = "release checks are turned off by WEAVER_UPDATE_CHECK=0";
+// Why this process does not poll for releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChecksOffReason {
+    // The operator set `WEAVER_UPDATE_CHECK=0`.
+    TurnedOffByEnvironment,
+    // The platform updates Weaver another way. On Android the app package is
+    // updated by the store or by hand, never prompted from inside Weaver.
+    NotOfferedOnPlatform,
+}
+
+impl ChecksOffReason {
+    // What the status reports while the check is off, so a deployment that
+    // never polls is distinguishable from one whose polls keep failing.
+    fn notice(self) -> &'static str {
+        match self {
+            Self::TurnedOffByEnvironment => {
+                "release checks are turned off by WEAVER_UPDATE_CHECK=0"
+            }
+            Self::NotOfferedOnPlatform => "release checks are not offered on this platform",
+        }
+    }
+}
+
+// Whether a process may poll for releases, from whether it runs on Android
+// and the value of `WEAVER_UPDATE_CHECK`. `None` means checks run.
+fn release_checks_off(is_android: bool, env_value: Option<&str>) -> Option<ChecksOffReason> {
+    if is_android {
+        return Some(ChecksOffReason::NotOfferedOnPlatform);
+    }
+    env_value
+        .is_some_and(|value| value == "0" || value.eq_ignore_ascii_case("false"))
+        .then_some(ChecksOffReason::TurnedOffByEnvironment)
+}
 
 // Whether this process may poll for releases at all. Read once, at startup:
 // an operator who turns the check off expects it to stay off for the run.
-fn release_checks_enabled() -> bool {
-    !std::env::var(ENV_UPDATE_CHECK)
-        .is_ok_and(|value| value == "0" || value.eq_ignore_ascii_case("false"))
+fn release_checks_off_here() -> Option<ChecksOffReason> {
+    release_checks_off(
+        cfg!(target_os = "android"),
+        std::env::var(ENV_UPDATE_CHECK).ok().as_deref(),
+    )
 }
 
 // Settings key holding the JSON-encoded [`PersistedUpdateState`].
@@ -183,8 +215,8 @@ struct UpdateCheckInner {
     status: watch::Sender<UpdateStatus>,
     // Conditional-request validator from the last successful fetch.
     etag: std::sync::Mutex<Option<String>>,
-    // Whether this process polls at all.
-    enabled: bool,
+    // Why this process does not poll, or `None` when it does.
+    off: Option<ChecksOffReason>,
     // Held for the length of one check, so the background loop and an
     // operator's "check now" never fetch at the same time.
     check_lock: tokio::sync::Mutex<()>,
@@ -206,16 +238,32 @@ impl UpdateCheckService {
     }
 
     pub(crate) fn with_fetcher(db: Database, fetcher: Arc<dyn ReleaseFetcher>) -> Self {
-        Self::with_fetcher_enabled(db, fetcher, release_checks_enabled())
+        Self::with_fetcher_off(db, fetcher, release_checks_off_here())
     }
 
+    // `false` stands for the operator's `WEAVER_UPDATE_CHECK=0`.
+    #[cfg(test)]
     pub(crate) fn with_fetcher_enabled(
         db: Database,
         fetcher: Arc<dyn ReleaseFetcher>,
         enabled: bool,
     ) -> Self {
+        let off = (!enabled).then_some(ChecksOffReason::TurnedOffByEnvironment);
+        Self::with_fetcher_off(db, fetcher, off)
+    }
+
+    pub(crate) fn with_fetcher_off(
+        db: Database,
+        fetcher: Arc<dyn ReleaseFetcher>,
+        off: Option<ChecksOffReason>,
+    ) -> Self {
         let current_version = env!("CARGO_PKG_VERSION").to_string();
-        let persisted = load_persisted_state(&db);
+        // Where release checks are not offered, a release an earlier version's
+        // check recorded is not offered either.
+        let persisted = match off {
+            Some(ChecksOffReason::NotOfferedOnPlatform) => None,
+            Some(ChecksOffReason::TurnedOffByEnvironment) | None => load_persisted_state(&db),
+        };
         let mut status = UpdateStatus::initial(current_version);
         let mut etag = None;
 
@@ -231,9 +279,9 @@ impl UpdateCheckService {
             status.latest_version = persisted.latest_version;
         }
 
-        if !enabled {
+        if let Some(reason) = off {
             status.checking = false;
-            status.last_error = Some(DISABLED_NOTICE.to_string());
+            status.last_error = Some(reason.notice().to_string());
         }
 
         let (tx, _rx) = watch::channel(status);
@@ -243,7 +291,7 @@ impl UpdateCheckService {
                 fetcher,
                 status: tx,
                 etag: std::sync::Mutex::new(etag),
-                enabled,
+                off,
                 check_lock: tokio::sync::Mutex::new(()),
                 backoff_until: std::sync::Mutex::new(None),
             }),
@@ -266,14 +314,14 @@ impl UpdateCheckService {
     // An operator who turned the check off gets nothing that exists only to
     // serve it — no release polling, and no upgrade-related network traffic.
     pub fn enabled(&self) -> bool {
-        self.inner.enabled
+        self.inner.off.is_none()
     }
 
     pub fn start_background_loop(&self) -> JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
-            if !service.inner.enabled {
-                tracing::info!("{DISABLED_NOTICE}");
+            if let Some(reason) = service.inner.off {
+                tracing::info!("{}", reason.notice());
                 return;
             }
             tokio::time::sleep(startup_delay()).await;
@@ -299,7 +347,7 @@ impl UpdateCheckService {
     // way the caller gets the current status, whose `last_error` says why
     // nothing new was learned.
     pub async fn check_now(&self) -> UpdateStatus {
-        if self.inner.enabled && !self.backing_off() {
+        if self.enabled() && !self.backing_off() {
             match self.inner.check_lock.try_lock() {
                 Ok(_guard) => {
                     if let Err(error) = self.check_once().await {
@@ -337,7 +385,7 @@ impl UpdateCheckService {
     // The `Err` arm reports the fetch failure to the caller for logging; the
     // failure has already been folded into the published status by then.
     pub(crate) async fn run_check(&self) -> Result<Option<Duration>, String> {
-        if !self.inner.enabled {
+        if !self.enabled() {
             return Ok(None);
         }
         let _guard = self.inner.check_lock.lock().await;

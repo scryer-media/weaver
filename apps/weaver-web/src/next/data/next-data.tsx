@@ -39,6 +39,7 @@ import {
   releaseNotification,
   type UpdateStatus,
 } from "@/next/features/updates/update-notification";
+import { androidApp } from "@/lib/android-bridge";
 import { useReconnectPolling } from "@/lib/hooks/use-reconnect-polling";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
@@ -661,6 +662,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     () =>
       releaseNotification(
         updateStatusLive?.updateStatusUpdates ?? updateStatusData?.updateStatus,
+        androidApp() !== null,
       ),
     [updateStatusData?.updateStatus, updateStatusLive?.updateStatusUpdates],
   );

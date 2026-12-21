@@ -10,7 +10,6 @@ import { useLoginEnabled } from "@/lib/login-required";
 import { cn } from "@/lib/utils";
 import { settingsIds, testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
-import { androidPackageUrl } from "@/next/features/updates/update-notification";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
@@ -250,7 +249,7 @@ function UpdateCard() {
     </Link>
   ) : (
     <a
-      href={androidApp() === null ? update.url : androidPackageUrl(update.url)}
+      href={update.url}
       target="_blank"
       rel="noreferrer noopener"
       aria-label={label}

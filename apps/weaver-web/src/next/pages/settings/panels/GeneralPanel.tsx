@@ -19,6 +19,7 @@ import {
   useLanguageSettings,
   useTranslate,
 } from "@/lib/context/translate-context";
+import { androidApp } from "@/lib/android-bridge";
 import { desktopApp, makeDesktopDefault } from "@/lib/desktop-bridge";
 import { AVAILABLE_LANGUAGES } from "@/lib/i18n";
 import {
@@ -537,20 +538,24 @@ export function GeneralPanel() {
       title: t("next.general.interface"),
       fields: interfaceFields,
     },
-    {
-      kind: "section",
-      id: "updates",
-      title: t("next.general.updates"),
-      fields: [
-        {
-          id: "checkForUpdates",
-          label: t("next.general.checkForUpdates"),
-          help: t("next.general.checkForUpdatesHelp"),
-          keywords: "update upgrade release version",
-          control: { kind: "custom", control: <UpdateCheck /> },
-        },
-      ],
-    },
+    // The Android app's package is updated by the store or by hand, and the
+    // server does not check for releases there.
+    androidApp() === null
+      ? {
+          kind: "section",
+          id: "updates",
+          title: t("next.general.updates"),
+          fields: [
+            {
+              id: "checkForUpdates",
+              label: t("next.general.checkForUpdates"),
+              help: t("next.general.checkForUpdatesHelp"),
+              keywords: "update upgrade release version",
+              control: { kind: "custom", control: <UpdateCheck /> },
+            },
+          ],
+        }
+      : null,
     values
       ? {
           kind: "section",
