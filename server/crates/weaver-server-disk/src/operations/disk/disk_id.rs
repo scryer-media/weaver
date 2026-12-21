@@ -28,12 +28,15 @@ pub enum MacDisk {
     Volume(Arc<str>),
 }
 
-// Where a directory lies, as one read of it found: its disk, and the device
-// id the OS gave it.
+// Where a directory lies, as one read of it found: its disk, the device id
+// the OS gave it, and the mount it lies on where the mount table was read
+// (Linux): two mounts of one disk take no rename between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub disk: DiskId,
     pub device: u64,
+    // The mount id `/proc/self/mountinfo` gives the directory's mount.
+    pub mount: Option<u64>,
 }
 
 impl Place {
@@ -43,16 +46,47 @@ impl Place {
         Self {
             disk: DiskId::Device(device),
             device,
+            mount: None,
         }
     }
 }
 
-// Whether a file can be renamed between two places, as read: one device
-// unless both were read and differ. A place that could not be read changes
-// nothing: counted as one filesystem.
+// Whether a file can be renamed between two places, as read: one mount
+// where both mounts were read, else one device. A place that could not be
+// read changes nothing: counted as one filesystem.
 pub(crate) fn one_filesystem(a: Option<&Place>, b: Option<&Place>) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => a.device == b.device,
+        (Some(a), Some(b)) => match (a.mount, b.mount) {
+            (Some(first), Some(second)) => first == second,
+            _ => a.device == b.device,
+        },
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(device: u64, mount: Option<u64>) -> Place {
+        Place {
+            mount,
+            ..Place::on_device(device)
+        }
+    }
+
+    // A rename stays on one mount: two mounts of one device take none, and
+    // where a mount is not known the device answers, as before.
+    #[test]
+    fn a_rename_stays_on_one_mount() {
+        let one = |a: &Place, b: &Place| one_filesystem(Some(a), Some(b));
+        assert!(!one(&at(44, Some(117)), &at(44, Some(119))));
+        assert!(one(&at(44, Some(119)), &at(44, Some(119))));
+        assert!(one(&at(44, Some(119)), &at(44, None)));
+        assert!(!one(&at(44, Some(119)), &at(45, None)));
+        assert!(one(&at(44, None), &at(44, None)));
+        assert!(!one(&at(44, None), &at(45, None)));
+        assert!(one_filesystem(None, Some(&at(44, Some(1)))));
+        assert!(one_filesystem(Some(&at(44, Some(1))), None));
     }
 }

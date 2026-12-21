@@ -1316,11 +1316,12 @@ fn output_marker_value(dir: &Path, job_id: JobId) -> std::io::Result<Vec<u8>> {
 
 // Moved from the pipeline's queue: history's file removal below the pipeline
 // reaches the same staging paths.
-// Where a job writes the files it delivers when its intermediate directory
-// and its destination lie on different devices: its staging directory on the
-// destination's device, so finalize renames them into place there instead of
-// copying every byte across. On one device nothing is staged. Whether they
-// share a device is the disk owner's answer,
+// Where a job writes the files it delivers when no rename crosses from its
+// intermediate directory to its destination (another device, or another
+// mount of one disk): its staging directory under the destination, so
+// finalize renames them into place there instead of copying every byte
+// across. When a rename crosses, nothing is staged. Whether one does is the
+// disk owner's answer,
 // [`crate::operations::StorageCapacity::same_filesystem`].
 pub fn staging_dir_on(one_device: bool, destination_root: &Path, job_id: JobId) -> Option<PathBuf> {
     (!one_device).then(|| staging_dir_for(destination_root, job_id))

@@ -818,6 +818,7 @@ mod tests {
                 Place {
                     disk: DiskId::Mac(disk),
                     device,
+                    mount: None,
                 },
             );
             path

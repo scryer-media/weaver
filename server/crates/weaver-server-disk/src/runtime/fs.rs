@@ -819,8 +819,8 @@ pub mod test_devices {
     }
 }
 
-// Whether two directories lie on one device, read on the spot: for tests
-// only. Everything else asks the disk owner,
+// Whether a file can be renamed between two directories (one mount where
+// the mount is read, else one device), read on the spot: for tests only. Everything else asks the disk owner,
 // [`crate::operations::StorageCapacity`].
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::operations::disk::same_device_now as same_device;

@@ -2535,7 +2535,8 @@ impl StorageCapacity {
             .expect("one answer per ask")
     }
 
-    // Whether `a` and `b` lie on one filesystem: a root's device from its
+    // Whether a file can be renamed from `a` to `b`: one mount where both
+    // mounts are read (Linux), else one device. A root's place from its
     // latest look, any other from a current device read or one made now,
     // both looked at together. A device read never waits on a free-space
     // read. A device that cannot be read, a look that is lost, or one that
@@ -3638,10 +3639,10 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let device = std::fs::metadata(dir.path()).unwrap().dev();
-        assert_eq!(
-            nearest_device(&dir.path().join("not/yet/made")),
-            Some(Place::on_device(device))
-        );
+        let place = nearest_device(&dir.path().join("not/yet/made")).unwrap();
+        assert_eq!((place.disk, place.device), (DiskId::Device(device), device));
+        // Its mount is read where there is a mount table, and only there.
+        assert_eq!(place.mount.is_some(), cfg!(target_os = "linux"));
     }
 
     use std::sync::Arc;
@@ -4569,6 +4570,47 @@ mod tests {
         crate::runtime::fs::test_devices::assign(&movies, 3);
         crate::runtime::fs::test_devices::assign(&beside, 1);
         ([data, intermediate, complete], movies, beside)
+    }
+
+    // Two binds of one disk are two mounts: no rename crosses them, so a
+    // job stages on the destination's mount, while the disk is counted
+    // once: the roots are one disk's peers. One mount takes the rename.
+    #[tokio::test(start_paused = true)]
+    async fn two_mounts_of_one_disk_take_no_rename_but_count_as_one_disk() {
+        let base = PathBuf::from("/device-layout-two-mounts");
+        let [data, intermediate, complete, tv] =
+            ["data", "intermediate", "complete", "complete/tv"].map(|name| base.join(name));
+        let mounts = [(&data, 40), (&intermediate, 41), (&complete, 42), (&tv, 42)];
+        for (dir, mount) in mounts {
+            crate::runtime::fs::test_devices::assign_place(
+                dir,
+                Place {
+                    mount: Some(mount),
+                    ..Place::on_device(8)
+                },
+            );
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let storage = StorageCapacity::with_probe(
+            [data, intermediate.clone(), complete.clone()],
+            NEVER,
+            counting_probe(calls),
+        );
+        for root in StorageRoot::ALL {
+            storage.wait_for_probes(root, 1);
+        }
+        assert!(!storage.same_filesystem(&intermediate, &complete).await);
+        assert!(storage.same_filesystem(&complete, &tv).await);
+        assert!(
+            storage
+                .ledger(StorageRoot::Intermediate)
+                .same_disk(storage.ledger(StorageRoot::Complete)),
+            "one disk"
+        );
+        assert!(Arc::ptr_eq(
+            &storage.read_volume(&intermediate),
+            &storage.read_volume(&complete)
+        ));
     }
 
     // A device read of the destination that does not answer within the

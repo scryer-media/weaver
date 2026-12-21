@@ -27,6 +27,34 @@ fn two_devices_stage_under_the_destination() {
     );
 }
 
+// Two binds of one disk take no rename between them: the job stages under
+// the destination. A destination on the intermediate directory's mount
+// stages nothing.
+#[test]
+fn two_mounts_of_one_device_stage_under_the_destination() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let intermediate = root.path().join("intermediate");
+    let complete = root.path().join("complete");
+    let beside = root.path().join("beside");
+    let on_mount = |dir: &Path, mount| {
+        weaver_server_disk::runtime::fs::test_devices::assign_place(
+            dir,
+            weaver_server_disk::operations::disk::Place {
+                mount: Some(mount),
+                ..weaver_server_disk::operations::disk::Place::on_device(9)
+            },
+        );
+    };
+    on_mount(&intermediate, 117);
+    on_mount(&complete, 119);
+    on_mount(&beside, 117);
+    assert_eq!(
+        delivery_staging_dir(&intermediate, &complete, JobId(7)),
+        Some(complete.join(".weaver-staging").join("7"))
+    );
+    assert_eq!(delivery_staging_dir(&intermediate, &beside, JobId(7)), None);
+}
+
 fn category(
     name: &str,
     dest_dir: Option<&Path>,

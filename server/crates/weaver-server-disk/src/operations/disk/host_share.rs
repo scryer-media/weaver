@@ -17,9 +17,13 @@
 // folder reports the share's device id, whichever Mac disk holds it
 // ([`super::disk_id`]).
 //
+// It also gives the mount id a rename question is asked of: two binds of
+// one disk are two mounts, and the kernel renames across neither.
+//
 // The share is read once, when a volume is first seen, beside its label;
-// the Mac disk once for each directory a device is read at, and again only
-// when that directory reads another device. Never read for a write.
+// the mount and its Mac disk once for each directory a device is read at,
+// and again only when that directory reads another device. Never read for
+// a write.
 
 use std::path::{Path, PathBuf};
 
@@ -50,6 +54,8 @@ const MAC_VOLUMES: &str = "Volumes";
 // The mount a path lies on, as the mount table tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MountRecord {
+    // Its mount id: two paths take a rename between them only on one.
+    pub(crate) id: u64,
     // Where it is mounted.
     pub(crate) point: PathBuf,
     // The share whose free space answer is another disk's, when it is one.
@@ -92,9 +98,7 @@ fn read_mount(existing: &Path) -> Option<MountRecord> {
 #[cfg(target_os = "linux")]
 pub(crate) fn place(existing: &Path, device: u64) -> super::disk_id::Place {
     static PLACES: std::sync::LazyLock<Places> = std::sync::LazyLock::new(Places::default);
-    PLACES.place(existing, device, || {
-        read_mount(existing).map(|mount| mount.mac)
-    })
+    PLACES.place(existing, device, || read_mount(existing))
 }
 
 // The directories whose place was read, each with the device it was read
@@ -111,13 +115,13 @@ const PLACES_HELD: usize = 1024;
 
 #[cfg(any(test, target_os = "linux"))]
 impl Places {
-    // `read` reads the Mac disk of the directory's mount: `None` when the
-    // mount table could not be read.
+    // `read` reads the directory's mount: `None` when the mount table could
+    // not be read, or names no mount for it.
     fn place(
         &self,
         existing: &Path,
         device: u64,
-        read: impl FnOnce() -> Option<Option<MacDisk>>,
+        read: impl FnOnce() -> Option<MountRecord>,
     ) -> super::disk_id::Place {
         use super::disk_id::{DiskId, Place};
 
@@ -129,12 +133,13 @@ impl Places {
         if let Some(place) = lock().get(existing).filter(|place| place.device == device) {
             return place.clone();
         }
-        let Some(mac) = read() else {
+        let Some(mount) = read() else {
             return Place::on_device(device);
         };
         let place = Place {
-            disk: mac.map_or(DiskId::Device(device), DiskId::Mac),
+            disk: mount.mac.map_or(DiskId::Device(device), DiskId::Mac),
             device,
+            mount: Some(mount.id),
         };
         let mut held = lock();
         if !held.contains_key(existing)
@@ -153,7 +158,7 @@ impl Places {
 // those, as a later mount covers an earlier one.
 #[cfg(any(test, target_os = "linux"))]
 fn mount_in(mounts: &str, path: &Path) -> Option<MountRecord> {
-    let mut best: Option<(usize, &str, &str, &str, String)> = None;
+    let mut best: Option<(usize, u64, &str, &str, &str, String)> = None;
     for line in mounts.lines() {
         // `id parent major:minor root mount-point options... - type source
         // options`.
@@ -161,7 +166,10 @@ fn mount_in(mounts: &str, path: &Path) -> Option<MountRecord> {
             continue;
         };
         let mut fields = left.split(' ');
-        let (Some(root), Some(point)) = (fields.nth(3), fields.next()) else {
+        let Some(Ok(id)) = fields.next().map(str::parse::<u64>) else {
+            continue;
+        };
+        let (Some(root), Some(point)) = (fields.nth(2), fields.next()) else {
             continue;
         };
         let mut kinds = right.split(' ');
@@ -176,11 +184,12 @@ fn mount_in(mounts: &str, path: &Path) -> Option<MountRecord> {
             .as_ref()
             .is_none_or(|(length, ..)| point.len() >= *length)
         {
-            best = Some((point.len(), kind, root, source, point));
+            best = Some((point.len(), id, kind, root, source, point));
         }
     }
-    let (_, kind, root, source, point) = best?;
+    let (_, id, kind, root, source, point) = best?;
     Some(MountRecord {
+        id,
         point: PathBuf::from(point),
         share: (kind == DOCKER_DESKTOP_VIRTIOFS).then_some(HostShare::DockerDesktop),
         mac: mac_disk(kind, &unescaped(root), &unescaped(source)),
@@ -450,39 +459,73 @@ mod tests {
 
         let places = Places::default();
         let reads = Cell::new(0);
-        let read = |mac: Option<Option<MacDisk>>| {
+        let read = |mount: Option<(u64, Option<MacDisk>)>| {
             let reads = &reads;
             move || {
                 reads.set(reads.get() + 1);
-                mac
+                mount.map(|(id, mac)| MountRecord {
+                    id,
+                    point: PathBuf::from("/"),
+                    share: None,
+                    mac,
+                })
             }
         };
         let staging = Path::new("/staging");
         let other = Path::new("/other");
         let main = Path::new("/config");
 
-        let found = places.place(staging, 44, read(Some(volume("diska"))));
+        let found = places.place(staging, 44, read(Some((119, volume("diska")))));
         assert_eq!(found.disk, DiskId::Mac(MacDisk::Volume("diska".into())));
-        assert_eq!(found.device, 44);
-        let again = places.place(staging, 44, read(Some(volume("elsewhere"))));
+        assert_eq!((found.device, found.mount), (44, Some(119)));
+        let again = places.place(staging, 44, read(Some((7, volume("elsewhere")))));
         assert_eq!(again, found, "from memory");
         assert_eq!(reads.get(), 1);
-        let beside = places.place(other, 44, read(Some(volume("diskb"))));
+        let beside = places.place(other, 44, read(Some((117, volume("diskb")))));
         assert_ne!(beside.disk, found.disk, "two disks on one device");
-        let ordinary = places.place(Path::new("/data"), 7, read(Some(None)));
-        assert_eq!(ordinary, Place::on_device(7));
+        let ordinary = places.place(Path::new("/data"), 7, read(Some((21, None))));
+        assert_eq!(ordinary.disk, DiskId::Device(7));
+        assert_eq!(ordinary.mount, Some(21));
         assert_eq!(reads.get(), 3);
 
         // Another device at a directory seen before is read again.
-        let remounted = places.place(staging, 45, read(Some(None)));
-        assert_eq!(remounted, Place::on_device(45));
+        let remounted = places.place(staging, 45, read(Some((130, None))));
+        assert_eq!(remounted.disk, DiskId::Device(45));
         assert_eq!(reads.get(), 4);
 
         // An unreadable table answers the device and keeps nothing.
         assert_eq!(places.place(main, 49, read(None)), Place::on_device(49));
-        let read_later = places.place(main, 49, read(Some(Some(MacDisk::Main))));
+        let read_later = places.place(main, 49, read(Some((116, Some(MacDisk::Main)))));
         assert_eq!(read_later.disk, DiskId::Mac(MacDisk::Main));
         assert_eq!(reads.get(), 6);
+    }
+
+    // Each path's mount id is the mount it lies on: two binds of one disk
+    // are two mounts, and a path below a bind is on the bind's.
+    #[test]
+    fn a_path_is_on_the_mount_it_lies_under() {
+        let id = |mounts: &str, path: &str| mount_in(mounts, Path::new(path)).map(|mount| mount.id);
+        assert_eq!(id(GRPC_FUSE, "/staging/job"), Some(119));
+        assert_eq!(id(GRPC_FUSE, "/other"), Some(117));
+        assert_eq!(id(VIRTIOFS, "/staging/job"), Some(147));
+        assert_eq!(id(VIRTIOFS, "/other/a"), Some(145));
+        assert_eq!(id(ORDINARY, "/data/job"), Some(21));
+        assert_eq!(id(ORDINARY, "/srv"), Some(20));
+        const TWO_BINDS: &str = "\
+20 1 0:20 / / rw - overlay overlay rw
+40 20 8:1 /media/incomplete /incomplete rw,relatime - ext4 /dev/sda1 rw
+41 20 8:1 /media/complete /complete rw,relatime - ext4 /dev/sda1 rw
+";
+        assert_ne!(
+            id(TWO_BINDS, "/incomplete/job"),
+            id(TWO_BINDS, "/complete/tv")
+        );
+        assert_eq!(
+            id(TWO_BINDS, "/complete/tv"),
+            id(TWO_BINDS, "/complete/movies")
+        );
+        // A line whose id is not a number is passed over.
+        assert_eq!(id("x 1 0:1 / /a rw - ext4 /dev/sda1 rw\n", "/a"), None);
     }
 
     #[test]
