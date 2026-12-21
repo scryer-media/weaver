@@ -36,7 +36,7 @@ pub const LOSS_SECONDS: u32 = 115;
 /// Java I2P and i2pd keep (RatchetTagSet `addTags` trims at the look-ahead;
 /// i2pd `HandleExistingSessionMessage` at index less 800), and that
 /// message's own.
-const SLOTS: usize = 2 * AHEAD + 1;
+pub(super) const SLOTS: usize = 2 * AHEAD + 1;
 
 /// The most heap bytes one window holds: its full span, at the capacity
 /// the queue rounds it up to.

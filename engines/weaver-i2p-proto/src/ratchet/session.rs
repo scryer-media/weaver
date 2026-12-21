@@ -7,7 +7,7 @@
 use super::{
     ChaChaPoly, Error, MAX_TAGS, MAX_WIRE, Materials, Plain, Result, Tag, X25519,
     chain::{
-        AHEAD, Chain, Growth, MIN_AHEAD, Rate, WINDOW_FULL, WINDOW_MIN, WINDOW_WORKING,
+        AHEAD, Chain, Growth, MIN_AHEAD, Rate, SLOTS, WINDOW_FULL, WINDOW_MIN, WINDOW_WORKING,
         WORKING_AHEAD, Window, opening_span, window_bytes,
     },
     hkdf_sha256,
@@ -22,7 +22,7 @@ const MAX_ACKS: usize = 32;
 /// journal and a full acknowledgement queue.
 pub const MAX_HELD: usize = size_of::<Session>()
     + 2 * super::chain::WINDOW_MAX
-    + (MAX_TAGS * 2 + 1).next_power_of_two() * size_of::<TagChange>()
+    + MAX_JOURNAL.next_power_of_two() * size_of::<TagChange>()
     + (MAX_ACKS * 4).next_power_of_two();
 
 /// What a quiet session holds: one window at the quiet look-ahead and a
@@ -65,24 +65,22 @@ pub struct Step {
 pub enum TagChange {
     Add(Tag),
     Remove(Tag),
-    /// The caller missed updates. Clear only this session's index before
-    /// processing the following Add events.
-    Reset,
 }
+
+/// The most changes one `prepare`, `open` or `retire_previous` makes: a
+/// window's every position removed, and a new window's, or a moved
+/// window's, full look-ahead added. The caller drains them after each
+/// call, so the journal never holds more.
+const MAX_JOURNAL: usize = SLOTS + AHEAD;
 
 struct Journal {
     entries: Vec<TagChange>,
-    reset: bool,
 }
 
 impl Journal {
     fn push(&mut self, change: TagChange) {
-        if self.entries.len() == MAX_TAGS * 2 {
-            self.reset = true;
-        }
-        if !self.reset {
-            self.entries.push(change);
-        }
+        debug_assert!(self.entries.len() < MAX_JOURNAL, "journal not drained");
+        self.entries.push(change);
     }
 
     // The capacity the journal holds once `trim` has run and `more`
@@ -92,10 +90,7 @@ impl Journal {
         if self.entries.is_empty() {
             capacity = capacity.min(WORKING_JOURNAL);
         }
-        if self.reset {
-            return capacity;
-        }
-        let len = (self.entries.len() + more).min(MAX_TAGS * 2);
+        let len = (self.entries.len() + more).min(MAX_JOURNAL);
         while capacity < len {
             capacity = (capacity * 2).max(WORKING_JOURNAL);
         }
@@ -193,7 +188,6 @@ impl Session {
             acks: Vec::new(),
             journal: Journal {
                 entries: Vec::new(),
-                reset: false,
             },
             rate: Rate::default(),
         })
@@ -251,19 +245,10 @@ impl Session {
             .chain(self.previous.iter().flat_map(Window::tags))
     }
 
-    /// Apply after prepare, open and retire_previous, including on error.
-    /// A bounded journal prevents a stalled caller accumulating updates.
+    /// Apply after each prepare, open and retire_previous, including on
+    /// error: the journal holds one call's changes, at most
+    /// [`MAX_JOURNAL`].
     pub fn changes(&mut self) -> impl Iterator<Item = TagChange> + '_ {
-        if self.journal.reset {
-            self.journal.reset = false;
-            let entries = &mut self.journal.entries;
-            entries.clear();
-            entries.push(TagChange::Reset);
-            entries.extend(self.recv.tags().map(TagChange::Add));
-            if let Some(old) = &self.previous {
-                entries.extend(old.tags().map(TagChange::Add));
-            }
-        }
         self.journal.entries.drain(..)
     }
 

@@ -1244,7 +1244,6 @@ impl Crypto {
                         entry.remove();
                     }
                 }
-                TagChange::Reset => self.tags.retain(|_, p| *p != owner),
             }
         }
         // Every change is applied, so the index holds only the tags the
@@ -2693,7 +2692,7 @@ mod tests {
     #[test]
     fn connected_peers_one_address_reaches_at_64_mib() {
         let quiet = SESSION_QUIET;
-        assert_eq!(reach(64, usize::MAX, quiet, 60), (1038, Refused::Sessions));
+        assert_eq!(reach(64, usize::MAX, quiet, 60), (1039, Refused::Sessions));
         assert_eq!(reach(64, 0, SESSION_WORKING, 61), (272, Refused::Sessions));
         assert_eq!(reach(64, 0, SESSION_CEILING, 62), (78, Refused::Backing));
     }

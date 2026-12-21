@@ -10,9 +10,10 @@ use payload::Block;
 use std::collections::BTreeSet;
 
 const NOW: u32 = 1_800_000_000;
-// What a quiet session and one at the working rate held at 160 ahead.
-const QUIET_HELD_BEFORE: usize = 4364;
-const WORKING_HELD_BEFORE: usize = 15_628;
+// What a quiet session and one at the working rate held at 160 ahead,
+// less the journal's reset flag a session no longer keeps.
+const QUIET_HELD_BEFORE: usize = 4356;
+const WORKING_HELD_BEFORE: usize = 15_620;
 
 fn ephemeral(mut n: u8) -> Ephemeral {
     Ephemeral::generate(|bytes| {
@@ -253,7 +254,6 @@ fn update(index: &mut BTreeSet<Tag>, session: &mut Session) {
         match event {
             TagChange::Add(t) => assert!(index.insert(t)),
             TagChange::Remove(t) => assert!(index.remove(&t)),
-            TagChange::Reset => index.clear(),
         }
     }
     assert!(index.len() <= MAX_TAGS);
