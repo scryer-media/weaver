@@ -42,7 +42,7 @@ impl LegHeld {
                 let owned = self
                     .sockets
                     .track(socket2::SockRef::from(&socket))
-                    .map_err(|e| DialError::Skipped(e.to_string()))?;
+                    .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
                 dialed.outcome.on_close(move || {
                     let _ = &owned;
                 });
@@ -53,11 +53,11 @@ impl LegHeld {
                     .slots
                     .clone()
                     .try_acquire_owned()
-                    .map_err(|_| DialError::Skipped("leg stream limit reached".into()))?;
+                    .map_err(|_| DialError::Skipped(crate::Skip::LegStreamLimit))?;
                 let stream = self
                     .streams
                     .track(stream, permit)
-                    .map_err(|e| DialError::Skipped(e.to_string()))?;
+                    .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
                 DialedStream::Tunnel(Box::new(stream))
             }
         };
@@ -65,7 +65,7 @@ impl LegHeld {
         let mut outcomes = self.outcomes.lock().expect("leg outcomes");
         self.sockets
             .check()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
         outcomes.retain(|o| o.strong_count() > 0);
         outcomes.push(Arc::downgrade(&dialed.outcome));
         Ok(dialed)
@@ -79,10 +79,10 @@ impl LegHeld {
         let _pending = self
             .streams
             .begin_dial()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
         let dialed = tokio::select! {
             biased;
-            _ = self.streams.cancelled() => return Err(DialError::Skipped("leg revoked".into())),
+            _ = self.streams.cancelled() => return Err(DialError::Skipped(crate::Skip::LegRevoked)),
             result = open => result?,
         };
         self.hold(dialed)
@@ -190,7 +190,7 @@ impl Dialer for Revocable {
         self.held
             .sockets
             .check()
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(crate::Skip::LegRevoked))?;
         Names::scope(self.names(), self.inner.resolve(host)).await
     }
     fn room(&self, purpose: &super::Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
@@ -230,7 +230,7 @@ impl Dialer for Revocable {
     // sending and receiving when the leg is revoked.
     fn bind_local_udp(&self, local: std::net::SocketAddr) -> Option<std::io::Result<LocalUdp>> {
         if self.is_revoked() {
-            return Some(Err(std::io::Error::other("the leg was revoked")));
+            return Some(Err(revoked_io()));
         }
         Some(self.inner.bind_local_udp(local)?.map(|bound| LocalUdp {
             socket: bound.socket,
@@ -240,14 +240,14 @@ impl Dialer for Revocable {
     // Where the leg leaves toward `to`, while it is not revoked.
     fn source_toward(&self, to: std::net::SocketAddr) -> Option<std::io::Result<std::net::IpAddr>> {
         if self.is_revoked() {
-            return Some(Err(std::io::Error::other("the leg was revoked")));
+            return Some(Err(revoked_io()));
         }
         self.inner.source_toward(to)
     }
     // The leg's IPv6 sources, while it is not revoked.
     fn ipv6_sources(&self) -> Option<std::io::Result<crate::egress::Ipv6Sources>> {
         if self.is_revoked() {
-            return Some(Err(std::io::Error::other("the leg was revoked")));
+            return Some(Err(revoked_io()));
         }
         self.inner.ipv6_sources()
     }
@@ -331,11 +331,16 @@ impl crate::i2p::I2pLeg for RevocableI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<crate::i2p::SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
-        self.held.open(self.leg.connect(destination)).await
+    fn capabilities(&self) -> weaver_i2p_proto::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
-        self.held.open(self.leg.connect_hash(hash)).await
+    async fn open(
+        &self,
+        peer: crate::i2p::Peer<'_>,
+        port: u16,
+        caller: crate::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.held.open(self.leg.open(peer, port, caller)).await
     }
     async fn listen(&self) -> Result<Box<dyn super::InboundListener>, TunnelError> {
         if self.held.is_revoked() {
@@ -346,10 +351,67 @@ impl crate::i2p::I2pLeg for RevocableI2p {
             held: Arc::clone(&self.held),
         }))
     }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: crate::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
+        let revoked = || DialError::Skipped(crate::Skip::LegRevoked);
+        if self.held.is_revoked() {
+            return Err(revoked());
+        }
+        let inner = tokio::select! {
+            biased;
+            _ = self.held.streams.cancelled() => return Err(revoked()),
+            bound = self.leg.bind_datagrams(port, takes) => bound?,
+        };
+        Ok(Box::new(RevocableI2pDatagrams {
+            inner,
+            held: Arc::clone(&self.held),
+        }))
+    }
+}
+
+// A port bound through a leg: nothing is sent or taken on it once the leg
+// is revoked.
+struct RevocableI2pDatagrams {
+    inner: Box<dyn crate::i2p::I2pDatagrams>,
+    held: Arc<LegHeld>,
+}
+
+#[async_trait::async_trait]
+impl crate::i2p::I2pDatagrams for RevocableI2pDatagrams {
+    fn port(&self) -> u16 {
+        self.inner.port()
+    }
+    fn send(
+        &self,
+        peer: crate::i2p::Peer<'_>,
+        to_port: u16,
+        sender: weaver_i2p_proto::session::Sender,
+        payload: &[u8],
+    ) -> Result<crate::i2p::DestHash, DialError> {
+        if self.held.is_revoked() {
+            return Err(DialError::Skipped(crate::Skip::LegRevoked));
+        }
+        self.inner.send(peer, to_port, sender, payload)
+    }
+    async fn recv(&self) -> Result<weaver_i2p_proto::session::Received, DialError> {
+        tokio::select! {
+            biased;
+            _ = self.held.streams.cancelled() => Err(DialError::Skipped(crate::Skip::LegRevoked)),
+            received = self.inner.recv() => received,
+        }
+    }
 }
 
 fn revoked_open() -> TunnelError {
-    TunnelError::Engine("the leg was revoked".into())
+    crate::HopFault::Revoked.engine()
+}
+
+// A socket asked of a revoked leg: the cause is the fault, not its words.
+fn revoked_io() -> std::io::Error {
+    std::io::Error::other(crate::HopFault::Revoked)
 }
 
 // A leg's datagrams: nothing binds or resolves through them once the leg is
@@ -672,8 +734,11 @@ mod tests {
     struct Stage(Arc<Recording>);
     #[async_trait::async_trait]
     impl Dialer for Stage {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("carries datagrams only".into()))
+            Err(DialError::Skipped(crate::Skip::DatagramsOnly))
         }
         fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
             Some(Arc::clone(&self.0) as Arc<dyn DatagramTransport>)
@@ -897,14 +962,17 @@ mod tests {
             PortForwarding::None
         }
         async fn bind_datagrams(&self, _: u16) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
-            Err(TunnelError::Engine("no datagrams".into()))
+            Err(crate::HopFault::Above("no datagrams".into()).engine())
         }
     }
     struct Listening(Arc<Taking>);
     #[async_trait::async_trait]
     impl Dialer for Listening {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("takes connections only".into()))
+            Err(DialError::Skipped(crate::Skip::ConnectionsOnly))
         }
         fn inbound(self: Arc<Self>) -> Option<Arc<dyn Inbound>> {
             Some(Arc::clone(&self.0) as Arc<dyn Inbound>)
@@ -937,6 +1005,7 @@ mod tests {
             peer: Some(PEER.into()),
             source: None,
             setup: None,
+            read_mark: None,
         };
         let leg = Arc::new(Revocable::new(Arc::new(Listening(Arc::new(Taking(
             Mutex::new(Some(arriving)),

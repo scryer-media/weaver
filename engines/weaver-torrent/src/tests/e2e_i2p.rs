@@ -9,7 +9,6 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use parking_lot::Mutex;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -19,7 +18,7 @@ use super::embedder_util::{MemoryStorageFactory, TestTorrent};
 use crate::core::net::{ClientShape, HttpClients, HttpTarget};
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::network::{
-    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, I2pEndpoint, I2pHash,
+    BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, DestHash, I2pLeg,
     SocketFactory, StreamListener,
 };
 use crate::peer_protocol::Handshake;
@@ -62,50 +61,58 @@ impl SocketFactory for I2pRoute {
         Box::pin(crate::test_support::udp_at(addr))
     }
 
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
-        Some(Arc::clone(&self.endpoint) as Arc<dyn I2pEndpoint>)
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        Some(Arc::clone(&self.endpoint) as Arc<dyn I2pLeg>)
     }
 }
 
-/// HTTP clients that reach `.i2p` names alone, each at the test's tracker,
-/// and record every host they were asked for.
+/// HTTP clients on a route that exits on I2P, whose leg opens each stream
+/// at the test's tracker and records every host it was asked for.
 struct ToTracker {
-    tracker: SocketAddr,
-    asked: Mutex<Vec<String>>,
+    leg: Option<Arc<crate::i2p::http::tests::Hosted>>,
+}
+
+impl ToTracker {
+    fn at(tracker: SocketAddr) -> Self {
+        Self {
+            leg: Some(Arc::new(crate::i2p::http::tests::Hosted::at(tracker))),
+        }
+    }
+
+    /// The clients of a route with no I2P.
+    fn off_i2p() -> Self {
+        Self { leg: None }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.leg
+            .iter()
+            .flat_map(|leg| leg.asked.lock().clone())
+            .map(|(host, ..)| host)
+            .collect()
+    }
 }
 
 impl HttpClients for ToTracker {
     fn client(
         &self,
-        target: Option<HttpTarget<'_>>,
-        shape: &ClientShape,
+        _: Option<HttpTarget<'_>>,
+        _: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
-        let target = target.expect("a tracker's client is held to its target");
-        self.asked.lock().push(target.host.to_owned());
-        anyhow::ensure!(
-            crate::core::net::is_i2p_name(target.host),
-            "the route reaches I2P names alone"
-        );
-        let builder = shape.apply(
-            reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none()),
-        )?;
-        Ok(weaver_tunnel::test_support::http_client::pinned_client_at(
-            builder,
-            target.host,
-            target.port,
-            self.tracker,
-        )?)
+        anyhow::bail!("the route reaches I2P alone, through its leg")
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+        self.leg.clone().map(|leg| leg as Arc<dyn I2pLeg>)
     }
 }
 
 /// A tracker that answers every announce with `seeder`'s destination hash.
-async fn tracker(seeder: I2pHash) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+async fn tracker(seeder: DestHash) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut body = b"d8:intervali1800e5:peers32:".to_vec();
-    body.extend_from_slice(&seeder.0);
+    body.extend_from_slice(seeder.as_bytes());
     body.push(b'e');
     let task = tokio::spawn(async move {
         while let Ok((conn, _)) = read_announce_query(&listener).await {
@@ -164,7 +171,7 @@ async fn add(
 /// with a plain handshake reads back before the link closes.
 async fn greeted(
     from: &FakeEndpoint,
-    to: I2pHash,
+    to: DestHash,
     info_hash: crate::core::hash_id::Id20,
 ) -> Vec<u8> {
     let (mut read, mut write) = from.connect(to).await.unwrap();
@@ -197,12 +204,7 @@ async fn a_torrent_on_i2p_downloads_over_i2p_alone() {
             connect_tcp: AtomicUsize::new(0),
         })
     };
-    let clients = || {
-        Arc::new(ToTracker {
-            tracker: tracker_addr,
-            asked: Mutex::default(),
-        })
-    };
+    let clients = || Arc::new(ToTracker::at(tracker_addr));
     let (seeder_route, leecher_route) = (route(&seeder_end), route(&leecher_end));
     let (seeder_clients, leecher_clients) = (clients(), clients());
     let (seeder_dir, leecher_dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
@@ -229,7 +231,7 @@ async fn a_torrent_on_i2p_downloads_over_i2p_alone() {
     assert_eq!(leecher_route.connect_tcp.load(Ordering::SeqCst), 0);
     assert_eq!(seeder_route.connect_tcp.load(Ordering::SeqCst), 0);
     for clients in [&seeder_clients, &leecher_clients] {
-        let asked = clients.asked.lock().clone();
+        let asked = clients.asked();
         assert!(!asked.is_empty());
         assert!(asked.iter().all(|host| host == "tracker.i2p"), "{asked:?}");
     }
@@ -278,6 +280,10 @@ struct NoI2p {
 }
 
 impl SocketFactory for NoI2p {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -313,10 +319,7 @@ async fn a_torrent_on_i2p_moved_to_a_route_without_i2p_reaches_nothing() {
     let route = Arc::new(NoI2p {
         connect_tcp: AtomicUsize::new(0),
     });
-    let clients = Arc::new(ToTracker {
-        tracker: (Ipv4Addr::LOCALHOST, 9).into(),
-        asked: Mutex::default(),
-    });
+    let clients = Arc::new(ToTracker::off_i2p());
     let dir = TempDir::new().unwrap();
     let session = Session::new_with_opts(
         dir.path().into(),
@@ -368,18 +371,13 @@ async fn a_torrent_on_i2p_moved_to_a_route_without_i2p_reaches_nothing() {
         rows.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(),
         vec![TRACKER]
     );
+    // The route has no I2P, which is not the wait for a destination.
+    let error = rows[0].last.as_ref().unwrap().result.as_ref().unwrap_err();
     assert_eq!(
-        rows[0]
-            .last
-            .as_ref()
-            .unwrap()
-            .result
-            .as_ref()
-            .unwrap_err()
-            .message,
-        "waiting for an I2P destination to announce"
+        (error.kind, error.message.as_str()),
+        (crate::AnnounceErrorKind::NoI2p, "the route has no I2P")
     );
-    assert!(clients.asked.lock().is_empty());
+    assert!(clients.asked().is_empty());
     let live = handle.live().unwrap();
     assert!(live.peer_states().with_peer(peer.into(), |_| ()).is_none());
     assert_eq!(route.connect_tcp.load(Ordering::SeqCst), 0);
@@ -425,16 +423,11 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         // Each side's tracker names the other side.
         let (tracker_a, task_a) = tracker(hash_b).await;
         let (tracker_b, task_b) = tracker(hash_a).await;
-        let clients = |tracker| {
-            Arc::new(ToTracker {
-                tracker,
-                asked: Mutex::default(),
-            })
-        };
+        let clients = |tracker| Arc::new(ToTracker::at(tracker));
         let (dir_a, dir_b) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let a = session(&dir_a, &route(&end_a), &clients(tracker_a)).await;
         let b = session(&dir_b, &route(&end_b), &clients(tracker_b)).await;
-        let (smaller, larger) = if hash_a.0 < hash_b.0 {
+        let (smaller, larger) = if hash_a < hash_b {
             (&end_a, &end_b)
         } else {
             (&end_b, &end_a)
@@ -483,7 +476,7 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         one_live_link(&live_small).await;
         one_live_link(&live_large).await;
 
-        let held = |live: &crate::torrent_state::TorrentStateLive, other: I2pHash| {
+        let held = |live: &crate::torrent_state::TorrentStateLive, other: DestHash| {
             let handle = live.shared.connector.i2p().unwrap().intern(other).unwrap();
             live.peer_states().with_peer(handle, |p| p.held()).flatten()
         };
@@ -506,4 +499,117 @@ async fn two_sessions_that_dial_each_other_at_once_keep_one_link() {
         task_a.abort();
         task_b.abort();
     }
+}
+
+// An I2P stream is encrypted by I2P, so the connection we make over it
+// opens with the plain BitTorrent handshake under every encryption policy,
+// Require and Prefer included: a peer that reads the first bytes for the
+// protocol string (i2psnark bans a destination whose first bytes are not
+// it) reads it on every link we open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_we_make_over_i2p_opens_with_the_plain_handshake_under_every_policy() {
+    use crate::mse::EncryptionPolicy;
+    let net = FakeI2p::default();
+    let probe = net.endpoint(3);
+    let probe_hash = probe.hash().unwrap();
+    let (tracker_addr, tracker_task) = tracker(probe_hash).await;
+    for (seed, policy) in [
+        (4, EncryptionPolicy::Require),
+        (5, EncryptionPolicy::Prefer),
+        (6, EncryptionPolicy::Allow),
+    ] {
+        let leecher_end = net.endpoint(seed);
+        let route = Arc::new(I2pRoute {
+            endpoint: Arc::clone(&leecher_end),
+            connect_tcp: AtomicUsize::new(0),
+        });
+        let clients = Arc::new(ToTracker::at(tracker_addr));
+        let dir = TempDir::new().unwrap();
+        let leecher = session(&dir, &route, &clients).await;
+        leecher.set_encryption(policy);
+        let torrent = TestTorrent::new("e2e_i2p_plain_first_bytes", 16 * 1024, 1024)
+            .await
+            .unwrap();
+        let fetched = MemoryStorageFactory::default();
+        let _leeching = add(
+            &leecher,
+            &torrent,
+            &fetched,
+            AddTorrentOptions {
+                trackers: Some(vec![TRACKER.to_owned()]),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // A link a session of an earlier policy made may still be queued.
+        let (mut read, _write) = loop {
+            let (halves, from) = probe.accept().await.unwrap();
+            if Some(from) == leecher_end.hash() {
+                break halves;
+            }
+        };
+        let mut first = [0; 20];
+        read.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"\x13BitTorrent protocol", "{policy:?}");
+
+        leecher.stop().await;
+    }
+    tracker_task.abort();
+}
+
+// Each torrent opens its I2P streams under a caller of its own, the same
+// for every open it makes, so the router can share its pending opens
+// between torrents.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_torrent_opens_its_i2p_streams_under_a_caller_of_its_own() {
+    use weaver_tunnel::i2p::session::Caller;
+    let net = FakeI2p::default();
+    let (leecher_end, probe) = (net.endpoint(4), net.endpoint(3));
+    let (tracker_addr, tracker_task) = tracker(probe.hash().unwrap()).await;
+    let route = Arc::new(I2pRoute {
+        endpoint: Arc::clone(&leecher_end),
+        connect_tcp: AtomicUsize::new(0),
+    });
+    let clients = Arc::new(ToTracker::at(tracker_addr));
+    let dir = TempDir::new().unwrap();
+    let leecher = session(&dir, &route, &clients).await;
+    let mut wanted = Vec::new();
+    let mut held = Vec::new();
+    for name in ["e2e_i2p_caller_a", "e2e_i2p_caller_b"] {
+        let torrent = TestTorrent::new(name, 16 * 1024, 1024).await.unwrap();
+        let fetched = MemoryStorageFactory::default();
+        let handle = add(
+            &leecher,
+            &torrent,
+            &fetched,
+            AddTorrentOptions {
+                trackers: Some(vec![TRACKER.to_owned()]),
+                ..Default::default()
+            },
+        )
+        .await;
+        wanted.push(Caller::of_index(handle.id()));
+        held.push((handle, fetched, torrent));
+    }
+    assert_ne!(wanted[0], wanted[1]);
+
+    // Each torrent dials the one peer its tracker names: the probe.
+    let mut links = Vec::new();
+    while !wanted
+        .iter()
+        .all(|caller| leecher_end.callers.lock().contains(caller))
+    {
+        let (halves, _) = probe.accept().await.unwrap();
+        links.push(halves);
+    }
+    let callers = leecher_end.callers.lock().clone();
+    assert!(
+        callers.iter().all(|caller| wanted.contains(caller)),
+        "{callers:?}"
+    );
+    assert!(!callers.contains(&Caller::SHARED));
+
+    leecher.stop().await;
+    tracker_task.abort();
 }

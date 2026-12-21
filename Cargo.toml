@@ -41,6 +41,7 @@ members = [
     "engines/weaver-dnssec",
     "engines/weaver-i2p-proto",
     "engines/weaver-i2p-router",
+    "engines/weaver-i2p-router/tests/interop",
 ]
 exclude = ["fuzz"]
 resolver = "2"

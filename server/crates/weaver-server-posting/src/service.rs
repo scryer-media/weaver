@@ -23,7 +23,7 @@ use weaver_posting::{
     PostCheckpoint, PostJobError, PostProgress, Renames, ServerRefusal, decode_plan, encode_plan,
     par2_names, par3_names, plan_job, plan_renames,
 };
-use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+use weaver_server_base::runtime::hardware_profile::{HardwareProfile, Reservations};
 use weaver_server_base::runtime::system_profile::SystemProfile;
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::StateError;
@@ -70,8 +70,12 @@ impl RunMemory {
         let profile = profile.unwrap_or(HardwareProfile::Balanced);
         Self {
             buffer_bytes: buffer_bytes_for(profile),
-            par2_bytes: usize::try_from(profile.tuning(machine, webrtc).repair_memory_bytes)
-                .unwrap_or(usize::MAX),
+            par2_bytes: usize::try_from(
+                profile
+                    .tuning(machine, Reservations::webrtc(webrtc))
+                    .repair_memory_bytes,
+            )
+            .unwrap_or(usize::MAX),
         }
     }
 }

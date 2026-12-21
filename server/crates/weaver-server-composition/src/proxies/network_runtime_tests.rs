@@ -238,9 +238,9 @@ async fn a_member_edit_lifts_a_pool_legs_block_and_keeps_its_stage() {
     route.weighted.report_external(
         0,
         &old,
-        Some(&DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "trust rejected".into(),
-        ))),
+        Some(&DialError::Fatal(
+            weaver_tunnel::HopFault::Above("trust rejected".into()).engine(),
+        )),
     );
     assert!(matches!(health(&route), LegHealthState::Blocked(_)));
     config.profiles.get_mut(&1).unwrap().revision += 1;
@@ -348,8 +348,8 @@ async fn a_member_removed_from_a_server_pool_is_recalled_alone() {
     assert_eq!(member_ids(&pool), vec![1, 3]);
     assert_eq!(pins[0].stale(), None);
     assert_eq!(
-        pins[1].stale().as_deref(),
-        Some("proxy 2 is no longer a member of pool 7")
+        pins[1].stale(),
+        Some(weaver_tunnel::Skip::NotAMember { proxy: 2, pool: 7 })
     );
     assert_eq!(pins[2].stale(), None);
     runtime.shutdown().await;
@@ -375,7 +375,10 @@ async fn a_member_edited_in_a_server_pool_is_renewed_alone() {
     assert!(Arc::ptr_eq(&first_stage(&route), &stage));
     assert!(!stage.is_revoked());
     assert_eq!(first.stale(), None);
-    assert_eq!(second.stale().as_deref(), Some("proxy 2 changed in pool 7"));
+    assert_eq!(
+        second.stale(),
+        Some(weaver_tunnel::Skip::MemberReplaced { proxy: 2, pool: 7 })
+    );
     runtime.shutdown().await;
 }
 
@@ -499,6 +502,9 @@ async fn unused_session_is_kept_until_live_streams_allow_retirement() {
     struct Busy(std::sync::Arc<std::sync::atomic::AtomicBool>);
     #[async_trait::async_trait]
     impl Dialer for Busy {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
             unreachable!()
         }
@@ -605,7 +611,7 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
     let health = || route.weighted.allocations()[0].health.clone();
     let refused = |proxy| DialError::Hop {
         proxy,
-        source: weaver_tunnel::TunnelError::Engine("refused".into()),
+        source: weaver_tunnel::HopFault::Above("refused".into()).engine(),
     };
     let unreachable = || DialError::Egress(std::io::Error::other("no route to host"));
 
@@ -646,10 +652,13 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
 struct FatalMember;
 #[async_trait::async_trait]
 impl Dialer for FatalMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn prepare(&self) -> Result<(), DialError> {
-        Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "host key changed".into(),
-        )))
+        Err(DialError::Fatal(
+            weaver_tunnel::HopFault::Above("host key changed".into()).engine(),
+        ))
     }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         panic!("a blocked member is never dialed")
@@ -666,6 +675,9 @@ impl Dialer for FatalMember {
 struct UnreachableMember;
 #[async_trait::async_trait]
 impl Dialer for UnreachableMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::Egress(std::io::Error::other("no route to host")))
     }
@@ -766,9 +778,9 @@ async fn a_feed_pool_with_every_member_blocked_fails_its_leg_instead_of_going_di
 
     // The first fetch's last member reports the fatal error, which cools the
     // pool rung; the leg itself waits for its fallback.
-    first[1].report(Some(&DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-        "all pool members are blocked".into(),
-    ))));
+    first[1].report(Some(&DialError::Fatal(
+        weaver_tunnel::HopFault::Above("all pool members are blocked".into()).engine(),
+    )));
     assert_eq!(health(), LegHealthState::Up);
 
     // Every member blocked, the rung cooling or not: one attempt, which fails
@@ -1729,22 +1741,67 @@ fn wireguard_profile(
 // The port the near peer relays to the far one, inside its tunnel.
 const FAR_PORT: u16 = 51820;
 
-// Two peers, the far one reachable only through the near one, which also
-// resolves `far.vpn.test` to it.
-async fn stacked_peers() -> (
+// The keys of a client and of the two stacked peers it reaches.
+struct StackedKeys {
+    client: [u8; 32],
+    near: [u8; 32],
+    far: [u8; 32],
+}
+
+impl StackedKeys {
+    // Keys no other test holds. A WireGuard session claims its key pair for
+    // the whole process, and a probe is lent the tunnel of a session that
+    // holds its pair: a test on keys of its own is never lent another test's
+    // tunnel, which leads to that test's peers.
+    fn own() -> Self {
+        let key = || {
+            let mut key = [0; 32];
+            getrandom::fill(&mut key).expect("random test key");
+            key
+        };
+        Self {
+            client: key(),
+            near: key(),
+            far: key(),
+        }
+    }
+
+    // `profile` signed in with this client key.
+    fn as_client(&self, mut profile: ProxyProfile) -> ProxyProfile {
+        use base64::Engine;
+        profile.secrets.private_key =
+            Some(base64::engine::general_purpose::STANDARD.encode(self.client));
+        profile
+    }
+}
+
+// Two peers on `keys`, the far one reachable only through the near one,
+// which also resolves `far.vpn.test` to it.
+async fn stacked_peers_keyed(
+    keys: &StackedKeys,
+) -> (
     weaver_tunnel::test_support::WireGuardTestPeer,
     weaver_tunnel::test_support::WireGuardTestPeer,
 ) {
+    use base64::Engine;
     use weaver_tunnel::test_support::{
-        TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions, test_key,
+        TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions,
     };
+    let client_public_key: [u8; 32] = base64::engine::general_purpose::STANDARD
+        .decode(weaver_tunnel::public_key_of(&keys.client))
+        .expect("public key")
+        .try_into()
+        .expect("32-byte public key");
     let far = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
-        private_key: test_key(31),
+        private_key: keys.far,
+        client_public_key,
         body: "beyond the second tunnel".into(),
         ..WireGuardTestPeerOptions::default()
     })
     .await;
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: keys.near,
+        client_public_key,
         names: HashMap::from([("far.vpn.test".into(), vec![TEST_PEER_ADDRESS.into()])]),
         udp_forward: Some((FAR_PORT, far.endpoint())),
         body: "the near peer".into(),
@@ -1824,7 +1881,8 @@ async fn fetch_through(stage: &Arc<dyn Dialer>) -> Result<String, DialError> {
 // that session; ending the draft must leave it running for the live route.
 #[tokio::test]
 async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_running() {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let runtime = NetworkRuntime::new(
         Database::open_in_memory().unwrap(),
         tokio::runtime::Handle::current(),
@@ -1835,11 +1893,16 @@ async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_runni
     config.consumers.insert(consumer.key());
     config.profiles.insert(
         1,
-        wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
+        keys.as_client(wireguard_profile(
+            1,
+            &near,
+            "127.0.0.1".into(),
+            near.endpoint().port(),
+        )),
     );
     config.profiles.insert(
         2,
-        wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT),
+        keys.as_client(wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT)),
     );
     config
         .policies
@@ -2098,7 +2161,8 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         ("far.vpn.test".to_string(), 1420, 1280, 1280),
         (TEST_PEER_ADDRESS.to_string(), 1420, 1420, 1360),
     ] {
-        let (near, far) = stacked_peers().await;
+        let keys = StackedKeys::own();
+        let (near, far) = stacked_peers_keyed(&keys).await;
         let runtime = NetworkRuntime::new(
             Database::open_in_memory().unwrap(),
             tokio::runtime::Handle::current(),
@@ -2110,11 +2174,17 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         config.consumers.insert(direct.key());
         config.profiles.insert(
             1,
-            wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
+            keys.as_client(wireguard_profile(
+                1,
+                &near,
+                "127.0.0.1".into(),
+                near.endpoint().port(),
+            )),
         );
-        config
-            .profiles
-            .insert(2, wireguard_profile(2, &far, upper_host.clone(), FAR_PORT));
+        config.profiles.insert(
+            2,
+            keys.as_client(wireguard_profile(2, &far, upper_host.clone(), FAR_PORT)),
+        );
         assert_eq!(config.profiles[&1].mtu, 1280);
         config.profiles.get_mut(&1).unwrap().mtu = lower_mtu;
         config.profiles.get_mut(&2).unwrap().mtu = upper_mtu;
@@ -2506,7 +2576,7 @@ impl TunnelProvider for Recorded {
         _: u16,
     ) -> Result<Box<dyn weaver_tunnel::TunnelStream>, weaver_tunnel::TunnelError> {
         self.record("dial");
-        Err(weaver_tunnel::TunnelError::Engine("nothing answers".into()))
+        Err(weaver_tunnel::HopFault::Above("nothing answers".into()).engine())
     }
     fn describe(&self) -> String {
         self.name.into()

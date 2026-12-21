@@ -74,6 +74,7 @@ async fn route(
     let (listener, mut url) = http_listener().await;
     url.set_scheme("ws").unwrap();
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),

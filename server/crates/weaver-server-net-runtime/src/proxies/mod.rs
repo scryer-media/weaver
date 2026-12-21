@@ -22,6 +22,8 @@ pub use weaver_server_net::proxies::refusal;
 pub use weaver_server_net::proxies::route_health;
 pub mod route_error;
 pub use route_error::RouteError;
+pub mod reload_error;
+pub use reload_error::ReloadError;
 #[cfg(target_os = "android")]
 pub mod android_tls;
 pub mod routed_http;

@@ -148,6 +148,9 @@ pub struct Live {
     pub fetching: Option<weaver_torrent::MetadataFetch>,
     // A magnet's metadata fetch, until it ends.
     pub resolving: Option<Resolving>,
+    // During the metadata hook the fetch can no longer be aborted. Edits
+    // that would change its network wait for its own task to finish.
+    pub(super) adding_done: Option<tokio::sync::watch::Receiver<()>>,
     // The web seeds a magnet holds until its metainfo is in, in the order
     // they were named, as `torrent_pending_web_seeds` holds them: each
     // change is written there first, then here, under the lock that holds
@@ -182,8 +185,9 @@ pub struct Live {
     // Why its restore is held, while it is: a checkpoint the database did
     // not give, tried again at each restore until it does.
     pub restore_held: Option<String>,
-    // Why its stored metainfo or tracker URLs did not decrypt at start: it
-    // is held, neither restored nor fetched, while that stands.
+    // Why its stored metainfo or tracker list cannot be trusted until a
+    // reload (failed decryption or an unconfirmed I2P tracker change).
+    // Neither a fetch nor a session may use it while that stands.
     pub(super) sealed: Option<String>,
     // Not one of the files its pieces are in was there when its store was
     // made: it is in no session, its pieces kept, until a start, a recheck
@@ -408,6 +412,7 @@ impl Live {
             attached: None,
             fetching: None,
             resolving: None,
+            adding_done: None,
             pending_web_seeds: Vec::new(),
             operator_web_seeds: Arc::from([]),
             attaching: None,

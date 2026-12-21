@@ -101,6 +101,9 @@ impl DialResult {
             Err(DialError::Hop { .. }) => Self::Hop,
             Err(DialError::Destination(_)) => Self::Destination,
             Err(DialError::Refused(_)) => Self::Refused,
+            // The far side's failure, or the I2P leg's own.
+            Err(DialError::I2p(fault)) if fault.is_destinations() => Self::Destination,
+            Err(DialError::I2p(_)) => Self::Hop,
             Err(DialError::Timeout { .. }) => Self::Timeout,
             Err(DialError::Fatal(_)) => Self::Fatal,
         }
@@ -201,15 +204,79 @@ pub fn record_session_retirement(kind: TunnelKind) {
 
 pub fn record_resolution(resolver: Resolver, ok: bool) {
     RESOLUTIONS[resolver as usize][usize::from(ok)].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    counted_here(resolver);
 }
 
 pub fn record_cache(resolver: Resolver, outcome: CacheOutcome) {
     CACHE[resolver as usize][outcome as usize].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    counted_here(resolver);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The resolutions and cache answers counted on this thread, by
+    // resolver. A test on a runtime of one thread reads its own lookups
+    // here, whatever other tests count at the same time. A lookup made on a
+    // blocking thread is counted on that thread.
+    static RESOLVED_HERE: std::cell::Cell<[u64; Resolver::ALL.len()]> =
+        const { std::cell::Cell::new([0; Resolver::ALL.len()]) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn counted_here(resolver: Resolver) {
+    RESOLVED_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[resolver as usize] += 1;
+        counted.set(all);
+    });
+}
+
+// The resolutions and cache answers of `resolver` counted on this thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn resolved_here(resolver: Resolver) -> u64 {
+    RESOLVED_HERE.with(|counted| counted.get()[resolver as usize])
 }
 
 // A lookup of routed DNS came to an answer from a server on `wire`.
 pub fn record_dns_wire(wire: WireKind) {
     DNS_WIRES[wire as usize].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    WIRES_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[wire as usize] += 1;
+        counted.set(all);
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The routed DNS answers and judgements counted on this thread, by wire
+    // and by outcome. A test on a runtime of one thread reads its own
+    // lookups' counts here, whatever other tests count at the same time.
+    static WIRES_HERE: std::cell::Cell<[u64; WireKind::ALL.len()]> =
+        const { std::cell::Cell::new([0; WireKind::ALL.len()]) };
+    static JUDGED_HERE: std::cell::Cell<[u64; TrustOutcome::ALL.len()]> =
+        const { std::cell::Cell::new([0; TrustOutcome::ALL.len()]) };
+}
+
+// `dns_snapshot` of the counts made on this thread only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn dns_here() -> DnsMetricsSnapshot {
+    let wires = WIRES_HERE.get();
+    let judged = JUDGED_HERE.get();
+    DnsMetricsSnapshot {
+        wires: WireKind::ALL
+            .into_iter()
+            .map(|wire| (wire, wires[wire as usize]))
+            .collect(),
+        trust: TrustOutcome::ALL
+            .into_iter()
+            .map(|outcome| (outcome, judged[outcome as usize]))
+            .collect(),
+        dnssec_queries: DNSSEC_QUERIES_HERE.get(),
+    }
 }
 
 // How a lookup of routed DNS was judged: an answer taken as sent,
@@ -220,6 +287,12 @@ pub fn record_dns_trust(outcome: TrustOutcome) {
     DNS_TRUST[outcome as usize].fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     TRUST_HERE.with_borrow_mut(|judged| judged.push(outcome));
+    #[cfg(any(test, feature = "test-support"))]
+    JUDGED_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[outcome as usize] += 1;
+        counted.set(all);
+    });
 }
 
 #[cfg(test)]
@@ -238,6 +311,21 @@ static DNSSEC_QUERIES: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_dnssec_queries(sent: u64) {
     DNSSEC_QUERIES.fetch_add(sent, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    DNSSEC_QUERIES_HERE.set(DNSSEC_QUERIES_HERE.get() + sent);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The DNSSEC queries counted on this thread. A test on a runtime of one
+    // thread reads its own lookups' queries here, whatever other tests
+    // count at the same time.
+    static DNSSEC_QUERIES_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn dnssec_queries_here() -> u64 {
+    DNSSEC_QUERIES_HERE.get()
 }
 
 pub fn dnssec_queries() -> u64 {
@@ -380,18 +468,20 @@ mod tests {
     fn every_dial_error_has_its_own_result_label() {
         let io = || std::io::Error::other("x");
         let errors = [
-            DialError::Skipped("x".into()),
+            DialError::Skipped(crate::Skip::NoDestination),
             DialError::AtCapacity(Default::default()),
             DialError::Bind(io()),
             DialError::Egress(io()),
             DialError::Hop {
                 proxy: 1,
-                source: crate::TunnelError::Configuration("x".into()),
+                source: crate::TunnelError::Configuration(crate::ConfigFault::NoDns),
             },
             DialError::Destination(io()),
             DialError::Refused(io()),
-            DialError::Timeout { stage: "x".into() },
-            DialError::Fatal(crate::TunnelError::Configuration("x".into())),
+            DialError::Timeout {
+                stage: crate::pipe::TimedOut::Stage("x".into()),
+            },
+            DialError::Fatal(crate::TunnelError::Configuration(crate::ConfigFault::NoDns)),
         ];
         let mut results: Vec<DialResult> = errors
             .into_iter()

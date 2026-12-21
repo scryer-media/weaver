@@ -575,7 +575,7 @@ impl Carrier for Servers {
         };
         self.dialled.add_permits(1);
         if self.unreached == Some(dial) {
-            return Err(TunnelError::Engine(format!("dial {dial} reaches nothing")));
+            return Err(crate::error::saying(format!("dial {dial} reaches nothing")));
         }
         match self.stalled {
             Some((stalled, Some(wait))) if stalled == dial => tokio::time::sleep(wait).await,
@@ -631,7 +631,7 @@ impl Carrier for Servers {
             return Ok(client);
         }
         let Some((_, config)) = self.tls.iter().find(|(ip, _)| *ip == asked) else {
-            return Err(TunnelError::Engine(format!("nothing listens at {asked}")));
+            return Err(crate::error::saying(format!("nothing listens at {asked}")));
         };
         let (speaks, config) = match &self.switched {
             Some((from, speaks, config)) if dial >= *from => (speaks.clone(), config),

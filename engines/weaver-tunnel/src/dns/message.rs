@@ -3,11 +3,10 @@
 
 // A DNS reply's header, read before or in place of the reply itself. The
 // reply is read by `weaver_dnssec::Reply`.
-use super::INVALID;
 use crate::TunnelError;
 
 fn invalid() -> TunnelError {
-    TunnelError::Engine(INVALID.into())
+    crate::HopFault::DnsInvalid.engine()
 }
 
 // The error code a reply to query `id` carries in place of an answer, when

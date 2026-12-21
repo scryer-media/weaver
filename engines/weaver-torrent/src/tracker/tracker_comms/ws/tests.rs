@@ -78,6 +78,7 @@ async fn websocket_uses_weaver_even_when_the_http_profile_is_qbittorrent() {
     url.set_scheme("ws").unwrap();
     let token = CancellationToken::new();
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -360,6 +361,7 @@ async fn move_tracker(case: Move) {
     let refuse_offer = Arc::new(Mutex::new(None));
     let route = || {
         TrackerProtocols::new(TrackerNet {
+            i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
             timeouts: Default::default(),
             http_clients: crate::test_support::loopback(),
             reachable: reach_all(),
@@ -748,6 +750,7 @@ async fn events(disconnect: bool, stop_early: bool) {
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -898,6 +901,7 @@ async fn an_answer_to_no_waiting_offer_is_dropped_before_its_description_is_read
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -1013,6 +1017,7 @@ async fn repeated_losses(close_frame: bool) {
     ctx.budget = Arc::new(Budget::default());
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -1144,6 +1149,7 @@ async fn a_socket_ended_by_the_last_stop_is_not_a_loss() {
     let endpoint = Arc::new(TestEndpoint(ctx, Default::default()));
     let start = async |hash: u8| {
         let protocols = TrackerProtocols::new(TrackerNet {
+            i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
             timeouts: Default::default(),
             http_clients: crate::test_support::loopback(),
             reachable: reach_all(),
@@ -1667,6 +1673,7 @@ async fn local_reference_tracker_lifecycle() {
     let clients = crate::test_support::loopback();
     let route = || {
         TrackerProtocols::new(TrackerNet {
+            i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
             timeouts: Default::default(),
             http_clients: clients.clone(),
             reachable: reach_all(),

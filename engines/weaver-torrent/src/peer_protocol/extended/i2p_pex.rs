@@ -4,14 +4,15 @@
 use serde_derive::{Deserialize, Serialize};
 
 use crate::buffers::{ByteBuf, ByteBufOwned, ByteBufT};
-use crate::peer_book::I2pHash;
+use crate::peer_book::DestHash;
 
 /// An I2P peer exchange message (libtorrent v2.1.2 src/i2p_pex.cpp): the
-/// destination hashes, 32 bytes each, of the peers the sender added and
-/// dropped since its last message, and a flags byte per added peer, always
-/// 0. Every message we send has all three keys. Of one we read, only
-/// `added` is taken, and only when it is a string; `added.f` and `dropped`
-/// are ignored, as libtorrent ignores them (src/i2p_pex.cpp:231-234).
+/// destination hashes, 32 bytes each, of the peers the sender added since
+/// its last message, and a flags byte per added peer, always 0. Every
+/// message we send has both keys and no `dropped`: libtorrent ignores it
+/// (src/i2p_pex.cpp:231-234), and i2psnark neither writes nor reads it
+/// (ExtensionHandler.java:350, 410). Of one we read, only `added` is taken,
+/// and only when it is a string.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "B: serde::Deserialize<'de>"))]
 pub struct I2pPex<B: ByteBufT> {
@@ -28,25 +29,18 @@ pub struct I2pPex<B: ByteBufT> {
         skip_serializing_if = "Option::is_none"
     )]
     added_f: Option<B>,
-    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
-    dropped: Option<B>,
 }
 
 /// How many bytes name a peer in a message: its destination's hash.
 const ENTRY_LEN: usize = 32;
 
 impl I2pPex<ByteBufOwned> {
-    /// A message adding `added` and dropping `dropped`.
-    pub fn new(
-        added: impl IntoIterator<Item = I2pHash>,
-        dropped: impl IntoIterator<Item = I2pHash>,
-    ) -> Self {
-        let added: Vec<u8> = added.into_iter().flat_map(|h| h.0).collect();
-        let dropped: Vec<u8> = dropped.into_iter().flat_map(|h| h.0).collect();
+    /// A message adding `added`.
+    pub fn new(added: impl IntoIterator<Item = DestHash>) -> Self {
+        let added: Vec<u8> = added.into_iter().flat_map(|h| *h.as_bytes()).collect();
         Self {
             added_f: Some(vec![0; added.len() / ENTRY_LEN].into()),
             added: Some(added.into()),
-            dropped: Some(dropped.into()),
         }
     }
 
@@ -57,7 +51,6 @@ impl I2pPex<ByteBufOwned> {
         I2pPex {
             added: borrow(&self.added),
             added_f: borrow(&self.added_f),
-            dropped: borrow(&self.dropped),
         }
     }
 }
@@ -65,14 +58,14 @@ impl I2pPex<ByteBufOwned> {
 impl<B: ByteBufT> I2pPex<B> {
     /// The peers it adds: its whole entries, a trailing part of one left
     /// out (libtorrent v2.1.2 src/i2p_pex.cpp:242-259).
-    pub fn added(&self) -> impl Iterator<Item = I2pHash> + '_ {
+    pub fn added(&self) -> impl Iterator<Item = DestHash> + '_ {
         self.added
             .as_ref()
             .map_or(&[][..], |b| b.as_ref())
             .as_chunks::<ENTRY_LEN>()
             .0
             .iter()
-            .map(|entry| I2pHash(*entry))
+            .map(|entry| DestHash::new(*entry))
     }
 
     /// The length of its frame: the length prefix, the extended message id,
@@ -89,17 +82,15 @@ impl<B: ByteBufT> I2pPex<B> {
                 .as_ref()
                 .map_or(0, |value| string(key.len()) + string(value.as_ref().len()))
         };
-        6 + 2
-            + entry("added", &self.added)
-            + entry("added.f", &self.added_f)
-            + entry("dropped", &self.dropped)
+        6 + 2 + entry("added", &self.added) + entry("added.f", &self.added_f)
     }
 
-    /// How many peers it adds and drops.
+    /// How many peers it adds.
     #[cfg(test)]
-    pub fn counts(&self) -> (usize, usize) {
-        let entries = |b: &Option<B>| b.as_ref().map_or(0, |b| b.as_ref().len() / ENTRY_LEN);
-        (entries(&self.added), entries(&self.dropped))
+    pub fn count(&self) -> usize {
+        self.added
+            .as_ref()
+            .map_or(0, |b| b.as_ref().len() / ENTRY_LEN)
     }
 }
 
@@ -107,8 +98,8 @@ impl<B: ByteBufT> I2pPex<B> {
 mod tests {
     use super::*;
 
-    fn hash(byte: u8) -> I2pHash {
-        I2pHash([byte; 32])
+    fn hash(byte: u8) -> DestHash {
+        DestHash::new([byte; 32])
     }
 
     fn to_vec(msg: &I2pPex<ByteBufOwned>) -> Vec<u8> {
@@ -117,22 +108,20 @@ mod tests {
         out
     }
 
-    // Its bytes are libtorrent's: the three keys in order, `added.f` a zero
-    // per added peer (src/i2p_pex.cpp:102, 126-128).
+    // Its bytes are libtorrent's less `dropped`: `added`, then `added.f`, a
+    // zero per added peer (src/i2p_pex.cpp:102, 126-128).
     #[test]
-    fn a_message_is_written_as_libtorrent_writes_it() {
-        let msg = I2pPex::new([hash(1), hash(2)], [hash(3)]);
+    fn a_message_is_written_as_libtorrent_writes_it_with_no_dropped_list() {
+        let msg = I2pPex::new([hash(1), hash(2)]);
         let bytes = to_vec(&msg);
         let mut expected = b"d5:added64:".to_vec();
         expected.extend([1; 32]);
         expected.extend([2; 32]);
-        expected.extend(b"7:added.f2:\0\x007:dropped32:");
-        expected.extend([3; 32]);
-        expected.extend(b"e");
+        expected.extend(b"7:added.f2:\0\0e");
         assert_eq!(bytes, expected);
 
-        let empty = I2pPex::new([], []);
-        assert_eq!(to_vec(&empty), b"d5:added0:7:added.f0:7:dropped0:e");
+        let empty = I2pPex::new([]);
+        assert_eq!(to_vec(&empty), b"d5:added0:7:added.f0:e");
     }
 
     // A message's frame is as long as its frame says, whatever the peers it
@@ -144,25 +133,16 @@ mod tests {
             i2p_pex: Some(9),
             ..Default::default()
         };
-        for (added, dropped) in [
-            (0, 0),
-            (1, 0),
-            (0, 1),
-            (3, 4),
-            (50, 0),
-            (50, 400),
-            (50, 2000),
-        ] {
+        for added in [0, 1, 3, 9, 10, 50, 400] {
             let msg = I2pPex::new(
-                (0..added).map(|n: u32| I2pHash(n.to_be_bytes().repeat(8).try_into().unwrap())),
-                (0..dropped)
-                    .map(|n: u32| I2pHash((!n).to_be_bytes().repeat(8).try_into().unwrap())),
+                (0..added)
+                    .map(|n: u32| DestHash::new(n.to_be_bytes().repeat(8).try_into().unwrap())),
             );
             let mut out = vec![0; msg.frame_len() + 16];
             let len = Message::Extended(ExtendedMessage::I2pPex(msg.as_borrowed()))
                 .serialize(&mut out, &ids)
                 .unwrap();
-            assert_eq!(len, msg.frame_len(), "{added} added, {dropped} dropped");
+            assert_eq!(len, msg.frame_len(), "{added} added");
         }
     }
 

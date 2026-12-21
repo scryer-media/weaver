@@ -254,23 +254,47 @@ impl PeerHandler {
     pub(super) async fn task_peer_chunk_requester(&self) -> crate::Result<()> {
         tokio::select! {
             r = self.request_chunks() => r,
-            r = self.time_out_requests() => r,
             r = self.fetch_layers() => r,
             r = self.time_out_idle() => r,
         }
     }
 
-    /// Returns, ending the connection with no fault of the peer's, once it
-    /// is idle long enough (LivePeerState::timed_out), looked at each second
-    /// from the peer's first message on (libtorrent
-    /// `peer_connection::second_tick`). Connections run short within five of
-    /// the torrent's limit or the session's.
+    /// The connection's second tick (libtorrent
+    /// `peer_connection::second_tick`), from its start:
+    /// - a read or a write that waits past the connection's read and write
+    ///   timeout ends it with [`Error::Timeout`] and the step its timeout
+    ///   had ([`IoStep::Reading`](crate::IoStep::Reading), ...);
+    ///
+    /// and from the peer's first message on:
+    /// - the connection ends, with no fault of the peer's, once it is idle
+    ///   long enough (LivePeerState::timed_out). Connections run short
+    ///   within five of the torrent's limit or the session's;
+    /// - the peer is snubbed when it goes its request timeout
+    ///   (LivePeerState::request_deadline) without delivering a block, and
+    ///   again every [`SNUB_INTERVAL`] while its requests stay overdue.
+    ///
+    /// Each deadline is looked at on the tick after it, so it is met up to a
+    /// second late, and no timer is set for a read, a write or a request.
     pub(super) async fn time_out_idle(&self) -> crate::Result<()> {
-        self.wait_for_bitfield().await;
+        crate::peer_connection::timer_set();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut known = false;
+        let mut next_snub: Option<tokio::time::Instant> = None;
         loop {
             tick.tick().await;
+            let now = tokio::time::Instant::now();
+            if let Some(what) = self.reads.overdue(now).or_else(|| self.writes.overdue(now)) {
+                return Err(Error::Timeout(what.step()));
+            }
+            if !known {
+                known = self
+                    .live(|live| !live.bitfield.is_empty())
+                    .unwrap_or_default();
+                if !known {
+                    continue;
+                }
+            }
             let upload_only = self.state.is_finished_and_no_active_streams();
             let full = self.state.peer_semaphore.available_permits() <= 5
                 || self
@@ -279,7 +303,6 @@ impl PeerHandler {
                     .session
                     .upgrade()
                     .is_some_and(|session| session.connection_slots.free() <= 5);
-            let now = tokio::time::Instant::now();
             if self.state.super_seeding() {
                 self.state
                     .peers
@@ -287,43 +310,23 @@ impl PeerHandler {
                         self.state.super_seeding()
                     });
             }
-            let Some(timed_out) = self.live(|live| live.timed_out(now, upload_only, full)) else {
+            let Some((timed_out, deadline)) = self.live(|live| {
+                (
+                    live.timed_out(now, upload_only, full),
+                    live.request_deadline(),
+                )
+            }) else {
                 return Ok(());
             };
             if let Some(why) = timed_out {
                 debug!(?why, "idle, disconnecting peer");
                 return Ok(());
             }
-        }
-    }
-
-    /// Snubs this peer when it goes its request timeout
-    /// (LivePeerState::request_deadline) without delivering a block, and
-    /// again every [`SNUB_INTERVAL`] while its requests stay overdue.
-    pub(super) async fn time_out_requests(&self) -> crate::Result<()> {
-        self.wait_for_bitfield().await;
-        let mut next_snub = None;
-        loop {
-            let Some(notify) = self.request_slots_changed() else {
-                return Ok(());
-            };
-            let changed = notify.notified();
-            let Some(deadline) = self.live(|live| live.request_deadline()) else {
-                return Ok(());
-            };
-            let Some(deadline) = deadline else {
-                changed.await;
-                continue;
-            };
-            let deadline = next_snub.map_or(deadline, |at: tokio::time::Instant| deadline.max(at));
-            tokio::select! {
-                // A block that arrived moved the deadline.
-                biased;
-                _ = changed => {}
-                _ = tokio::time::sleep_until(deadline) => {
-                    self.on_requests_timed_out()?;
-                    next_snub = Some(tokio::time::Instant::now() + SNUB_INTERVAL);
-                }
+            if let Some(deadline) = deadline
+                && now >= next_snub.map_or(deadline, |at| deadline.max(at))
+            {
+                self.on_requests_timed_out()?;
+                next_snub = Some(now + SNUB_INTERVAL);
             }
         }
     }

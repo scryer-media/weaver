@@ -122,8 +122,7 @@ pub struct RoutingStatus {
 pub enum I2pMode {
     /// A router the operator runs, at the proxy's host and port.
     External,
-    /// Weaver's own router, with no host or port. Refused with
-    /// I2P_BUILTIN_UNAVAILABLE until Weaver has one.
+    /// Weaver's own router. Leave the host empty and set port to zero.
     BuiltIn,
 }
 impl From<I2pMode> for proxies::I2pMode {
@@ -296,9 +295,8 @@ pub struct ProxyProfileInput {
     /// ones; a new proxy starts with the defaults.
     #[graphql(name = "i2p")]
     pub i2p: Option<I2pTunnelsInput>,
-    /// I2P only: which router the proxy uses. Omitted keeps the saved mode;
-    /// a new proxy is EXTERNAL. BUILT_IN is refused with
-    /// I2P_BUILTIN_UNAVAILABLE.
+    /// Which router the I2P proxy uses. Omit to keep the saved mode.
+    /// A new proxy defaults to EXTERNAL.
     #[graphql(name = "i2pMode")]
     pub i2p_mode: Option<I2pMode>,
     pub username: MaybeUndefined<String>,
@@ -501,7 +499,7 @@ pub(crate) async fn reload_routes(handle: &SchedulerHandle) -> Result<()> {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
     }
     Ok(())
 }
@@ -527,10 +525,15 @@ fn refresh_profile<'a>(
     })
 }
 
+mod i2p;
+
+#[derive(Default, async_graphql::MergedObject)]
+pub(crate) struct ProxiesQuery(ProfilesQuery, i2p::I2pQuery);
+
 #[derive(Default)]
-pub(crate) struct ProxiesQuery;
+struct ProfilesQuery;
 #[Object]
-impl ProxiesQuery {
+impl ProfilesQuery {
     #[graphql(guard = "AdminGuard")]
     async fn proxy_profiles(&self, ctx: &Context<'_>) -> Result<Vec<ProxyProfileGql>> {
         let db = ctx.data::<Database>()?.clone();
@@ -554,10 +557,13 @@ pub struct ProxyTestResult {
     pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
 }
 
+#[derive(Default, async_graphql::MergedObject)]
+pub(crate) struct ProxiesMutation(ProfilesMutation, i2p::I2pMutation);
+
 #[derive(Default)]
-pub(crate) struct ProxiesMutation;
+struct ProfilesMutation;
 #[Object]
-impl ProxiesMutation {
+impl ProfilesMutation {
     #[graphql(guard = "AdminGuard")]
     async fn save_proxy_profile(
         &self,

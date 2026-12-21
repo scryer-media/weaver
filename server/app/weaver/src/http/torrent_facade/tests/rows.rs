@@ -93,6 +93,7 @@ fn tracker(index: usize) -> TorrentTracker {
         next_announce_ms: None,
         min_announce_ms: None,
         message: index.is_multiple_of(2).then(|| "slow down".to_owned()),
+        i2p_cause: None,
         seeders: Some(index as u32 % 40),
         leechers: Some(index as u32 % 7),
         downloaded: None,

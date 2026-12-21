@@ -29,7 +29,7 @@ use tracing::warn;
 
 use crate::{
     mse::Encryption,
-    peer_book::{BookEntry, Endpoint, I2pHash, PeerBook},
+    peer_book::{BookEntry, DestHash, Endpoint, PeerBook},
     peer_connection::{DEFAULT_HANDSHAKE_TIMEOUT, WriterRequest},
     peer_protocol::{
         Message,
@@ -181,6 +181,12 @@ pub(crate) struct PeerStates {
     // (`torrent::second_tick`). Taken while an entry of `states` is held,
     // never the other way.
     live: Mutex<IndexSet<PeerHandle>>,
+    // The live peers an I2P PEX message names ([`Self::i2p_pex_listed`]),
+    // in the order they came to be named: kept as each goes live, names
+    // its listen port, or leaves, so a connection's first message reads
+    // the peers it sends and no other. Taken while an entry of `states` is
+    // held, never the other way.
+    i2p_listed: Mutex<IndexSet<PeerHandle>>,
     // The connection that holds each peer id a handshake sent, so one
     // client reached at two addresses keeps one connection (libtorrent
     // `allow_multiple_connections_per_pid` off): claimed at the handshake
@@ -633,7 +639,7 @@ impl ResumePeers {
         }
         let room = RESUME_PEERS.saturating_sub(saved.len());
         kept.truncate(room);
-        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut rand::rng());
+        rand::seq::SliceRandom::shuffle(never.as_mut_slice(), &mut crate::random::system());
         let left = room - kept.len();
         kept.extend(never.into_iter().take(left));
         picks.extend(kept.iter().map(|(addr, _)| *addr));
@@ -739,7 +745,7 @@ enum SecondLinks {
     Refused,
     // On I2P, settled as [`second_i2p_link`] says, with our destination's
     // hash now, None while we have none.
-    Settled(Option<I2pHash>),
+    Settled(Option<DestHash>),
     // No redial and no replacement by address. Peer ids settle duplicates.
     DataChannel { ours: bool },
 }
@@ -758,8 +764,8 @@ pub(crate) fn i2p_dial_settles() -> std::time::Duration {
 /// the peer's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct I2pEnds {
-    pub ours: I2pHash,
-    pub theirs: I2pHash,
+    pub ours: DestHash,
+    pub theirs: DestHash,
 }
 
 /// How a second link to an I2P peer settles against the link `held` the
@@ -805,7 +811,7 @@ pub(crate) fn second_i2p_link(
         return SecondLink::Refused;
     }
     match ends {
-        Some(ends) if held_ours && settling && ends.ours.0 < ends.theirs.0 => SecondLink::Refused,
+        Some(ends) if held_ours && settling && ends.ours < ends.theirs => SecondLink::Refused,
         _ => SecondLink::Replaces,
     }
 }
@@ -887,6 +893,7 @@ impl PeerStates {
             smart_ban: Mutex::new(list.smart_ban),
             index: Mutex::new(PeerIndex::new(basis)),
             live: Default::default(),
+            i2p_listed: Default::default(),
             peer_ids: Default::default(),
             pex_version: AtomicU64::new(0),
             pex_moved: Notify::new(),
@@ -1179,8 +1186,14 @@ impl PeerStates {
                 if !peer.holds(connection) {
                     return false;
                 }
-                peer.get_live_mut()
-                    .is_some_and(LivePeerState::told_listen_port)
+                let Some(live) = peer.get_live_mut() else {
+                    return false;
+                };
+                let news = live.told_listen_port();
+                if news && live.connection_kind == ConnectionKind::I2p {
+                    self.i2p_listed.lock().insert(handle);
+                }
+                news
             })
             .unwrap_or(false);
         if news {
@@ -1662,7 +1675,7 @@ impl PeerStates {
         tx: PeerTx,
         kind: ConnectionKind,
         our_port: u16,
-        our_i2p: Option<I2pHash>,
+        our_i2p: Option<DestHash>,
     ) -> Result<Attached, IncomingRefused> {
         self.take_incoming(
             addr,
@@ -1832,7 +1845,7 @@ impl PeerStates {
     }
 
     // The hash of the I2P destination at `handle`, from the book.
-    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<I2pHash> {
+    pub(crate) fn i2p_hash_of(&self, handle: PeerHandle) -> Option<DestHash> {
         let Endpoint::I2p(hash) = self.book.as_ref()?.endpoint(handle)?;
         Some(hash)
     }
@@ -1999,7 +2012,7 @@ impl PeerStates {
             && match our_port.cmp(&port_of(other)) {
                 std::cmp::Ordering::Less => false,
                 std::cmp::Ordering::Greater => true,
-                std::cmp::Ordering::Equal => rand::random(),
+                std::cmp::Ordering::Equal => crate::random::draw(),
             };
         if keep {
             self.with_peer(other, Peer::disconnect);
@@ -2580,25 +2593,48 @@ impl PeerStates {
         self.pex_moved.notify_waiters();
     }
 
-    /// The I2P peers an I2P PEX message names, each by its destination's
-    /// hash (libtorrent v2.1.2 src/i2p_pex.cpp:40-52, `include_peer`): every
-    /// peer connected over I2P past its handshake on a link we made, or
-    /// that named its listen port on its own link. A peer another source
-    /// named does not count by that alone. In the order the live peers
-    /// stand.
-    pub(crate) fn i2p_pex_listed(&self) -> Vec<I2pHash> {
+    /// The I2P peers an I2P PEX message names, at most `most` of them,
+    /// each by its destination's hash (libtorrent v2.1.2
+    /// src/i2p_pex.cpp:40-52, `include_peer`): every peer connected over
+    /// I2P past its handshake on a link we made, or that named its listen
+    /// port on its own link. A peer another source named does not count by
+    /// that alone. In the order they came to be named; the walk reads
+    /// those it returns, not the other live peers.
+    pub(crate) fn i2p_pex_listed(&self, most: usize) -> Vec<DestHash> {
         let Some(book) = &self.book else {
             return Vec::new();
         };
         let mut listed = Vec::new();
-        self.for_each_live(|handle, _, live| {
-            if live.connection_kind == ConnectionKind::I2p
-                && live.i2p_pex_lists()
-                && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
-            {
-                listed.push(hash);
+        let mut seen = HashSet::new();
+        let mut at: usize = 0;
+        while listed.len() < most {
+            // Read off in runs, so no entry of `states` is taken while the
+            // set is held.
+            let run: Vec<PeerHandle> = {
+                let set = self.i2p_listed.lock();
+                let end = set.len().min(at.saturating_add(most - listed.len()));
+                (at..end)
+                    .filter_map(|i| set.get_index(i).copied())
+                    .collect()
+            };
+            if run.is_empty() {
+                break;
             }
-        });
+            at += run.len();
+            for handle in run {
+                let lists = self.states.get(&handle).is_some_and(|e| {
+                    e.value().get_live().is_some_and(|live| {
+                        live.connection_kind == ConnectionKind::I2p && live.i2p_pex_lists()
+                    })
+                });
+                if lists
+                    && let Some(Endpoint::I2p(hash)) = book.endpoint(handle)
+                    && seen.insert(hash)
+                {
+                    listed.push(hash);
+                }
+            }
+        }
         listed
     }
 
@@ -2651,6 +2687,9 @@ impl PeerStates {
         }
         if let PeerState::Live(live) = state {
             self.live.lock().insert(addr);
+            if live.connection_kind == ConnectionKind::I2p && live.i2p_pex_lists() {
+                self.i2p_listed.lock().insert(addr);
+            }
             self.pex_changed();
             self.availability.add(&live.bitfield);
             self.went_live.notify_one();
@@ -2677,6 +2716,7 @@ impl PeerStates {
         }
         if let PeerState::Live(live) = state {
             self.live.lock().swap_remove(&addr);
+            self.i2p_listed.lock().swap_remove(&addr);
             self.pex_changed();
             self.availability.remove(&live.bitfield);
             let mut ids = self.peer_ids.lock();

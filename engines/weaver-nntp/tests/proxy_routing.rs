@@ -37,7 +37,7 @@ impl TunnelProvider for LoopbackProxy {
     ) -> Result<Box<dyn TunnelStream>, weaver_tunnel::TunnelError> {
         let mut stream = weaver_tunnel::test_support::loopback::connect(self.at)
             .await
-            .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
         self.proxy.negotiate(&mut stream, host, port).await?;
         Ok(Box::new(stream))
     }
@@ -49,6 +49,9 @@ impl TunnelProvider for LoopbackProxy {
 struct BridgeDialer(Arc<weaver_tunnel::bridge::Bridge>);
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for BridgeDialer {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,
@@ -65,6 +68,7 @@ impl weaver_tunnel::pipe::Dialer for BridgeDialer {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {

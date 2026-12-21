@@ -176,6 +176,10 @@ impl SocketFactory for Route {
             }) as Arc<dyn DatagramSocket>)
         })
     }
+
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
 }
 
 impl Socket {

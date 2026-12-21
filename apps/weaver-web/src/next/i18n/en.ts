@@ -1248,6 +1248,61 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "External",
   "next.proxies.i2pModeBuiltIn": "Built-in",
+  "next.i2p.shared": "Shared I2P router",
+  "next.i2p.list": "I2P starter list",
+  "next.i2p.outboundOnly": "Outbound only",
+  "next.i2p.issue.unknownSource": "Source no longer accepted",
+  "next.i2p.issue.routeDown": "Route unavailable",
+  "next.i2p.issue.name": "Name lookup failed",
+  "next.i2p.issue.noSuchName": "Name does not exist",
+  "next.i2p.issue.noAddress": "Name has no address",
+  "next.i2p.issue.lookupTimedOut": "Name lookup timed out",
+  "next.i2p.issue.notValidated": "Name failed DNSSEC validation",
+  "next.i2p.issue.addressRefused": "Address refused",
+  "next.i2p.issue.addressFamily": "No address on an enabled IP family",
+  "next.i2p.issue.connect": "Could not connect",
+  "next.i2p.issue.certificate": "TLS certificate refused",
+  "next.i2p.issue.status": "Unexpected HTTP status",
+  "next.i2p.issue.redirected": "Redirect refused",
+  "next.i2p.issue.tooLarge": "File exceeds 512 KiB",
+  "next.i2p.issue.read": "Could not read file",
+  "next.i2p.issue.expired": "SU3 file expired",
+  "next.i2p.issue.stale": "Router records out of date",
+  "next.i2p.issue.wrongSigner": "SU3 signer not trusted",
+  "next.i2p.issue.invalidEnvelope": "Invalid SU3 file or signature",
+  "next.i2p.issue.invalidArchive": "Invalid reseed archive",
+  "next.i2p.issue.limit": "Archive exceeds size or record limit",
+  "next.i2p.issue.empty": "No usable router records",
+  "next.i2p.issue.duplicate": "No new router records",
+  "next.i2p.proposedList": "Use the built-in starter list",
+  "next.i2p.editSources": "Edit HTTPS sources or use a local SU3 file",
+  "next.i2p.httpsLines": "HTTPS sources, one URL per line",
+  "next.i2p.dnsHelp":
+    "For HTTPS sources, save the same DNS profile on the proxy and router.",
+  "next.i2p.signers": "Trusted signers",
+  "next.i2p.names": "Local I2P names",
+  "next.i2p.nameAdd": "Added",
+  "next.i2p.nameUpdate": "Updated",
+  "next.i2p.nameSame": "Unchanged",
+  "next.i2p.nameKeptEdited": "Kept as edited",
+  "next.i2p.nameKeptRemoved": "Kept removed",
+  "next.i2p.trust":
+    "I verified this file independently. Replace all sources and signers and update the listed names.",
+  "next.i2p.invalid": "Choose a valid UTF-8 JSON list up to 1 MiB.",
+  "next.i2p.revoke": "Remove all sources and signers",
+  "next.i2p.routers": "Known routers",
+  "next.i2p.sockets": "Saved socket limit",
+  "next.i2p.addresses": "I2P addresses",
+  "next.i2p.reachability": "Reachability",
+  "next.i2p.published": "Published",
+  "next.i2p.firewalled": "Firewalled",
+  "next.i2p.endpoint": "Public IP and port",
+  "next.i2p.rebind": "Bind to the current route again",
+  "next.i2p.relay": "Relaying",
+  "next.i2p.drain": "Shutdown grace period",
+  "next.i2p.clearRouters": "Clear known routers",
+  "next.i2p.clearHistory": "Clear router history",
+  "next.i2p.resetIdentity": "Reset identity and port",
   "next.proxies.i2pTunnels": "I2P tunnels",
   "next.proxies.i2pInboundQuantity": "Inbound tunnels",
   "next.proxies.i2pOutboundQuantity": "Outbound tunnels",
@@ -2222,8 +2277,39 @@ export const nextEn: LocaleDictionary = {
     "Only a torrent route can use an I2P proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "A route that uses I2P can use only I2P proxies, with no direct path.",
+  "next.i2p.conflict.changeInProgress":
+    "Another I2P router change is still applying. Try again when it finishes.",
+  "next.i2p.conflict.stopping":
+    "The I2P router is shutting down. Try again after Weaver restarts.",
+  "next.i2p.route.noPath":
+    "No saved route ends in an enabled built-in I2P proxy.",
+  "next.i2p.route.pathsDiffer":
+    "Every built-in I2P proxy must be reached by the same path.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Finding the public endpoint needs a direct path on an enabled egress.",
+  "next.i2p.route.listenPortDiffers":
+    "On a direct path, the listen port must be the public endpoint's port.",
+  "next.i2p.route.endpointNotPublic":
+    "The public endpoint must be a public address with an unprivileged port.",
+  "next.i2p.route.pathDisabled":
+    "The built-in I2P path's egress or a proxy on it is turned off or gone.",
+  "next.i2p.route.exitUnfit":
+    "The built-in I2P path's last proxy cannot carry the public endpoint.",
+  "next.i2p.route.dnsProfileUnfit":
+    "The I2P router's DNS profile cannot find the proxies' addresses.",
+  "next.i2p.route.endpointMissing":
+    "A published relay needs a public endpoint.",
+  "next.i2p.route.endpointStale":
+    "The public endpoint was saved for another path.",
+  "next.i2p.route.familyDiffers":
+    "The public endpoint's address family is not the relay's.",
+  "next.i2p.route.firewalled": "A firewalled router cannot publish a relay.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "This Weaver has no built-in I2P router.",
+    "The built-in I2P router is unavailable on this route.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "All built-in I2P proxies must use the same egress, proxy chain and DNS profile for bootstrap.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Choose a DNS profile for the I2P router before accepting HTTPS sources.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "An I2P proxy takes no credentials.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2307,6 +2393,8 @@ export const nextEn: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Only a torrent route can run a torrent test.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrents are off.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Speed tests reach the clearnet, and this route reaches only I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Leave at least one leg up.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} has used its download quota.",
@@ -2797,6 +2885,41 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Disabled",
   "next.torrent.tracker.TRACKER_ERROR": "Tracker error",
   "next.torrent.tracker.UNREACHABLE": "Unreachable",
+  "next.torrent.tracker.UNSUPPORTED": "Not supported",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker not reached on I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Tracker's I2P lease set not usable",
+  "next.torrent.trackerI2pCause.noTunnels": "No I2P tunnels",
+  "next.torrent.trackerI2pCause.nameUnknown": "Unknown I2P name",
+  "next.torrent.trackerI2pCause.nameInvalid": "Not an I2P name",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P session starting",
+  "next.torrent.trackerI2pCause.noSession": "No I2P session",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P router not running",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P router failed to start",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P router has no bootstrap sources",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P router bootstrap sources invalid",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P router bootstrap failed",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P router identity unreadable",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P router has no transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P router storage unavailable",
+  "next.torrent.trackerI2pCause.routerFull": "I2P router at capacity",
+  "next.torrent.trackerI2pCause.namesFull": "I2P name table full",
+  "next.torrent.trackerI2pCause.portInUse": "I2P datagram port in use",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P session settings not accepted",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Random source failed",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP not supported on this I2P route",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS not supported on I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P datagram too large",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM bridge unreachable",
+  "next.torrent.trackerI2pCause.samError": "SAM bridge error",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Added",
   "next.torrent.addTrackers": "Add trackers",
@@ -3116,7 +3239,7 @@ export const nextEn: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "The I2P router's SAM bridge refused or ended the session.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "This Weaver has no built-in I2P router.",
+    "The built-in I2P router is unavailable on this route.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "The proxy is disabled or could not be set up.",
   "next.proxyFault.STREAM_FAILED":
@@ -3423,6 +3546,8 @@ export const nextEn: LocaleDictionary = {
     "Choose between 1 and {{max}} different servers.",
   "next.posting.refusal.POSTING_DISABLED":
     "Posting is off. Turn it on in Settings.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "UDP trackers on I2P need the built-in I2P router on the route this torrent seeds on.",
 
   // Posting
   "next.nav.upload": "Uploads",
@@ -3478,6 +3603,7 @@ export const nextEn: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Piece size",
   "next.posting.torrent.pieces": "Pieces",
   "next.posting.torrent.private": "Private",
+  "next.posting.torrent.i2p": "I2P torrent",
   "next.posting.torrent.trackers": "Trackers",
   "next.posting.torrent.webSeeds": "Web seeds",
   "next.posting.torrent.notUrl":

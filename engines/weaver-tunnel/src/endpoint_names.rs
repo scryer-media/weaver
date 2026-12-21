@@ -21,11 +21,16 @@ impl crate::endpoint::EndpointResolver for EndpointNames {
     async fn resolve(&self, host: &str) -> io::Result<Vec<IpAddr>> {
         match Names::scope(Some(of_endpoint(&self.1)), self.0.resolve(host)).await {
             Ok(Resolution::Addresses(addresses)) => Ok(addresses),
-            Ok(Resolution::Unresolved) => Err(io::Error::other(format!(
-                "{host}: {} hands names on and resolves none",
-                self.0.describe()
-            ))),
-            Err(error) => Err(io::Error::other(format!("{host}: {error}"))),
+            Ok(Resolution::Unresolved) => {
+                Err(io::Error::other(crate::HopFault::EndpointHandedOn {
+                    host: host.to_owned(),
+                    hop: self.0.describe(),
+                }))
+            }
+            Err(error) => Err(io::Error::other(crate::HopFault::EndpointName {
+                host: host.to_owned(),
+                source: Box::new(error),
+            })),
         }
     }
 }

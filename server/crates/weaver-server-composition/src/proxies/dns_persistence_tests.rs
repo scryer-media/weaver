@@ -4,6 +4,7 @@
 use super::*;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{ListedServer, ListedWire, ProxySecrets, RouteLeg, RoutingPolicy};
+use crate::settings::repository::SettingsRepositoryQueries;
 
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
@@ -381,6 +382,85 @@ fn proxy_name_on(db: &Database, list: u32) -> DnsProfile {
         true,
     )
     .unwrap()
+}
+
+#[cfg(target_pointer_width = "64")]
+#[tokio::test]
+async fn built_in_dns_selection_is_atomic_and_unambiguous() {
+    use weaver_server_db::persistence::{
+        encryption::EncryptionKey,
+        i2p::{Settings, SqlRouterStore},
+    };
+
+    let mut db = Database::open_in_memory().unwrap();
+    let key = EncryptionKey::generate();
+    db.set_encryption_key(key.clone());
+    let store = SqlRouterStore::new(db.datastore(), &key).unwrap();
+    let list = plain_list(&db, "Listed", &["192.0.2.53:53"]);
+    let first = proxy_name_on(&db, list.id);
+    let second = db
+        .save_dns_profile(
+            DnsProfile {
+                name: "Other".into(),
+                id: 0,
+                ..first.clone()
+            },
+            true,
+        )
+        .unwrap();
+    socks(&db);
+    let mut profile = db.list_proxy_profiles().unwrap().remove(0);
+    profile.kind = ProxyKind::I2p;
+    profile.i2p_mode = crate::proxies::I2pMode::BuiltIn;
+    profile.host.clear();
+    profile.port = 0;
+    profile.revision += 1;
+    profile.dns_profile_id = first.id;
+    db.save_proxy_profile(&profile).unwrap();
+    assert_eq!(store.settings().await.unwrap().dns_profile_id, None);
+    store
+        .save_settings(&Settings {
+            dns_profile_id: Some(i64::from(first.id)),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    profile.dns_profile_id = second.id;
+    db.save_proxy_profile(&profile).unwrap();
+    assert_eq!(
+        store.settings().await.unwrap().dns_profile_id,
+        Some(i64::from(second.id))
+    );
+    let mut other = profile.clone();
+    other.id += 1;
+    other.dns_profile_id = first.id;
+    assert_eq!(
+        refused(db.save_proxy_profile(&other)),
+        "I2P_BUILTIN_PATH_CONFLICT"
+    );
+    profile.dns_profile_id = 0;
+    assert_eq!(
+        refused(db.save_proxy_profile(&profile)),
+        "I2P_BUILTIN_PATH_CONFLICT"
+    );
+    let saved = db.list_proxy_profiles().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].dns_profile_id, second.id);
+    assert_eq!(
+        store.settings().await.unwrap().dns_profile_id,
+        Some(i64::from(second.id))
+    );
+    // Turning I2P on gave I2P trackers a rule routed through the proxy: the
+    // proxy is in use until that rule goes.
+    assert_eq!(refused(db.delete_proxy_profile(profile.id)), "PROXY_IN_USE");
+    for rule in db.list_tracker_rules().unwrap() {
+        assert!(db.delete_tracker_rule(rule.id).unwrap());
+    }
+    db.delete_proxy_profile(profile.id).unwrap();
+    assert_eq!(
+        refused(db.delete_dns_profile(second.id)),
+        "DNS_PROFILE_IN_USE"
+    );
 }
 
 // A route selects System or a route profile, a proxy System or a proxy name

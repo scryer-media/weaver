@@ -276,8 +276,8 @@ impl Session {
                         &magnet
                             .trackers
                             .iter()
-                            .filter_map(|t| url::Url::parse(t).ok())
-                            .map(|t| vec![Tracker::torrent(t)])
+                            .filter_map(|t| Tracker::parse(t, NamedBy::Torrent).ok())
+                            .map(|t| vec![t])
                             .collect::<Vec<_>>(),
                     );
                     InternalAddResult {
@@ -289,8 +289,8 @@ impl Session {
                                 magnet
                                     .trackers
                                     .into_iter()
-                                    .filter_map(|t| url::Url::parse(&t).ok())
-                                    .map(|t| vec![Tracker::torrent(t)])
+                                    .filter_map(|t| Tracker::parse(&t, NamedBy::Torrent).ok())
+                                    .map(|t| vec![t])
                                     .collect()
                             }),
                             std::iter::empty(),
@@ -331,7 +331,7 @@ impl Session {
                         opts.trackers
                             .iter()
                             .flatten()
-                            .filter_map(|t| url::Url::parse(t).ok()),
+                            .filter_map(|t| Tracker::parse(t, NamedBy::Operator).ok()),
                         torrent.meta.info.data.private,
                     );
 
@@ -436,6 +436,7 @@ impl Session {
                     dht_announce: dht_announce.subscribe(),
                     initial_peers: own_peers(&opts.initial_peers, &opts.found_peers, private),
                     i2p: None,
+                    holding: None,
                     trackers: TrackerAsk {
                         identity,
                         naming: naming.clone(),
@@ -445,6 +446,7 @@ impl Session {
                         networks: AddTorrentOptions::networks(private, on_i2p)
                             .with_rtc(rtc_enabled),
                         running,
+                        caller: weaver_tunnel::i2p::session::Caller::SHARED,
                     },
                 },
                 Discovery::added(AddTorrentOptions::networks(private, on_i2p), opts),
@@ -543,8 +545,10 @@ impl Session {
                 // The DHT and local discovery, when the session runs either
                 // and the torrent was not added without it.
                 let sources = Discovery::added(AddTorrentOptions::networks(false, on_i2p), &opts);
-                let discovery =
-                    (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
+                let i2p_dht = || self.connector.i2p().is_some_and(|i2p| i2p.dht().carries());
+                let discovery = (sources.dht && self.dht.is_some())
+                    || (sources.lsd && self.lsd.is_some())
+                    || (sources.i2p_dht && on_i2p && i2p_dht());
                 // A session that listens may get the metadata from a peer
                 // that connects to it (libtorrent keeps such a magnet
                 // waiting).
@@ -570,6 +574,7 @@ impl Session {
                         peer_limit: opts.peer_limit,
                         networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(rtc_enabled),
                         running: None,
+                        caller: weaver_tunnel::i2p::session::Caller::SHARED,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
                         .map(TrackerHandover::new)
@@ -605,6 +610,7 @@ impl Session {
                     let session = self.clone();
                     let dht_announce = dht_announce.subscribe();
                     let identity = identity.clone();
+                    let fetched_on_i2p = on_i2p;
                     async move {
                         follow_fetch(
                             table.map(|t| t.subscribe()),
@@ -623,6 +629,7 @@ impl Session {
                             &identity,
                             dht_announce,
                             sources,
+                            fetched_on_i2p,
                         )
                         .unwrap_or_else(|| futures::stream::empty().boxed())
                     }
@@ -852,6 +859,7 @@ impl Session {
                                 networks: AddTorrentOptions::networks(private, on_i2p)
                                     .with_rtc(rtc_enabled),
                                 running: None,
+                                caller: weaver_tunnel::i2p::session::Caller::SHARED,
                             },
                             None,
                             &self.told_port(None),

@@ -1043,6 +1043,10 @@ struct Watched {
 }
 
 impl weaver_torrent::SocketFactory for Watched {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: std::net::SocketAddr,
@@ -1794,6 +1798,125 @@ async fn a_tracker_rules_route_carries_its_torrents_ahead_of_their_categorys() {
     rig.service.tick().await;
     rig.service.restored().await;
     assert_eq!(route(ruled).await, Some(key(TorrentScope::Category(1))));
+    rig.service.stop().await;
+}
+
+const HIDDEN_TRACKER: &str = "http://tracker.i2p/announce";
+
+async fn ruled_i2p_job(rig: &Rig) -> (JobId, TorrentScope) {
+    rig.service.open().await.unwrap();
+    let rule = rig
+        .db
+        .insert_tracker_rule(
+            &TrackerRule {
+                id: 0,
+                name: "tracker.i2p".into(),
+                host_patterns: vec!["tracker.i2p".into()],
+                torrent_route: true,
+                ..chain().1
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+    let scope = TorrentScope::TrackerRule(rule.id);
+    rig.routes.route(scope, 7);
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("rerouted", 4)))
+        })
+        .await
+        .unwrap();
+    (job_id, scope)
+}
+
+async fn assert_rule_session(rig: &Rig, job_id: JobId, scope: TorrentScope) {
+    let on_rule = rig
+        .service
+        .inner
+        .sessions
+        .running_on(&rig.routes.plan(scope).key)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &session_of(&rig.service, job_id).await,
+        &on_rule
+    ));
+    let handle = handle_of(&rig.service, job_id).await;
+    assert!(handle.is_i2p());
+    assert_eq!(
+        handle.shared().tracker_tiers()[0][0].url.as_str(),
+        HIDDEN_TRACKER
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_i2p_tracker_rule_edit_never_reaches_the_previous_handle() {
+    let rig = rig(set_clock());
+    let (job_id, scope) = ruled_i2p_job(&rig).await;
+    let old = handle_of(&rig.service, job_id).await;
+    rig.routes.unanswered.send_replace(true);
+    rig.service
+        .add_trackers(job_id, vec![vec![HIDDEN_TRACKER.into()]])
+        .await
+        .unwrap();
+    assert!(old.shared().tracker_tiers().is_empty());
+    assert!(rig.service.attaching(job_id).await);
+    rig.routes.unanswered.send_replace(false);
+    rig.service.opened(job_id).await;
+    assert_rule_session(&rig, job_id, scope).await;
+    rig.service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_i2p_tracker_rule_edit_supersedes_pending_naming_on_the_same_session() {
+    let rig = rig(set_clock());
+    let (job_id, scope) = ruled_i2p_job(&rig).await;
+    rig.routes.route(scope, 0);
+    let session = session_of(&rig.service, job_id).await;
+    let pending = rig.routes.plan(TorrentScope::Default);
+    assert_eq!(pending.key, rig.routes.plan(scope).key);
+
+    rig.service
+        .add_trackers(job_id, vec![vec![HIDDEN_TRACKER.into()]])
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &session,
+        &session_of(&rig.service, job_id).await
+    ));
+    assert_eq!(
+        rig.service
+            .finish_scope_change(job_id, &pending, &session)
+            .await,
+        scope
+    );
+    assert_rule_session(&rig, job_id, scope).await;
+    rig.service.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_i2p_tracker_rule_edit_during_open_joins_only_the_new_session() {
+    let rig = rig(set_clock());
+    let (job_id, scope) = ruled_i2p_job(&rig).await;
+    rig.routes.route(TorrentScope::Default, 2);
+    rig.routes.unanswered.send_replace(true);
+    let mut asked = rig.routes.asked.subscribe();
+    let before = *asked.borrow_and_update();
+    let service = rig.service.clone();
+    let moving = tokio::spawn(async move { service.follow_routes().await });
+    asked.wait_for(|asked| *asked > before).await.unwrap();
+    let edited = rig
+        .service
+        .add_trackers_many(&[job_id], &[vec![HIDDEN_TRACKER.into()]])
+        .await;
+    assert_eq!(edited.get(&job_id), Some(&Ok(())));
+    rig.routes.unanswered.send_replace(false);
+    moving.await.unwrap();
+    assert_rule_session(&rig, job_id, scope).await;
+    assert_eq!(next_taken(&rig).await, 0, "the old exit took the job");
     rig.service.stop().await;
 }
 

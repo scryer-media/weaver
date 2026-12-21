@@ -941,6 +941,18 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
     assert_eq!((stored.host.as_str(), stored.port), ("127.0.0.1", 7656));
 
     let archive = source.export_logical_backup().unwrap();
+    for name in [
+        "i2p_router_settings",
+        "i2p_bootstrap_source",
+        "i2p_bootstrap_file",
+        "i2p_bootstrap_signer",
+        "i2p_name",
+    ] {
+        assert!(archive.tables.contains_key(name), "{name}");
+    }
+    for name in ["i2p_router", "i2p_router_info", "i2p_router_history"] {
+        assert!(!archive.tables.contains_key(name), "{name}");
+    }
     let mut target = Database::open_in_memory().unwrap();
     target.set_encryption_key(source.encryption_key().unwrap().clone());
     target
@@ -953,6 +965,76 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
     let [restored] = target.list_proxy_profiles().unwrap().try_into().unwrap();
     assert_eq!(restored.kind, ProxyKind::I2p);
     assert_eq!(restored.i2p, saved.i2p);
+}
+
+// A backup keeps whose each I2P name is, so a list accepted after a restore
+// still leaves the operator's edits and removals alone.
+#[test]
+fn a_backup_keeps_which_i2p_names_are_the_operators() {
+    use weaver_server_db::persistence::i2p::{Bootstrap, ListNameChange, Name, SqlRouterStore};
+    let named = |name: &str, first: u8| {
+        let mut address = vec![first; 391];
+        address[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+        Name {
+            name: name.into(),
+            address,
+        }
+    };
+    let list = Bootstrap::default();
+    let entries = [
+        named("listed.i2p", 1),
+        named("edited.i2p", 1),
+        named("removed.i2p", 1),
+        named("mine.i2p", 1),
+    ];
+    let run = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let source = Database::open_in_memory().unwrap();
+    let store =
+        |db: &Database| SqlRouterStore::new(db.datastore(), db.encryption_key().unwrap()).unwrap();
+    run.block_on(async {
+        let s = store(&source);
+        s.accept_list(&list, entries[..3].to_vec()).await.unwrap();
+        s.set_name(&named("edited.i2p", 2)).await.unwrap();
+        s.remove_name("removed.i2p").await.unwrap();
+        s.set_name(&named("mine.i2p", 2)).await.unwrap();
+    });
+
+    let archive = source.export_logical_backup().unwrap();
+    let mut target = Database::open_in_memory().unwrap();
+    target.set_encryption_key(source.encryption_key().unwrap().clone());
+    target
+        .import_logical_backup(
+            &archive.staging.path().join("tables"),
+            &archive.tables,
+            archive.schema_version,
+        )
+        .unwrap();
+    run.block_on(async {
+        let s = store(&target);
+        assert_eq!(
+            s.list_changes(
+                &entries
+                    .iter()
+                    .map(|e| e.clone().check().unwrap())
+                    .collect::<Vec<_>>()
+            )
+            .await
+            .unwrap(),
+            [
+                ListNameChange::Unchanged,
+                ListNameChange::KeptEdited,
+                ListNameChange::KeptRemoved,
+                ListNameChange::KeptEdited,
+            ]
+        );
+        let names: Vec<_> = s.names(None, 8).await.unwrap().rows;
+        let shown: Vec<_> = names.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(shown, ["edited.i2p", "listed.i2p", "mine.i2p"]);
+        assert_eq!(names[0].address, named("edited.i2p", 2).address);
+    });
 }
 
 // A save of a route that reaches an I2P proxy is refused for every consumer

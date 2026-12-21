@@ -1660,6 +1660,84 @@ async fn torrent_rig(fixture: &super::torrent_fixture::TorrentFixture) -> Rig {
     rig
 }
 
+// A leg that reaches I2P, or the clearnet, for the speed test's check of
+// where its targets are.
+struct Leg(Option<Arc<I2pOnly>>);
+
+struct I2pOnly;
+
+#[async_trait::async_trait]
+impl weaver_tunnel::i2p::I2pLeg for I2pOnly {
+    fn session_state(&self) -> tokio::sync::watch::Receiver<weaver_tunnel::i2p::SessionState> {
+        tokio::sync::watch::channel(weaver_tunnel::i2p::SessionState::Down).1
+    }
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        weaver_tunnel::i2p::session::Capabilities::default()
+    }
+    async fn open(
+        &self,
+        _: weaver_tunnel::i2p::Peer<'_>,
+        _: u16,
+        _: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        panic!("a speed test never opens an I2P stream")
+    }
+    async fn listen(
+        &self,
+    ) -> Result<Box<dyn weaver_tunnel::pipe::InboundListener>, weaver_tunnel::TunnelError> {
+        panic!("a speed test never listens on I2P")
+    }
+    async fn bind_datagrams(
+        &self,
+        _port: u16,
+        _takes: weaver_tunnel::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, weaver_tunnel::pipe::DialError> {
+        Err(weaver_tunnel::i2p::unsupported_datagrams())
+    }
+}
+
+#[async_trait::async_trait]
+impl weaver_tunnel::pipe::Dialer for Leg {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.0
+            .clone()
+            .map(|leg| leg as Arc<dyn weaver_tunnel::i2p::I2pLeg>)
+    }
+    async fn dial(
+        &self,
+        _: &weaver_tunnel::pipe::Target,
+    ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        panic!("the check dials nothing")
+    }
+    fn budget(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn describe(&self) -> String {
+        "leg".into()
+    }
+}
+
+// A speed test's providers, servers and test torrent are on the clearnet:
+// a run that would test a leg reaching I2P is refused with its code, and
+// one on clearnet legs only is not.
+#[test]
+fn a_run_on_a_leg_that_reaches_i2p_is_refused() {
+    use weaver_tunnel::pipe::Dialer;
+    let clearnet = || Arc::new(Leg(None)) as Arc<dyn Dialer>;
+    let i2p = || Arc::new(Leg(Some(Arc::new(I2pOnly)))) as Arc<dyn Dialer>;
+    assert_eq!(
+        super::service::refuse_over_i2p([clearnet(), clearnet()]),
+        Ok(())
+    );
+    assert_eq!(super::service::refuse_over_i2p([]), Ok(()));
+    for stages in [vec![i2p()], vec![clearnet(), i2p()]] {
+        assert_eq!(
+            super::service::refuse_over_i2p(stages),
+            Err(crate::proxies::NetworkRefusal::SpeedTestOverI2p)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_torrent_run_needs_a_torrent_route_and_torrents_on() {
     let rig = rig().await;

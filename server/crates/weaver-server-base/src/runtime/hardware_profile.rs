@@ -18,6 +18,133 @@ const KIB: usize = 1024;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
+/// Shared by the whole embedded router, including both address families.
+/// The caller resolves any explicit settings over these automatic limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct I2pAllowance {
+    /// The automatic choice's ceiling in force: the profile's ask, held to
+    /// what the memory plan fitted. The limits below are sized from it.
+    pub memory_mib: u32,
+    /// What the profile asks for the router, before the plan fits it.
+    pub profile_mib: u32,
+    /// The ceiling the memory plan fitted when it held the router below
+    /// the ask it was fitted for; `None` when it gave the whole ask.
+    pub held_mib: Option<u32>,
+    pub workers: u8,
+    pub links: u16,
+    pub udp_links: u16,
+    pub addresses: u8,
+}
+
+impl I2pAllowance {
+    const MIN_MIB: u32 = 64;
+    // The router runs at most this many workers, whatever the cores and
+    // the ceiling; links, UDP links and addresses follow the workers.
+    const MAX_WORKERS: usize = 4;
+    // Beneath the profile's cap, the router asks memory / this.
+    const MEMORY_DIVISOR: u64 = 32;
+
+    fn automatic(memory: u64, cores: usize, cap_mib: u32, android: bool) -> Self {
+        // The minimum is the router's tested startup budget. Android stays
+        // there even when the host reports a large amount of physical RAM.
+        let memory_mib = if android {
+            Self::MIN_MIB
+        } else {
+            (memory / MIB / Self::MEMORY_DIVISOR)
+                .clamp(u64::from(Self::MIN_MIB), u64::from(cap_mib)) as u32
+        };
+        // Leave cores for other work. Bound verification and socket demand
+        // together, retaining one worker even under a fractional quota.
+        Self::sized(memory_mib, (cores / 2).max(1))
+    }
+
+    fn sized(memory_mib: u32, worker_cap: usize) -> Self {
+        let workers = worker_cap
+            .min(Self::MAX_WORKERS)
+            .min((memory_mib / Self::MIN_MIB).max(1) as usize) as u8;
+        Self {
+            memory_mib,
+            profile_mib: memory_mib,
+            held_mib: None,
+            workers,
+            links: u16::from(workers) * 32,
+            udp_links: u16::from(workers) * 64,
+            addresses: workers.saturating_mul(4),
+        }
+    }
+
+    /// Apply the saved memory choice without raising any other profile limit.
+    pub fn with_memory(self, memory_mib: u32) -> Self {
+        let mut limits = Self::sized(memory_mib, usize::from(self.workers));
+        limits.profile_mib = self.profile_mib;
+        limits.held_mib = self.held_mib;
+        limits.links = limits.links.min(self.links);
+        limits.udp_links = limits.udp_links.min(self.udp_links);
+        limits.addresses = limits.addresses.min(self.addresses);
+        limits
+    }
+
+    /// The ceiling in force for a router asking `asked_mib`: the ask, held
+    /// to what the memory plan fitted. A manual ask the plan has not fitted
+    /// yet stands whole until the refit it causes arrives.
+    pub fn ceiling_mib(self, asked_mib: u32) -> u32 {
+        self.held_mib.map_or(asked_mib, |held| asked_mib.min(held))
+    }
+}
+
+impl Default for I2pAllowance {
+    fn default() -> Self {
+        Self::automatic(0, 1, Self::MIN_MIB, false)
+    }
+}
+
+/// The saved choice for the single embedded router. External routers and
+/// disabled configurations consume no part of this process's memory plan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum I2pMemory {
+    #[default]
+    Disabled,
+    Automatic,
+    Manual(u32),
+}
+
+impl I2pMemory {
+    /// The router's ceiling this choice asks the memory plan for.
+    pub fn bytes(self, allowance: I2pAllowance) -> u64 {
+        let mib = match self {
+            Self::Disabled => 0,
+            Self::Automatic => allowance.profile_mib,
+            Self::Manual(mib) => mib,
+        };
+        u64::from(mib) * MIB
+    }
+}
+
+/// The memory the saved settings reserve beside a profile's own limits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reservations {
+    /// Whether the saved WebRTC setting is on: its memory is counted only
+    /// then.
+    pub webrtc: bool,
+    /// The saved choice for the embedded I2P router.
+    pub i2p: I2pMemory,
+}
+
+impl Reservations {
+    /// WebRTC's memory counted as `on` says, and no embedded router.
+    pub const fn webrtc(on: bool) -> Self {
+        Self {
+            webrtc: on,
+            i2p: I2pMemory::Disabled,
+        }
+    }
+
+    /// The same, with the embedded router's choice `i2p`.
+    pub const fn with_i2p(self, i2p: I2pMemory) -> Self {
+        Self { i2p, ..self }
+    }
+}
+
 // Everything a profile decides, resolved against the machine it runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProfileTuning {
@@ -57,6 +184,11 @@ pub struct ProfileTuning {
     // the memory the process may use. The archive decoding allowance, its
     // window and the repair workspace above are this plan's.
     pub memory_plan: MemoryPlan,
+    // Automatic limits even when the router is disabled, held to the
+    // ceiling the plan fitted for the choice below.
+    pub i2p: I2pAllowance,
+    // The router memory choice the plan was fitted for.
+    pub i2p_memory: I2pMemory,
     // A cap on the CPU workers PAR3 repair may run at once. `None` leaves
     // repair every core but one, as the widest profile wants; the smaller
     // profiles hold it to their post-processing thread count so a repair
@@ -134,6 +266,7 @@ struct ProfileRow {
     par3_memory: MemoryShare,
     direct_store_resident_default_cap_bytes: Option<u64>,
     wireguard_usenet_receive_bytes: usize,
+    i2p_cap_mib: u32,
     over_limit: OverLimit,
 }
 
@@ -155,6 +288,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: Some(256 * MIB),
         wireguard_usenet_receive_bytes: 256 * KIB,
+        i2p_cap_mib: 64,
         over_limit: OverLimit::ScratchThenFail,
     },
     ProfileRow {
@@ -172,6 +306,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: None,
         wireguard_usenet_receive_bytes: MIB as usize,
+        i2p_cap_mib: 256,
         over_limit: OverLimit::ScratchThenRam,
     },
     ProfileRow {
@@ -189,6 +324,7 @@ const TABLE: [ProfileRow; 3] = [
         },
         direct_store_resident_default_cap_bytes: None,
         wireguard_usenet_receive_bytes: 2 * MIB as usize,
+        i2p_cap_mib: 512,
         over_limit: OverLimit::ScratchThenRam,
     },
 ];
@@ -288,6 +424,13 @@ impl HardwareProfile {
             .unwrap_or(Self::Efficient)
     }
 
+    /// Startup uses the recommendation if a saved choice no longer fits.
+    pub fn resolve(configured: Option<Self>, probe: &SystemProfile) -> Self {
+        configured
+            .filter(|chosen| chosen.unmet_requirement(probe).is_none())
+            .unwrap_or_else(|| Self::recommended(probe))
+    }
+
     // Why this machine cannot offer a profile, phrased for an operator who
     // asked for it anyway. `None` when the profile is available.
     pub fn unmet_requirement(self, probe: &SystemProfile) -> Option<String> {
@@ -332,21 +475,32 @@ impl HardwareProfile {
     // shape whatever it is offered, so the wider counts below are spent only
     // on the archives that can use them.
     //
-    // `webrtc` is whether the saved WebRTC setting is on: its memory is
-    // counted only then, and otherwise left to the other budgets.
-    pub fn tuning(self, probe: &SystemProfile, webrtc: bool) -> ProfileTuning {
+    // `reservations` is what the saved settings reserve beside the profile's
+    // own limits: WebRTC's memory, counted only while its setting is on and
+    // otherwise left to the other budgets, and the embedded I2P router's
+    // ceiling.
+    pub fn tuning(self, probe: &SystemProfile, reservations: Reservations) -> ProfileTuning {
         let profile = if self.allowed_on(cfg!(target_os = "android")) {
             self
         } else {
             Self::Efficient
         };
-        profile.tuning_for_machine(probe, webrtc)
+        profile.tuning_for_machine(probe, reservations)
     }
 
-    fn tuning_for_machine(self, probe: &SystemProfile, webrtc: bool) -> ProfileTuning {
+    fn tuning_for_machine(
+        self,
+        probe: &SystemProfile,
+        Reservations {
+            webrtc,
+            i2p: router,
+        }: Reservations,
+    ) -> ProfileTuning {
         let row = self.row();
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
+        let i2p =
+            I2pAllowance::automatic(memory, cores, row.i2p_cap_mib, cfg!(target_os = "android"));
         let extract_threads = match self {
             Self::Efficient => (cores / 2).clamp(1, 4),
             Self::Balanced | Self::Performance => (cores / 2).clamp(1, 8),
@@ -360,10 +514,23 @@ impl HardwareProfile {
                 repair_bytes: row.par3_memory.of(memory),
                 repair_slots: row.max_concurrent_extractions,
                 holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
+                i2p_bytes: router.bytes(i2p),
+                webrtc,
             },
-            webrtc,
         );
+        // A ceiling below the ask only lowers the router's other limits.
+        let i2p = if memory_plan.i2p_bytes < router.bytes(i2p) {
+            let held = (memory_plan.i2p_bytes / MIB) as u32;
+            I2pAllowance {
+                held_mib: Some(held),
+                ..i2p.with_memory(i2p.memory_mib.min(held))
+            }
+        } else {
+            i2p
+        };
         ProfileTuning {
+            i2p,
+            i2p_memory: router,
             sevenz_decode_memory_bytes: memory_plan.archive_bytes,
             decode_window_bytes: memory_plan.window_bytes,
             extraction_memory_bytes: memory / row.extraction_memory_divisor,

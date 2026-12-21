@@ -460,7 +460,7 @@ fn a_lane_dial_books_what_a_probe_books() {
                 std::io::Error::from(std::io::ErrorKind::ConnectionReset),
             )),
             route(weaver_tunnel::pipe::DialError::Timeout {
-                stage: "connect".into(),
+                stage: weaver_tunnel::pipe::TimedOut::Stage("connect".into()),
             }),
             NntpError::Tls(tokio_rustls::rustls::Error::General("fixture".into())),
             NntpError::ServiceUnavailable,

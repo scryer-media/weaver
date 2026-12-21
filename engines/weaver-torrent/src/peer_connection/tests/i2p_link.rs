@@ -18,7 +18,7 @@ use crate::core::lengths::ChunkInfo;
 use crate::i2p::I2pTransport;
 use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::mse::EncryptionPolicy;
-use crate::network::{BoxAsyncReadVectored, BoxAsyncWrite, I2pEndpoint};
+use crate::network::{BoxAsyncReadVectored, BoxAsyncWrite, I2pLeg};
 use crate::peer_book::{PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_connection::{
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_READ_WRITE_TIMEOUT, PeerConnection,
@@ -51,8 +51,9 @@ async fn over_i2p_to<H: PeerConnectionHandler + Send>(
     handler: H,
 ) -> PeerConnection<H> {
     let i2p = Arc::new(I2pTransport::new(
-        Arc::clone(ours) as Arc<dyn I2pEndpoint>,
+        Arc::clone(ours) as Arc<dyn I2pLeg>,
         Arc::new(PeerBook::new(PEER_BOOK_LIMIT)),
+        None,
     ));
     let peer = i2p.intern(theirs.hash().unwrap()).unwrap();
     let connector = StreamConnector::new(StreamConnectorArgs {
@@ -90,8 +91,8 @@ async fn taken(endpoint: &FakeEndpoint) -> (BoxAsyncReadVectored, BoxAsyncWrite)
 #[tokio::test(start_paused = true)]
 async fn an_i2p_handshake_unanswered_ends_at_four_times_the_handshake_timeout() {
     for (encryption, step) in [
-        (EncryptionPolicy::Disabled, "reading"),
-        (EncryptionPolicy::Require, "encryption handshake"),
+        (EncryptionPolicy::Disabled, crate::IoStep::Reading),
+        (EncryptionPolicy::Require, crate::IoStep::Reading),
     ] {
         let (a, b) = FakeI2p::pair();
         let connection = over_i2p(&a, &b, encryption).await;
@@ -110,11 +111,13 @@ async fn an_i2p_handshake_unanswered_ends_at_four_times_the_handshake_timeout() 
     }
 }
 
-// libtorrent 2.0.15 gives a connect over I2P 20 s beyond the connect
-// timeout (src/peer_connection.cpp:4936-4938); TCP keeps the configured
-// one (`a_connect_unanswered_is_given_up_at_the_connect_timeout`).
+// The lookup of the peer's lease set may take its whole bound before the
+// stream opens, so a connect over I2P is given that bound beyond the
+// connect timeout (libtorrent 2.0.15 gives 20 s,
+// src/peer_connection.cpp:4936-4938); TCP keeps the configured one
+// (`a_connect_unanswered_is_given_up_at_the_connect_timeout`).
 #[tokio::test(start_paused = true)]
-async fn an_i2p_connect_is_given_twenty_seconds_more() {
+async fn an_i2p_connect_is_given_the_lookup_bound_beyond_the_connect_timeout() {
     let (a, b) = FakeI2p::pair();
     a.set_delay(Duration::from_secs(3600));
     let connection = over_i2p(&a, &b, EncryptionPolicy::Disabled).await;
@@ -122,12 +125,15 @@ async fn an_i2p_connect_is_given_twenty_seconds_more() {
     let start = Instant::now();
     let result = connection.manage_peer_outgoing(rx).await;
     assert!(
-        matches!(result, Err(Error::ConnectTimeout("connecting"))),
+        matches!(
+            result,
+            Err(Error::ConnectTimeout(crate::ConnectStep::Connecting))
+        ),
         "{result:?}"
     );
     assert_eq!(
         start.elapsed(),
-        DEFAULT_CONNECT_TIMEOUT + Duration::from_secs(20)
+        DEFAULT_CONNECT_TIMEOUT + weaver_i2p_proto::session::LOOKUP_BOUND
     );
 }
 
@@ -155,7 +161,10 @@ async fn a_silent_i2p_peer_is_dropped_at_four_times_the_peer_timeout() {
         while read.read(&mut sink).await.is_ok_and(|n| n > 0) {}
     });
     let ended = task.await.unwrap();
-    assert!(matches!(ended, Err(Error::Timeout("reading"))), "{ended:?}");
+    assert!(
+        matches!(ended, Err(Error::Timeout(crate::IoStep::Reading))),
+        "{ended:?}"
+    );
     assert_eq!(start.elapsed(), DEFAULT_READ_WRITE_TIMEOUT * 4);
     drain.abort();
 }
@@ -198,13 +207,13 @@ async fn extension_handshake(read: &mut BoxAsyncReadVectored) -> Vec<u8> {
     }
 }
 
-// An I2P link takes the encryption policy as TCP does: a plain handshake
-// when encryption is off, the MSE handshake when it is required (libtorrent
-// 2.0.15 turns MSE off only for SSL sockets, src/bt_peer_connection.cpp:
-// 217-222). Our extension handshake names no `yourip` on an I2P link
+// An I2P link we open sends the plain handshake under every policy: I2P
+// encrypts the stream end to end, and i2psnark bans a destination whose
+// first bytes are not the protocol string (PeerAcceptor.java:101-135). Our
+// extension handshake names no `yourip` on an I2P link
 // (src/bt_peer_connection.cpp:2455-2459), and does on a TCP one.
 #[tokio::test(start_paused = true)]
-async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
+async fn an_i2p_link_is_plain_and_tells_no_yourip() {
     const PLAIN: &[u8] = b"\x13BitTorrent protocol";
     let (a, b) = FakeI2p::pair();
     let plain = over_i2p(&a, &b, EncryptionPolicy::Disabled).await;
@@ -219,7 +228,7 @@ async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
     let (a, b) = FakeI2p::pair();
     let required = over_i2p(&a, &b, EncryptionPolicy::Require).await;
     let (first, _) = first_bytes(required, &b, false).await;
-    assert!(!first.starts_with(PLAIN));
+    assert!(first.starts_with(PLAIN));
 
     let (tcp, mut dialed) = connection(EncryptionPolicy::Disabled).await;
     let (_tx, rx) = mpsc::unbounded_channel();
@@ -241,9 +250,8 @@ async fn an_i2p_link_is_encrypted_as_tcp_and_tells_no_yourip() {
     );
 }
 
-// Where the policy lets either handshake go first, an I2P link to a peer
-// with no handshake completed sends the plain one; required encryption
-// still sends MSE. A TCP link is unchanged: plain under Allow, MSE under
+// An I2P link sends the plain handshake under every policy, required
+// encryption included. A TCP link is unchanged: plain under Allow, MSE under
 // Prefer (libtorrent `bt_peer_connection::on_connected`,
 // src/bt_peer_connection.cpp:217-222 and 240-270, tries encryption first by
 // `pe_support` over every link but SSL).
@@ -253,7 +261,7 @@ async fn an_i2p_link_tries_the_plain_handshake_first() {
     for (policy, plain) in [
         (EncryptionPolicy::Allow, true),
         (EncryptionPolicy::Prefer, true),
-        (EncryptionPolicy::Require, false),
+        (EncryptionPolicy::Require, true),
     ] {
         let (a, b) = FakeI2p::pair();
         let connection = over_i2p(&a, &b, policy).await;
@@ -316,11 +324,11 @@ async fn frame_starting(read: &mut BoxAsyncReadVectored, prefix: &[u8]) -> Vec<u
     }
 }
 
-// libtorrent v2.1.2 src/i2p_pex.cpp:297-316 sends an I2P PEX message of any
-// length. One longer than the writer's buffer goes out whole, as its frame
+// The longest I2P PEX message we send, MAX_I2P_PEX_ADDED peers and no
+// dropped list, fits the writer's buffer and goes out whole, as its frame
 // says, and the messages behind it follow.
 #[tokio::test(start_paused = true)]
-async fn an_i2p_pex_message_longer_than_the_writers_buffer_goes_out_whole() {
+async fn the_longest_i2p_pex_message_goes_out_whole() {
     let (a, b) = FakeI2p::pair();
     let named = Arc::new(tokio::sync::Notify::new());
     let connection = over_i2p_to(
@@ -350,14 +358,12 @@ async fn an_i2p_pex_message_longer_than_the_writers_buffer_goes_out_whole() {
     write.write_all(theirs).await.unwrap();
     named.notified().await;
 
-    let peer = |n: u32| crate::peer_book::I2pHash(n.to_be_bytes().repeat(8).try_into().unwrap());
-    let long = I2pPex::new((0..50).map(peer), (1000..3000).map(peer));
-    assert!(
-        long.frame_len()
-            > crate::peer_protocol::max_frame_len(None)
-                + crate::peer_protocol::PIECE_MESSAGE_DEFAULT_LEN
-    );
-    let short = I2pPex::new([peer(1)], []);
+    let peer =
+        |n: u32| crate::peer_book::DestHash::new(n.to_be_bytes().repeat(8).try_into().unwrap());
+    let most = u32::try_from(crate::torrent_state::live::i2p_pex::MAX_I2P_PEX_ADDED).unwrap();
+    let long = I2pPex::new((0..most).map(peer));
+    assert!(long.frame_len() <= crate::peer_protocol::max_frame_len(None));
+    let short = I2pPex::new([peer(1)]);
     for msg in [&long, &short] {
         tx.send(WriterRequest::I2pPex(msg.clone())).unwrap();
     }

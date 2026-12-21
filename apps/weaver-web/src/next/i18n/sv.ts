@@ -1250,6 +1250,61 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Inbyggd",
+  "next.i2p.shared": "Delad I2P-router",
+  "next.i2p.list": "I2P-startlista",
+  "next.i2p.outboundOnly": "Endast utgående",
+  "next.i2p.issue.unknownSource": "Källan godtas inte längre",
+  "next.i2p.issue.routeDown": "Rutten är otillgänglig",
+  "next.i2p.issue.name": "Namnuppslag misslyckades",
+  "next.i2p.issue.noSuchName": "Namnet finns inte",
+  "next.i2p.issue.noAddress": "Namnet har ingen adress",
+  "next.i2p.issue.lookupTimedOut": "Namnuppslaget tog för lång tid",
+  "next.i2p.issue.notValidated": "DNSSEC-validering av namnet misslyckades",
+  "next.i2p.issue.addressRefused": "Adressen nekades",
+  "next.i2p.issue.addressFamily": "Ingen adress i en aktiverad IP-familj",
+  "next.i2p.issue.connect": "Kunde inte ansluta",
+  "next.i2p.issue.certificate": "TLS-certifikat avvisat",
+  "next.i2p.issue.status": "Oväntad HTTP-status",
+  "next.i2p.issue.redirected": "Omdirigering avvisad",
+  "next.i2p.issue.tooLarge": "Filen överstiger 512 KiB",
+  "next.i2p.issue.read": "Kunde inte läsa filen",
+  "next.i2p.issue.expired": "SU3-filen har gått ut",
+  "next.i2p.issue.stale": "Routerposterna är inaktuella",
+  "next.i2p.issue.wrongSigner": "SU3-signeraren är inte betrodd",
+  "next.i2p.issue.invalidEnvelope": "Ogiltig SU3-fil eller signatur",
+  "next.i2p.issue.invalidArchive": "Ogiltigt reseed-arkiv",
+  "next.i2p.issue.limit": "Arkivet överskrider storleks- eller postgränsen",
+  "next.i2p.issue.empty": "Inga användbara routerposter",
+  "next.i2p.issue.duplicate": "Inga nya routerposter",
+  "next.i2p.proposedList": "Använd den inbyggda startlistan",
+  "next.i2p.editSources": "Redigera HTTPS-källor eller använd en lokal SU3-fil",
+  "next.i2p.httpsLines": "HTTPS-källor, en URL per rad",
+  "next.i2p.dnsHelp":
+    "Spara samma anpassade DNS-profil för proxyn och routern före import.",
+  "next.i2p.signers": "Betrodda undertecknare",
+  "next.i2p.names": "Lokala I2P-namn",
+  "next.i2p.nameAdd": "Tillagd",
+  "next.i2p.nameUpdate": "Uppdaterad",
+  "next.i2p.nameSame": "Oförändrad",
+  "next.i2p.nameKeptEdited": "Redigering behålls",
+  "next.i2p.nameKeptRemoved": "Borttagning behålls",
+  "next.i2p.trust":
+    "Jag har själv verifierat filen. Ersätt alla källor och undertecknare och uppdatera de angivna namnen.",
+  "next.i2p.invalid": "Välj en giltig JSON-lista i UTF-8 på högst 1 MiB.",
+  "next.i2p.revoke": "Ta bort alla källor och undertecknare",
+  "next.i2p.routers": "Kända routrar",
+  "next.i2p.sockets": "Sparad socketgräns",
+  "next.i2p.addresses": "I2P-adresser",
+  "next.i2p.reachability": "Nåbarhet",
+  "next.i2p.published": "Publicerad",
+  "next.i2p.firewalled": "Bakom brandvägg",
+  "next.i2p.endpoint": "Offentlig IP och port",
+  "next.i2p.rebind": "Bind till aktuell rutt igen",
+  "next.i2p.relay": "Vidarebefordran",
+  "next.i2p.drain": "Väntetid vid avstängning",
+  "next.i2p.clearRouters": "Rensa kända routrar",
+  "next.i2p.clearHistory": "Rensa routerhistorik",
+  "next.i2p.resetIdentity": "Återställ identitet och port",
   "next.proxies.i2pTunnels": "I2P-tunnlar",
   "next.proxies.i2pInboundQuantity": "Inkommande tunnlar",
   "next.proxies.i2pOutboundQuantity": "Utgående tunnlar",
@@ -2251,8 +2306,40 @@ export const nextSv: LocaleDictionary = {
     "Bara en torrentrutt kan använda en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
+  "next.i2p.conflict.changeInProgress":
+    "En annan ändring av I2P-routern tillämpas fortfarande. Försök igen när den är klar.",
+  "next.i2p.conflict.stopping":
+    "I2P-routern stängs av. Försök igen när Weaver har startats om.",
+  "next.i2p.route.noPath":
+    "Ingen sparad rutt slutar i en aktiverad proxy med inbyggd I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Alla proxyer med inbyggd I2P måste nås via samma sökväg.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Att hitta den offentliga slutpunkten kräver en direkt sökväg på en aktiverad utgång.",
+  "next.i2p.route.listenPortDiffers":
+    "På en direkt sökväg måste lyssningsporten vara den offentliga slutpunktens port.",
+  "next.i2p.route.endpointNotPublic":
+    "Den offentliga slutpunkten måste vara en offentlig adress med en oprivilegierad port.",
+  "next.i2p.route.pathDisabled":
+    "Utgången för den inbyggda I2P-sökvägen, eller en proxy på den, är avstängd eller borttagen.",
+  "next.i2p.route.exitUnfit":
+    "Den sista proxyn på den inbyggda I2P-sökvägen kan inte bära den offentliga slutpunkten.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P-routerns DNS-profil hittar inte proxyernas adresser.",
+  "next.i2p.route.endpointMissing":
+    "Ett publicerat relä behöver en offentlig slutpunkt.",
+  "next.i2p.route.endpointStale":
+    "Den offentliga slutpunkten sparades för en annan sökväg.",
+  "next.i2p.route.familyDiffers":
+    "Den offentliga slutpunktens adressfamilj är inte reläets.",
+  "next.i2p.route.firewalled":
+    "En router bakom brandvägg kan inte publicera ett relä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Den här Weaver har ingen inbyggd I2P-router.",
+    "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Alla proxyservrar med inbyggd I2P måste använda samma utgång, proxykedja och DNS-profil för uppstart.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Välj en DNS-profil för I2P-routern innan du godkänner HTTPS-källor.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar inga inloggningsuppgifter.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2338,6 +2425,8 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Bara en torrentrutt kan köra ett torrenttest.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrenter är avstängda.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Hastighetstester går till clearnet, och den här rutten når bara I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Låt minst en gren vara uppe.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} har förbrukat sin nedladdningskvot.",
@@ -2838,6 +2927,41 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Inaktiverad",
   "next.torrent.tracker.TRACKER_ERROR": "Spårarfel",
   "next.torrent.tracker.UNREACHABLE": "Kan inte nås",
+  "next.torrent.tracker.UNSUPPORTED": "Stöds inte",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Spårare inte nådd via I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Spårarens I2P-lease set kan inte användas",
+  "next.torrent.trackerI2pCause.noTunnels": "Inga I2P-tunnlar",
+  "next.torrent.trackerI2pCause.nameUnknown": "Okänt I2P-namn",
+  "next.torrent.trackerI2pCause.nameInvalid": "Inte ett I2P-namn",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P-session startar",
+  "next.torrent.trackerI2pCause.noSession": "Ingen I2P-session",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P-router körs inte",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P-router kunde inte starta",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P-router saknar bootstrap-källor",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P-routerns bootstrap-källor är ogiltiga",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P-routerns bootstrap misslyckades",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P-routerns identitet kan inte läsas",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P-router saknar transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P-routerns lagring är inte tillgänglig",
+  "next.torrent.trackerI2pCause.routerFull": "I2P-router vid kapacitetsgränsen",
+  "next.torrent.trackerI2pCause.namesFull": "I2P-namntabell full",
+  "next.torrent.trackerI2pCause.portInUse": "I2P-datagramport används redan",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P-sessionsinställningar godtogs inte",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Slumpkällan misslyckades",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP stöds inte på denna I2P-rutt",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS stöds inte på I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P-datagram för stort",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM-brygga kan inte nås",
+  "next.torrent.trackerI2pCause.samError": "SAM-bryggfel",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Tillagd",
   "next.torrent.addTrackers": "Lägg till spårare",
@@ -3157,7 +3281,7 @@ export const nextSv: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P-routerns SAM-brygga avvisade eller avslutade sessionen.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Den här Weaver har ingen inbyggd I2P-router.",
+    "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxyn är inaktiverad eller kunde inte konfigureras.",
   "next.proxyFault.STREAM_FAILED":
@@ -3468,6 +3592,8 @@ export const nextSv: LocaleDictionary = {
     "Välj mellan 1 och {{max}} olika servrar.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postning är av. Slå på den under Inställningar.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "UDP-spårare på I2P kräver den inbyggda I2P-routern på den rutt som den här torrenten seedar på.",
 
   // Posting
   "next.nav.upload": "Uppladdningar",
@@ -3523,6 +3649,7 @@ export const nextSv: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Delstorlek",
   "next.posting.torrent.pieces": "Delar",
   "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.i2p": "I2P-torrent",
   "next.posting.torrent.trackers": "Spårare",
   "next.posting.torrent.webSeeds": "Webbdistributioner",
   "next.posting.torrent.notUrl":

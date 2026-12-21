@@ -84,7 +84,8 @@ impl SettingsQuery {
         Ok(crate::settings::types::HardwareProfileSettings::resolve(
             selected,
             &probe,
-            handle.hardware_profile_in_force(),
+            handle,
+            ctx.look_ahead().field("options").exists(),
         ))
     }
 

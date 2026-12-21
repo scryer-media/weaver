@@ -5,6 +5,7 @@ import { useId, useRef, useState } from "react";
 import { useMutation, useQuery } from "urql";
 import {
   DELETE_PROXY_MUTATION,
+  I2P_SUPPORT_QUERY,
   PROXY_PROFILES_QUERY,
   RESET_PROXY_TRUST_MUTATION,
   SAVE_PROXY_MUTATION,
@@ -20,8 +21,8 @@ import {
   type VpnProxyLink,
 } from "@/lib/vpn-accounts";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { i2pModeChoices, i2pProxyInput, tunnelRanges } from "@/lib/i2p";
 import {
-  I2P_BOUNDS,
   I2P_DEFAULT_TUNNELS,
   I2P_SAM_PORT,
   proxyLabel,
@@ -77,6 +78,7 @@ import {
   VpnServerPicker,
   useProviderAccountsBlock,
 } from "./VpnAccounts";
+import { I2pRouterSettings } from "./I2pRouterSettings";
 
 /**
  * Proxies: the tunnels a provider or a feed may be routed through.
@@ -335,8 +337,6 @@ function OriginLine({ t, origin }: { t: Translate; origin: ProxyOrigin }) {
 function proxyInput(form: ProxyForm) {
   // An I2P proxy takes no credentials: anything typed under another type stays unsent.
   const secrets = form.kind === "I2P" ? {} : { ...form.secrets };
-  // A built-in router has no host or port.
-  const builtIn = form.kind === "I2P" && form.i2pMode === "BUILT_IN";
   if (form.kind === "SSH") {
     // Typed while the profile was still another type; SSH takes none.
     delete secrets.password;
@@ -345,8 +345,9 @@ function proxyInput(form: ProxyForm) {
     name: form.name.trim(),
     kind: form.kind,
     enabled: form.enabled,
-    host: builtIn ? "" : form.host.trim(),
-    port: builtIn ? 0 : form.port,
+    ...(form.kind === "I2P"
+      ? i2pProxyInput(form.i2pMode, form.host, form.port, form.i2p)
+      : { host: form.host.trim(), port: form.port }),
     dnsServers: form.kind === "WIRE_GUARD" ? splitList(form.dnsServers) : [],
     dnsProfileId: form.dnsProfileId,
     tunnelAddresses: splitList(form.addresses),
@@ -359,7 +360,6 @@ function proxyInput(form: ProxyForm) {
         ? Number(form.forwardedPort)
         : null,
     timeoutSeconds: form.timeoutSeconds,
-    ...(form.kind === "I2P" ? { i2p: form.i2p, i2pMode: form.i2pMode } : {}),
     ...secrets,
   };
 }
@@ -372,6 +372,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
     query: PROXY_PROFILES_QUERY,
   });
   const [editingId, setEditingId] = useState<number | "new" | null>(null);
+  const [routerOpen, setRouterOpen] = useState(false);
   const [testingId, setTestingId] = useState<number | null>(null);
   const [removing, setRemoving] = useState<ProxyProfile | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -397,6 +398,10 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
   const foundWithName = (id: number) =>
     dnsNames?.find((choice) => choice.id === id)?.name ??
     t("next.proxies.dnsProfileNumber", { id });
+  const endpoint = (profile: ProxyProfile) =>
+    profile.i2pMode === "BUILT_IN"
+      ? t("next.proxies.i2pModeBuiltIn")
+      : `${profile.host}:${profile.port}`;
   const editing =
     typeof editingId === "number"
       ? (profiles.find((profile) => profile.id === editingId) ?? null)
@@ -438,7 +443,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
             </RecordStatus>
           ),
           lines: [
-            `${proxyLabel(t, profile)} · ${profile.host}:${profile.port}`,
+            `${proxyLabel(t, profile)} · ${endpoint(profile)}`,
             ...(profile.dnsProfileId === SYSTEM_DNS_PROFILE_ID
               ? []
               : [
@@ -484,7 +489,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
             {proxyLabel(t, profile)}
           </Cell>,
           <Cell key="host" mono className="text-wv-muted">
-            {profile.host}:{profile.port}
+            {endpoint(profile)}
             {profile.dnsProfileId === SYSTEM_DNS_PROFILE_ID ? null : (
               <span
                 className="block truncate text-[11px]"
@@ -537,6 +542,28 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
         ],
       })),
     },
+    // Trust, identity and history outlive the last proxy using this router.
+    {
+      kind: "custom" as const,
+      id: "i2p-router",
+      title: t("next.i2p.shared"),
+      searchText: `I2P DNS ${t("next.i2p.list")} ${t("next.i2p.relay")}`,
+      body: (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <span className="text-[13px] text-wv-secondary">
+            {t("next.i2p.list")} · {t("next.bandwidth.limits")} ·{" "}
+            {t("next.i2p.relay")}
+          </span>
+          <SecondaryButton
+            testId={testIds.tableAction("i2p-router")}
+            icon="edit"
+            onClick={() => setRouterOpen(true)}
+          >
+            {t("next.common.edit")}
+          </SecondaryButton>
+        </div>
+      ),
+    },
     accounts.block,
   ];
 
@@ -544,6 +571,12 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
       {accounts.dialogs}
+      {routerOpen && (
+        <I2pRouterSettings
+          profiles={profiles}
+          onClose={() => setRouterOpen(false)}
+        />
+      )}
 
       {editingId === null ? null : (
         <ProxyEditor
@@ -555,6 +588,10 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
           }
           onClose={() => setEditingId(null)}
           onChanged={changed}
+          onBuiltIn={() => {
+            setEditingId(null);
+            setRouterOpen(true);
+          }}
           onShowAccounts={() => {
             setEditingId(null);
             document
@@ -636,13 +673,23 @@ export function ProxyEditorFor({
     query: PROXY_PROFILES_QUERY,
   });
   const { origins } = useProxyOrigins();
+  const [routerOpen, setRouterOpen] = useState(false);
   const profile = data?.proxyProfiles.find((candidate) => candidate.id === id);
+  if (routerOpen) {
+    return (
+      <I2pRouterSettings
+        profiles={data?.proxyProfiles ?? []}
+        onClose={onClose}
+      />
+    );
+  }
   return profile ? (
     <ProxyEditor
       id={id}
       profile={profile}
       origin={origins.get(id)}
       onClose={onClose}
+      onBuiltIn={() => setRouterOpen(true)}
       onChanged={() => {
         void reexecute({ requestPolicy: "network-only" });
         onChanged();
@@ -662,6 +709,7 @@ export function ProxyEditor({
   onClose,
   onChanged,
   onShowAccounts,
+  onBuiltIn,
 }: {
   id: number | "new";
   /** The stored profile, or null for a proxy that has not been saved yet. */
@@ -673,6 +721,7 @@ export function ProxyEditor({
   onChanged: () => void;
   /** Leave the editor for the Provider accounts section, where none is linked yet. */
   onShowAccounts?: () => void;
+  onBuiltIn?: () => void;
 }) {
   const t = useTranslate();
   const [, saveProxy] = useMutation(SAVE_PROXY_MUTATION);
@@ -689,6 +738,9 @@ export function ProxyEditor({
   const [form, setForm] = useState<ProxyForm>(() =>
     editing ? formFor(editing) : NEW_PROXY,
   );
+  const [{ data: support }] = useQuery<{
+    i2pRouterStatus: { supported: boolean };
+  }>({ query: I2P_SUPPORT_QUERY, pause: form.kind !== "I2P" });
   // A stored profile opens on its details; a new one on the file most people have them in.
   const [start, setStart] = useState<WireguardStart>(
     editing ? "manual" : "upload",
@@ -901,6 +953,25 @@ export function ProxyEditor({
       setError(t("next.proxies.hostRequired"));
       return;
     }
+    if (builtIn) {
+      // A mode switch or a changed length can invalidate an existing spread.
+      // Keep the operator's values visible until they choose replacements.
+      for (const key of [
+        "inboundLength",
+        "outboundLength",
+        "inboundLengthVariance",
+        "outboundLengthVariance",
+      ] as const) {
+        const { min, max } = ranges[key];
+        if (clean.i2p[key] < min || clean.i2p[key] > max) {
+          const code = key.endsWith("Variance")
+            ? "next.refusal.PROXY_I2P_VARIANCE_RANGE"
+            : "next.refusal.PROXY_I2P_LENGTH_RANGE";
+          setError(t(code, { min, max }));
+          return;
+        }
+      }
+    }
     if (clean.kind === "WIRE_GUARD") {
       const problem = wireguardProblem(t, clean, editing);
       if (problem) {
@@ -920,7 +991,8 @@ export function ProxyEditor({
       return;
     }
     setBusy(false);
-    onClose();
+    if (builtIn && editing?.i2pMode !== "BUILT_IN" && onBuiltIn) onBuiltIn();
+    else onClose();
     onChanged();
   };
 
@@ -928,6 +1000,7 @@ export function ProxyEditor({
   const isSsh = form.kind === "SSH";
   const isI2p = form.kind === "I2P";
   const builtIn = isI2p && form.i2pMode === "BUILT_IN";
+  const supported = support?.i2pRouterStatus.supported;
   /** A WireGuard profile's details stay shut until it is known where they come from. */
   const detailsOpen = !isWireguard || start === "manual";
 
@@ -955,8 +1028,8 @@ export function ProxyEditor({
     },
     {
       id: "proxyDnsProfile",
-      label: t("next.proxies.dnsProfile"),
-      help: t("next.proxies.dnsProfileHelp"),
+      label: builtIn ? "DNS · HTTPS" : t("next.proxies.dnsProfile"),
+      help: builtIn ? undefined : t("next.proxies.dnsProfileHelp"),
       control: {
         kind: "select",
         value: String(form.dnsProfileId),
@@ -1013,9 +1086,44 @@ export function ProxyEditor({
           },
         ]
       : []),
+    ...(isI2p
+      ? [
+          {
+            id: "i2pMode",
+            label: t("next.proxies.i2pMode"),
+            control: {
+              kind:
+                builtIn && !supported
+                  ? ("segmented" as const)
+                  : ("select" as const),
+              value: form.i2pMode,
+              options: i2pModeChoices(form.i2pMode, supported).map(
+                (option) => ({
+                  ...option,
+                  label:
+                    option.value === "EXTERNAL"
+                      ? t("next.proxies.i2pModeExternal")
+                      : t("next.proxies.i2pModeBuiltIn"),
+                }),
+              ),
+              onChange: (next: string) =>
+                patch({
+                  i2pMode: next as I2pMode,
+                  ...(next === "EXTERNAL" && !form.port
+                    ? { port: I2P_SAM_PORT }
+                    : {}),
+                }),
+            },
+          },
+        ]
+      : []),
     // A WireGuard endpoint is one of the details its configuration carries,
     // so it sits with them; a built-in I2P router has none.
-    ...(isWireguard || builtIn ? [] : endpointFields),
+    ...(isWireguard
+      ? []
+      : builtIn
+        ? endpointFields.filter((field) => field.id === "proxyDnsProfile")
+        : endpointFields),
     {
       id: "timeoutSeconds",
       label: t("next.proxies.timeout"),
@@ -1233,18 +1341,15 @@ export function ProxyEditor({
           : []),
       ];
 
-  const i2pField = (
-    key: keyof I2pTunnels,
-    label: string,
-    bounds: { min: number; max: number },
-  ): FieldSpec => ({
+  const ranges = tunnelRanges(form.i2pMode, form.i2p);
+  const i2pField = (key: keyof I2pTunnels, label: string): FieldSpec => ({
     id: key,
     label,
     control: {
       kind: "number",
       value: form.i2p[key],
-      min: bounds.min,
-      max: bounds.max,
+      min: ranges[key].min,
+      max: ranges[key].max,
       onChange: (next) =>
         setForm((current) => ({
           ...current,
@@ -1253,36 +1358,12 @@ export function ProxyEditor({
     },
   });
   const i2pFields: FieldSpec[] = [
-    i2pField(
-      "inboundQuantity",
-      t("next.proxies.i2pInboundQuantity"),
-      I2P_BOUNDS.quantity,
-    ),
-    i2pField(
-      "outboundQuantity",
-      t("next.proxies.i2pOutboundQuantity"),
-      I2P_BOUNDS.quantity,
-    ),
-    i2pField(
-      "inboundLength",
-      t("next.proxies.i2pInboundLength"),
-      I2P_BOUNDS.length,
-    ),
-    i2pField(
-      "outboundLength",
-      t("next.proxies.i2pOutboundLength"),
-      I2P_BOUNDS.length,
-    ),
-    i2pField(
-      "inboundLengthVariance",
-      t("next.proxies.i2pInboundVariance"),
-      I2P_BOUNDS.variance,
-    ),
-    i2pField(
-      "outboundLengthVariance",
-      t("next.proxies.i2pOutboundVariance"),
-      I2P_BOUNDS.variance,
-    ),
+    i2pField("inboundQuantity", t("next.proxies.i2pInboundQuantity")),
+    i2pField("outboundQuantity", t("next.proxies.i2pOutboundQuantity")),
+    i2pField("inboundLength", t("next.proxies.i2pInboundLength")),
+    i2pField("outboundLength", t("next.proxies.i2pOutboundLength")),
+    i2pField("inboundLengthVariance", t("next.proxies.i2pInboundVariance")),
+    i2pField("outboundLengthVariance", t("next.proxies.i2pOutboundVariance")),
   ];
 
   const problemList = (problems: readonly string[]) =>
@@ -1491,9 +1572,13 @@ export function ProxyEditor({
         testId={testIds.dialog("proxy")}
         width={620}
         sections={sections}
-        error={error}
+        error={
+          builtIn && supported === false
+            ? t("next.refusal.I2P_BUILTIN_UNAVAILABLE")
+            : error
+        }
         busy={busy}
-        saveDisabled={!detailsOpen}
+        saveDisabled={!detailsOpen || (builtIn && !supported)}
         onSave={() => void save()}
         onDismiss={onClose}
         onDelete={editing ? () => setConfirmRemove(editing) : undefined}

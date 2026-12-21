@@ -19,7 +19,7 @@ use weaver_nntp::{
     candidate_plan::{Attempt, CandidatePlan, PlanSnapshot},
 };
 use weaver_tunnel::{
-    i2p::{Destination, DestinationHash, I2pLeg, SessionState},
+    i2p::{I2pLeg, Peer, SessionState},
     pipe::{DialError, Dialed, Dialer, InboundListener, Names, Resolution, SetupHandle, Target},
     resolution::record::Recording,
 };
@@ -33,7 +33,7 @@ pub struct PoolMemberStatus {
     pub open: u32,
     pub opening: u32,
     pub session_handshake: Option<Duration>,
-    pub blocked: Option<String>,
+    pub blocked: Option<weaver_tunnel::TunnelError>,
     pub warmed: bool,
     // What the member's connections carry now, over the last few seconds.
     pub bytes_per_second: u64,
@@ -152,7 +152,7 @@ impl Member {
     // members: a dial that waited for room on a member now fails at once
     // when no member is left to dial.
     fn block(&self, error: &weaver_tunnel::TunnelError) {
-        self.status.lock().expect("pool member").blocked = Some(error.to_string());
+        self.status.lock().expect("pool member").blocked = Some(error.clone());
         self.changed.notify_waiters();
     }
     fn status(&self, now: Instant) -> PoolMemberStatus {
@@ -177,7 +177,7 @@ impl Member {
             Err(_) => {
                 self.dialer.retire_idle().await;
                 Err(DialError::Timeout {
-                    stage: format!("pool member {} preparation", self.id),
+                    stage: weaver_tunnel::pipe::TimedOut::Preparation { member: self.id },
                 })
             }
         }
@@ -187,9 +187,7 @@ impl Member {
         {
             let status = self.status.lock().expect("pool member");
             if let Some(reason) = &status.blocked {
-                return Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-                    reason.clone(),
-                )));
+                return Err(DialError::Fatal(reason.clone()));
             }
             if status.warmed {
                 return Ok(());
@@ -221,10 +219,10 @@ impl Member {
         F: std::future::Future<Output = Result<Dialed, DialError>>,
     {
         if self.retiring.load(Ordering::Acquire) {
-            return Err(DialError::Skipped("pool member removed".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolMemberRemoved));
         }
         if let Some(reason) = self.status.lock().expect("pool member").blocked.clone() {
-            return Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(reason)));
+            return Err(DialError::Fatal(reason));
         }
         let guard = MemberOpening::new(self.clone());
         self.warm().await?;
@@ -232,7 +230,7 @@ impl Member {
         let result = tokio::time::timeout(self.dialer.budget().min(ADDRESS_ATTEMPT_LIMIT), open())
             .await
             .map_err(|_| DialError::Timeout {
-                stage: format!("pool member {}", self.id),
+                stage: weaver_tunnel::pipe::TimedOut::Stage(format!("pool member {}", self.id)),
             })?;
         if let Err(DialError::Fatal(error)) = &result {
             self.block(error);
@@ -400,7 +398,7 @@ impl PoolState {
                 .get(&member.id)
                 .is_some_and(|m| Arc::ptr_eq(m, member))
         {
-            return Err(DialError::Skipped("pool member changed".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolMemberChanged));
         }
         Ok(())
     }
@@ -423,7 +421,7 @@ impl PoolState {
         if !self.record(member, |plan| {
             plan.connected(member.id, elapsed, Instant::now().into_std())
         }) {
-            return Err(DialError::Skipped("pool member changed".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolMemberChanged));
         }
         Ok(self.decorate(member.clone(), dialed))
     }
@@ -467,11 +465,8 @@ impl PoolState {
     // The fatal error of a pool that has members and every one of them is
     // blocked; `None` while any member is not blocked, or there are none.
     fn blocked(&self) -> Option<DialError> {
-        self.all_blocked().then(|| {
-            DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-                "all pool members are blocked".into(),
-            ))
-        })
+        self.all_blocked()
+            .then(|| DialError::Fatal(weaver_tunnel::HopFault::PoolBlocked.engine()))
     }
     fn pool_error(&self, error: DialError) -> DialError {
         if let Some(blocked) = self.blocked() {
@@ -519,11 +514,14 @@ impl PoolState {
                 .next_attempt(Instant::now().into_std());
             match action {
                 Attempt::Wait(_) => notified.await,
-                Attempt::Fail(_, message) => {
-                    let _ = reply
-                        .take()
-                        .unwrap()
-                        .send(Err(self.pool_error(DialError::Skipped(message))));
+                Attempt::Fail(kind, _) => {
+                    let _ =
+                        reply
+                            .take()
+                            .unwrap()
+                            .send(Err(self.pool_error(DialError::Skipped(
+                                weaver_tunnel::Skip::NoCandidate(kind),
+                            ))));
                     return;
                 }
                 Attempt::Dial {
@@ -534,7 +532,7 @@ impl PoolState {
                     if let Some(announce) = announce {
                         announce.log(&format!("pool {}", self.id));
                     }
-                    let mut last = DialError::Skipped("no enabled pool member".into());
+                    let mut last = DialError::Skipped(weaver_tunnel::Skip::NoPoolMember);
                     let mut last_notes = None;
                     for id in order {
                         let member = self.members.read().expect("pool members").get(&id).cloned();
@@ -601,7 +599,7 @@ impl PoolState {
                             .filter_map(|id| members.get(id).cloned())
                             .collect()
                     };
-                    let mut last = DialError::Skipped("no enabled pool member".into());
+                    let mut last = DialError::Skipped(weaver_tunnel::Skip::NoPoolMember);
                     let mut last_notes = None;
                     let mut race = JoinSet::new();
                     for member in members {
@@ -645,8 +643,12 @@ impl PoolState {
                                 }
                             }
                             Err(error) => {
-                                if matches!(&error, DialError::Timeout { stage } if !stage.ends_with("preparation"))
-                                {
+                                if matches!(
+                                    &error,
+                                    DialError::Timeout {
+                                        stage: weaver_tunnel::pipe::TimedOut::Stage(_)
+                                    }
+                                ) {
                                     slow.push(id);
                                 } else if error.is_evidence() {
                                     self.record(&member, |plan| {
@@ -1000,7 +1002,7 @@ impl PoolStage {
         self.lease_members()
             .into_iter()
             .next()
-            .ok_or_else(|| DialError::Skipped("no enabled pool member".into()))
+            .ok_or_else(|| DialError::Skipped(weaver_tunnel::Skip::NoPoolMember))
     }
     pub fn lease(&self) -> Result<Arc<dyn Dialer>, DialError> {
         self.lease_member().map(|(_, stage)| stage)
@@ -1015,7 +1017,7 @@ fn down_of(members: &HashMap<u32, Arc<Member>>) -> HashMap<u32, String> {
     let mut usable = false;
     for member in members.values() {
         if let Some(reason) = member.status.lock().expect("pool member").blocked.clone() {
-            down.insert(member.id, reason);
+            down.insert(member.id, reason.to_string());
         } else if let Some(failed) = member.failing(now) {
             failing.push((member, failed));
         } else {
@@ -1054,6 +1056,9 @@ impl MemberLease {
 }
 #[async_trait::async_trait]
 impl Dialer for MemberLease {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+        Arc::clone(&self.member.dialer).i2p()
+    }
     fn report_request(&self, error: Option<&DialError>) {
         self.state.record(&self.member, |plan| {
             let now = Instant::now().into_std();
@@ -1090,15 +1095,15 @@ pub struct MemberPin {
 impl MemberPin {
     /// Why the member held is no longer the pool's, when it is not: the pool
     /// stopped, let the proxy go, or holds it as it is now after an edit.
-    pub fn stale(&self) -> Option<String> {
+    pub fn stale(&self) -> Option<weaver_tunnel::Skip> {
         let (pool, id) = (self.state.id, self.member.id);
         if self.state.stopped.load(Ordering::Acquire) {
-            return Some(format!("pool {pool} stopped"));
+            return Some(weaver_tunnel::Skip::PoolGone { pool });
         }
         match self.state.members.read().expect("pool members").get(&id) {
-            None => Some(format!("proxy {id} is no longer a member of pool {pool}")),
+            None => Some(weaver_tunnel::Skip::NotAMember { proxy: id, pool }),
             Some(member) if !Arc::ptr_eq(member, &self.member) => {
-                Some(format!("proxy {id} changed in pool {pool}"))
+                Some(weaver_tunnel::Skip::MemberReplaced { proxy: id, pool })
             }
             Some(_) => None,
         }
@@ -1110,7 +1115,8 @@ impl MemberPin {
             .lock()
             .expect("pool member")
             .blocked
-            .clone()
+            .as_ref()
+            .map(ToString::to_string)
     }
     /// A session the holder opened on the member came up, or could not for
     /// a hop of the member's path: setup evidence for the pool's plan, as a
@@ -1157,9 +1163,6 @@ impl Dialer for MemberPin {
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.state.current(&self.member)?;
         self.member.dialer.resolve(host).await
-    }
-    fn offers(&self) -> weaver_tunnel::pipe::Transports {
-        self.member.dialer.offers()
     }
     fn room(&self, purpose: &weaver_tunnel::pipe::Purpose) -> Result<(), Vec<Arc<Notify>>> {
         self.member.dialer.room(purpose)
@@ -1209,7 +1212,7 @@ struct PinnedI2p {
     leg: Arc<dyn I2pLeg>,
 }
 impl PinnedI2p {
-    async fn open<F>(&self, open: impl FnOnce() -> F) -> Result<Dialed, DialError>
+    async fn pinned<F>(&self, open: impl FnOnce() -> F) -> Result<Dialed, DialError>
     where
         F: std::future::Future<Output = Result<Dialed, DialError>>,
     {
@@ -1223,14 +1226,28 @@ impl I2pLeg for PinnedI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.open(|| self.leg.connect(destination)).await
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
-        self.open(|| self.leg.connect_hash(hash)).await
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.pinned(|| self.leg.open(peer, port, caller)).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, weaver_tunnel::TunnelError> {
         self.leg.listen().await
+    }
+    // Bound while the pin holds its member, as an open is made.
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: weaver_tunnel::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
+        self.pin.state.current(&self.pin.member)?;
+        self.leg.bind_datagrams(port, takes).await
     }
 }
 impl Drop for PoolStage {
@@ -1243,6 +1260,10 @@ impl Drop for PoolStage {
 }
 #[async_trait::async_trait]
 impl Dialer for PoolStage {
+    // Each dial picks a member, so no one I2P leg is reached; a torrent pins its member, and `MemberPin` answers for it.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
+        None
+    }
     fn over_limit_cleared(&self) {
         self.state
             .plan
@@ -1261,7 +1282,7 @@ impl Dialer for PoolStage {
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         if self.state.stopped.load(Ordering::Acquire) {
-            return Err(DialError::Skipped("pool stopped".into()));
+            return Err(DialError::Skipped(weaver_tunnel::Skip::PoolStopped));
         }
         let (reply, answer) = oneshot::channel();
         // The pool dials in a task of its own. The names of the route
@@ -1281,7 +1302,7 @@ impl Dialer for PoolStage {
         }
         match answer
             .await
-            .map_err(|_| DialError::Skipped("pool stopped".into()))?
+            .map_err(|_| DialError::Skipped(weaver_tunnel::Skip::PoolStopped))?
         {
             // The member that answered last is not the only one whose room
             // the caller waits for: a socket freed on any member, or a change

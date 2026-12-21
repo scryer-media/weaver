@@ -99,7 +99,9 @@ impl TrackerSummary {
             other_error: any(|tracker| {
                 matches!(
                     tracker.status,
-                    TrackerStatus::NotWorking | TrackerStatus::Unreachable
+                    TrackerStatus::NotWorking
+                        | TrackerStatus::Unreachable
+                        | TrackerStatus::Unsupported
                 )
             }),
         }

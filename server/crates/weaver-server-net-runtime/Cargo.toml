@@ -34,6 +34,7 @@ weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-speedtest = { path = "../weaver-server-speedtest" }
 weaver-server-torrent-store = { path = "../weaver-server-torrent-store" }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel" }
+weaver-i2p-router = { path = "../../../engines/weaver-i2p-router" }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../../../engines/weaver-yenc", default-features = false }
@@ -59,4 +60,6 @@ crypto-bigint = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# `test-util` for the paused clock.
+tokio = { workspace = true, features = ["test-util"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }

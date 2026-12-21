@@ -194,10 +194,11 @@ const IP: Capabilities = Capabilities {
     plain_first: false,
 };
 
-// An I2P stream is reached by destination, not address. The encryption
-// policy applies to it as to TCP: libtorrent 2.0 turns MSE off only for SSL
-// sockets (src/bt_peer_connection.cpp:217-222). Where the policy leaves the
-// choice open, the plain handshake goes first.
+// An I2P stream is reached by destination, not address. The stream is
+// encrypted end to end by I2P, so a connection we make over it sends the
+// plain handshake under every policy: i2psnark speaks no MSE and bans the
+// destination whose first bytes are not the BitTorrent protocol string.
+// An encrypted handshake a peer opens with is still accepted.
 const I2P: Row = Row {
     names: Names {
         key: "i2p",
@@ -209,14 +210,16 @@ const I2P: Row = Row {
     capabilities: Capabilities {
         dialable: false,
         source_port_is_listen_port: false,
-        encrypted: false,
+        encrypted: true,
         pex_flag: 0,
         over_ip: false,
         timeout_factor: 4,
         handshake_factor: 4,
-        connect_extra: Duration::from_secs(20),
+        // The lookup may take its whole bound before the stream opens in
+        // the configured connect time.
+        connect_extra: weaver_i2p_proto::session::LOOKUP_BOUND,
         sends_yourip: false,
-        plain_first: true,
+        plain_first: false,
     },
     listen_task: "i2p_listen",
     listen_span: |parent, _addr, tls| debug_span!(target: LISTEN_TARGET, parent: parent, "i2p_listen", tls),
@@ -444,8 +447,8 @@ mod tests {
                 Capabilities {
                     timeout_factor: 4,
                     handshake_factor: 4,
-                    connect_extra: Duration::from_secs(20),
-                    plain_first: true,
+                    connect_extra: weaver_i2p_proto::session::LOOKUP_BOUND,
+                    encrypted: true,
                     ..hostless
                 },
                 Capabilities {

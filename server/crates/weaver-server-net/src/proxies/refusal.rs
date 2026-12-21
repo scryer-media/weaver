@@ -108,8 +108,10 @@ pub enum NetworkRefusal {
     ProxyI2pQuantityRange,
     ProxyI2pLengthRange,
     ProxyI2pVarianceRange,
-    // An I2P proxy in Built-in mode: this Weaver has no router of its own.
     ProxyI2pBuiltinUnavailable,
+    BuiltInRouterPathConflict,
+    // HTTPS bootstrap sources need the router's own DNS profile.
+    I2pBootstrapDnsRequired,
     // What the tunnel engine found wrong with a profile, in its own words:
     // an unusable key, tunnel address, or HTTP/3 authority.
     ProxyTunnel(String),
@@ -181,6 +183,9 @@ pub enum NetworkRefusal {
     SpeedTestUsenetNeedsServer,
     SpeedTestTorrentNeedsTorrentRoute,
     SpeedTestTorrentsOff,
+    // A speed test's providers, servers and test torrent are on the
+    // clearnet, which a route that reaches I2P never reaches.
+    SpeedTestOverI2p,
     SpeedTestLegDownAll,
     SpeedTestQuotaBlocked {
         holder: SpeedTestQuotaHolder,
@@ -338,6 +343,8 @@ impl NetworkRefusal {
             Self::ProxyI2pLengthRange => "PROXY_I2P_LENGTH_RANGE",
             Self::ProxyI2pVarianceRange => "PROXY_I2P_VARIANCE_RANGE",
             Self::ProxyI2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
+            Self::BuiltInRouterPathConflict => "I2P_BUILTIN_PATH_CONFLICT",
+            Self::I2pBootstrapDnsRequired => "I2P_BOOTSTRAP_DNS_REQUIRED",
             Self::ProxyTunnel(_) => "PROXY_TUNNEL_CONFIGURATION",
             Self::ProxyKindImmutable => "PROXY_KIND_IMMUTABLE",
             Self::ProxyKindLockedByPool => "PROXY_KIND_LOCKED_BY_POOL",
@@ -372,6 +379,7 @@ impl NetworkRefusal {
             Self::SpeedTestUsenetNeedsServer => "SPEED_TEST_USENET_NEEDS_SERVER",
             Self::SpeedTestTorrentNeedsTorrentRoute => "SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE",
             Self::SpeedTestTorrentsOff => "SPEED_TEST_TORRENTS_OFF",
+            Self::SpeedTestOverI2p => "SPEED_TEST_OVER_I2P",
             Self::SpeedTestLegDownAll => "SPEED_TEST_LEG_DOWN_ALL",
             Self::SpeedTestQuotaBlocked { .. } => "SPEED_TEST_QUOTA_BLOCKED",
             Self::SpeedTestLeaseRefused { .. } => "SPEED_TEST_LEASE_REFUSED",
@@ -615,7 +623,15 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyI2pQuantityRange => "I2P tunnel quantity must be between 1 and 16",
             Self::ProxyI2pLengthRange => "I2P tunnel length must be between 0 and 7",
             Self::ProxyI2pVarianceRange => "I2P tunnel length variance must be between -7 and 7",
-            Self::ProxyI2pBuiltinUnavailable => "this Weaver has no built-in I2P router",
+            Self::ProxyI2pBuiltinUnavailable => {
+                "the built-in I2P router is unavailable on this path"
+            }
+            Self::BuiltInRouterPathConflict => {
+                "built-in I2P proxies must share one egress, proxy chain and bootstrap DNS profile"
+            }
+            Self::I2pBootstrapDnsRequired => {
+                "save an I2P DNS profile before accepting HTTPS bootstrap sources"
+            }
             Self::ProxyTunnel(detail) => detail,
             Self::ProxyKindImmutable => "create a new profile to change proxy type",
             Self::ProxyKindLockedByPool => {
@@ -668,6 +684,9 @@ impl std::fmt::Display for NetworkRefusal {
             Self::DnsProfileBuiltIn => "the System DNS profile cannot be changed or deleted",
             Self::DnsProfileInUse { routes, proxies } => {
                 let mut users: Vec<String> = Vec::new();
+                if routes.is_empty() && proxies.is_empty() {
+                    users.push("the built-in I2P router".to_owned());
+                }
                 if !routes.is_empty() {
                     users.push(StoredRouteHolders(routes).to_string());
                 }
@@ -737,6 +756,9 @@ impl std::fmt::Display for NetworkRefusal {
             }
             Self::SpeedTestTorrentsOff => {
                 "torrents are off; turn them on to run a torrent speed test"
+            }
+            Self::SpeedTestOverI2p => {
+                "a speed test reaches clearnet hosts only, and this route reaches I2P"
             }
             Self::SpeedTestLegDownAll => {
                 "every leg of the route would be down; leave at least one leg up"

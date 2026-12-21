@@ -500,7 +500,7 @@ fn a_kept_store_looks_at_each_file_once() {
 // says.
 #[test]
 fn file_times_cost_one_look_per_file_per_checkpoint_and_per_start() {
-    use crate::torrents::files::{LOOKS, STATS};
+    use crate::torrents::files::{LOOKS, READS};
     let looks = || LOOKS.with(std::cell::Cell::get);
     let count = 2000usize;
     let files: Vec<PieceFile> = (0..count)
@@ -534,13 +534,13 @@ fn file_times_cost_one_look_per_file_per_checkpoint_and_per_start() {
         .iter()
         .map(|(file, time)| (*file, time.unwrap()))
         .collect();
-    let reads = STATS.snapshot().reads.calls;
+    let reads = READS.with(std::cell::Cell::get);
     let again = store_in(&layout, dir.path(), Some(&kept));
     again.set_stamps(saved.clone());
     LOOKS.with(|looks| looks.set(0));
     assert_eq!(again.drop_unbacked(), Some(0));
     assert_eq!(looks(), count as u64);
-    assert_eq!(STATS.snapshot().reads.calls, reads);
+    assert_eq!(READS.with(std::cell::Cell::get), reads);
     let checkpoint = again.initial_checkpoint(false).unwrap();
     assert_eq!(checkpoint.have.count_ones(), count);
     assert!(checkpoint.blocks.is_none());

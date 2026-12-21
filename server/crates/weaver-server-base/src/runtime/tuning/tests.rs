@@ -77,7 +77,7 @@ fn the_efficient_profile_caps_downloads_without_reducing_a_smaller_pool() {
     use crate::runtime::hardware_profile::HardwareProfile;
 
     let profile = ssd_profile(8);
-    let tuning = HardwareProfile::Efficient.tuning(&profile, true);
+    let tuning = HardwareProfile::Efficient.tuning(&profile, Reservations::webrtc(true));
     let mut tuner = RuntimeTuner::with_profile_tuning(profile, TEST_CONNECTIONS, tuning);
     let p = tuner.params();
     assert_eq!(p.max_concurrent_downloads, 10);
@@ -149,7 +149,7 @@ fn fast_storage_extractions_follow_the_cpus_the_process_may_use() {
 
     let mut profile = ssd_profile(16);
     profile.cpu.logical_cores = 3;
-    let tuning = HardwareProfile::Performance.tuning(&profile, true);
+    let tuning = HardwareProfile::Performance.tuning(&profile, Reservations::webrtc(true));
     let mut tuner = RuntimeTuner::with_profile_tuning(profile, 8, tuning);
     tuner.max_concurrent_extractions_override = None;
     assert_eq!(tuner.max_concurrent_extractions(), 3);
@@ -171,7 +171,7 @@ fn each_profile_caps_concurrent_extractions() {
             (HardwareProfile::Performance, performance),
         ] {
             let profile = ssd_profile(cores);
-            let tuning = hardware.tuning(&profile, true);
+            let tuning = hardware.tuning(&profile, Reservations::webrtc(true));
             let mut tuner = RuntimeTuner::with_profile_tuning(profile, TEST_CONNECTIONS, tuning);
             tuner.max_concurrent_extractions_override = None;
             assert_eq!(
@@ -191,7 +191,7 @@ fn each_profile_caps_concurrent_extractions() {
     // Slow storage is already below every cap.
     for hardware in HardwareProfile::ALL {
         let mut profile = hdd_profile(16);
-        let tuning = hardware.tuning(&profile, true);
+        let tuning = hardware.tuning(&profile, Reservations::webrtc(true));
         profile.disk.random_read_iops = 800.0;
         let mut tuner = RuntimeTuner::with_profile_tuning(profile, TEST_CONNECTIONS, tuning);
         tuner.max_concurrent_extractions_override = None;
@@ -203,8 +203,8 @@ fn each_profile_caps_concurrent_extractions() {
     // A live profile change moves the next admission, and the environment
     // override still beats every profile.
     let profile = ssd_profile(16);
-    let performance = HardwareProfile::Performance.tuning(&profile, true);
-    let efficient = HardwareProfile::Efficient.tuning(&profile, true);
+    let performance = HardwareProfile::Performance.tuning(&profile, Reservations::webrtc(true));
+    let efficient = HardwareProfile::Efficient.tuning(&profile, Reservations::webrtc(true));
     let mut tuner = RuntimeTuner::with_profile_tuning(profile, TEST_CONNECTIONS, performance);
     tuner.max_concurrent_extractions_override = None;
     assert_eq!(tuner.max_concurrent_extractions(), 6);
@@ -256,8 +256,8 @@ fn a_new_profile_moves_every_limit_and_keeps_the_connection_limit() {
     use crate::runtime::hardware_profile::HardwareProfile;
 
     let profile = ssd_profile(16);
-    let performance = HardwareProfile::Performance.tuning(&profile, true);
-    let efficient = HardwareProfile::Efficient.tuning(&profile, true);
+    let performance = HardwareProfile::Performance.tuning(&profile, Reservations::webrtc(true));
+    let efficient = HardwareProfile::Efficient.tuning(&profile, Reservations::webrtc(true));
     let mut tuner = RuntimeTuner::with_profile_tuning(profile, TEST_CONNECTIONS, performance);
     assert_eq!(tuner.params().max_concurrent_downloads, 20);
     assert_eq!(tuner.params().decode_thread_count, 16);

@@ -1059,6 +1059,15 @@ async fn the_rule_a_tracker_edit_picks_is_the_one_a_restart_reads() {
 // the attach waits for its route's session.
 #[tokio::test(flavor = "current_thread")]
 async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
+    tracker_edit_during_attach(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_tracker_added_and_removed_during_attach_still_puts_the_session_on_i2p() {
+    tracker_edit_during_attach(true).await;
+}
+
+async fn tracker_edit_during_attach(i2p: bool) {
     use std::task::Poll;
 
     let a = "http://a.invalid/announce";
@@ -1093,6 +1102,12 @@ async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
             .is_none(),
         "the attach finished before the edit"
     );
+    if i2p {
+        rig.service
+            .add_trackers(job_id, vec![vec!["http://tracker.i2p/announce".into()]])
+            .await
+            .unwrap();
+    }
     rig.service
         .replace_trackers(job_id, vec![(0, b.into())])
         .await
@@ -1100,6 +1115,7 @@ async fn a_tracker_edit_racing_an_attach_reaches_the_session() {
     rig.routes.unanswered.send_replace(false);
     attach.await;
 
+    assert_eq!(handle_of(&rig.service, job_id).await.is_i2p(), i2p);
     assert_eq!(
         handle_of(&rig.service, job_id)
             .await
@@ -2394,6 +2410,64 @@ fn a_removal_leaves_what_the_search_left() {
     let left = without_urls(trackers.clone(), &urls);
     assert!(!left.is_empty() && left.len() < trackers.len());
     assert_eq!(left, by_search);
+}
+
+// A tracker the operator names by its whole destination, `<base64>.i2p`,
+// is announced to by the destination's hash, and listed as the operator
+// named it, in its own tier and as the operator's, while it runs: the URL
+// listed is the one that removes it, and its redacted form names the hash.
+#[test]
+fn a_tracker_named_by_its_destination_lists_and_removes_as_named() {
+    use crate::torrents::service::trackers::without_urls;
+    use crate::torrents::status::trackers;
+    let destination = weaver_tunnel::i2p::fixture::destination(7);
+    let named = format!("http://{}.i2p/announce?passkey=Ab", destination.as_base64());
+    let hashed = format!(
+        "http://{}/announce?passkey=Ab",
+        weaver_tunnel::i2p::B32Host::b32_host(&destination.hash())
+    );
+    assert_eq!(
+        weaver_torrent::tracker_url(&named).unwrap().as_str(),
+        hashed
+    );
+    let entry = |tier: u32, url: &str, named_by| TrackerEntry {
+        tier,
+        url: url.to_owned(),
+        named_by,
+    };
+    let own = "http://a.invalid/announce";
+    let listed = tidy_trackers(vec![
+        entry(0, own, NamedBy::Torrent),
+        entry(1, &named, NamedBy::Operator),
+    ]);
+    assert_eq!(listed.len(), 2);
+    // The run's rows, as its session names its trackers.
+    let announces: Vec<TrackerAnnounce> = [own, hashed.as_str()]
+        .into_iter()
+        .map(|url| TrackerAnnounce {
+            url: url.to_owned(),
+            ..Default::default()
+        })
+        .collect();
+    let shown: Vec<(u32, String, NamedBy)> = trackers(listed.clone(), &announces, None)
+        .into_iter()
+        .map(|tracker| (tracker.tier, tracker.url, tracker.named_by))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (0, own.to_owned(), NamedBy::Torrent),
+            (1, named.clone(), NamedBy::Operator)
+        ]
+    );
+    assert_eq!(
+        without_urls(listed.clone(), &[shown[1].1.clone()]),
+        [entry(0, own, NamedBy::Torrent)]
+    );
+    assert_eq!(
+        weaver_torrent::tracker::redacted_tracker_url(&named),
+        weaver_torrent::tracker::redacted_tracker_url(&hashed)
+    );
 }
 
 // A private tracker's URL is sealed at rest, and a restart opens it: the

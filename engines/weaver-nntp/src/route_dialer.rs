@@ -25,6 +25,9 @@ impl AddressPlanned {
 
 #[async_trait::async_trait]
 impl Dialer for AddressPlanned {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.egress).i2p()
+    }
     fn over_limit_cleared(&self) {
         self.plan.note_over_limit_cleared();
     }
@@ -80,6 +83,7 @@ impl Dialer for AddressPlanned {
             setup: Some(SetupHandle::new(move |reached| {
                 plan.record_setup(peer, reached)
             })),
+            read_mark: None,
         })
     }
     async fn resolve(
@@ -194,7 +198,7 @@ impl RouteDialer {
         .await
         .unwrap_or_else(|_| {
             Err(weaver_tunnel::pipe::DialError::Timeout {
-                stage: "network route".into(),
+                stage: weaver_tunnel::pipe::TimedOut::Stage("network route".into()),
             })
         })
         .map_err(|error| NntpError::Route(Arc::new(error)))
@@ -232,6 +236,9 @@ mod tests {
         struct Hung(tokio::sync::Notify);
         #[async_trait::async_trait]
         impl Dialer for Hung {
+            fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+                None
+            }
             async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
                 self.0.notify_one();
                 std::future::pending().await

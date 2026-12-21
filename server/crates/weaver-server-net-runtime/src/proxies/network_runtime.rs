@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+#[path = "network_embedded.rs"]
+mod embedded;
+pub use embedded::{I2pRouteMismatch, I2pSettingsRefusal};
+#[cfg(feature = "test-support")]
+pub mod i2p_fixture {
+    pub use weaver_i2p_router::{
+        RouterStore, SourceId,
+        driver::{Reason, State},
+    };
+}
+#[path = "network_router.rs"]
+pub mod router;
+
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
@@ -12,6 +25,7 @@ use std::{
     time::Duration,
 };
 use weaver_nntp::route_dialer::{AddressPlanned, RouteDialer};
+use weaver_server_base::runtime::hardware_profile::{I2pAllowance, I2pMemory};
 use weaver_server_settings::settings::model::PostingConfig;
 use weaver_server_settings::settings::queries::SettingsQueries;
 use weaver_tunnel::endpoint_names::EndpointNames;
@@ -93,46 +107,37 @@ pub struct Configuration {
     pub dns: Arc<StoredDns>,
 }
 impl Configuration {
-    fn load(db: &NetDb) -> Result<Self, String> {
+    fn load(db: &NetDb) -> Result<Self, ReloadError> {
         let mut configuration = Self {
             warnings: HashMap::new(),
             before_budget: HashMap::new(),
             webrtc_ports: false,
             socket_ledger: HashMap::new(),
-            consumer_labels: ProxyRuntime::consumer_labels(db).map_err(|e| e.to_string())?,
-            consumers: ProxyRuntime::load_consumers(db)
-                .map_err(|e| e.to_string())?
+            consumer_labels: ProxyRuntime::consumer_labels(db)?,
+            consumers: ProxyRuntime::load_consumers(db)?
                 .into_iter()
                 .map(Consumer::key)
                 .collect(),
             egresses: db
-                .list_egress_interfaces()
-                .map_err(|e| e.to_string())?
+                .list_egress_interfaces()?
                 .into_iter()
                 .map(|e| (e.id, e))
                 .collect(),
             profiles: db
-                .list_proxy_profiles()
-                .map_err(|e| e.to_string())?
+                .list_proxy_profiles()?
                 .into_iter()
                 .map(|p| (p.id, p))
                 .collect(),
             pools: db
-                .list_proxy_pools()
-                .map_err(|e| e.to_string())?
+                .list_proxy_pools()?
                 .into_iter()
                 .map(|p| (p.id, p))
                 .collect(),
-            policies: db
-                .list_proxy_routes()
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .collect(),
-            dns: Arc::new(db.load_dns().map_err(|e| e.to_string())?),
+            policies: db.list_proxy_routes()?.into_iter().collect(),
+            dns: Arc::new(db.load_dns()?),
         };
         let servers: Vec<_> = db
-            .list_servers()
-            .map_err(|e| e.to_string())?
+            .list_servers()?
             .into_iter()
             .filter(|server| server.active)
             .collect();
@@ -143,8 +148,7 @@ impl Configuration {
         // A posting route charges its tunnel only while it can post: posting
         // is on and its server allows it. Off, it holds no socket.
         let posting_enabled = PostingConfig::saved(
-            SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)
-                .map_err(|e| e.to_string())?
+            SettingsQueries::get_setting(&**db, POSTING_ENABLED_KEY)?
                 .and_then(|value| value.parse::<bool>().ok())
                 .unwrap_or(false),
         )
@@ -501,6 +505,8 @@ pub(super) type RunningPools = Arc<Mutex<HashMap<PoolKey, Arc<PoolStage>>>>;
 // and the proxy's id. The slot holds the names of the DNS profile the proxy
 // selects, never a route's.
 const PROXY_NAME_OWNER: &str = "proxy-name:";
+// A shared generation can outlive the first proxy that opened it.
+const I2P_NAME_OWNER: &str = "i2p-bootstrap";
 
 pub fn proxy_name_owner(proxy: u32) -> String {
     format!("{PROXY_NAME_OWNER}{proxy}")
@@ -576,7 +582,7 @@ impl RouteNames {
     }
     // Puts in every slot still held the names `config` gives it, and lets go
     // of what nothing holds. Names that did not change stay as they are.
-    fn refresh(&mut self, config: &Configuration) {
+    fn refresh(&mut self, config: &Configuration, bootstrap_dns: Option<u32>) {
         self.slots.retain(|_, slot| Arc::strong_count(slot) > 1);
         let slots: Vec<_> = self
             .slots
@@ -593,6 +599,11 @@ impl RouteNames {
                     Ok(path) => config.torrent_leg_profile(egress.id, &path),
                     Err(_) => continue,
                 }
+            } else if owner == I2P_NAME_OWNER {
+                let Some(profile) = bootstrap_dns else {
+                    continue;
+                };
+                profile
             } else if let Some(id) = owner.strip_prefix(PROXY_NAME_OWNER) {
                 // A proxy that is gone leaves its slot as it is: nothing
                 // builds a hop on it again.
@@ -703,6 +714,8 @@ impl GiveBackTask {
 }
 
 pub struct NetworkRuntime {
+    embedded: embedded::Registry,
+    router_sockets: RouterSocketLedger,
     pub egress_controls: Arc<weaver_nntp::transfer::ServerTransferRegistry>,
     // The long-lived download policies. With one, the egress controls are
     // its egress registry, so counters outlive this runtime's rebuilds and
@@ -756,16 +769,27 @@ pub struct NetworkRuntime {
 }
 
 impl NetworkRuntime {
-    pub fn new(db: impl Into<NetDb>, handle: tokio::runtime::Handle) -> Result<Arc<Self>, String> {
+    pub fn new(
+        db: impl Into<NetDb>,
+        handle: tokio::runtime::Handle,
+    ) -> Result<Arc<Self>, ReloadError> {
         Self::with_quota_policy(db, handle, None)
     }
     pub fn with_quota_policy(
         db: impl Into<NetDb>,
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
-    ) -> Result<Arc<Self>, String> {
-        let db = db.into();
+    ) -> Result<Arc<Self>, ReloadError> {
+        Self::with_limits(db.into(), handle, quota_policy, I2pAllowance::default())
+    }
+    pub(super) fn with_limits(
+        db: NetDb,
+        handle: tokio::runtime::Handle,
+        quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
+        allowance: I2pAllowance,
+    ) -> Result<Arc<Self>, ReloadError> {
         let configuration = Configuration::load(&db)?;
+        let memory = configuration.router_memory(&db)?;
         let route_health = RouteHealth::new();
         configuration.configure_health(&route_health);
         let interfaces = Arc::new(InterfaceMonitor::start(
@@ -774,11 +798,9 @@ impl NetworkRuntime {
         ));
         let egress_controls = match &quota_policy {
             Some(policy) => {
-                policy
-                    .reconfigure_egresses(
-                        &configuration.egresses.values().cloned().collect::<Vec<_>>(),
-                    )
-                    .map_err(|e| e.to_string())?;
+                policy.reconfigure_egresses(
+                    &configuration.egresses.values().cloned().collect::<Vec<_>>(),
+                )?;
                 let controls = policy.egress_transfer_registry();
                 // Posting's uploads are held to and charged on the egresses'
                 // policy; the registry keeps the first one it is given.
@@ -802,6 +824,8 @@ impl NetworkRuntime {
             )
         });
         let runtime = Arc::new(Self {
+            embedded: Default::default(),
+            router_sockets: Default::default(),
             egress_controls,
             quota_policy,
             #[cfg(any(test, feature = "test-support"))]
@@ -827,6 +851,8 @@ impl NetworkRuntime {
             reloads: tokio::sync::watch::Sender::new(0),
             route_names: Arc::default(),
         });
+        runtime.set_i2p_memory(memory, Some(allowance));
+        runtime.embedded.watch(&runtime);
         let weak = Arc::downgrade(&runtime);
         *runtime.poll.lock().expect("network health task") = Some(handle.spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(5));
@@ -870,6 +896,9 @@ impl NetworkRuntime {
                 let blocked = runtime.quota_blocked_egresses();
                 if blocked != published {
                     runtime.refresh_health();
+                    if published.difference(&blocked).next().is_some() {
+                        runtime.embedded.changed();
+                    }
                     published = blocked;
                 }
             }
@@ -1280,8 +1309,11 @@ impl NetworkRuntime {
             .get(&id)
             .ok_or(RouteError::Missing("proxy does not exist"))?;
         if !profile.enabled {
-            return Ok(Arc::new(Unavailable(format!("proxy {id} is disabled"))));
+            return Ok(Arc::new(Unavailable(weaver_tunnel::Skip::ProxyDisabled(
+                id,
+            ))));
         }
+        profile.check_i2p_mode().map_err(RouteError::Refused)?;
         // A canonical hop has the profile's timeout, independent of its first
         // consumer, and names what it dials by the route dialling.
         #[expect(
@@ -1303,8 +1335,17 @@ impl NetworkRuntime {
             .iter()
             .map(|id| (*id, config.profiles.get(id).map(|p| p.revision)))
             .collect();
-        let key = format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding());
+        let mut key = format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding());
+        // Standalone hops also fence the epoch read with session retirement.
         let mut sessions = self.sessions.lock().expect("network sessions");
+        if profile.i2p_mode == I2pMode::BuiltIn {
+            key.push_str(&format!(
+                ":built-in:{}",
+                self.embedded
+                    .epoch
+                    .load(std::sync::atomic::Ordering::Acquire)
+            ));
+        }
         if let Some(stage) = sessions
             .get(&key)
             .or_else(|| self.borrowed_sessions.get(&key))
@@ -1322,7 +1363,11 @@ impl NetworkRuntime {
         // another profile or editing that profile rebuilds nothing.
         let names = self.names_slot(
             config,
-            proxy_name_owner(id),
+            if profile.i2p_mode == I2pMode::BuiltIn {
+                I2P_NAME_OWNER.to_owned()
+            } else {
+                proxy_name_owner(id)
+            },
             profile.dns_profile_id,
             bottom.id(),
         );
@@ -1374,17 +1419,35 @@ impl NetworkRuntime {
                                 .with_transport(input),
                         )
                     }
-                    // The router's SAM bridge is reached through the hops
-                    // beneath, as an SSH server is.
+                    ProxyKind::I2p if profile.i2p_mode == I2pMode::BuiltIn => {
+                        let options =
+                            i2p_session_options(profile.i2p_tunnels().unwrap_or_default())?;
+                        let path = embedded::path_key(config, bottom.id(), prefix);
+                        self.embedded.provider(
+                            embedded::Route {
+                                db: self.db.clone(),
+                                key: path,
+                                session: key.clone(),
+                                inner: inner.clone(),
+                                names: names.clone(),
+                                dns: profile.dns_profile_id.into(),
+                                underlay: router::Underlay::for_path(
+                                    &bottom,
+                                    prefix,
+                                    &config.profiles,
+                                    self.router_sockets.clone(),
+                                ),
+                                egress: bottom.id(),
+                                rates: Mutex::new(embedded::Route::egress_rates(
+                                    config,
+                                    bottom.id(),
+                                )),
+                            },
+                            options,
+                            self.probing,
+                        )?
+                    }
                     ProxyKind::I2p => {
-                        match profile.i2p_mode {
-                            I2pMode::External => {}
-                            I2pMode::BuiltIn => {
-                                return Err(RouteError::Refused(
-                                    NetworkRefusal::ProxyI2pBuiltinUnavailable,
-                                ));
-                            }
-                        }
                         let input = Arc::new(InnerTransport {
                             inner: inner.clone(),
                             proxy: id,
@@ -1432,10 +1495,13 @@ impl NetworkRuntime {
                                     return Err(RouteError::Invalid("WireGuard must be the first hop on an egress or sit directly on another WireGuard hop".into()));
                                 }
                                 let Some(carrier) = inner.clone().carrier_datagrams() else {
-                                    return Ok(Arc::new(Unavailable(format!(
-                                        "proxy {beneath} cannot carry proxy {id}: {}",
-                                        inner.describe()
-                                    ))));
+                                    return Ok(Arc::new(Unavailable(
+                                        weaver_tunnel::Skip::CannotCarry {
+                                            beneath: *beneath,
+                                            proxy: id,
+                                            carrier: inner.describe(),
+                                        },
+                                    )));
                                 };
                                 // Its endpoint is asked through the tunnel
                                 // beneath, with the proxy's own names.
@@ -1572,7 +1638,7 @@ impl NetworkRuntime {
                     stage.set_members(Vec::new());
                 }
             }
-            return Ok(Arc::new(Unavailable(format!("pool {id} is disabled"))));
+            return Ok(Arc::new(Unavailable(weaver_tunnel::Skip::PoolDisabled(id))));
         }
         let members = pool
             .member_ids
@@ -1632,7 +1698,9 @@ impl NetworkRuntime {
             return Ok(LiveLeg {
                 definition: leg.clone(),
                 warning: Some(warning.clone()),
-                stage: Arc::new(Revocable::new(Arc::new(Unavailable(warning)))),
+                stage: Arc::new(Revocable::new(Arc::new(Unavailable(
+                    weaver_tunnel::Skip::EgressMissing(leg.egress_id),
+                )))),
                 address_plan: None,
                 ladder: None,
                 signature: format!("missing:{}", leg.egress_id),
@@ -1711,12 +1779,30 @@ impl NetworkRuntime {
                 fallback
             }
         };
-        let signature = format!(
+        let mut signature = format!(
             "{}:{:?}:{}:{versions:?}:{pool_versions:?}",
             leg.egress_id,
             bottom.binding(),
             serde_json::to_string(&leg.path).map_err(|e| RouteError::Fault(e.to_string()))?
         );
+        if versions.iter().any(|(id, _)| {
+            config
+                .profiles
+                .get(id)
+                .is_some_and(|p| p.i2p_mode == I2pMode::BuiltIn)
+        }) || pool_versions.iter().any(|(id, _)| {
+            config
+                .pools
+                .get(id)
+                .is_some_and(|p| p.kind == ProxyKind::I2p)
+        }) {
+            signature.push_str(&format!(
+                ":built-in:{}",
+                self.embedded
+                    .epoch
+                    .load(std::sync::atomic::Ordering::Acquire)
+            ));
+        }
         // A DNS change rebuilds no leg: the leg reads its names from the slot
         // at each dial, and a torrent leg is shared whatever its routes'
         // profiles.
@@ -1778,7 +1864,8 @@ impl NetworkRuntime {
                 .collect(),
             cap,
             &self.handle,
-        )?;
+        )
+        .map_err(|error| error.to_string())?;
         let snapshot = self.interfaces();
         let quota_blocked = self.quota_blocked_egresses();
         for (position, leg) in legs.iter().enumerate() {
@@ -1859,28 +1946,42 @@ impl NetworkRuntime {
             direction: weaver_tunnel::pipe::NntpDirection::Upload,
         })))
     }
-    pub async fn reload(&self) -> Result<(), String> {
+    pub async fn reload(&self) -> Result<(), ReloadError> {
+        use std::sync::atomic::Ordering;
+        // A pass that began before a router cutover cannot acknowledge
+        // it, even if the new graph was installed during this read.
+        let epoch = self.embedded.epoch.load(Ordering::Acquire);
+        let revision = *self.reloads.borrow();
         let db = self.db.clone();
         let policy = self.quota_policy.clone();
-        let next = tokio::task::spawn_blocking(move || {
+        let (next, memory) = tokio::task::spawn_blocking(move || {
             let next = Configuration::load(&db)?;
+            let memory = next.router_memory(&db)?;
             if let Some(policy) = policy {
                 policy
-                    .reconfigure_egresses(&next.egresses.values().cloned().collect::<Vec<_>>())
-                    .map_err(|e| e.to_string())?;
+                    .reconfigure_egresses(&next.egresses.values().cloned().collect::<Vec<_>>())?;
             }
-            Ok::<_, String>(next)
+            Ok::<_, ReloadError>((next, memory))
         })
-        .await
-        .map_err(|e| e.to_string())??;
+        .await??;
         self.apply_configuration(next)?;
         self.retire_unused_sessions().await;
         self.refresh_health();
-        self.reloads.send_modify(|reloads| *reloads += 1);
+        self.embedded
+            .applied_epoch
+            .fetch_max(epoch, Ordering::Release);
+        self.reloads.send_modify(|current| {
+            // A pin may have been applied live after this pass read its
+            // rows. Never overwrite it with the earlier memory choice.
+            if *current == revision || memory == I2pMemory::Disabled {
+                self.set_i2p_memory(memory, None);
+            }
+            *current += 1;
+        });
         Ok(())
     }
-    /// Rings each time a reload takes the saved configuration: a profile,
-    /// pool or route saved, enabled or disabled.
+    /// Rings when a saved configuration is loaded or an equal-sized
+    /// router memory choice is applied in place.
     pub fn reloads(&self) -> tokio::sync::watch::Receiver<u64> {
         self.reloads.subscribe()
     }
@@ -1912,7 +2013,7 @@ impl NetworkRuntime {
     // Adds `egress` to the configuration as loaded, for tests in other crates
     // that need an egress the database does not hold.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn insert_egress_for_tests(&self, egress: EgressInterface) -> Result<(), String> {
+    pub fn insert_egress_for_tests(&self, egress: EgressInterface) -> Result<(), ReloadError> {
         let mut config = self.configuration.read().unwrap().clone();
         config.egresses.insert(egress.id, egress);
         self.apply_configuration(config)
@@ -1940,11 +2041,14 @@ impl NetworkRuntime {
         }
     }
 
-    pub fn apply_configuration(&self, mut next: Configuration) -> Result<(), String> {
+    pub fn apply_configuration(&self, mut next: Configuration) -> Result<(), ReloadError> {
+        let bootstrap_dns = builtin_dns(&next.profiles)?;
         // Route lookups must see configuration and compiled paths from the same reload.
         let mut configuration = self.configuration.write().expect("network configuration");
         next.set_webrtc_ports(configuration.webrtc_ports);
         let mut staging = Self {
+            embedded: self.embedded.clone(),
+            router_sockets: self.router_sockets.clone(),
             db: self.db.clone(),
             handle: self.handle.clone(),
             configuration: RwLock::new(next.clone()),
@@ -2043,6 +2147,13 @@ impl NetworkRuntime {
         }
         // Everything below commits already validated objects; preparation above never
         // changes live membership, allocations, sessions, or revocation state.
+        if !self.probing {
+            self.embedded.reconcile(
+                &next,
+                staging.sessions.get_mut().expect("staged sessions"),
+                &self.handle,
+            );
+        }
         let prior_revisions: HashMap<PoolKey, u64> = self
             .pools
             .lock()
@@ -2154,8 +2265,14 @@ impl NetworkRuntime {
         // profile as saved now. A profile, list or route change only swaps
         // the names in the slots; what was answered under a setting that
         // changed goes with the names it was held in.
-        self.route_names.lock().expect("route names").refresh(&next);
+        self.route_names
+            .lock()
+            .expect("route names")
+            .refresh(&next, bootstrap_dns);
         *configuration = next;
+        if !self.probing {
+            self.embedded.changed();
+        }
         // Only new or re-membered pools warm up, and a pool first dialled
         // whole; an unchanged idle member must not handshake again on every
         // reload. A pool only torrent sessions hold members of warms none.
@@ -2224,6 +2341,11 @@ impl NetworkRuntime {
         if let Some(task) = self.quota_watch.lock().expect("network quota task").take() {
             task.abort();
         }
+        if !self.probing {
+            // A clean stop needs the old route until relay drain and the
+            // final checkpoint finish. Route edits still revoke immediately.
+            self.embedded.shutdown_runtime().await;
+        }
         for route in self.live_routes() {
             for leg in route.legs.read().expect("route legs").iter() {
                 leg.stage.revoke();
@@ -2253,6 +2375,9 @@ impl NetworkRuntime {
 }
 impl Drop for NetworkRuntime {
     fn drop(&mut self) {
+        if !self.compiling && !self.probing {
+            self.embedded.unwatch();
+        }
         if let Some(task) = self.poll.get_mut().expect("network health task").take() {
             task.abort();
         }
@@ -2362,9 +2487,13 @@ fn i2p_session_options(tunnels: I2pTunnels) -> Result<I2pSessionOptions, RouteEr
     })
 }
 
-struct Unavailable(String);
+struct Unavailable(weaver_tunnel::Skip);
 #[async_trait::async_trait]
 impl Dialer for Unavailable {
+    // Every dial fails: no leg is reached.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn prepare(&self) -> Result<(), DialError> {
         Err(DialError::Skipped(self.0.clone()))
     }
@@ -2375,7 +2504,7 @@ impl Dialer for Unavailable {
         Duration::ZERO
     }
     fn describe(&self) -> String {
-        self.0.clone()
+        self.0.to_string()
     }
 }
 

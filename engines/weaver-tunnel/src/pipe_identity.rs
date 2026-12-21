@@ -317,7 +317,23 @@ mod tests {
     use super::*;
     use crate::{TunnelError, TunnelStream, wireguard::WireGuardSpec};
 
-    type Events = Arc<Mutex<Vec<String>>>;
+    // What one test's tunnels record, in a world of its own: its sessions'
+    // identities are the test's alone, so no other test's claim is a rival.
+    #[derive(Clone)]
+    struct Events {
+        world: u8,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Events {
+        // Each test names its own world.
+        fn world(world: u8) -> Self {
+            Self {
+                world,
+                log: Default::default(),
+            }
+        }
+    }
 
     // A session's tunnel that records when it is brought up and when it is
     // stopped. A carried one holds the session beneath busy while it is up,
@@ -337,6 +353,7 @@ mod tests {
                 *self.riding.lock().unwrap() = Some(guard);
             }
             self.events
+                .log
                 .lock()
                 .unwrap()
                 .push(format!("up {}", self.name));
@@ -345,12 +362,13 @@ mod tests {
         async fn retire(&self) {
             self.riding.lock().unwrap().take();
             self.events
+                .log
                 .lock()
                 .unwrap()
                 .push(format!("down {}", self.name));
         }
         async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-            Err(TunnelError::Engine("nothing to dial".into()))
+            Err(crate::HopFault::Above("nothing to dial".into()).engine())
         }
         fn describe(&self) -> String {
             self.name.into()
@@ -362,8 +380,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Beneath {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-            Err(DialError::Skipped("beneath".into()))
+            Err(DialError::Skipped(crate::Skip::NoDestination))
         }
         fn budget(&self) -> Duration {
             Duration::from_secs(30)
@@ -373,16 +394,22 @@ mod tests {
         }
     }
 
-    // A spec whose identity is our key `own` toward the peer key `peer`.
-    fn spec(own: u8, peer: u8) -> WireGuardSpec {
+    // A spec whose identity is our key `own` toward the peer key `peer`, in
+    // `world`.
+    fn spec(own: u8, peer: u8, world: u8) -> WireGuardSpec {
+        let key = |byte: u8| {
+            let mut key = [byte; 32];
+            key[31] = world;
+            key
+        };
         WireGuardSpec {
             proxy_config_id: format!("{own}-{peer}"),
             proxy_name: "test".into(),
             revision: "1".into(),
             endpoint_host: "127.0.0.1".into(),
             endpoint_port: 9,
-            private_key: [own; 32],
-            peer_public_key: [peer; 32],
+            private_key: key(own),
+            peer_public_key: key(peer),
             preshared_key: None,
             addresses: vec![crate::IpCidr::host("10.0.0.1".parse().unwrap())],
             dns_servers: Vec::new(),
@@ -425,7 +452,7 @@ mod tests {
             capacity
         };
         let resolver = Arc::new(crate::WireGuardTunnelProvider::new(
-            spec(own, peer),
+            spec(own, peer, events.world),
             Arc::new(crate::NoopTunnelObserver),
         ));
         Arc::new(SessionHop {
@@ -460,14 +487,14 @@ mod tests {
     }
 
     fn taken(events: &Events) -> Vec<String> {
-        std::mem::take(&mut *events.lock().unwrap())
+        std::mem::take(&mut *events.log.lock().unwrap())
     }
 
     // A rebuilt session stops the idle one with its identity before its own
     // tunnel comes up, and leaves a session with another identity alone.
     #[tokio::test]
     async fn a_rebuilt_session_stops_the_old_one_with_its_identity_before_it_comes_up() {
-        let events = Events::default();
+        let events = Events::world(1);
         let old = session("old", 1, 2, None, &events);
         let other = session("other", 1, 3, None, &events);
         let new = session("new", 1, 2, None, &events);
@@ -486,7 +513,7 @@ mod tests {
     // A session with streams open is someone's: a rival leaves it up.
     #[tokio::test]
     async fn a_busy_session_with_the_same_identity_stays_up() {
-        let events = Events::default();
+        let events = Events::world(2);
         let old = session("old", 1, 2, None, &events);
         let new = session("new", 1, 2, None, &events);
         old.prepare().await.unwrap();
@@ -500,7 +527,7 @@ mod tests {
     // same identity closes it and retires the session at once.
     #[tokio::test]
     async fn a_session_holding_only_a_kept_connection_is_retired_by_a_rival() {
-        let events = Events::default();
+        let events = Events::world(3);
         let old = session("old", 1, 2, None, &events);
         let new = session("new", 1, 2, None, &events);
         old.prepare().await.unwrap();
@@ -541,7 +568,7 @@ mod tests {
     // its kept connection is closed only when the session does retire.
     #[tokio::test]
     async fn a_busy_session_a_rival_leaves_up_keeps_its_kept_connection() {
-        let events = Events::default();
+        let events = Events::world(4);
         let old = session("old", 1, 2, None, &events);
         let new = session("new", 1, 2, None, &events);
         old.prepare().await.unwrap();
@@ -574,7 +601,7 @@ mod tests {
     // up. Its own carried session then finds nothing left to stop.
     #[tokio::test]
     async fn a_rebuilt_carrier_stops_the_old_chain_above_it_first() {
-        let events = Events::default();
+        let events = Events::world(5);
         let old_carrier = session("old carrier", 1, 2, None, &events);
         let old_carried = session("old carried", 5, 6, Some(&old_carrier), &events);
         old_carried.prepare().await.unwrap();
@@ -596,7 +623,7 @@ mod tests {
     // not a rival: neither stops the other.
     #[tokio::test]
     async fn sessions_on_one_path_never_stop_each_other() {
-        let events = Events::default();
+        let events = Events::world(6);
         let lower = session("lower", 1, 2, None, &events);
         let upper = session("upper", 1, 2, Some(&lower), &events);
         upper.prepare().await.unwrap();
@@ -607,7 +634,7 @@ mod tests {
     // and comes up again as itself.
     #[tokio::test]
     async fn a_retired_session_gives_its_claim_back() {
-        let events = Events::default();
+        let events = Events::world(7);
         let old = session("old", 1, 2, None, &events);
         let new = session("new", 1, 2, None, &events);
         old.prepare().await.unwrap();
@@ -625,7 +652,7 @@ mod tests {
     // session busy while it asks, and stops nothing.
     #[tokio::test]
     async fn a_probe_asks_through_the_live_session_with_its_identity() {
-        let events = Events::default();
+        let events = Events::world(8);
         let live = session("live", 1, 2, None, &events);
         let probe = probe("probe", 1, 2, &events);
         live.prepare().await.unwrap();
@@ -659,7 +686,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_kept_through_a_probe() {
         use crate::pipe::Dialer;
-        let events = Events::default();
+        let events = Events::world(9);
         let live = session("live", 1, 2, None, &events);
         let probe = probe("probe", 1, 2, &events);
         live.prepare().await.unwrap();
@@ -705,7 +732,7 @@ mod tests {
     // afterwards retires the idle probe first.
     #[tokio::test]
     async fn a_probe_with_no_live_session_comes_up_and_holds_the_claim() {
-        let events = Events::default();
+        let events = Events::world(10);
         let first = probe("first probe", 1, 2, &events);
         let second = probe("second probe", 1, 2, &events);
         let live = session("live", 1, 2, None, &events);
@@ -723,7 +750,7 @@ mod tests {
     // two tunnels never run together.
     #[tokio::test]
     async fn a_session_waits_for_a_busy_probe_then_retires_it_before_coming_up() {
-        let events = Events::default();
+        let events = Events::world(11);
         let probe = probe("probe", 1, 2, &events);
         let live = session("live", 1, 2, None, &events);
         probe.prepare().await.unwrap();
@@ -755,7 +782,7 @@ mod tests {
     // comes up beside the rival's.
     #[tokio::test]
     async fn a_second_use_waits_for_the_claim_in_progress() {
-        let events = Events::default();
+        let events = Events::world(12);
         let probe = probe("probe", 1, 2, &events);
         let live = session("live", 1, 2, None, &events);
         probe.prepare().await.unwrap();

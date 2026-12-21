@@ -278,7 +278,10 @@ impl PieceTracker {
 
     /// Create a new PieceTracker wrapping the given ChunkTracker.
     pub fn new(chunks: ChunkTracker) -> Self {
-        Self::with_rng(chunks, rand::make_rng())
+        // The picker's generator is seeded from the system's source alone.
+        let mut seed = <StdRng as SeedableRng>::Seed::default();
+        crate::random::fill(&mut seed);
+        Self::with_rng(chunks, StdRng::from_seed(seed))
     }
 
     fn with_rng(mut chunks: ChunkTracker, mut rng: StdRng) -> Self {

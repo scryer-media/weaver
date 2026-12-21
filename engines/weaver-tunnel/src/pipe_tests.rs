@@ -131,6 +131,7 @@ async fn a_dialed_tunnel_stream_dropped_off_the_runtime_closes_inside_it() {
         peer: None,
         source: None,
         setup: None,
+        read_mark: None,
     };
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = closed.clone();
@@ -303,7 +304,7 @@ async fn only_a_session_stream_tells_a_lost_route() {
 // write that find it gone both tell the route as lost.
 #[tokio::test]
 async fn a_stopped_wireguard_tunnel_is_told_as_a_lost_route() {
-    let peer = crate::test_support::WireGuardTestPeer::start().await;
+    let peer = wireguard_peer(100).await;
     for read in [true, false] {
         let provider = Arc::new(
             crate::WireGuardTunnelProvider::new(
@@ -422,6 +423,9 @@ struct Answered {
 }
 #[async_trait::async_trait]
 impl Dialer for Answered {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         let (near, mut far) = tokio::io::duplex(1024);
         let reply = *self.reply.lock().unwrap();
@@ -435,6 +439,7 @@ impl Dialer for Answered {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -672,11 +677,13 @@ async fn a_session_hop_is_failing_only_while_its_own_path_fails() {
     impl TunnelProvider for Provider {
         async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
             match self.0.load(Ordering::SeqCst) {
-                PATH_DOWN => Err(TunnelError::Configuration("session lost".into())),
+                PATH_DOWN => Err(crate::error::saying("session lost")),
                 DESTINATION_DOWN => Err(TunnelError::Dial {
                     host: host.into(),
                     port,
-                    detail: "ConnectFailed".into(),
+                    cause: crate::error::DialCause::ChannelRefused(
+                        crate::error::ChannelRefusal::ConnectFailed,
+                    ),
                 }),
                 _ => Ok(Box::new(tokio::io::duplex(64).0)),
             }
@@ -746,9 +753,9 @@ async fn a_wait_on_a_live_session_is_the_destinations() {
                 DEADLINE => Err(TunnelError::Http3Connect {
                     host: host.into(),
                     port,
-                    detail: "HTTP/3 dial deadline exceeded".into(),
+                    cause: crate::Http3Cause::Deadline,
                 }),
-                _ => Err(TunnelError::Configuration("session lost".into())),
+                _ => Err(crate::error::saying("session lost")),
             }
         }
         fn describe(&self) -> String {
@@ -878,6 +885,9 @@ struct Failure {
 }
 #[async_trait::async_trait]
 impl Dialer for Failure {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.fatal {
@@ -1073,12 +1083,14 @@ async fn only_a_path_failure_retires_an_idle_session() {
         }
         async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
             Err(if self.path_down.load(Ordering::SeqCst) {
-                TunnelError::Configuration("session lost".into())
+                crate::error::saying("session lost")
             } else {
                 TunnelError::Dial {
                     host: host.into(),
                     port,
-                    detail: "ConnectFailed".into(),
+                    cause: crate::error::DialCause::ChannelRefused(
+                        crate::error::ChannelRefusal::ConnectFailed,
+                    ),
                 }
             })
         }
@@ -1127,6 +1139,9 @@ async fn saturated_fallback_reports_every_capacity_release_source() {
     }
     #[async_trait::async_trait]
     impl Dialer for Capacity {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
         fn has_capacity(&self) -> bool {
             self.available.load(Ordering::Acquire)
         }
@@ -1245,6 +1260,9 @@ impl OwnNaming {
 }
 #[async_trait::async_trait]
 impl Dialer for OwnNaming {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialled.lock().unwrap().push(target.clone());
         if self.fails {
@@ -1261,6 +1279,7 @@ impl Dialer for OwnNaming {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, _host: &str) -> Result<Resolution, DialError> {
@@ -1403,12 +1422,10 @@ fn only_a_full_tunnel_or_session_budget_is_a_capacity_refusal() {
     assert!(exhausted.is_capacity(), "{exhausted}");
     assert!(DialError::AtCapacity(Default::default()).is_capacity());
     for other in [
-        // Only the variant is capacity: the same words in a skip are not.
-        DialError::Skipped(SESSION_BUDGET_EXHAUSTED.into()),
-        DialError::Skipped("leg revoked".into()),
-        DialError::Skipped("all rungs are unavailable".into()),
+        DialError::Skipped(crate::Skip::LegRevoked),
+        DialError::Skipped(crate::Skip::RungsUnavailable),
         DialError::Timeout {
-            stage: "network route".into(),
+            stage: crate::pipe::TimedOut::Stage("network route".into()),
         },
         DialError::Egress(io::Error::other("down")),
         DialError::Refused(io::Error::from(io::ErrorKind::ConnectionRefused)),
@@ -1429,18 +1446,21 @@ fn both_unique_local_ipv6_prefixes_are_filtered_consistently() {
 
 #[test]
 fn an_ssh_forwarding_refusal_is_hop_evidence_and_an_unreachable_destination_is_not() {
-    let dial = |detail: &str| TunnelError::Dial {
+    let dial = |refusal| TunnelError::Dial {
         host: "news.example.test".into(),
         port: 563,
-        detail: detail.into(),
+        cause: crate::error::DialCause::ChannelRefused(refusal),
     };
-    let refused = DialError::hop(3, dial("AdministrativelyProhibited"));
+    let refused = DialError::hop(
+        3,
+        dial(crate::error::ChannelRefusal::AdministrativelyProhibited),
+    );
     assert!(
         matches!(&refused, DialError::Hop { proxy: 3, .. }),
         "{refused:?}"
     );
     assert!(refused.is_path_evidence());
-    let unreachable = DialError::hop(3, dial("ConnectFailed"));
+    let unreachable = DialError::hop(3, dial(crate::error::ChannelRefusal::ConnectFailed));
     assert!(
         matches!(&unreachable, DialError::Destination(_)),
         "{unreachable:?}"
@@ -1479,6 +1499,7 @@ async fn a_wireguard_session_carries_another_and_stays_up_while_it_rides() {
     })
     .await;
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: test_key(32),
         udp_forward: Some((CARRIED_PORT, far.endpoint())),
         ..WireGuardTestPeerOptions::default()
     })
@@ -1504,7 +1525,7 @@ async fn a_wireguard_session_carries_another_and_stays_up_while_it_rides() {
             },
             endpoint: Some(endpoint),
             timeout: Duration::from_secs(30),
-            naming: Naming::proxy_servers(
+            naming: Naming::proxy_servers_own(
                 vec![DnsServer::plain("10.0.0.2".parse().unwrap())],
                 Trust::AsSent,
             ),
@@ -1662,7 +1683,7 @@ fn wireguard_session_sharing(
         },
         endpoint: None,
         timeout: Duration::from_secs(30),
-        naming: Naming::proxy_servers(
+        naming: Naming::proxy_servers_own(
             vec![DnsServer::plain("10.0.0.2".parse().unwrap())],
             Trust::AsSent,
         ),
@@ -1671,6 +1692,18 @@ fn wireguard_session_sharing(
         forwarding: Default::default(),
         failure: Default::default(),
     })
+}
+
+// A WireGuard peer keyed by `seed`, which each test picks for itself: a
+// session to it claims an identity no other test's session holds.
+async fn wireguard_peer(seed: u8) -> crate::test_support::WireGuardTestPeer {
+    crate::test_support::WireGuardTestPeer::start_with(
+        crate::test_support::WireGuardTestPeerOptions {
+            private_key: crate::test_support::test_key(seed),
+            ..Default::default()
+        },
+    )
+    .await
 }
 
 // A WireGuard hop stacked on `lower`, aimed at an address inside it.
@@ -1699,7 +1732,7 @@ fn probe_target() -> Target {
 // the session beneath would be, and nothing counts against the hop above.
 #[tokio::test]
 async fn an_exhausted_budget_beneath_a_carried_hop_is_a_skip_not_its_failure() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(101).await;
     let lower_provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             near.client_spec("1"),
@@ -1742,7 +1775,7 @@ async fn a_failed_handshake_beneath_a_carried_hop_is_attributed_to_the_hop_benea
             Err(TunnelError::WireGuardConnect {
                 host: "vpn.example.test".into(),
                 port: 51820,
-                detail: "the peer did not complete a handshake".into(),
+                cause: crate::WireGuardCause::StackStopped,
             })
         }
         async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
@@ -1752,7 +1785,7 @@ async fn a_failed_handshake_beneath_a_carried_hop_is_attributed_to_the_hop_benea
             "unreachable fixture".into()
         }
     }
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(102).await;
     let resolver = Arc::new(crate::WireGuardTunnelProvider::new(
         near.client_spec("1"),
         Arc::new(crate::NoopTunnelObserver),
@@ -1784,6 +1817,9 @@ struct Mapped {
 }
 #[async_trait::async_trait]
 impl Dialer for Mapped {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.asked
             .lock()
@@ -1799,6 +1835,7 @@ impl Dialer for Mapped {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -1850,8 +1887,12 @@ fn named_hop_on(
         inner,
         Duration::from_secs(30),
         naming,
-        std::sync::Arc::new(crate::pipe::NamesSlot::new(crate::pipe::Names::new(
-            endpoint, None,
+        // Its own roots, so a lookup on listed servers never awaits the
+        // process-wide build of the built-in ones.
+        std::sync::Arc::new(crate::pipe::NamesSlot::new(crate::pipe::Names::with_roots(
+            endpoint,
+            None,
+            crate::dns::TrustRoots::own(),
         ))),
         Default::default(),
     ))
@@ -2055,7 +2096,7 @@ async fn a_hop_resolved_by_weavers_servers_asks_them_from_the_egress() {
         7,
         &proxy.addr.ip().to_string(),
         proxy.addr.port(),
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             egress.clone(),
@@ -2094,7 +2135,7 @@ async fn a_recorded_dial_says_weavers_servers_resolved_the_name() {
         7,
         &proxy.addr.ip().to_string(),
         proxy.addr.port(),
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             egress,
@@ -2173,7 +2214,7 @@ async fn a_hop_holds_its_servers_answer_for_its_ttl() {
             7,
             &proxy.addr.ip().to_string(),
             proxy.addr.port(),
-            Naming::servers(
+            Naming::servers_own(
                 vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
                 Trust::AsSent,
                 egress,
@@ -2210,7 +2251,7 @@ async fn a_hop_forgets_an_answer_its_proxy_could_not_reach() {
         7,
         &proxy.addr.ip().to_string(),
         proxy.addr.port(),
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             egress,
@@ -2239,7 +2280,7 @@ fn a_shared_dial_failure_keeps_its_kind_and_its_hop() {
     use crate::resolution::Replicate;
     let hop = DialError::Hop {
         proxy: 7,
-        source: TunnelError::Engine("proxy refused".into()),
+        source: crate::error::saying("proxy refused"),
     };
     let DialError::Hop { proxy, source } = hop.replicate() else {
         panic!("a hop failure changed kind");
@@ -2247,7 +2288,7 @@ fn a_shared_dial_failure_keeps_its_kind_and_its_hop() {
     assert_eq!(proxy, 7);
     assert_eq!(
         source.to_string(),
-        TunnelError::Engine("proxy refused".into()).to_string()
+        crate::error::saying("proxy refused").to_string()
     );
     let refused = DialError::Refused(io::Error::new(io::ErrorKind::ConnectionRefused, "refused"));
     let DialError::Refused(copy) = refused.replicate() else {
@@ -2300,7 +2341,7 @@ async fn servers_asked_through_an_unreachable_hop_fail_as_the_path() {
         7,
         "192.0.2.1",
         8080,
-        Naming::proxy_servers(
+        Naming::proxy_servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
         ),
@@ -2320,6 +2361,9 @@ struct SlowDns {
 }
 #[async_trait::async_trait]
 impl Dialer for SlowDns {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         let (near, mut far) = tokio::io::duplex(1024);
         let delay = self.delay;
@@ -2345,6 +2389,7 @@ impl Dialer for SlowDns {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -2362,6 +2407,9 @@ struct Late {
 }
 #[async_trait::async_trait]
 impl Dialer for Late {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         let (near, mut far) = tokio::io::duplex(1024);
         let delay = self.delay;
@@ -2380,6 +2428,7 @@ impl Dialer for Late {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -2401,7 +2450,7 @@ async fn a_slow_lookup_leaves_the_hop_its_whole_connect_window() {
         7,
         "192.0.2.1",
         8080,
-        Naming::servers(
+        Naming::servers_own(
             vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
             Trust::AsSent,
             Arc::new(SlowDns {
@@ -2441,13 +2490,16 @@ impl crate::endpoint::DatagramTransport for NoPeers {
         &self,
         _: SocketAddr,
     ) -> Result<Arc<dyn crate::endpoint::DatagramSocket>, TunnelError> {
-        Err(TunnelError::Engine("no peers".into()))
+        Err(crate::error::saying("no peers"))
     }
 }
 #[async_trait::async_trait]
 impl Dialer for Carrying {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
-        Err(DialError::Skipped("carries datagrams only".into()))
+        Err(DialError::Skipped(crate::Skip::DatagramsOnly))
     }
     fn datagrams(self: Arc<Self>) -> Option<Arc<dyn crate::endpoint::DatagramTransport>> {
         Some(Arc::new(NoPeers))
@@ -2481,6 +2533,9 @@ async fn a_ladder_carries_the_datagrams_of_the_rung_a_dial_would_try() {
 struct Full(proxy_tunnels::SlotFreed);
 #[async_trait::async_trait]
 impl Dialer for Full {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::hop(
             1,
@@ -2516,6 +2571,9 @@ impl Counting {
 }
 #[async_trait::async_trait]
 impl Dialer for Counting {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.dial(target).await
@@ -2537,6 +2595,9 @@ struct Filling {
 }
 #[async_trait::async_trait]
 impl Dialer for Filling {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         if self.full.load(std::sync::atomic::Ordering::SeqCst) {
             return Full(self.freed.clone()).dial(target).await;
@@ -2555,6 +2616,9 @@ impl Dialer for Filling {
 struct Down;
 #[async_trait::async_trait]
 impl Dialer for Down {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::Egress(io::Error::other("path down")))
     }
@@ -2684,7 +2748,7 @@ async fn a_freed_slot_lets_the_waiting_usenet_dial_in_on_the_tunnel() {
 // session to give its permit back, then goes out on the tunnel.
 #[tokio::test]
 async fn a_spent_session_budget_holds_a_usenet_dial_for_the_tunnel() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(103).await;
     let budget = Arc::new(tokio::sync::Semaphore::new(1));
     // Another session holds the only permit.
     let other = SessionCapacity::new(budget.clone());
@@ -2747,7 +2811,7 @@ async fn a_spent_session_budget_holds_a_usenet_dial_for_the_tunnel() {
 // before the budget was asked, and never the budget's ring.
 #[tokio::test]
 async fn a_spent_session_budget_changes_only_the_usenet_room_answer() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(104).await;
     let provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             near.client_spec("1"),
@@ -2855,8 +2919,8 @@ fn listening_session(near: &crate::test_support::WireGuardTestPeer) -> Arc<Sessi
 // the session up, as the listener does while it lives.
 #[tokio::test]
 async fn a_wireguard_listener_takes_a_peer_connection_inside_its_tunnel() {
-    use crate::test_support::{TEST_CLIENT_ADDRESS, TEST_PEER_ADDRESS, WireGuardTestPeer};
-    let near = WireGuardTestPeer::start().await;
+    use crate::test_support::{TEST_CLIENT_ADDRESS, TEST_PEER_ADDRESS};
+    let near = wireguard_peer(105).await;
     let session = listening_session(&near);
     let listener = Arc::clone(&session)
         .inbound()
@@ -2924,6 +2988,7 @@ async fn a_wireguard_session_binds_a_datagram_socket_on_the_port_named() {
         .await
         .unwrap();
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: crate::test_support::test_key(35),
         udp_forward: Some((RELAY, outside.local_addr().unwrap())),
         ..Default::default()
     })
@@ -2962,8 +3027,7 @@ async fn a_wireguard_session_binds_a_datagram_socket_on_the_port_named() {
 // on the same port inside the new tunnel, and a peer reaches it there.
 #[tokio::test]
 async fn a_wireguard_listener_listens_again_inside_a_replaced_tunnel() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(106).await;
     let session = listening_session(&near);
     let listener = Arc::clone(&session)
         .inbound()
@@ -3000,8 +3064,7 @@ async fn a_wireguard_listener_listens_again_inside_a_replaced_tunnel() {
 // listener that filled it.
 #[tokio::test]
 async fn a_listener_a_full_tunnel_cannot_hold_leaves_the_hop_working() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(107).await;
     let provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             crate::WireGuardSpec {
@@ -3034,8 +3097,7 @@ async fn a_listener_a_full_tunnel_cannot_hold_leaves_the_hop_working() {
 // takes none, whatever runs beneath it.
 #[tokio::test]
 async fn only_a_path_ending_in_wireguard_takes_connections() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(108).await;
     let wireguard = listening_session(&near);
     assert!(Arc::clone(&wireguard).inbound().is_some());
 
@@ -3094,8 +3156,7 @@ async fn only_a_path_ending_in_wireguard_takes_connections() {
 // revoked leg takes none.
 #[tokio::test]
 async fn a_ladder_listens_on_the_rung_a_dial_would_try_and_a_revoked_leg_nowhere() {
-    use crate::test_support::WireGuardTestPeer;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(109).await;
     let wireguard: Arc<dyn Dialer> = listening_session(&near);
     let ladder = Arc::new(Fallback::new(vec![wireguard.clone(), bottom()]));
     assert!(Arc::clone(&ladder).inbound().is_some());
@@ -3281,9 +3342,8 @@ async fn a_three_hop_wireguard_chain_listens_only_on_its_last_hop() {
 // through it listens on that port, any other listener where it asked.
 #[tokio::test]
 async fn a_fixed_forwarded_port_is_listened_on_by_the_forwarded_listener_only() {
-    use crate::test_support::WireGuardTestPeer;
     const FORWARDED: u16 = 46001;
-    let near = WireGuardTestPeer::start().await;
+    let near = wireguard_peer(110).await;
     let session = forwarding(listening_session(&near), PortForwarding::Fixed(FORWARDED));
     let inbound = Arc::clone(&session).inbound().unwrap();
 
@@ -3355,7 +3415,7 @@ impl SocketDivider for TorrentsOnly {
 // the reserve still dials.
 #[tokio::test]
 async fn a_full_socket_share_is_at_capacity_and_leaves_the_others_alone() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(111).await;
     let provider = Arc::new(
         crate::WireGuardTunnelProvider::new(
             near.client_spec("1"),
@@ -3480,7 +3540,7 @@ fn dns_session_of(near: &crate::test_support::WireGuardTestPeer, streams: u64) -
 // session's keeper unmade.
 #[tokio::test]
 async fn only_a_dns_dial_records_what_its_socket_reserved() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(112).await;
     let session = dns_session(&near);
     let target = |purpose| Target {
         purpose,
@@ -3509,7 +3569,7 @@ async fn only_a_dns_dial_records_what_its_socket_reserved() {
 // is refused at once.
 #[tokio::test]
 async fn a_dial_on_a_reserve_held_by_a_kept_connection_takes_its_bytes() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(113).await;
     let session = dns_session(&near);
     let target = Target {
         purpose: Purpose::Dns,
@@ -3583,7 +3643,7 @@ fn keep_dialed(
 // holds past its budget, and ends where it began.
 #[tokio::test]
 async fn a_kept_dns_connection_reclaimed_gives_its_bytes_back_at_once() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(114).await;
     let session = dns_session(&near);
     let sockets = &session.sockets;
     let one = super::dns_stream_bytes();
@@ -3627,7 +3687,7 @@ async fn a_kept_dns_connection_reclaimed_gives_its_bytes_back_at_once() {
 // closed in its place, reset, and its bytes are back at once.
 #[tokio::test]
 async fn a_kept_connection_taken_back_is_never_reset_and_the_next_is_closed() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(115).await;
     let session = dns_session_of(&near, 2);
     let sockets = &session.sockets;
     let one = super::dns_stream_bytes();
@@ -3733,7 +3793,7 @@ async fn closes_gracefully(
 // at once, though the far side has not closed.
 #[tokio::test]
 async fn only_a_kept_connection_closed_for_room_is_reset() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(116).await;
     let provider = crate::WireGuardTunnelProvider::new(
         near.client_spec("1"),
         Arc::new(crate::NoopTunnelObserver),
@@ -3769,7 +3829,7 @@ async fn only_a_kept_connection_closed_for_room_is_reset() {
 // among them, makes none.
 #[tokio::test]
 async fn only_a_stream_a_kept_connection_may_ride_can_be_reset() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(117).await;
     let provider = crate::WireGuardTunnelProvider::new(
         near.client_spec("1"),
         Arc::new(crate::NoopTunnelObserver),
@@ -3805,12 +3865,13 @@ async fn a_kept_connection_through_two_tunnels_resets_only_its_own_socket() {
     };
     const CARRIED_PORT: u16 = 51820;
     let far = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
-        private_key: test_key(31),
+        private_key: test_key(33),
         body: "carried through two tunnels".into(),
         ..WireGuardTestPeerOptions::default()
     })
     .await;
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: test_key(34),
         udp_forward: Some((CARRIED_PORT, far.endpoint())),
         ..WireGuardTestPeerOptions::default()
     })
@@ -3982,7 +4043,7 @@ async fn until_given_back(sockets: &SessionSockets, class: SocketClass) {
 // the far side finished the close.
 #[tokio::test]
 async fn a_dropped_streams_bytes_come_back_when_the_tunnel_frees_its_socket() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(118).await;
     let (session, _provider) = budgeted_session(&near);
     let stream = stream_bytes(None);
     let peer = session
@@ -4011,7 +4072,7 @@ async fn a_dropped_streams_bytes_come_back_when_the_tunnel_frees_its_socket() {
 // back.
 #[tokio::test]
 async fn a_closing_streams_bytes_come_back_when_its_tunnel_stops() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(119).await;
     let (session, provider) = budgeted_session(&near);
     let stream = stream_bytes(None);
     let peer = session
@@ -4038,7 +4099,7 @@ async fn a_closing_streams_bytes_come_back_when_its_tunnel_stops() {
 // dial returned, and its bytes with it.
 #[tokio::test]
 async fn a_failed_dial_holds_nothing() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(120).await;
     let (session, _provider) = budgeted_session(&near);
     let refused = session
         .dial(&Target {
@@ -4057,7 +4118,7 @@ async fn a_failed_dial_holds_nothing() {
 // frees the socket. The listener's backlog comes back as it is dropped.
 #[tokio::test]
 async fn an_accepted_streams_bytes_come_back_when_the_tunnel_frees_its_socket() {
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(121).await;
     let (session, _provider) = budgeted_session(&near);
     let stream = stream_bytes(None);
     let listener = Arc::clone(&session)
@@ -4092,6 +4153,9 @@ struct RecordsPurpose(Mutex<Vec<Purpose>>);
 
 #[async_trait::async_trait]
 impl Dialer for RecordsPurpose {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         if SocketClass::of(purpose) == SocketClass::Reserve {
             Err(Vec::new())
@@ -4149,6 +4213,9 @@ async fn a_chained_dial_takes_its_own_share_of_the_tunnel_beneath() {
 struct Roomy(Option<Arc<Notify>>);
 #[async_trait::async_trait]
 impl Dialer for Roomy {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     fn room(&self, _: &Purpose) -> Result<(), Vec<Arc<Notify>>> {
         self.0.clone().map_or(Ok(()), |freed| Err(vec![freed]))
     }
@@ -4270,7 +4337,10 @@ fn a_watched_hop_tells_each_turn_once() {
     assert_eq!(turns.taken(), vec![None]);
     failure.record(closed());
     failure.record(closed());
-    failure.note(&DialError::Skipped("full".into()), Duration::from_secs(1));
+    failure.note(
+        &DialError::Skipped(crate::Skip::LegStreamLimit),
+        Duration::from_secs(1),
+    );
     assert_eq!(turns.taken(), vec![Some(closed())]);
     assert_eq!(failure.of(7).map(|hop| hop.proxy), Some(7));
     failure.clear();
@@ -4389,9 +4459,14 @@ async fn a_socks5_proxy_silent_at_its_greeting_is_failing() {
 // A direct leg's blocking lookup, the NNTP address plan's, gives what its
 // async lookup gives: the host's own DNS on its one shared cache, in the
 // host's order, kept to the egress's address family. The async lookup hands
-// the same addresses on sorted.
+// the same addresses on sorted. The test holds a host cache of its own, so
+// another test's lookup or forgetting of the same name leaves it as is.
 #[tokio::test]
 async fn a_direct_legs_blocking_lookup_matches_its_async_lookup() {
+    crate::resolution::with_own_host_cache(blocking_and_async_lookups_agree()).await;
+}
+
+async fn blocking_and_async_lookups_agree() {
     let egress = bottom();
     let first = Arc::new(record::Recording::default());
     let blocking = first
@@ -4478,15 +4553,13 @@ async fn a_wireguard_hop_asks_servers_its_tunnel_cannot_serve_through_itself() {
         }
         async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
             self.0.lock().unwrap().push((host.to_owned(), port));
-            Err(TunnelError::Engine(
-                "the fixture refuses every stream".into(),
-            ))
+            Err(crate::error::saying("the fixture refuses every stream"))
         }
         fn describe(&self) -> String {
             "recording fixture".into()
         }
     }
-    let near = crate::test_support::WireGuardTestPeer::start().await;
+    let near = wireguard_peer(122).await;
     let ip: IpAddr = "10.0.0.2".parse().unwrap();
     for (server, trust) in [
         (
@@ -4505,7 +4578,7 @@ async fn a_wireguard_hop_asks_servers_its_tunnel_cannot_serve_through_itself() {
         let recorder = Arc::new(Recorder::default());
         let hop = wireguard_session(1, recorder.clone(), resolver, bottom(), vec![], 1);
         let mut hop = Arc::try_unwrap(hop).ok().expect("one owner");
-        hop.naming = Naming::proxy_servers(vec![server.clone()], trust);
+        hop.naming = Naming::proxy_servers_own(vec![server.clone()], trust);
         let hop = Arc::new(hop);
         hop.resolve("origin.tunnel.test")
             .await
@@ -4525,11 +4598,13 @@ fn egress_naming_by(dns: &crate::test_support::dns::DnsServerDouble) -> Egress {
         to: dns.addr,
         asked: Mutex::new(Vec::new()),
     });
-    crate::test_support::loopback::egress(4, Duration::from_secs(30)).with_naming(Naming::servers(
-        vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
-        Trust::AsSent,
-        carrier,
-    ))
+    crate::test_support::loopback::egress(4, Duration::from_secs(30)).with_naming(
+        Naming::servers_own(
+            vec![DnsServer::plain(ROUTED_DNS.parse().unwrap())],
+            Trust::AsSent,
+            carrier,
+        ),
+    )
 }
 
 // On a thread handed over to blocking work, a blocking lookup asks the
@@ -4563,7 +4638,15 @@ async fn a_blocking_lookup_from_a_runtime_worker_fails_at_once() {
     let dns = dns_double(&[("news.invalid", PUBLIC)]).await;
     let egress = egress_naming_by(&dns);
     let error = egress.resolve_blocking("news.invalid").unwrap_err();
-    assert!(error.to_string().contains("may not block"), "{error}");
+    assert!(
+        matches!(
+            error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+            Some(crate::HopFault::MayNotBlock)
+        ),
+        "{error:?}"
+    );
     assert_eq!(lookups(&dns, "news.invalid"), 0);
 }
 
@@ -4680,7 +4763,7 @@ impl TunnelProvider for SizedRecorder {
     }
 }
 
-fn recording_session(provider: Arc<SizedRecorder>) -> SessionHop {
+fn recording_session(provider: Arc<dyn TunnelProvider>) -> SessionHop {
     SessionHop {
         sockets: Default::default(),
         capacity: Default::default(),
@@ -4698,6 +4781,103 @@ fn recording_session(provider: Arc<SizedRecorder>) -> SessionHop {
         forwarding: Default::default(),
         failure: Default::default(),
     }
+}
+
+#[tokio::test]
+async fn typed_i2p_peers_use_the_session_and_keep_sam_and_revocation_semantics() {
+    use crate::i2p::{I2pLeg, I2pTunnelProvider, SamBridge, fixture::SamBridgeDouble};
+
+    struct TypedOnly(I2pTunnelProvider);
+
+    #[async_trait::async_trait]
+    impl TunnelProvider for TypedOnly {
+        fn i2p(&self) -> Option<Arc<dyn I2pLeg>> {
+            self.0.i2p()
+        }
+        async fn prepare(&self) -> Result<(), TunnelError> {
+            self.0.prepare().await
+        }
+        async fn dial(&self, _: &str, _: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
+            panic!("a typed peer must never enter the name dialer")
+        }
+        fn describe(&self) -> String {
+            "test I2P session".into()
+        }
+    }
+
+    let bridge = SamBridgeDouble::new();
+    let provider = || {
+        I2pTunnelProvider::new(
+            SamBridge {
+                host: "127.0.0.1".into(),
+                port: 7656,
+            },
+            Default::default(),
+            bridge.transport(),
+        )
+    };
+    let server = provider();
+    server.prepare().await.unwrap();
+    let peer = server.local_destination().unwrap();
+    let listener = I2pLeg::listen(&server).await.unwrap();
+    let hop = Arc::new(recording_session(Arc::new(TypedOnly(provider()))));
+    let route = Revocable::new(hop.clone());
+    let leg = route.i2p_leg().unwrap();
+    for by_hash in [false, true] {
+        let (mut accepted, mut opened) = connected(listener.accept(), async {
+            bridge
+                .wait_for(|state| state.waiting_accepts(peer.hash()) == 1)
+                .await;
+            if by_hash {
+                leg.open(
+                    crate::i2p::Peer::Hash(peer.hash()),
+                    0,
+                    crate::i2p::session::Caller::SHARED,
+                )
+                .await
+            } else {
+                leg.open(
+                    crate::i2p::Peer::Destination(&peer),
+                    0,
+                    crate::i2p::session::Caller::SHARED,
+                )
+                .await
+            }
+        })
+        .await;
+        assert_eq!(opened.path.proxies, vec![hop.id]);
+        assert!(hop.activity.try_write().is_err());
+        opened.stream.write_all(b"x").await.unwrap();
+        assert_eq!(accepted.stream.read_u8().await.unwrap(), b'x');
+        if by_hash {
+            route.revoke();
+            assert!(matches!(
+                leg.open(
+                    crate::i2p::Peer::Hash(peer.hash()),
+                    0,
+                    crate::i2p::session::Caller::SHARED
+                )
+                .await,
+                Err(DialError::Skipped(_))
+            ));
+        }
+    }
+    let sent = bridge.state(|state| {
+        state
+            .commands()
+            .iter()
+            .filter(|command| command.starts_with("STREAM CONNECT"))
+            .map(|command| command.rsplit_once("DESTINATION=").unwrap().1.to_owned())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        sent,
+        [
+            peer.as_base64().to_owned(),
+            crate::i2p::B32Host::b32_host(&peer.hash())
+        ]
+    );
+    server.shutdown().await;
 }
 
 fn aimed(purpose: Purpose) -> Target {
@@ -4827,6 +5007,9 @@ async fn a_direct_usenet_dial_is_not_sized_by_the_profile() {
 struct Listening(SocketAddr);
 #[async_trait::async_trait]
 impl Dialer for Listening {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let mut dialed = bottom().dial(target).await?;
         dialed.path.proxies = vec![9];
@@ -4854,7 +5037,7 @@ impl Inbound for Listening {
         &self,
         _: u16,
     ) -> Result<Arc<dyn crate::endpoint::DatagramSocket>, TunnelError> {
-        Err(TunnelError::Engine("no datagrams".into()))
+        Err(crate::error::saying("no datagrams"))
     }
 }
 #[async_trait::async_trait]
@@ -4866,7 +5049,7 @@ impl InboundListener for Listening {
         let mut accepted = bottom()
             .dial(&target(self.0))
             .await
-            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| crate::HopFault::from(error).engine())?;
         accepted.path.proxies = vec![9];
         Ok(accepted)
     }
@@ -4913,7 +5096,7 @@ fn naming_through_itself(stage: Arc<dyn Dialer>, turns: Arc<Turns>) -> Arc<Trans
         },
         stage,
         Duration::from_secs(3),
-        Naming::proxy_servers(
+        Naming::proxy_servers_own(
             vec![
                 DnsServer::plain("192.0.2.53".parse().unwrap()),
                 DnsServer::plain("192.0.2.54".parse().unwrap()),
@@ -4979,7 +5162,9 @@ async fn a_lookup_through_a_proxy_gone_quiet_is_the_hops_once_it_is_not_known_al
     tokio::time::advance(LIVE_WINDOW).await;
     let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
     match &error {
-        DialError::Timeout { stage } => assert_eq!(stage, &http.describe()),
+        DialError::Timeout { stage } => {
+            assert_eq!(stage, &crate::pipe::TimedOut::Stage(http.describe()))
+        }
         other => panic!("expected the hop's timeout, got {other:?}"),
     }
     assert!(error.is_path_evidence());
@@ -5003,7 +5188,7 @@ async fn a_lookup_through_a_proxy_quiet_from_the_start_is_the_hops() {
     let ladder = Fallback::new(vec![http.clone()]);
     let error = ladder.dial(&named_usenet()).await.err().expect("no answer");
     assert!(
-        matches!(&error, DialError::Timeout { stage } if stage == &http.describe()),
+        matches!(&error, DialError::Timeout { stage: crate::pipe::TimedOut::Stage(stage) } if stage == &http.describe()),
         "{error:?}"
     );
     assert!(!ladder.allows_rung(0, false));
@@ -5017,6 +5202,9 @@ async fn a_lookup_through_a_proxy_quiet_from_the_start_is_the_hops() {
 struct Unanswering;
 #[async_trait::async_trait]
 impl Dialer for Unanswering {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         std::future::pending().await
     }
@@ -5042,7 +5230,7 @@ async fn a_lookup_asked_past_the_hop_that_runs_out_stays_the_names() {
         turns.clone(),
     );
     let mut http = Arc::into_inner(http).expect("one owner");
-    http.naming = Naming::servers(
+    http.naming = Naming::servers_own(
         vec![DnsServer::plain("192.0.2.53".parse().unwrap())],
         Trust::AsSent,
         Arc::new(Unanswering),
@@ -5054,4 +5242,160 @@ async fn a_lookup_asked_past_the_hop_that_runs_out_stays_the_names() {
     assert!(ladder.allows_rung(0, false));
     assert_eq!(http.failing_hop(), None);
     assert_eq!(turns.taken(), Vec::new());
+}
+
+// A `.b32.i2p` name encodes its destination's hash: no error a dial to one
+// can end in writes it, in Display or Debug. A named `.i2p` host is shown as
+// given.
+#[test]
+fn an_error_naming_an_i2p_destination_shows_only_its_kind() {
+    let name = "ukeu3k5oycgaauneqgtnvselmt4yemvoilkln7jpvamvfx7dnkdq.b32.i2p";
+    let hash = &name[..52];
+    let whole = "A".repeat(crate::i2p::FULL_DESTINATION);
+    let at = |host: &str, purpose| Target {
+        host: host.to_owned(),
+        port: 80,
+        purpose,
+        addresses: Vec::new(),
+    };
+    let endpoint = Purpose::ProxyEndpoint {
+        proxy: 2,
+        carrying: None,
+    };
+    let (upper, dotted, suffixed) = (
+        name.to_uppercase(),
+        format!("{name}."),
+        format!("{whole}.i2p"),
+    );
+    for host in [
+        name,
+        upper.as_str(),
+        dotted.as_str(),
+        whole.as_str(),
+        suffixed.as_str(),
+    ] {
+        let errors = [
+            unanswered(&at(host, Purpose::Probe), host, 1),
+            unanswered(&at(host, endpoint.clone()), host, 1),
+            Naming::ProxyOnly { suffix: ".onion" }
+                .admit(&at(host, Purpose::Probe))
+                .unwrap_err(),
+            Refusing("no names").refuse(host).unwrap_err(),
+            DialError::Hop {
+                proxy: 1,
+                source: crate::transport::hop_before(host, 80, Reply::Silent),
+            },
+        ];
+        for error in errors {
+            for said in [error.to_string(), format!("{error:?}")] {
+                assert!(!said.to_lowercase().contains(hash), "{said}");
+                assert!(!said.contains(&whole[..64]), "{said}");
+            }
+            assert!(
+                error.to_string().contains(crate::i2p::DESTINATION_SHOWN),
+                "{error}"
+            );
+        }
+        assert_eq!(crate::i2p::shown(host), crate::i2p::DESTINATION_SHOWN);
+    }
+    assert_eq!(crate::i2p::shown("tracker.i2p"), "tracker.i2p");
+    assert_eq!(fault::authority("tracker.i2p", 80), "tracker.i2p:80");
+}
+
+// A destination that did not answer in time through a proxy is a typed
+// fault, read as a timeout of the stage's wait; when the destination is
+// the next proxy's endpoint, it is that proxy's hop before, gone silent.
+#[test]
+fn a_destination_that_ran_out_of_time_is_carried_as_its_fault() {
+    use crate::resolution::record::{LookupCause, LookupFailure};
+    for (wait, said) in [
+        (
+            crate::DestinationWait::Connect,
+            "destination connection failed: destination connect timed out",
+        ),
+        (
+            crate::DestinationWait::ResolutionOrConnect,
+            "destination connection failed: destination resolution or connect timed out",
+        ),
+    ] {
+        let error = destination_timed_out(wait);
+        let DialError::Destination(source) = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(source.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            matches!(
+                source.get_ref().and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+                Some(crate::HopFault::DestinationTimedOut(carried)) if *carried == wait
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), said);
+        assert_eq!(
+            error.fault(Duration::from_secs(10)),
+            ProxyFault::TimedOut { seconds: 10 }
+        );
+        assert_eq!(error.lookup_failure(), LookupFailure::TimedOut);
+    }
+}
+
+// A blocking lookup's failure that is not a socket's is carried whole, and
+// says what it said before.
+#[test]
+fn a_blocking_lookups_dial_failure_is_carried_whole() {
+    let failed = DialError::Skipped(crate::Skip::NoCompatibleAddress);
+    let said = failed.to_string();
+    let error = blocking_lookup_failed(failed);
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), said);
+    assert!(
+        matches!(
+            error.get_ref().and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+            Some(crate::HopFault::Dial(dial))
+                if matches!(**dial, DialError::Skipped(crate::Skip::NoCompatibleAddress))
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_unanswered_destination_is_carried_as_its_fault() {
+    use crate::resolution::record::{LookupCause, LookupFailure};
+
+    let target = Target {
+        host: "example.org".to_owned(),
+        port: 443,
+        purpose: Purpose::Probe,
+        addresses: Vec::new(),
+    };
+    let error = unanswered(&target, "example.org", 3);
+    let DialError::Destination(source) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(source.kind(), io::ErrorKind::TimedOut);
+    assert!(
+        matches!(
+            source.get_ref().and_then(|inner| inner.downcast_ref::<crate::HopFault>()),
+            Some(crate::HopFault::Unanswered { target, proxy: 3 }) if target == "example.org:443"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.fault(Duration::from_secs(10)),
+        ProxyFault::TimedOut { seconds: 10 }
+    );
+    assert_eq!(error.lookup_failure(), LookupFailure::TimedOut);
+
+    let endpoint = Target {
+        purpose: Purpose::ProxyEndpoint {
+            proxy: 2,
+            carrying: None,
+        },
+        ..target
+    };
+    let hop = unanswered(&endpoint, "example.org", 3);
+    assert!(
+        matches!(&hop, DialError::Hop { proxy: 2, source } if crate::transport::is_silent_hop_before(source)),
+        "{hop:?}"
+    );
 }

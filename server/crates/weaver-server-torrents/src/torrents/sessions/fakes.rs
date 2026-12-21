@@ -20,6 +20,10 @@ use crate::torrents::net::NoDatagrams;
 pub struct Nowhere;
 
 impl SocketFactory for Nowhere {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -65,6 +69,7 @@ pub fn pool_ladder(pool: u32) -> LegPath {
 pub struct FakeRoutes {
     pub webrtc_ports: std::sync::atomic::AtomicBool,
     pub proxies: Mutex<BTreeMap<String, u32>>,
+    pub last_naming: Mutex<Option<TorrentScope>>,
     // The scopes routed through a pool: the pool, and its members in order.
     pub pools: Mutex<BTreeMap<String, (u32, Vec<u32>)>>,
     // The scopes routed through a ladder of several exits, in order.
@@ -445,7 +450,7 @@ impl Routes for FakeRoutes {
             && let Some(leg) = leg
         {
             let bridge = match plan.kind {
-                LegKind::Ladder => Some(leg.bridge()?),
+                LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge()?),
                 _ => None,
             };
             return OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg));
@@ -477,6 +482,7 @@ impl Routes for FakeRoutes {
 
     // Through the legs, each scope's torrents name by its route's profile.
     fn scope_names(&self, plan: &RoutePlan) -> Option<Arc<NamesSlot>> {
+        *self.last_naming.lock().unwrap() = Some(plan.scope);
         if !self.through_legs.load(Ordering::SeqCst) {
             return None;
         }
@@ -636,6 +642,10 @@ impl StreamListener for Quiet {
 pub struct Unbound;
 
 impl SocketFactory for Unbound {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,

@@ -525,6 +525,8 @@ impl Files {
             &STATS.reads,
             &STATS.read_seeks,
         );
+        #[cfg(any(test, feature = "test-support"))]
+        READS.with(|reads| reads.set(reads.get() + 1));
         read_exact_at(&handle, offset, out)
     }
 
@@ -563,6 +565,8 @@ impl Files {
             &STATS.reads,
             &STATS.read_seeks,
         );
+        #[cfg(any(test, feature = "test-support"))]
+        READS.with(|reads| reads.set(reads.get() + 1));
         weaver_torrent::storage::filesystem::pread_exact_vectored(&handle, offset, outs)
     }
 
@@ -814,10 +818,11 @@ impl Stamping {
     }
 }
 
-// How many times this thread looked at a file's size.
+// How many times this thread looked at a file's size, and read from a file.
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // The advice call with offsets of 64 bits: 32-bit Android's `off_t` is 32

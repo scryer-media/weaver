@@ -294,7 +294,7 @@ pub(crate) async fn apply_server_env_seed(
         })
         .await
         .map_err(|error| StateError::Database(error.to_string()))?
-        .map_err(StateError::Database)?;
+        .map_err(|error| StateError::Database(error.to_string()))?;
         let outcomes =
             weaver_server_core::settings::env_seed::probe_seeded_server_pipelining(
                 seed,

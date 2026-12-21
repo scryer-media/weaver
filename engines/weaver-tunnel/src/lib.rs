@@ -18,6 +18,7 @@ pub mod fault;
 pub mod i2p;
 pub mod metrics;
 pub mod pipe;
+pub use pipe::Skip;
 pub mod resolution;
 pub mod revocation;
 pub use proxy_tunnels::endpoint;
@@ -30,6 +31,7 @@ pub mod socks5;
 #[path = "shared_ssh.rs"]
 mod ssh;
 pub mod transport;
+pub mod udp_batch;
 #[path = "shared_wireguard.rs"]
 pub mod wireguard;
 
@@ -49,12 +51,17 @@ pub mod test_support {
     pub use http_client::system_dialer;
 }
 
-pub use error::TunnelError;
+pub use error::{
+    AuthCause, ChannelRefusal, ConfigFault, ConnectCause, DestinationWait, DialCause, EngineFault,
+    HopFault, HostFault, Http3Cause, NameFault, ProxyProtocol, SessionFault, TunnelError,
+    WireGuardCause,
+};
 pub use http3::{Http3ProxyCredentials, Http3TunnelProvider, Http3TunnelSpec};
 pub use provider::{
     ED25519_ONLY_PRIVATE_KEY_MESSAGE, NoopTunnelObserver, TunnelObserver, TunnelProvider,
     TunnelSpec, TunnelStream,
 };
+pub use proxy_tunnels::{ReadMark, marked};
 pub use ssh::{SshTunnelProvider, validate_private_key};
 pub use wireguard::{
     DEFAULT_WIREGUARD_KEEPALIVE, DEFAULT_WIREGUARD_MTU, IpCidr, MAX_WIREGUARD_MTU,

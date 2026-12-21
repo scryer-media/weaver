@@ -916,6 +916,24 @@ metric_families! {
         "Datagrams that reached the DHT node and were not acted on, by reason: malformed, filtered (the IP filter blocks the source), source_limit (the source sends too many), unmatched (a reply to no waiting query; one whose transaction id is not ours in shape is malformed) or no_budget (a query that came while the node's send budget was spent).");
     TORRENT_DHT_PEERS_FOUND = ("weaver_torrent_dht_peers_found_total", Counter,
         ["route"], "Peers the replies to the node's searches named since it started, repeats included.");
+    TORRENT_I2P_DHT_NODES = ("weaver_torrent_i2p_dht_nodes", Gauge, ["route"],
+        "Nodes in the routing table of the I2P DHT node on the route's I2P leg, zero while no node runs; absent while the leg carries no DHT.");
+    TORRENT_I2P_DHT_QUERIES_SENT = ("weaver_torrent_i2p_dht_queries_sent_total", Counter,
+        ["route", "type"], "I2P DHT queries the running node sent since it started, by what they ask. Absent while the route's I2P leg carries no DHT.");
+    TORRENT_I2P_DHT_QUERIES_ANSWERED = ("weaver_torrent_i2p_dht_queries_answered_total", Counter,
+        ["route", "type"], "I2P DHT queries the node sent that were answered since it started, by what they ask.");
+    TORRENT_I2P_DHT_QUERIES_RECEIVED = ("weaver_torrent_i2p_dht_queries_received_total", Counter,
+        ["route", "type"], "I2P DHT queries other nodes asked the node since it started, by what they ask.");
+    TORRENT_I2P_DHT_DROPPED = ("weaver_torrent_i2p_dht_dropped_total", Counter,
+        ["route", "reason"],
+        "Datagrams the I2P DHT node did not act on, replies it did not send and kept nodes it did not take or keep, by reason: limited (the sender sends too many), unreadable, raw_query (a query other than an announce that came raw), repliable_reply (a reply that came repliable), unbound (a sender id its destination may not hold), unmatched (a reply to no waiting query), wrong_node, unknown_token, backlog (more datagrams waited than the node reads behind), quota (the reply budget was spent), random (the system's random source failed), taken (every draw gave an id in use), saved_unbound (a kept node whose id its destination may not hold), saved_unreadable (a kept row that did not decode), load_failed (the kept nodes did not load) or save_failed (a save of the kept nodes did not complete).");
+    TORRENT_I2P_DHT_LOOKUPS = ("weaver_torrent_i2p_dht_lookups_total", Counter, ["route"],
+        "Torrent lookups the I2P DHT node began since it started.");
+    TORRENT_I2P_DHT_PEERS_FOUND = ("weaver_torrent_i2p_dht_peers_found_total", Counter, ["route"],
+        "Peers the I2P DHT node's lookups found since it started.");
+    TORRENT_I2P_DHT_BIND_FAILURES = ("weaver_torrent_i2p_dht_bind_failures_total", Counter,
+        ["route", "reason"],
+        "Times the route's I2P leg bound no ports for a DHT node, so none started, by reason: no_session, port_taken, busy, unsupported, router or route. The next lookup tries again.");
     TORRENT_INCOMING_CONNECTIONS = ("weaver_torrent_incoming_connections_total", Counter,
         ["route", "transport", "result"],
         "Connections peers opened to the session since it opened, by transport and how each ended its way in: accepted, or the reason it was turned away (session_limit, filtered, family, banned, privileged_port, tls, encryption, handshake, unknown_torrent, ourselves, not_allowed, not_live, already_connected, torrent_limit, not_wanted, error). One still in its handshake is not counted yet.");
@@ -981,6 +999,228 @@ metric_families! {
         "Session preparations on session-based proxy hops, by proxy kind and result.");
     TUNNEL_SESSION_RETIREMENTS = ("weaver_tunnel_session_retirements_total", Counter, ["kind"],
         "Idle proxy sessions retired, by proxy kind.");
+
+    // ---- built-in I2P router (counters reset on router restart) -----------------
+    I2P_STATE = ("weaver_i2p_router_state", Gauge, ["state"],
+        "Current built-in I2P router state (1 for the current state, 0 otherwise).");
+    I2P_BLOCKED_REASON = ("weaver_i2p_router_blocked_reason", Gauge, ["reason"],
+        "Reason the built-in I2P router is blocked (all zero when unblocked).");
+    I2P_KNOWN_ROUTERS = ("weaver_i2p_router_known_routers", Gauge, [],
+        "Routers known to the built-in I2P router.");
+    I2P_CURRENT_ROUTERS = ("weaver_i2p_router_current_routers", Gauge, [],
+        "Known routers whose records are within the network's age limit.");
+    I2P_LINKS = ("weaver_i2p_router_links", Gauge, ["transport"],
+        "Established I2P links by transport.");
+    I2P_LINK_LIMIT = ("weaver_i2p_router_link_limit", Gauge, ["transport"],
+        "Effective I2P link limit by transport.");
+    I2P_ADDRESS_LIMIT = ("weaver_i2p_router_address_limit", Gauge, [],
+        "Maximum simultaneous local I2P addresses on this router.");
+    I2P_WORKERS = ("weaver_i2p_router_workers", Gauge, [],
+        "Worker threads shared by I2P verification and cryptography.");
+    I2P_SENT_BYTES = ("weaver_i2p_router_sent_bytes_total", Counter, [],
+        "Bytes sent on I2P transports.");
+    I2P_ACCEPTED_BYTES = ("weaver_i2p_router_accepted_bytes_total", Counter, [],
+        "Bytes accepted on I2P transports.");
+    I2P_DISCARDED_BYTES = ("weaver_i2p_router_discarded_bytes_total", Counter, [],
+        "Bytes discarded on I2P transports.");
+    I2P_UDP_RESENDS = ("weaver_i2p_router_udp_resends_total", Counter, ["kind"],
+        "UDP retransmissions prepared for I2P output, by handshake or data packet.");
+    I2P_UDP_RESEND_BYTES = ("weaver_i2p_router_udp_resend_bytes_total", Counter, ["kind"],
+        "UDP retransmission bytes prepared for I2P output, by handshake or data packet.");
+    I2P_STREAM_RESEND_BYTES = ("weaver_i2p_router_stream_resend_bytes_total", Counter, [],
+        "I2P streaming Data bytes prepared for retransmission before address wrapping.");
+    I2P_FRAMING_BYTES = ("weaver_i2p_router_framing_bytes_total", Counter, ["transport"],
+        "I2P data frame envelope bytes prepared, excluding handshakes and inner block framing.");
+    I2P_DROPPED_MESSAGES = ("weaver_i2p_router_dropped_messages_total", Counter, ["reason"],
+        "I2P messages dropped by the router, by reason.");
+    I2P_FRAGMENT_EXPIRIES_BY_FIRST = ("weaver_i2p_router_fragment_expiries_by_first_total", Counter, ["first"],
+        "Partial I2P messages that expired, by the I2NP type of their first fragment.");
+    I2P_FRAGMENT_EXPIRIES_BY_TUNNEL = ("weaver_i2p_router_fragment_expiries_by_tunnel_total", Counter, ["tunnel"],
+        "Partial I2P messages that expired, by inbound tunnel index.");
+    I2P_SSU2_FRAGMENT_DISCARDS = ("weaver_i2p_router_ssu2_fragment_discards_total", Counter, ["reason"],
+        "SSU2 messages dropped before all their fragments arrived, by reason.");
+    I2P_DIALS_STARTED = ("weaver_i2p_router_dials_started_total", Counter, ["router", "transport", "attempt"],
+        "I2P router dials started, by transport and first or fallback attempt.");
+    I2P_DIALS = ("weaver_i2p_router_dials_total", Counter, ["router", "transport", "attempt", "result"],
+        "Finished I2P router dials by transport, first or fallback attempt, and result: linked, or the reason the dial failed.");
+    I2P_DIAL_DURATION = ("weaver_i2p_router_dial_duration_seconds", Histogram, ["router", "transport", "result"],
+        "Time from starting an I2P router dial to a link or a failure, by transport and whether it linked.");
+    I2P_LINKS_ENDED = ("weaver_i2p_router_links_ended_total", Counter, ["router", "transport", "reason"],
+        "Established I2P router links that ended, by transport and reason.");
+    I2P_NETDB_LOOKUPS_SENT = ("weaver_i2p_router_netdb_lookups_sent_total", Counter, ["router", "kind"],
+        "I2P router record lookups sent to floodfills, by kind.");
+    I2P_NETDB_LOOKUPS = ("weaver_i2p_router_netdb_lookups_total", Counter, ["router", "kind", "result"],
+        "I2P router record lookups that ended, by kind and result.");
+    I2P_NETDB_LOOKUP_DURATION = ("weaver_i2p_router_netdb_lookup_duration_seconds", Histogram, ["router", "kind"],
+        "Time from sending an I2P router record lookup to its answer or timeout, by kind.");
+    I2P_NETDB_RECORDS = ("weaver_i2p_router_netdb_records_total", Counter, ["router", "source", "result"],
+        "I2P router records offered to the directory, by where they came from and whether they were added, unchanged or refused.");
+    I2P_BUILDS = ("weaver_i2p_router_builds_total", Counter, ["router", "direction", "pool", "near", "result"],
+        "I2P tunnel builds that ended, by direction, pool, how the nearest hop was reached, and result: built, unanswered, or the refusal class of the first hop that refused.");
+    I2P_BUILD_DURATION = ("weaver_i2p_router_build_duration_seconds", Histogram, ["router", "direction", "pool"],
+        "Time from sending an I2P tunnel build to its reply or to giving up, by direction and pool.");
+    I2P_RESEED_SOURCE_FAILURES = ("weaver_i2p_router_reseed_source_failures_total", Counter, ["router", "reason"],
+        "I2P reseed sources that failed in a pass, by reason.");
+    I2P_RESEED_PASSES = ("weaver_i2p_router_reseed_passes_total", Counter, ["router", "outcome"],
+        "I2P reseed passes that ended, by outcome.");
+    I2P_RESEED_IMPORTED = ("weaver_i2p_router_reseed_imported_total", Counter, ["router"],
+        "I2P router records added or changed by reseed passes.");
+    I2P_GARLIC_OPENED = ("weaver_i2p_router_garlic_sessions_opened_total", Counter, ["router", "by"],
+        "I2P garlic sessions opened, by whether this router or the remote destination began the handshake.");
+    I2P_GARLIC_ESTABLISH_DURATION = ("weaver_i2p_router_garlic_session_establish_duration_seconds", Histogram, ["router", "by"],
+        "Time from a garlic session's first handshake message to its establishment, by which side began it.");
+    I2P_GARLIC_EVENTS = ("weaver_i2p_router_garlic_session_events_total", Counter, ["router", "event"],
+        "I2P garlic session restarts after silence, early restarts of stalled sessions by cause, exhausted tag windows, terminations, displacements, and expiries by phase.");
+    I2P_LEASE_SET_PUBLICATIONS = ("weaver_i2p_router_lease_set_publications_total", Counter, ["router", "trigger"],
+        "I2P lease set stores sent to floodfills, by what caused them.");
+    I2P_LEASE_SET_CONFIRM_DURATION = ("weaver_i2p_router_lease_set_confirm_duration_seconds", Histogram, ["router"],
+        "Time from sending an I2P lease set store to its acknowledgement.");
+    I2P_LEASE_SET_VERIFY_DURATION = ("weaver_i2p_router_lease_set_verify_duration_seconds", Histogram, ["router"],
+        "Time from sending an I2P lease set store to a floodfill not sent it returning the record.");
+    I2P_PEER_LEASE_SETS = ("weaver_i2p_router_peer_lease_sets_updated_total", Counter, ["router", "source"],
+        "Remote destinations' lease sets taken in, by whether they came in garlic or from a lookup.");
+    I2P_LEASE_LOOKUPS_ENDED = ("weaver_i2p_router_lease_set_lookups_ended_total", Counter, ["router", "result"],
+        "Lookups of remote destinations' lease sets that ended, by result: found, the cause of a miss, no tunnels to send it, or answered from the cache of recent misses without asking.");
+    I2P_LEASE_LOOKUP_DURATION = ("weaver_i2p_router_lease_set_lookup_duration_seconds", Histogram, ["router", "result"],
+        "Time from requesting a remote destination's lease set to the lookup's end, by whether it was found; cached misses are not timed.");
+    I2P_LEASE_LOOKUP_FLOODFILLS = ("weaver_i2p_router_lease_set_lookup_floodfills", Histogram, ["router"],
+        "Floodfills asked per lease set lookup that ended, cached misses excluded.");
+    I2P_LEASE_LOOKUP_REFERRALS = ("weaver_i2p_router_lease_set_lookup_referrals_followed_total", Counter, ["router"],
+        "Floodfills a lease set lookup asked because another floodfill named them.");
+    I2P_LEASE_LOOKUP_DEMOTIONS = ("weaver_i2p_router_lease_set_lookup_demotions_total", Counter, ["router"],
+        "Lease set lookup queries that lapsed unanswered, each ranking its floodfill after the others for 75 seconds.");
+    I2P_LEASE_LOOKUP_LATE_ANSWERS = ("weaver_i2p_router_lease_set_lookup_late_answers_total", Counter, ["router"],
+        "Answers to lease set lookup queries that came after the query lapsed and were used.");
+    I2P_TUNNEL_TESTS = ("weaver_i2p_router_tunnel_tests_total", Counter, ["router", "result"],
+        "I2P tunnel tests that passed, or that went unanswered once, by the direction of the tunnel tested.");
+    I2P_TUNNELS_REMOVED = ("weaver_i2p_router_tunnels_removed_total", Counter, ["router", "direction", "reason", "draining"],
+        "I2P tunnels taken out of use before their end, by direction, reason, and whether they stay to drain.");
+    I2P_TUNNELS_EXPIRED = ("weaver_i2p_router_tunnels_expired_total", Counter, ["router", "direction"],
+        "Built I2P tunnels that reached the end of their lifetime, by direction.");
+    I2P_DRAINING_BYTES = ("weaver_i2p_router_draining_tunnel_bytes_total", Counter, ["router"],
+        "Bytes that arrived on inbound I2P tunnels kept only to drain.");
+    I2P_MEMORY_EXHAUSTED = ("weaver_i2p_router_memory_class_exhausted_total", Counter, ["router", "class"],
+        "Times an I2P memory class began refusing charges after an interval without refusals.");
+    I2P_STREAM_OPEN_FAILURES = ("weaver_i2p_router_stream_open_failures_total", Counter, ["router", "cause"],
+        "I2P streams this router opened that ended before an answer, by cause.");
+    I2P_STREAM_DIALS = ("weaver_i2p_router_stream_dials_total", Counter, ["router", "end"],
+        "I2P stream dials this router's addresses took, by how they ended.");
+    I2P_STREAM_RESET_CAUSES = ("weaver_i2p_router_stream_resets_sent_by_cause_total", Counter, ["router", "cause"],
+        "I2P stream resets this router sent, by cause.");
+    I2P_STREAMS_CLOSED = ("weaver_i2p_router_streams_closed_total", Counter, ["router", "end"],
+        "Answered I2P streams that ended, by how they ended.");
+    I2P_STREAM_BYTES = ("weaver_i2p_router_stream_bytes", Histogram, ["router"],
+        "Data bytes an answered I2P stream moved both ways before it ended.");
+    I2P_STREAM_ROUND_TRIP = ("weaver_i2p_router_stream_round_trip_seconds", Histogram, ["router"],
+        "Smoothed round trip of an answered I2P stream when it ended, for streams that measured one.");
+    I2P_STREAM_LOSSES = ("weaver_i2p_router_stream_losses_total", Counter, ["router", "rule"],
+        "Acknowledgements or timers that found I2P stream packets lost, by the rule that found them.");
+    I2P_STREAM_LOST_PACKETS = ("weaver_i2p_router_stream_lost_packets_total", Counter, ["router", "rule"],
+        "I2P stream packets found lost, by the rule that found them.");
+    I2P_STREAM_PATH_MOVES = ("weaver_i2p_router_stream_path_moves_total", Counter, ["router", "half", "cause"],
+        "I2P streams that left their tunnel or the peer's lease, by which changed and why.");
+    I2P_STREAM_ACK_MOVES = ("weaver_i2p_router_stream_ack_moves_total", Counter, ["router", "cause"],
+        "Times a peer's resend of what an I2P stream had acknowledged moved the stream's acknowledgements to the next tunnel and lease, by which resend.");
+    I2P_STREAM_SIGNALS = ("weaver_i2p_router_stream_signals_total", Counter, ["router", "signal"],
+        "I2P stream chokes sent and received, retransmission timeouts, tail probes, and paths that went silent or came back.");
+    I2P_STREAM_HELD_SECONDS = ("weaver_i2p_router_stream_held_seconds_total", Counter, ["router", "limit"],
+        "Time I2P streams spent with their next send held, by what held it, counted when the limit changes or the stream closes.");
+    I2P_STREAM_PATHS = ("weaver_i2p_router_stream_paths_total", Counter, ["router", "change"],
+        "I2P streams that took a tunnel and a lease with none before, or lost their path and found no other.");
+    I2P_EVENT_RING_SKIPPED = ("weaver_i2p_router_event_ring_skipped_total", Counter, ["router"],
+        "I2P router events left out of the diagnostics ring while a bundle was reading it.");
+    I2P_FLOODFILLS = ("weaver_i2p_router_floodfills", Gauge, ["window"],
+        "Known I2P floodfills: all of them, or those published within the age the network treats as current.");
+    I2P_SELECTION_CUTOFF = ("weaver_i2p_router_selection_cutoff_seconds", Gauge, ["list"],
+        "The oldest publication time, in Unix seconds, that I2P hop selection or floodfill lookups draw from; zero before it is set.");
+    I2P_MAINTENANCE_WAKEUPS = ("weaver_i2p_router_maintenance_wakeups_total", Counter, [],
+        "Wakeups for due I2P router maintenance.");
+    I2P_RELAYED_TUNNELS = ("weaver_i2p_router_relayed_tunnels", Gauge, [],
+        "Active I2P tunnels relayed for other routers.");
+    I2P_RELAY_REQUESTS = ("weaver_i2p_router_relay_requests_total", Counter, ["result"],
+        "I2P relay requests by admission result.");
+    I2P_RELAY_DROPS = ("weaver_i2p_router_relay_drops_total", Counter, [],
+        "Drops while relaying I2P traffic.");
+    I2P_RELAY_RECEIVED_BYTES = ("weaver_i2p_router_relay_received_bytes_total", Counter, [],
+        "Logical I2P transit bytes received before link framing.");
+    I2P_RELAY_SENT_BYTES = ("weaver_i2p_router_relay_sent_bytes_total", Counter, [],
+        "Logical I2P transit bytes sent before link framing.");
+    I2P_MESSAGE_QUEUED_BYTES = ("weaver_i2p_router_message_queued_bytes_total", Counter, ["purpose"],
+        "Logical I2P message bytes queued by purpose, excluding transport overhead.");
+    I2P_MESSAGE_RECEIVED_BYTES = ("weaver_i2p_router_message_received_bytes_total", Counter, ["purpose"],
+        "Logical I2P message bytes received by purpose, excluding transport overhead.");
+    I2P_MESSAGE_DISCARDED_BYTES = ("weaver_i2p_router_message_discarded_bytes_total", Counter, ["purpose"],
+        "Logical I2P message bytes discarded by purpose, excluding transport overhead.");
+    I2P_UNCLASSIFIED_DISCARDS = ("weaver_i2p_router_unclassified_discards_total", Counter, ["reason"],
+        "Inbound I2P messages no other purpose claimed that were discarded, by reason.");
+    I2P_UNCLASSIFIED_DISCARD_BYTES = ("weaver_i2p_router_unclassified_discard_bytes_total", Counter, ["reason"],
+        "Logical bytes of the unclassified I2P discards, by reason.");
+    I2P_PATH_SELECTION_MISSES = ("weaver_i2p_router_path_selection_misses_total", Counter, [],
+        "I2P path selections without enough eligible hops.");
+    I2P_TUNNEL_BUILD_ATTEMPTS = ("weaver_i2p_router_tunnel_build_attempts_total", Counter, [],
+        "I2P tunnel builds attempted.");
+    I2P_TUNNEL_BUILDS = ("weaver_i2p_router_tunnel_builds_total", Counter, ["result"],
+        "I2P tunnel builds by outcome.");
+    I2P_BUILD_REFUSALS = ("weaver_i2p_router_build_refusals_total", Counter, ["class"],
+        "Hops that refused an I2P tunnel build, by refusal class.");
+    I2P_HOP_LEAVES = ("weaver_i2p_router_hop_leaves_total", Counter, [],
+        "Refusals that put an I2P hop on leave or lengthened its leave.");
+    I2P_HOPS_ON_LEAVE = ("weaver_i2p_router_hops_on_leave", Gauge, [],
+        "I2P hops left out of path selection after refusing a build.");
+    I2P_LEASE_SET_LOOKUPS = ("weaver_i2p_router_lease_set_lookups_total", Counter, ["result"],
+        "I2P lease set floodfill queries sent and how they ended, and lookups given up.");
+    I2P_LEASE_SET_PUBLISHES = ("weaver_i2p_router_lease_set_publishes_total", Counter, ["result"],
+        "I2P lease set publication rounds sent, confirmed and unconfirmed, and later lookups that verified the record or failed to.");
+    I2P_LEASE_SET_VERIFY_FAILURES = ("weaver_i2p_router_lease_set_verify_failures_total", Counter, ["cause"],
+        "I2P lease set verification lookups that failed, by cause: not found, no floodfill answered, or a different record.");
+    I2P_STREAMS_OPENED = ("weaver_i2p_router_streams_opened_total", Counter, [],
+        "I2P streams this router opened whose first SYN was sent.");
+    I2P_STREAM_OPENS_ANSWERED = ("weaver_i2p_router_stream_opens_answered_total", Counter, [],
+        "I2P streams this router opened that the peer answered.");
+    I2P_STREAM_INCOMING = ("weaver_i2p_router_stream_incoming_total", Counter, ["result"],
+        "I2P streams opened by peers, queued for the listener or refused with a reset.");
+    I2P_STREAM_SYN_RESENDS = ("weaver_i2p_router_stream_syn_resends_total", Counter, [],
+        "Repeats of an I2P stream SYN before the peer answered.");
+    I2P_STREAM_FIRST_ANSWER = ("weaver_i2p_router_stream_first_answer_seconds", Histogram, [],
+        "Time from an I2P stream's first SYN to the peer's answer.");
+    I2P_STREAM_OPEN_TIMEOUTS = ("weaver_i2p_router_stream_open_timeouts_total", Counter, [],
+        "I2P streams this router opened whose SYN ran out of repeats.");
+    I2P_STREAM_RESETS = ("weaver_i2p_router_stream_resets_total", Counter, ["direction"],
+        "I2P stream resets sent and received.");
+    I2P_STREAM_CLOSES_AT_ZERO = ("weaver_i2p_router_stream_closes_at_zero_total", Counter, [],
+        "I2P streams this router opened that the peer answered with a CLOSE numbered 0.");
+    I2P_STREAM_DIALS_ABANDONED = ("weaver_i2p_router_stream_dials_abandoned_total", Counter, ["after_syn"],
+        "I2P stream opens given up before an answer, before or after the SYN was sent.");
+    I2P_STREAM_ACK_REQUESTS = ("weaver_i2p_router_stream_ack_requests_total", Counter, [],
+        "I2P stream data packets that asked the peer to acknowledge at once.");
+    I2P_STREAM_TIMEOUTS_UNDONE = ("weaver_i2p_router_stream_timeouts_undone_total", Counter, [],
+        "I2P stream retransmission timeouts the next acknowledgement showed to be early.");
+    I2P_STREAM_STANDALONE_ACKS = ("weaver_i2p_router_stream_standalone_acks_total", Counter, [],
+        "I2P stream packets sent that carried only an acknowledgement.");
+    I2P_CONSECUTIVE_BUILD_FAILURES = ("weaver_i2p_router_consecutive_build_failures", Gauge, [],
+        "I2P tunnel build timeouts and rejections since the last success.");
+    I2P_PENDING_BUILDS = ("weaver_i2p_router_pending_builds", Gauge, [],
+        "Pending I2P tunnel builds.");
+    I2P_TUNNELS = ("weaver_i2p_router_tunnels", Gauge, ["direction"],
+        "Local I2P tunnels by direction.");
+    I2P_BOOTSTRAP_ATTEMPTS = ("weaver_i2p_router_bootstrap_attempts_total", Counter, ["result"],
+        "Completed I2P bootstrap attempts by outcome.");
+    I2P_BOOTSTRAP_SOURCE_FAILURES = ("weaver_i2p_router_bootstrap_source_failures_total", Counter, [],
+        "Individual source failures across I2P bootstrap attempts.");
+    I2P_ROUTERS_IMPORTED = ("weaver_i2p_router_routers_imported_total", Counter, [],
+        "Router records imported through I2P bootstrap.");
+    I2P_ROUTERS_SKIPPED = ("weaver_i2p_router_routers_skipped_total", Counter, ["reason"],
+        "Router records an I2P bootstrap skipped, by reason.");
+    I2P_SINGLE_SOURCE_IMPORTS = ("weaver_i2p_router_single_source_imports_total", Counter, [],
+        "Successful I2P bootstrap imports from a single source.");
+    I2P_MEMORY_BYTES = ("weaver_i2p_router_memory_bytes", Gauge, ["class"],
+        "I2P memory budget currently in use by class, in bytes.");
+    I2P_MEMORY_LIMIT_BYTES = ("weaver_i2p_router_memory_limit_bytes", Gauge, ["class"],
+        "I2P memory budget limit by class, in bytes.");
+    I2P_MEMORY_HIGH_WATER_BYTES = ("weaver_i2p_router_memory_high_water_bytes", Gauge, ["class"],
+        "Peak I2P memory budget usage by class, in bytes.");
+    I2P_MEMORY_REFUSALS = ("weaver_i2p_router_memory_refusals_total", Counter, ["class"],
+        "I2P memory reservations refused by budget class.");
 
     // ---- per-server article outcomes ---------------------------------------------
     SERVER_ARTICLE_ATTEMPTS = ("weaver_server_article_attempts_total", Counter,

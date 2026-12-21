@@ -31,6 +31,7 @@ pub use weaver_server_pipeline::{
 pub mod auth;
 pub use weaver_server_settings::categories;
 pub mod application_upgrade;
+pub mod i2p_starter;
 pub mod operations;
 pub mod persistence;
 pub mod posting;

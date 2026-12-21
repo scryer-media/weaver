@@ -94,6 +94,73 @@ pub fn validate_instance_budget(
     Ok(())
 }
 
+/// Bootstrap uses one resolver even if several profiles share the router.
+/// No configured route is needed yet when saving a proxy or router settings.
+pub fn builtin_dns(profiles: &HashMap<u32, ProxyProfile>) -> Result<Option<u32>, NetworkRefusal> {
+    let mut ids = profiles
+        .values()
+        .filter(|p| p.enabled && p.i2p_mode == super::I2pMode::BuiltIn)
+        .map(|p| p.dns_profile_id);
+    let first = ids.next();
+    if ids.any(|id| Some(id) != first) {
+        return Err(NetworkRefusal::BuiltInRouterPathConflict);
+    }
+    Ok(first)
+}
+
+// The identity is unique to this installation. Even two distinct proxies
+// may only share it if all links and bootstrap requests take the same path.
+pub fn validate_builtin_paths(
+    routes: &[Route],
+    profiles: &HashMap<u32, ProxyProfile>,
+    pools: &HashMap<u32, ProxyPool>,
+) -> Result<(), NetworkRefusal> {
+    builtin_dns(profiles)?;
+    let dns = |id: &u32| {
+        profiles
+            .get(id)
+            .filter(|p| p.kind == ProxyKind::I2p && p.i2p_mode == super::I2pMode::BuiltIn)
+            .map(|p| p.dns_profile_id)
+    };
+    let mut pool_dns = HashMap::new();
+    let mut saved = None;
+    for leg in routes.iter().flat_map(|r| &r.legs) {
+        let LegPath::Ladder { rungs, .. } = &leg.path else {
+            continue;
+        };
+        for rung in rungs {
+            let (prefix, profile): (&[u32], _) = match rung {
+                Rung::Proxy { id } => (&[], dns(id)),
+                Rung::Chain { ids } => {
+                    let Some((last, rest)) = ids.split_last() else {
+                        continue;
+                    };
+                    (rest, dns(last))
+                }
+                Rung::Pool { id } => {
+                    let Some(pool) = pools.get(id) else { continue };
+                    let profile = pool_dns.entry(*id).or_insert_with(|| {
+                        let mut members = pool.member_ids.iter().filter_map(dns);
+                        let first = members.next();
+                        if members.any(|member| Some(member) != first) {
+                            Err(NetworkRefusal::BuiltInRouterPathConflict)
+                        } else {
+                            Ok(first)
+                        }
+                    });
+                    (&[], profile.clone()?)
+                }
+            };
+            let Some(profile) = profile else { continue };
+            let key = (leg.egress_id, prefix, profile);
+            if saved.replace(key).is_some_and(|prior| prior != key) {
+                return Err(NetworkRefusal::BuiltInRouterPathConflict);
+            }
+        }
+    }
+    Ok(())
+}
+
 // A WireGuard server keeps one endpoint per peer key, so one profile may
 // run only one session per egress: used directly and also stacked on
 // another WireGuard proxy, or stacked on two different ones, its two

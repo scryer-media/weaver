@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! I2P peers: dialled and accepted through the route's [`I2pEndpoint`],
+//! I2P peers: dialled and accepted through the route's I2P leg,
 //! never by the engine itself. A peer is named by its
 //! [`PeerHandle::I2p`] in the session's peer book, which holds the hash of
 //! its destination.
@@ -10,14 +10,21 @@
 //! - A link to or from our own destination is dropped (libtorrent 2.0
 //!   `peer_list::add_i2p_peer` never lists it, src/peer_list.cpp:709-713).
 //! - A link lives only as long as the destination it was made under: a new
-//!   one (a new generation of [`I2pEndpoint::local`]) ends every link of
+//!   one (a new generation of [`Local`]) ends every link of
 //!   the one before.
 //! - What the peer model does with an I2P peer (not saved, never gossiped
 //!   over ut_pex, never holepunched, outside the IP filter and the
 //!   per-host limits) is its [`crate::peer_handle::Standing`] row.
 
+pub(crate) mod dht;
 #[cfg(test)]
 pub(crate) mod fake;
+pub(crate) mod http;
+mod session;
+pub(crate) mod udp;
+
+use session::I2pSession;
+pub(crate) use session::Local;
 
 use std::io::{self, IoSliceMut};
 use std::pin::Pin;
@@ -31,7 +38,7 @@ use tracing::debug;
 use url::Url;
 
 use crate::Error;
-use crate::network::{I2pEndpoint, I2pHash, I2pLocal};
+use crate::network::DestHash;
 use crate::peer_book::{Endpoint, PeerBook};
 use crate::peer_handle::{Network, PeerHandle};
 use crate::stream_connect::{ConnectionKind, Link, PeerTransport, Tally, Transports};
@@ -39,12 +46,22 @@ use crate::tracker::{AnnounceArgs, AnnounceContribution, TrackerPeer, on_i2p};
 use crate::type_aliases::BoxAsyncReadVectored;
 use crate::vectored_traits::AsyncReadVectored;
 
+/// The least interval a tracker on I2P is announced to at, over HTTP or
+/// UDP: i2psnark's (TrackerClient.java:88,963,1006;
+/// UDPTrackerClient.java:87,538-539). A longer interval or min interval
+/// the tracker gives is waited out; i2psnark's longest for a UDP tracker,
+/// 8 hours (UDPTrackerClient.java:88), is not taken.
+pub(crate) const TRACKER_MIN_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
+
 /// The session's I2P transport: its outgoing links, and the acceptor of
 /// its incoming ones.
 pub(crate) struct I2pTransport {
-    endpoint: Arc<dyn I2pEndpoint>,
+    session: I2pSession,
     book: Arc<PeerBook>,
-    local: watch::Receiver<Option<I2pLocal>>,
+    local: watch::Receiver<Option<Local>>,
+    udp: udp::UdpTrackers,
+    dht: Arc<dht::lookups::I2pDht>,
 }
 
 impl std::fmt::Debug for I2pTransport {
@@ -56,23 +73,55 @@ impl std::fmt::Debug for I2pTransport {
 }
 
 impl I2pTransport {
-    pub fn new(endpoint: Arc<dyn I2pEndpoint>, book: Arc<PeerBook>) -> Self {
-        let local = endpoint.local();
+    pub(crate) fn new(
+        leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>,
+        book: Arc<PeerBook>,
+        keep: Option<dht::lookups::KeepOn>,
+    ) -> Self {
+        let udp = udp::UdpTrackers::new(Arc::clone(&leg));
+        let session = I2pSession::new(Arc::clone(&leg));
+        let local = session.local();
+        let dht = Arc::new(dht::lookups::I2pDht::new(
+            leg,
+            local.clone(),
+            crate::tracker::tracker_comms_udp::system_random(),
+            keep,
+        ));
         Self {
-            endpoint,
+            session,
             book,
             local,
+            udp,
+            dht,
+        }
+    }
+
+    /// The leg's DHT.
+    pub(crate) fn dht(&self) -> &Arc<dht::lookups::I2pDht> {
+        &self.dht
+    }
+
+    /// The destination hash of the I2P peer `peer`, as the book holds it.
+    pub(crate) fn hash_of(&self, peer: PeerHandle) -> Option<DestHash> {
+        match self.book.endpoint(peer)? {
+            Endpoint::I2p(hash) => Some(hash),
         }
     }
 
     /// This side of the session now.
-    pub fn local(&self) -> Option<I2pLocal> {
+    pub fn local(&self) -> Option<Local> {
         self.local.borrow().clone()
+    }
+
+    /// Waits until this side of the session has no destination.
+    #[cfg(test)]
+    pub(crate) async fn no_local(&self) {
+        let _ = self.local.clone().wait_for(Option::is_none).await;
     }
 
     /// The handle of the peer at `hash`, entered in the book; None for our
     /// own destination, and when the book has no room.
-    pub fn intern(&self, hash: I2pHash) -> Option<PeerHandle> {
+    pub fn intern(&self, hash: DestHash) -> Option<PeerHandle> {
         if self.local.borrow().as_ref().is_some_and(|l| l.hash == hash) {
             return None;
         }
@@ -129,8 +178,9 @@ impl PeerTransport for I2pTransport {
             if local.hash == hash {
                 return Err(Error::ConnectingToOurselves);
             }
+            let caller = tally.caller();
             let (read, write) = tally
-                .count(self.endpoint.connect(hash))
+                .count(self.session.connect(hash, caller))
                 .await
                 .map_err(Error::I2pConnect)?;
             debug!(%to, "connected over I2P");
@@ -152,6 +202,10 @@ impl AnnounceContribution for I2pTransport {
         on_i2p(tracker) && self.local.borrow().is_some()
     }
 
+    fn takes(&self, tracker: &Url) -> bool {
+        on_i2p(tracker)
+    }
+
     fn http_args(&self, tracker: &Url, args: &mut AnnounceArgs<'_>) {
         if !on_i2p(tracker) {
             return;
@@ -164,8 +218,13 @@ impl AnnounceContribution for I2pTransport {
     fn handle(&self, peer: TrackerPeer) -> Option<PeerHandle> {
         match peer {
             TrackerPeer::I2p(hash) => self.intern(hash),
-            _ => None,
+            // An address is the IP transports' to take.
+            TrackerPeer::Addr(_) => None,
         }
+    }
+
+    fn udp(&self) -> Option<&udp::UdpTrackers> {
+        Some(&self.udp)
     }
 }
 
@@ -177,7 +236,7 @@ impl crate::listen::Accept for I2pAcceptor {
 
     async fn accept(&self) -> anyhow::Result<Link> {
         loop {
-            let ((read, write), from) = self.0.endpoint.accept().await?;
+            let ((read, write), from) = self.0.session.accept().await?;
             let Some(local) = self.0.local() else {
                 debug!("an I2P link came with no destination of ours; closing it");
                 continue;
@@ -201,7 +260,7 @@ struct Generational {
 impl Generational {
     fn new(
         inner: BoxAsyncReadVectored,
-        mut local: watch::Receiver<Option<I2pLocal>>,
+        mut local: watch::Receiver<Option<Local>>,
         generation: u64,
     ) -> Self {
         let ended = Box::pin(async move {
@@ -247,6 +306,10 @@ impl AsyncReadVectored for Generational {
             return Poll::Ready(Err(gone()));
         }
         Pin::new(&mut self.inner).poll_read_vectored(cx, vec)
+    }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.inner.set_read_mark(bytes);
     }
 }
 

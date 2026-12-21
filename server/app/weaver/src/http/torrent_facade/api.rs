@@ -134,7 +134,9 @@ impl Api {
             TrackerStatus::Disabled => 0,
             TrackerStatus::NotContacted => 1,
             TrackerStatus::Working => 2,
-            TrackerStatus::NotWorking => 4,
+            // libtorrent fails it with `unsupported_url_protocol`, which
+            // qBittorrent shows as not working.
+            TrackerStatus::NotWorking | TrackerStatus::Unsupported => 4,
             TrackerStatus::TrackerError if errors => 5,
             TrackerStatus::Unreachable if errors => 6,
             TrackerStatus::TrackerError | TrackerStatus::Unreachable => 4,

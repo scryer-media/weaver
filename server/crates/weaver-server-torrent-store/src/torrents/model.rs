@@ -615,9 +615,77 @@ pub enum TrackerStatus {
     /// The tracker gave a failure reason (libtorrent `errors::tracker_failure`).
     TrackerError,
     /// No address of the tracker can be reached over the session's
-    /// families (libtorrent `errors::announce_skipped`).
+    /// families (libtorrent `errors::announce_skipped`), or the tracker is on
+    /// I2P and the torrent's route has no I2P.
     Unreachable,
     Disabled,
+    /// The session speaks no protocol for its URL, such as HTTPS to a
+    /// tracker on I2P: listed, never announced to (libtorrent
+    /// `errors::unsupported_url_protocol`). Or the route's I2P router does
+    /// not do what the tracker needs, as UDP over an external router.
+    Unsupported,
+}
+
+/// Why the last announce to a tracker on I2P failed, as the route's router
+/// answered it: one cause per thing the operator does about it, so causes
+/// that call for the same action share one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackerI2pCause {
+    /// The tracker's destination was not found, or did not answer: it is
+    /// offline, or not yet published.
+    TrackerUnreached,
+    /// The tracker's lease set is of a type, or has keys, this router does
+    /// not use, or failed verification.
+    TrackerIncompatible,
+    /// The route's session has no tunnels to look the tracker up through.
+    NoTunnels,
+    /// The router knows no destination by the tracker's name.
+    NameUnknown,
+    /// The tracker's host is not a name the router reads.
+    NameInvalid,
+    /// The route's session is still opening.
+    SessionStarting,
+    /// No session is up on the route: none was opened, or the router or
+    /// the route ended it.
+    NoSession,
+    /// The router is not running, stopped, or is stopping.
+    RouterStopped,
+    /// The router failed to start, or to take new settings.
+    RouterFailed,
+    /// The router cannot start: it has no bootstrap sources.
+    RouterNeedsSources,
+    /// The router cannot start: its bootstrap sources are invalid.
+    RouterInvalidSources,
+    /// The router cannot start: bootstrapping failed.
+    RouterBootstrapFailed,
+    /// The router cannot start: its identity cannot be read.
+    RouterUnreadableIdentity,
+    /// The router cannot start: it has no transport to use.
+    RouterNoTransport,
+    /// The router cannot start: its storage is unavailable.
+    RouterStorage,
+    /// The router has no room for another stream, lookup, garlic session
+    /// or peer record.
+    RouterFull,
+    /// The router's name table is full.
+    NamesFull,
+    /// The datagram port the tracker's requests use is bound already.
+    PortInUse,
+    /// The router does not take the session's settings.
+    SessionSettings,
+    /// The random source failed.
+    RandomUnavailable,
+    /// The route's router does not do UDP to a tracker on I2P.
+    UdpUnsupported,
+    /// HTTPS to a tracker on I2P is not supported.
+    HttpsUnsupported,
+    /// A request was past the largest datagram the session sends.
+    DatagramTooLarge,
+    /// The external router's SAM bridge could not be reached, or its
+    /// connection failed.
+    SamUnreachable,
+    /// The external router's SAM bridge refused, or broke its protocol.
+    SamError,
 }
 
 /// A tracker the torrent names, its place in the announce list, and who
@@ -627,6 +695,46 @@ pub struct TrackerEntry {
     pub tier: u32,
     pub url: String,
     pub named_by: NamedBy,
+}
+
+/// The tiers a session announces to, each tracker with who named it.
+pub fn tracker_tiers(trackers: &[TrackerEntry]) -> Vec<Vec<weaver_torrent::tracker::Tracker>> {
+    use weaver_torrent::tracker::Tracker;
+
+    let mut tiers: Vec<(u32, Vec<Tracker>)> = Vec::new();
+    for entry in trackers {
+        let Ok(tracker) = Tracker::parse(&entry.url, entry.named_by) else {
+            continue;
+        };
+        match tiers.last_mut() {
+            Some((tier, named)) if *tier == entry.tier => named.push(tracker),
+            _ => tiers.push((entry.tier, vec![tracker])),
+        }
+    }
+    tiers.into_iter().map(|(_, named)| named).collect()
+}
+
+/// Use the session's own classification when saving the sticky I2P mark.
+pub fn on_i2p(trackers: &[TrackerEntry]) -> bool {
+    weaver_torrent::AddTorrentOptions::on_i2p(&tracker_tiers(trackers))
+}
+
+/// One replacement list and the network it leaves the torrent on.
+#[derive(Clone)]
+pub struct TrackerEdit {
+    pub job_id: JobId,
+    pub trackers: Vec<TrackerEntry>,
+    pub i2p: bool,
+}
+
+impl TrackerEdit {
+    pub fn new(job_id: JobId, trackers: Vec<TrackerEntry>, was_i2p: bool) -> Self {
+        Self {
+            job_id,
+            i2p: was_i2p || on_i2p(&trackers),
+            trackers,
+        }
+    }
 }
 
 impl std::fmt::Debug for TrackerEntry {
@@ -686,6 +794,9 @@ pub struct TorrentTracker {
     pub min_announce_ms: Option<i64>,
     /// The tracker's warning, or why the last announce failed.
     pub message: Option<String>,
+    /// The cause of the last announce's failure, when the route's I2P
+    /// router answered it. Read off the run, never stored.
+    pub i2p_cause: Option<TrackerI2pCause>,
     pub seeders: Option<u32>,
     pub leechers: Option<u32>,
     /// Downloads the tracker has seen finish.
@@ -700,7 +811,10 @@ pub struct TorrentTracker {
 
 impl std::fmt::Debug for TorrentTracker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&redacted_tracker_url(&self.url))
+        f.debug_struct("TorrentTracker")
+            .field("url", &format_args!("{}", redacted_tracker_url(&self.url)))
+            .field("i2p_cause", &self.i2p_cause)
+            .finish_non_exhaustive()
     }
 }
 

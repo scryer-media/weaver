@@ -1233,6 +1233,61 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.i2pMode": "라우터",
   "next.proxies.i2pModeExternal": "외부",
   "next.proxies.i2pModeBuiltIn": "내장",
+  "next.i2p.shared": "공유 I2P 라우터",
+  "next.i2p.list": "I2P 시작 목록",
+  "next.i2p.outboundOnly": "발신 전용",
+  "next.i2p.issue.unknownSource": "더 이상 허용되지 않는 소스",
+  "next.i2p.issue.routeDown": "경로를 사용할 수 없음",
+  "next.i2p.issue.name": "이름 조회 실패",
+  "next.i2p.issue.noSuchName": "이름이 존재하지 않음",
+  "next.i2p.issue.noAddress": "이름에 주소 없음",
+  "next.i2p.issue.lookupTimedOut": "이름 조회 시간 초과",
+  "next.i2p.issue.notValidated": "이름 DNSSEC 검증 실패",
+  "next.i2p.issue.addressRefused": "주소 거부됨",
+  "next.i2p.issue.addressFamily": "사용 중인 IP 계열의 주소 없음",
+  "next.i2p.issue.connect": "연결할 수 없음",
+  "next.i2p.issue.certificate": "TLS 인증서 거부됨",
+  "next.i2p.issue.status": "예기치 않은 HTTP 상태",
+  "next.i2p.issue.redirected": "리디렉션 거부됨",
+  "next.i2p.issue.tooLarge": "파일이 512KiB를 초과함",
+  "next.i2p.issue.read": "파일을 읽을 수 없음",
+  "next.i2p.issue.expired": "SU3 파일 만료됨",
+  "next.i2p.issue.stale": "라우터 기록이 오래됨",
+  "next.i2p.issue.wrongSigner": "신뢰하지 않는 SU3 서명자",
+  "next.i2p.issue.invalidEnvelope": "잘못된 SU3 파일 또는 서명",
+  "next.i2p.issue.invalidArchive": "잘못된 reseed 아카이브",
+  "next.i2p.issue.limit": "아카이브가 크기 또는 레코드 한도를 초과함",
+  "next.i2p.issue.empty": "사용할 수 있는 라우터 레코드 없음",
+  "next.i2p.issue.duplicate": "새 라우터 레코드 없음",
+  "next.i2p.proposedList": "내장 시작 목록 사용",
+  "next.i2p.editSources": "HTTPS 소스 편집 또는 로컬 SU3 파일 사용",
+  "next.i2p.httpsLines": "HTTPS 소스, 한 줄에 URL 하나",
+  "next.i2p.dnsHelp":
+    "가져오기 전에 같은 사용자 지정 DNS 프로필을 프록시와 라우터에 저장하세요.",
+  "next.i2p.signers": "신뢰하는 서명자",
+  "next.i2p.names": "로컬 I2P 이름",
+  "next.i2p.nameAdd": "추가됨",
+  "next.i2p.nameUpdate": "업데이트됨",
+  "next.i2p.nameSame": "변경 없음",
+  "next.i2p.nameKeptEdited": "편집 유지",
+  "next.i2p.nameKeptRemoved": "삭제 유지",
+  "next.i2p.trust":
+    "이 파일을 별도로 확인했습니다. 모든 출처와 서명자를 교체하고 목록의 이름을 업데이트합니다.",
+  "next.i2p.invalid": "1 MiB 이하의 올바른 UTF-8 JSON 목록을 선택하세요.",
+  "next.i2p.revoke": "모든 출처와 서명자 삭제",
+  "next.i2p.routers": "알려진 라우터",
+  "next.i2p.sockets": "저장된 소켓 한도",
+  "next.i2p.addresses": "I2P 주소",
+  "next.i2p.reachability": "접근 가능 여부",
+  "next.i2p.published": "공개",
+  "next.i2p.firewalled": "방화벽 내부",
+  "next.i2p.endpoint": "공인 IP와 포트",
+  "next.i2p.rebind": "현재 경로에 다시 연결",
+  "next.i2p.relay": "중계",
+  "next.i2p.drain": "종료 유예 시간",
+  "next.i2p.clearRouters": "알려진 라우터 지우기",
+  "next.i2p.clearHistory": "라우터 기록 지우기",
+  "next.i2p.resetIdentity": "식별 정보와 포트 초기화",
   "next.proxies.i2pTunnels": "I2P 터널",
   "next.proxies.i2pInboundQuantity": "수신 터널 수",
   "next.proxies.i2pOutboundQuantity": "송신 터널 수",
@@ -2215,8 +2270,40 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
+  "next.i2p.conflict.changeInProgress":
+    "다른 I2P 라우터 변경 사항을 아직 적용하는 중입니다. 완료된 후 다시 시도하세요.",
+  "next.i2p.conflict.stopping":
+    "I2P 라우터가 종료되는 중입니다. Weaver가 다시 시작된 후 다시 시도하세요.",
+  "next.i2p.route.noPath":
+    "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",
+  "next.i2p.route.pathsDiffer":
+    "내장 I2P를 쓰는 모든 프록시는 같은 경로로 도달해야 합니다.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "공개 엔드포인트를 찾으려면 활성화된 출구에 직접 경로가 필요합니다.",
+  "next.i2p.route.listenPortDiffers":
+    "직접 경로에서는 수신 포트가 공개 엔드포인트의 포트여야 합니다.",
+  "next.i2p.route.endpointNotPublic":
+    "공개 엔드포인트는 비특권 포트를 쓰는 공개 주소여야 합니다.",
+  "next.i2p.route.pathDisabled":
+    "내장 I2P 경로의 출구 또는 그 위의 프록시가 꺼져 있거나 삭제되었습니다.",
+  "next.i2p.route.exitUnfit":
+    "내장 I2P 경로의 마지막 프록시는 공개 엔드포인트를 전달할 수 없습니다.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P 라우터의 DNS 프로필로 프록시 주소를 찾을 수 없습니다.",
+  "next.i2p.route.endpointMissing":
+    "게시된 릴레이에는 공개 엔드포인트가 필요합니다.",
+  "next.i2p.route.endpointStale":
+    "공개 엔드포인트가 다른 경로용으로 저장되었습니다.",
+  "next.i2p.route.familyDiffers":
+    "공개 엔드포인트의 주소 계열이 릴레이와 다릅니다.",
+  "next.i2p.route.firewalled":
+    "방화벽 뒤의 라우터는 릴레이를 게시할 수 없습니다.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
+    "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "내장 I2P를 사용하는 모든 프록시는 동일한 송신 인터페이스, 프록시 체인 및 시작용 DNS 프로필을 사용해야 합니다.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS 소스를 수락하기 전에 I2P 라우터의 DNS 프로필을 선택하세요.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 프록시는 자격 증명을 받지 않습니다.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2300,6 +2387,8 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "토렌트 경로만 토렌트 테스트를 실행할 수 있습니다.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "토렌트가 꺼져 있습니다.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "속도 테스트는 클리어넷에 연결하지만, 이 경로는 I2P에만 연결됩니다.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "레그를 하나 이상 켜 두세요.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}}의 다운로드 할당량이 소진되었습니다.",
@@ -2790,6 +2879,42 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "비활성화됨",
   "next.torrent.tracker.TRACKER_ERROR": "트래커 오류",
   "next.torrent.tracker.UNREACHABLE": "연결할 수 없음",
+  "next.torrent.tracker.UNSUPPORTED": "지원되지 않음",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "I2P에서 트래커에 연결하지 못함",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "트래커의 I2P 리스 세트를 사용할 수 없음",
+  "next.torrent.trackerI2pCause.noTunnels": "I2P 터널 없음",
+  "next.torrent.trackerI2pCause.nameUnknown": "알 수 없는 I2P 이름",
+  "next.torrent.trackerI2pCause.nameInvalid": "I2P 이름이 아님",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P 세션 시작 중",
+  "next.torrent.trackerI2pCause.noSession": "I2P 세션 없음",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P 라우터가 실행 중이 아님",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P 라우터를 시작하지 못함",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P 라우터에 부트스트랩 소스가 없음",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P 라우터의 부트스트랩 소스가 잘못됨",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P 라우터 부트스트랩 실패",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P 라우터 ID를 읽을 수 없음",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P 라우터에 전송 수단이 없음",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P 라우터 저장소를 사용할 수 없음",
+  "next.torrent.trackerI2pCause.routerFull": "I2P 라우터 용량 한도 도달",
+  "next.torrent.trackerI2pCause.namesFull": "I2P 이름 테이블이 가득 참",
+  "next.torrent.trackerI2pCause.portInUse": "I2P 데이터그램 포트 사용 중",
+  "next.torrent.trackerI2pCause.sessionSettings": "I2P 세션 설정이 거부됨",
+  "next.torrent.trackerI2pCause.randomUnavailable": "난수 소스 실패",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "이 I2P 경로에서는 UDP를 지원하지 않음",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "I2P에서는 HTTPS를 지원하지 않음",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P 데이터그램이 너무 큼",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM 브리지에 연결할 수 없음",
+  "next.torrent.trackerI2pCause.samError": "SAM 브리지 오류",
   "next.torrent.trackerSource.TORRENT": "토렌트",
   "next.torrent.trackerSource.OPERATOR": "추가됨",
   "next.torrent.addTrackers": "트래커 추가",
@@ -3112,7 +3237,7 @@ export const nextKo: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P 라우터의 SAM 브리지가 세션을 거부하거나 종료했습니다.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "이 Weaver에는 내장 I2P 라우터가 없습니다.",
+    "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "프록시가 비활성화되었거나 설정할 수 없습니다.",
   "next.proxyFault.STREAM_FAILED": "프록시를 통한 연결이 열린 뒤 실패했습니다.",
@@ -3417,6 +3542,8 @@ export const nextKo: LocaleDictionary = {
     "서로 다른 서버를 1~{{max}}개 선택하세요.",
   "next.posting.refusal.POSTING_DISABLED":
     "게시가 꺼져 있습니다. 설정에서 켜세요.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P의 UDP 트래커를 쓰려면 이 토렌트를 시드하는 경로에 내장 I2P 라우터가 필요합니다.",
 
   // Posting
   "next.nav.upload": "업로드",
@@ -3472,6 +3599,7 @@ export const nextKo: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "조각 크기",
   "next.posting.torrent.pieces": "조각",
   "next.posting.torrent.private": "비공개",
+  "next.posting.torrent.i2p": "I2P 토렌트",
   "next.posting.torrent.trackers": "트래커",
   "next.posting.torrent.webSeeds": "웹 시드",
   "next.posting.torrent.notUrl":

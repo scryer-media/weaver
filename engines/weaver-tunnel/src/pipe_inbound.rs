@@ -81,7 +81,7 @@ pub trait Inbound: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerIdentity {
     /// The hash of the peer's I2P destination.
-    I2p(crate::i2p::DestinationHash),
+    I2p(crate::i2p::DestHash),
 }
 
 #[async_trait::async_trait]
@@ -150,18 +150,32 @@ impl crate::i2p::I2pLeg for HopI2p {
     fn session_state(&self) -> watch::Receiver<crate::i2p::SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
-        self.hop.dial_i2p(destination.as_base64().to_owned()).await
+    fn capabilities(&self) -> weaver_i2p_proto::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
-        self.hop.dial_i2p(hash.b32_host()).await
+    async fn open(
+        &self,
+        peer: crate::i2p::Peer<'_>,
+        port: u16,
+        caller: crate::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.hop.dial_i2p(self.leg.open(peer, port, caller)).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.hop.prepare().await.map_err(|error| match error {
             DialError::Hop { source, .. } | DialError::Fatal(source) => source,
-            error => TunnelError::Engine(error.to_string()),
+            error => crate::HopFault::from(error).engine(),
         })?;
         self.leg.listen().await
+    }
+    // The hop brings the session up first, as it does for a listener.
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: crate::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
+        self.hop.prepare().await?;
+        self.leg.bind_datagrams(port, takes).await
     }
 }
 
@@ -226,17 +240,29 @@ impl crate::i2p::I2pLeg for RungI2p {
     fn session_state(&self) -> watch::Receiver<crate::i2p::SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &crate::i2p::Destination) -> Result<Dialed, DialError> {
-        self.opened(self.leg.connect(destination).await)
+    fn capabilities(&self) -> weaver_i2p_proto::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: crate::i2p::DestinationHash) -> Result<Dialed, DialError> {
-        self.opened(self.leg.connect_hash(hash).await)
+    async fn open(
+        &self,
+        peer: crate::i2p::Peer<'_>,
+        port: u16,
+        caller: crate::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.opened(self.leg.open(peer, port, caller).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Ok(Box::new(RungListener {
             listener: self.leg.listen().await?,
             rung: self.rung,
         }))
+    }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: crate::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn crate::i2p::I2pDatagrams>, DialError> {
+        self.leg.bind_datagrams(port, takes).await
     }
 }
 
@@ -251,7 +277,7 @@ impl SessionInbound {
 fn tunnel_error(error: DialError) -> TunnelError {
     match error {
         DialError::Fatal(error) => error,
-        error => TunnelError::Engine(error.to_string()),
+        error => crate::HopFault::from(error).engine(),
     }
 }
 
@@ -264,10 +290,7 @@ fn tunnel_error(error: DialError) -> TunnelError {
 // tunnel at capacity.
 async fn listen_in(session: &SessionHop, port: u16) -> Result<Listened, TunnelError> {
     let Some(provider) = session.resolver.as_ref() else {
-        return Err(TunnelError::Engine(format!(
-            "proxy {} cannot accept connections",
-            session.id
-        )));
+        return Err(crate::HopFault::CannotAccept(session.id).engine());
     };
     session.prepare_carrier().await.map_err(tunnel_error)?;
     let (provider, lent, sockets) = match super::identity::claim(session).await {
@@ -533,6 +556,7 @@ impl InboundListener for SessionListener {
             peer: Some(peer),
             source: Some(local),
             setup: None,
+            read_mark: None,
         })
     }
 }

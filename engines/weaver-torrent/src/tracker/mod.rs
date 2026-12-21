@@ -11,8 +11,11 @@ mod shape;
 mod tiers;
 mod tracker_comms;
 mod tracker_comms_http;
-mod tracker_comms_udp;
+pub(crate) mod tracker_comms_udp;
 
+pub use crate::i2p::http::{
+    Answer as I2pAnswer, Framed, Framing, I2pEndCause, I2pGetEnd, I2pPhase,
+};
 pub(crate) use handover::TrackerHandover;
 pub use shape::AnnounceShape;
 pub use tiers::{Tracker, added_tiers, tidy_tiers, without_trackers};

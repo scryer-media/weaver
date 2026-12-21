@@ -57,7 +57,8 @@ mod admission;
 mod blocks;
 mod disk_jobs;
 mod handler;
-mod i2p_pex;
+mod i2p_dht;
+pub(crate) mod i2p_pex;
 mod lifecycle;
 mod on_i2p;
 mod peer_events;
@@ -802,6 +803,10 @@ struct PeerHandler {
     // connection offers block buffers to a read only then. Bound when the
     // connection goes live, as `upload` is.
     requests: std::sync::OnceLock<Arc<AtomicBool>>,
+    // The read and the write the connection waits on, which the
+    // requester's second tick times out.
+    reads: crate::read_buf::IoWatch,
+    writes: crate::read_buf::IoWatch,
     // Semantically, we don't need a lock here, as this is only requested from
     // one future (requester + manage_peer).
     //
@@ -828,6 +833,14 @@ struct PeerHandler {
     // sender: once, at the first extended handshake that names the one the
     // connection speaks.
     pex_started: AtomicBool,
+
+    // The peer named its I2P DHT node on this connection, and we asked the
+    // node: once a connection, whatever it sends after.
+    heard_i2p_dht: AtomicBool,
+
+    // Our I2P DHT node's ports went to the peer on this connection
+    // (i2p_dht): apart from BEP 5 PORT, which an I2P link never sends.
+    sent_i2p_dht_port: AtomicBool,
 
     addr: PeerHandle,
     // The connection's number: what it does to the peer's state it does

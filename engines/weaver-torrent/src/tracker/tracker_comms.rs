@@ -52,7 +52,7 @@ pub(crate) use peer::TrackerPeer;
 pub(crate) use protocol::{
     AnnounceArgs, AnnounceContribution, AnnounceContributions, announces_over, on_i2p,
 };
-use protocol::{AnnounceAsk, HttpClientsSlot, TrackerProtocol, Turn};
+use protocol::{AnnounceAsk, CallerSlot, HttpClientsSlot, TrackerProtocol, Turn};
 pub use protocol::{TrackerNet, TrackerProtocols};
 pub(crate) use ws::Hub;
 #[cfg(test)]
@@ -323,6 +323,9 @@ struct SupportedTracker {
     url: Url,
     protocol: Arc<dyn TrackerProtocol>,
     named_by: NamedBy,
+    /// The host its URL names when that is a whole I2P destination
+    /// ([`Tracker::host`]).
+    host: Option<String>,
     not_used: Option<crate::rtc::Unavailable>,
 }
 
@@ -349,7 +352,14 @@ impl SupportedTracker {
 
     /// The tracker, spoken to over the protocol `protocols` has for its
     /// scheme; None when it has none.
-    fn new(Tracker { url, named_by }: Tracker, protocols: &TrackerProtocols) -> Option<Self> {
+    fn new(
+        Tracker {
+            url,
+            named_by,
+            host,
+        }: Tracker,
+        protocols: &TrackerProtocols,
+    ) -> Option<Self> {
         let Some(protocol) = protocols.of(&url) else {
             debug!(
                 "unsupported tracker URL: {}",
@@ -362,6 +372,7 @@ impl SupportedTracker {
             not_used: protocols.not_used(&url),
             url,
             named_by,
+            host,
         })
     }
 }
@@ -373,10 +384,10 @@ impl std::fmt::Debug for SupportedTracker {
 }
 
 /// A tracker as logs and read-only views show it: its scheme, host and
-/// port. Its user, path and query, where a private tracker puts the
-/// passkey, are left out.
+/// port, its URL read by [`tracker_url`]. Its user, path and query, where a
+/// private tracker puts the passkey, are left out.
 pub fn redacted_tracker_url(url: &str) -> String {
-    let Ok(url) = Url::parse(url) else {
+    let Ok(url) = crate::core::net::tracker_url(url) else {
         return "…".to_owned();
     };
     let (scheme, host) = (url.scheme(), url.host_str().unwrap_or_default());
@@ -1335,8 +1346,25 @@ fn read_answer_as<'a, P: serde::Deserialize<'a> + Default>(
 }
 
 /// How long an announce may take from start to finish, whatever
-/// the transport (libtorrent `settings_pack::tracker_completion_timeout`).
-const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
+/// the transport (libtorrent `settings_pack::tracker_completion_timeout`,
+/// 30 s at src/settings_pack.cpp:229; the bound of an HTTP announce at
+/// src/http_tracker_connection.cpp:225-227,251 and of a UDP one at
+/// src/udp_tracker_connection.cpp:121-124).
+pub(crate) const COMPLETION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a UDP tracker may take to send each reply (libtorrent
+/// `settings_pack::tracker_receive_timeout`, 10 s at
+/// src/settings_pack.cpp:230). libtorrent applies it to UDP trackers only
+/// (src/udp_tracker_connection.cpp:121-124,168-171): an HTTP announce is
+/// bounded by its completion timeout alone.
+pub(crate) const RECEIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How many times over a request to a UDP tracker on I2P may take
+/// (libtorrent `http_connection::get`, src/http_connection.cpp:280-282:
+/// "quadruple the timeout for i2p destinations"). An HTTP tracker on I2P
+/// times each part of its GET as i2psnark does (see
+/// [`tracker_comms_http::Phases`]).
+const I2P_TIMEOUT_FACTOR: u32 = 4;
 
 /// The `min interval` of a UDP tracker, which sends none (libtorrent
 /// `udp_tracker_connection::on_announce_response`).
@@ -1347,32 +1375,33 @@ const UDP_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// `settings_pack::min_announce_interval`).
 const MIN_ANNOUNCE_INTERVAL: Duration = Duration::from_secs(300);
 
-/// How long a session's announces may take: how long a tracker may go
-/// without sending a byte, and how long an announce may take from start to
+/// How long a session's announces may take: how long a UDP tracker may take
+/// to send each reply, and how long an announce may take from start to
 /// finish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TrackerTimeouts {
-    /// libtorrent `settings_pack::tracker_receive_timeout`.
+    /// [`RECEIVE_TIMEOUT`] by default; UDP trackers only.
     pub(crate) receive: Duration,
-    /// libtorrent `settings_pack::tracker_completion_timeout`.
+    /// [`COMPLETION_TIMEOUT`] by default.
     pub(crate) completion: Duration,
 }
 
 impl Default for TrackerTimeouts {
     fn default() -> Self {
         Self {
-            receive: tracker_comms_http::RECEIVE_TIMEOUT,
+            receive: RECEIVE_TIMEOUT,
             completion: COMPLETION_TIMEOUT,
         }
     }
 }
 
-/// How long a request to `tracker` may take: `completion`, four times over
-/// for a tracker on I2P (libtorrent 2.0.15 `http_connection::get`,
-/// src/http_connection.cpp:298-300: "i2p is sloooooow").
+/// How long a request to `tracker` may take: `completion`,
+/// [`I2P_TIMEOUT_FACTOR`] times over for a tracker on I2P. Each request has
+/// its own, counted from when it is sent, so the trackers of a tier asked
+/// together fail together only when each has run out its own.
 fn completion_timeout(tracker: &Url, completion: Duration) -> Duration {
     match protocol::on_i2p(tracker) {
-        true => completion * 4,
+        true => completion * I2P_TIMEOUT_FACTOR,
         false => completion,
     }
 }
@@ -1387,9 +1416,9 @@ async fn within_completion_timeout<T>(
         .map_err(|_| anyhow::Error::new(Unanswered(timeout)))?
 }
 
-/// A request to a tracker that was given up after its completion timeout.
+/// A request to a tracker that was given up after the bound it was given.
 #[derive(Debug)]
-struct Unanswered(Duration);
+pub(crate) struct Unanswered(pub(crate) Duration);
 
 impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1528,12 +1557,26 @@ pub enum AnnounceErrorKind {
     /// The tracker gave a `failure reason` (libtorrent
     /// `errors::tracker_failure`).
     Refused,
-    /// No reachable address family (libtorrent `errors::announce_skipped`),
-    /// or a WebSocket tracker waiting for a UDP socket on the route.
+    /// No address of the tracker is of a family the session connects over
+    /// (libtorrent `errors::announce_skipped`), one off I2P on a route that
+    /// reaches I2P alone, or a WebSocket tracker waiting for a UDP socket on
+    /// the route.
     Skipped,
     /// Anything else: no answer, an answer that does not parse, a filtered
-    /// address.
+    /// address, a tracker on I2P while the route's I2P has no destination
+    /// yet.
     Failed,
+    /// The tracker is on I2P and the session's route has no I2P, so it is
+    /// never asked (libtorrent `errors::no_i2p_router`).
+    NoI2p,
+    /// The tracker is on I2P, and the route's router opened no stream to
+    /// it, for this cause.
+    I2p(weaver_tunnel::i2p::session::Fault),
+    /// The tracker is on I2P, and its GET ended short of its answer in
+    /// this part, for this cause: a bound ran out, the route below the
+    /// router failed, or the answer or its stream did. What the router
+    /// answered is [`Self::I2p`].
+    I2pGet(crate::i2p::http::I2pGetEnd),
 }
 
 /// An announce that was not accepted.
@@ -1552,11 +1595,34 @@ impl std::fmt::Display for AnnounceError {
 impl From<&anyhow::Error> for AnnounceError {
     fn from(e: &anyhow::Error) -> Self {
         let refused = e.chain().find_map(|c| c.downcast_ref::<Refused>());
-        let skipped = e
+        let http = e
             .chain()
-            .any(|c| c.downcast_ref::<Unreachable>() == Some(&Unreachable::Family));
+            .find_map(|c| c.downcast_ref::<crate::i2p::http::HttpFault>());
+        let skipped = e.chain().any(|c| {
+            c.downcast_ref::<Unreachable>() == Some(&Unreachable::Family)
+                || c.is::<crate::core::net::OffI2p>()
+        }) || matches!(http, Some(crate::i2p::http::HttpFault::OffI2p));
+        let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
+        let udp = e
+            .chain()
+            .find_map(|c| c.downcast_ref::<crate::i2p::udp::UdpFault>())
+            .and_then(crate::i2p::udp::UdpFault::router);
+        if let Some(fault) = http.and_then(crate::i2p::http::HttpFault::router).or(udp) {
+            return Self {
+                kind: AnnounceErrorKind::I2p(fault),
+                message: format!("{e:#}"),
+            };
+        }
+        // The end is context on the fault: read off the error, not its chain.
+        if let Some(end) = e.downcast_ref::<crate::i2p::http::I2pGetEnd>() {
+            return Self {
+                kind: AnnounceErrorKind::I2pGet(*end),
+                message: format!("{e:#}"),
+            };
+        }
         Self {
             kind: match (refused, skipped) {
+                _ if no_i2p => AnnounceErrorKind::NoI2p,
                 (Some(r), _) if r.failure => AnnounceErrorKind::Refused,
                 (_, true) => AnnounceErrorKind::Skipped,
                 _ => AnnounceErrorKind::Failed,
@@ -1581,9 +1647,6 @@ pub use crate::rtc::Unavailable as TrackerUnused;
 /// One tracker of a torrent and how announcing to it is going.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct TrackerAnnounce {
-    /// Why this tracker is listed but not used by this run. No request or
-    /// failed announce is recorded merely because a transport is disabled.
-    pub not_used: Option<TrackerUnused>,
     /// The announce URL.
     pub url: String,
     /// An announce to this tracker is waiting for its answer.
@@ -1597,6 +1660,36 @@ pub struct TrackerAnnounce {
     /// forced (libtorrent `announce_infohash::next_announce`); None again
     /// once the run has stopped announcing.
     pub next_announce: Option<SystemTime>,
+    /// Why the session never announces to it; None for a tracker it does.
+    /// No request or failed announce is recorded merely because a transport
+    /// is disabled.
+    pub unannounced: Option<Unannounced>,
+}
+
+/// Why a tracker the table lists is never announced to, resolved or
+/// dialled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unannounced {
+    /// The session speaks no protocol for its URL: a scheme it has none
+    /// for, or a tracker on I2P over anything but HTTP or UDP. libtorrent 2.1
+    /// keeps such a tracker in the list and fails it with
+    /// `errors::unsupported_url_protocol` before any lookup
+    /// (udp_tracker_connection.cpp:76-87).
+    UnsupportedProtocol,
+    /// A WebSocket tracker this run does not use, because WebRTC is not
+    /// available to it for this cause.
+    Rtc(TrackerUnused),
+}
+
+impl Unannounced {
+    /// Whether the session speaks no protocol for the tracker, so that it
+    /// is listed after the trackers it announces to.
+    fn unsupported(self) -> bool {
+        match self {
+            Self::UnsupportedProtocol => true,
+            Self::Rtc(_) => false,
+        }
+    }
 }
 
 impl TrackerAnnounce {
@@ -1682,7 +1775,11 @@ fn unique<'a>(trackers: impl IntoIterator<Item = &'a SupportedTracker>) -> Vec<S
 /// The table's rows for `trackers`, in their order: a tracker that has a
 /// row in `rows` keeps the first of them, and one that has none gets a new
 /// row. The rows are looked up in an index built once.
-fn replaced_rows(rows: &[TrackerAnnounce], trackers: &[SupportedTracker]) -> Vec<TrackerAnnounce> {
+fn replaced_rows(
+    rows: &[TrackerAnnounce],
+    trackers: &[SupportedTracker],
+    unsupported: &[String],
+) -> Vec<TrackerAnnounce> {
     let index = RowIndex::of(rows);
     trackers
         .iter()
@@ -1695,9 +1792,33 @@ fn replaced_rows(rows: &[TrackerAnnounce], trackers: &[SupportedTracker]) -> Vec
                     ..Default::default()
                 },
             };
-            row.not_used = t.not_used;
+            row.unannounced = t.not_used.map(Unannounced::Rtc);
             row
         })
+        .chain(unsupported.iter().map(String::as_str).map(unsupported_row))
+        .collect()
+}
+
+/// The row of a tracker the session never announces to.
+fn unsupported_row(url: &str) -> TrackerAnnounce {
+    TrackerAnnounce {
+        url: url.to_owned(),
+        unannounced: Some(Unannounced::UnsupportedProtocol),
+        ..Default::default()
+    }
+}
+
+/// The URLs of `tiers` the session speaks no protocol for, each once, in
+/// the order first named. They are listed after the trackers it announces
+/// to, and never reach an announce list.
+fn unsupported(tiers: &[Vec<Tracker>], protocols: &TrackerProtocols) -> Vec<String> {
+    let mut seen = HashSet::new();
+    tiers
+        .iter()
+        .flatten()
+        .filter(|t| protocols.of(&t.url).is_none())
+        .map(|t| t.url.to_string())
+        .filter(|url| seen.insert(url.clone()))
         .collect()
 }
 
@@ -1765,9 +1886,9 @@ impl TrackerStatus {
             let mut changed = false;
             for row in rows {
                 if row.is_websocket() {
-                    let unused = Some(reason);
-                    if row.not_used != unused {
-                        row.not_used = unused;
+                    let unused = Some(Unannounced::Rtc(reason));
+                    if row.unannounced != unused {
+                        row.unannounced = unused;
                         row.next_announce = None;
                         changed = true;
                     }
@@ -1791,16 +1912,18 @@ impl TrackerStatus {
 
     fn new<'a>(
         trackers: impl IntoIterator<Item = &'a SupportedTracker>,
+        unsupported: &[String],
         protocols: TrackerProtocols,
         counts: Arc<TrackerStats>,
     ) -> Self {
         let announces: Vec<TrackerAnnounce> = unique(trackers)
             .iter()
             .map(|t| TrackerAnnounce {
-                not_used: t.not_used,
                 url: t.url().to_string(),
+                unannounced: t.not_used.map(Unannounced::Rtc),
                 ..Default::default()
             })
+            .chain(unsupported.iter().map(String::as_str).map(unsupported_row))
             .collect();
         #[cfg(not(test))]
         let _ = counts;
@@ -1876,7 +1999,8 @@ impl TrackerStatus {
     /// running task announces to them from now on. An announce waiting on a
     /// tracker that is gone is abandoned.
     pub fn replace(&self, tiers: Vec<Vec<Tracker>>) {
-        self.replace_tiers(&self.tiers(tiers));
+        let unsupported = unsupported(&tiers, &self.0.protocols);
+        self.replace_tiers(&self.tiers(tiers), &unsupported);
     }
 
     /// [`Self::replace`], made only when `tiers` name other trackers than
@@ -1885,6 +2009,7 @@ impl TrackerStatus {
     /// with the trackers as they stood when its task was made, which an edit
     /// since may have changed.
     pub(crate) fn catch_up(&self, tiers: Vec<Vec<Tracker>>) {
+        let unsupported = unsupported(&tiers, &self.0.protocols);
         let tiers = self.tiers(tiers);
         let mut wanted = HashMap::new();
         for (tier, trackers) in tiers.iter().enumerate() {
@@ -1902,8 +2027,16 @@ impl TrackerStatus {
                     .iter()
                     .all(|e| wanted.get(e.tracker.url()) == Some(&(e.tier, e.tracker.named_by)))
         });
-        if !held {
-            self.replace_tiers(&tiers);
+        let listed = self
+            .0
+            .announces
+            .borrow()
+            .iter()
+            .filter(|row| row.unannounced.is_some_and(Unannounced::unsupported))
+            .map(|row| &row.url)
+            .eq(&unsupported);
+        if !held || !listed {
+            self.replace_tiers(&tiers, &unsupported);
         }
     }
 
@@ -1912,11 +2045,12 @@ impl TrackerStatus {
     fn replace_tiers(
         &self,
         tiers: &[Vec<SupportedTracker>],
+        unsupported: &[String],
     ) -> Vec<(Arc<TrackerComms>, StartedTrackers)> {
         let trackers = unique(tiers.iter().flatten());
         self.0.signalling.replace(&trackers, self.0.protocols.rtc());
         self.0.announces.send_modify(|announces| {
-            *announces = replaced_rows(announces, &trackers);
+            *announces = replaced_rows(announces, &trackers, unsupported);
             *self.0.rows.lock() = RowIndex::of(announces);
         });
         self.runs()
@@ -1940,7 +2074,7 @@ impl TrackerStatus {
             .announces
             .borrow()
             .iter()
-            .filter(|a| a.not_used.is_none())
+            .filter(|a| a.unannounced.is_none())
             .map(|a| a.url.clone())
             .collect();
         let trackers: Vec<SupportedTracker> = trackers
@@ -1991,7 +2125,7 @@ impl TrackerStatus {
                 .announces
                 .borrow()
                 .iter()
-                .any(|a| a.url == url && a.not_used.is_none())
+                .any(|a| a.url == url && a.unannounced.is_none())
         });
         if known {
             for comms in self.runs() {
@@ -2021,7 +2155,7 @@ impl TrackerStatus {
             let mut modified = false;
             for row in rows
                 .iter_mut()
-                .filter(|row| row.last.is_none() && row.not_used.is_none())
+                .filter(|row| row.last.is_none() && row.unannounced.is_none())
             {
                 if let Some(last) = previous.remove(&row.url) {
                     row.last = Some(last);
@@ -2135,8 +2269,9 @@ impl TrackerTask {
         {
             return None;
         }
+        let unsupported = unsupported(&tiers, &self.status.0.protocols);
         let tiers = self.status.tiers(tiers);
-        for (comms, gone) in self.status.replace_tiers(&tiers) {
+        for (comms, gone) in self.status.replace_tiers(&tiers, &unsupported) {
             comms.send_stopped(
                 Stopping {
                     owed: gone,
@@ -2154,6 +2289,12 @@ impl TrackerTask {
             }
         }
         Some(self)
+    }
+
+    /// Its HTTP announces on I2P open their streams for `caller` from the
+    /// next one on: the torrent's own once it runs under its id.
+    pub(crate) fn switch_caller(&self, caller: weaver_tunnel::i2p::session::Caller) {
+        self.status.0.protocols.switch_i2p_caller(caller);
     }
 
     /// From now on the task's HTTP trackers are asked over `http_clients`,
@@ -2760,13 +2901,19 @@ impl TrackerComms {
             stopped,
             counts,
         } = setup;
+        let unsupported = unsupported(&tiers, &protocols);
         let mut tiers = supported_tiers(tiers, &protocols);
         for trackers in &mut tiers {
-            trackers.shuffle(&mut rand::rng());
+            trackers.shuffle(&mut crate::random::system());
         }
         tracing::trace!(?tiers);
 
-        let status = TrackerStatus::new(tiers.iter().flatten(), protocols, counts.clone());
+        let status = TrackerStatus::new(
+            tiers.iter().flatten(),
+            &unsupported,
+            protocols,
+            counts.clone(),
+        );
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<PeerHandle>(16);
         let (grow, mut grown) = tokio::sync::mpsc::unbounded_channel::<Arc<TrackerComms>>();
@@ -3471,20 +3618,25 @@ impl TrackerComms {
         let _turn = futures::future::OptionFuture::from(protocol.gate(events.any())).await;
         let asked = Instant::now();
         let ports = self.announce_port.lock().clone();
-        let result = within_completion_timeout(
-            completion_timeout(tracker.url(), self.status.0.protocols.timeouts().completion),
-            protocol.announce(AnnounceAsk {
-                owner: self,
-                tracker,
-                info_hash: self.info_hash,
-                identity: &self.identity,
-                events,
-                stats,
-                ports: &ports,
-                started_at: &self.started_at,
-            }),
-        )
-        .await
+        let completion = self.status.0.protocols.timeouts().completion;
+        let announce = protocol.announce(AnnounceAsk {
+            owner: self,
+            tracker,
+            info_hash: self.info_hash,
+            identity: &self.identity,
+            events,
+            stats,
+            ports: &ports,
+            started_at: &self.started_at,
+            completion,
+        });
+        let result = match protocol.times_its_parts() {
+            true => announce.await,
+            false => {
+                within_completion_timeout(completion_timeout(tracker.url(), completion), announce)
+                    .await
+            }
+        }
         .map_err(|error| {
             if protocol.kind() == TrackerKind::WebSocket && error.is::<Unanswered>() {
                 ws::CloseReason::Timeout.into()
@@ -3505,7 +3657,17 @@ impl TrackerComms {
             asked.elapsed(),
             result.as_ref().map_or(0, |announced| announced.peers.len()),
         );
-        result.map_err(without_url)
+        // A tracker on I2P, over HTTP or UDP, is announced to no sooner
+        // than i2psnark announces to one.
+        let on_i2p = protocol::on_i2p(tracker.url());
+        result
+            .map(|mut announced| {
+                if on_i2p {
+                    announced.interval = announced.interval.max(crate::i2p::TRACKER_MIN_INTERVAL);
+                }
+                announced
+            })
+            .map_err(without_url)
     }
 }
 
@@ -3521,6 +3683,8 @@ fn waiting_for_udp(error: &anyhow::Error) -> bool {
 /// HTTP(S) trackers (BEP 3).
 struct HttpTracker {
     clients: HttpClientsSlot,
+    /// Whom its announces on I2P open their streams for.
+    caller: CallerSlot,
     /// The session's UDP tracker client, whose resolver looks up an HTTP
     /// tracker's name too: one path for every tracker name.
     names: UdpTrackerClient,
@@ -3532,8 +3696,6 @@ struct HttpTracker {
     allow_idna: bool,
     /// What the session's peer transports add to each announce.
     contributions: AnnounceContributions,
-    /// How long a tracker may go without sending a byte.
-    receive: Duration,
 }
 
 impl TrackerProtocol for HttpTracker {
@@ -3549,18 +3711,22 @@ impl TrackerProtocol for HttpTracker {
         let span = trace_span!("http_tracker", tracker = ?ask.tracker);
         self.announce_http(ask).instrument(span).boxed()
     }
+
+    fn times_its_parts(&self) -> bool {
+        true
+    }
 }
 
 impl HttpTracker {
-    fn new(net: &TrackerNet, clients: HttpClientsSlot) -> Self {
+    fn new(net: &TrackerNet, clients: HttpClientsSlot, caller: CallerSlot) -> Self {
         Self {
             clients,
+            caller,
             names: net.udp_client.clone(),
             reachable: net.reachable.clone(),
             announces: net.http_announces.clone(),
             allow_idna: net.allow_idna,
             contributions: net.contributions.clone(),
-            receive: net.timeouts.receive,
         }
     }
 
@@ -3570,21 +3736,31 @@ impl HttpTracker {
             identity,
             events,
             stats,
+            completion,
             ..
         } = ask;
         let tracker_url = &tracker.url;
         // A tracker on I2P is asked over the route's I2P alone, by its name,
         // and its announce names our destination, not an address.
         let i2p = protocol::on_i2p(tracker_url);
+        if i2p && !self.contributions.reaches(tracker_url) {
+            return Err(crate::core::net::NoI2p.into());
+        }
         if i2p && !self.contributions.may_announce(tracker_url) {
             return Err(Uncarried.into());
         }
         let trackerid = identity.tracker_ids.get(tracker_url);
-        // One set of clients for the whole announce, as it began.
+        // One set of clients for the whole announce, as it began, and one
+        // caller.
         let clients = self.clients.read().clone();
+        let caller = *self.caller.read();
         let routes = match i2p {
             true => vec![(None, None)],
-            false => self.http_routes(&*clients, tracker_url).await,
+            // The lookup that finds the routes is held to the bound of the
+            // GET's own (see [`tracker_comms_http::Phases`]).
+            false => tokio::time::timeout(completion * 2, self.http_routes(&*clients, tracker_url))
+                .await
+                .map_err(|_| Unanswered(completion * 2))?,
         };
         // libtorrent lists a private torrent's own public addresses, those
         // its announces leave from; through a proxy it knows none, and to a
@@ -3621,7 +3797,13 @@ impl HttpTracker {
             numwant: 0,
             key: Some(identity.tracker_key),
             trackerid: trackerid.as_deref(),
-            encryption: stats.encryption,
+            // A link to a peer on I2P takes no MSE, so an announce to a
+            // tracker on I2P claims none: i2psnark sends neither crypto flag
+            // (TrackerClient.java:904-933).
+            encryption: match i2p {
+                true => crate::EncryptionPolicy::Disabled,
+                false => stats.encryption,
+            },
             own_addrs: &own_addrs,
         };
         // Each route's announce carries the port of its family, as each of
@@ -3631,9 +3813,9 @@ impl HttpTracker {
         let mut queries = Vec::with_capacity(legs.len());
         for (family, leg, event) in &legs {
             request.port = match i2p {
-                // An I2P tracker checks that the port is not 0, and ignores
-                // it otherwise (libtorrent 2.0.15 announces 1 from its I2P
-                // listen socket, src/session_impl.cpp:1326-1338).
+                // A destination is dialled whole, so the port names
+                // nothing; trackers may ignore it and should not require it
+                // (the I2P BitTorrent specification, "Announces").
                 true => I2P_PORT,
                 false => announced_port(ports.of(*family == Some(Family::V6))),
             };
@@ -3655,13 +3837,15 @@ impl HttpTracker {
                     self.names.resolver(),
                     &self.reachable,
                     tracker_url,
+                    tracker.host.as_deref(),
                     tracker.named_by,
                     *family,
                     query,
                     &identity.user_agent,
                     identity.shape,
                     self.allow_idna,
-                    self.receive,
+                    completion,
+                    caller,
                 )
             }))
             .await;
@@ -3709,8 +3893,10 @@ impl HttpTracker {
     }
 }
 
-/// The port an announce to a tracker on I2P carries.
-const I2P_PORT: u16 = 1;
+/// The port an announce to a tracker on I2P carries: 6881, the one
+/// i2psnark sends (TrackerClient.java:92, 912) and the specification names
+/// for older trackers.
+const I2P_PORT: u16 = 6881;
 
 /// An HTTP tracker's answer to an announce, read; the tracker id it gives
 /// is kept in `identity`. The peers of a tracker on I2P (`i2p`) are read
@@ -3789,10 +3975,14 @@ fn announced<P>(
     }
 }
 
-/// UDP trackers (BEP 15).
+/// UDP trackers (BEP 15), and those on I2P (proposal 160) over the I2P
+/// transport's datagrams.
 struct UdpTracker {
     client: UdpTrackerClient,
     reachable: Reachable,
+    /// How long the tracker may take to send each reply.
+    receive: Duration,
+    contributions: AnnounceContributions,
 }
 
 impl TrackerProtocol for UdpTracker {
@@ -3806,9 +3996,40 @@ impl TrackerProtocol for UdpTracker {
     }
 
     fn classify(&self, cause: &(dyn std::error::Error + 'static)) -> Option<TrackerResult> {
-        match cause.downcast_ref::<tracker_comms_udp::NoAnswer>()? {
-            tracker_comms_udp::NoAnswer::Errored(_) => Some(TrackerResult::Refused),
-            tracker_comms_udp::NoAnswer::Unparsed => Some(TrackerResult::BadReply),
+        use crate::i2p::udp::UdpFault;
+        if let Some(fault) = cause.downcast_ref::<UdpFault>() {
+            return match fault {
+                UdpFault::Refused(_) => Some(TrackerResult::Refused),
+                UdpFault::Unparsed => Some(TrackerResult::BadReply),
+                // The tracker gave no answer in time, to this request or to
+                // the connect it waited on; one whose connect failed got
+                // none either.
+                UdpFault::Unanswered | UdpFault::ConnectPending | UdpFault::ConnectFailed => {
+                    Some(TrackerResult::Timeout)
+                }
+                // Nothing was sent: the tracker was not slow, the session's
+                // own requests were at their bound, as with `Busy`.
+                UdpFault::Bind(_)
+                | UdpFault::Send(_)
+                | UdpFault::Closed(_)
+                | UdpFault::Busy
+                | UdpFault::NoPlace
+                | UdpFault::Random => None,
+            };
+        }
+        use tracker_comms_udp::UdpTrackerFault as Fault;
+        match cause.downcast_ref::<Fault>()? {
+            Fault::Refused(_) => Some(TrackerResult::Refused),
+            Fault::Unparsed => Some(TrackerResult::BadReply),
+            Fault::Unanswered => Some(TrackerResult::Timeout),
+            // Counted as any other error: nothing was sent, the socket
+            // failed, or the reply was another request's kind.
+            Fault::Random
+            | Fault::Busy
+            | Fault::Oversized
+            | Fault::Send(_)
+            | Fault::Closed
+            | Fault::OtherAction => None,
         }
     }
 }
@@ -3818,12 +4039,35 @@ impl UdpTracker {
         Self {
             client: net.udp_client.clone(),
             reachable: net.reachable.clone(),
+            receive: net.timeouts.receive,
+            contributions: net.contributions.clone(),
         }
     }
 
     async fn announce_udp(&self, ask: AnnounceAsk<'_>) -> anyhow::Result<Announced> {
         let (tracker, events) = (ask.tracker, ask.events);
         let url = &tracker.url;
+        // A tracker on I2P is asked over the route's I2P alone, by its
+        // name, never looked up or dialled off it.
+        if protocol::on_i2p(url) {
+            if !self.contributions.reaches(url) {
+                return Err(crate::core::net::NoI2p.into());
+            }
+            if !self.contributions.may_announce(url) {
+                return Err(Uncarried.into());
+            }
+            let udp = self.contributions.udp(url).ok_or(crate::core::net::NoI2p)?;
+            // One leg, held to no family, as an HTTP tracker on I2P has.
+            let answers = match events.over(Leg::Unbound) {
+                Some(event) => vec![(
+                    Leg::Unbound,
+                    event,
+                    self.announce_i2p(&ask, udp, event).await,
+                )],
+                None => Vec::new(),
+            };
+            return merged(answers);
+        }
         let (host, port) = (
             url.host().context("missing host")?,
             url.port().context("missing port")?,
@@ -3863,6 +4107,48 @@ impl UdpTracker {
         )
     }
 
+    async fn announce_i2p(
+        &self,
+        ask: &AnnounceAsk<'_>,
+        udp: &crate::i2p::udp::UdpTrackers,
+        event: Option<TrackerRequestEvent>,
+    ) -> anyhow::Result<Announced> {
+        use crate::i2p::udp;
+        use tracker_comms_udp::*;
+
+        let url = &ask.tracker.url;
+        let host = url.host_str().context("missing host")?;
+        let port = url.port().unwrap_or(udp::DEFAULT_TRACKER_PORT);
+        let (identity, stats) = (ask.identity, ask.stats);
+        let request = AnnounceFields {
+            info_hash: ask.info_hash,
+            peer_id: identity.peer_id,
+            downloaded: stats.downloaded_bytes,
+            left: stats.announced_left(),
+            uploaded: stats.uploaded_bytes,
+            event: udp_event(event),
+            key: identity.tracker_key,
+            num_want: numwant(event),
+            port: udp::PORT,
+            url_data: url_data(url),
+        };
+        let deadline = tokio::time::Instant::now() + completion_timeout(url, ask.completion);
+        let answer = udp.announce(host, port, request, deadline).await?;
+        trace!(len = answer.peers.len(), "received announce response");
+        Ok(Announced {
+            peers: answer.peers.into_iter().map(TrackerPeer::I2p).collect(),
+            interval: Duration::from_secs(answer.interval.into()),
+            min_interval: UDP_MIN_INTERVAL,
+            seeders: Some(answer.seeders),
+            leechers: Some(answer.leechers),
+            downloaded: None,
+            warning: None,
+            seen_as: None,
+            body_len: None,
+            accepted: Accepted::default(),
+        })
+    }
+
     async fn announce_udp_addr(
         &self,
         ask: &AnnounceAsk<'_>,
@@ -3885,7 +4171,7 @@ impl UdpTracker {
             url_data: url_data(&ask.tracker.url),
         };
 
-        match self.client.announce(addr, request).await {
+        match self.client.announce(addr, request, self.receive).await {
             Ok(response) => {
                 trace!(len = response.addrs.len(), "received announce response");
                 Ok(Announced {
@@ -3907,7 +4193,7 @@ impl UdpTracker {
             }
             Err(e) => {
                 debug!(?addr, "error reading announce response: {e:#}");
-                Err(e)
+                Err(e.into())
             }
         }
     }

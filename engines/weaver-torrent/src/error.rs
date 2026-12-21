@@ -16,7 +16,7 @@ pub enum Error {
     #[error("error connecting over uTP: {0:#}")]
     UtpConnect(#[source] weaver_utp::Error),
     #[error("error connecting over I2P: {0:#}")]
-    I2pConnect(#[source] std::io::Error),
+    I2pConnect(#[source] weaver_tunnel::pipe::DialError),
     #[error("can't connect, all connection methods disabled")]
     ConnectDisabled,
     #[error("error connecting: {0}")]
@@ -53,14 +53,14 @@ pub enum Error {
     /// A step of making the connection, the dial or the TLS handshake on
     /// it, ran out of time.
     #[error("timeout {0}")]
-    ConnectTimeout(&'static str),
+    ConnectTimeout(ConnectStep),
     /// The TLS handshake of an SSL torrent's connection, part of the
     /// connect, failed.
     #[error("TLS handshake failed: {0:#}")]
     TlsConnect(#[source] std::io::Error),
     /// A step on the open connection ran out of time.
     #[error("timeout {0}")]
-    Timeout(&'static str),
+    Timeout(IoStep),
 
     #[error("peer disconnected while reading handshake")]
     PeerDisconnectedReadingHandshake,
@@ -143,6 +143,51 @@ pub enum Error {
 #[derive(Debug)]
 pub struct DialErrors(pub Vec<(crate::ConnectionKind, Error)>);
 
+/// A step of making a connection that ran out of time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectStep {
+    /// The dial, the stream's open over I2P included.
+    Connecting,
+    /// The TLS handshake of an SSL torrent's connection.
+    TlsHandshake,
+}
+
+impl std::fmt::Display for ConnectStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Connecting => "connecting",
+            Self::TlsHandshake => "TLS handshake",
+        })
+    }
+}
+
+/// A step on an open connection that ran out of time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoStep {
+    Reading,
+    Writing,
+    WritingHandshake,
+    /// The MSE handshake, from our offer to the peer's answer.
+    EncryptionHandshake,
+    WritingExtendedHandshake,
+    WritingBitfield,
+    WritingKeepalive,
+}
+
+impl std::fmt::Display for IoStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Reading => "reading",
+            Self::Writing => "writing",
+            Self::WritingHandshake => "writing handshake",
+            Self::EncryptionHandshake => "encryption handshake",
+            Self::WritingExtendedHandshake => "writing extended handshake",
+            Self::WritingBitfield => "writing bitfield",
+            Self::WritingKeepalive => "writing keepalive",
+        })
+    }
+}
+
 impl std::fmt::Display for DialErrors {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (at, (kind, error)) in self.0.iter().enumerate() {
@@ -216,6 +261,18 @@ impl Error {
             Error::Mse(e) => e.is_failure(),
             e => !e.is_local_refusal(),
         }
+    }
+
+    /// Whether a connection to `peer` that ended with this error counts
+    /// against it: as [`Self::is_failure`] says, and also a close the peer
+    /// made before its BitTorrent handshake where its kind counts one
+    /// ([`Standing::handshake_close_fails`]).
+    ///
+    /// [`Standing::handshake_close_fails`]: crate::peer_handle::Standing::handshake_close_fails
+    pub(crate) fn fails(&self, peer: crate::peer_handle::PeerHandle) -> bool {
+        self.is_failure()
+            || (peer.standing().handshake_close_fails
+                && matches!(self, Error::PeerDisconnectedReadingHandshake))
     }
 }
 

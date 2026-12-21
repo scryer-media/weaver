@@ -5,7 +5,7 @@ use super::*;
 use weaver_tunnel::{
     TunnelError, TunnelStream,
     bridge::{Bridge, ConnectionOutcome},
-    pipe::{Purpose, Resolution, Transports},
+    pipe::{Purpose, Resolution},
 };
 
 pub struct DraftNetworkRoute {
@@ -161,6 +161,9 @@ impl ServerProbe {
 }
 #[async_trait::async_trait]
 impl Dialer for ServerProbe {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn prepare(&self) -> Result<(), DialError> {
         self.inner.prepare().await
     }
@@ -180,9 +183,6 @@ impl Dialer for ServerProbe {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.inner.resolve(host).await
-    }
-    fn offers(&self) -> Transports {
-        self.inner.offers()
     }
     fn failing_hop(&self) -> Option<weaver_tunnel::pipe::FailingHop> {
         self.inner.failing_hop()
@@ -217,7 +217,7 @@ impl TunnelProvider for ProbeProvider {
             .await
             .map_err(|e| match e {
                 DialError::Fatal(e) => e,
-                e => TunnelError::Engine(e.to_string()),
+                e => weaver_tunnel::HopFault::from(e).engine(),
             })?;
         let upstream = dialed.outcome.clone();
         outcome.on_failure(move || upstream.failed());
@@ -237,6 +237,8 @@ impl NetworkRuntime {
             .expect("network configuration")
             .clone();
         Arc::new(Self {
+            embedded: self.embedded.clone(),
+            router_sockets: self.router_sockets.clone(),
             db: self.db.clone(),
             handle: self.handle.clone(),
             configuration: RwLock::new(configuration),

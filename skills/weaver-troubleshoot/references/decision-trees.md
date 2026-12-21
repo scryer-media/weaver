@@ -192,7 +192,7 @@ decides.
      .connectedPeers, (.swarmSeeds // "-"), .name[0:50]] | @tsv' torrents.json
    jq -n --argjson id 42 '{id: $id}' > vars.json
    sh "$G" "$O"/TorrentDetail.graphql vars.json > torrent.json
-   jq -r '.data.torrent.trackers[] | [.tier, .status, .fails, (.message // "")[0:120]] | @tsv' torrent.json
+   jq -r '.data.torrent.trackers[] | [.tier, .status, .fails, (.i2pCause // "-"), (.message // "")[0:120]] | @tsv' torrent.json
    ```
 
 3. Branch:
@@ -203,8 +203,10 @@ decides.
      mounted).
    - `FETCHING_METADATA` with `stateReason` `FETCH_WAITING` → no peer named that
      may serve the metadata.
-   - Every tracker `NOT_WORKING`, `UNREACHABLE` or `TRACKER_ERROR` → quote
-     the tracker `message`. A private torrent has no other peer source.
+   - Every tracker `NOT_WORKING`, `UNREACHABLE` or `TRACKER_ERROR` → a
+     tracker with `i2pCause` set: that cause (`codes.md`) says what to do;
+     otherwise quote the tracker `message`. A private torrent has no other
+     peer source.
    - No tracker and `exposure.dht` false on its route → a public torrent has
      no peer source from the DHT; the operator checks the **DHT** switch in
      Settings → Torrents and the route.

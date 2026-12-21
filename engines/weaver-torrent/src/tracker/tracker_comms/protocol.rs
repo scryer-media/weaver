@@ -12,6 +12,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use parking_lot::{Mutex, RwLock};
 use url::Url;
+use weaver_tunnel::i2p::session::Caller;
 
 use crate::Identity;
 use crate::core::hash_id::Id20;
@@ -58,6 +59,12 @@ pub(super) trait TrackerProtocol: Send + Sync {
     /// One announce, over every leg its events name, as one answer.
     fn announce<'a>(&'a self, ask: AnnounceAsk<'a>) -> BoxFuture<'a, anyhow::Result<Announced>>;
 
+    /// Whether its announces bound each of their own parts; when not, an
+    /// announce is bound whole by its completion timeout.
+    fn times_its_parts(&self) -> bool {
+        false
+    }
+
     /// What a cause of a failed request is counted as, when it is one of
     /// this protocol's own; None leaves it to the causes every protocol
     /// shares.
@@ -83,6 +90,8 @@ pub(super) struct AnnounceAsk<'a> {
     /// The corrupt and redundant bytes counted when each tracker last heard
     /// `started` over each leg.
     pub started_at: &'a Mutex<StartedAt>,
+    /// The session's completion timeout for an announce.
+    pub completion: std::time::Duration,
 }
 
 impl AnnounceAsk<'_> {
@@ -122,6 +131,9 @@ pub struct TrackerNet {
     pub(crate) contributions: AnnounceContributions,
     /// How long its announces may take.
     pub(crate) timeouts: TrackerTimeouts,
+    /// Whom its HTTP announces on I2P open their streams for: the torrent
+    /// once it runs under its id, [`Caller::SHARED`] before.
+    pub(crate) i2p_caller: Caller,
 }
 
 /// What a peer transport adds to an announce: an I2P transport its
@@ -138,6 +150,12 @@ pub(crate) trait AnnounceContribution: Send + Sync {
         false
     }
 
+    /// Whether this transport is the one that reaches `tracker`, whether
+    /// or not it [`carries`](Self::carries) an announce to it now.
+    fn takes(&self, _tracker: &Url) -> bool {
+        false
+    }
+
     /// The arguments it adds to an HTTP announce to `tracker`, after the
     /// shape's own.
     fn http_args(&self, _tracker: &Url, _args: &mut AnnounceArgs<'_>) {}
@@ -145,6 +163,12 @@ pub(crate) trait AnnounceContribution: Send + Sync {
     /// The handle of `peer`, a peer of its own kind a tracker named; None
     /// for any other, and for one it does not take.
     fn handle(&self, _peer: TrackerPeer) -> Option<PeerHandle> {
+        None
+    }
+
+    /// What speaks to the UDP trackers it [`takes`](Self::takes), over its
+    /// datagrams.
+    fn udp(&self) -> Option<&crate::i2p::udp::UdpTrackers> {
         None
     }
 }
@@ -205,6 +229,14 @@ impl AnnounceContributions {
         !on_i2p(tracker) || self.0.iter().any(|c| c.carries(tracker))
     }
 
+    /// Whether any transport reaches `tracker`: false for a tracker on I2P
+    /// when the session's route has no I2P, so no announce to it ever goes
+    /// out (libtorrent `no_i2p_router`, src/http_connection.cpp:160-167 at
+    /// v2.0.15).
+    pub(crate) fn reaches(&self, tracker: &Url) -> bool {
+        !on_i2p(tracker) || self.0.iter().any(|c| c.takes(tracker))
+    }
+
     /// The handle of `peer`, a peer a tracker named: one at an address as
     /// the session names it, one of a transport's kind as that transport
     /// takes it; None when no transport takes it.
@@ -213,6 +245,15 @@ impl AnnounceContributions {
             Some(addr) => Some(PeerHandle::from(addr)),
             None => self.0.iter().find_map(|c| c.handle(peer)),
         }
+    }
+
+    /// What speaks to `tracker`, a UDP tracker a transport takes, over
+    /// that transport's datagrams.
+    pub(crate) fn udp(&self, tracker: &Url) -> Option<&crate::i2p::udp::UdpTrackers> {
+        self.0
+            .iter()
+            .filter(|c| c.takes(tracker))
+            .find_map(|c| c.udp())
     }
 
     /// The arguments each adds to an HTTP announce to `tracker`, onto its
@@ -227,6 +268,10 @@ impl AnnounceContributions {
 /// The HTTP clients HTTP trackers are asked over, which the task may
 /// switch (see [`super::TrackerTask::switch_to`]).
 pub(super) type HttpClientsSlot = Arc<RwLock<Arc<dyn HttpClients>>>;
+
+/// Whom HTTP announces on I2P open their streams for, which the task may
+/// switch (see [`super::TrackerTask::switch_caller`]).
+pub(super) type CallerSlot = Arc<RwLock<Caller>>;
 
 /// A protocol of the table, by what speaks it.
 #[derive(Clone, Copy)]
@@ -274,6 +319,8 @@ pub struct TrackerProtocols {
     rows: Arc<[(&'static str, Arc<dyn TrackerProtocol>)]>,
     /// What its HTTP trackers are asked over, when it speaks HTTP.
     http_clients: Option<HttpClientsSlot>,
+    /// Whom its HTTP announces on I2P are for, when it speaks HTTP.
+    i2p_caller: Option<CallerSlot>,
     /// What the session's peer transports add to its announces, and how
     /// they take the peers of their kinds that trackers name.
     contributions: AnnounceContributions,
@@ -292,7 +339,9 @@ impl TrackerProtocols {
     /// Keep WebSocket rows visible even when the torrent has no eligible endpoint.
     pub fn new(net: TrackerNet) -> Self {
         let clients: HttpClientsSlot = Arc::new(RwLock::new(net.http_clients.clone()));
-        let http: Arc<dyn TrackerProtocol> = Arc::new(HttpTracker::new(&net, clients.clone()));
+        let caller: CallerSlot = Arc::new(RwLock::new(net.i2p_caller));
+        let http: Arc<dyn TrackerProtocol> =
+            Arc::new(HttpTracker::new(&net, clients.clone(), caller.clone()));
         let udp: Arc<dyn TrackerProtocol> = Arc::new(UdpTracker::new(&net));
         let ws: Arc<dyn TrackerProtocol> = Arc::new(super::ws::WsProtocol::new(
             &net,
@@ -312,6 +361,7 @@ impl TrackerProtocols {
             .collect();
         Self {
             http_clients: Some(clients),
+            i2p_caller: Some(caller),
             contributions: net.contributions,
             timeouts: net.timeouts,
             ..Self::from_rows(rows)
@@ -322,6 +372,7 @@ impl TrackerProtocols {
         Self {
             rows: rows.into(),
             http_clients: None,
+            i2p_caller: None,
             contributions: Default::default(),
             timeouts: TrackerTimeouts::default(),
         }
@@ -370,14 +421,21 @@ impl TrackerProtocols {
         }
     }
 
+    /// Its HTTP announces on I2P are for `caller` from the next one on.
+    pub(super) fn switch_i2p_caller(&self, caller: Caller) {
+        if let Some(slot) = &self.i2p_caller {
+            *slot.write() = caller;
+        }
+    }
+
     /// The protocol `tracker` is spoken to over, None when the session
-    /// speaks none for its scheme. A tracker on I2P is spoken to over HTTP
-    /// alone, never TLS, and never UDP (libtorrent 2.0.15 fails a UDP
-    /// tracker on I2P rather than look its name up,
-    /// src/udp_tracker_connection.cpp:98-108).
+    /// speaks none for its scheme. A tracker on I2P is spoken to over plain
+    /// HTTP or over UDP (proposal 160, as i2psnark speaks it), never TLS. A
+    /// WebSocket tracker on I2P keeps its row, which [`Self::not_used`]
+    /// marks as never used.
     pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
         let scheme = tracker.scheme();
-        if on_i2p(tracker) && scheme != "http" && !websocket(scheme) {
+        if on_i2p(tracker) && scheme == "https" {
             return None;
         }
         self.rows

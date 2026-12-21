@@ -1286,6 +1286,61 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.i2pMode": "Рутер",
   "next.proxies.i2pModeExternal": "Спољни",
   "next.proxies.i2pModeBuiltIn": "Уграђени",
+  "next.i2p.shared": "Дељени I2P рутер",
+  "next.i2p.list": "Почетни I2P списак",
+  "next.i2p.outboundOnly": "Само одлазне везе",
+  "next.i2p.issue.unknownSource": "Извор више није прихваћен",
+  "next.i2p.issue.routeDown": "Рута није доступна",
+  "next.i2p.issue.name": "Разрешавање назива није успело",
+  "next.i2p.issue.noSuchName": "Назив не постоји",
+  "next.i2p.issue.noAddress": "Назив нема адресу",
+  "next.i2p.issue.lookupTimedOut": "Истекло је време за разрешавање назива",
+  "next.i2p.issue.notValidated": "DNSSEC провера назива није успела",
+  "next.i2p.issue.addressRefused": "Адреса одбијена",
+  "next.i2p.issue.addressFamily": "Нема адресе у укљученој IP породици",
+  "next.i2p.issue.connect": "Повезивање није успело",
+  "next.i2p.issue.certificate": "TLS сертификат је одбијен",
+  "next.i2p.issue.status": "Неочекиван HTTP статус",
+  "next.i2p.issue.redirected": "Преусмеравање је одбијено",
+  "next.i2p.issue.tooLarge": "Датотека прелази 512 KiB",
+  "next.i2p.issue.read": "Читање датотеке није успело",
+  "next.i2p.issue.expired": "SU3 датотека је истекла",
+  "next.i2p.issue.stale": "Записи рутера су застарели",
+  "next.i2p.issue.wrongSigner": "SU3 потписник није поуздан",
+  "next.i2p.issue.invalidEnvelope": "Неважећа SU3 датотека или потпис",
+  "next.i2p.issue.invalidArchive": "Неважећа reseed архива",
+  "next.i2p.issue.limit": "Архива прелази ограничење величине или броја записа",
+  "next.i2p.issue.empty": "Нема употребљивих записа рутера",
+  "next.i2p.issue.duplicate": "Нема нових записа рутера",
+  "next.i2p.proposedList": "Користи уграђени почетни списак",
+  "next.i2p.editSources": "Уреди HTTPS изворе или користи локалну SU3 датотеку",
+  "next.i2p.httpsLines": "HTTPS извори, један URL по реду",
+  "next.i2p.dnsHelp":
+    "Пре увоза сачувајте исти прилагођени DNS профил за прокси и рутер.",
+  "next.i2p.signers": "Поуздани потписници",
+  "next.i2p.names": "Локална I2P имена",
+  "next.i2p.nameAdd": "Додато",
+  "next.i2p.nameUpdate": "Ажурирано",
+  "next.i2p.nameSame": "Непромењено",
+  "next.i2p.nameKeptEdited": "Измена задржана",
+  "next.i2p.nameKeptRemoved": "Уклањање задржано",
+  "next.i2p.trust":
+    "Потврђујем независну проверу датотеке. Замени све изворе и потписнике и ажурирај наведена имена.",
+  "next.i2p.invalid": "Изаберите исправан JSON списак у UTF-8 до 1 MiB.",
+  "next.i2p.revoke": "Уклони све изворе и потписнике",
+  "next.i2p.routers": "Познати рутери",
+  "next.i2p.sockets": "Сачувано ограничење сокета",
+  "next.i2p.addresses": "I2P адресе",
+  "next.i2p.reachability": "Доступност",
+  "next.i2p.published": "Објављен",
+  "next.i2p.firewalled": "Иза заштитног зида",
+  "next.i2p.endpoint": "Јавна IP адреса и порт",
+  "next.i2p.rebind": "Поново вежи за тренутну руту",
+  "next.i2p.relay": "Прослеђивање",
+  "next.i2p.drain": "Време за гашење",
+  "next.i2p.clearRouters": "Обриши познате рутере",
+  "next.i2p.clearHistory": "Обриши историју рутера",
+  "next.i2p.resetIdentity": "Ресетуј идентитет и порт",
   "next.proxies.i2pTunnels": "I2P тунели",
   "next.proxies.i2pInboundQuantity": "Долазни тунели",
   "next.proxies.i2pOutboundQuantity": "Одлазни тунели",
@@ -2289,8 +2344,40 @@ export const nextSr: LocaleDictionary = {
     "Само торент рута може да користи I2P прокси.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
+  "next.i2p.conflict.changeInProgress":
+    "Друга измена I2P рутера се још примењује. Покушајте поново када се заврши.",
+  "next.i2p.conflict.stopping":
+    "I2P рутер се гаси. Покушајте поново након поновног покретања Weaver-а.",
+  "next.i2p.route.noPath":
+    "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",
+  "next.i2p.route.pathsDiffer":
+    "Svim proksijima sa ugrađenim I2P-om mora se pristupati istom putanjom.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Pronalaženje javne krajnje tačke zahteva direktnu putanju na uključenom izlazu.",
+  "next.i2p.route.listenPortDiffers":
+    "Na direktnoj putanji port za slušanje mora biti port javne krajnje tačke.",
+  "next.i2p.route.endpointNotPublic":
+    "Javna krajnja tačka mora biti javna adresa sa neprivilegovanim portom.",
+  "next.i2p.route.pathDisabled":
+    "Izlaz ugrađene I2P putanje, ili proksi na njoj, isključen je ili uklonjen.",
+  "next.i2p.route.exitUnfit":
+    "Poslednji proksi ugrađene I2P putanje ne može da prenese javnu krajnju tačku.",
+  "next.i2p.route.dnsProfileUnfit":
+    "DNS profil I2P rutera ne može da pronađe adrese proksija.",
+  "next.i2p.route.endpointMissing":
+    "Objavljenom releju je potrebna javna krajnja tačka.",
+  "next.i2p.route.endpointStale":
+    "Javna krajnja tačka je sačuvana za drugu putanju.",
+  "next.i2p.route.familyDiffers":
+    "Porodica adresa javne krajnje tačke nije porodica releja.",
+  "next.i2p.route.firewalled":
+    "Ruter iza zaštitnog zida ne može da objavi relej.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Овај Weaver нема уграђени I2P рутер.",
+    "Уграђени I2P рутер није доступан на овој рути.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Сви проксији са уграђеним I2P морају користити исти излаз, ланац проксија и DNS профил за покретање.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Изаберите DNS профил за I2P рутер пре прихватања HTTPS извора.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P прокси не прима акредитиве.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2374,6 +2461,8 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Само торент рута може да покрене торент тест.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Торенти су искључени.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Тестови брзине иду на клирнет, а ова рута води само у I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Оставите бар једну грану активном.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} је потрошио квоту преузимања.",
@@ -2878,6 +2967,44 @@ export const nextSr: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Искључен",
   "next.torrent.tracker.TRACKER_ERROR": "Грешка трекера",
   "next.torrent.tracker.UNREACHABLE": "Недоступан",
+  "next.torrent.tracker.UNSUPPORTED": "Није подржано",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Трекер није досегнут преко I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "I2P lease set трекера није употребљив",
+  "next.torrent.trackerI2pCause.noTunnels": "Нема I2P тунела",
+  "next.torrent.trackerI2pCause.nameUnknown": "Непознат I2P назив",
+  "next.torrent.trackerI2pCause.nameInvalid": "Није I2P назив",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P сесија се покреће",
+  "next.torrent.trackerI2pCause.noSession": "Нема I2P сесије",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P рутер не ради",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P рутер није успео да се покрене",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P рутер нема изворе за покретање",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Извори за покретање I2P рутера су неважећи",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Покретање I2P рутера није успело",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Идентитет I2P рутера није читљив",
+  "next.torrent.trackerI2pCause.routerNoTransport": "I2P рутер нема пренос",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Складиште I2P рутера није доступно",
+  "next.torrent.trackerI2pCause.routerFull":
+    "I2P рутер је на граници капацитета",
+  "next.torrent.trackerI2pCause.namesFull": "Табела I2P назива је пуна",
+  "next.torrent.trackerI2pCause.portInUse": "I2P порт за датаграме је заузет",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Подешавања I2P сесије нису прихваћена",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "Извор случајности није успео",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP није подржан на овој I2P рути",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS није подржан на I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P датаграм је превелик",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM мост није доступан",
+  "next.torrent.trackerI2pCause.samError": "Грешка SAM моста",
   "next.torrent.trackerSource.TORRENT": "Торент",
   "next.torrent.trackerSource.OPERATOR": "Додат",
   "next.torrent.addTrackers": "Додај трекере",
@@ -3196,7 +3323,7 @@ export const nextSr: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "SAM мост I2P рутера је одбио или завршио сесију.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Овај Weaver нема уграђени I2P рутер.",
+    "Уграђени I2P рутер није доступан на овој рути.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Прокси је искључен или није могао да се постави.",
   "next.proxyFault.STREAM_FAILED": "Веза кроз прокси је пала након отварања.",
@@ -3507,6 +3634,8 @@ export const nextSr: LocaleDictionary = {
     "Изаберите између 1 и {{max}} различитих сервера.",
   "next.posting.refusal.POSTING_DISABLED":
     "Објављивање је искључено. Укључите га у подешавањима.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "UDP трекерима на I2P потребан је уграђени I2P рутер на рути на којој се овај торент дели.",
 
   // Posting
   "next.nav.upload": "Отпремање",
@@ -3562,6 +3691,7 @@ export const nextSr: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Величина дела",
   "next.posting.torrent.pieces": "Делови",
   "next.posting.torrent.private": "Приватни",
+  "next.posting.torrent.i2p": "I2P торент",
   "next.posting.torrent.trackers": "Трекери",
   "next.posting.torrent.webSeeds": "Веб извори",
   "next.posting.torrent.notUrl":

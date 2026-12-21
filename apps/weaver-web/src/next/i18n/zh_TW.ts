@@ -1190,6 +1190,61 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxies.i2pMode": "路由器",
   "next.proxies.i2pModeExternal": "外部",
   "next.proxies.i2pModeBuiltIn": "內建",
+  "next.i2p.shared": "共用 I2P 路由器",
+  "next.i2p.list": "I2P 初始清單",
+  "next.i2p.outboundOnly": "僅限傳出",
+  "next.i2p.issue.unknownSource": "來源已不再被接受",
+  "next.i2p.issue.routeDown": "路由無法使用",
+  "next.i2p.issue.name": "名稱解析失敗",
+  "next.i2p.issue.noSuchName": "名稱不存在",
+  "next.i2p.issue.noAddress": "名稱沒有位址",
+  "next.i2p.issue.lookupTimedOut": "名稱解析逾時",
+  "next.i2p.issue.notValidated": "名稱的 DNSSEC 驗證失敗",
+  "next.i2p.issue.addressRefused": "位址被拒絕",
+  "next.i2p.issue.addressFamily": "已啟用的 IP 協定族中沒有位址",
+  "next.i2p.issue.connect": "無法連線",
+  "next.i2p.issue.certificate": "TLS 憑證遭拒",
+  "next.i2p.issue.status": "非預期的 HTTP 狀態",
+  "next.i2p.issue.redirected": "重新導向遭拒",
+  "next.i2p.issue.tooLarge": "檔案超過 512 KiB",
+  "next.i2p.issue.read": "無法讀取檔案",
+  "next.i2p.issue.expired": "SU3 檔案已過期",
+  "next.i2p.issue.stale": "路由器記錄已過時",
+  "next.i2p.issue.wrongSigner": "SU3 簽署者不受信任",
+  "next.i2p.issue.invalidEnvelope": "SU3 檔案或簽章無效",
+  "next.i2p.issue.invalidArchive": "reseed 封存檔無效",
+  "next.i2p.issue.limit": "封存檔超出大小或記錄數上限",
+  "next.i2p.issue.empty": "沒有可用的路由器記錄",
+  "next.i2p.issue.duplicate": "沒有新的路由器記錄",
+  "next.i2p.proposedList": "使用內建的初始清單",
+  "next.i2p.editSources": "編輯 HTTPS 來源或使用本機 SU3 檔案",
+  "next.i2p.httpsLines": "HTTPS 來源，每行一個網址",
+  "next.i2p.dnsHelp":
+    "匯入前，請為代理伺服器和路由器儲存相同的自訂 DNS 設定檔。",
+  "next.i2p.signers": "信任的簽署者",
+  "next.i2p.names": "本機 I2P 名稱",
+  "next.i2p.nameAdd": "已新增",
+  "next.i2p.nameUpdate": "已更新",
+  "next.i2p.nameSame": "未變更",
+  "next.i2p.nameKeptEdited": "保留編輯",
+  "next.i2p.nameKeptRemoved": "保留移除",
+  "next.i2p.trust":
+    "我已獨立驗證此檔案。取代所有來源和簽署者，並更新列出的名稱。",
+  "next.i2p.invalid": "請選擇不超過 1 MiB 的有效 UTF-8 JSON 清單。",
+  "next.i2p.revoke": "移除所有來源和簽署者",
+  "next.i2p.routers": "已知路由器",
+  "next.i2p.sockets": "已儲存的通訊端上限",
+  "next.i2p.addresses": "I2P 位址",
+  "next.i2p.reachability": "可達性",
+  "next.i2p.published": "已發佈",
+  "next.i2p.firewalled": "防火牆後方",
+  "next.i2p.endpoint": "公用 IP 和連接埠",
+  "next.i2p.rebind": "重新繫結至目前路由",
+  "next.i2p.relay": "中繼",
+  "next.i2p.drain": "關閉寬限期",
+  "next.i2p.clearRouters": "清除已知路由器",
+  "next.i2p.clearHistory": "清除路由器歷程記錄",
+  "next.i2p.resetIdentity": "重設身分和連接埠",
   "next.proxies.i2pTunnels": "I2P 通道",
   "next.proxies.i2pInboundQuantity": "入站通道數",
   "next.proxies.i2pOutboundQuantity": "出站通道數",
@@ -2123,7 +2178,32 @@ export const nextZhTw: LocaleDictionary = {
     "只有 Torrent 路由可以使用 I2P 代理伺服器。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
-  "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此 Weaver 沒有內建的 I2P 路由器。",
+  "next.i2p.conflict.changeInProgress":
+    "另一項 I2P 路由器變更仍在套用中。請在完成後重試。",
+  "next.i2p.conflict.stopping":
+    "I2P 路由器正在關閉。請在 Weaver 重新啟動後重試。",
+  "next.i2p.route.noPath": "沒有已儲存的路由以已啟用的內建 I2P 代理結尾。",
+  "next.i2p.route.pathsDiffer": "所有使用內建 I2P 的代理必須經由同一路徑到達。",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "尋找公開端點需要在已啟用的出口上使用直接路徑。",
+  "next.i2p.route.listenPortDiffers":
+    "在直接路徑上，監聽連接埠必須是公開端點的連接埠。",
+  "next.i2p.route.endpointNotPublic":
+    "公開端點必須是使用非特權連接埠的公開位址。",
+  "next.i2p.route.pathDisabled":
+    "內建 I2P 路徑的出口或其上的代理已關閉或已刪除。",
+  "next.i2p.route.exitUnfit": "內建 I2P 路徑的最後一個代理無法承載公開端點。",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P 路由器的 DNS 設定檔無法找到代理的位址。",
+  "next.i2p.route.endpointMissing": "發布的中繼需要公開端點。",
+  "next.i2p.route.endpointStale": "公開端點是為另一條路徑儲存的。",
+  "next.i2p.route.familyDiffers": "公開端點的位址族與中繼的不同。",
+  "next.i2p.route.firewalled": "位於防火牆後的路由器無法發布中繼。",
+  "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此路由無法使用內建 I2P 路由器。",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "所有使用內建 I2P 的代理伺服器必須使用相同的出口、代理鏈和啟動 DNS 設定檔。",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "接受 HTTPS 來源前，請為 I2P 路由器選擇 DNS 設定檔。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 代理伺服器不接受認證資訊。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2200,6 +2280,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "只有 Torrent 路由可以執行 Torrent 測試。",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrent 已關閉。",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "速度測試連線到明網，而此路由只通往 I2P。",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "請至少保留一個分支在線上。",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED": "{{name}} 已用完下載配額。",
   "next.refusal.SPEED_TEST_LEASE_REFUSED":
@@ -2671,6 +2753,36 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "已停用",
   "next.torrent.tracker.TRACKER_ERROR": "Tracker 錯誤",
   "next.torrent.tracker.UNREACHABLE": "無法連線",
+  "next.torrent.tracker.UNSUPPORTED": "不支援",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "無法透過 I2P 連線至 Tracker",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Tracker 的 I2P 租約集無法使用",
+  "next.torrent.trackerI2pCause.noTunnels": "沒有 I2P 通道",
+  "next.torrent.trackerI2pCause.nameUnknown": "未知的 I2P 名稱",
+  "next.torrent.trackerI2pCause.nameInvalid": "不是 I2P 名稱",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P 工作階段正在啟動",
+  "next.torrent.trackerI2pCause.noSession": "沒有 I2P 工作階段",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P 路由器未執行",
+  "next.torrent.trackerI2pCause.routerFailed": "I2P 路由器啟動失敗",
+  "next.torrent.trackerI2pCause.routerNeedsSources": "I2P 路由器沒有引導來源",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P 路由器的引導來源無效",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed": "I2P 路由器引導失敗",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "無法讀取 I2P 路由器身分",
+  "next.torrent.trackerI2pCause.routerNoTransport": "I2P 路由器沒有傳輸方式",
+  "next.torrent.trackerI2pCause.routerStorage": "I2P 路由器儲存空間無法使用",
+  "next.torrent.trackerI2pCause.routerFull": "I2P 路由器已達上限",
+  "next.torrent.trackerI2pCause.namesFull": "I2P 名稱表已滿",
+  "next.torrent.trackerI2pCause.portInUse": "I2P 資料包連接埠已被占用",
+  "next.torrent.trackerI2pCause.sessionSettings": "I2P 工作階段設定未被接受",
+  "next.torrent.trackerI2pCause.randomUnavailable": "隨機來源失敗",
+  "next.torrent.trackerI2pCause.udpUnsupported": "此 I2P 路由不支援 UDP",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "I2P 不支援 HTTPS",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P 資料包過大",
+  "next.torrent.trackerI2pCause.samUnreachable": "無法連線至 SAM 橋接器",
+  "next.torrent.trackerI2pCause.samError": "SAM 橋接器錯誤",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "手動新增",
   "next.torrent.addTrackers": "新增 Tracker",
@@ -2970,8 +3082,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_CREATING": "I2P 路由器仍在建立工作階段的通道。",
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P 路由器的 SAM 橋接拒絕或結束了工作階段。",
-  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "此 Weaver 沒有內建的 I2P 路由器。",
+  "next.proxyFault.I2P_BUILTIN_UNAVAILABLE": "此路由無法使用內建 I2P 路由器。",
   "next.proxyFault.PROXY_UNAVAILABLE": "代理伺服器已停用或無法設定。",
   "next.proxyFault.STREAM_FAILED": "經由代理伺服器的連線在開啟後失敗。",
   "next.proxyFault.TEST_NEEDS_DNS":
@@ -3262,6 +3373,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "請選擇 1 到 {{max}} 台不同的伺服器。",
   "next.posting.refusal.POSTING_DISABLED": "發文已關閉。請在「設定」中開啟。",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P 上的 UDP Tracker 需要此種子做種的路由使用內建 I2P 路由器。",
 
   // Posting
   "next.nav.upload": "上傳",
@@ -3316,6 +3429,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "分塊大小",
   "next.posting.torrent.pieces": "分塊",
   "next.posting.torrent.private": "私人",
+  "next.posting.torrent.i2p": "I2P 種子",
   "next.posting.torrent.trackers": "Tracker",
   "next.posting.torrent.webSeeds": "網頁種子",
   "next.posting.torrent.notUrl": "第 {{lines}} 行不是 URL，例如 {{example}}",

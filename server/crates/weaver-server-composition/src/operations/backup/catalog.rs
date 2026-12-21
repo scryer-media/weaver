@@ -59,6 +59,18 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // The DNS presets the routes name, restored with them.
     table!("dns_server_lists", Export, RequireEmpty),
     table!("dns_profiles", Export, RequireEmpty),
+    table!("i2p_router_settings", Export, Replace),
+    table!("i2p_bootstrap_source", Export, Replace),
+    table!("i2p_bootstrap_file", Export, Replace),
+    table!("i2p_bootstrap_signer", Export, Replace),
+    table!("i2p_name", Export, Replace),
+    // A logical restore may run alongside its source. Never clone the
+    // source router's keys, published endpoint or private peer history.
+    table!("i2p_router", ResetOnRestore, RequireEmpty),
+    table!("i2p_router_info", Rebuild, Replace),
+    table!("i2p_router_history", ResetOnRestore, Replace),
+    // DHT nodes a route learned, sealed with the source's instance key.
+    table!("i2p_dht_node", ResetOnRestore, Replace),
     table!("server_download_usage", Export, RequireZeroUsage),
     table!("server_tls_diagnostics", Export, Replace),
     // Data used per day is history a person keeps across a move.

@@ -6,6 +6,8 @@ use super::{
     tracker_tiers,
 };
 use crate::jobs::JobId;
+use crate::persistence::sql_runtime::Commit;
+use crate::torrents::metrics::FetchOutcome;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{NamedBy, PeerInfo, TorrentTracker, TrackerEntry};
@@ -17,11 +19,15 @@ use weaver_server_torrent_store::torrents::metainfo::{
     WouldNotHold, same_web_seed_url, try_web_seeds_edited, url_list, web_seed_without_secrets,
 };
 use weaver_server_torrent_store::torrents::model::{
-    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+    MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed, TrackerEdit,
 };
 use weaver_torrent::core::torrent_metainfo::{MAX_TORRENT_FILE_BYTES, MAX_TORRENT_TOKENS};
 use weaver_torrent::tracker::redacted_tracker_url;
 use weaver_torrent::{WebSeed, WebSeedKind};
+
+type TrackerWrite = tokio::sync::OwnedMutexGuard<std::collections::BTreeMap<JobId, super::Live>>;
+const UNKNOWN_TRACKERS: &str =
+    "The I2P tracker change could not be confirmed. Restore database access and restart Weaver.";
 
 // How a web seed edit of a stored metainfo came out.
 enum Edited {
@@ -47,8 +53,9 @@ pub struct PeerSources {
 pub const WEB_SEED_SCHEMES: [&str; 3] = ["http", "https", "ftp"];
 
 /// A web seed URL the operator names, read as qBittorrent's
-/// `validateWebSeedUrl` reads it: percent-decoded, then parsed strictly,
-/// its scheme one of `WEB_SEED_SCHEMES`. The URL as parsed, or the refusal,
+/// `validateWebSeedUrl` reads it: percent-decoded, then parsed strictly as
+/// `tracker_url` parses it, its scheme one of `WEB_SEED_SCHEMES`. The URL
+/// as parsed, or the refusal,
 /// in qBittorrent's words; the refusal names the URL without its user
 /// name, password, query and fragment.
 pub fn web_seed_url(url: &str) -> Result<String, String> {
@@ -56,7 +63,9 @@ pub fn web_seed_url(url: &str) -> Result<String, String> {
     let strict = !decoded
         .chars()
         .any(|ch| ch.is_whitespace() || ch.is_control() || "<>\"{}|\\^`".contains(ch));
-    let parsed = weaver_torrent::Url::parse(&decoded).ok().filter(|_| strict);
+    let parsed = weaver_torrent::tracker_url(&decoded)
+        .ok()
+        .filter(|_| strict);
     let Some(parsed) = parsed else {
         let shown = web_seed_without_secrets(&decoded).unwrap_or_else(|| {
             decoded
@@ -112,7 +121,7 @@ fn tracker_urls(trackers: &[TrackerEntry]) -> Result<(), ActionError> {
         .map(|tracker| tracker.url.trim())
         .filter(|url| !url.is_empty())
         .try_for_each(|url| {
-            weaver_torrent::Url::parse(url).map(drop).map_err(|error| {
+            weaver_torrent::tracker_url(url).map(drop).map_err(|error| {
                 ActionError::Invalid(format!("tracker {}: {error}", redacted_tracker_url(url)))
             })
         })
@@ -216,7 +225,7 @@ fn refused(error: weaver_torrent::TooManyBans) -> ActionError {
 fn edited(
     torrent: &super::Live,
     edit: impl FnOnce(Vec<TrackerEntry>) -> Result<Vec<TrackerEntry>, ActionError>,
-) -> Result<Vec<TrackerEntry>, ActionError> {
+) -> Result<TrackerEdit, ActionError> {
     if let Some(why) = &torrent.sealed {
         return Err(ActionError::Invalid(format!(
             "the torrent's trackers are not changed while it is held: {why}"
@@ -225,7 +234,18 @@ fn edited(
     let listed = &torrent.trackers;
     let trackers = edit(listed.to_vec())?;
     tracker_urls(&trackers)?;
-    Ok(named_as_listed(listed, tidy_trackers(trackers)))
+    // An earlier session could have marked the torrent before the mark
+    // reached its row. Preserve it even if this edit removes that tracker.
+    let was_i2p = torrent.record.i2p
+        || torrent.attached.as_ref().map_or_else(
+            || super::on_i2p(listed),
+            |attached| attached.handle.is_i2p(),
+        );
+    Ok(TrackerEdit::new(
+        torrent.record.job_id,
+        named_as_listed(listed, tidy_trackers(trackers)),
+        was_i2p,
+    ))
 }
 
 // The web seeds a magnet holds until its metainfo, with `removed` taken
@@ -269,10 +289,14 @@ fn pending_edited(
     Ok((next != pending).then_some(next))
 }
 
-// `trackers` without those whose URL is one of `urls`, trimmed.
+// `trackers` without those whose URL is one of `urls`, trimmed: the same
+// URL once each is read as `tracker_url` reads it, or the same text when
+// one does not parse.
 pub fn without_urls(mut trackers: Vec<TrackerEntry>, urls: &[String]) -> Vec<TrackerEntry> {
-    let gone: HashSet<&str> = urls.iter().map(|url| url.trim()).collect();
-    trackers.retain(|tracker| !gone.contains(tracker.url.as_str()));
+    let read =
+        |url: &str| weaver_torrent::tracker_url(url).map_or_else(|_| url.to_owned(), String::from);
+    let gone: HashSet<String> = urls.iter().map(|url| read(url.trim())).collect();
+    trackers.retain(|tracker| !gone.contains(&read(&tracker.url)));
     trackers
 }
 
@@ -719,6 +743,68 @@ impl TorrentService {
             .await
     }
 
+    // Use gates only as wait points. An add taking metadata is not abortable.
+    // Wait for its own task, with no gate, admission or live lock held.
+    async fn live_for_trackers(
+        &self,
+        ids: &[JobId],
+    ) -> (TrackerWrite, tokio::sync::OwnedMutexGuard<()>) {
+        let mut reserved = None;
+        loop {
+            let live = if reserved.is_some() {
+                let live = Arc::clone(&self.inner.live).lock_owned().await;
+                if ids
+                    .iter()
+                    .filter_map(|id| live.get(id))
+                    .any(|torrent| torrent.unlocked.before_an_edit().is_some())
+                {
+                    reserved = None;
+                    continue;
+                }
+                live
+            } else {
+                self.live_for_edit(ids).await
+            };
+            let mut adding = Vec::new();
+            let mut joining = Vec::new();
+            for torrent in ids.iter().filter_map(|id| live.get(id)) {
+                if let Some(done) = &torrent.adding_done
+                    && done.has_changed().is_ok()
+                {
+                    adding.push(done.clone());
+                } else if torrent.attached.is_none() && torrent.gate.try_lock().is_err() {
+                    joining.push(Arc::clone(&torrent.gate));
+                }
+            }
+            if adding.is_empty() && joining.is_empty() {
+                if let Some(admission) =
+                    reserved.or_else(|| Arc::clone(&self.inner.tracker_write).try_lock_owned().ok())
+                {
+                    return (live, admission);
+                }
+                drop(live);
+                reserved = Some(Arc::clone(&self.inner.tracker_write).lock_owned().await);
+                continue;
+            }
+            reserved = None;
+            drop(live);
+            #[cfg(any(test, feature = "test-support"))]
+            if !adding.is_empty() {
+                let seams = &self.inner.holds.seams;
+                seams
+                    .edit_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                seams.edit_waited.notify_waiters();
+            }
+            for mut done in adding {
+                let _ = done.changed().await;
+            }
+            for gate in joining {
+                drop(gate.lock().await);
+            }
+        }
+    }
+
     // Write the trackers `edit` makes of the torrent's list and hand them
     // to its session. A tracker the list already held keeps who named it;
     // the operator names any other. The rule they match is picked again; no
@@ -729,28 +815,16 @@ impl TorrentService {
         edit: impl FnOnce(Vec<TrackerEntry>) -> Result<Vec<TrackerEntry>, ActionError>,
     ) -> Result<(), ActionError> {
         self.ensure(&[job_id]).await;
-        {
-            let mut live = self.live_for_edit(&[job_id]).await;
-            let torrent = live.get_mut(&job_id).ok_or(ActionError::NotFound(job_id))?;
-            let trackers = edited(torrent, edit)?;
-            // The write runs off the runtime; the list stays held, so no
-            // other change of this torrent lands between it and its own.
-            let db = self.inner.db.clone();
-            let written = trackers.clone();
-            let stored =
-                tokio::task::spawn_blocking(move || db.set_torrent_trackers(job_id, &written))
-                    .await
-                    .map_err(|error| ActionError::State(error.to_string()))?
-                    .map_err(|error| ActionError::State(state_error(error)))?;
-            if !stored {
-                return Err(ActionError::NotFound(job_id));
-            }
-            if self.take_trackers(torrent, trackers) {
-                self.mark_i2p(&mut live, vec![job_id]).await;
-            }
+        let (live, admission) = self.live_for_trackers(&[job_id]).await;
+        let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        let edit = edited(torrent, edit)?;
+        let stored = self
+            .commit_trackers(live, admission, vec![edit])
+            .await
+            .map_err(ActionError::State)?;
+        if !stored.contains(&job_id) {
+            return Err(ActionError::NotFound(job_id));
         }
-        self.apply_queue().await;
-        self.publish().await;
         Ok(())
     }
 
@@ -803,7 +877,7 @@ impl TorrentService {
         self.ensure(job_ids).await;
         let mut outcome = super::batch::Outcome::new();
         {
-            let mut live = self.live_for_edit(job_ids).await;
+            let (live, admission) = self.live_for_trackers(job_ids).await;
             let mut seen = HashSet::with_capacity(job_ids.len());
             let mut edits = Vec::with_capacity(job_ids.len());
             for &job_id in job_ids {
@@ -815,7 +889,7 @@ impl TorrentService {
                     continue;
                 };
                 match edited(torrent, &edit) {
-                    Ok(trackers) => edits.push((job_id, trackers)),
+                    Ok(edit) => edits.push(edit),
                     Err(error) => {
                         outcome.insert(job_id, Err(error));
                         break;
@@ -825,94 +899,149 @@ impl TorrentService {
             if edits.is_empty() {
                 return outcome;
             }
-            // Off the runtime, as one torrent's edit writes.
-            let db = self.inner.db.clone();
-            let written = edits.clone();
-            let stored =
-                match tokio::task::spawn_blocking(move || db.set_torrents_trackers(&written))
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| result.map_err(state_error))
-                {
-                    Ok(stored) => stored,
-                    Err(error) => {
-                        for (job_id, _) in edits {
-                            outcome.insert(job_id, Err(ActionError::State(error.clone())));
-                        }
-                        return outcome;
-                    }
+            let ids: Vec<_> = edits.iter().map(|edit| edit.job_id).collect();
+            let stored = self.commit_trackers(live, admission, edits).await;
+            for id in ids {
+                let result = match &stored {
+                    Ok(stored) if stored.contains(&id) => Ok(()),
+                    Ok(_) => Err(ActionError::NotFound(id)),
+                    Err(error) => Err(ActionError::State(error.clone())),
                 };
-            let mut marked = Vec::new();
-            for (job_id, trackers) in edits {
-                match live.get_mut(&job_id) {
-                    Some(torrent) if stored.contains(&job_id) => {
-                        if self.take_trackers(torrent, trackers) {
-                            marked.push(job_id);
-                        }
-                        outcome.insert(job_id, Ok(()));
-                    }
-                    _ => {
-                        outcome.insert(job_id, Err(ActionError::NotFound(job_id)));
-                    }
-                }
+                outcome.insert(id, result);
             }
-            self.mark_i2p(&mut live, marked).await;
-        }
-        if outcome.values().any(Result::is_ok) {
-            self.apply_queue().await;
-            self.publish().await;
         }
         outcome
     }
 
-    // The torrent lists `trackers`, as written: the rule they match is
-    // picked again, and its session announces to them. Whether that put it
-    // on I2P where its row does not say so yet: its session's mark, or, with
-    // none, the same test of its trackers.
-    fn take_trackers(&self, torrent: &mut super::Live, trackers: Vec<TrackerEntry>) -> bool {
-        torrent.rule_id = self.rule_id(&trackers);
-        let on_i2p = match &torrent.attached {
-            Some(attached) => {
-                attached.handle.replace_trackers(tracker_tiers(&trackers));
-                attached.handle.is_i2p()
-            }
-            None => super::on_i2p(&trackers),
-        };
-        torrent.trackers = in_table_order(trackers);
-        on_i2p && !torrent.record.i2p
-    }
-
-    // Save that `job_ids` are on I2P, in one write off the runtime, with
-    // their list still held; none, no write. Their rows keep it from here,
-    // so a restart puts them back on I2P after the tracker that put them
-    // there is gone. A write that fails leaves the mark unsaved, for the
-    // next edit to save.
-    async fn mark_i2p(
+    // The request owns admission and validation. Only then does one task
+    // own the write and live handoff, even if the request goes away.
+    async fn commit_trackers(
         &self,
-        live: &mut std::collections::BTreeMap<JobId, super::Live>,
-        job_ids: Vec<JobId>,
-    ) {
-        if job_ids.is_empty() {
-            return;
+        mut live: TrackerWrite,
+        admission: tokio::sync::OwnedMutexGuard<()>,
+        edits: Vec<TrackerEdit>,
+    ) -> Result<HashSet<JobId>, String> {
+        if self
+            .inner
+            .stopping
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err("the torrent service is stopping".to_owned());
         }
-        let db = self.inner.db.clone();
-        let marked = job_ids.clone();
-        let written = tokio::task::spawn_blocking(move || db.mark_torrents_i2p(&marked))
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result.map_err(state_error));
-        match written {
-            Ok(()) => {
-                for job_id in job_ids {
-                    if let Some(torrent) = live.get_mut(&job_id) {
-                        torrent.record.i2p = true;
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _admission = admission;
+            #[cfg(any(test, feature = "test-support"))]
+            let seams = service.inner.holds.seams.clone();
+            let (edits, outcome) = service
+                .db(move |db| {
+                    let outcome = db.set_torrents_trackers(edits.clone())?;
+                    #[cfg(any(test, feature = "test-support"))]
+                    let outcome = if seams
+                        .tracker_ack_lost
+                        .swap(false, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        Commit::Unknown(
+                            outcome.confirmed()?,
+                            crate::StateError::Database("lost acknowledgement".into()),
+                        )
+                    } else {
+                        outcome
+                    };
+                    // The live lock excludes other edits and session marks.
+                    // The metadata step has also released its claim. Only a
+                    // bit this transaction itself changed proves its outcome.
+                    let outcome = match outcome {
+                        Commit::Confirmed(batch) => Commit::Confirmed(batch.written),
+                        Commit::Unknown(batch, error) => match batch
+                            .changed
+                            .and_then(|id| db.tracker_mark_after_commit(id).ok().flatten())
+                        {
+                            Some(true) => Commit::Confirmed(batch.written),
+                            Some(false) => return Err(error),
+                            None => Commit::Unknown(batch.written, error),
+                        },
+                    };
+                    Ok((edits, outcome))
+                })
+                .await?;
+            let written = match outcome {
+                Commit::Confirmed(written) => written,
+                Commit::Unknown(attempted, error) => {
+                    let mut held = false;
+                    for edit in &edits {
+                        if edit.i2p
+                            && attempted.contains(&edit.job_id)
+                            && let Some(torrent) = live.get_mut(&edit.job_id)
+                        {
+                            service.hold_unknown_trackers(torrent).await;
+                            held = true;
+                        }
                     }
+                    drop(live);
+                    if held {
+                        service.publish().await;
+                        return Err(crate::StateError::Database(UNKNOWN_TRACKERS.into()));
+                    }
+                    return Err(error);
+                }
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            service.inner.holds.tracker_commit.wait().await;
+            let mut moved = Vec::new();
+            for edit in edits {
+                let id = edit.job_id;
+                if written.contains(&id)
+                    && let Some(torrent) = live.get_mut(&id)
+                    && service.take_trackers(torrent, edit).await
+                {
+                    moved.push(id);
                 }
             }
-            Err(error) => {
-                tracing::warn!(error = %error, "a torrent's I2P mark was not saved");
+            drop(live);
+            for id in moved {
+                service.spawn_attach(id).await;
             }
+            if !written.is_empty() {
+                service.apply_queue().await;
+                service.publish().await;
+            }
+            Ok::<_, crate::StateError>(written)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(state_error)
+    }
+
+    // Never use either set of trackers until their stored authority is
+    // known. As with an unreadable tracker list, a restart loads it afresh.
+    async fn hold_unknown_trackers(&self, torrent: &mut super::Live) {
+        if let Some(super::intake::Resolving::Fetching(fetch)) = torrent.resolving.take() {
+            fetch.abort();
+            self.inner.counters.fetch(FetchOutcome::Cancelled);
         }
+        torrent.fetching = None;
+        torrent.sealed = Some(UNKNOWN_TRACKERS.into());
+        torrent.restore_held = Some(UNKNOWN_TRACKERS.into());
+        self.leave_for_tracker_edit(torrent, false).await;
+    }
+
+    // The row and its tracker list have committed together.
+    async fn take_trackers(&self, torrent: &mut super::Live, edit: TrackerEdit) -> bool {
+        let rule = self.rule_id(&edit.trackers);
+        if (edit.i2p && !torrent.record.i2p) || rule != torrent.rule_id {
+            self.restart_fetch(torrent);
+        }
+        torrent.record.i2p |= edit.i2p;
+        torrent.rule_id = rule;
+        let moved = self.refresh_attached_trackers(torrent).await;
+        if let Some(attached) = &torrent.attached {
+            attached
+                .handle
+                .replace_trackers(tracker_tiers(&edit.trackers));
+        }
+        torrent.trackers = in_table_order(edit.trackers);
+        moved
     }
 
     /// Announce to every tracker now, past the floor each set (libtorrent
@@ -944,7 +1073,7 @@ impl TorrentService {
                 redacted_tracker_url(url)
             )));
         }
-        let url = weaver_torrent::Url::parse(url).map_err(|error| {
+        let url = weaver_torrent::tracker_url(url).map_err(|error| {
             ActionError::Invalid(format!("tracker {}: {error}", redacted_tracker_url(url)))
         })?;
         if let Some(handle) = handle {
@@ -978,7 +1107,7 @@ impl TorrentService {
                     )));
                     break;
                 }
-                match weaver_torrent::Url::parse(url) {
+                match weaver_torrent::tracker_url(url) {
                     Ok(url) => parsed.push(url),
                     Err(error) => {
                         refused = Err(ActionError::Invalid(format!(

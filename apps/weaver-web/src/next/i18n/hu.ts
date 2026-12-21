@@ -1272,6 +1272,63 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Külső",
   "next.proxies.i2pModeBuiltIn": "Beépített",
+  "next.i2p.shared": "Közös I2P-útválasztó",
+  "next.i2p.list": "I2P-indítólista",
+  "next.i2p.outboundOnly": "Csak kimenő",
+  "next.i2p.issue.unknownSource": "A forrás már nem elfogadott",
+  "next.i2p.issue.routeDown": "Az útvonal nem érhető el",
+  "next.i2p.issue.name": "A névfeloldás sikertelen",
+  "next.i2p.issue.noSuchName": "A név nem létezik",
+  "next.i2p.issue.noAddress": "A névhez nincs cím",
+  "next.i2p.issue.lookupTimedOut": "A névfeloldás időtúllépés miatt megszakadt",
+  "next.i2p.issue.notValidated": "A név DNSSEC-ellenőrzése sikertelen",
+  "next.i2p.issue.addressRefused": "Cím elutasítva",
+  "next.i2p.issue.addressFamily": "Nincs cím engedélyezett IP-családban",
+  "next.i2p.issue.connect": "Nem sikerült csatlakozni",
+  "next.i2p.issue.certificate": "TLS-tanúsítvány elutasítva",
+  "next.i2p.issue.status": "Váratlan HTTP-állapot",
+  "next.i2p.issue.redirected": "Átirányítás elutasítva",
+  "next.i2p.issue.tooLarge": "A fájl meghaladja az 512 KiB-ot",
+  "next.i2p.issue.read": "A fájl nem olvasható",
+  "next.i2p.issue.expired": "Az SU3-fájl lejárt",
+  "next.i2p.issue.stale": "Az útválasztó-rekordok elavultak",
+  "next.i2p.issue.wrongSigner": "Az SU3 aláírója nem megbízható",
+  "next.i2p.issue.invalidEnvelope": "Érvénytelen SU3-fájl vagy aláírás",
+  "next.i2p.issue.invalidArchive": "Érvénytelen reseed-archívum",
+  "next.i2p.issue.limit": "Az archívum túllépi a méret- vagy rekordkorlátot",
+  "next.i2p.issue.empty": "Nincs használható routerrekord",
+  "next.i2p.issue.duplicate": "Nincs új routerrekord",
+  "next.i2p.proposedList": "Beépített kezdőlista használata",
+  "next.i2p.editSources":
+    "HTTPS-források szerkesztése vagy helyi SU3-fájl használata",
+  "next.i2p.httpsLines": "HTTPS-források, soronként egy URL",
+  "next.i2p.dnsHelp":
+    "Importálás előtt mentse ugyanazt az egyéni DNS-profilt a proxyhoz és az útválasztóhoz.",
+  "next.i2p.signers": "Megbízható aláírók",
+  "next.i2p.names": "Helyi I2P-nevek",
+  "next.i2p.nameAdd": "Hozzáadva",
+  "next.i2p.nameUpdate": "Frissítve",
+  "next.i2p.nameSame": "Változatlan",
+  "next.i2p.nameKeptEdited": "Szerkesztés megtartva",
+  "next.i2p.nameKeptRemoved": "Eltávolítás megtartva",
+  "next.i2p.trust":
+    "A fájlt függetlenül ellenőriztem. Az összes forrás és aláíró cseréje és a felsorolt nevek frissítése.",
+  "next.i2p.invalid":
+    "Válasszon érvényes UTF-8 JSON-listát legfeljebb 1 MiB méretben.",
+  "next.i2p.revoke": "Összes forrás és aláíró törlése",
+  "next.i2p.routers": "Ismert útválasztók",
+  "next.i2p.sockets": "Mentett foglalatkorlát",
+  "next.i2p.addresses": "I2P-címek",
+  "next.i2p.reachability": "Elérhetőség",
+  "next.i2p.published": "Közzétett",
+  "next.i2p.firewalled": "Tűzfal mögött",
+  "next.i2p.endpoint": "Nyilvános IP és port",
+  "next.i2p.rebind": "Újbóli kötés az aktuális útvonalhoz",
+  "next.i2p.relay": "Továbbítás",
+  "next.i2p.drain": "Leállítási türelmi idő",
+  "next.i2p.clearRouters": "Ismert útválasztók törlése",
+  "next.i2p.clearHistory": "Útválasztó előzményeinek törlése",
+  "next.i2p.resetIdentity": "Azonosító és port alaphelyzetbe állítása",
   "next.proxies.i2pTunnels": "I2P-alagutak",
   "next.proxies.i2pInboundQuantity": "Bejövő alagutak",
   "next.proxies.i2pOutboundQuantity": "Kimenő alagutak",
@@ -2281,8 +2338,40 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
+  "next.i2p.conflict.changeInProgress":
+    "Az I2P-útválasztó egy másik módosítása még folyamatban van. Próbálja újra, ha befejeződött.",
+  "next.i2p.conflict.stopping":
+    "Az I2P-útválasztó leáll. Próbálja újra a Weaver újraindítása után.",
+  "next.i2p.route.noPath":
+    "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",
+  "next.i2p.route.pathsDiffer":
+    "Minden beépített I2P-t használó proxyt ugyanazon az úton kell elérni.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "A nyilvános végpont megtalálásához közvetlen út kell egy engedélyezett kimeneten.",
+  "next.i2p.route.listenPortDiffers":
+    "Közvetlen úton a figyelő portnak a nyilvános végpont portjának kell lennie.",
+  "next.i2p.route.endpointNotPublic":
+    "A nyilvános végpontnak nyilvános címnek kell lennie, nem privilegizált porttal.",
+  "next.i2p.route.pathDisabled":
+    "A beépített I2P út kimenete vagy egy rajta lévő proxy ki van kapcsolva vagy törölve lett.",
+  "next.i2p.route.exitUnfit":
+    "A beépített I2P út utolsó proxyja nem tudja hordozni a nyilvános végpontot.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Az I2P-útválasztó DNS-profilja nem találja a proxyk címét.",
+  "next.i2p.route.endpointMissing":
+    "A közzétett továbbítóhoz nyilvános végpont kell.",
+  "next.i2p.route.endpointStale":
+    "A nyilvános végpontot egy másik úthoz mentették.",
+  "next.i2p.route.familyDiffers":
+    "A nyilvános végpont címcsaládja nem a továbbítóé.",
+  "next.i2p.route.firewalled":
+    "Tűzfal mögötti útválasztó nem tehet közzé továbbítót.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Ebben a Weaverben nincs beépített I2P-router.",
+    "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Minden beépített I2P-t használó proxynak ugyanazt a kimenetet, proxyláncot és indítási DNS-profilt kell használnia.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS-források elfogadása előtt válasszon DNS-profilt az I2P-útválasztóhoz.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Az I2P-proxy nem fogad hitelesítő adatokat.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2367,6 +2456,8 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrentteszt csak torrentútvonalon futtatható.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "A torrentek ki vannak kapcsolva.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "A sebességtesztek a clearnetre mennek, ez az útvonal csak az I2P-t éri el.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Legalább egy ág maradjon működésben.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2875,6 +2966,45 @@ export const nextHu: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Letiltva",
   "next.torrent.tracker.TRACKER_ERROR": "Trackerhiba",
   "next.torrent.tracker.UNREACHABLE": "Nem elérhető",
+  "next.torrent.tracker.UNSUPPORTED": "Nem támogatott",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "A tracker nem érhető el I2P-n",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "A tracker I2P lease setje nem használható",
+  "next.torrent.trackerI2pCause.noTunnels": "Nincs I2P-alagút",
+  "next.torrent.trackerI2pCause.nameUnknown": "Ismeretlen I2P-név",
+  "next.torrent.trackerI2pCause.nameInvalid": "Nem I2P-név",
+  "next.torrent.trackerI2pCause.sessionStarting": "Az I2P-munkamenet indul",
+  "next.torrent.trackerI2pCause.noSession": "Nincs I2P-munkamenet",
+  "next.torrent.trackerI2pCause.routerStopped": "Az I2P-útválasztó nem fut",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Az I2P-útválasztó nem tudott elindulni",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Az I2P-útválasztónak nincsenek indítóforrásai",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Az I2P-útválasztó indítóforrásai érvénytelenek",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Az I2P-útválasztó indítása sikertelen",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Az I2P-útválasztó identitása nem olvasható",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Az I2P-útválasztónak nincs átvitele",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Az I2P-útválasztó tárolója nem érhető el",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Az I2P-útválasztó a kapacitása határán",
+  "next.torrent.trackerI2pCause.namesFull": "Az I2P-névtábla megtelt",
+  "next.torrent.trackerI2pCause.portInUse": "Az I2P-datagramport foglalt",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Az I2P-munkamenet beállításai nem elfogadottak",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "A véletlenforrás hibát adott",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP nem támogatott ezen az I2P-útvonalon",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS nem támogatott I2P-n",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Túl nagy I2P-datagram",
+  "next.torrent.trackerI2pCause.samUnreachable": "A SAM-híd nem érhető el",
+  "next.torrent.trackerI2pCause.samError": "SAM-híd hiba",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Hozzáadott",
   "next.torrent.addTrackers": "Trackerek hozzáadása",
@@ -3199,7 +3329,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Az I2P-router SAM-hídja elutasította vagy lezárta a munkamenetet.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Ebben a Weaverben nincs beépített I2P-router.",
+    "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "A proxy le van tiltva, vagy nem sikerült beállítani.",
   "next.proxyFault.STREAM_FAILED":
@@ -3515,6 +3645,8 @@ export const nextHu: LocaleDictionary = {
     "Válasszon 1 és {{max}} közötti számú különböző szervert.",
   "next.posting.refusal.POSTING_DISABLED":
     "A posztolás ki van kapcsolva. Kapcsolja be a Beállításokban.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Az I2P-n lévő UDP-trackerekhez a beépített I2P-útválasztó kell azon az útvonalon, amelyen ez a torrent seedel.",
 
   // Posting
   "next.nav.upload": "Feltöltések",
@@ -3570,6 +3702,7 @@ export const nextHu: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Szeletméret",
   "next.posting.torrent.pieces": "Szeletek",
   "next.posting.torrent.private": "Privát",
+  "next.posting.torrent.i2p": "I2P-torrent",
   "next.posting.torrent.trackers": "Trackerek",
   "next.posting.torrent.webSeeds": "Webes seedek",
   "next.posting.torrent.notUrl":

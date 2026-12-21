@@ -47,6 +47,9 @@ pub(super) const PROXY: u32 = 7;
 
 #[async_trait::async_trait]
 impl Dialer for Through<'_> {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let server = DnsServer {
             address: SocketAddr::new(target.addresses[0], target.port),
@@ -67,6 +70,7 @@ impl Dialer for Through<'_> {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -194,7 +198,7 @@ struct Unreachable(&'static str);
 #[async_trait::async_trait]
 impl Carrier for Unreachable {
     async fn open(&self, _: &DnsServer) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
-        Err(TunnelError::Engine(self.0.into()))
+        Err(crate::error::saying(self.0))
     }
 }
 
@@ -298,7 +302,7 @@ async fn the_record_says_how_the_answer_was_judged() {
         _ => nodata(query),
     });
     let before = counted();
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let resolution = through_naming(&naming, &zone, "fixture.test").await;
     assert!(!resolution.cached);
     assert_eq!(resolution.trust, Some(TrustOutcome::AsSent));
@@ -319,7 +323,7 @@ async fn a_held_answer_is_recorded_as_judged_when_it_was_asked() {
             _ => nodata(query),
         }
     });
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let before = counted();
     let first = through_naming(&naming, &zone, "fixture.test").await;
     assert!(!first.cached);
@@ -338,7 +342,7 @@ async fn a_held_answer_is_recorded_as_judged_when_it_was_asked() {
 #[tokio::test(start_paused = true)]
 async fn a_held_negative_answer_is_recorded_as_judged_when_it_was_asked() {
     let zone = Zone::new(|_, _, query| respond(query, 3, &[], &[soa(900, 120)]));
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let before = counted();
     for held in [false, true] {
         let resolution = through_naming(&naming, &zone, "missing.test").await;
@@ -358,7 +362,7 @@ async fn a_caller_that_joined_a_lookup_is_recorded_as_the_lookup_was_judged() {
         1 => v4(query, 300),
         _ => nodata(query),
     });
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &zone, "fixture.test").await;
     assert_eq!(asked.trust, Some(TrustOutcome::AsSent));
     assert_eq!(counted, [TrustOutcome::AsSent]);
@@ -377,7 +381,7 @@ async fn a_lookup_that_failed_beside_a_no_address_answer_is_judged_by_nobody() {
         1 => Some(nodata(query)),
         _ => None,
     });
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &zone, "fixture.test").await;
     assert_eq!(
         asked.error.as_ref().map(|error| error.failure),
@@ -397,7 +401,7 @@ async fn a_lookup_that_failed_after_an_nxdomain_is_judged_by_nobody() {
     let zone = Scripted::new(move |asked, _, query| {
         (asked == first).then(|| respond(query, 3, &[], &[soa(900, 120)]))
     });
-    let naming = Naming::proxy_servers(vec![server(), other()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server(), other()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &zone, "missing.test").await;
     assert_eq!(
         asked.error.as_ref().map(|error| error.failure),
@@ -417,7 +421,7 @@ async fn a_caller_that_joined_a_lookup_no_server_was_reached_for_records_no_repl
     let hop = Unreachable(
         "failed to lookup address information: nodename nor servname provided, or not known",
     );
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let (asked, joined, counted) = asked_and_joined(&naming, &hop, "fixture.test").await;
     let error = asked.error.clone().expect("a failure");
     assert_eq!(error.failure, LookupFailure::NoReply, "{error:?}");
@@ -430,7 +434,7 @@ async fn a_caller_that_joined_a_lookup_no_server_was_reached_for_records_no_repl
 #[tokio::test(start_paused = true)]
 async fn a_lookup_past_the_naming_window_is_recorded_as_timed_out_and_judged_by_nobody() {
     let silent = Scripted::new(|_, _, _| None);
-    let naming = Naming::proxy_servers(vec![server()], Trust::AsSent);
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
     let before = counted();
     let resolution =
         through_naming_within(&naming, &silent, "fixture.test", Duration::from_secs(3)).await;
@@ -442,4 +446,96 @@ async fn a_lookup_past_the_naming_window_is_recorded_as_timed_out_and_judged_by_
     );
     assert_eq!(resolution.trust, None);
     assert_eq!(since(&before), []);
+}
+
+// A caller reads why a lookup found no address as a value beside its
+// error, which says what it says without one. A test dial around it
+// records the same lookup.
+#[tokio::test(start_paused = true)]
+async fn a_failed_lookup_says_why_beside_an_unchanged_error() {
+    use crate::resolution::record::Explained;
+    let zone = Zone::new(|_, _, query| respond(query, 3, &[], &[soa(900, 120)]));
+    async fn missing(naming: &Naming, zone: &Zone) -> String {
+        naming
+            .resolve(&Through(zone), PROXY, "missing.test", WINDOW)
+            .await
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+    }
+    let plain = missing(
+        &Naming::proxy_servers_own(vec![server()], Trust::AsSent),
+        &zone,
+    )
+    .await;
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
+    let outer = Arc::new(Recording::default());
+    let explained = Explained::default();
+    let said = outer.scope(explained.scope(missing(&naming, &zone))).await;
+    assert_eq!(said, plain);
+    assert_eq!(
+        explained.failure("missing.test"),
+        Some(LookupFailure::NoSuchName)
+    );
+    let recorded = outer.finish("missing.test", 80, None).unwrap();
+    assert_eq!(
+        recorded.error.map(|error| error.failure),
+        Some(LookupFailure::NoSuchName)
+    );
+    // Held, the negative answer says the same.
+    let held = Explained::default();
+    held.scope(missing(&naming, &zone)).await;
+    assert_eq!(
+        held.failure("missing.test"),
+        Some(LookupFailure::NoSuchName)
+    );
+
+    // A name that resolves has no failure.
+    let found = Zone::new(|_, qtype, query| match qtype {
+        1 => v4(query, 300),
+        _ => nodata(query),
+    });
+    let explained = Explained::default();
+    let naming = Naming::proxy_servers_own(vec![server()], Trust::AsSent);
+    explained
+        .scope(naming.resolve(&Through(&found), PROXY, "fixture.test", WINDOW))
+        .await
+        .unwrap();
+    assert_eq!(explained.failure("fixture.test"), None);
+}
+
+// A lookup its caller gave up on while it was out timed out, and the dial
+// recording around it still hears that it was asked.
+#[tokio::test]
+async fn a_lookup_given_up_while_out_timed_out() {
+    use crate::resolution::record::Explained;
+    let outer = Arc::new(Recording::default());
+    let explained = Explained::default();
+    outer
+        .scope(async {
+            let out = explained.scope(async {
+                record::asking("slow.test", || {
+                    record::Asker::servers(&[server()], Trust::AsSent)
+                });
+                std::future::pending::<()>().await
+            });
+            tokio::select! {
+                biased;
+                () = out => unreachable!("the lookup never ends"),
+                () = std::future::ready(()) => {}
+            }
+        })
+        .await;
+    assert_eq!(
+        explained.failure("slow.test"),
+        Some(LookupFailure::TimedOut)
+    );
+    assert_eq!(
+        outer
+            .finish("slow.test", 80, None)
+            .unwrap()
+            .error
+            .map(|error| error.failure),
+        Some(LookupFailure::TimedOut)
+    );
 }

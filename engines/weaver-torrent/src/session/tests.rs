@@ -906,6 +906,10 @@ impl NotingAsks {
 }
 
 impl crate::network::SocketFactory for NotingAsks {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        self.kernel.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: std::net::SocketAddr,
@@ -1584,7 +1588,8 @@ fn test_merge_tracker_tiers() {
         url("http://extra.test/announce"),
         // Already one of the torrent's own trackers: keeps its own place.
         url("http://b1.test/announce"),
-    ];
+    ]
+    .map(Tracker::operator);
 
     // The extra trackers are the operator's.
     let mut merged = own_tiers();
@@ -1904,10 +1909,12 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
     let everywhere = Discovery {
         dht: true,
         lsd: true,
+        i2p_dht: true,
     };
     let nowhere = Discovery {
         dht: false,
         lsd: false,
+        i2p_dht: false,
     };
 
     let public = add("public", false, AddTorrentOptions::default()).await;
@@ -1926,7 +1933,8 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
         no_dht.discovery(),
         Discovery {
             dht: false,
-            lsd: true
+            lsd: true,
+            i2p_dht: false,
         }
     );
     assert!(no_dht.speaks_pex());
@@ -1943,7 +1951,8 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
         no_lsd.discovery(),
         Discovery {
             dht: true,
-            lsd: false
+            lsd: false,
+            i2p_dht: true,
         }
     );
     assert!(no_lsd.speaks_pex());
@@ -1996,6 +2005,7 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
             &identity,
             tokio::sync::watch::channel(()).1,
             t.discovery(),
+            false,
         )
     };
     assert!(peers(&public).is_some());

@@ -253,7 +253,38 @@ pub(super) async fn validate_stored_network(
         .collect::<Result<HashMap<_, _>, _>>()?;
     let routes = checked_routes(&mut tx.conn(), &profiles, &pools).await?;
     super::validate_instance_budget(&routes, &profiles, &pools, super::max_wireguard_instances())?;
-    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await
+    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await?;
+    // checked_routes proved that all enabled built-in proxies agree. Keep
+    // the operator's explicit bootstrap selection in the same transaction.
+    // System cannot replace the resolver required by HTTPS sources.
+    if let super::dns_persistence::Touched::Proxies(ids) = touched
+        && let Some(proxy) = ids
+            .iter()
+            .filter_map(|id| profiles.get(id))
+            .find(|p| p.enabled && p.i2p_mode == super::I2pMode::BuiltIn)
+    {
+        if proxy.dns_profile_id == super::SYSTEM_DNS_PROFILE_ID {
+            if tx
+                .fetch_optional(
+                    "SELECT 1 FROM i2p_router_settings WHERE id = 1 AND dns_profile_id IS NOT NULL",
+                    &[],
+                )
+                .await?
+                .is_some()
+            {
+                return Err(NetworkRefusal::BuiltInRouterPathConflict.into());
+            }
+        } else {
+            let id = i64::from(proxy.dns_profile_id);
+            tx.execute(
+                "UPDATE i2p_router_settings SET dns_profile_id = {}
+                 WHERE id = 1 AND dns_profile_id IS NOT NULL AND dns_profile_id <> {}",
+                &[SqlArg::I64(id), SqlArg::I64(id)],
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 // Every stored route, each checked as its save checks it, and the WireGuard
@@ -265,7 +296,7 @@ pub(super) async fn checked_routes(
     profiles: &HashMap<u32, ProxyProfile>,
     pools: &HashMap<u32, ProxyPool>,
 ) -> Result<Vec<Route>, StateError> {
-    let egresses = conn
+    let mut egresses = conn
         .fetch_all(select_egresses!(), &[])
         .await?
         .into_iter()
@@ -292,9 +323,8 @@ pub(super) async fn checked_routes(
         }
         // Missing restored egresses remain disabled in the runtime. Validate the other
         // references against placeholders without changing their persisted identity.
-        let mut restored_egresses = egresses.clone();
         for leg in &route.legs {
-            restored_egresses
+            egresses
                 .entry(leg.egress_id)
                 .or_insert_with(|| EgressInterface {
                     id: leg.egress_id,
@@ -309,11 +339,12 @@ pub(super) async fn checked_routes(
                 });
         }
         if route.legacy_policy().is_none() {
-            route.validate_references(&restored_egresses, profiles, pools)?;
+            route.validate_references(&egresses, profiles, pools)?;
         }
         routes.push(route);
     }
     super::validate_wireguard_paths(&routes, profiles, pools)?;
+    super::validate_builtin_paths(&routes, profiles, pools)?;
     Ok(routes)
 }
 

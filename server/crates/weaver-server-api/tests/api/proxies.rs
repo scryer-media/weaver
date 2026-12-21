@@ -1836,16 +1836,10 @@ async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
 }
 
 // An I2P proxy is External unless told otherwise, and keeps its mode across
-// an update that leaves it out. Built-in, with no host or port, is refused
-// by its code. Another kind has no mode.
+// an update that leaves it out. A built-in proxy has no SAM endpoint.
 #[tokio::test]
-async fn an_i2p_proxy_is_external_and_built_in_is_refused() {
+async fn an_i2p_proxy_is_external_until_built_in_is_selected() {
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
-        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
-        let error = serde_json::to_value(&result.errors[0]).unwrap();
-        error["extensions"]["code"].as_str().unwrap().to_owned()
-    };
     let result = h
         .execute(
             r#"mutation { saveProxyProfile(input: {
@@ -1876,19 +1870,28 @@ async fn an_i2p_proxy_is_external_and_built_in_is_refused() {
         let result = h
             .execute(&format!(
                 r#"mutation {{ saveProxyProfile({id}input: {{
-        name: "own", kind: I2P, enabled: true, host: "", port: 0, i2pMode: BUILT_IN
-    }}) {{ id }} }}"#
+        name: "own {id}", kind: I2P, enabled: true, host: "", port: 0, i2pMode: BUILT_IN
+    }}) {{ id i2pMode }} }}"#
             ))
             .await;
-        assert_eq!(code(&result), "I2P_BUILTIN_UNAVAILABLE", "{id}");
+        assert_no_errors(&result);
+        assert_eq!(
+            response_data(&result)["saveProxyProfile"]["i2pMode"],
+            "BUILT_IN"
+        );
     }
     let result = h
         .execute("{ proxyProfiles { id i2pMode host port } }")
         .await;
     assert_no_errors(&result);
-    assert_eq!(
-        response_data(&result)["proxyProfiles"],
-        serde_json::json!([{ "id": i2p, "i2pMode": "EXTERNAL", "host": "127.0.0.1", "port": 7656 }])
+    let data = response_data(&result);
+    let profiles = data["proxyProfiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert!(profiles.iter().any(|p| p["id"] == i2p));
+    assert!(
+        profiles
+            .iter()
+            .all(|p| p["i2pMode"] == "BUILT_IN" && p["host"] == "" && p["port"] == 0)
     );
 
     // Another kind has no mode, and one given to it is dropped.

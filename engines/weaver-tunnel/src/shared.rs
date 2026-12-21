@@ -127,7 +127,7 @@ mod tests {
             if self.revoked.load(Ordering::Acquire)
                 || pin.as_ref().is_some_and(|pin| pin != fingerprint)
             {
-                return Err(TunnelError::Engine("persisted trust rejected".into()));
+                return Err(crate::HopFault::TrustRejected.engine());
             }
             *pin = Some(fingerprint.into());
             Ok(())

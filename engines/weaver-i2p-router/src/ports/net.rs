@@ -28,7 +28,7 @@ use super::BoxFuture;
 ///   under the one before.
 pub trait RouterNet: Send + Sync + 'static {
     /// A TCP link out.
-    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<Routed<Stream>>>;
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>>;
 
     /// Where other routers' TCP links arrive; None on a route that cannot
     /// accept.
@@ -37,12 +37,76 @@ pub trait RouterNet: Send + Sync + 'static {
     /// A UDP socket of `family`; None on a route that carries no UDP for it.
     fn udp(&self, family: Family) -> BoxFuture<'_, MayOpen<dyn Datagrams>>;
 
+    /// Set the identity's retained direct port before the first bind.
+    /// Forwarded ports are always selected by their own route provider.
+    fn retain_port(&self, _port: u16) {}
+
+    /// Pending relay discovery is operator demand even before publication.
+    fn discovering_endpoint(&self) -> bool {
+        false
+    }
+
+    /// A completed three-party peer test is evidence only. The provider
+    /// decides whether to start a new generation with this endpoint.
+    fn verified_endpoint(&self, _endpoint: SocketAddr) {}
+
     /// What the route can do now, and as it changes.
     fn capabilities(&self) -> watch::Receiver<Capabilities>;
 }
 
 /// A socket the route opened, None when it carries none of the kind.
-pub type MayOpen<T> = io::Result<Option<Routed<Box<T>>>>;
+pub type MayOpen<T> = Result<Option<Routed<Box<T>>>, RouteFault>;
+
+/// Why the route below the router opened no socket, or ended one, by
+/// cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum RouteFault {
+    /// The route is down, disabled or changed, or the random source failed.
+    #[error("the route is down")]
+    Down,
+    /// The address is not one the route dials: its family is off, or it is
+    /// not public.
+    #[error("the address is not one the route dials")]
+    Refused,
+    /// The route's socket limit for the router is reached.
+    #[error("the router's socket limit is reached")]
+    Ledger,
+    /// The route's legs or tunnel are full.
+    #[error("the route is at capacity")]
+    Capacity,
+    /// The route has no path that carries the socket now.
+    #[error("the route has no path now")]
+    NoPath,
+    /// The host's own egress could not bind or connect.
+    #[error("the route's egress failed")]
+    Egress,
+    /// A proxy or tunnel on the route could not be reached or kept.
+    #[error("a proxy on the route failed")]
+    Proxy,
+    /// A proxy or tunnel on the route refused: its configuration,
+    /// credentials or host key.
+    #[error("a proxy on the route refused")]
+    ProxyRefused,
+    /// The far end refused the connection.
+    #[error("the peer refused the connection")]
+    PeerRefused,
+    /// The far end could not be reached.
+    #[error("the peer could not be reached")]
+    PeerUnreachable,
+    /// The dial ran out of time.
+    #[error("the dial timed out")]
+    TimedOut,
+    /// The route already holds a socket of this kind for the router.
+    #[error("the route already holds this socket")]
+    InUse,
+    /// The route publishes inbound addresses on both families; the router
+    /// listens on one.
+    #[error("the route publishes more than one inbound address")]
+    Inbound,
+    /// The route bound another port or family than the one it publishes.
+    #[error("the route bound another address")]
+    Unbound,
+}
 
 /// Which state of the route something was opened or fetched under. The
 /// router drops a result whose generation is not the current one, so work
@@ -71,7 +135,7 @@ impl fmt::Debug for RouteKey {
 
 /// What a route carries. A change is published before a socket of the new
 /// generation is handed out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Capabilities {
     pub generation: Generation,
     /// None while the route is down or disabled; the families are then None
@@ -83,7 +147,35 @@ pub struct Capabilities {
     pub ipv6: Option<FamilyCaps>,
 }
 
+// Addresses and interface names are never written: `RouteKey` and
+// `FamilyCaps` print none.
+impl fmt::Debug for Capabilities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Capabilities")
+            .field("generation", &self.generation)
+            .field("route", &self.route)
+            .field("ipv4", &self.ipv4)
+            .field("ipv6", &self.ipv6)
+            .finish()
+    }
+}
+
 impl Capabilities {
+    pub(crate) fn permits(&self, generation: Generation, key: Option<RouteKey>) -> bool {
+        self.generation == generation
+            && self
+                .route
+                .is_some_and(|route| key.is_none_or(|k| k == route))
+    }
+
+    pub(crate) fn current(
+        caps: &tokio::sync::watch::Receiver<Self>,
+        generation: Generation,
+        key: Option<RouteKey>,
+    ) -> bool {
+        caps.borrow().permits(generation, key) && caps.has_changed().is_ok()
+    }
+
     pub fn family(&self, family: Family) -> Option<&FamilyCaps> {
         match family {
             Family::V4 => self.ipv4.as_ref(),
@@ -94,7 +186,7 @@ impl Capabilities {
 
 /// What a route carries for one address family. Connecting out over TCP is
 /// given.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct FamilyCaps {
     /// The largest UDP payload that fits one packet, after the route's own
     /// overhead. None: no UDP. The router decides whether it is enough.
@@ -102,6 +194,22 @@ pub struct FamilyCaps {
     /// The address and port others reach this router at, and how it is
     /// known. None: none can. The router publishes no other address.
     pub inbound: Option<(SocketAddr, AddressSource)>,
+    /// The host interface whose MTU sets `udp_payload_max`, when the route
+    /// leaves through the host's own interfaces. None on a tunnel or a
+    /// proxy, or when no interface gave evidence.
+    pub interface: Option<String>,
+}
+
+// The inbound address and the interface name are never written: only how
+// the address is known, and whether an interface gave evidence.
+impl fmt::Debug for FamilyCaps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FamilyCaps")
+            .field("udp_payload_max", &self.udp_payload_max)
+            .field("inbound", &self.inbound.map(|(_, source)| source))
+            .field("interface", &self.interface.is_some())
+            .finish()
+    }
 }
 
 /// How an inbound address is known.
@@ -142,17 +250,137 @@ impl<T: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static> ByteStream for T
 /// Where TCP links arrive. Dropping it stops listening.
 pub trait Listener: Send + Sync + 'static {
     /// The next link, and the address it came from. Dropping the future
-    /// loses no link. An error is final: the listener is done, and the
-    /// router asks for another.
-    fn accept(&self) -> BoxFuture<'_, io::Result<(Stream, SocketAddr)>>;
+    /// loses no link. On [`AcceptError::Final`] the router drops the
+    /// listener and asks for another; on [`AcceptError::Transient`] it keeps
+    /// the listener and waits before it accepts again; on
+    /// [`AcceptError::Again`] it accepts the next arrival at once. On
+    /// [`AcceptError::Route`] it keeps the listener and waits when the route
+    /// is full ([`RouteFault::Ledger`], [`RouteFault::Capacity`]) and drops
+    /// it for every other cause.
+    fn accept(&self) -> BoxFuture<'_, Result<(Stream, SocketAddr), AcceptError>>;
+}
+
+/// Why [`Listener::accept`] produced no link.
+#[derive(Debug, thiserror::Error)]
+pub enum AcceptError {
+    /// The listener is done: its route was revoked, it was closed, or its
+    /// socket failed.
+    #[error("listener closed: {0}")]
+    Final(io::Error),
+    /// The listener still works, but a socket, buffer or memory limit was
+    /// reached.
+    #[error("accept failed, listener kept: {0}")]
+    Transient(io::Error),
+    /// One arrival failed and left the backlog with the failed call; the
+    /// next one is accepted at once.
+    #[error("arrival failed: {0}")]
+    Again(io::Error),
+    /// The route below the listener refused the arrival or ended it.
+    #[error("the route ended the arrival: {0}")]
+    Route(RouteFault),
+}
+
+impl AcceptError {
+    /// Classifies a failure of the socket's own accept by its kind. An
+    /// arrival that the peer aborted or reset, or an interrupted or
+    /// would-block accept, is [`AcceptError::Again`]: a peer cannot pause
+    /// accepting by resetting after its SYN. Exhausted descriptors, buffers
+    /// or memory are [`AcceptError::Transient`]. Every other failure ends
+    /// the listener.
+    pub fn classify(error: io::Error) -> Self {
+        if Self::per_arrival(&error) {
+            Self::Again(error)
+        } else if Self::exhausted(&error) {
+            Self::Transient(error)
+        } else {
+            Self::Final(error)
+        }
+    }
+
+    /// One arrival failed: the peer aborted or reset it, or the accept was
+    /// interrupted or found nothing ready.
+    fn per_arrival(error: &io::Error) -> bool {
+        use io::ErrorKind::*;
+        matches!(
+            error.kind(),
+            ConnectionAborted | ConnectionReset | Interrupted | WouldBlock
+        )
+    }
+
+    /// The host is out of descriptors, buffers or memory.
+    fn exhausted(error: &io::Error) -> bool {
+        error.kind() == io::ErrorKind::OutOfMemory || error.raw_os_error().is_some_and(exhausted)
+    }
+}
+
+/// Out of descriptors (EMFILE, ENFILE), buffers (ENOBUFS) or memory
+/// (ENOMEM), as the host numbers them.
+fn exhausted(code: i32) -> bool {
+    // WSAEMFILE, WSAENOBUFS, ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY.
+    #[cfg(windows)]
+    const CODES: &[i32] = &[10024, 10055, 8, 14];
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const CODES: &[i32] = &[24, 23, 105, 12];
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    const CODES: &[i32] = &[24, 23, 55, 12];
+    #[cfg(not(any(unix, windows)))]
+    const CODES: &[i32] = &[];
+    CODES.contains(&code)
+}
+
+/// Why a send through [`Datagrams`] ended.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    /// The OS refused `batch[sent]` as larger than its path allows. The
+    /// `sent` datagrams before it went; that one is dropped, and the socket
+    /// stays usable.
+    #[error("datagram larger than its path allows")]
+    Oversize { sent: usize },
+    /// The socket's own error, and final.
+    #[error("datagram socket failed")]
+    Socket(#[source] io::Error),
+}
+
+impl SendError {
+    /// Whether the OS refused a datagram as larger than its path allows
+    /// (EMSGSIZE, WSAEMSGSIZE), as the host numbers it.
+    pub fn too_large(error: &io::Error) -> bool {
+        #[cfg(windows)]
+        const CODE: Option<i32> = Some(10040);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const CODE: Option<i32> = Some(90);
+        #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+        const CODE: Option<i32> = Some(40);
+        #[cfg(not(any(unix, windows)))]
+        const CODE: Option<i32> = None;
+        CODE.is_some() && error.raw_os_error() == CODE
+    }
+}
+
+impl From<io::Error> for SendError {
+    fn from(error: io::Error) -> Self {
+        Self::Socket(error)
+    }
+}
+
+impl From<io::ErrorKind> for SendError {
+    fn from(kind: io::ErrorKind) -> Self {
+        Self::Socket(kind.into())
+    }
 }
 
 /// A UDP socket, polled by the router's one task, a batch at a time.
 pub trait Datagrams: Send + Sync + 'static {
     /// Sends from the front of `batch` and says how many went, at least one
     /// when ready. A datagram the destination refused counts as sent: UDP
-    /// promises nothing. An error is the socket's own, and final.
-    fn poll_send(&self, cx: &mut Context<'_>, batch: &[Outgoing<'_>]) -> Poll<io::Result<usize>>;
+    /// promises nothing. A datagram the OS refused as too large ends the
+    /// call with [`SendError::Oversize`], and the socket stays usable.
+    /// Any other error is the socket's own, and final.
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        batch: &[Outgoing<'_>],
+    ) -> Poll<Result<usize, SendError>>;
 
     /// Fills `into` from the front, one datagram a buffer, writes what each
     /// holds to the same place in `received`, and says how many, at least
@@ -168,15 +396,33 @@ pub trait Datagrams: Send + Sync + 'static {
 }
 
 /// A datagram to send.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Outgoing<'a> {
     pub to: SocketAddr,
     pub payload: &'a [u8],
 }
 
+// The peer's address is never written.
+impl fmt::Debug for Outgoing<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Outgoing")
+            .field("len", &self.payload.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A datagram received: its length in its buffer, and where it came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Received {
     pub len: usize,
     pub from: SocketAddr,
+}
+
+// The peer's address is never written.
+impl fmt::Debug for Received {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Received")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
 }

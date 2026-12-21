@@ -5,7 +5,7 @@ use std::env;
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::hardware_profile::{HardwareProfile, ProfileTuning};
+use crate::runtime::hardware_profile::{HardwareProfile, ProfileTuning, Reservations};
 use crate::runtime::system_profile::{FilesystemType, StorageClass, SystemProfile};
 
 // IOPS threshold for "fast" storage (SSD/NVMe). Above this, disk is not the
@@ -52,7 +52,8 @@ impl RuntimeTuner {
         total_connections: usize,
         webrtc: bool,
     ) -> Self {
-        let tuning = HardwareProfile::recommended(&profile).tuning(&profile, webrtc);
+        let tuning =
+            HardwareProfile::recommended(&profile).tuning(&profile, Reservations::webrtc(webrtc));
         Self::with_profile_tuning(profile, total_connections, tuning)
     }
 

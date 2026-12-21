@@ -605,6 +605,10 @@ async fn a_route_shows_where_it_listens_and_how_its_ports_are_mapped() {
 struct NoUdp;
 
 impl SocketFactory for NoUdp {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -2067,8 +2071,10 @@ async fn webrtc_requires_route_datagrams_even_with_utp_off() {
     let rows = torrent.tracker_announces();
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        rows[0].not_used,
-        Some(weaver_torrent::tracker::TrackerUnused::NoDatagrams)
+        rows[0].unannounced,
+        Some(weaver_torrent::Unannounced::Rtc(
+            weaver_torrent::tracker::TrackerUnused::NoDatagrams
+        ))
     );
     assert_eq!(rows[0].fails, 0);
     assert!(rows[0].last.is_none() && rows[0].next_announce.is_none());
@@ -2813,6 +2819,10 @@ impl DatagramSocket for Logged {
 }
 
 impl SocketFactory for LoggedDht {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -3379,6 +3389,10 @@ struct Counted {
 }
 
 impl SocketFactory for Counted {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.sockets.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -3808,6 +3822,9 @@ type Noted = (
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for Noting {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,

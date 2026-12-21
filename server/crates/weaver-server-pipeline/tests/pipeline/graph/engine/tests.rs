@@ -3175,14 +3175,14 @@ async fn a_lending_run_the_scratch_never_refused_is_allowed_no_window() {
 // pool beside the RAR's window.
 #[tokio::test]
 async fn a_7z_run_reserves_its_overhead_and_shares_the_pool_on_every_profile() {
-    use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+    use weaver_server_base::runtime::hardware_profile::{HardwareProfile, Reservations};
     let machine = stock_machine();
     for (profile, lifted) in HardwareProfile::ALL
         .into_iter()
         .map(|profile| (profile, false))
         .chain([(HardwareProfile::Efficient, true)])
     {
-        let tuning = profile.tuning(&machine, false);
+        let tuning = profile.tuning(&machine, Reservations::webrtc(false));
         let (memory, window) = (
             tuning.sevenz_decode_memory_bytes,
             tuning.decode_window_bytes,

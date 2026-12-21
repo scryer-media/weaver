@@ -36,11 +36,14 @@ struct Leg {
 
 #[async_trait::async_trait]
 impl Dialer for Leg {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialed.lock().unwrap().push(target.clone());
         let stream = tokio::net::TcpStream::connect(self.exit)
             .await
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(weaver_tunnel::Skip::LegRevoked))?;
         Ok(Dialed {
             stream: DialedStream::Socket(stream),
             outcome: Arc::default(),
@@ -48,6 +51,7 @@ impl Dialer for Leg {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
@@ -64,21 +68,11 @@ impl Dialer for Leg {
     }
 }
 
+// The names the host's resolver answered or held on this thread. A test
+// here runs on a runtime of one thread and awaits its lookups in its own
+// tasks, so it reads its own lookups alone, whatever other tests look up.
 fn host_lookups() -> u64 {
-    let metrics = weaver_tunnel::metrics::snapshot();
-    let resolved: u64 = metrics
-        .resolutions
-        .iter()
-        .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-        .map(|(_, ok, failed)| ok + failed)
-        .sum();
-    let held: u64 = metrics
-        .cache
-        .iter()
-        .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-        .map(|(.., count)| count)
-        .sum();
-    resolved + held
+    weaver_tunnel::metrics::resolved_here(weaver_tunnel::metrics::Resolver::Host)
 }
 
 // A tracker that answers one announce.
@@ -186,6 +180,9 @@ impl OwnNaming {
 
 #[async_trait::async_trait]
 impl Dialer for OwnNaming {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         self.dialed.lock().unwrap().push(target.clone());
         let Some(exit) = self.exit else {
@@ -196,7 +193,7 @@ impl Dialer for OwnNaming {
         };
         let stream = tokio::net::TcpStream::connect(exit)
             .await
-            .map_err(|e| DialError::Skipped(e.to_string()))?;
+            .map_err(|_| DialError::Skipped(weaver_tunnel::Skip::LegRevoked))?;
         Ok(Dialed {
             stream: DialedStream::Socket(stream),
             outcome: Arc::default(),
@@ -204,6 +201,7 @@ impl Dialer for OwnNaming {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
@@ -428,7 +426,9 @@ async fn reach_on(
 
 // Two announces to one tracker host on one leg whose naming is Weaver's:
 // the first looks the name up, the second is answered by what the leg's
-// naming holds, and both ride the one client built for that host.
+// naming holds, and both ride the one client built for that host. The
+// host's answers are held for the whole process, so the host is named
+// absolute, `localhost.`, which no other test asks for.
 #[tokio::test]
 async fn two_announces_to_one_host_on_a_leg_resolve_once_and_share_a_client() {
     let (runtime, _) = ladder_runtime(crate::proxies::DnsWho::System);
@@ -442,8 +442,8 @@ async fn two_announces_to_one_host_on_a_leg_resolve_once_and_share_a_client() {
         LegKind::Ladder,
         leg.dialer(),
     );
-    let (first, first_addrs) = reach_on(&names, &clients, "localhost", 6969).await;
-    let (second, second_addrs) = reach_on(&names, &clients, "localhost", 6969).await;
+    let (first, first_addrs) = reach_on(&names, &clients, "localhost.", 6969).await;
+    let (second, second_addrs) = reach_on(&names, &clients, "localhost.", 6969).await;
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!(first.by, ResolvedBy::Host);
     assert!(!first.cached, "the first announce looks the name up");

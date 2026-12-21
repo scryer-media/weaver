@@ -670,6 +670,7 @@ function Fixture() {
       status: "WORKING",
       updating: false,
       message: null,
+      i2pCause: null,
       seeders: 1,
       leechers: 0,
       peers: 1,

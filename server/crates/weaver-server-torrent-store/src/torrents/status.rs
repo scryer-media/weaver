@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::model::{TorrentCounters, TorrentTracker, TrackerEntry, TrackerStatus};
+use super::model::{TorrentCounters, TorrentTracker, TrackerEntry, TrackerI2pCause, TrackerStatus};
 use std::collections::HashMap;
 use weaver_server_net::proxies::ResolvedBy;
 use weaver_server_settings::settings::model::{Seeding, SeedingGoalMode};
-use weaver_torrent::{AnnounceErrorKind, NamedBy, TrackerAnnounce};
+use weaver_torrent::tracker::{I2pAnswer, I2pEndCause, I2pGetEnd};
+use weaver_torrent::{AnnounceError, AnnounceErrorKind, NamedBy, TrackerAnnounce, Unannounced};
+use weaver_tunnel::i2p::session::{
+    Blocked, Fault, Lost, Missed, NameFault, NoSessionCause, Refusal, RouterDownCause, RouterFault,
+    Table, Unreached, Unsupported,
+};
 
 /// What a torrent, or anything asked of one, is refused with while torrents
 /// are turned off.
@@ -183,14 +188,65 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
         named_by: NamedBy::Torrent,
         // The state is read off the last outcome; an announce in flight is
         // told apart by `updating`.
-        status: match last.map(|last| last.result.as_ref()) {
-            _ if announce.not_used.is_some() => TrackerStatus::Disabled,
-            None => TrackerStatus::NotContacted,
-            Some(Ok(_)) => TrackerStatus::Working,
-            Some(Err(error)) => match error.kind {
+        status: match (announce.unannounced, last.map(|last| last.result.as_ref())) {
+            (Some(Unannounced::UnsupportedProtocol), _) => TrackerStatus::Unsupported,
+            // A WebSocket tracker while WebRTC is not available to the run.
+            (Some(Unannounced::Rtc(_)), _) => TrackerStatus::Disabled,
+            (None, None) => TrackerStatus::NotContacted,
+            (None, Some(Ok(_))) => TrackerStatus::Working,
+            (None, Some(Err(error))) => match error.kind {
                 AnnounceErrorKind::Refused => TrackerStatus::TrackerError,
-                AnnounceErrorKind::Skipped => TrackerStatus::Unreachable,
-                AnnounceErrorKind::Failed => TrackerStatus::NotWorking,
+                AnnounceErrorKind::Skipped | AnnounceErrorKind::NoI2p => TrackerStatus::Unreachable,
+                AnnounceErrorKind::I2p(fault) => match fault {
+                    // The route's router does not do what the tracker
+                    // needs, as a UDP tracker on I2P over an external
+                    // router.
+                    Fault::Unsupported(_) => TrackerStatus::Unsupported,
+                    // The tracker or its name did not answer, or the
+                    // route's router or session did not carry the
+                    // announce. Each is retried, as a tracker that does
+                    // not answer is.
+                    Fault::Unreached(_)
+                    | Fault::Name(_)
+                    | Fault::NotReady
+                    | Fault::NoSession(
+                        NoSessionCause::NotOpened | NoSessionCause::Ended | NoSessionCause::Shut,
+                    )
+                    | Fault::Lost(
+                        Lost::RouterDown(
+                            RouterDownCause::Ended
+                            | RouterDownCause::Stopped
+                            | RouterDownCause::NotRunning
+                            | RouterDownCause::Blocked(
+                                Blocked::NeedsSources
+                                | Blocked::InvalidSources
+                                | Blocked::BootstrapFailed
+                                | Blocked::UnreadableIdentity
+                                | Blocked::NoTransport
+                                | Blocked::Storage
+                                | Blocked::LocalRecord,
+                            )
+                            | RouterDownCause::Failed,
+                        )
+                        | Lost::Closed
+                        | Lost::Revoked
+                        | Lost::Control(_),
+                    )
+                    | Fault::Busy(
+                        Table::Address
+                        | Table::Sessions
+                        | Table::Records
+                        | Table::Names
+                        | Table::Ports,
+                    )
+                    | Fault::Settings
+                    | Fault::Random
+                    | Fault::DatagramTooLarge { .. }
+                    | Fault::Router(_) => TrackerStatus::NotWorking,
+                },
+                AnnounceErrorKind::Failed | AnnounceErrorKind::I2pGet(_) => {
+                    TrackerStatus::NotWorking
+                }
             },
         },
         updating: announce.in_flight,
@@ -202,21 +258,122 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
             .and_then(|(last, accepted)| ms(last.at + accepted.min_interval)),
         // libtorrent `announce_entry::message`, the tracker's warning, else
         // the error (qBittorrent shows one, then the other).
-        message: announce
-            .not_used
-            .map(|unused| unused.to_string())
-            .or_else(|| {
+        message: match announce.unannounced {
+            Some(Unannounced::Rtc(unused)) => Some(unused.to_string()),
+            Some(Unannounced::UnsupportedProtocol) | None => {
                 last.and_then(|last| match &last.result {
                     Ok(accepted) => accepted.warning.clone(),
                     Err(error) => Some(error.message.clone()),
                 })
-            }),
+            }
+        },
+        i2p_cause: last.and_then(|last| match last.result {
+            Err(AnnounceError {
+                kind: AnnounceErrorKind::I2p(fault),
+                ..
+            }) => Some(i2p_cause(fault)),
+            Err(AnnounceError {
+                kind: AnnounceErrorKind::I2pGet(end),
+                ..
+            }) => i2p_get_cause(end),
+            Ok(_)
+            | Err(AnnounceError {
+                kind:
+                    AnnounceErrorKind::Refused
+                    | AnnounceErrorKind::Skipped
+                    | AnnounceErrorKind::Failed
+                    | AnnounceErrorKind::NoI2p,
+                ..
+            }) => None,
+        }),
         seeders: accepted.and_then(|accepted| accepted.seeders),
         leechers: accepted.and_then(|accepted| accepted.leechers),
         downloaded: accepted.and_then(|accepted| accepted.downloaded),
         peers: accepted.map(|accepted| u32::try_from(accepted.peers.len()).unwrap_or(u32::MAX)),
         fails: u32::from(announce.fails),
         resolved_by: None,
+    }
+}
+
+/// The cause an operator acts on, of a fault the route's I2P router
+/// answered an announce with.
+pub const fn i2p_cause(fault: Fault) -> TrackerI2pCause {
+    // How a lease set that was refused reads: one that ended is a tracker
+    // that is gone, any other one this router cannot use.
+    const fn refused(refusal: Refusal) -> TrackerI2pCause {
+        match refusal {
+            Refusal::Expired => TrackerI2pCause::TrackerUnreached,
+            Refusal::Format(_) | Refusal::Keys | Refusal::Invalid => {
+                TrackerI2pCause::TrackerIncompatible
+            }
+        }
+    }
+    const fn router(fault: RouterFault) -> TrackerI2pCause {
+        match fault {
+            RouterFault::Unreachable | RouterFault::Transport(_) => TrackerI2pCause::SamUnreachable,
+            RouterFault::Sam(_) | RouterFault::Protocol(_) => TrackerI2pCause::SamError,
+        }
+    }
+    match fault {
+        Fault::Unreached(
+            Unreached::NotFound
+            | Unreached::NoReply
+            | Unreached::Unanswered
+            | Unreached::Session
+            | Unreached::Recently(Missed::NotFound | Missed::NoReply),
+        ) => TrackerI2pCause::TrackerUnreached,
+        Fault::Unreached(
+            Unreached::Refused(refusal) | Unreached::Recently(Missed::Refused(refusal)),
+        ) => refused(refusal),
+        Fault::Unreached(Unreached::NoTunnels) => TrackerI2pCause::NoTunnels,
+        Fault::Name(NameFault::Unknown) => TrackerI2pCause::NameUnknown,
+        Fault::Name(NameFault::Invalid | NameFault::TooLong) => TrackerI2pCause::NameInvalid,
+        Fault::NotReady => TrackerI2pCause::SessionStarting,
+        Fault::NoSession(
+            NoSessionCause::NotOpened | NoSessionCause::Ended | NoSessionCause::Shut,
+        )
+        | Fault::Lost(Lost::Closed | Lost::Revoked) => TrackerI2pCause::NoSession,
+        Fault::Lost(Lost::RouterDown(
+            RouterDownCause::Ended | RouterDownCause::Stopped | RouterDownCause::NotRunning,
+        )) => TrackerI2pCause::RouterStopped,
+        Fault::Lost(Lost::RouterDown(RouterDownCause::Failed)) => TrackerI2pCause::RouterFailed,
+        Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(blocked))) => match blocked {
+            Blocked::NeedsSources => TrackerI2pCause::RouterNeedsSources,
+            Blocked::InvalidSources => TrackerI2pCause::RouterInvalidSources,
+            Blocked::BootstrapFailed => TrackerI2pCause::RouterBootstrapFailed,
+            Blocked::UnreadableIdentity => TrackerI2pCause::RouterUnreadableIdentity,
+            Blocked::NoTransport => TrackerI2pCause::RouterNoTransport,
+            Blocked::Storage => TrackerI2pCause::RouterStorage,
+            // No cause of its own yet; never the identity reset.
+            Blocked::LocalRecord => TrackerI2pCause::RouterFailed,
+        },
+        Fault::Lost(Lost::Control(fault)) | Fault::Router(fault) => router(fault),
+        Fault::Busy(Table::Address | Table::Sessions | Table::Records) => {
+            TrackerI2pCause::RouterFull
+        }
+        Fault::Busy(Table::Names) => TrackerI2pCause::NamesFull,
+        Fault::Busy(Table::Ports) => TrackerI2pCause::PortInUse,
+        Fault::Settings => TrackerI2pCause::SessionSettings,
+        Fault::Random => TrackerI2pCause::RandomUnavailable,
+        Fault::Unsupported(Unsupported::Datagrams(_)) => TrackerI2pCause::UdpUnsupported,
+        Fault::Unsupported(Unsupported::Https) => TrackerI2pCause::HttpsUnsupported,
+        Fault::DatagramTooLarge { .. } => TrackerI2pCause::DatagramTooLarge,
+    }
+}
+
+/// The cause an operator acts on, of a GET to a tracker on I2P that ended
+/// short of its answer, whatever part it ended in: a tracker that did not
+/// answer in time, or whose stream ended or broke first, is one not
+/// reached. None for one that answered in a form not read, and for a
+/// route below the router that opened no stream.
+pub const fn i2p_get_cause(end: I2pGetEnd) -> Option<TrackerI2pCause> {
+    match end.cause {
+        I2pEndCause::RanOut
+        | I2pEndCause::Answer(I2pAnswer::Closed | I2pAnswer::Incomplete | I2pAnswer::Broken) => {
+            Some(TrackerI2pCause::TrackerUnreached)
+        }
+        I2pEndCause::Router(fault) => Some(i2p_cause(fault)),
+        I2pEndCause::Answer(I2pAnswer::Head | I2pAnswer::Encoding) | I2pEndCause::Route => None,
     }
 }
 
@@ -281,6 +438,7 @@ pub fn trackers(
                 next_announce_ms: None,
                 min_announce_ms: None,
                 message: None,
+                i2p_cause: None,
                 seeders: None,
                 leechers: None,
                 downloaded: None,
@@ -290,27 +448,24 @@ pub fn trackers(
             })
             .collect()
     } else {
-        // The run names a tracker by its parsed URL. A URL listed twice is
-        // in the tier, and as whoever, it was first listed in.
-        let mut tiers: HashMap<String, (u32, NamedBy)> = HashMap::with_capacity(listed.len());
+        // The run names a tracker by its URL as `tracker_url` reads it, and
+        // is listed by the URL the torrent lists. A URL listed twice is in
+        // the tier, and as whoever, it was first listed in.
+        let mut tiers: HashMap<String, TrackerEntry> = HashMap::with_capacity(listed.len());
         for entry in listed {
-            if let Ok(url) = weaver_torrent::Url::parse(&entry.url) {
-                tiers
-                    .entry(url.into())
-                    .or_insert((entry.tier, entry.named_by));
+            if let Ok(url) = weaver_torrent::tracker_url(&entry.url) {
+                tiers.entry(url.into()).or_insert(entry);
             }
         }
         announces
             .iter()
-            .map(|announce| {
-                let (tier, named_by) = tiers
-                    .get(announce.url.as_str())
-                    .copied()
-                    .unwrap_or((0, NamedBy::Torrent));
-                TorrentTracker {
-                    named_by,
-                    ..tracker_view(tier, announce)
-                }
+            .map(|announce| match tiers.get(announce.url.as_str()) {
+                Some(entry) => TorrentTracker {
+                    url: entry.url.clone(),
+                    named_by: entry.named_by,
+                    ..tracker_view(entry.tier, announce)
+                },
+                None => tracker_view(0, announce),
             })
             .collect()
     };
@@ -326,7 +481,10 @@ pub fn trackers(
 /// Who resolves the host `url` names, on a route whose names `names`
 /// resolves: no one for an address, which is dialled as it stands.
 pub fn resolved_by(url: &str, names: Option<ResolvedBy>) -> Option<ResolvedBy> {
-    let host = weaver_torrent::Url::parse(url).ok()?.host_str()?.to_owned();
+    let host = weaver_torrent::tracker_url(url)
+        .ok()?
+        .host_str()?
+        .to_owned();
     let address = host
         .trim_start_matches('[')
         .trim_end_matches(']')
@@ -730,11 +888,11 @@ mod tests {
         };
         TrackerAnnounce {
             url: "http://tracker.invalid/announce".into(),
-            not_used: None,
             in_flight,
             last: last.map(|result| LastAnnounce { at, result }),
             fails,
             next_announce: next,
+            unannounced: None,
         }
     }
 
@@ -764,7 +922,9 @@ mod tests {
     fn an_unused_tracker_shows_its_reason_without_an_attempt() {
         let unused = TrackerAnnounce {
             url: "wss://tracker.invalid/announce".into(),
-            not_used: Some(weaver_torrent::tracker::TrackerUnused::Disabled),
+            unannounced: Some(Unannounced::Rtc(
+                weaver_torrent::tracker::TrackerUnused::Disabled,
+            )),
             ..Default::default()
         };
         let views = trackers(Vec::new(), &[unused], Some(ResolvedBy::Proxy));
@@ -826,11 +986,70 @@ mod tests {
         );
 
         // qBittorrent TorrentImpl: tracker_failure is a tracker error,
-        // announce_skipped unreachable, anything else not working.
+        // announce_skipped unreachable, anything else not working. Every
+        // cause an I2P router answers is listed.
+        use weaver_tunnel::i2p::session::{
+            Blocked, DatagramKind, Lost, NameFault, NoSessionCause, RouterDownCause, RouterFault,
+            SamResult, Table, Unreached, Unsupported,
+        };
+        let i2p = |fault| (AnnounceErrorKind::I2p(fault), TrackerStatus::NotWorking);
         for (kind, status) in [
             (AnnounceErrorKind::Refused, TrackerStatus::TrackerError),
             (AnnounceErrorKind::Skipped, TrackerStatus::Unreachable),
+            i2p(Fault::Unreached(Unreached::NotFound)),
+            i2p(Fault::Name(NameFault::Unknown)),
+            i2p(Fault::NotReady),
+            i2p(Fault::NoSession(NoSessionCause::NotOpened)),
+            i2p(Fault::NoSession(NoSessionCause::Ended)),
+            i2p(Fault::NoSession(NoSessionCause::Shut)),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Ended))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Stopped))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::NotRunning))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::NeedsSources,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::InvalidSources,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::BootstrapFailed,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::UnreadableIdentity,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::NoTransport,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::Storage,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::LocalRecord,
+            )))),
+            i2p(Fault::Lost(Lost::Closed)),
+            i2p(Fault::Lost(Lost::Revoked)),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Failed))),
+            i2p(Fault::Busy(Table::Address)),
+            i2p(Fault::Busy(Table::Sessions)),
+            i2p(Fault::Busy(Table::Records)),
+            i2p(Fault::Busy(Table::Names)),
+            i2p(Fault::Busy(Table::Ports)),
+            i2p(Fault::Settings),
+            i2p(Fault::Random),
+            i2p(Fault::DatagramTooLarge { max: 1024 }),
+            i2p(Fault::Router(RouterFault::Sam(SamResult::I2pError))),
+            (
+                AnnounceErrorKind::I2p(Fault::Unsupported(Unsupported::Datagrams(
+                    DatagramKind::Raw,
+                ))),
+                TrackerStatus::Unsupported,
+            ),
+            (
+                AnnounceErrorKind::I2p(Fault::Unsupported(Unsupported::Https)),
+                TrackerStatus::Unsupported,
+            ),
             (AnnounceErrorKind::Failed, TrackerStatus::NotWorking),
+            (AnnounceErrorKind::NoI2p, TrackerStatus::Unreachable),
         ] {
             let failed = tracker_view(0, &announce(false, Some(Err(refused(kind)))));
             assert_eq!(failed.status, status);
@@ -846,6 +1065,201 @@ mod tests {
                 (None, None, Some(1_017_000), 1)
             );
         }
+    }
+
+    // Every cause an I2P router answers reaches the tracker's row as the
+    // cause the operator acts on, beside its message; any other outcome
+    // has none.
+    #[test]
+    fn an_i2p_failure_names_the_cause_the_operator_acts_on() {
+        use TrackerI2pCause as C;
+        use weaver_tunnel::i2p::session::{
+            DatagramKind, LeaseSetType, Protocol, SamResult, Unsupported,
+        };
+        let down = |cause| Fault::Lost(Lost::RouterDown(cause));
+        let blocked = |reason| down(RouterDownCause::Blocked(reason));
+        let refusals = [
+            (
+                Refusal::Format(LeaseSetType::Encrypted),
+                C::TrackerIncompatible,
+            ),
+            (Refusal::Keys, C::TrackerIncompatible),
+            (Refusal::Invalid, C::TrackerIncompatible),
+            (Refusal::Expired, C::TrackerUnreached),
+        ];
+        let routers = [
+            (RouterFault::Unreachable, C::SamUnreachable),
+            (
+                RouterFault::Transport(std::io::ErrorKind::ConnectionReset),
+                C::SamUnreachable,
+            ),
+            (RouterFault::Sam(SamResult::NoVersion), C::SamError),
+            (RouterFault::Protocol(Protocol::Malformed), C::SamError),
+        ];
+        let mut faults = vec![
+            (Fault::Unreached(Unreached::NotFound), C::TrackerUnreached),
+            (Fault::Unreached(Unreached::NoReply), C::TrackerUnreached),
+            (Fault::Unreached(Unreached::Unanswered), C::TrackerUnreached),
+            (Fault::Unreached(Unreached::Session), C::TrackerUnreached),
+            (
+                Fault::Unreached(Unreached::Recently(Missed::NotFound)),
+                C::TrackerUnreached,
+            ),
+            (
+                Fault::Unreached(Unreached::Recently(Missed::NoReply)),
+                C::TrackerUnreached,
+            ),
+            (Fault::Unreached(Unreached::NoTunnels), C::NoTunnels),
+            (Fault::Name(NameFault::Unknown), C::NameUnknown),
+            (Fault::Name(NameFault::Invalid), C::NameInvalid),
+            (Fault::Name(NameFault::TooLong), C::NameInvalid),
+            (Fault::NotReady, C::SessionStarting),
+            (Fault::NoSession(NoSessionCause::NotOpened), C::NoSession),
+            (Fault::NoSession(NoSessionCause::Ended), C::NoSession),
+            (Fault::NoSession(NoSessionCause::Shut), C::NoSession),
+            (Fault::Lost(Lost::Closed), C::NoSession),
+            (Fault::Lost(Lost::Revoked), C::NoSession),
+            (down(RouterDownCause::Ended), C::RouterStopped),
+            (down(RouterDownCause::Stopped), C::RouterStopped),
+            (down(RouterDownCause::NotRunning), C::RouterStopped),
+            (down(RouterDownCause::Failed), C::RouterFailed),
+            (blocked(Blocked::NeedsSources), C::RouterNeedsSources),
+            (blocked(Blocked::InvalidSources), C::RouterInvalidSources),
+            (blocked(Blocked::BootstrapFailed), C::RouterBootstrapFailed),
+            (
+                blocked(Blocked::UnreadableIdentity),
+                C::RouterUnreadableIdentity,
+            ),
+            (blocked(Blocked::NoTransport), C::RouterNoTransport),
+            (blocked(Blocked::Storage), C::RouterStorage),
+            (blocked(Blocked::LocalRecord), C::RouterFailed),
+            (Fault::Busy(Table::Address), C::RouterFull),
+            (Fault::Busy(Table::Sessions), C::RouterFull),
+            (Fault::Busy(Table::Records), C::RouterFull),
+            (Fault::Busy(Table::Names), C::NamesFull),
+            (Fault::Busy(Table::Ports), C::PortInUse),
+            (Fault::Settings, C::SessionSettings),
+            (Fault::Random, C::RandomUnavailable),
+            (
+                Fault::Unsupported(Unsupported::Datagrams(DatagramKind::Datagram2)),
+                C::UdpUnsupported,
+            ),
+            (Fault::Unsupported(Unsupported::Https), C::HttpsUnsupported),
+            (Fault::DatagramTooLarge { max: 1024 }, C::DatagramTooLarge),
+        ];
+        for (refusal, cause) in refusals {
+            faults.push((Fault::Unreached(Unreached::Refused(refusal)), cause));
+            faults.push((
+                Fault::Unreached(Unreached::Recently(Missed::Refused(refusal))),
+                cause,
+            ));
+        }
+        for (fault, cause) in routers {
+            faults.push((Fault::Router(fault), cause));
+            faults.push((Fault::Lost(Lost::Control(fault)), cause));
+        }
+        for (fault, cause) in faults {
+            let failed = tracker_view(
+                0,
+                &announce(false, Some(Err(refused(AnnounceErrorKind::I2p(fault))))),
+            );
+            assert_eq!(failed.i2p_cause, Some(cause), "{fault:?}");
+            assert_eq!(failed.message.as_deref(), Some("refused"));
+        }
+
+        for result in [
+            None,
+            Some(Ok(accepted(1800, 30))),
+            Some(Err(refused(AnnounceErrorKind::Refused))),
+            Some(Err(refused(AnnounceErrorKind::Skipped))),
+            Some(Err(refused(AnnounceErrorKind::Failed))),
+            Some(Err(refused(AnnounceErrorKind::NoI2p))),
+        ] {
+            assert_eq!(tracker_view(0, &announce(false, result)).i2p_cause, None);
+        }
+    }
+
+    // A GET on I2P that ended short of its answer reads as not working, in
+    // whatever part it ended; a tracker that did not answer in time, or
+    // whose stream ended or broke first, is not reached, and one that
+    // answered in a form not read names no cause.
+    #[test]
+    fn an_i2p_get_that_ended_short_names_the_cause_the_operator_acts_on() {
+        use weaver_torrent::tracker::{Framed, Framing, I2pPhase};
+        let body = I2pPhase::Body(Framed {
+            status: 200,
+            framing: Framing::Close,
+        });
+        let unreached = Some(TrackerI2pCause::TrackerUnreached);
+        for (phase, cause, named) in [
+            (I2pPhase::Opening, I2pEndCause::RanOut, unreached),
+            (I2pPhase::Send, I2pEndCause::RanOut, unreached),
+            (I2pPhase::Head, I2pEndCause::RanOut, unreached),
+            (body, I2pEndCause::RanOut, unreached),
+            (
+                I2pPhase::Head,
+                I2pEndCause::Answer(I2pAnswer::Closed),
+                unreached,
+            ),
+            (body, I2pEndCause::Answer(I2pAnswer::Incomplete), unreached),
+            (
+                I2pPhase::Send,
+                I2pEndCause::Answer(I2pAnswer::Broken),
+                unreached,
+            ),
+            (I2pPhase::Head, I2pEndCause::Answer(I2pAnswer::Head), None),
+            (body, I2pEndCause::Answer(I2pAnswer::Encoding), None),
+            (I2pPhase::Opening, I2pEndCause::Route, None),
+            (
+                I2pPhase::Lookup,
+                I2pEndCause::Router(Fault::Unreached(Unreached::NoTunnels)),
+                Some(TrackerI2pCause::NoTunnels),
+            ),
+        ] {
+            let end = I2pGetEnd { phase, cause };
+            let failed = tracker_view(
+                0,
+                &announce(false, Some(Err(refused(AnnounceErrorKind::I2pGet(end))))),
+            );
+            assert_eq!(failed.status, TrackerStatus::NotWorking, "{end:?}");
+            assert_eq!(failed.i2p_cause, named, "{end:?}");
+        }
+    }
+
+    // A tracker the run lists and never announces to, such as HTTPS to a
+    // tracker on I2P, keeps its tier and reads as unsupported.
+    #[test]
+    fn a_tracker_never_announced_to_is_listed_as_unsupported() {
+        let entry = |tier, url: &str| TrackerEntry {
+            tier,
+            url: url.into(),
+            named_by: NamedBy::Torrent,
+        };
+        let http = "http://tracker.i2p/announce";
+        let tls = "https://tracker.i2p/announce";
+        let listed = vec![entry(0, tls), entry(1, http)];
+        let announces = [
+            TrackerAnnounce {
+                url: http.into(),
+                ..announce(false, Some(Ok(accepted(1800, 60))))
+            },
+            TrackerAnnounce {
+                url: tls.into(),
+                unannounced: Some(weaver_torrent::Unannounced::UnsupportedProtocol),
+                ..Default::default()
+            },
+        ];
+        let shown: Vec<_> = trackers(listed, &announces, None)
+            .into_iter()
+            .map(|t| (t.tier, t.url, t.status, t.updating, t.fails))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (0, tls.to_owned(), TrackerStatus::Unsupported, false, 0),
+                (1, http.to_owned(), TrackerStatus::Working, false, 0),
+            ]
+        );
     }
 
     #[test]
@@ -983,8 +1397,9 @@ mod tests {
             ]
         );
 
-        // The run names each tracker by its parsed URL, and one the torrent
-        // does not list came with its magnet.
+        // The run names each tracker by its parsed URL, and lists it as the
+        // torrent lists it; one the torrent does not list came with its
+        // magnet.
         let run = [
             TrackerAnnounce {
                 url: "udp://backup.invalid:80".into(),
@@ -1020,7 +1435,7 @@ mod tests {
                     false,
                     NamedBy::Torrent
                 ),
-                (0, "http://tracker.invalid/".into(), true, NamedBy::Torrent),
+                (0, "http://tracker.invalid".into(), true, NamedBy::Torrent),
                 (
                     1,
                     "udp://backup.invalid:80".into(),
@@ -1061,7 +1476,7 @@ mod tests {
         let tiers: Vec<(String, u32, NamedBy)> = listed
             .iter()
             .filter_map(|entry| {
-                let url = weaver_torrent::Url::parse(&entry.url).ok()?.into();
+                let url = weaver_torrent::tracker_url(&entry.url).ok()?.into();
                 Some((url, entry.tier, entry.named_by))
             })
             .collect();

@@ -1273,6 +1273,64 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.i2pMode": "Reititin",
   "next.proxies.i2pModeExternal": "Ulkoinen",
   "next.proxies.i2pModeBuiltIn": "Sisäänrakennettu",
+  "next.i2p.shared": "Jaettu I2P-reititin",
+  "next.i2p.list": "I2P-aloitusluettelo",
+  "next.i2p.outboundOnly": "Vain lähtevät",
+  "next.i2p.issue.unknownSource": "Lähdettä ei enää hyväksytä",
+  "next.i2p.issue.routeDown": "Reitti ei ole käytettävissä",
+  "next.i2p.issue.name": "Nimen selvitys epäonnistui",
+  "next.i2p.issue.noSuchName": "Nimeä ei ole olemassa",
+  "next.i2p.issue.noAddress": "Nimellä ei ole osoitetta",
+  "next.i2p.issue.lookupTimedOut": "Nimen selvitys aikakatkaistiin",
+  "next.i2p.issue.notValidated": "Nimen DNSSEC-vahvistus epäonnistui",
+  "next.i2p.issue.addressRefused": "Osoite hylättiin",
+  "next.i2p.issue.addressFamily": "Ei osoitetta käytössä olevassa IP-perheessä",
+  "next.i2p.issue.connect": "Yhteyttä ei saatu",
+  "next.i2p.issue.certificate": "TLS-varmenne hylätty",
+  "next.i2p.issue.status": "Odottamaton HTTP-tila",
+  "next.i2p.issue.redirected": "Uudelleenohjaus hylätty",
+  "next.i2p.issue.tooLarge": "Tiedosto ylittää 512 KiB",
+  "next.i2p.issue.read": "Tiedostoa ei voitu lukea",
+  "next.i2p.issue.expired": "SU3-tiedosto vanhentunut",
+  "next.i2p.issue.stale": "Reititintietueet ovat vanhentuneita",
+  "next.i2p.issue.wrongSigner": "SU3-allekirjoittaja ei ole luotettu",
+  "next.i2p.issue.invalidEnvelope":
+    "Virheellinen SU3-tiedosto tai allekirjoitus",
+  "next.i2p.issue.invalidArchive": "Virheellinen reseed-arkisto",
+  "next.i2p.issue.limit": "Arkisto ylittää koko- tai tietueraja",
+  "next.i2p.issue.empty": "Ei käyttökelpoisia reititintietueita",
+  "next.i2p.issue.duplicate": "Ei uusia reititintietueita",
+  "next.i2p.proposedList": "Käytä sisäänrakennettua aloituslistaa",
+  "next.i2p.editSources":
+    "Muokkaa HTTPS-lähteitä tai käytä paikallista SU3-tiedostoa",
+  "next.i2p.httpsLines": "HTTPS-lähteet, yksi URL-osoite riville",
+  "next.i2p.dnsHelp":
+    "Tallenna sama mukautettu DNS-profiili välityspalvelimelle ja reitittimelle ennen tuontia.",
+  "next.i2p.signers": "Luotetut allekirjoittajat",
+  "next.i2p.names": "Paikalliset I2P-nimet",
+  "next.i2p.nameAdd": "Lisätty",
+  "next.i2p.nameUpdate": "Päivitetty",
+  "next.i2p.nameSame": "Ennallaan",
+  "next.i2p.nameKeptEdited": "Muokkaus säilytetty",
+  "next.i2p.nameKeptRemoved": "Poisto säilytetty",
+  "next.i2p.trust":
+    "Olen tarkistanut tiedoston itsenäisesti. Korvaa kaikki lähteet ja allekirjoittajat ja päivitä luetellut nimet.",
+  "next.i2p.invalid":
+    "Valitse kelvollinen UTF-8 JSON -luettelo, enintään 1 MiB.",
+  "next.i2p.revoke": "Poista kaikki lähteet ja allekirjoittajat",
+  "next.i2p.routers": "Tunnetut reitittimet",
+  "next.i2p.sockets": "Tallennettu pistokeraja",
+  "next.i2p.addresses": "I2P-osoitteet",
+  "next.i2p.reachability": "Tavoitettavuus",
+  "next.i2p.published": "Julkaistu",
+  "next.i2p.firewalled": "Palomuurin takana",
+  "next.i2p.endpoint": "Julkinen IP ja portti",
+  "next.i2p.rebind": "Sido uudelleen nykyiseen reittiin",
+  "next.i2p.relay": "Välitys",
+  "next.i2p.drain": "Sammutuksen viive",
+  "next.i2p.clearRouters": "Tyhjennä tunnetut reitittimet",
+  "next.i2p.clearHistory": "Tyhjennä reititinhistoria",
+  "next.i2p.resetIdentity": "Nollaa tunniste ja portti",
   "next.proxies.i2pTunnels": "I2P-tunnelit",
   "next.proxies.i2pInboundQuantity": "Saapuvat tunnelit",
   "next.proxies.i2pOutboundQuantity": "Lähtevät tunnelit",
@@ -2281,8 +2339,40 @@ export const nextFi: LocaleDictionary = {
     "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P:tä käyttävä reitti voi käyttää vain I2P-välityspalvelimia ilman suoraa yhteyttä.",
+  "next.i2p.conflict.changeInProgress":
+    "Toinen I2P-reitittimen muutos on vielä käynnissä. Yritä uudelleen, kun se on valmis.",
+  "next.i2p.conflict.stopping":
+    "I2P-reititin sammuu. Yritä uudelleen, kun Weaver on käynnistynyt uudelleen.",
+  "next.i2p.route.noPath":
+    "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
+  "next.i2p.route.pathsDiffer":
+    "Kaikkiin sisäänrakennetun I2P:n välityspalvelimiin on päästävä samaa polkua.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Julkisen päätepisteen löytäminen vaatii suoran polun käytössä olevalla lähtöliitännällä.",
+  "next.i2p.route.listenPortDiffers":
+    "Suoralla polulla kuunteluportin on oltava julkisen päätepisteen portti.",
+  "next.i2p.route.endpointNotPublic":
+    "Julkisen päätepisteen on oltava julkinen osoite, jossa on etuoikeudeton portti.",
+  "next.i2p.route.pathDisabled":
+    "Sisäänrakennetun I2P-polun lähtöliitäntä tai sen välityspalvelin on poistettu käytöstä tai poistettu.",
+  "next.i2p.route.exitUnfit":
+    "Sisäänrakennetun I2P-polun viimeinen välityspalvelin ei pysty kuljettamaan julkista päätepistettä.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P-reitittimen DNS-profiili ei löydä välityspalvelinten osoitteita.",
+  "next.i2p.route.endpointMissing":
+    "Julkaistu välitys tarvitsee julkisen päätepisteen.",
+  "next.i2p.route.endpointStale":
+    "Julkinen päätepiste tallennettiin toiselle polulle.",
+  "next.i2p.route.familyDiffers":
+    "Julkisen päätepisteen osoiteperhe ei ole välityksen.",
+  "next.i2p.route.firewalled":
+    "Palomuurin takana oleva reititin ei voi julkaista välitystä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Tässä Weaverissa ei ole sisäänrakennettua I2P-reititintä.",
+    "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Kaikkien sisäänrakennettua I2P:tä käyttävien välityspalvelinten on käytettävä samaa ulostuloa, välityspalvelinketjua ja käynnistyksen DNS-profiilia.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Valitse I2P-reitittimelle DNS-profiili ennen HTTPS-lähteiden hyväksymistä.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P-välityspalvelin ei ota tunnistetietoja.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2371,6 +2461,8 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Vain torrent-reitti voi ajaa torrent-testin.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentit ovat pois päältä.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Nopeustestit menevät clearnetiin, ja tämä reitti vie vain I2P:hen.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "Jätä vähintään yksi haara ylös.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
     "{{name}} on käyttänyt latauskiintiönsä.",
@@ -2883,6 +2975,44 @@ export const nextFi: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Pois käytöstä",
   "next.torrent.tracker.TRACKER_ERROR": "Seurantapalvelimen virhe",
   "next.torrent.tracker.UNREACHABLE": "Ei tavoitettavissa",
+  "next.torrent.tracker.UNSUPPORTED": "Ei tuettu",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Seurantapalvelinta ei tavoitettu I2P:ssä",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Seurantapalvelimen I2P-lease set ei kelpaa",
+  "next.torrent.trackerI2pCause.noTunnels": "Ei I2P-tunneleita",
+  "next.torrent.trackerI2pCause.nameUnknown": "Tuntematon I2P-nimi",
+  "next.torrent.trackerI2pCause.nameInvalid": "Ei I2P-nimi",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P-istunto käynnistyy",
+  "next.torrent.trackerI2pCause.noSession": "Ei I2P-istuntoa",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P-reititin ei ole käynnissä",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P-reitittimen käynnistys epäonnistui",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P-reitittimellä ei ole käynnistyslähteitä",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P-reitittimen käynnistyslähteet virheelliset",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P-reitittimen käynnistyshaku epäonnistui",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P-reitittimen identiteettiä ei voi lukea",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P-reitittimellä ei ole siirtotapaa",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P-reitittimen tallennustila ei käytettävissä",
+  "next.torrent.trackerI2pCause.routerFull": "I2P-reititin täynnä",
+  "next.torrent.trackerI2pCause.namesFull": "I2P-nimitaulu täynnä",
+  "next.torrent.trackerI2pCause.portInUse": "I2P-datagrammiportti varattu",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P-istunnon asetuksia ei hyväksytty",
+  "next.torrent.trackerI2pCause.randomUnavailable":
+    "Satunnaislähde epäonnistui",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP:tä ei tueta tällä I2P-reitillä",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS:ää ei tueta I2P:ssä",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P-datagrammi liian suuri",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM-siltaa ei tavoiteta",
+  "next.torrent.trackerI2pCause.samError": "SAM-sillan virhe",
   "next.torrent.trackerSource.TORRENT": "Torrentti",
   "next.torrent.trackerSource.OPERATOR": "Lisätty",
   "next.torrent.addTrackers": "Lisää seurantapalvelimia",
@@ -3204,7 +3334,7 @@ export const nextFi: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P-reitittimen SAM-silta hylkäsi tai päätti istunnon.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Tässä Weaverissa ei ole sisäänrakennettua I2P-reititintä.",
+    "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Välityspalvelin on pois käytöstä tai sitä ei voitu ottaa käyttöön.",
   "next.proxyFault.STREAM_FAILED":
@@ -3516,6 +3646,8 @@ export const nextFi: LocaleDictionary = {
     "Valitse 1–{{max}} eri palvelinta.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postaus on pois päältä. Ota se käyttöön Asetuksissa.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P:n UDP-seurantapalvelimet tarvitsevat sisäänrakennetun I2P-reitittimen reitillä, jolla tätä torrenttia jaetaan.",
 
   // Posting
   "next.nav.upload": "Lähetykset",
@@ -3571,6 +3703,7 @@ export const nextFi: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Palasen koko",
   "next.posting.torrent.pieces": "Palaset",
   "next.posting.torrent.private": "Yksityinen",
+  "next.posting.torrent.i2p": "I2P-torrentti",
   "next.posting.torrent.trackers": "Seurantapalvelimet",
   "next.posting.torrent.webSeeds": "Web-jaot",
   "next.posting.torrent.notUrl": "Rivi {{lines}} ei ole URL, esim. {{example}}",

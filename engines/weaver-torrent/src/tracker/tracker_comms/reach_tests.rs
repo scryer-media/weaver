@@ -206,6 +206,10 @@ struct Pinned {
 }
 
 impl HttpClients for Pinned {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -313,6 +317,10 @@ impl Wired {
 }
 
 impl HttpClients for Wired {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -704,6 +712,7 @@ async fn a_public_tracker_may_not_move_an_announce_to_a_private_address() {
             vec![vec![Tracker {
                 url: url.clone(),
                 named_by,
+                host: None,
             }]],
             clients.clone(),
             names,
@@ -754,6 +763,7 @@ async fn a_tracker_answering_at_its_local_address_may_move_an_announce_to_a_priv
         vec![vec![Tracker {
             url,
             named_by: NamedBy::Operator,
+            host: None,
         }]],
         clients.clone(),
         names,
@@ -814,6 +824,7 @@ async fn an_operators_tracker_resolved_at_the_exit_may_not_move_an_announce_to_a
         tiers: vec![vec![Tracker {
             url: url.clone(),
             named_by: NamedBy::Operator,
+            host: None,
         }]],
         stats: Box::new(()),
         force_interval: None,
@@ -921,7 +932,10 @@ async fn test_udp_tracker_hostname_through_custom_resolver() {
         tracker.send_to(&reply, from).await.unwrap();
     };
 
-    let (connection_id, ()) = tokio::join!(client.get_connection_id(addr), fake_tracker);
+    let (connection_id, ()) = tokio::join!(
+        client.get_connection_id(addr, super::RECEIVE_TIMEOUT),
+        fake_tracker
+    );
     assert_eq!(connection_id.unwrap(), CONNECTION_ID);
     token.cancel();
 }

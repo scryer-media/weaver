@@ -29,8 +29,8 @@ pub use weaver_utp::{
 };
 
 pub use crate::core::net::{
-    BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoNames,
-    RecordsDeparture, Resolved, Resolver, TorrentNaming,
+    BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoI2p, NoNames,
+    OffI2p, RecordsDeparture, Resolved, Resolver, TorrentNaming, is_i2p_name, tracker_url,
 };
 pub use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 pub use crate::vectored_traits::{
@@ -197,10 +197,9 @@ pub trait SocketFactory: Send + Sync + 'static {
 
     /// The I2P endpoint of this route: the session's I2P peers are dialled
     /// and accepted through it, and the engine reaches I2P no other way.
-    /// None for a route with no I2P.
-    fn i2p(&self) -> Option<Arc<dyn I2pEndpoint>> {
-        None
-    }
+    /// None for a route with no I2P. Every factory says: one that wraps
+    /// another answers as it does, so no wrapper drops the route's I2P.
+    fn i2p(&self) -> Option<Arc<dyn I2pLeg>>;
 
     /// A datagram socket bound at `local` on the network the gateway is
     /// reached on: the one a port mapper asks the gateway from. A route with
@@ -218,47 +217,11 @@ pub trait SocketFactory: Send + Sync + 'static {
     }
 }
 
-pub use crate::peer_book::I2pHash;
+pub use crate::peer_book::DestHash;
 
-/// This side of an I2P session: what peers dial to reach it. A new session
-/// (a restart of the router's, or a new route) has a new generation.
-#[derive(Clone, PartialEq, Eq)]
-pub struct I2pLocal {
-    /// Raised by each new session.
-    pub generation: u64,
-    /// The full destination, base64 as I2P writes it: what a tracker is
-    /// told in `ip=`.
-    pub destination: Arc<str>,
-    /// The destination's hash: what peers are told of it.
-    pub hash: I2pHash,
-}
-
-// A destination is never written: a log names its generation.
-impl std::fmt::Debug for I2pLocal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("I2pLocal")
-            .field("generation", &self.generation)
-            .finish_non_exhaustive()
-    }
-}
-
-/// An I2P session the route keeps: the one way the engine reaches I2P
-/// peers. The engine never dials I2P itself.
-pub trait I2pEndpoint: Send + Sync + 'static {
-    /// This side of the session, None while it has none (not yet open, or
-    /// lost).
-    fn local(&self) -> tokio::sync::watch::Receiver<Option<I2pLocal>>;
-
-    /// A stream to the destination whose hash is `to`.
-    fn connect(
-        &self,
-        to: I2pHash,
-    ) -> BoxFuture<'_, io::Result<(BoxAsyncReadVectored, BoxAsyncWrite)>>;
-
-    /// The next stream a peer opened, with the hash of its destination.
-    fn accept(&self)
-    -> BoxFuture<'_, io::Result<((BoxAsyncReadVectored, BoxAsyncWrite), I2pHash)>>;
-}
+/// The route's I2P leg: the session's I2P peers are dialled and accepted
+/// through it alone. The engine never dials I2P itself.
+pub use weaver_tunnel::i2p::I2pLeg;
 
 impl std::fmt::Debug for dyn SocketFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -841,6 +804,11 @@ fn bind_pair<T>(
 }
 
 impl SocketFactory for KernelSockets {
+    // The host's own sockets reach no I2P.
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -1583,10 +1551,13 @@ async fn gated_send_to(
         .await
 }
 
-/// Datagrams the kernel sockets sent from slices, each in one system call.
 #[cfg(test)]
-pub(crate) static VECTORED_SENDS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Datagrams the kernel sockets sent from slices on this thread, each
+    /// in one system call.
+    pub(crate) static VECTORED_SENDS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 impl KernelSockets {
@@ -1697,7 +1668,7 @@ impl DatagramSocket for KernelUdp {
                 sent => {
                     #[cfg(test)]
                     if sent.is_ok() {
-                        VECTORED_SENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        VECTORED_SENDS.with(|sent| sent.set(sent.get() + 1));
                     }
                     return Poll::Ready(sent);
                 }

@@ -1280,6 +1280,61 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Externí",
   "next.proxies.i2pModeBuiltIn": "Vestavěný",
+  "next.i2p.shared": "Sdílený směrovač I2P",
+  "next.i2p.list": "Počáteční seznam I2P",
+  "next.i2p.outboundOnly": "Pouze odchozí",
+  "next.i2p.issue.unknownSource": "Zdroj již není přijat",
+  "next.i2p.issue.routeDown": "Trasa není dostupná",
+  "next.i2p.issue.name": "Překlad názvu selhal",
+  "next.i2p.issue.noSuchName": "Název neexistuje",
+  "next.i2p.issue.noAddress": "Název nemá adresu",
+  "next.i2p.issue.lookupTimedOut": "Překlad názvu vypršel",
+  "next.i2p.issue.notValidated": "Ověření názvu DNSSEC selhalo",
+  "next.i2p.issue.addressRefused": "Adresa odmítnuta",
+  "next.i2p.issue.addressFamily": "Žádná adresa v povolené rodině IP",
+  "next.i2p.issue.connect": "Nelze se připojit",
+  "next.i2p.issue.certificate": "Certifikát TLS odmítnut",
+  "next.i2p.issue.status": "Neočekávaný stav HTTP",
+  "next.i2p.issue.redirected": "Přesměrování odmítnuto",
+  "next.i2p.issue.tooLarge": "Soubor přesahuje 512 KiB",
+  "next.i2p.issue.read": "Soubor nelze přečíst",
+  "next.i2p.issue.expired": "Platnost souboru SU3 vypršela",
+  "next.i2p.issue.stale": "Záznamy routerů jsou zastaralé",
+  "next.i2p.issue.wrongSigner": "Podepisující SU3 není důvěryhodný",
+  "next.i2p.issue.invalidEnvelope": "Neplatný soubor SU3 nebo podpis",
+  "next.i2p.issue.invalidArchive": "Neplatný archiv reseed",
+  "next.i2p.issue.limit": "Archiv překračuje limit velikosti nebo záznamů",
+  "next.i2p.issue.empty": "Žádné použitelné záznamy routerů",
+  "next.i2p.issue.duplicate": "Žádné nové záznamy routerů",
+  "next.i2p.proposedList": "Použít vestavěný startovní seznam",
+  "next.i2p.editSources": "Upravit zdroje HTTPS nebo použít místní soubor SU3",
+  "next.i2p.httpsLines": "Zdroje HTTPS, jedna adresa URL na řádek",
+  "next.i2p.dnsHelp":
+    "Před importem uložte pro proxy i směrovač stejný vlastní profil DNS.",
+  "next.i2p.signers": "Důvěryhodní podepisující",
+  "next.i2p.names": "Místní názvy I2P",
+  "next.i2p.nameAdd": "Přidáno",
+  "next.i2p.nameUpdate": "Aktualizováno",
+  "next.i2p.nameSame": "Beze změny",
+  "next.i2p.nameKeptEdited": "Úprava zachována",
+  "next.i2p.nameKeptRemoved": "Odebrání zachováno",
+  "next.i2p.trust":
+    "Potvrzuji nezávislé ověření souboru. Nahradit všechny zdroje a podepisující a aktualizovat uvedené názvy.",
+  "next.i2p.invalid": "Vyberte platný seznam JSON v UTF-8 do 1 MiB.",
+  "next.i2p.revoke": "Odstranit všechny zdroje a podepisující",
+  "next.i2p.routers": "Známé směrovače",
+  "next.i2p.sockets": "Uložený limit soketů",
+  "next.i2p.addresses": "Adresy I2P",
+  "next.i2p.reachability": "Dosažitelnost",
+  "next.i2p.published": "Zveřejněný",
+  "next.i2p.firewalled": "Za firewallem",
+  "next.i2p.endpoint": "Veřejná IP a port",
+  "next.i2p.rebind": "Znovu svázat s aktuální trasou",
+  "next.i2p.relay": "Předávání",
+  "next.i2p.drain": "Lhůta pro vypnutí",
+  "next.i2p.clearRouters": "Vymazat známé směrovače",
+  "next.i2p.clearHistory": "Vymazat historii směrovače",
+  "next.i2p.resetIdentity": "Obnovit identitu a port",
   "next.proxies.i2pTunnels": "Tunely I2P",
   "next.proxies.i2pInboundQuantity": "Příchozí tunely",
   "next.proxies.i2pOutboundQuantity": "Odchozí tunely",
@@ -2284,8 +2339,39 @@ export const nextCs: LocaleDictionary = {
     "Proxy I2P může používat jen torrentová trasa.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
+  "next.i2p.conflict.changeInProgress":
+    "Jiná změna routeru I2P se ještě provádí. Zkuste to znovu, až skončí.",
+  "next.i2p.conflict.stopping":
+    "Router I2P se vypíná. Zkuste to znovu po restartu Weaveru.",
+  "next.i2p.route.noPath":
+    "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Všechny proxy s vestavěným I2P musí být dosažitelné stejnou cestou.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Zjištění veřejného koncového bodu vyžaduje přímou cestu na povoleném výstupu.",
+  "next.i2p.route.listenPortDiffers":
+    "Na přímé cestě musí být port pro naslouchání portem veřejného koncového bodu.",
+  "next.i2p.route.endpointNotPublic":
+    "Veřejný koncový bod musí být veřejná adresa s neprivilegovaným portem.",
+  "next.i2p.route.pathDisabled":
+    "Výstup vestavěné cesty I2P nebo proxy na ní je vypnutý nebo odstraněný.",
+  "next.i2p.route.exitUnfit":
+    "Poslední proxy vestavěné cesty I2P nemůže nést veřejný koncový bod.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Profil DNS routeru I2P nemůže najít adresy proxy.",
+  "next.i2p.route.endpointMissing":
+    "Zveřejněné relé potřebuje veřejný koncový bod.",
+  "next.i2p.route.endpointStale":
+    "Veřejný koncový bod byl uložen pro jinou cestu.",
+  "next.i2p.route.familyDiffers":
+    "Rodina adres veřejného koncového bodu není rodinou relé.",
+  "next.i2p.route.firewalled": "Router za firewallem nemůže zveřejnit relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Tento Weaver nemá vestavěný router I2P.",
+    "Vestavěný směrovač I2P není na této trase dostupný.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Všechny proxy s vestavěným I2P musí používat stejný výstup, řetězec proxy a profil DNS pro spuštění.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Před přijetím zdrojů HTTPS vyberte pro směrovač I2P profil DNS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Proxy I2P nepřijímá přihlašovací údaje.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2370,6 +2456,8 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrentový test může spustit jen torrentová trasa.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrenty jsou vypnuté.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Testy rychlosti míří na clearnet a tato trasa vede jen do I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Ponechte alespoň jeden úsek funkční.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2872,6 +2960,45 @@ export const nextCs: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Vypnuto",
   "next.torrent.tracker.TRACKER_ERROR": "Chyba trackeru",
   "next.torrent.tracker.UNREACHABLE": "Nedosažitelné",
+  "next.torrent.tracker.UNSUPPORTED": "Nepodporováno",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker přes I2P nedosažen",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "I2P lease set trackeru nelze použít",
+  "next.torrent.trackerI2pCause.noTunnels": "Žádné tunely I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Neznámý název I2P",
+  "next.torrent.trackerI2pCause.nameInvalid": "Není název I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Relace I2P se spouští",
+  "next.torrent.trackerI2pCause.noSession": "Žádná relace I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Směrovač I2P neběží",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Směrovač I2P se nepodařilo spustit",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Směrovač I2P nemá zdroje pro bootstrap",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Zdroje bootstrapu směrovače I2P jsou neplatné",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Bootstrap směrovače I2P selhal",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identitu směrovače I2P nelze přečíst",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Směrovač I2P nemá transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Úložiště směrovače I2P není dostupné",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Směrovač I2P je na hranici kapacity",
+  "next.torrent.trackerI2pCause.namesFull": "Tabulka názvů I2P je plná",
+  "next.torrent.trackerI2pCause.portInUse": "Port datagramů I2P je obsazen",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Nastavení relace I2P nebylo přijato",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Zdroj náhodnosti selhal",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP na této trase I2P není podporováno",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "HTTPS přes I2P není podporováno",
+  "next.torrent.trackerI2pCause.datagramTooLarge":
+    "Datagram I2P je příliš velký",
+  "next.torrent.trackerI2pCause.samUnreachable": "Most SAM je nedostupný",
+  "next.torrent.trackerI2pCause.samError": "Chyba mostu SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Přidán",
   "next.torrent.addTrackers": "Přidat trackery",
@@ -3192,7 +3319,7 @@ export const nextCs: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Most SAM routeru I2P relaci odmítl nebo ukončil.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Tento Weaver nemá vestavěný router I2P.",
+    "Vestavěný směrovač I2P není na této trase dostupný.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy je vypnutá nebo ji nebylo možné nastavit.",
   "next.proxyFault.STREAM_FAILED": "Připojení přes proxy po otevření selhalo.",
@@ -3502,6 +3629,8 @@ export const nextCs: LocaleDictionary = {
     "Vyberte 1 až {{max}} různých serverů.",
   "next.posting.refusal.POSTING_DISABLED":
     "Publikování je vypnuté. Zapněte je v Nastavení.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Trackery UDP na I2P potřebují vestavěný směrovač I2P na trase, po které se tento torrent seeduje.",
 
   // Posting
   "next.nav.upload": "Odesílání",
@@ -3557,6 +3686,7 @@ export const nextCs: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Velikost části",
   "next.posting.torrent.pieces": "Části",
   "next.posting.torrent.private": "Soukromý",
+  "next.posting.torrent.i2p": "Torrent I2P",
   "next.posting.torrent.trackers": "Trackery",
   "next.posting.torrent.webSeeds": "Webové seedy",
   "next.posting.torrent.notUrl":

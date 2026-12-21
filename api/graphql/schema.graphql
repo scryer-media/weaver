@@ -1943,6 +1943,83 @@ type HttpUploadResult {
 	failure: SpeedTestFailure
 }
 
+enum I2pBlockedReason {
+	NEEDS_SOURCES
+	INVALID_SOURCES
+	BOOTSTRAP_FAILED
+	UNREADABLE_IDENTITY
+	NO_TRANSPORT
+	STORAGE
+	RANDOM_UNAVAILABLE
+	LOCAL_RECORD
+}
+
+type I2pBootstrap {
+	sources: [String!]!
+	su3Sha256: String
+	signers: [I2pSigner!]!
+}
+
+"""
+Replace both lists together. Empty lists revoke all sources and signers.
+"""
+input I2pBootstrapInput {
+	sources: [String!]!
+	signers: [I2pSignerInput!]!
+}
+
+type I2pListNameChange {
+	name: String!
+	change: I2pListNameChangeKind!
+}
+
+"""
+`KEPT_EDITED` and `KEPT_REMOVED` are the operator's: the list does not
+change them.
+"""
+enum I2pListNameChangeKind {
+	ADD
+	UPDATE
+	SAME
+	KEPT_EDITED
+	KEPT_REMOVED
+}
+
+type I2pListPreview {
+	version: Int!
+	"""
+	Lowercase SHA-256 over the submitted UTF-8 text.
+	"""
+	sha256: String!
+	sources: [String!]!
+	su3Sha256: String
+	signers: [I2pSignerPreview!]!
+	names: [String!]!
+	"""
+	What accepting the list would do to each of its names, in list
+	order. Read from the saved names only when selected.
+	"""
+	nameChanges: [I2pListNameChange!]!
+}
+
+enum I2pMemoryClass {
+	CONTROL
+	LINKS
+	STREAMS
+	SESSIONS
+	REASSEMBLY
+	DIRECTORY
+	RELAY
+}
+
+type I2pMemoryUsage {
+	class: I2pMemoryClass!
+	usedBytes: Int!
+	limitBytes: Int!
+	highWaterBytes: Int!
+	refusals: Int!
+}
+
 """
 I2P: which router a proxy uses.
 """
@@ -1952,10 +2029,266 @@ enum I2pMode {
 	"""
 	EXTERNAL
 	"""
-	Weaver's own router, with no host or port. Refused with
-	I2P_BUILTIN_UNAVAILABLE until Weaver has one.
+	Weaver's own router. Leave the host empty and set port to zero.
 	"""
 	BUILT_IN
+}
+
+type I2pName {
+	name: String!
+	addressBase64: String!
+}
+
+input I2pNameInput {
+	name: String!
+	"""
+	Complete destination in I2P Base64.
+	"""
+	addressBase64: String!
+}
+
+type I2pNamesPage {
+	items: [I2pName!]!
+	more: Boolean!
+}
+
+type I2pProfileLimits {
+	memoryMib: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxAddresses: Int!
+	workers: Int!
+}
+
+enum I2pReachability {
+	AUTO
+	PUBLISHED
+	FIREWALLED
+}
+
+type I2pRelay {
+	family: I2pRelayFamily!
+	sharePercent: Int!
+	maxTunnels: Int!
+	stopAfterMs: Int!
+}
+
+enum I2pRelayFamily {
+	IPV4
+	IPV6
+}
+
+input I2pRelayInput {
+	family: I2pRelayFamily!
+	sharePercent: Int! = 80
+	maxTunnels: Int! = 1000
+	stopAfterMs: Int! = 600000
+}
+
+type I2pRouterCounters {
+	memoryMib: Int!
+	workers: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxDestinations: Int!
+	knownRouters: Int!
+	"""
+	Known routers whose records are within the network's age limit.
+	"""
+	currentRouters: Int!
+	tcpLinks: Int!
+	udpLinks: Int!
+	sentBytes: Int!
+	acceptedBytes: Int!
+	discardedBytes: Int!
+	udpResends: Int!
+	droppedMessages: Int!
+	maintenanceWakeups: Int!
+	relayedTunnels: Int!
+	relayAccepted: Int!
+	relayRefused: Int!
+	relayDropped: Int!
+	relayReceivedBytes: Int!
+	relaySentBytes: Int!
+	streamsQueuedBytes: Int!
+	streamsReceivedBytes: Int!
+	directoryQueuedBytes: Int!
+	directoryReceivedBytes: Int!
+	buildQueuedBytes: Int!
+	buildReceivedBytes: Int!
+	pathSelectionMisses: Int!
+	buildsAttempted: Int!
+	buildsSuccessful: Int!
+	buildsTimedOut: Int!
+	buildsRejected: Int!
+	buildErrors: Int!
+	consecutiveBuildFailures: Int!
+	pendingBuilds: Int!
+	inboundTunnels: Int!
+	outboundTunnels: Int!
+	bootstrapSuccesses: Int!
+	bootstrapFailures: Int!
+	sourceFailures: Int!
+	routersImported: Int!
+	singleSourceImports: Int!
+	"""
+	The bytes the router holds charged now, across every class.
+	"""
+	memoryUsedBytes: Int!
+	memory: [I2pMemoryUsage!]!
+}
+
+type I2pRouterSettings {
+	profile: I2pProfileLimits!
+	maxMemoryMib: Int!
+	autoMemory: Boolean!
+	autoTcp: Boolean!
+	autoUdp: Boolean!
+	autoAddresses: Boolean!
+	inheritInbound: Boolean!
+	inheritOutbound: Boolean!
+	inboundKib: Int
+	outboundKib: Int
+	memoryMib: Int!
+	tcpMaxLinks: Int!
+	udpMaxLinks: Int!
+	maxAddresses: Int!
+	socketCeiling: Int!
+	ipv4: Boolean!
+	ipv6: Boolean!
+	listenPort: Int
+	"""
+	Only the endpoint explicitly configured by the operator.
+	"""
+	publicEndpoint: String
+	reachability: I2pReachability!
+	relay: I2pRelay
+	dnsProfileId: Int
+}
+
+"""
+Omitted fields keep their saved values. Disable inheritance to apply
+the explicit rate for that direction. A null rate means unlimited.
+"""
+input I2pRouterSettingsInput {
+	inheritInbound: Boolean
+	inheritOutbound: Boolean
+	inboundKib: Int
+	outboundKib: Int
+	"""
+	Null restores this limit to the current hardware profile.
+	"""
+	memoryMib: Int
+	tcpMaxLinks: Int
+	udpMaxLinks: Int
+	maxAddresses: Int
+	ipv4: Boolean
+	ipv6: Boolean
+	"""
+	Null restores automatic port selection.
+	"""
+	listenPort: Int
+	"""
+	An IP and port, bound to the saved path only on explicit input.
+	"""
+	publicEndpoint: String
+	reachability: I2pReachability
+	"""
+	Enabling relay permits third-party traffic and publishes the
+	configured endpoint. Null disables relay.
+	"""
+	relay: I2pRelayInput
+	dnsProfileId: Int
+}
+
+type I2pRouterStatus {
+	state: I2pState!
+	reason: I2pBlockedReason
+	supported: Boolean!
+	"""
+	True while the last change is still applying: the work after its
+	save, or the route refresh it owes. A change that failed ends with
+	`state` BLOCKED and its `reason`.
+	"""
+	changePending: Boolean!
+	outboundOnly: Boolean
+	sourceIssues: [I2pSourceIssue!]!
+	"""
+	Absent when no router generation is running.
+	"""
+	counters: I2pRouterCounters
+}
+
+type I2pSigner {
+	name: String!
+	"""
+	RSA-4096 modulus in standard padded Base64.
+	"""
+	modulusBase64: String!
+	addedAt: Int!
+}
+
+input I2pSignerInput {
+	name: String!
+	"""
+	RSA-4096 public modulus in standard padded Base64.
+	"""
+	modulusBase64: String!
+}
+
+type I2pSignerPreview {
+	name: String!
+	"""
+	SHA-256 of the 512-byte public RSA modulus.
+	"""
+	fingerprintSha256: String!
+}
+
+type I2pSourceIssue {
+	"""
+	One-based position in the accepted list.
+	"""
+	position: Int!
+	reason: I2pSourceIssueReason!
+}
+
+enum I2pSourceIssueReason {
+	UNKNOWN_SOURCE
+	ROUTE_DOWN
+	NAME
+	NO_SUCH_NAME
+	NO_ADDRESS
+	LOOKUP_TIMED_OUT
+	NOT_VALIDATED
+	ADDRESS_REFUSED
+	ADDRESS_FAMILY
+	CONNECT
+	CERTIFICATE
+	STATUS
+	REDIRECTED
+	TOO_LARGE
+	READ
+	EXPIRED
+	STALE
+	WRONG_SIGNER
+	INVALID_ENVELOPE
+	INVALID_ARCHIVE
+	LIMIT
+	EMPTY
+	DUPLICATE
+}
+
+enum I2pState {
+	OFF
+	IDLE
+	BOOTSTRAPPING
+	CONNECTING
+	BUILDING
+	READY
+	DEGRADED
+	ROUTE_DOWN
+	BLOCKED
+	STOPPING
 }
 
 """
@@ -2680,6 +3013,18 @@ type MutationRoot {
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
+	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
+	replaceI2pBootstrap(input: I2pBootstrapInput!): Boolean!
+	"""
+	Replace trusted sources and signers and update the listed names.
+	The digest must match the preview exactly. Other names are kept.
+	"""
+	acceptI2pList(json: String!, sha256: String!, trusted: Boolean!): Boolean!
+	setI2pName(input: I2pNameInput!): Boolean!
+	removeI2pName(name: String!): Boolean!
+	clearI2pHistory: Boolean!
+	clearI2pRouters: Boolean!
+	resetI2pIdentity: Boolean!
 	startSpeedTest(input: SpeedTestInput!): SpeedTestRun!
 	cancelSpeedTest(id: Int!): Boolean!
 	"""
@@ -4520,9 +4865,8 @@ input ProxyProfileInput {
 	"""
 	i2p: I2pTunnelsInput
 	"""
-	I2P only: which router the proxy uses. Omitted keeps the saved mode;
-	a new proxy is EXTERNAL. BUILT_IN is refused with
-	I2P_BUILTIN_UNAVAILABLE.
+	Which router the I2P proxy uses. Omit to keep the saved mode.
+	A new proxy defaults to EXTERNAL.
 	"""
 	i2pMode: I2pMode
 	username: String
@@ -4567,6 +4911,21 @@ type QueryRoot {
 	networkRoutes: [NetworkRoute!]!
 	networkFlow: NetworkFlow!
 	proxyProfiles: [ProxyProfile!]!
+	i2pRouterSettings: I2pRouterSettings!
+	i2pRouterStatus: I2pRouterStatus!
+	i2pBootstrap: I2pBootstrap!
+	i2pNames(after: String, limit: Int! = 32): I2pNamesPage!
+	"""
+	The starter list built into this release: the reseed hosts and SU3
+	signers i2pd ships. No host is contacted and nothing is trusted until
+	the operator previews and accepts these exact bytes.
+	"""
+	proposedI2pList: String!
+	"""
+	Inspect a locally supplied JSON list. No host is contacted and no
+	changes are saved. The operator must verify the source of the list.
+	"""
+	previewI2pList(json: String!): I2pListPreview!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!
@@ -4987,6 +5346,10 @@ type QueryRoot {
 	files are read on `torrent(id)`, and asking for them here is refused.
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
+	"""
+	Whether the creator can offer I2P without exposing proxy settings.
+	"""
+	i2pTorrentAvailable: Boolean!
 	"""
 	Upload jobs, newest first, or those of one status, one kind, or
 	both: the `first`
@@ -8278,6 +8641,11 @@ input TorrentJobInput {
 	"""
 	startSeeding: Boolean
 	"""
+	Require I2P trackers only, over HTTP or UDP (UDP on the built-in
+	I2P router), with no web seeds.
+	"""
+	i2pOnly: Boolean! = false
+	"""
 	Tracker tiers, in order: at most 256 URLs in all.
 	"""
 	trackers: [[String!]!]! = []
@@ -9297,6 +9665,122 @@ type TorrentTracker {
 	its scheme, host and port to one that only reads.
 	"""
 	url: String!
+	"""
+	Why its last announce failed, when the torrent's I2P router
+	answered the failure; null for any other outcome.
+	"""
+	i2pCause: TorrentTrackerI2pCause
+}
+
+"""
+Why the last announce to a tracker on I2P failed, as the torrent's I2P
+router answered it: one value per thing to do about it.
+"""
+enum TorrentTrackerI2pCause {
+	"""
+	The tracker was not found on I2P, or did not answer: it is offline,
+	or not yet published.
+	"""
+	TRACKER_UNREACHED
+	"""
+	The tracker's lease set is of a type, or has keys, the router does
+	not use, or failed verification.
+	"""
+	TRACKER_INCOMPATIBLE
+	"""
+	The router has no tunnels to look the tracker up through.
+	"""
+	NO_TUNNELS
+	"""
+	The router knows no destination by the tracker's name.
+	"""
+	NAME_UNKNOWN
+	"""
+	The tracker's host is not an I2P name.
+	"""
+	NAME_INVALID
+	"""
+	The route's I2P session is still opening.
+	"""
+	SESSION_STARTING
+	"""
+	No I2P session is up on the route.
+	"""
+	NO_SESSION
+	"""
+	The I2P router is not running, stopped, or is stopping.
+	"""
+	ROUTER_STOPPED
+	"""
+	The I2P router failed to start, or to take new settings.
+	"""
+	ROUTER_FAILED
+	"""
+	The I2P router cannot start: it has no bootstrap sources.
+	"""
+	ROUTER_NEEDS_SOURCES
+	"""
+	The I2P router cannot start: its bootstrap sources are invalid.
+	"""
+	ROUTER_INVALID_SOURCES
+	"""
+	The I2P router cannot start: bootstrapping failed.
+	"""
+	ROUTER_BOOTSTRAP_FAILED
+	"""
+	The I2P router cannot start: its identity cannot be read.
+	"""
+	ROUTER_UNREADABLE_IDENTITY
+	"""
+	The I2P router cannot start: it has no transport to use.
+	"""
+	ROUTER_NO_TRANSPORT
+	"""
+	The I2P router cannot start: its storage is unavailable.
+	"""
+	ROUTER_STORAGE
+	"""
+	The I2P router has no room for another stream, lookup, garlic
+	session or peer record.
+	"""
+	ROUTER_FULL
+	"""
+	The I2P router's name table is full.
+	"""
+	NAMES_FULL
+	"""
+	The datagram port the tracker's requests use is bound already.
+	"""
+	PORT_IN_USE
+	"""
+	The I2P router does not take the session's settings.
+	"""
+	SESSION_SETTINGS
+	"""
+	The random source failed.
+	"""
+	RANDOM_UNAVAILABLE
+	"""
+	The route's I2P router does not do UDP to a tracker.
+	"""
+	UDP_UNSUPPORTED
+	"""
+	HTTPS to a tracker on I2P is not supported.
+	"""
+	HTTPS_UNSUPPORTED
+	"""
+	A request was past the largest datagram the session sends.
+	"""
+	DATAGRAM_TOO_LARGE
+	"""
+	The external router's SAM bridge could not be reached, or its
+	connection failed.
+	"""
+	SAM_UNREACHABLE
+	"""
+	The external router's SAM bridge refused, or broke its protocol.
+	"""
+	SAM_ERROR
 }
 
 """
@@ -9355,6 +9839,12 @@ enum TorrentTrackerStatus {
 	It is not announced to.
 	"""
 	DISABLED
+	"""
+	It is listed and never announced to: the torrent's route speaks no
+	protocol for its URL, such as HTTPS to a tracker on I2P, or UDP to
+	one over an external I2P router.
+	"""
+	UNSUPPORTED
 }
 
 """

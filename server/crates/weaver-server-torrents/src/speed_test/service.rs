@@ -602,6 +602,13 @@ impl SpeedTestService {
                 &request.overrides.down_proxies,
             )
             .map_err(|error| SpeedTestError::Invalid(error.to_string()))?;
+        let tested_stages = (targets.iter().enumerate())
+            .filter(|(_, target)| **target > 0)
+            .filter_map(|(position, _)| draft.leg_stage(position).ok());
+        if let Err(refusal) = refuse_over_i2p(tested_stages) {
+            draft.revoke().await;
+            return Err(refusal.into());
+        }
 
         let legs: Vec<PlannedLeg> = tested
             .legs
@@ -754,6 +761,18 @@ fn pool_map(pools: Vec<ProxyPool>) -> HashMap<u32, ProxyPool> {
 
 fn first_leg_up(tested: &TestedRoute) -> Option<usize> {
     tested.legs.iter().position(TestedLeg::is_up)
+}
+
+// Every target a speed test reaches is on the clearnet, and a leg that
+// reaches I2P reaches nothing else, so a run on one would only meet the I2P
+// provider's refusal of each name.
+pub(super) fn refuse_over_i2p(
+    stages: impl IntoIterator<Item = Arc<dyn weaver_tunnel::pipe::Dialer>>,
+) -> Result<(), NetworkRefusal> {
+    if stages.into_iter().any(|stage| stage.i2p().is_some()) {
+        return Err(NetworkRefusal::SpeedTestOverI2p);
+    }
+    Ok(())
 }
 
 fn tested_snapshot(

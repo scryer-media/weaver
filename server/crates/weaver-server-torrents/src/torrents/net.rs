@@ -42,8 +42,9 @@ use weaver_server_pipeline::torrents::net::carrier;
 use weaver_server_pipeline::torrents::net::reachable;
 pub use weaver_server_pipeline::torrents::net::{Exposure, LegKind, Shape};
 
-mod i2p;
-pub use i2p::LegI2p;
+#[cfg(test)]
+#[path = "net/i2p_tests.rs"]
+mod i2p_tests;
 
 /// Peer sockets through a leg's dialer; a leg that pins a source address
 /// also listens and carries UDP on it, and any other leg carries UDP through
@@ -54,14 +55,8 @@ pub struct LegSockets {
     source: Option<IpAddr>,
     tunnels: Arc<PeerTunnels>,
     forwarded: Arc<Forwarded>,
-    // The I2P leg the dialer's exit is, when it is one, and the one endpoint
-    // the session reaches it through, made the first time it is asked for.
-    i2p: Option<I2pExit>,
-}
-
-struct I2pExit {
-    leg: Arc<dyn weaver_tunnel::i2p::I2pLeg>,
-    endpoint: std::sync::OnceLock<Arc<LegI2p>>,
+    // The I2P leg the dialer's exit is, when it is one.
+    i2p: Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>>,
 }
 
 // The port the provider at the leg's tunnel forwards, for the one uTP
@@ -112,10 +107,7 @@ impl LegSockets {
         kind: &LegKind,
         stage: Option<Arc<Revocable>>,
     ) -> Self {
-        let i2p = Arc::clone(&dialer).i2p().map(|leg| I2pExit {
-            leg,
-            endpoint: std::sync::OnceLock::new(),
-        });
+        let i2p = Arc::clone(&dialer).i2p();
         Self {
             dialer,
             stage,
@@ -306,9 +298,49 @@ impl AsyncReadVectored for Counted {
         }
         polled
     }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.read.set_read_mark(bytes);
+    }
 }
 
-fn halves(stream: DialedStream) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
+// A tunnel stream's read half whose read mark goes to the socket beneath
+// it through the handle the stream was dialled with.
+struct Marking {
+    read: BoxAsyncReadVectored,
+    mark: weaver_tunnel::ReadMark,
+}
+
+impl AsyncRead for Marking {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.read).poll_read(cx, buf)
+    }
+}
+
+impl AsyncReadVectored for Marking {
+    fn poll_read_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        vec: &mut [IoSliceMut<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.read).poll_read_vectored(cx, vec)
+    }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.mark.set(bytes);
+    }
+}
+
+// A kernel socket takes its read mark itself; a tunnel stream takes one
+// through `mark`, when it was dialled with one.
+fn halves(
+    stream: DialedStream,
+    mark: Option<weaver_tunnel::ReadMark>,
+) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
     match stream {
         DialedStream::Socket(socket) => {
             let (read, write) = socket.into_split();
@@ -316,7 +348,12 @@ fn halves(stream: DialedStream) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
         }
         DialedStream::Tunnel(stream) => {
             let (read, write) = tokio::io::split(stream);
-            (Box::new(read.into_vectored_compat()), Box::new(write))
+            let read: BoxAsyncReadVectored = Box::new(read.into_vectored_compat());
+            let read: BoxAsyncReadVectored = match mark {
+                Some(mark) => Box::new(Marking { read, mark }),
+                None => read,
+            };
+            (read, Box::new(write))
         }
     }
 }
@@ -454,7 +491,7 @@ impl SocketFactory for LegSockets {
                 .map_err(io::Error::other)?
                 .map_err(|error| io::Error::other(error.to_string()))?;
             let rides = self.tunnels.hold(addr, &dialed.path);
-            let (read, write) = halves(dialed.stream);
+            let (read, write) = halves(dialed.stream, dialed.read_mark);
             let read = Counted {
                 read,
                 outcome: dialed.outcome,
@@ -512,14 +549,9 @@ impl SocketFactory for LegSockets {
         gateway_socket(&self.dialer, local)
     }
 
-    // The leg's I2P endpoint, when its exit is an I2P hop: one for the leg,
-    // however often it is asked for.
-    fn i2p(&self) -> Option<Arc<dyn weaver_torrent::network::I2pEndpoint>> {
-        let exit = self.i2p.as_ref()?;
-        let endpoint = exit
-            .endpoint
-            .get_or_init(|| Arc::new(LegI2p::new(Arc::clone(&exit.leg))));
-        Some(Arc::clone(endpoint) as Arc<dyn weaver_torrent::network::I2pEndpoint>)
+    // The leg's I2P exit, when it is an I2P hop.
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.i2p.clone()
     }
 }
 
@@ -1561,7 +1593,7 @@ impl StreamListener for Arriving {
                 .peer
                 .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
             let rides = self.tunnels.hold(peer, &accepted.path);
-            let (read, write) = halves(accepted.stream);
+            let (read, write) = halves(accepted.stream, accepted.read_mark);
             let read = Counted {
                 read,
                 outcome: accepted.outcome,
@@ -1629,8 +1661,13 @@ pub fn tracker_client(
     bridge: Option<PathBridge>,
     seeds: Option<SeedBridge>,
 ) -> Result<Arc<dyn HttpClients>, String> {
+    // A leg that reaches I2P has no bridge and builds no client: its
+    // requests ride its I2P.
+    let on_i2p = Arc::clone(&dialer).i2p().is_some();
     let bridge = match (kind, bridge) {
-        (LegKind::Ladder, None) => return Err("a ladder leg needs its bridge".into()),
+        (LegKind::Ladder, None) if !on_i2p => {
+            return Err("a ladder leg needs its bridge".into());
+        }
         (LegKind::Ladder, bridge) => bridge,
         _ => None,
     };
@@ -1644,9 +1681,11 @@ pub fn tracker_client(
     };
     let clients = LegClients::new(base, bridge, kind.clone(), dialer).with_seeds(seeds);
     // A leg whose clients cannot be built does not open.
-    let _ = clients
-        .client(None, &ClientShape::FETCH)
-        .map_err(|error| format!("{error:#}"))?;
+    if !on_i2p {
+        let _ = clients
+            .client(None, &ClientShape::FETCH)
+            .map_err(|error| format!("{error:#}"))?;
+    }
     Ok(Arc::new(clients))
 }
 
@@ -1818,6 +1857,14 @@ where
         target: Option<HttpTarget<'_>>,
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::ClientBuilder> {
+        // A name on I2P goes to the leg's I2P alone. A leg with none refuses
+        // it for every use, as a tracker on I2P is refused, before a
+        // builder, resolver or dialer is reached.
+        if target.is_some_and(|target| weaver_torrent::network::is_i2p_name(target.host))
+            && Arc::clone(&self.dialer).i2p().is_none()
+        {
+            return Err(weaver_torrent::network::NoI2p.into());
+        }
         if shape.used_for == ClientUse::Gateway {
             // The port mapper asks the gateway whatever the leg's own
             // settings make of its builder. A leg held to a device has no
@@ -1839,10 +1886,10 @@ where
                     .dns_resolver(Arc::new(NoLookups { _keep: None })),
             );
         }
-        let builder = (self.base)().map_err(anyhow::Error::msg)?;
         let (host, port, addrs) = target.map_or(("", 0, &[][..]), |target| {
             (target.host, target.port, target.addrs)
         });
+        let builder = (self.base)().map_err(anyhow::Error::msg)?;
         // A web seed's client rides the leg's seed bridge, any other the
         // bridge its trackers and metainfo ride.
         let seed;
@@ -1865,10 +1912,16 @@ where
         };
         // A client on a bridge that is let go once unheld holds it up for as
         // long as the client lives. Through the bridge the client hands it
-        // every name, so its own resolver is never asked.
+        // every name, so its own resolver is never asked. A target with no
+        // checked address and no bridge is not looked up by the host either:
+        // its name is the exit's to resolve, or no one's.
         let keep = self.bridge.as_ref().and_then(|bridge| bridge.keep.clone());
+        let unchecked = addrs.is_empty() && bridge.is_none();
         shape.apply(match (target, keep) {
             (None, keep) => builder.dns_resolver(Arc::new(NoLookups { _keep: keep })),
+            (Some(_), None) if unchecked => builder
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(NoLookups { _keep: None })),
             (Some(_), None) => builder.redirect(reqwest::redirect::Policy::none()),
             (Some(_), keep) => builder
                 .redirect(reqwest::redirect::Policy::none())
@@ -1900,6 +1953,12 @@ impl<F> HttpClients for LegClients<F>
 where
     F: Fn() -> Result<reqwest::ClientBuilder, String> + Send + Sync + 'static,
 {
+    // The leg's I2P exit, when it has one: its `.i2p` requests open their
+    // streams on it.
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.dialer).i2p()
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "a torrent session's client, built once for its leg, target and shape"
@@ -1909,6 +1968,13 @@ where
         target: Option<HttpTarget<'_>>,
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
+        // A leg that reaches I2P carries its `.i2p` requests on streams its
+        // I2P opens, never on a client: a client asked of it is for a host
+        // off I2P, which the leg cannot reach, and it is refused before one
+        // is built, kept or handed out.
+        if Arc::clone(&self.dialer).i2p().is_some() {
+            return Err(weaver_torrent::network::OffI2p.into());
+        }
         let key = target.map_or_else(
             || (String::new(), 0, Vec::new(), shape.clone()),
             |target| {
@@ -2030,6 +2096,14 @@ fn bound_to(_: reqwest::ClientBuilder, _: &str) -> Result<reqwest::ClientBuilder
 #[cfg(test)]
 #[path = "net/carried_tests.rs"]
 mod carried_tests;
+
+#[cfg(test)]
+#[path = "net/no_i2p_tests.rs"]
+mod no_i2p_tests;
+
+#[cfg(all(test, unix))]
+#[path = "net/read_mark_tests.rs"]
+mod read_mark_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2458,7 +2532,7 @@ mod tests {
             self.bound.lock().unwrap().push(peer);
             let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
                 .await
-                .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+                .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
             Ok(Arc::new(TunnelUdp(socket)))
         }
     }
@@ -2468,12 +2542,15 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Carrying {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
             Err(weaver_tunnel::pipe::DialError::Skipped(
-                "datagrams only".into(),
+                weaver_tunnel::Skip::DatagramsOnly,
             ))
         }
         async fn resolve(&self, host: &str) -> Result<Resolution, weaver_tunnel::pipe::DialError> {
@@ -2617,7 +2694,7 @@ mod tests {
         ) -> Result<Box<dyn Listening>, weaver_tunnel::TunnelError> {
             let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
                 .await
-                .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+                .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
             Ok(Box::new(LoopbackListener(listener, self.0.clone())))
         }
         // It stands in for a hop whose provider forwards a port to it.
@@ -2628,9 +2705,7 @@ mod tests {
             &self,
             _: u16,
         ) -> Result<Arc<dyn TunnelSocket>, weaver_tunnel::TunnelError> {
-            Err(weaver_tunnel::TunnelError::Engine(
-                "it carries no datagrams".into(),
-            ))
+            Err(weaver_tunnel::HopFault::Above("it carries no datagrams".into()).engine())
         }
     }
     #[async_trait::async_trait]
@@ -2643,7 +2718,7 @@ mod tests {
                 .0
                 .accept()
                 .await
-                .map_err(|error| weaver_tunnel::TunnelError::Engine(error.to_string()))?;
+                .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
             let outcome = Arc::new(ConnectionOutcome::default());
             let reads = self.1.clone();
             outcome.on_read(move |bytes| {
@@ -2656,17 +2731,21 @@ mod tests {
                 peer: Some(peer),
                 source: Some(self.local_addr()),
                 setup: None,
+                read_mark: None,
             })
         }
     }
     #[async_trait::async_trait]
     impl Dialer for Accepting {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
             Err(weaver_tunnel::pipe::DialError::Skipped(
-                "takes connections only".into(),
+                weaver_tunnel::Skip::ConnectionsOnly,
             ))
         }
         fn inbound(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::pipe::Inbound>> {
@@ -3053,9 +3132,10 @@ mod tests {
             {
                 let mut ports = self.ports.lock().unwrap();
                 if ports.get(&port).is_some_and(|held| !held.is_closed()) {
-                    return Err(weaver_tunnel::TunnelError::Engine(format!(
-                        "port {port} is in use"
-                    )));
+                    return Err(weaver_tunnel::HopFault::Above(
+                        format!("port {port} is in use").into(),
+                    )
+                    .engine());
                 }
                 ports.insert(port, arrive);
             }
@@ -3156,12 +3236,15 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for ForwardingLeg {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
             Err(weaver_tunnel::pipe::DialError::Skipped(
-                "listens only".into(),
+                weaver_tunnel::Skip::ConnectionsOnly,
             ))
         }
         fn datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
@@ -3336,11 +3419,16 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Dialer for Naming {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &Target,
         ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
-            Err(weaver_tunnel::pipe::DialError::Skipped("names only".into()))
+            Err(weaver_tunnel::pipe::DialError::Skipped(
+                weaver_tunnel::Skip::NamesOnly,
+            ))
         }
         async fn resolve(&self, _: &str) -> Result<Resolution, weaver_tunnel::pipe::DialError> {
             Ok(self
@@ -3367,22 +3455,9 @@ mod tests {
             Resolved::Addresses(vec![SocketAddr::new(answer, 6881)])
         );
 
-        let host_lookups = || {
-            let metrics = weaver_tunnel::metrics::snapshot();
-            let resolved: u64 = metrics
-                .resolutions
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(_, ok, failed)| ok + failed)
-                .sum();
-            let held: u64 = metrics
-                .cache
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(.., count)| count)
-                .sum();
-            resolved + held
-        };
+        // Counted on this thread, the test's runtime's only one.
+        let host_lookups =
+            || weaver_tunnel::metrics::resolved_here(weaver_tunnel::metrics::Resolver::Host);
         let before = host_lookups();
         let resolver = LegNames(Arc::new(Naming(None)));
         assert_eq!(
@@ -3663,14 +3738,9 @@ mod tests {
             LegKind::System,
             system_dialer(),
         );
-        let host_lookups = || {
-            weaver_tunnel::metrics::snapshot()
-                .resolutions
-                .iter()
-                .filter(|(by, ..)| *by == weaver_tunnel::metrics::Resolver::Host)
-                .map(|(_, ok, failed)| ok + failed)
-                .sum::<u64>()
-        };
+        // Counted on this thread, the test's runtime's only one.
+        let host_lookups =
+            || weaver_tunnel::metrics::resolved_here(weaver_tunnel::metrics::Resolver::Host);
         for shape in [ClientShape::FETCH, ClientShape::GATEWAY] {
             let before = host_lookups();
             let client = clients.client(None, &shape).unwrap();

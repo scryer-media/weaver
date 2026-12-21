@@ -169,9 +169,9 @@ impl Checked {
         self.failure.lock().expect("checked path failure").take()
     }
     fn fail(&self, error: DialError) -> TunnelError {
-        let message = error.to_string();
-        *self.failure.lock().expect("checked path failure") = Some(Arc::new(error));
-        TunnelError::Engine(message)
+        let error = Arc::new(error);
+        *self.failure.lock().expect("checked path failure") = Some(error.clone());
+        weaver_tunnel::HopFault::DialShared(error).engine()
     }
 }
 
@@ -200,11 +200,14 @@ impl TunnelProvider for Checked {
             Err(AdmitError::Private) => {
                 self.refused
                     .store(true, std::sync::atomic::Ordering::Release);
-                return Err(TunnelError::Engine(format!(
-                    "{label} destination address is not allowed"
-                )));
+                return Err(weaver_tunnel::HopFault::DestinationNotAllowed {
+                    label: label.to_string(),
+                }
+                .engine());
             }
-            Err(AdmitError::Url(message)) => return Err(TunnelError::Engine(message)),
+            Err(AdmitError::Url(message)) => {
+                return Err(weaver_tunnel::HopFault::Above(message.into()).engine());
+            }
         }
         self.path.dial_observed(host, port, observed).await
     }
@@ -784,7 +787,7 @@ pub fn judge(
         // The time ran out before the attempt's dial went through: in the
         // lookup, the proxy, the tunnel or the connect.
         Err(AttemptError::TimedOut { .. }) => failed(Arc::new(DialError::Timeout {
-            stage: format!("{label} route"),
+            stage: weaver_tunnel::pipe::TimedOut::Stage(format!("{label} route")),
         })),
     }
 }

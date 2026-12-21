@@ -2177,6 +2177,7 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
         status
         updating
         message
+        i2pCause
         seeders
         leechers
         announcedPeers

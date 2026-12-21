@@ -10,7 +10,7 @@ use weaver_tunnel::{
     TunnelError, TunnelStream,
     bridge::{Bridge, ConnectionOutcome},
     endpoint::DatagramTransport,
-    i2p::{Destination, DestinationHash, I2pLeg, SessionState},
+    i2p::{I2pLeg, Peer, SessionState},
     pipe::{Dialed, Inbound, InboundListener, PeerIdentity, Purpose, Resolution},
 };
 
@@ -148,7 +148,7 @@ impl TorrentLeg {
         let member = self.member.as_ref()?;
         match held(&self.stage, member) {
             Ok(pin) => pin.blocked(),
-            Err(gone) => Some(gone),
+            Err(gone) => Some(gone.to_string()),
         }
     }
     /// The first proxy hop on the leg's path whose own last attempt failed,
@@ -177,11 +177,11 @@ impl TorrentLeg {
             };
             loop {
                 if stage.is_revoked() {
-                    return member.gone.get().cloned();
+                    return member.gone.get().map(ToString::to_string);
                 }
                 let pin = match held(&stage, &member) {
                     Ok(pin) => pin,
-                    Err(gone) => return Some(gone),
+                    Err(gone) => return Some(gone.to_string()),
                 };
                 tokio::select! {
                     () = stage.cancelled() => {}
@@ -193,7 +193,7 @@ impl TorrentLeg {
 }
 // The member `member` holds now, or why it holds none, `stage` revoked once
 // it holds none.
-fn held(stage: &Revocable, member: &PinnedMember) -> Result<Arc<MemberPin>, String> {
+fn held(stage: &Revocable, member: &PinnedMember) -> Result<Arc<MemberPin>, weaver_tunnel::Skip> {
     member.current().inspect_err(|_| stage.revoke())
 }
 impl Drop for TorrentLeg {
@@ -224,7 +224,7 @@ struct PinnedMember {
     pools: RunningPools,
     egress_id: u32,
     pin: Mutex<Arc<MemberPin>>,
-    gone: std::sync::OnceLock<String>,
+    gone: std::sync::OnceLock<weaver_tunnel::Skip>,
 }
 impl PinnedMember {
     fn pin(&self) -> Arc<MemberPin> {
@@ -235,7 +235,7 @@ impl PinnedMember {
     }
     // The member held now, moved to another pool on the egress when its own
     // let it go; or why there is none.
-    fn current(&self) -> Result<Arc<MemberPin>, String> {
+    fn current(&self) -> Result<Arc<MemberPin>, weaver_tunnel::Skip> {
         if let Some(gone) = self.gone.get() {
             return Err(gone.clone());
         }
@@ -269,9 +269,6 @@ impl Dialer for PinnedMember {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.dialing()?.resolve(host).await
-    }
-    fn offers(&self) -> weaver_tunnel::pipe::Transports {
-        self.pin().offers()
     }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.current().map_err(|_| Vec::new())?.room(purpose)
@@ -341,6 +338,17 @@ impl Carried {
             self.route.carry(&*stage, dialed);
         }
     }
+    // `port`, what it receives counted as the route's, as what the leg
+    // dials reads is.
+    fn count_datagrams(
+        &self,
+        port: Box<dyn weaver_tunnel::i2p::I2pDatagrams>,
+    ) -> Box<dyn weaver_tunnel::i2p::I2pDatagrams> {
+        match self.counted.upgrade() {
+            Some(stage) => self.route.carry_datagrams(&*stage, port),
+            None => port,
+        }
+    }
 }
 #[async_trait::async_trait]
 impl Dialer for Carried {
@@ -351,9 +359,6 @@ impl Dialer for Carried {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.stage.resolve(host).await
-    }
-    fn offers(&self) -> weaver_tunnel::pipe::Transports {
-        self.stage.offers()
     }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.stage.room(purpose)
@@ -371,8 +376,8 @@ impl Dialer for Carried {
             carried: self,
         }))
     }
-    // The stage's I2P leg, what it opens and accepts counted as the
-    // route's, as what the leg dials is.
+    // The stage's I2P leg, what it opens and accepts, and the datagrams it
+    // receives, counted as the route's, as what the leg dials is.
     fn i2p(self: Arc<Self>) -> Option<Arc<dyn I2pLeg>> {
         let leg = Arc::clone(&self.stage).i2p()?;
         Some(Arc::new(CarriedI2p { leg, carried: self }))
@@ -464,17 +469,30 @@ impl I2pLeg for CarriedI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.counted(self.leg.connect(destination).await)
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
-        self.counted(self.leg.connect_hash(hash).await)
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.counted(self.leg.open(peer, port, caller).await)
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         Ok(Box::new(CarriedListener {
             listener: self.leg.listen().await?,
             carried: Arc::clone(&self.carried),
         }))
+    }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: weaver_tunnel::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
+        let port = self.leg.bind_datagrams(port, takes).await?;
+        Ok(self.carried.count_datagrams(port))
     }
 }
 // A pool leg's I2P leg: each open goes through the member held at that
@@ -490,7 +508,7 @@ impl PinnedMemberI2p {
         self.member
             .dialing()?
             .i2p()
-            .ok_or_else(|| DialError::Skipped("the member held is not an I2P leg".into()))
+            .ok_or_else(|| DialError::Skipped(weaver_tunnel::Skip::NotI2pLeg))
     }
 }
 #[async_trait::async_trait]
@@ -498,17 +516,31 @@ impl I2pLeg for PinnedMemberI2p {
     fn session_state(&self) -> tokio::sync::watch::Receiver<SessionState> {
         self.leg.session_state()
     }
-    async fn connect(&self, destination: &Destination) -> Result<Dialed, DialError> {
-        self.current()?.connect(destination).await
+    // A member moved to another pool keeps its proxy, and the proxy's
+    // router answers for what the session can do.
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        self.leg.capabilities()
     }
-    async fn connect_hash(&self, hash: DestinationHash) -> Result<Dialed, DialError> {
-        self.current()?.connect_hash(hash).await
+    async fn open(
+        &self,
+        peer: Peer<'_>,
+        port: u16,
+        caller: weaver_tunnel::i2p::session::Caller,
+    ) -> Result<Dialed, DialError> {
+        self.current()?.open(peer, port, caller).await
     }
     async fn listen(&self) -> Result<Box<dyn InboundListener>, TunnelError> {
         self.current()
-            .map_err(|error| TunnelError::Engine(error.to_string()))?
+            .map_err(|error| weaver_tunnel::HopFault::from(error).engine())?
             .listen()
             .await
+    }
+    async fn bind_datagrams(
+        &self,
+        port: u16,
+        takes: weaver_tunnel::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, DialError> {
+        self.current()?.bind_datagrams(port, takes).await
     }
 }
 // The leg under a torrent bridge, what its dials are for, and the addresses
@@ -555,6 +587,38 @@ impl FetchPath for TorrentProvider {
         self.leg.budget()
     }
 }
+// The far end, not the route, failed: a SOCKS client is answered that the
+// host is unreachable, with the cause. Any other failure is the route's.
+fn dial_error(error: DialError, host: &str, port: u16) -> TunnelError {
+    match (error.dial_cause(), error) {
+        (_, DialError::Fatal(error)) => error,
+        (Some(cause), _) => TunnelError::Dial {
+            host: host.into(),
+            port,
+            cause,
+        },
+        (None, error) => weaver_tunnel::HopFault::from(error).engine(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_destination_failure_reaches_the_client_as_its_cause() {
+    let cause =
+        std::io::Error::other("I2P destination unreachable: the stream open was not answered");
+    let TunnelError::Dial { host, port, cause } =
+        dial_error(DialError::Destination(cause), "x.b32.i2p", 6881)
+    else {
+        panic!("not a dial error")
+    };
+    assert_eq!((host.as_str(), port), ("x.b32.i2p", 6881));
+    assert_eq!(cause, weaver_tunnel::DialCause::Unreachable);
+    assert!(matches!(
+        dial_error(DialError::SessionBudget, "x.b32.i2p", 6881),
+        TunnelError::Engine(_)
+    ));
+}
+
 #[async_trait::async_trait]
 impl TunnelProvider for TorrentProvider {
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
@@ -578,10 +642,7 @@ impl TunnelProvider for TorrentProvider {
                 addresses: self.addresses(host),
             })
             .await
-            .map_err(|e| match e {
-                DialError::Fatal(e) => e,
-                e => TunnelError::Engine(e.to_string()),
-            })?;
+            .map_err(|e| dial_error(e, host, port))?;
         let upstream = dialed.outcome.clone();
         outcome.on_failure(move || upstream.failed());
         let upstream = dialed.outcome.clone();

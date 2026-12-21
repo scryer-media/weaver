@@ -18,7 +18,6 @@
 
 use super::bcrypt;
 use aws_lc_rs::digest;
-use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use crypto_bigint::modular::{FixedMontyForm, FixedMontyParams};
 use crypto_bigint::{NonZero, Odd, U2048};
 use zeroize::{Zeroize, Zeroizing};
@@ -148,12 +147,10 @@ fn checked_modulus(modulus: &[u8; SRP_LEN]) -> Result<(Odd<U2048>, NonZero<U2048
 // A uniformly drawn a with 1 < a < N - 1.
 fn random_secret(n_minus_one: &NonZero<U2048>) -> Result<U2048, SrpRefusal> {
     let bits = n_minus_one.get().bit_width_vartime();
-    let rng = SystemRandom::new();
     let mut bytes = Zeroizing::new([0u8; SRP_LEN]);
     // Rejection sampling: at most half the draws fall outside.
     for _ in 0..MAX_RETRIES * 8 {
-        rng.fill(bytes.as_mut_slice())
-            .map_err(|_| SrpRefusal::Random)?;
+        getrandom::fill(bytes.as_mut_slice()).map_err(|_| SrpRefusal::Random)?;
         let mut candidate = U2048::from_le_slice(bytes.as_slice()).shr_vartime(2048 - bits);
         if candidate < n_minus_one.get() && candidate > U2048::ONE {
             return Ok(candidate);

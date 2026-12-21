@@ -1347,6 +1347,63 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.i2pMode": "Маршрутизатор",
   "next.proxies.i2pModeExternal": "Зовнішній",
   "next.proxies.i2pModeBuiltIn": "Вбудований",
+  "next.i2p.shared": "Спільний маршрутизатор I2P",
+  "next.i2p.list": "Початковий список I2P",
+  "next.i2p.outboundOnly": "Лише вихідні з’єднання",
+  "next.i2p.issue.unknownSource": "Джерело більше не прийнято",
+  "next.i2p.issue.routeDown": "Маршрут недоступний",
+  "next.i2p.issue.name": "Не вдалося розпізнати ім'я",
+  "next.i2p.issue.noSuchName": "Ім'я не існує",
+  "next.i2p.issue.noAddress": "Ім'я не має адреси",
+  "next.i2p.issue.lookupTimedOut": "Час розпізнавання імені вичерпано",
+  "next.i2p.issue.notValidated": "Перевірка DNSSEC імені не пройдена",
+  "next.i2p.issue.addressRefused": "Адресу відхилено",
+  "next.i2p.issue.addressFamily": "Немає адреси в увімкненому сімействі IP",
+  "next.i2p.issue.connect": "Не вдалося під'єднатися",
+  "next.i2p.issue.certificate": "Сертифікат TLS відхилено",
+  "next.i2p.issue.status": "Неочікуваний статус HTTP",
+  "next.i2p.issue.redirected": "Переспрямування відхилено",
+  "next.i2p.issue.tooLarge": "Файл перевищує 512 КіБ",
+  "next.i2p.issue.read": "Не вдалося прочитати файл",
+  "next.i2p.issue.expired": "Термін дії файлу SU3 минув",
+  "next.i2p.issue.stale": "Записи маршрутизаторів застаріли",
+  "next.i2p.issue.wrongSigner": "Підписувач SU3 не є довіреним",
+  "next.i2p.issue.invalidEnvelope": "Недійсний файл або підпис SU3",
+  "next.i2p.issue.invalidArchive": "Недійсний архів reseed",
+  "next.i2p.issue.limit":
+    "Архів перевищує обмеження розміру або кількості записів",
+  "next.i2p.issue.empty": "Немає придатних записів маршрутизаторів",
+  "next.i2p.issue.duplicate": "Немає нових записів маршрутизаторів",
+  "next.i2p.proposedList": "Використати вбудований стартовий список",
+  "next.i2p.editSources":
+    "Редагувати джерела HTTPS або використати локальний файл SU3",
+  "next.i2p.httpsLines": "Джерела HTTPS, одна URL-адреса на рядок",
+  "next.i2p.dnsHelp":
+    "Перед імпортом збережіть однаковий власний профіль DNS для проксі й маршрутизатора.",
+  "next.i2p.signers": "Довірені підписувачі",
+  "next.i2p.names": "Локальні імена I2P",
+  "next.i2p.nameAdd": "Додано",
+  "next.i2p.nameUpdate": "Оновлено",
+  "next.i2p.nameSame": "Без змін",
+  "next.i2p.nameKeptEdited": "Редагування збережено",
+  "next.i2p.nameKeptRemoved": "Видалення збережено",
+  "next.i2p.trust":
+    "Підтверджую незалежну перевірку файлу. Замінити всі джерела й підписувачів та оновити вказані імена.",
+  "next.i2p.invalid": "Виберіть коректний список JSON у UTF-8 до 1 МіБ.",
+  "next.i2p.revoke": "Видалити всі джерела й підписувачів",
+  "next.i2p.routers": "Відомі маршрутизатори",
+  "next.i2p.sockets": "Збережений ліміт сокетів",
+  "next.i2p.addresses": "Адреси I2P",
+  "next.i2p.reachability": "Доступність",
+  "next.i2p.published": "Опублікований",
+  "next.i2p.firewalled": "За брандмауером",
+  "next.i2p.endpoint": "Публічна IP-адреса й порт",
+  "next.i2p.rebind": "Повторно прив’язати до поточного маршруту",
+  "next.i2p.relay": "Ретрансляція",
+  "next.i2p.drain": "Час на зупинку",
+  "next.i2p.clearRouters": "Очистити список маршрутизаторів",
+  "next.i2p.clearHistory": "Очистити історію маршрутизатора",
+  "next.i2p.resetIdentity": "Скинути ідентифікатор і порт",
   "next.proxies.i2pTunnels": "Тунелі I2P",
   "next.proxies.i2pInboundQuantity": "Вхідні тунелі",
   "next.proxies.i2pOutboundQuantity": "Вихідні тунелі",
@@ -2378,8 +2435,40 @@ export const nextUk: LocaleDictionary = {
     "Проксі I2P може використовувати лише торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
+  "next.i2p.conflict.changeInProgress":
+    "Інша зміна маршрутизатора I2P ще застосовується. Спробуйте ще раз, коли вона завершиться.",
+  "next.i2p.conflict.stopping":
+    "Маршрутизатор I2P зупиняється. Спробуйте ще раз після перезапуску Weaver.",
+  "next.i2p.route.noPath":
+    "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",
+  "next.i2p.route.pathsDiffer":
+    "Усі проксі з вбудованим I2P мають бути досяжні одним і тим самим шляхом.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Щоб знайти публічну точку доступу, потрібен прямий шлях через увімкнений вихід.",
+  "next.i2p.route.listenPortDiffers":
+    "На прямому шляху порт прослуховування має бути портом публічної точки доступу.",
+  "next.i2p.route.endpointNotPublic":
+    "Публічна точка доступу має бути публічною адресою з непривілейованим портом.",
+  "next.i2p.route.pathDisabled":
+    "Вихід шляху вбудованого I2P або проксі на ньому вимкнено чи видалено.",
+  "next.i2p.route.exitUnfit":
+    "Останній проксі шляху вбудованого I2P не може нести публічну точку доступу.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Профіль DNS маршрутизатора I2P не може знайти адреси проксі.",
+  "next.i2p.route.endpointMissing":
+    "Опублікованому ретранслятору потрібна публічна точка доступу.",
+  "next.i2p.route.endpointStale":
+    "Публічну точку доступу збережено для іншого шляху.",
+  "next.i2p.route.familyDiffers":
+    "Сімейство адрес публічної точки доступу не збігається з сімейством ретранслятора.",
+  "next.i2p.route.firewalled":
+    "Маршрутизатор за брандмауером не може публікувати ретранслятор.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "У цьому Weaver немає вбудованого маршрутизатора I2P.",
+    "Вбудований маршрутизатор I2P недоступний на цьому маршруті.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Усі проксі з вбудованим I2P мають використовувати однаковий вихід, ланцюжок проксі та профіль DNS для початкового завантаження.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Виберіть профіль DNS для маршрутизатора I2P, перш ніж приймати джерела HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Проксі I2P не приймає облікових даних.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2465,6 +2554,8 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Торрент-тест може виконати лише торрент-маршрут.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Торренти вимкнено.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Тести швидкості йдуть у клірнет, а цей маршрут веде лише в I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Залиште принаймні одну гілку робочою.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2977,6 +3068,44 @@ export const nextUk: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Вимкнено",
   "next.torrent.tracker.TRACKER_ERROR": "Помилка трекера",
   "next.torrent.tracker.UNREACHABLE": "Недосяжний",
+  "next.torrent.tracker.UNSUPPORTED": "Не підтримується",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "Трекер не досягнуто через I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Lease set I2P трекера непридатний",
+  "next.torrent.trackerI2pCause.noTunnels": "Немає тунелів I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Невідоме ім’я I2P",
+  "next.torrent.trackerI2pCause.nameInvalid": "Не ім’я I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Сеанс I2P запускається",
+  "next.torrent.trackerI2pCause.noSession": "Немає сеансу I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Маршрутизатор I2P не працює",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "Не вдалося запустити маршрутизатор I2P",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Маршрутизатор I2P не має джерел завантаження",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Джерела завантаження маршрутизатора I2P недійсні",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Початкове завантаження маршрутизатора I2P не вдалося",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Ідентичність маршрутизатора I2P не читається",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Маршрутизатор I2P не має транспорту",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Сховище маршрутизатора I2P недоступне",
+  "next.torrent.trackerI2pCause.routerFull": "Маршрутизатор I2P на межі",
+  "next.torrent.trackerI2pCause.namesFull": "Таблиця імен I2P заповнена",
+  "next.torrent.trackerI2pCause.portInUse": "Порт датаграм I2P зайнятий",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Налаштування сеансу I2P не прийнято",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Збій джерела випадковості",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP не підтримується на цьому маршруті I2P",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "HTTPS не підтримується в I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Завелика датаграма I2P",
+  "next.torrent.trackerI2pCause.samUnreachable": "Міст SAM недоступний",
+  "next.torrent.trackerI2pCause.samError": "Помилка мосту SAM",
   "next.torrent.trackerSource.TORRENT": "Торрент",
   "next.torrent.trackerSource.OPERATOR": "Додано",
   "next.torrent.addTrackers": "Додати трекери",
@@ -3299,7 +3428,7 @@ export const nextUk: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Міст SAM маршрутизатора I2P відхилив або завершив сеанс.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "У цьому Weaver немає вбудованого маршрутизатора I2P.",
+    "Вбудований маршрутизатор I2P недоступний на цьому маршруті.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Проксі вимкнено або не вдалося налаштувати.",
   "next.proxyFault.STREAM_FAILED":
@@ -3614,6 +3743,8 @@ export const nextUk: LocaleDictionary = {
     "Виберіть від 1 до {{max}} різних серверів.",
   "next.posting.refusal.POSTING_DISABLED":
     "Публікацію вимкнено. Увімкніть її в налаштуваннях.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Для UDP-трекерів в I2P потрібен вбудований маршрутизатор I2P на маршруті, яким роздається цей торент.",
 
   // Posting
   "next.nav.upload": "Відвантаження",
@@ -3669,6 +3800,7 @@ export const nextUk: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Розмір частини",
   "next.posting.torrent.pieces": "Частини",
   "next.posting.torrent.private": "Приватний",
+  "next.posting.torrent.i2p": "Торент I2P",
   "next.posting.torrent.trackers": "Трекери",
   "next.posting.torrent.webSeeds": "Вебсіди",
   "next.posting.torrent.notUrl":

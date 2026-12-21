@@ -9,7 +9,6 @@ mod pipeline {
         mod bandwidth_split;
         mod core;
         mod full_file_names;
-        mod hardware_profile;
         mod idle;
         mod memory_release;
         mod post_processing_pause;

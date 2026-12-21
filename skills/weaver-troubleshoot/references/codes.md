@@ -177,7 +177,39 @@ DHT and local discovery), `FETCH_WAITING` (no peer named that may serve it).
 
 Tracker `status`: `NOT_CONTACTED`, `WORKING`, `NOT_WORKING`,
 `TRACKER_ERROR` (the tracker answered with an error; see `message`),
-`UNREACHABLE`, `DISABLED`. `fails` counts failures in a row.
+`UNREACHABLE`, `DISABLED` (a WebSocket tracker this run does not use,
+for the reason `message` names, such as WebRTC off, an SSL or I2P torrent,
+or a route with no UDP), `UNSUPPORTED` (listed, never announced to: the
+route speaks no protocol for its URL, such as HTTPS to a tracker on I2P, or
+UDP to one over an external I2P router).
+`fails` counts failures in a row.
+
+Tracker `i2pCause` (`TorrentTrackerI2pCause`): why the last announce failed,
+when the torrent's I2P router answered the failure; null otherwise (then
+quote `message`).
+
+| `i2pCause` | Meaning | Do |
+|---|---|---|
+| `TRACKER_UNREACHED` | The tracker was not found on I2P or did not answer | Wait; it is retried. Lasting: the tracker is offline |
+| `TRACKER_INCOMPATIBLE` | The tracker's lease set cannot be used | Report the tracker |
+| `NO_TUNNELS` | The router has no tunnels yet | Router state: `i2p-router.json` in the diagnostics bundle (`bundle.md`) |
+| `NAME_UNKNOWN` | The router knows no destination by the tracker's name | The operator adds the name to the router's names (Settings → Proxies), or uses the `.b32.i2p` URL |
+| `NAME_INVALID` | The tracker's host is not an I2P name | The tracker URL is wrong |
+| `SESSION_STARTING` | The route's I2P session is still opening | Wait |
+| `NO_SESSION` | No I2P session is up on the route | Check the route and its I2P proxy |
+| `ROUTER_STOPPED` | The I2P router is not running, stopped, or is stopping | Router state: `i2p-router.json` (`bundle.md`); the operator checks the I2P proxy in Settings → Proxies |
+| `ROUTER_FAILED` | The I2P router failed to start or to take new settings | `i2p-router.json` (`bundle.md`) and the logs |
+| `ROUTER_NEEDS_SOURCES`, `ROUTER_INVALID_SOURCES`, `ROUTER_BOOTSTRAP_FAILED`, `ROUTER_UNREADABLE_IDENTITY`, `ROUTER_NO_TRANSPORT`, `ROUTER_STORAGE` | The I2P router cannot start, for the reason named (`I2pBlockedReason`) | The operator fixes that reason in Settings → Proxies |
+| `ROUTER_FULL` | The router has no room for another stream, lookup or session | Wait; lasting: more router memory |
+| `NAMES_FULL` | The router's name table is full | The operator removes names |
+| `PORT_IN_USE` | The tracker's datagram port is bound already | Report it |
+| `SESSION_SETTINGS` | The router does not take the session's settings | The operator fixes the I2P proxy's tunnel settings (Settings → Proxies) |
+| `RANDOM_UNAVAILABLE` | The random source failed | Report the host |
+| `UDP_UNSUPPORTED` | The route's router does not do UDP to a tracker | Use the built-in router, or an HTTP tracker |
+| `HTTPS_UNSUPPORTED` | HTTPS to a tracker on I2P | Use the tracker's `http://` URL |
+| `DATAGRAM_TOO_LARGE` | A request was past the largest datagram | Report it |
+| `SAM_UNREACHABLE` | The external router's SAM bridge could not be reached | Check the external router is running at the proxy's host and port |
+| `SAM_ERROR` | The external router refused, or broke its protocol | Check the external router's logs and version |
 
 A private torrent uses its trackers only: no DHT, no peer exchange, no local
 discovery. For the others, Settings → Torrents has a **DHT**, **PEX** and

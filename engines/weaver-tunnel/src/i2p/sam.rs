@@ -41,55 +41,8 @@ pub(crate) fn connection(stream: Box<dyn TunnelStream>) -> Connection {
     BufReader::with_capacity(READ_BUFFER, stream)
 }
 
-/// A RESULT other than OK, as libtorrent's `i2p_error` names them.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SamResult {
-    #[error("CANT_REACH_PEER")]
-    CantReachPeer,
-    #[error("I2P_ERROR")]
-    I2pError,
-    #[error("INVALID_KEY")]
-    InvalidKey,
-    #[error("INVALID_ID")]
-    InvalidId,
-    #[error("TIMEOUT")]
-    Timeout,
-    #[error("KEY_NOT_FOUND")]
-    KeyNotFound,
-    #[error("DUPLICATED_ID")]
-    DuplicatedId,
-    #[error("DUPLICATED_DEST")]
-    DuplicatedDest,
-    #[error("PEER_NOT_FOUND")]
-    PeerNotFound,
-    #[error("LEASESET_NOT_FOUND")]
-    LeasesetNotFound,
-    #[error("NOVERSION")]
-    NoVersion,
-    /// Any other RESULT.
-    #[error("an unknown result")]
-    Unknown,
-}
-
-impl SamResult {
-    fn of(result: &str) -> Option<Self> {
-        Some(match result {
-            "OK" => return None,
-            "CANT_REACH_PEER" => Self::CantReachPeer,
-            "I2P_ERROR" => Self::I2pError,
-            "INVALID_KEY" => Self::InvalidKey,
-            "INVALID_ID" => Self::InvalidId,
-            "TIMEOUT" => Self::Timeout,
-            "KEY_NOT_FOUND" => Self::KeyNotFound,
-            "DUPLICATED_ID" => Self::DuplicatedId,
-            "DUPLICATED_DEST" => Self::DuplicatedDest,
-            "PEER_NOT_FOUND" => Self::PeerNotFound,
-            "LEASESET_NOT_FOUND" => Self::LeasesetNotFound,
-            "NOVERSION" => Self::NoVersion,
-            _ => Self::Unknown,
-        })
-    }
-}
+pub use weaver_i2p_proto::session::SamResult;
+use weaver_i2p_proto::session::{Fault, NameFault, Protocol, RouterFault};
 
 // How a bridge exchange failed. No variant carries a reply line: the
 // `SESSION STATUS` line holds the session's private keys.
@@ -103,6 +56,10 @@ pub(crate) enum SamError {
     TooLong,
     #[error("the SAM bridge sent a malformed reply")]
     Malformed,
+    #[error("the SAM bridge sent a reply without a RESULT")]
+    NoResult,
+    #[error("the SAM bridge sent a reply with more than one RESULT")]
+    SecondResult,
     #[error("the SAM command would be longer than {MAX_COMMAND} bytes")]
     CommandTooLong,
     #[error("the SAM bridge answered {0}")]
@@ -112,28 +69,47 @@ pub(crate) enum SamError {
 }
 
 impl SamError {
+    // The cause, as a session's user is told it: the bridge's answer, or
+    // how the bridge broke its protocol or its connection.
+    pub(crate) fn fault(&self) -> Fault {
+        Fault::Router(match self {
+            Self::Closed => RouterFault::Protocol(Protocol::Closed),
+            Self::Io(error) => RouterFault::Transport(error.kind()),
+            Self::TooLong => RouterFault::Protocol(Protocol::LineTooLong),
+            Self::Malformed | Self::NoResult | Self::SecondResult => {
+                RouterFault::Protocol(Protocol::Malformed)
+            }
+            Self::CommandTooLong => return Fault::Name(NameFault::TooLong),
+            Self::Refused(result) => RouterFault::Sam(*result),
+            Self::Destination(_) => RouterFault::Protocol(Protocol::NotADestination),
+        })
+    }
+    // The cause of a failed `STREAM CONNECT`.
+    pub(crate) fn open_fault(&self) -> Fault {
+        match self {
+            Self::Refused(result) => result.open_fault(),
+            Self::Closed
+            | Self::Io(_)
+            | Self::TooLong
+            | Self::Malformed
+            | Self::NoResult
+            | Self::SecondResult
+            | Self::CommandTooLong
+            | Self::Destination(_) => self.fault(),
+        }
+    }
     // Whether only the request failed, leaving the connection in step:
     // anything else leaves it unusable.
     pub(crate) fn is_refusal(&self) -> bool {
-        matches!(
-            self,
-            Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong
-        )
-    }
-    // Whether the bridge could not reach the peer or name asked for, which
-    // is the destination's fault and not the bridge's.
-    pub(crate) fn is_unreachable(&self) -> bool {
-        matches!(
-            self,
-            Self::Refused(
-                SamResult::CantReachPeer
-                    | SamResult::Timeout
-                    | SamResult::InvalidKey
-                    | SamResult::KeyNotFound
-                    | SamResult::PeerNotFound
-                    | SamResult::LeasesetNotFound
-            )
-        )
+        match self {
+            Self::Refused(_) | Self::Destination(_) | Self::CommandTooLong => true,
+            Self::Closed
+            | Self::Io(_)
+            | Self::TooLong
+            | Self::Malformed
+            | Self::NoResult
+            | Self::SecondResult => false,
+        }
     }
 }
 
@@ -184,6 +160,12 @@ pub(crate) async fn exchange(
 // What libtorrent's `read_line` reads of a reply: its RESULT and VALUE.
 // The session's private keys (`DESTINATION=` of `SESSION STATUS`) and every
 // other key are passed over, never held.
+//
+// Every reply read here is one the SAM v3 specification defines with a
+// RESULT: `HELLO REPLY`, `SESSION STATUS`, `STREAM STATUS` and `NAMING
+// REPLY`. The lines it defines without one (`DEST REPLY`, `PONG`, `DATAGRAM
+// RECEIVED`, `RAW RECEIVED`, an accepted peer's line) are never read as a
+// `Reply`.
 pub(crate) struct Reply {
     value: Option<String>,
 }
@@ -191,8 +173,9 @@ pub(crate) struct Reply {
 impl Reply {
     // Parses `line`, which must open with `expect`'s two words: then
     // `KEY=value` pairs split on spaces, a value double-quoted when it holds
-    // spaces. A RESULT other than OK is the bridge's refusal; a reply with
-    // none succeeds, as libtorrent's does.
+    // spaces. A RESULT other than OK is the bridge's refusal. A reply
+    // carries exactly one RESULT: unlike libtorrent's, one with none, or
+    // with a second, fails rather than passing for OK.
     pub(crate) fn parse(line: &str, expect: (&str, &str)) -> Result<Self, SamError> {
         let mut rest = line;
         for word in [expect.0, expect.1] {
@@ -214,15 +197,17 @@ impl Reply {
                 None => split(tail, ' '),
             };
             match name {
-                "RESULT" => result = SamResult::of(text),
+                "RESULT" if result.is_some() => return Err(SamError::SecondResult),
+                "RESULT" => result = Some(SamResult::of(text)),
                 "VALUE" => value = Some(text.to_owned()),
                 _ => {}
             }
             rest = tail;
         }
         match result {
-            Some(refused) => Err(SamError::Refused(refused)),
-            None => Ok(Self { value }),
+            None => Err(SamError::NoResult),
+            Some(Some(refused)) => Err(SamError::Refused(refused)),
+            Some(None) => Ok(Self { value }),
         }
     }
     pub(crate) fn value(&self) -> Option<&str> {

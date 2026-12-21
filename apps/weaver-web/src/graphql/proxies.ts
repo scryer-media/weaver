@@ -2,6 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { gql } from "urql";
+export const I2P_SUPPORT_QUERY = gql`
+  query I2pSupport {
+    i2pRouterStatus {
+      supported
+    }
+  }
+`;
+
 export const PROXY_PROFILES_QUERY = gql`
   query ProxyProfiles {
     proxyProfiles {

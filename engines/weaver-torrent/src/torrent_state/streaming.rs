@@ -106,7 +106,7 @@ impl TorrentStreams {
 
         // Shuffle to decrease determinism and make queueing fairer.
         use rand::seq::SliceRandom;
-        all.shuffle(&mut rand::rng());
+        all.shuffle(&mut crate::random::system());
 
         Interleave { all: all.into() }
     }

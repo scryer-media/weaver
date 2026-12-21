@@ -1745,6 +1745,26 @@ fn sample_dht_counts() -> weaver_server_core::torrents::metrics::dht::DhtSnapsho
     dht
 }
 
+fn sample_i2p_dht() -> weaver_server_core::torrents::metrics::i2p_dht::I2pDhtSnapshot {
+    use weaver_server_core::torrents::metrics::dht::DhtQuery;
+    use weaver_server_core::torrents::metrics::i2p_dht::{
+        I2pDhtBindFailed, I2pDhtDropped, I2pDhtSnapshot,
+    };
+
+    let mut i2p_dht = I2pDhtSnapshot {
+        nodes: 12,
+        lookups: 13,
+        peers_found: 14,
+        ..I2pDhtSnapshot::default()
+    };
+    i2p_dht.sent[DhtQuery::GetPeers as usize] = 15;
+    i2p_dht.answered[DhtQuery::Ping as usize] = 16;
+    i2p_dht.received[DhtQuery::AnnouncePeer as usize] = 17;
+    i2p_dht.dropped[I2pDhtDropped::RawQuery as usize] = 18;
+    i2p_dht.bind_failed[I2pDhtBindFailed::PortTaken as usize] = 19;
+    i2p_dht
+}
+
 fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMetrics {
     use weaver_server_core::torrents::metrics::{
         FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
@@ -1936,6 +1956,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         swarm: sample_swarm(),
         trackers: sample_trackers(),
         dht_counts: sample_dht_counts(),
+        i2p_dht: Some(sample_i2p_dht()),
         webrtc: vec![
             (WebRtcMetric::Event("offers_sent"), 4),
             (WebRtcMetric::Open, 2),
@@ -2155,6 +2176,13 @@ fn fully_populated_render() -> String {
     let script_runs = sample_script_runs();
     let schedules = sample_schedules();
     let network = sample_network();
+    let i2p = i2p_router_metrics::sample_i2p();
+    let i2p_events = [(
+        weaver_server_core::proxies::network_metrics::i2p::events::Role::Serving,
+        std::sync::Arc::new(
+            weaver_server_core::proxies::network_metrics::i2p::events::Events::new(),
+        ),
+    )];
     let tunnel = sample_tunnel();
     let dns = sample_dns();
     let speed_tests = sample_speed_tests();
@@ -2173,6 +2201,8 @@ fn fully_populated_render() -> String {
     input.script_runs = Some(&script_runs);
     input.schedules = Some(&schedules);
     input.network = Some(&network);
+    input.i2p = Some(&i2p);
+    input.i2p_events = &i2p_events;
     input.tunnel = Some(&tunnel);
     input.dns = Some(&dns);
     input.speed_tests = Some(&speed_tests);
@@ -2212,6 +2242,7 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
 
 mod graphql_handler_tests;
 mod graphql_socket_tests;
+mod i2p_router_metrics;
 mod nzbget_history_ended_rows;
 mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;

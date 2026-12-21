@@ -82,6 +82,10 @@ struct Factory {
 }
 
 impl SocketFactory for Factory {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -319,6 +323,10 @@ struct Counted {
 }
 
 impl SocketFactory for Counted {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,

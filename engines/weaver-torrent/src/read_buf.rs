@@ -21,6 +21,142 @@ use crate::{
 use futures::TryFutureExt;
 use tokio::io::AsyncReadExt;
 
+/// How long a read or a write of a connection's socket may wait before the
+/// connection times out with [`Error::Timeout`] and the step it is given.
+#[derive(Clone, Copy)]
+pub(crate) enum IoTimeout<'a> {
+    /// A timer for each read or write.
+    Timer(Duration),
+    /// No timer: each one that waits sets its deadline in the watch, and
+    /// the connection's second tick times it out ([`IoWatch::overdue`]).
+    Watched(&'a IoWatch, Duration),
+}
+
+impl From<Duration> for IoTimeout<'_> {
+    fn from(timeout: Duration) -> Self {
+        Self::Timer(timeout)
+    }
+}
+
+/// What a connection waits on, named as its timeout is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum IoWait {
+    Reading = 1,
+    Writing,
+    WritingExtendedHandshake,
+    WritingBitfield,
+}
+
+impl IoWait {
+    /// The step [`Error::Timeout`] gives the wait.
+    pub(crate) const fn step(self) -> crate::IoStep {
+        match self {
+            Self::Reading => crate::IoStep::Reading,
+            Self::Writing => crate::IoStep::Writing,
+            Self::WritingExtendedHandshake => crate::IoStep::WritingExtendedHandshake,
+            Self::WritingBitfield => crate::IoStep::WritingBitfield,
+        }
+    }
+
+    const fn from_u8(value: u8) -> Option<Self> {
+        Some(match value {
+            1 => Self::Reading,
+            2 => Self::Writing,
+            3 => Self::WritingExtendedHandshake,
+            4 => Self::WritingBitfield,
+            _ => return None,
+        })
+    }
+}
+
+impl IoTimeout<'_> {
+    /// `io`, bounded; timed out as `what`.
+    pub(crate) async fn bound<T>(
+        self,
+        what: IoWait,
+        io: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        match self {
+            Self::Timer(timeout) => with_timeout(what.step(), timeout, io).await,
+            Self::Watched(watch, timeout) => {
+                let mut io = std::pin::pin!(io);
+                let mut armed = None;
+                std::future::poll_fn(|cx| {
+                    let polled = std::future::Future::poll(io.as_mut(), cx);
+                    if polled.is_pending() && armed.is_none() {
+                        armed = Some(watch.arm(what, timeout));
+                    }
+                    polled
+                })
+                .await
+            }
+        }
+    }
+}
+
+/// The deadline of the read or the write a connection waits on, if it
+/// waits on one: libtorrent `peer_connection::second_tick` times out a peer
+/// that sent nothing for `timeout()` (`m_last_receive`), and this is the
+/// same look, taken at each second tick, with no timer for each read or
+/// write.
+pub(crate) struct IoWatch {
+    base: tokio::time::Instant,
+    // Nanoseconds after `base`, plus one; none while zero.
+    deadline: std::sync::atomic::AtomicU64,
+    // What waits, an [`IoWait`]: stored before the deadline it goes with.
+    what: std::sync::atomic::AtomicU8,
+}
+
+impl Default for IoWatch {
+    fn default() -> Self {
+        Self {
+            base: tokio::time::Instant::now(),
+            deadline: std::sync::atomic::AtomicU64::new(0),
+            what: std::sync::atomic::AtomicU8::new(0),
+        }
+    }
+}
+
+impl IoWatch {
+    // `what` waits from now for at most `timeout`; until the guard goes.
+    fn arm(&self, what: IoWait, timeout: Duration) -> Armed<'_> {
+        self.what
+            .store(what as u8, std::sync::atomic::Ordering::Relaxed);
+        let at = tokio::time::Instant::now()
+            .saturating_duration_since(self.base)
+            .saturating_add(timeout);
+        let at = u64::try_from(at.as_nanos()).unwrap_or(u64::MAX - 1);
+        self.deadline
+            .store(at + 1, std::sync::atomic::Ordering::Release);
+        Armed(self)
+    }
+
+    /// What waits past its deadline at `now`, if anything does.
+    pub(crate) fn overdue(&self, now: tokio::time::Instant) -> Option<IoWait> {
+        let deadline = self.deadline.load(std::sync::atomic::Ordering::Acquire);
+        if deadline == 0 {
+            return None;
+        }
+        let since = now.saturating_duration_since(self.base);
+        if u64::try_from(since.as_nanos()).unwrap_or(u64::MAX) < deadline - 1 {
+            return None;
+        }
+        IoWait::from_u8(self.what.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+// The wait armed: it waits no more once dropped, done or not.
+struct Armed<'a>(&'a IoWatch);
+
+impl Drop for Armed<'_> {
+    fn drop(&mut self) {
+        self.0
+            .deadline
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 // The buffer's size between frames longer than it. Greater than
 // MAX_MSG_LEN, so only a frame longer than every message but the bitfield
 // grows it.
@@ -101,7 +237,19 @@ pub struct ReadBuf {
     socket: SocketReads,
     // The frames kept for the handler the connection is handed over to.
     kept: Option<Box<KeptFrames>>,
+    // The read mark last given the stream; zero before the first.
+    mark: usize,
 }
+
+/// The most a read mark asks the stream to hold before it wakes the reader:
+/// one block. A frame larger than that wakes the reader once for each
+/// block's worth, and no transport here buffers less than twice it (a
+/// kernel socket clamps a mark past its buffer; uTP holds one at half its
+/// queue), so a sender is never stopped short of a mark.
+pub(crate) const MARK_MOST: usize = BLOCK_LEN;
+
+/// The length prefix of a frame.
+const PREFIX: usize = 4;
 
 /// What a connection's socket reads did: how many returned bytes, how many
 /// times the buffer was made larger for one, and the packets the bytes of
@@ -265,6 +413,33 @@ impl ReadBuf {
             blocks: None,
             socket: SocketReads::default(),
             kept: None,
+            mark: 0,
+        }
+    }
+
+    /// The bytes still missing from the frame at the front of the buffer:
+    /// those of its length prefix while it is not whole, else the rest of
+    /// the frame it gives.
+    fn frame_missing(&self) -> usize {
+        if self.len < PREFIX {
+            return PREFIX - self.len;
+        }
+        let front = self.front();
+        let prefix = u32::from_be_bytes([front[0], front[1], front[2], front[3]]);
+        (PREFIX + prefix as usize).saturating_sub(self.len)
+    }
+
+    /// Tells the stream the reader can do nothing with fewer than `missing`
+    /// bytes; only when that changes. The mark follows the frame alone, so
+    /// it is lowered only once a read took bytes: a stream whose readiness
+    /// is told on change, as kqueue's, has none pending below the new mark
+    /// that it would not tell. Bytes the frame still needs always come, so
+    /// a mark past what a read may take now waits only for them.
+    fn set_mark(&mut self, conn: &mut BoxAsyncReadVectored, missing: usize) {
+        let mark = missing.clamp(1, MARK_MOST);
+        if mark != self.mark {
+            self.mark = mark;
+            conn.set_read_mark(mark);
         }
     }
 
@@ -411,7 +586,7 @@ impl ReadBuf {
     ) -> Result<Handshake> {
         self.start = 0;
         self.len = 0;
-        with_timeout("reading", timeout, async {
+        with_timeout(crate::IoStep::Reading, timeout, async {
             loop {
                 let n = conn
                     .read(&mut self.buf[self.len..])
@@ -517,10 +692,11 @@ impl ReadBuf {
     pub async fn read_message(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: impl Into<IoTimeout<'_>>,
         num_pieces: Option<u32>,
         quota: &mut impl ReadQuota,
     ) -> Result<Message<'_>> {
+        let timeout = timeout.into();
         // The buffer takes the size the reads asked for, and a frame that
         // grew it past that was read.
         if self.buf.len() != self.wanted && self.len <= self.wanted {
@@ -573,7 +749,7 @@ impl ReadBuf {
     async fn read_more(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: IoTimeout<'_>,
         quota: &mut impl ReadQuota,
         mut need_additional_bytes: usize,
     ) -> Result<()> {
@@ -584,13 +760,15 @@ impl ReadBuf {
         while need_additional_bytes > 0 {
             let room = self.buf.len() - self.len;
             let admitted = quota.admit(need_additional_bytes, room).await;
-            let size = with_timeout(
-                "reading",
-                timeout,
-                conn.read_vectored(&mut self.unfilled_ioslices(admitted))
-                    .map_err(Error::Write),
-            )
-            .await?;
+            let missing = self.frame_missing().max(need_additional_bytes);
+            self.set_mark(conn, missing);
+            let size = timeout
+                .bound(
+                    IoWait::Reading,
+                    conn.read_vectored(&mut self.unfilled_ioslices(admitted))
+                        .map_err(Error::Write),
+                )
+                .await?;
             if size == 0 {
                 return Err(Error::PeerDisconnected);
             }
@@ -616,10 +794,11 @@ impl ReadBuf {
     pub async fn read_next(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: impl Into<IoTimeout<'_>>,
         num_pieces: Option<u32>,
         quota: &mut impl ReadQuota,
     ) -> Result<Incoming<'_>> {
+        let timeout = timeout.into();
         if self.blocks.is_none() {
             return self
                 .read_message(conn, timeout, num_pieces, quota)
@@ -737,7 +916,7 @@ impl ReadBuf {
     async fn read_blocks(
         &mut self,
         conn: &mut BoxAsyncReadVectored,
-        timeout: Duration,
+        timeout: IoTimeout<'_>,
         quota: &mut impl ReadQuota,
     ) -> Result<()> {
         let blocks = self
@@ -756,6 +935,11 @@ impl ReadBuf {
         };
         let room = lead_len + slots * (HEADER + BLOCK_LEN);
         let admitted = quota.admit(need, room).await;
+        let missing = match lead {
+            Lead::Filling(n) => n,
+            Lead::Prefix(_) | Lead::Nothing => self.frame_missing(),
+        };
+        self.set_mark(conn, missing);
 
         // How much of the lead and of each slot the read offers.
         let lead_offered = lead_len.min(admitted);
@@ -772,13 +956,13 @@ impl ReadBuf {
             count += 1;
         }
         let offered = &offered[..count];
-        let size = with_timeout(
-            "reading",
-            timeout,
-            std::future::poll_fn(|cx| self.poll_slots(cx, conn, lead, lead_offered, offered))
-                .map_err(Error::Write),
-        )
-        .await?;
+        let size = timeout
+            .bound(
+                IoWait::Reading,
+                std::future::poll_fn(|cx| self.poll_slots(cx, conn, lead, lead_offered, offered))
+                    .map_err(Error::Write),
+            )
+            .await?;
         if size == 0 {
             return Err(Error::PeerDisconnected);
         }

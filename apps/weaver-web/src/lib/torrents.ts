@@ -86,7 +86,78 @@ export type TrackerStatus =
   | "NOT_WORKING"
   | "TRACKER_ERROR"
   | "UNREACHABLE"
-  | "DISABLED";
+  | "DISABLED"
+  | "UNSUPPORTED";
+
+/** Why the last announce to a tracker on I2P failed, as the router answered it. */
+export type TrackerI2pCause =
+  | "TRACKER_UNREACHED"
+  | "TRACKER_INCOMPATIBLE"
+  | "NO_TUNNELS"
+  | "NAME_UNKNOWN"
+  | "NAME_INVALID"
+  | "SESSION_STARTING"
+  | "NO_SESSION"
+  | "ROUTER_STOPPED"
+  | "ROUTER_FAILED"
+  | "ROUTER_NEEDS_SOURCES"
+  | "ROUTER_INVALID_SOURCES"
+  | "ROUTER_BOOTSTRAP_FAILED"
+  | "ROUTER_UNREADABLE_IDENTITY"
+  | "ROUTER_NO_TRANSPORT"
+  | "ROUTER_STORAGE"
+  | "ROUTER_FULL"
+  | "NAMES_FULL"
+  | "PORT_IN_USE"
+  | "SESSION_SETTINGS"
+  | "RANDOM_UNAVAILABLE"
+  | "UDP_UNSUPPORTED"
+  | "HTTPS_UNSUPPORTED"
+  | "DATAGRAM_TOO_LARGE"
+  | "SAM_UNREACHABLE"
+  | "SAM_ERROR";
+
+/** The dictionary key that words each I2P cause. */
+export const trackerI2pCauseKey: Record<TrackerI2pCause, string> = {
+  TRACKER_UNREACHED: "next.torrent.trackerI2pCause.trackerUnreached",
+  TRACKER_INCOMPATIBLE: "next.torrent.trackerI2pCause.trackerIncompatible",
+  NO_TUNNELS: "next.torrent.trackerI2pCause.noTunnels",
+  NAME_UNKNOWN: "next.torrent.trackerI2pCause.nameUnknown",
+  NAME_INVALID: "next.torrent.trackerI2pCause.nameInvalid",
+  SESSION_STARTING: "next.torrent.trackerI2pCause.sessionStarting",
+  NO_SESSION: "next.torrent.trackerI2pCause.noSession",
+  ROUTER_STOPPED: "next.torrent.trackerI2pCause.routerStopped",
+  ROUTER_FAILED: "next.torrent.trackerI2pCause.routerFailed",
+  ROUTER_NEEDS_SOURCES: "next.torrent.trackerI2pCause.routerNeedsSources",
+  ROUTER_INVALID_SOURCES: "next.torrent.trackerI2pCause.routerInvalidSources",
+  ROUTER_BOOTSTRAP_FAILED: "next.torrent.trackerI2pCause.routerBootstrapFailed",
+  ROUTER_UNREADABLE_IDENTITY:
+    "next.torrent.trackerI2pCause.routerUnreadableIdentity",
+  ROUTER_NO_TRANSPORT: "next.torrent.trackerI2pCause.routerNoTransport",
+  ROUTER_STORAGE: "next.torrent.trackerI2pCause.routerStorage",
+  ROUTER_FULL: "next.torrent.trackerI2pCause.routerFull",
+  NAMES_FULL: "next.torrent.trackerI2pCause.namesFull",
+  PORT_IN_USE: "next.torrent.trackerI2pCause.portInUse",
+  SESSION_SETTINGS: "next.torrent.trackerI2pCause.sessionSettings",
+  RANDOM_UNAVAILABLE: "next.torrent.trackerI2pCause.randomUnavailable",
+  UDP_UNSUPPORTED: "next.torrent.trackerI2pCause.udpUnsupported",
+  HTTPS_UNSUPPORTED: "next.torrent.trackerI2pCause.httpsUnsupported",
+  DATAGRAM_TOO_LARGE: "next.torrent.trackerI2pCause.datagramTooLarge",
+  SAM_UNREACHABLE: "next.torrent.trackerI2pCause.samUnreachable",
+  SAM_ERROR: "next.torrent.trackerI2pCause.samError",
+};
+
+/**
+ * What a tracker's row says of its last announce: its I2P cause, worded,
+ * else its message. A cause the interface does not word keeps the message.
+ */
+export function trackerMessage(
+  t: Translate,
+  tracker: Pick<TorrentTrackerData, "i2pCause" | "message">,
+): string | null {
+  const key = tracker.i2pCause && trackerI2pCauseKey[tracker.i2pCause];
+  return key ? t(key) : tracker.message;
+}
 
 /** How eagerly a torrent file is fetched; an ignored file is not fetched. */
 export type TorrentFilePriority = "IGNORED" | "NORMAL" | "HIGH" | "MAXIMUM";
@@ -150,6 +221,8 @@ export interface TorrentTrackerData {
   /** An announce to it is in flight. */
   updating: boolean;
   message: string | null;
+  /** Why its last announce failed, when the torrent's I2P router answered it. */
+  i2pCause: TrackerI2pCause | null;
   seeders: number | null;
   leechers: number | null;
   /** The peers its last answer named. */

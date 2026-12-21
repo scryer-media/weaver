@@ -18,17 +18,16 @@ use crate::core::{
     net::{DatagramSocket, NoNames, Resolver, is_closed_socket_error, is_datagram_error},
     spawn_utils::spawn_with_cancel,
 };
-use anyhow::{Context, bail};
 use parking_lot::RwLock;
-use rand::RngExt;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, debug_span, trace, warn};
 
+use crate::i2p::udp::TrackerMessage;
 use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 
 pub(crate) const ACTION_CONNECT: u32 = 0;
-const ACTION_ANNOUNCE: u32 = 1;
-const ACTION_ERROR: u32 = 3;
+pub(crate) const ACTION_ANNOUNCE: u32 = 1;
+pub(crate) const ACTION_ERROR: u32 = 3;
 
 pub const EVENT_NONE: u32 = 0;
 pub const EVENT_COMPLETED: u32 = 1;
@@ -54,8 +53,25 @@ pub(crate) const CONNECTION_ID_MAGIC: ConnectionId = 0x41727101980;
 
 pub type TransactionId = u32;
 
-pub fn new_transaction_id() -> TransactionId {
-    rand::rng().random()
+/// Where random bytes are drawn from: the system's source
+/// ([`system_random`]), or the bytes a deterministic test injects.
+pub(crate) type Random = Arc<dyn Fn(&mut [u8]) -> Result<(), getrandom::Error> + Send + Sync>;
+
+/// The system's random source.
+pub(crate) fn system_random() -> Random {
+    Arc::new(getrandom::fill)
+}
+
+/// The random source failed; the request was not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the system's random source failed")]
+pub(crate) struct RandomFailed;
+
+/// A transaction id drawn from `random`.
+pub(crate) fn new_transaction_id(random: &Random) -> Result<TransactionId, RandomFailed> {
+    let mut bytes = [0; 4];
+    random(&mut bytes).map_err(|_| RandomFailed)?;
+    Ok(TransactionId::from_be_bytes(bytes))
 }
 
 #[derive(Debug)]
@@ -100,15 +116,15 @@ impl Request {
         &self,
         transaction_id: TransactionId,
         buf: &mut [u8],
-    ) -> anyhow::Result<usize> {
+    ) -> Result<usize, WireFault> {
         struct W<'a> {
             buf: &'a mut [u8],
             offset: usize,
         }
         impl W<'_> {
-            fn extend_from_slice(&mut self, s: &[u8]) -> anyhow::Result<()> {
+            fn extend_from_slice(&mut self, s: &[u8]) -> Result<(), WireFault> {
                 if self.buf.len() < self.offset + s.len() {
-                    bail!("not enough space in buffer")
+                    return Err(WireFault::NoSpace);
                 }
                 self.buf[self.offset..self.offset + s.len()].copy_from_slice(s);
                 self.offset += s.len();
@@ -166,7 +182,7 @@ pub enum Response {
     Connect(ConnectionId),
     Announce(AnnounceResponse),
     #[allow(dead_code)]
-    Error(String),
+    Error(TrackerMessage),
     Unknown,
 }
 
@@ -183,16 +199,73 @@ fn s_to_arr<const T: usize>(buf: &[u8]) -> [u8; T] {
     arr
 }
 
+/// Why a UDP tracker datagram could not be written or read, by cause. The
+/// [`UdpTrackerFault`] a request ends with is built from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WireFault {
+    /// The request does not fit the buffer it is written into.
+    #[error("the request does not fit its buffer")]
+    NoSpace,
+    /// The reply ends before this field.
+    #[error("the reply ends before its {0}")]
+    Short(Field),
+    /// A reply of an action BEP 15 does not define.
+    #[error("unsupported action {0}")]
+    UnknownAction(u32),
+    /// A reply of a known action with this many bytes past its end.
+    #[error("{0} bytes past the end of the reply")]
+    Trailing(usize),
+}
+
+/// A field of a UDP tracker reply (BEP 15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Action,
+    TransactionId,
+    ConnectionId,
+    Interval,
+    Leechers,
+    Seeders,
+    PeerAddress,
+    PeerPort,
+}
+
+impl std::fmt::Display for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Action => "action",
+            Self::TransactionId => "transaction id",
+            Self::ConnectionId => "connection id",
+            Self::Interval => "interval",
+            Self::Leechers => "leechers",
+            Self::Seeders => "seeders",
+            Self::PeerAddress => "peer address",
+            Self::PeerPort => "peer port",
+        })
+    }
+}
+
+impl From<WireFault> for UdpTrackerFault {
+    fn from(fault: WireFault) -> Self {
+        match fault {
+            WireFault::NoSpace => Self::Oversized,
+            WireFault::Short(_) | WireFault::UnknownAction(_) | WireFault::Trailing(_) => {
+                Self::Unparsed
+            }
+        }
+    }
+}
+
 trait ParseNum: Sized {
-    fn parse_num(buf: &[u8]) -> anyhow::Result<(Self, &[u8])>;
+    /// The number `buf` starts with, as `field`, and the bytes after it.
+    fn parse_num(buf: &[u8], field: Field) -> Result<(Self, &[u8]), WireFault>;
 }
 
 macro_rules! parse_impl {
     ($ty:tt, $size:expr) => {
         impl ParseNum for $ty {
-            fn parse_num(buf: &[u8]) -> anyhow::Result<($ty, &[u8])> {
-                let (bytes, rest) =
-                    split_slice(buf, $size).with_context(|| format!("expected {} bytes", $size))?;
+            fn parse_num(buf: &[u8], field: Field) -> Result<($ty, &[u8]), WireFault> {
+                let (bytes, rest) = split_slice(buf, $size).ok_or(WireFault::Short(field))?;
                 let num = $ty::from_be_bytes(s_to_arr(bytes));
                 Ok((num, rest))
             }
@@ -209,9 +282,9 @@ parse_impl!(i64, 8);
 parse_impl!(i16, 2);
 
 /// The transaction id every reply carries in its second word.
-fn reply_transaction_id(buf: &[u8]) -> anyhow::Result<TransactionId> {
-    let (_action, buf) = u32::parse_num(buf).context("can't parse action")?;
-    let (tid, _) = u32::parse_num(buf).context("can't parse transaction id")?;
+fn reply_transaction_id(buf: &[u8]) -> Result<TransactionId, WireFault> {
+    let (_action, buf) = u32::parse_num(buf, Field::Action)?;
+    let (tid, _) = u32::parse_num(buf, Field::TransactionId)?;
     Ok(tid)
 }
 
@@ -226,14 +299,14 @@ fn lists_ipv6_peers(tracker: SocketAddr) -> bool {
 }
 
 impl Response {
-    pub fn parse(buf: &[u8], is_ipv6: bool) -> anyhow::Result<(TransactionId, Self)> {
-        let (action, buf) = u32::parse_num(buf).context("can't parse action")?;
-        let (tid, buf) = u32::parse_num(buf).context("can't parse transaction id")?;
+    pub fn parse(buf: &[u8], is_ipv6: bool) -> Result<(TransactionId, Self), WireFault> {
+        let (action, buf) = u32::parse_num(buf, Field::Action)?;
+        let (tid, buf) = u32::parse_num(buf, Field::TransactionId)?;
 
         let response = match Self::parse_response(action, is_ipv6, buf) {
             Ok(r) => r,
             Err(e) => {
-                debug!("error parsing: {e:#}");
+                debug!("error parsing: {e}");
                 Response::Unknown
             }
         };
@@ -241,30 +314,29 @@ impl Response {
         Ok((tid, response))
     }
 
-    fn parse_response(action: u32, is_ipv6: bool, mut buf: &[u8]) -> anyhow::Result<Self> {
+    fn parse_response(action: u32, is_ipv6: bool, mut buf: &[u8]) -> Result<Self, WireFault> {
         let response = match action {
             ACTION_CONNECT => {
-                let (connection_id, b) =
-                    u64::parse_num(buf).context("can't parse connection id")?;
+                let (connection_id, b) = u64::parse_num(buf, Field::ConnectionId)?;
                 buf = b;
                 Response::Connect(connection_id)
             }
             ACTION_ANNOUNCE => {
-                let (interval, b) = u32::parse_num(buf).context("can't parse interval")?;
-                let (leechers, b) = u32::parse_num(b).context("can't parse leechers")?;
-                let (seeders, mut b) = u32::parse_num(b).context("can't parse seeders")?;
+                let (interval, b) = u32::parse_num(buf, Field::Interval)?;
+                let (leechers, b) = u32::parse_num(b, Field::Leechers)?;
+                let (seeders, mut b) = u32::parse_num(b, Field::Seeders)?;
                 let mut addrs = Vec::new();
                 while !b.is_empty() {
                     let (addr, b2) = if is_ipv6 {
-                        let (ip, b2) = u128::parse_num(b)?;
+                        let (ip, b2) = u128::parse_num(b, Field::PeerAddress)?;
                         (IpAddr::V6(Ipv6Addr::from(ip)), b2)
                     } else {
-                        let (ip, b2) = u32::parse_num(b)?;
+                        let (ip, b2) = u32::parse_num(b, Field::PeerAddress)?;
                         (IpAddr::V4(Ipv4Addr::from(ip)), b2)
                     };
                     b = b2;
 
-                    let (port, b2) = u16::parse_num(b)?;
+                    let (port, b2) = u16::parse_num(b, Field::PeerPort)?;
                     b = b2;
                     addrs.push(SocketAddr::new(addr, port));
                 }
@@ -282,18 +354,13 @@ impl Response {
                     .and_then(|s| s.to_str().ok())
                     .or_else(|| std::str::from_utf8(buf).ok())
                     .unwrap_or("<invalid UTF-8>");
-                return Ok(Response::Error(
-                    crate::tracker::tracker_comms::redacted_tracker_text(msg),
-                ));
+                return Ok(Response::Error(TrackerMessage::redacted(msg)));
             }
-            _ => bail!("unsupported action {action}"),
+            _ => return Err(WireFault::UnknownAction(action)),
         };
 
         if !buf.is_empty() {
-            bail!(
-                "parsed {response:?} so far, but got {} remaining bytes",
-                buf.len()
-            );
+            return Err(WireFault::Trailing(buf.len()));
         }
 
         Ok(response)
@@ -316,28 +383,44 @@ struct ClientLocked {
 
 struct ClientShared {
     sock: Arc<dyn DatagramSocket>,
+    // What transaction ids are drawn from.
+    random: Random,
     locked: RwLock<ClientLocked>,
 }
 
-/// A tracker's reply that is no answer to the request.
-#[derive(Debug)]
-pub(crate) enum NoAnswer {
-    /// The tracker's error message (BEP 15 action 3).
-    Errored(String),
-    /// A reply of no known action.
+/// Why a request to a UDP tracker brought no answer to it, by cause. The
+/// text names no tracker: its URL and address stay out of it.
+#[derive(Debug, thiserror::Error)]
+pub enum UdpTrackerFault {
+    /// The system's random source gave no transaction id; nothing was
+    /// sent.
+    #[error("the system's random source failed")]
+    Random,
+    /// Every transaction id drawn was one in use; nothing was sent.
+    #[error("no transaction id free of those in use was drawn")]
+    Busy,
+    /// The request does not fit its datagram; nothing was sent.
+    #[error("the request does not fit its datagram")]
+    Oversized,
+    /// The socket did not send the request.
+    #[error("the request was not sent")]
+    Send(#[source] std::io::Error),
+    /// No reply came in the request's time.
+    #[error("the tracker did not answer")]
+    Unanswered,
+    /// The socket's reader stopped while the request waited.
+    #[error("the UDP tracker socket stopped reading")]
+    Closed,
+    /// The tracker's error reply (BEP 15 action 3).
+    #[error("tracker returned failure: {0}")]
+    Refused(TrackerMessage),
+    /// A reply of no known action, or one that could not be read.
+    #[error("the tracker's reply could not be read")]
     Unparsed,
+    /// A reply of a known action, but not the one the request asks for.
+    #[error("the tracker's reply was of another action than the request's")]
+    OtherAction,
 }
-
-impl std::fmt::Display for NoAnswer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Errored(e) => write!(f, "remote errored: {e}"),
-            Self::Unparsed => f.write_str("remote replied with something we could not parse"),
-        }
-    }
-}
-
-impl std::error::Error for NoAnswer {}
 
 #[derive(Clone)]
 pub struct UdpTrackerClient {
@@ -377,17 +460,29 @@ impl UdpTrackerClient {
         resolver: Option<Arc<dyn Resolver>>,
     ) -> Self {
         let resolver = resolver.unwrap_or_else(|| Arc::new(NoNames));
-        Self::spawn(cancel_token, socket, resolver)
+        Self::spawn(cancel_token, socket, resolver, system_random())
+    }
+
+    /// A client whose transaction ids are drawn from `random`.
+    #[cfg(test)]
+    pub(crate) fn new_with_random(
+        cancel_token: CancellationToken,
+        socket: Arc<dyn DatagramSocket>,
+        random: Random,
+    ) -> Self {
+        Self::spawn(cancel_token, socket, Arc::new(NoNames), random)
     }
 
     fn spawn(
         cancel_token: CancellationToken,
         sock: Arc<dyn DatagramSocket>,
         resolver: Arc<dyn Resolver>,
+        random: Random,
     ) -> Self {
         let client = Self {
             state: Arc::new(ClientShared {
                 sock,
+                random,
                 locked: RwLock::new(Default::default()),
             }),
             resolver,
@@ -457,7 +552,7 @@ impl UdpTrackerClient {
             let tid = match reply_transaction_id(&buf[..len]) {
                 Ok(tid) => tid,
                 Err(e) => {
-                    debug!(?addr, "error parsing UDP response: {e:#}");
+                    debug!(?addr, "error parsing UDP response: {e}");
                     continue;
                 }
             };
@@ -496,14 +591,20 @@ impl UdpTrackerClient {
         }
     }
 
-    pub(crate) async fn get_connection_id(&self, addr: SocketAddr) -> anyhow::Result<ConnectionId> {
+    /// The connection id of `addr`, asked for when none is held, its
+    /// reply awaited for `receive`.
+    pub(crate) async fn get_connection_id(
+        &self,
+        addr: SocketAddr,
+        receive: Duration,
+    ) -> Result<ConnectionId, UdpTrackerFault> {
         if let Some(m) = self.state.locked.read().connections.get(&addr)
             && m.created.elapsed() < Duration::from_secs(60)
         {
             return Ok(m.id);
         }
 
-        let response = self.request(addr, Request::Connect).await?;
+        let response = self.request(addr, Request::Connect, receive).await?;
         match response {
             Response::Connect(connection_id) => {
                 self.state.locked.write().connections.insert(
@@ -515,11 +616,20 @@ impl UdpTrackerClient {
                 );
                 Ok(connection_id)
             }
-            _ => anyhow::bail!("expected connect response"),
+            Response::Announce(_) | Response::Error(_) | Response::Unknown => {
+                Err(UdpTrackerFault::OtherAction)
+            }
         }
     }
 
-    async fn request(&self, addr: SocketAddr, request: Request) -> anyhow::Result<Response> {
+    // Sends `request` to `addr` and waits `receive` for its reply
+    // (libtorrent `udp_tracker_connection`'s read timeout).
+    async fn request(
+        &self,
+        addr: SocketAddr,
+        request: Request,
+        receive: Duration,
+    ) -> Result<Response, UdpTrackerFault> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tid_g = self.reserve_transaction_id(addr, tx)?;
 
@@ -529,32 +639,30 @@ impl UdpTrackerClient {
             .sock
             .send_to(&write_buf[..len], addr)
             .await
-            .with_context(|| format!("error sending to {addr:?}"))?;
+            .map_err(UdpTrackerFault::Send)?;
 
-        let reply = tokio::time::timeout(Duration::from_secs(10), rx)
+        let reply = tokio::time::timeout(receive, rx)
             .await
-            .context("timeout connecting")?
-            .context("sender dead")?;
+            .map_err(|_| UdpTrackerFault::Unanswered)?
+            .map_err(|_| UdpTrackerFault::Closed)?;
         let (_, response) = Response::parse(&reply, lists_ipv6_peers(addr))?;
         trace!(tid = tid_g.tid, ?response, ?addr, "parsed");
-        match &response {
-            Response::Error(e) => {
-                return Err(NoAnswer::Errored(e.to_string()).into());
-            }
-            Response::Unknown => return Err(NoAnswer::Unparsed.into()),
-            _ => {}
+        match response {
+            Response::Error(said) => Err(UdpTrackerFault::Refused(said)),
+            Response::Unknown => Err(UdpTrackerFault::Unparsed),
+            Response::Connect(_) | Response::Announce(_) => Ok(response),
         }
-        Ok(response)
     }
 
     fn reserve_transaction_id(
         &self,
         tracker: SocketAddr,
         tx: tokio::sync::oneshot::Sender<Vec<u8>>,
-    ) -> anyhow::Result<TransactionIdGuard<'_>> {
+    ) -> Result<TransactionIdGuard<'_>, UdpTrackerFault> {
         let mut g = self.state.locked.write();
         for _ in 0..10 {
-            let t = new_transaction_id();
+            let t = new_transaction_id(&self.state.random)
+                .map_err(|RandomFailed| UdpTrackerFault::Random)?;
             match g.transactions.entry(t) {
                 Entry::Occupied(_) => continue,
                 Entry::Vacant(vac) => {
@@ -566,20 +674,24 @@ impl UdpTrackerClient {
                 }
             }
         }
-        bail!("cant generate transaction id")
+        Err(UdpTrackerFault::Busy)
     }
 
+    /// Announces `fields` to `tracker`, waiting `receive` for each reply.
     pub async fn announce(
         &self,
         tracker: SocketAddr,
         fields: AnnounceFields,
-    ) -> anyhow::Result<AnnounceResponse> {
-        let connection_id = self.get_connection_id(tracker).await?;
+        receive: Duration,
+    ) -> Result<AnnounceResponse, UdpTrackerFault> {
+        let connection_id = self.get_connection_id(tracker, receive).await?;
         let request = Request::Announce(connection_id, fields);
-        let response = self.request(tracker, request).await?;
+        let response = self.request(tracker, request, receive).await?;
         match response {
             Response::Announce(r) => Ok(r),
-            other => bail!("unexpected response {other:?}, expected announce"),
+            Response::Connect(_) | Response::Error(_) | Response::Unknown => {
+                Err(UdpTrackerFault::OtherAction)
+            }
         }
     }
 }
@@ -633,9 +745,101 @@ mod tests {
             tracker.send_to(&reply, from).await.unwrap();
         };
 
-        let (connection_id, ()) =
-            tokio::join!(client.get_connection_id(tracker_addr), fake_tracker);
+        let (connection_id, ()) = tokio::join!(
+            client.get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT),
+            fake_tracker
+        );
         assert_eq!(connection_id.unwrap(), CONNECTION_ID);
+        token.cancel();
+    }
+
+    // A connect's transaction id is the source's bytes; a draw that fails
+    // fails the request, typed, and sends nothing: the first datagram the
+    // tracker reads is the next request's.
+    #[tokio::test]
+    async fn transaction_ids_are_drawn_from_the_source() {
+        let tracker = crate::test_support::loopback_udp().await;
+        let tracker_addr = tracker.bind_addr();
+        let draws = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let random: super::Random = Arc::new({
+            let draws = Arc::clone(&draws);
+            move |bytes: &mut [u8]| match draws.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => Err(getrandom::Error::UNEXPECTED),
+                _ => {
+                    bytes.copy_from_slice(&0x0a0b_0c0d_u32.to_be_bytes());
+                    Ok(())
+                }
+            }
+        });
+        let token = CancellationToken::new();
+        let client = UdpTrackerClient::new_with_random(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            random,
+        );
+
+        let failed = client
+            .get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failed, super::UdpTrackerFault::Random),
+            "{failed:#}"
+        );
+
+        let fake_tracker = async {
+            let mut buf = [0u8; 1024];
+            let (len, from) = tracker.recv_from(&mut buf).await.unwrap();
+            assert_eq!(len, 16);
+            assert_eq!(buf[12..16], [0x0a, 0x0b, 0x0c, 0x0d]);
+            let mut reply = ACTION_CONNECT.to_be_bytes().to_vec();
+            reply.extend_from_slice(&buf[12..16]);
+            reply.extend_from_slice(&9u64.to_be_bytes());
+            tracker.send_to(&reply, from).await.unwrap();
+        };
+        let (connection_id, ()) = tokio::join!(
+            client.get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT),
+            fake_tracker
+        );
+        assert_eq!(connection_id.unwrap(), 9);
+        token.cancel();
+    }
+
+    // A tracker's error reply comes back as its typed cause, the text
+    // redacted to the URL's scheme, host and port, as does the whole
+    // error's text.
+    #[tokio::test]
+    async fn an_error_reply_is_a_refusal_whose_text_keeps_no_passkey() {
+        let tracker = crate::test_support::loopback_udp().await;
+        let tracker_addr = tracker.bind_addr();
+        let token = CancellationToken::new();
+        let client = UdpTrackerClient::new_with_socket(
+            token.clone(),
+            crate::test_support::loopback_udp().await,
+            None,
+        );
+        let fake_tracker = async {
+            let mut buf = [0u8; 1024];
+            let (_, from) = tracker.recv_from(&mut buf).await.unwrap();
+            let mut reply = super::ACTION_ERROR.to_be_bytes().to_vec();
+            reply.extend_from_slice(&buf[12..16]);
+            reply.extend_from_slice(b"bad passkey udp://t.example:6969/abcdef123/announce\0");
+            tracker.send_to(&reply, from).await.unwrap();
+        };
+        let (failed, ()) = tokio::join!(
+            client.get_connection_id(tracker_addr, crate::tracker::tracker_comms::RECEIVE_TIMEOUT),
+            fake_tracker
+        );
+        let failed = failed.unwrap_err();
+        let super::UdpTrackerFault::Refused(said) = &failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(
+            said.to_string(),
+            "bad passkey udp://t.example:6969/\u{2026}"
+        );
+        let shown = format!("{:#}", anyhow::Error::from(failed));
+        assert!(!shown.contains("abcdef123"), "{shown}");
         token.cancel();
     }
 
@@ -728,6 +932,60 @@ mod tests {
         assert_eq!(buf[99], 255);
     }
 
+    // A reply that cannot be read, and a request that does not fit, say why
+    // by variant; the request's fault is built from it.
+    #[test]
+    fn a_reply_or_request_that_cannot_be_used_says_why() {
+        use super::{Field, UdpTrackerFault, WireFault, reply_transaction_id};
+        let words = |words: &[u32]| -> Vec<u8> {
+            words.iter().flat_map(|word| word.to_be_bytes()).collect()
+        };
+        assert_eq!(
+            reply_transaction_id(&[0, 0]).unwrap_err(),
+            WireFault::Short(Field::Action)
+        );
+        assert_eq!(
+            Response::parse(&words(&[super::ACTION_ANNOUNCE]), false).unwrap_err(),
+            WireFault::Short(Field::TransactionId)
+        );
+        assert_eq!(
+            Response::parse_response(super::ACTION_ANNOUNCE, false, &words(&[1800, 1]))
+                .unwrap_err(),
+            WireFault::Short(Field::Seeders)
+        );
+        assert_eq!(
+            Response::parse_response(super::ACTION_ANNOUNCE, false, &words(&[1800, 1, 2, 7]))
+                .unwrap_err(),
+            WireFault::Short(Field::PeerPort)
+        );
+        assert_eq!(
+            Response::parse_response(super::ACTION_CONNECT, false, &words(&[1, 2, 3])).unwrap_err(),
+            WireFault::Trailing(4)
+        );
+        assert_eq!(
+            Response::parse_response(9, false, &[]).unwrap_err(),
+            WireFault::UnknownAction(9)
+        );
+        assert_eq!(
+            Request::Connect.serialize(0, &mut [0; 15]).unwrap_err(),
+            WireFault::NoSpace
+        );
+        assert!(matches!(
+            UdpTrackerFault::from(WireFault::NoSpace),
+            UdpTrackerFault::Oversized
+        ));
+        for unread in [
+            WireFault::Short(Field::Interval),
+            WireFault::UnknownAction(9),
+            WireFault::Trailing(1),
+        ] {
+            assert!(matches!(
+                UdpTrackerFault::from(unread),
+                UdpTrackerFault::Unparsed
+            ));
+        }
+    }
+
     #[test]
     fn test_parse_announce() {
         let b = include_bytes!("../../resources/test/udp-tracker-announce-response.bin");
@@ -746,7 +1004,10 @@ mod tests {
         let (_, response) = Response::parse(&b, false).unwrap();
         match response {
             Response::Error(said) => {
-                assert_eq!(said, "unknown passkey for udp://t.example:6969/\u{2026}")
+                assert_eq!(
+                    said.to_string(),
+                    "unknown passkey for udp://t.example:6969/\u{2026}"
+                )
             }
             other => panic!("{other:?}"),
         }
@@ -1003,9 +1264,23 @@ mod tests {
             port: 6881,
             url_data: String::new(),
         };
-        let r = client.announce(v4_tracker, fields()).await.unwrap();
+        let r = client
+            .announce(
+                v4_tracker,
+                fields(),
+                crate::tracker::tracker_comms::RECEIVE_TIMEOUT,
+            )
+            .await
+            .unwrap();
         assert_eq!(r.addrs, vec![v4_peer]);
-        let r = client.announce(v6_tracker, fields()).await.unwrap();
+        let r = client
+            .announce(
+                v6_tracker,
+                fields(),
+                crate::tracker::tracker_comms::RECEIVE_TIMEOUT,
+            )
+            .await
+            .unwrap();
         assert_eq!(r.addrs, vec![v6_peer]);
 
         token.cancel();
@@ -1083,6 +1358,7 @@ mod tests {
                     port: 6881,
                     url_data: String::new(),
                 },
+                crate::tracker::tracker_comms::RECEIVE_TIMEOUT,
             )
             .await
             .unwrap();

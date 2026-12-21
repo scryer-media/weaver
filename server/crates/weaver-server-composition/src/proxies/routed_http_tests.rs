@@ -88,7 +88,7 @@ impl TunnelProvider for Mapped {
         self.dials.lock().unwrap().push((host.to_owned(), pinned));
         let stream = tokio::net::TcpStream::connect(self.origin)
             .await
-            .map_err(|e| TunnelError::Engine(e.to_string()))?;
+            .map_err(|e| weaver_tunnel::HopFault::Above(e.into()).engine())?;
         Ok(Box::new(stream))
     }
     fn describe(&self) -> String {
@@ -530,12 +530,14 @@ impl TunnelProvider for StandIn {
             tokio::net::TcpStream::connect(addr)
                 .await
                 .map(|stream| Box::new(stream) as Box<dyn TunnelStream>)
-                .map_err(|e| TunnelError::Engine(e.to_string()))
+                .map_err(|e| weaver_tunnel::HopFault::Above(e.into()).engine())
         };
         match self.hosts.get(host).copied().unwrap_or(self.default) {
             Proxying::To(addr) => connect(addr).await,
             Proxying::Resets => Ok(Box::new(Resetting::default())),
-            Proxying::Down => Err(TunnelError::Engine("proxy unreachable".into())),
+            Proxying::Down => {
+                Err(weaver_tunnel::HopFault::Above("proxy unreachable".into()).engine())
+            }
             Proxying::Untrusted => {
                 let (near, far) = tokio::io::duplex(64 * 1024);
                 let (acceptor, _, _) = crate::speed_test::fixture::loopback_tls();
@@ -1329,13 +1331,48 @@ async fn a_dial_that_never_completes_cools_its_rung() {
     drop(clock);
 }
 
-// Every WARN event on this thread, as its fields.
+// Every WARN event on this thread, as its fields, from a subscriber set
+// once for the process: a callsite's interest is then the same whichever
+// thread meets it first, and each test hears only its own thread.
 #[derive(Clone, Default)]
 struct Warnings(Arc<Mutex<Vec<String>>>);
 
-impl tracing::Subscriber for Warnings {
+thread_local! {
+    static HEARING: std::cell::RefCell<Option<Warnings>> = const { std::cell::RefCell::new(None) };
+}
+
+impl Warnings {
+    // Hears this thread's WARN events until the guard drops.
+    fn hear() -> (Self, Hearing) {
+        static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        // Another subscriber in its place would hear nothing here, and a
+        // test that no warning names a secret would pass unheard: stop.
+        SET.get_or_init(|| {
+            tracing::subscriber::set_global_default(Capture)
+                .expect("Capture is this test binary's only global subscriber")
+        });
+        let warnings = Self::default();
+        HEARING.with(|hearing| *hearing.borrow_mut() = Some(warnings.clone()));
+        (warnings, Hearing)
+    }
+}
+
+struct Hearing;
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        HEARING.with(|hearing| *hearing.borrow_mut() = None);
+    }
+}
+
+struct Capture;
+
+impl tracing::Subscriber for Capture {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         *metadata.level() == tracing::Level::WARN
+    }
+    fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+        Some(tracing::level_filters::LevelFilter::WARN)
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -1350,9 +1387,13 @@ impl tracing::Subscriber for Warnings {
                 let _ = write!(self.0, " {field}={value:?}");
             }
         }
-        let mut line = Line(String::new());
-        event.record(&mut line);
-        self.0.lock().unwrap().push(line.0);
+        HEARING.with(|hearing| {
+            if let Some(warnings) = hearing.borrow().as_ref() {
+                let mut line = Line(String::new());
+                event.record(&mut line);
+                warnings.0.lock().unwrap().push(line.0);
+            }
+        });
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
@@ -1362,8 +1403,7 @@ impl tracing::Subscriber for Warnings {
 // scheme, host and port only: no credentials, path or query.
 #[tokio::test]
 async fn a_reset_request_names_no_secret() {
-    let warnings = Warnings::default();
-    let _capture = tracing::subscriber::set_default(warnings.clone());
+    let (warnings, _hearing) = Warnings::hear();
     let only = StandIn::new(Proxying::Resets, &[]);
     let db = with_proxies(&[1]);
     let runtime = standing_in(&db, vec![ladder(100, vec![proxy(1)])], &[(1, &only)]);

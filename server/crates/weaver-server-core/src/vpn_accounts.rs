@@ -49,7 +49,7 @@ impl ProxiesChanged for ReloadRoutes {
             let Some(runtime) = self.handle.proxy_runtime() else {
                 return Ok(());
             };
-            runtime.reload().await?;
+            runtime.reload().await.map_err(|error| error.to_string())?;
             let feeds_servers = ids.iter().any(|id| runtime.network.feeds_servers(*id));
             if feeds_servers && self.handle.server_transfer_policy().is_some() {
                 crate::runtime::rebuild_nntp_from_config(&self.config, &self.handle)
@@ -486,9 +486,9 @@ impl VpnAccountsService {
                 let server = servers
                     .get(endpoint)
                     .ok_or_else(|| refused(VpnProviderRefusal::ServerNotFound))?;
-                next_id = next_id
-                    .checked_add(1)
-                    .ok_or_else(|| StateError::Database("proxy IDs exhausted".into()))?;
+                next_id = next_id.checked_add(1).ok_or(StateError::Network(
+                    weaver_server_db::persistence::NetworkStoreFault::ProxyIdsExhausted,
+                ))?;
                 let name =
                     unique_proxy_name(server.display_name(), names.iter().map(String::as_str));
                 names.push(name.clone());

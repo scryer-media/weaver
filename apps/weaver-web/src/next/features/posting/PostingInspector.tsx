@@ -857,6 +857,7 @@ export function PostingInspector({
         ) : null}
         {control && job.status === "CREATED" && torrent ? (
           <SecondaryButton
+            testId={testIds.tableAction("torrent-download")}
             icon="downloadFile"
             className={full}
             disabled={busy}

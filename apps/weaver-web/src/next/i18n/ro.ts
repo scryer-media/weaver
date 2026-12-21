@@ -1323,6 +1323,63 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Integrat",
+  "next.i2p.shared": "Router I2P partajat",
+  "next.i2p.list": "Listă inițială I2P",
+  "next.i2p.outboundOnly": "Doar conexiuni de ieșire",
+  "next.i2p.issue.unknownSource": "Sursa nu mai este acceptată",
+  "next.i2p.issue.routeDown": "Ruta nu este disponibilă",
+  "next.i2p.issue.name": "Rezolvarea numelui a eșuat",
+  "next.i2p.issue.noSuchName": "Numele nu există",
+  "next.i2p.issue.noAddress": "Numele nu are adresă",
+  "next.i2p.issue.lookupTimedOut": "Rezolvarea numelui a expirat",
+  "next.i2p.issue.notValidated": "Validarea DNSSEC a numelui a eșuat",
+  "next.i2p.issue.addressRefused": "Adresă refuzată",
+  "next.i2p.issue.addressFamily": "Nicio adresă într-o familie IP activată",
+  "next.i2p.issue.connect": "Nu s-a putut conecta",
+  "next.i2p.issue.certificate": "Certificat TLS refuzat",
+  "next.i2p.issue.status": "Stare HTTP neașteptată",
+  "next.i2p.issue.redirected": "Redirecționare refuzată",
+  "next.i2p.issue.tooLarge": "Fișierul depășește 512 KiB",
+  "next.i2p.issue.read": "Fișierul nu a putut fi citit",
+  "next.i2p.issue.expired": "Fișierul SU3 a expirat",
+  "next.i2p.issue.stale": "Înregistrările routerelor sunt învechite",
+  "next.i2p.issue.wrongSigner": "Semnatarul SU3 nu este de încredere",
+  "next.i2p.issue.invalidEnvelope": "Fișier sau semnătură SU3 nevalide",
+  "next.i2p.issue.invalidArchive": "Arhivă reseed nevalidă",
+  "next.i2p.issue.limit":
+    "Arhiva depășește limita de dimensiune sau de înregistrări",
+  "next.i2p.issue.empty": "Nicio înregistrare de router utilizabilă",
+  "next.i2p.issue.duplicate": "Nicio înregistrare de router nouă",
+  "next.i2p.proposedList": "Folosește lista inițială integrată",
+  "next.i2p.editSources":
+    "Editează sursele HTTPS sau folosește un fișier SU3 local",
+  "next.i2p.httpsLines": "Surse HTTPS, câte un URL pe rând",
+  "next.i2p.dnsHelp":
+    "Înainte de import, salvează același profil DNS personalizat pe proxy și pe router.",
+  "next.i2p.signers": "Semnatari de încredere",
+  "next.i2p.names": "Nume I2P locale",
+  "next.i2p.nameAdd": "Adăugat",
+  "next.i2p.nameUpdate": "Actualizat",
+  "next.i2p.nameSame": "Neschimbat",
+  "next.i2p.nameKeptEdited": "Editare păstrată",
+  "next.i2p.nameKeptRemoved": "Eliminare păstrată",
+  "next.i2p.trust":
+    "Am verificat independent fișierul. Înlocuiește toate sursele și semnatarii și actualizează numele listate.",
+  "next.i2p.invalid": "Alege o listă JSON UTF-8 validă de cel mult 1 MiB.",
+  "next.i2p.revoke": "Elimină toate sursele și semnatarii",
+  "next.i2p.routers": "Routere cunoscute",
+  "next.i2p.sockets": "Limită de socketuri salvată",
+  "next.i2p.addresses": "Adrese I2P",
+  "next.i2p.reachability": "Accesibilitate",
+  "next.i2p.published": "Publicat",
+  "next.i2p.firewalled": "În spatele unui firewall",
+  "next.i2p.endpoint": "IP public și port",
+  "next.i2p.rebind": "Leagă din nou de ruta curentă",
+  "next.i2p.relay": "Retransmisie",
+  "next.i2p.drain": "Timp de oprire",
+  "next.i2p.clearRouters": "Șterge routerele cunoscute",
+  "next.i2p.clearHistory": "Șterge istoricul routerului",
+  "next.i2p.resetIdentity": "Resetează identitatea și portul",
   "next.proxies.i2pTunnels": "Tuneluri I2P",
   "next.proxies.i2pInboundQuantity": "Tuneluri de intrare",
   "next.proxies.i2pOutboundQuantity": "Tuneluri de ieșire",
@@ -2350,8 +2407,40 @@ export const nextRo: LocaleDictionary = {
     "Doar o rută de torrente poate folosi un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
+  "next.i2p.conflict.changeInProgress":
+    "O altă modificare a routerului I2P este încă în curs. Încearcă din nou după ce se termină.",
+  "next.i2p.conflict.stopping":
+    "Routerul I2P se oprește. Încearcă din nou după repornirea Weaver.",
+  "next.i2p.route.noPath":
+    "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
+  "next.i2p.route.pathsDiffer":
+    "Toate proxy-urile cu I2P integrat trebuie atinse pe aceeași cale.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Găsirea punctului final public necesită o cale directă pe o ieșire activată.",
+  "next.i2p.route.listenPortDiffers":
+    "Pe o cale directă, portul de ascultare trebuie să fie portul punctului final public.",
+  "next.i2p.route.endpointNotPublic":
+    "Punctul final public trebuie să fie o adresă publică cu un port neprivilegiat.",
+  "next.i2p.route.pathDisabled":
+    "Ieșirea căii I2P integrate, sau un proxy de pe ea, este dezactivată sau a fost eliminată.",
+  "next.i2p.route.exitUnfit":
+    "Ultimul proxy al căii I2P integrate nu poate transporta punctul final public.",
+  "next.i2p.route.dnsProfileUnfit":
+    "Profilul DNS al routerului I2P nu poate găsi adresele proxy-urilor.",
+  "next.i2p.route.endpointMissing":
+    "Un releu publicat are nevoie de un punct final public.",
+  "next.i2p.route.endpointStale":
+    "Punctul final public a fost salvat pentru o altă cale.",
+  "next.i2p.route.familyDiffers":
+    "Familia de adrese a punctului final public nu este cea a releului.",
+  "next.i2p.route.firewalled":
+    "Un router din spatele unui firewall nu poate publica un releu.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Acest Weaver nu are un router I2P integrat.",
+    "Routerul I2P integrat nu este disponibil pe această rută.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Toate proxy-urile cu I2P integrat trebuie să folosească aceeași ieșire, același lanț de proxy-uri și același profil DNS de pornire.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "Alegeți un profil DNS pentru routerul I2P înainte de a accepta surse HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P nu acceptă date de autentificare.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2438,6 +2527,8 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Doar o rută de torrente poate rula un test de torrente.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentele sunt dezactivate.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Testele de viteză ajung în clearnet, iar această rută ajunge doar în I2P.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "Lăsați cel puțin un tronson funcțional.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2956,6 +3047,43 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Dezactivat",
   "next.torrent.tracker.TRACKER_ERROR": "Eroare de tracker",
   "next.torrent.tracker.UNREACHABLE": "Inaccesibil",
+  "next.torrent.tracker.UNSUPPORTED": "Neacceptat",
+  "next.torrent.trackerI2pCause.trackerUnreached": "Tracker neatins pe I2P",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "Lease set-ul I2P al trackerului inutilizabil",
+  "next.torrent.trackerI2pCause.noTunnels": "Niciun tunel I2P",
+  "next.torrent.trackerI2pCause.nameUnknown": "Nume I2P necunoscut",
+  "next.torrent.trackerI2pCause.nameInvalid": "Nu este un nume I2P",
+  "next.torrent.trackerI2pCause.sessionStarting": "Sesiunea I2P pornește",
+  "next.torrent.trackerI2pCause.noSession": "Nicio sesiune I2P",
+  "next.torrent.trackerI2pCause.routerStopped": "Routerul I2P nu rulează",
+  "next.torrent.trackerI2pCause.routerFailed": "Routerul I2P nu a putut porni",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "Routerul I2P nu are surse de bootstrap",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "Sursele de bootstrap ale routerului I2P sunt nevalide",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "Bootstrap-ul routerului I2P a eșuat",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "Identitatea routerului I2P nu poate fi citită",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "Routerul I2P nu are transport",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "Stocarea routerului I2P indisponibilă",
+  "next.torrent.trackerI2pCause.routerFull":
+    "Routerul I2P la capacitate maximă",
+  "next.torrent.trackerI2pCause.namesFull": "Tabelul de nume I2P plin",
+  "next.torrent.trackerI2pCause.portInUse":
+    "Portul de datagrame I2P este ocupat",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "Setările sesiunii I2P nu sunt acceptate",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Sursa aleatorie a eșuat",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "UDP neacceptat pe această rută I2P",
+  "next.torrent.trackerI2pCause.httpsUnsupported": "HTTPS neacceptat pe I2P",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "Datagramă I2P prea mare",
+  "next.torrent.trackerI2pCause.samUnreachable": "Puntea SAM inaccesibilă",
+  "next.torrent.trackerI2pCause.samError": "Eroare a punții SAM",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Adăugat",
   "next.torrent.addTrackers": "Adaugă trackere",
@@ -3281,7 +3409,7 @@ export const nextRo: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "Puntea SAM a routerului I2P a refuzat sau a încheiat sesiunea.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Acest Weaver nu are un router I2P integrat.",
+    "Routerul I2P integrat nu este disponibil pe această rută.",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "Proxy-ul este dezactivat sau nu a putut fi configurat.",
   "next.proxyFault.STREAM_FAILED":
@@ -3596,6 +3724,8 @@ export const nextRo: LocaleDictionary = {
     "Alegeți între 1 și {{max}} servere diferite.",
   "next.posting.refusal.POSTING_DISABLED":
     "Postarea este dezactivată. Activați-o în Setări.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "Trackerele UDP pe I2P au nevoie de routerul I2P integrat pe ruta pe care acest torrent face seed.",
 
   // Posting
   "next.nav.upload": "Încărcări",
@@ -3651,6 +3781,7 @@ export const nextRo: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Dimensiunea bucății",
   "next.posting.torrent.pieces": "Bucăți",
   "next.posting.torrent.private": "Privat",
+  "next.posting.torrent.i2p": "Torrent I2P",
   "next.posting.torrent.trackers": "Trackere",
   "next.posting.torrent.webSeeds": "Surse web",
   "next.posting.torrent.notUrl":

@@ -27,6 +27,8 @@ seconds apart.
 | `metrics.json` | `metrics`, `globalQueueState` |
 | `metrics-1.txt`, `metrics-2.txt` | Prometheus samples 10 s apart |
 | `server-health.json` | `serverHealth` |
+| `i2p-router.json` | Redacted `i2pRouterStatus` with router state, blocked reason, outbound-only status and aggregate counters when available. Excludes addresses, names, router identity and bootstrap URLs. |
+| `i2p-router-events.txt` | The last events (up to 512) of one running built-in router per role, under a `# Serving` or `# Discovering` heading, oldest first, one per line as `<Unix ms> <event>`. Events name no router, destination or tunnel. Empty when no built-in router runs. |
 | `queue.json` | Queue snapshot, up to 2000 jobs |
 | `servers.json` | News server settings |
 | `settings.json` | Settings |

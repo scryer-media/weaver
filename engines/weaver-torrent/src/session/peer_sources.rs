@@ -30,9 +30,9 @@ use super::peer_finder::{self, PeerAsk, TrackerAsk};
 use super::ports::AnnouncePort;
 use super::{PeerRxTorrentInfo, Session};
 
-fn parse_tracker_url(tracker: &[u8]) -> Option<url::Url> {
+fn parse_tracker_url(tracker: &[u8]) -> Option<Tracker> {
     match std::str::from_utf8(tracker) {
-        Ok(url) => url::Url::parse(url).ok(),
+        Ok(url) => Tracker::parse(url, crate::core::net::NamedBy::Torrent).ok(),
         Err(_) => {
             warn!("cannot parse tracker url as utf-8, ignoring");
             None
@@ -50,7 +50,6 @@ pub(super) fn metainfo_tracker_tiers(meta: &TorrentMetaV1Owned) -> Vec<Vec<Track
             .map(|tier| {
                 tier.iter()
                     .filter_map(|t| parse_tracker_url(t.as_ref()))
-                    .map(Tracker::torrent)
                     .collect()
             })
             .collect()
@@ -58,7 +57,7 @@ pub(super) fn metainfo_tracker_tiers(meta: &TorrentMetaV1Owned) -> Vec<Vec<Track
         meta.announce
             .iter()
             .filter_map(|t| parse_tracker_url(t.as_ref()))
-            .map(|t| vec![Tracker::torrent(t)])
+            .map(|t| vec![t])
             .collect()
     }
 }
@@ -74,12 +73,8 @@ pub(super) fn own_tracker_tiers(opts: &AddTorrentOptions) -> Option<Vec<Vec<Trac
 /// peer of a kind its row does not hold, whoever named it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Networks {
-    /// It may hold peers at IP addresses.
-    ip: bool,
-    /// It may hold peers at I2P destinations.
-    i2p: bool,
-    /// It may hold peers over WebRTC data channels.
-    rtc: bool,
+    /// The networks it may hold peers on.
+    held: NetworkSet,
     /// Which of its trackers it announces to.
     trackers: Hosts,
     /// Which of its web seeds it asks for data.
@@ -95,6 +90,42 @@ pub(crate) struct Networks {
     /// src/i2p_pex.cpp:427-434 adds the extension to a torrent on I2P that
     /// is not private).
     i2p_pex: bool,
+    /// It may look on the I2P DHT, and speak its extension, while on I2P.
+    /// i2psnark and i2pd look on it for every torrent that is not private
+    /// (TrackerClient.java:438, 722; i2pd adds no check of its own).
+    i2p_dht: bool,
+}
+
+/// A set of the networks a peer is reached over, one bit for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NetworkSet(u8);
+
+impl NetworkSet {
+    const fn bit(network: Network) -> u8 {
+        match network {
+            Network::Ip => 1,
+            Network::I2p => 1 << 1,
+            Network::Rtc => 1 << 2,
+        }
+    }
+
+    /// The set of `network` alone.
+    pub(crate) const fn of(network: Network) -> Self {
+        Self(Self::bit(network))
+    }
+
+    /// Whether `network` is in the set.
+    pub(crate) const fn holds(self, network: Network) -> bool {
+        self.0 & Self::bit(network) != 0
+    }
+
+    /// The set with `network` in it when `held`, else without it.
+    pub(crate) const fn with(self, network: Network, held: bool) -> Self {
+        match held {
+            true => Self(self.0 | Self::bit(network)),
+            false => Self(self.0 & !Self::bit(network)),
+        }
+    }
 }
 
 /// The hosts a torrent reaches by URL, its trackers' and its web seeds'.
@@ -138,9 +169,7 @@ impl Hosts {
 impl Networks {
     /// A public torrent: peers at IP addresses, from every source.
     pub(crate) const PUBLIC: Self = Self {
-        ip: true,
-        i2p: false,
-        rtc: false,
+        held: NetworkSet::of(Network::Ip),
         trackers: Hosts::Ip,
         web_seeds: Hosts::Ip,
         session_trackers: true,
@@ -148,6 +177,7 @@ impl Networks {
         lsd: true,
         pex: true,
         i2p_pex: false,
+        i2p_dht: true,
     };
 
     /// A private torrent (BEP 27): peers at IP addresses, from its own
@@ -159,6 +189,7 @@ impl Networks {
         dht: false,
         lsd: false,
         pex: false,
+        i2p_dht: false,
         ..Self::PUBLIC
     };
 
@@ -167,12 +198,11 @@ impl Networks {
     /// the DHT nor takes the DHT's peers for it (src/torrent.cpp:744, 2952),
     /// sends it to no local network (2810), and adds no peer exchange to it
     /// (src/ut_pex.cpp:635-636). A private one exchanges no peers on I2P
-    /// either (v2.1.2 src/i2p_pex.cpp:427-434); [`Self::of`] gives the
-    /// public one its I2P peer exchange.
+    /// either (v2.1.2 src/i2p_pex.cpp:427-434), and never looks on the I2P
+    /// DHT; [`Self::of`] gives the public one its I2P peer exchange and the
+    /// I2P DHT.
     pub(crate) const I2P: Self = Self {
-        ip: false,
-        i2p: true,
-        rtc: false,
+        held: NetworkSet::of(Network::I2p),
         trackers: Hosts::I2p,
         web_seeds: Hosts::I2p,
         ..Self::PRIVATE
@@ -187,6 +217,7 @@ impl Networks {
             (false, true) => Self {
                 session_trackers: true,
                 i2p_pex: true,
+                i2p_dht: true,
                 ..Self::I2P
             },
             (true, true) => Self::I2P,
@@ -195,17 +226,15 @@ impl Networks {
 
     /// Data channels require a route endpoint and never cross onto I2P.
     pub(crate) const fn with_rtc(mut self, enabled: bool) -> Self {
-        self.rtc = enabled && !self.i2p;
+        self.held = self
+            .held
+            .with(Network::Rtc, enabled && !self.held.holds(Network::I2p));
         self
     }
 
     /// Whether it may hold a peer reached over `network`.
     pub(crate) const fn holds(&self, network: Network) -> bool {
-        match network {
-            Network::Ip => self.ip,
-            Network::I2p => self.i2p,
-            Network::Rtc => self.rtc,
-        }
+        self.held.holds(network)
     }
 
     /// Which of its trackers it announces to.
@@ -230,7 +259,14 @@ impl Networks {
         Discovery {
             dht: self.dht && !disable_dht,
             lsd: self.lsd && !disable_lsd,
+            i2p_dht: self.i2p_dht && !disable_dht,
         }
+    }
+
+    /// Whether it looks on the I2P DHT and speaks its extension now: its
+    /// row allows it, it is on I2P, and it was not added without the DHT.
+    pub(crate) const fn speaks_i2p_dht(&self, disable_dht: bool) -> bool {
+        self.i2p_dht && self.holds(Network::I2p) && !disable_dht
     }
 
     /// Whether it speaks peer exchange: its row allows it, the session runs
@@ -260,6 +296,9 @@ impl Networks {
 pub struct Discovery {
     pub dht: bool,
     pub lsd: bool,
+    /// The I2P DHT, once the torrent is on I2P; `disable_dht` turns it off
+    /// too.
+    pub i2p_dht: bool,
 }
 
 impl Discovery {
@@ -326,10 +365,11 @@ impl FetchPhase {
         unable: &HashSet<SocketAddr>,
         discovery: bool,
     ) -> Self {
+        // A tracker never announced to is neither waited on nor failed.
         let results = || {
             table
                 .iter()
-                .filter(|t| t.not_used.is_none())
+                .filter(|t| t.unannounced.is_none())
                 .map(|t| t.last.as_ref().map(|l| &l.result))
         };
         let may_serve = results()
@@ -415,6 +455,19 @@ pub(super) async fn follow_fetch(
     }
 }
 
+/// What `t` holds while it runs, read at each I2P DHT lookup; nothing
+/// while it does not run.
+fn holding(t: &ManagedTorrentHandle) -> crate::i2p::dht::lookups::Holding {
+    let t = Arc::downgrade(t);
+    Arc::new(move || {
+        let live = t.upgrade().and_then(|t| t.live());
+        live.map_or_else(Default::default, |live| crate::i2p::dht::lookups::Holds {
+            finished: live.is_finished(),
+            seed: live.is_seed(),
+        })
+    })
+}
+
 /// The tiers a torrent announces to: its own tiers in order, then each of
 /// `extra`, which the operator named, as a tier of its own, unless the
 /// torrent is private (or taken to be, as a magnet is until its metadata
@@ -422,10 +475,10 @@ pub(super) async fn follow_fetch(
 /// empty tiers are dropped.
 pub(super) fn merge_tracker_tiers(
     own: Vec<Vec<Tracker>>,
-    extra: impl IntoIterator<Item = url::Url>,
+    extra: impl IntoIterator<Item = Tracker>,
     private: bool,
 ) -> Vec<Vec<Tracker>> {
-    let extra = (!private).then(|| extra.into_iter().map(|t| vec![Tracker::operator(t)]));
+    let extra = (!private).then(|| extra.into_iter().map(|t| vec![t]));
     crate::tracker::tidy_tiers(own.into_iter().chain(extra.into_iter().flatten()))
 }
 
@@ -476,6 +529,7 @@ impl Session {
                 dht_announce: t.shared().dht_announce.subscribe(),
                 initial_peers: t.shared().options.initial_peers.clone(),
                 i2p: Some(t.shared().options.i2p.subscribe()),
+                holding: Some(holding(t)),
                 trackers: TrackerAsk {
                     identity: &t.shared().identity(),
                     naming: t.shared().naming.clone(),
@@ -484,6 +538,7 @@ impl Session {
                     peer_limit: t.shared().options.peer_limit,
                     networks: t.networks(),
                     running,
+                    caller: t.shared().caller(),
                 },
             },
             t.discovery(),
@@ -512,7 +567,7 @@ impl Session {
         }
         let mut tiers = merge_tracker_tiers(
             tracker_tiers,
-            self.trackers.iter().cloned(),
+            self.trackers.iter().cloned().map(Tracker::operator),
             !networks.session_trackers(),
         );
         let hosts = networks.trackers();
@@ -623,6 +678,7 @@ impl Session {
                     .filter(|_| trackers.networks.holds(Network::Rtc))
                     .ok_or(self.rtc_unavailable)
             }),
+            i2p_caller: trackers.caller,
         });
         let task = TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes,
@@ -867,7 +923,7 @@ mod networks_tests {
             )
         };
         let found: Vec<_> = rows.iter().map(|(name, n)| (*name, read(*n))).collect();
-        let d = |dht, lsd| super::Discovery { dht, lsd };
+        let d = |dht, lsd, i2p_dht| super::Discovery { dht, lsd, i2p_dht };
         assert_eq!(
             found,
             [
@@ -878,7 +934,7 @@ mod networks_tests {
                         Hosts::Ip,
                         Hosts::Ip,
                         true,
-                        d(true, true),
+                        d(true, true, true),
                         true
                     )
                 ),
@@ -889,7 +945,7 @@ mod networks_tests {
                         Hosts::Ip,
                         Hosts::Ip,
                         false,
-                        d(false, false),
+                        d(false, false, false),
                         false
                     )
                 ),
@@ -900,7 +956,7 @@ mod networks_tests {
                         Hosts::I2p,
                         Hosts::I2p,
                         false,
-                        d(false, false),
+                        d(false, false, false),
                         false
                     )
                 ),
@@ -922,7 +978,15 @@ mod networks_tests {
         assert!(public_i2p.session_trackers());
         assert_eq!(public_i2p.trackers(), Hosts::I2p);
         assert_eq!(public_i2p.web_seeds(), Hosts::I2p);
-        assert_eq!(public_i2p.discovery(false, false), d(false, false));
+        assert_eq!(public_i2p.discovery(false, false), d(false, false, true));
+        assert_eq!(public_i2p.discovery(true, false), d(false, false, false));
+        // The I2P DHT: the public I2P row alone, and only while the DHT is
+        // on.
+        assert!(public_i2p.speaks_i2p_dht(false));
+        assert!(!public_i2p.speaks_i2p_dht(true));
+        for row in [Networks::PUBLIC, Networks::PRIVATE, Networks::I2P] {
+            assert!(!row.speaks_i2p_dht(false), "{row:?}");
+        }
         assert!(!public_i2p.speaks_pex(true, false));
         // I2P peer exchange: the public I2P row alone, and only while peer
         // exchange is on.
@@ -937,9 +1001,9 @@ mod networks_tests {
     #[test]
     fn per_torrent_flags_turn_off_only_their_own_source() {
         let p = Networks::PUBLIC;
-        let d = |dht, lsd| super::Discovery { dht, lsd };
-        assert_eq!(p.discovery(true, false), d(false, true));
-        assert_eq!(p.discovery(false, true), d(true, false));
+        let d = |dht, lsd, i2p_dht| super::Discovery { dht, lsd, i2p_dht };
+        assert_eq!(p.discovery(true, false), d(false, true, false));
+        assert_eq!(p.discovery(false, true), d(true, false, true));
         assert!(!p.speaks_pex(false, false));
         assert!(!p.speaks_pex(true, true));
     }

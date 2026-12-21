@@ -74,7 +74,9 @@ use crate::{
     transport::{ConnectFailure, Reply, TransportProxy},
 };
 
-// What a lookup or an egress says when it fails, and `fault` reads back.
+// The words a lookup or an egress failure shows. Readers tell the failures
+// apart by their types (`ResolutionFailed`, `ResolveTimedOut`, `NoRouteVia`),
+// never by these words.
 pub(crate) const NO_ADDRESS_RESOLVED: &str = "no address resolved for the destination";
 pub(crate) const RESOLVE_TIMED_OUT: &str = "name resolution timed out";
 pub(crate) const NO_ROUTE_VIA: &str = "no route via ";
@@ -220,6 +222,28 @@ impl Naming {
             crate::dns::DnsSessions::with_roots(Some(roots)),
         )
     }
+    // `proxy_servers` and `servers` with a test's own built-in trust, read
+    // without the host's store, so no lookup awaits the process-wide build.
+    #[cfg(test)]
+    pub(crate) fn proxy_servers_own(servers: Vec<DnsServer>, trust: Trust) -> Self {
+        Self::proxy_servers_trusting(servers, trust, crate::dns::TrustRoots::own())
+    }
+    #[cfg(test)]
+    pub(crate) fn servers_own(
+        servers: Vec<DnsServer>,
+        trust: Trust,
+        egress: Arc<dyn Dialer>,
+    ) -> Self {
+        Self::Servers {
+            servers,
+            trust,
+            egress,
+            answers: Default::default(),
+            sessions: Arc::new(crate::dns::DnsSessions::with_roots(Some(
+                crate::dns::TrustRoots::own(),
+            ))),
+        }
+    }
     fn proxy_servers_with(
         servers: Vec<DnsServer>,
         trust: Trust,
@@ -246,7 +270,7 @@ impl Naming {
             return Ok(());
         }
         let refused = OutsideNaming {
-            host: target.host.clone(),
+            host: crate::i2p::shown(&target.host),
             suffix,
         };
         record::failed(&target.host, LookupFailure::Other, || refused.to_string());
@@ -287,7 +311,7 @@ impl Naming {
             Ok(resolved) => resolved.inspect_err(|error| record::failed_saying(host, error))?,
             Err(_) => {
                 let timed_out = ResolveTimedOut {
-                    host: host.to_owned(),
+                    host: crate::i2p::shown(host),
                 };
                 record::failed(host, LookupFailure::TimedOut, || timed_out.to_string());
                 return Err(DialError::Destination(io::Error::new(
@@ -484,12 +508,6 @@ async fn hop_destinations(hop: &dyn Dialer, target: &Target) -> Result<Vec<Strin
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transports {
-    Tcp,
-    TcpUdp,
-}
-
 #[derive(Debug)]
 pub enum Resolution {
     Addresses(Vec<IpAddr>),
@@ -583,6 +601,9 @@ pub struct Dialed {
     pub peer: Option<SocketAddr>,
     pub source: Option<SocketAddr>,
     pub setup: Option<SetupHandle>,
+    // The stream's read mark, when its bytes reach a socket that takes one
+    // unchanged.
+    pub read_mark: Option<crate::ReadMark>,
 }
 impl Dialed {
     // Preserve outcome ownership when adapting a pipe to a tunnel consumer.
@@ -598,10 +619,54 @@ pub struct ResolutionFailed;
 // A lookup that ran out the window `Naming::resolve` gave it. It says what
 // that error always said; the type lets a hop the lookup went through tell
 // it from every other failure without reading the text.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("{RESOLVE_TIMED_OUT}: {host}")]
 pub struct ResolveTimedOut {
-    host: String,
+    pub(crate) host: String,
+}
+
+// The host's own resolver found nothing for a name, for the reason the
+// system gave. The type lets every reader tell a lookup that failed from a
+// socket that did, without reading the system's words.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{said}")]
+pub struct HostLookupFailed {
+    pub(crate) failure: LookupFailure,
+    said: String,
+}
+
+impl HostLookupFailed {
+    // `error`, as the host resolver returned it, with the same kind. The
+    // system gives no code for why a lookup failed, only words, so this is
+    // the one place those words are read: once, into a variant.
+    pub(crate) fn of(error: io::Error) -> io::Error {
+        let said = error.to_string();
+        io::Error::new(
+            error.kind(),
+            Self {
+                failure: record::host_said(&said),
+                said,
+            },
+        )
+    }
+}
+
+// The egress has no route to the peer through what it is bound to.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{NO_ROUTE_VIA}{via}: {said}")]
+pub struct NoRouteVia {
+    pub(crate) via: String,
+    pub(crate) said: String,
+}
+
+impl NoRouteVia {
+    // No route through `via`, as the system said it.
+    pub fn new(via: impl Into<String>, said: impl Into<String>) -> Self {
+        Self {
+            via: via.into(),
+            said: said.into(),
+        }
+    }
 }
 
 // A dial a hop refused because its proxy reaches only names ending in
@@ -658,7 +723,7 @@ impl From<Refused> for Capacity {
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
     #[error("{0}")]
-    Skipped(String),
+    Skipped(Skip),
     #[error("all route legs are at capacity")]
     AtCapacity(Capacity),
     // The WireGuard session budget has no session left for the dial. Read as
@@ -675,10 +740,31 @@ pub enum DialError {
     Destination(io::Error),
     #[error("destination refused the connection: {0}")]
     Refused(io::Error),
+    // What an I2P leg's router answered: the destination's fault or the
+    // router's, by its cause.
+    #[error("{0}")]
+    I2p(weaver_i2p_proto::session::Fault),
     #[error("{stage} timed out")]
-    Timeout { stage: String },
+    Timeout { stage: TimedOut },
     #[error("{0}")]
     Fatal(TunnelError),
+}
+
+// What ran out of time: a stage of the path, as it describes itself, or a
+// pool member's session preparation ahead of a dial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimedOut {
+    Stage(String),
+    Preparation { member: u32 },
+}
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stage(stage) => f.write_str(stage),
+            Self::Preparation { member } => write!(f, "pool member {member} preparation"),
+        }
+    }
 }
 
 // The reason a dial gives when the WireGuard session budget has no session
@@ -686,7 +772,104 @@ pub enum DialError {
 pub const SESSION_BUDGET_EXHAUSTED: &str =
     "WireGuard session budget is exhausted; retry after an idle session retires";
 
+// Why a dial was not attempted: nothing was sent, and it is no evidence
+// about the path.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Skip {
+    #[error("all rungs are unavailable")]
+    RungsUnavailable,
+    #[error("{host}: this rung resolves it to none of the addresses checked")]
+    NoneOfCheckedAddresses { host: String },
+    #[error("no compatible destination address")]
+    NoCompatibleAddress,
+    #[error("no destination")]
+    NoDestination,
+    #[error("carries datagrams only")]
+    DatagramsOnly,
+    #[error("takes connections only")]
+    ConnectionsOnly,
+    #[error("names only")]
+    NamesOnly,
+    #[error("leg revoked")]
+    LegRevoked,
+    #[error("leg stream limit reached")]
+    LegStreamLimit,
+    #[error("leg changed during feed connection")]
+    LegChanged,
+    #[error("leg changed during connection setup")]
+    LegChangedInSetup,
+    #[error("the member held is not an I2P leg")]
+    NotI2pLeg,
+    #[error("route changed")]
+    RouteChanged,
+    #[error("source address refused")]
+    SourceRefused,
+    #[error("no enabled pool member")]
+    NoPoolMember,
+    #[error("pool member changed")]
+    PoolMemberChanged,
+    #[error("pool member removed")]
+    PoolMemberRemoved,
+    #[error("pool members changed")]
+    PoolMembersChanged,
+    #[error("pool stopped")]
+    PoolStopped,
+    // No member of a pool could be tried, and the last try ended this way.
+    #[error("no pool member answered: {0}")]
+    NoCandidate(io::ErrorKind),
+    #[error("proxy {0} is disabled")]
+    ProxyDisabled(u32),
+    #[error("pool {0} is disabled")]
+    PoolDisabled(u32),
+    #[error("proxy {beneath} cannot carry proxy {proxy}: {carrier}")]
+    CannotCarry {
+        beneath: u32,
+        proxy: u32,
+        carrier: String,
+    },
+    #[error("egress {0} is missing")]
+    EgressMissing(u32),
+    // A pool member a holder kept is no longer the pool's.
+    #[error("pool {pool} stopped")]
+    PoolGone { pool: u32 },
+    #[error("proxy {proxy} is no longer a member of pool {pool}")]
+    NotAMember { proxy: u32, pool: u32 },
+    #[error("proxy {proxy} changed in pool {pool}")]
+    MemberReplaced { proxy: u32, pool: u32 },
+}
+
 impl DialError {
+    // Why the far end, not the route, could not be reached, as a tunnel's
+    // dial names it. None when the failure is the route's.
+    pub fn dial_cause(&self) -> Option<crate::DialCause> {
+        use crate::{DialCause, NameFault};
+        match self {
+            Self::Refused(_) => Some(DialCause::Refused),
+            Self::Destination(error) => Some(match error.get_ref() {
+                Some(inner) if inner.is::<ResolveTimedOut>() => {
+                    DialCause::Name(NameFault::Unanswered)
+                }
+                Some(inner) if inner.is::<ResolutionFailed>() || inner.is::<HostLookupFailed>() => {
+                    DialCause::Name(NameFault::Unknown)
+                }
+                _ if error.kind() == io::ErrorKind::TimedOut => DialCause::ConnectSilent,
+                _ => DialCause::Unreachable,
+            }),
+            Self::I2p(weaver_i2p_proto::session::Fault::Name(_)) => {
+                Some(DialCause::Name(NameFault::Unknown))
+            }
+            Self::I2p(fault) if fault.is_destinations() => Some(DialCause::Unreachable),
+            Self::Skipped(_)
+            | Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::Bind(_)
+            | Self::Egress(_)
+            | Self::Hop { .. }
+            | Self::I2p(_)
+            | Self::Timeout { .. }
+            | Self::Fatal(_) => None,
+        }
+    }
     pub fn is_evidence(&self) -> bool {
         !matches!(
             self,
@@ -701,14 +884,19 @@ impl DialError {
     }
     // Only positively attributed path failures can cool a leg or rung.
     pub fn is_path_evidence(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Bind(_)
-                | Self::Egress(_)
-                | Self::Hop { .. }
-                | Self::Timeout { .. }
-                | Self::Fatal(_)
-        )
+            | Self::Egress(_)
+            | Self::Hop { .. }
+            | Self::Timeout { .. }
+            | Self::Fatal(_) => true,
+            Self::I2p(fault) => fault.is_routers(),
+            Self::Skipped(_)
+            | Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::Destination(_)
+            | Self::Refused(_) => false,
+        }
     }
     pub fn destination(error: io::Error) -> Self {
         if error
@@ -735,8 +923,15 @@ impl DialError {
         } else if let TunnelError::AtCapacity { freed, .. } = &source {
             // A full tunnel is working; it has room again once a socket closes.
             Self::AtCapacity(vec![freed.notify()].into())
-        } else if matches!(&source, TunnelError::Dial { detail, .. } if is_forwarding_refusal(detail))
-        {
+        } else if matches!(
+            &source,
+            TunnelError::Dial {
+                cause: crate::error::DialCause::ChannelRefused(
+                    crate::error::ChannelRefusal::AdministrativelyProhibited
+                ),
+                ..
+            }
+        ) {
             // The proxy answered and refused to forward at all. That is the
             // proxy's policy, not the destination, so it is evidence against
             // the path, as an HTTP proxy refusing CONNECT is.
@@ -763,6 +958,7 @@ impl Replicate for DialError {
             },
             Self::Destination(error) => Self::Destination(error.replicate()),
             Self::Refused(error) => Self::Refused(error.replicate()),
+            Self::I2p(fault) => Self::I2p(*fault),
             Self::Timeout { stage } => Self::Timeout {
                 stage: stage.clone(),
             },
@@ -773,10 +969,6 @@ impl Replicate for DialError {
 
 // An SSH server refuses a forwarding request it will not serve with
 // `administratively prohibited`; the destination was never tried.
-pub(crate) fn is_forwarding_refusal(detail: &str) -> bool {
-    detail.contains("AdministrativelyProhibited")
-}
-
 // A proxy hop known to be failing, and what its last attempt came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailingHop {
@@ -837,12 +1029,32 @@ fn unanswered(target: &Target, destination: &str, proxy: u32) -> DialError {
         },
         _ => DialError::Destination(io::Error::new(
             io::ErrorKind::TimedOut,
-            format!(
-                "{} did not answer in time through proxy {proxy}",
-                fault::authority(destination, target.port)
-            ),
+            crate::HopFault::Unanswered {
+                target: fault::authority(destination, target.port),
+                proxy,
+            },
         )),
     }
+}
+
+// What a blocking lookup's failure comes to: a socket's own error, else the
+// dial's failure carried whole.
+fn blocking_lookup_failed(error: DialError) -> io::Error {
+    match error {
+        DialError::Destination(error) | DialError::Egress(error) | DialError::Refused(error) => {
+            error
+        }
+        error => io::Error::other(crate::HopFault::Dial(Box::new(error))),
+    }
+}
+
+// What a dial from an egress comes to when its time runs out waiting for
+// `wait`.
+fn destination_timed_out(wait: crate::DestinationWait) -> DialError {
+    DialError::Destination(io::Error::new(
+        io::ErrorKind::TimedOut,
+        crate::HopFault::DestinationTimedOut(wait),
+    ))
 }
 
 // Told when a watched hop turns. It is called with the hop's state held, so
@@ -976,9 +1188,6 @@ pub trait Dialer: Send + Sync {
     async fn resolve(&self, _host: &str) -> Result<Resolution, DialError> {
         Ok(Resolution::Unresolved)
     }
-    fn offers(&self) -> Transports {
-        Transports::Tcp
-    }
     // Datagrams through this stage, for a WireGuard tunnel stacked on it or
     // a torrent session's UDP. A WireGuard stage carries them, and so does a
     // SOCKS5 hop whose stage beneath carries datagrams to its relay.
@@ -1003,10 +1212,10 @@ pub trait Dialer: Send + Sync {
         None
     }
     // The I2P leg a dial through this stage ends at, when it ends at one:
-    // the hop at the top of its path, as `inbound` finds it.
-    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
-        None
-    }
+    // the hop at the top of its path, as `inbound` finds it. Every stage
+    // says: a stage that wraps another answers as it does, so no wrapper
+    // drops the leg's I2P.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>>;
     // A datagram socket a direct leg's consumer sends from itself, bound on
     // this stage's egress at `local`'s port. Only an egress binds one: past
     // a proxy, the consumer's datagrams ride the stage.
@@ -1145,7 +1354,10 @@ impl Egress {
             };
             return DialError::Egress(io::Error::new(
                 error.kind(),
-                format!("{NO_ROUTE_VIA}{via}: {error}"),
+                NoRouteVia {
+                    via,
+                    said: error.to_string(),
+                },
             ));
         }
         DialError::destination(error)
@@ -1174,18 +1386,11 @@ impl Egress {
             "a blocking lookup through listed servers runs only inside `blocking`"
         );
         if !may_block {
-            return Err(io::Error::other(
-                "a blocking lookup through listed servers was asked from a thread that may not block",
-            ));
+            return Err(io::Error::other(crate::HopFault::MayNotBlock));
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
         let looked_up = runtime.block_on(Names::scope(names, self.lookup(host, false)));
-        looked_up.map_err(|error| match error {
-            DialError::Destination(error)
-            | DialError::Egress(error)
-            | DialError::Refused(error) => error,
-            error => io::Error::other(error.to_string()),
-        })
+        looked_up.map_err(blocking_lookup_failed)
     }
     #[expect(
         clippy::disallowed_methods,
@@ -1194,12 +1399,7 @@ impl Egress {
     pub async fn connect_address(&self, peer: SocketAddr) -> Result<Dialed, DialError> {
         let stream = tokio::time::timeout(self.timeout, self.binding.connect(peer))
             .await
-            .map_err(|_| {
-                DialError::Destination(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "destination connect timed out",
-                ))
-            })?
+            .map_err(|_| destination_timed_out(crate::DestinationWait::Connect))?
             .map_err(|error| self.connect_error(error))?;
         let source = stream.local_addr().ok();
         Ok(Dialed {
@@ -1212,6 +1412,7 @@ impl Egress {
             peer: Some(peer),
             source,
             setup: None,
+            read_mark: None,
         })
     }
 }
@@ -1227,6 +1428,10 @@ impl UdpSocketFactory for Egress {
 
 #[async_trait::async_trait]
 impl Dialer for Egress {
+    // An egress is no I2P leg.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
         let endpoint = matches!(target.purpose, Purpose::ProxyEndpoint { .. });
@@ -1245,7 +1450,7 @@ impl Dialer for Egress {
                 .into_iter()
                 .map(|ip| SocketAddr::new(ip, target.port))
                 .collect();
-            let mut last = DialError::Skipped("no compatible destination address".into());
+            let mut last = DialError::Skipped(crate::Skip::NoCompatibleAddress);
             for (index, peer) in peers.iter().enumerate() {
                 // Reserve part of the remaining budget for every other resolved address.
                 let remaining = self.timeout.saturating_sub(started.elapsed());
@@ -1269,10 +1474,9 @@ impl Dialer for Egress {
         let result = tokio::time::timeout(self.timeout, attempt)
             .await
             .unwrap_or_else(|_| {
-                Err(DialError::Destination(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "destination resolution or connect timed out",
-                )))
+                Err(destination_timed_out(
+                    crate::DestinationWait::ResolutionOrConnect,
+                ))
             });
         if let Err(error) = &result
             && unreached(target, error)
@@ -1294,14 +1498,13 @@ impl Dialer for Egress {
             .map_err(|_| {
                 DialError::Destination(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    format!("{RESOLVE_TIMED_OUT}: {host}"),
+                    ResolveTimedOut {
+                        host: crate::i2p::shown(host),
+                    },
                 ))
             })??;
         addresses.sort();
         Ok(Resolution::Addresses(addresses))
-    }
-    fn offers(&self) -> Transports {
-        Transports::TcpUdp
     }
     fn relay_datagrams(self: Arc<Self>) -> Option<Arc<dyn DatagramTransport>> {
         Some(Arc::new(socks5_udp::EgressDatagrams(self)))
@@ -1387,7 +1590,7 @@ impl TransportHop {
     ) -> Result<(), DialError> {
         let deadline = tokio::time::Instant::now() + budget;
         let timed_out = || DialError::Timeout {
-            stage: self.describe(),
+            stage: TimedOut::Stage(self.describe()),
         };
         tokio::time::timeout_at(deadline, self.spec.greet(stream))
             .await
@@ -1431,6 +1634,10 @@ impl TransportHop {
 
 #[async_trait::async_trait]
 impl Dialer for TransportHop {
+    // A dial through a proxy hop ends at the proxy, as `inbound` finds no listener here.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         let endpoint = Target {
             host: self.spec.host.clone(),
@@ -1506,7 +1713,16 @@ impl Dialer for TransportHop {
             match negotiated {
                 Ok(()) => {
                     // A negotiated socket carries proxy framing and cannot use NNTP's raw TCP fast path.
-                    dialed.stream = DialedStream::Tunnel(dialed.stream.into_tunnel());
+                    // Past the negotiation its bytes are the destination's
+                    // as they came, so the socket takes the stream's mark.
+                    dialed.stream = match dialed.stream {
+                        DialedStream::Socket(socket) => {
+                            let (socket, mark) = crate::marked(socket);
+                            dialed.read_mark = mark;
+                            DialedStream::Tunnel(socket)
+                        }
+                        stream => DialedStream::Tunnel(stream.into_tunnel()),
+                    };
                     dialed.path.proxies.push(self.id);
                     if let Ok(ip) = destination.parse() {
                         record::connected(&target.host, ip);
@@ -1537,7 +1753,7 @@ impl Dialer for TransportHop {
                     && !self.failure.alive() =>
             {
                 let error = DialError::Timeout {
-                    stage: self.describe(),
+                    stage: TimedOut::Stage(self.describe()),
                 };
                 self.failure.note(&error, self.timeout);
                 Err(error)
@@ -1611,9 +1827,8 @@ pub struct InnerTransport {
     pub names: Arc<NamesSlot>,
 }
 
-#[async_trait::async_trait]
-impl EndpointTransport for InnerTransport {
-    async fn connect(&self, host: &str, port: u16) -> Result<EndpointStream, TunnelError> {
+impl InnerTransport {
+    async fn dial(&self, host: &str, port: u16) -> Result<Dialed, TunnelError> {
         let target = Target {
             host: host.into(),
             port,
@@ -1631,19 +1846,57 @@ impl EndpointTransport for InnerTransport {
                 // The hop beneath named this hop's endpoint as what it could
                 // not reach, so the reason is already this hop's own.
                 DialError::Hop { proxy, source } if proxy == self.proxy => source,
-                error => TunnelError::Engine(error.to_string()),
+                error => crate::HopFault::from(error).engine(),
             })?;
         *self.connected.lock().expect("inner path") =
-            Some((dialed.path, dialed.peer, dialed.source));
-        Ok(EndpointStream {
-            source: dialed.source,
-            stream: Box::new(OutcomeStream::new(
-                dialed.stream,
-                dialed.outcome,
-                None,
-                None,
-            )),
-        })
+            Some((dialed.path.clone(), dialed.peer, dialed.source));
+        Ok(dialed)
+    }
+}
+
+fn endpoint_stream(
+    stream: DialedStream,
+    outcome: Arc<ConnectionOutcome>,
+    source: Option<SocketAddr>,
+) -> EndpointStream {
+    EndpointStream {
+        source,
+        stream: Box::new(OutcomeStream::new(stream, outcome, None, None)),
+    }
+}
+
+#[async_trait::async_trait]
+impl EndpointTransport for InnerTransport {
+    async fn connect(&self, host: &str, port: u16) -> Result<EndpointStream, TunnelError> {
+        let dialed = self.dial(host, port).await?;
+        Ok(endpoint_stream(
+            dialed.stream,
+            dialed.outcome,
+            dialed.source,
+        ))
+    }
+    // The stage beneath hands its stream on as it came: a socket takes the
+    // stream's mark, and a stream that has one keeps it.
+    async fn connect_marked(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<(EndpointStream, Option<crate::ReadMark>), TunnelError> {
+        let Dialed {
+            stream,
+            outcome,
+            source,
+            read_mark,
+            ..
+        } = self.dial(host, port).await?;
+        let (stream, mark) = match stream {
+            DialedStream::Socket(socket) => {
+                let (socket, mark) = crate::marked(socket);
+                (DialedStream::Tunnel(socket), mark)
+            }
+            stream => (stream, read_mark),
+        };
+        Ok((endpoint_stream(stream, outcome, source), mark))
     }
 }
 
@@ -1926,6 +2179,10 @@ impl SessionHop {
         })
     }
 
+    // How long a dial through the hop may take.
+    fn window(&self) -> Duration {
+        self.inner.budget().saturating_add(self.timeout)
+    }
     // A wait on the hop that ran out: on a session still coming up, the
     // provider's word for why; otherwise the wait's own.
     fn ran_out(&self) -> DialError {
@@ -1935,7 +2192,7 @@ impl SessionHop {
                 source,
             },
             None => DialError::Timeout {
-                stage: self.describe(),
+                stage: TimedOut::Stage(self.describe()),
             },
         }
     }
@@ -1954,43 +2211,33 @@ impl SessionHop {
         tokio::time::timeout(self.inner.budget(), self.inner.prepare())
             .await
             .map_err(|_| DialError::Timeout {
-                stage: self.inner.describe(),
+                stage: TimedOut::Stage(self.inner.describe()),
             })?
     }
 }
 
+// The typed leg operation is lazy. Only poll it after the session has
+// been admitted and prepared, inside the same deadline as a named dial.
+type I2pOpen<'a> = Pin<Box<dyn Future<Output = Result<Dialed, DialError>> + Send + 'a>>;
+
+enum SessionDial<'a> {
+    Named(&'a Target, &'a [String]),
+    // An open on the hop's I2P leg, for `target` when a caller named one.
+    I2p(I2pOpen<'a>, Option<&'a Target>),
+}
+
 impl SessionHop {
-    // A dial of a whole destination or a hash through an I2P leg's hop.
-    // Either names only I2P, so it is not checked against the hop's naming
-    // and resolves nowhere: the router is handed it as it is. It is held,
-    // counted and timed as any dial through the hop.
-    pub(super) async fn dial_i2p(&self, host: String) -> Result<Dialed, DialError> {
+    async fn dial_i2p(&self, open: I2pOpen<'_>) -> Result<Dialed, DialError> {
         let started = tokio::time::Instant::now();
         self.prepare_carrier().await?;
-        let target = Target {
-            host: host.clone(),
-            port: 0,
-            purpose: Purpose::Torrent,
-            addresses: Vec::new(),
-        };
-        self.dial_to(&target, vec![host], started, Duration::ZERO)
+        self.dial_to(SessionDial::I2p(open, None), started, Duration::ZERO)
             .await
     }
-    // `destination` as an error through this hop names it: an I2P leg's
-    // whole destination by what it is, never by its base64.
-    fn shown(&self, destination: &str) -> String {
-        match self.naming {
-            Naming::ProxyOnly { .. } => crate::i2p::shown(destination),
-            _ => destination.to_owned(),
-        }
-    }
-    // Connects `target` at the first of `destinations` that answers, within
-    // what is left of the hop's budget since `started`, `resolved` of which
-    // went on its lookup.
+    // Both kinds of dial use the remaining hop budget, excluding any
+    // lookup time covered by the separate resolution budget.
     async fn dial_to(
         &self,
-        target: &Target,
-        destinations: Vec<String>,
+        dial: SessionDial<'_>,
         started: tokio::time::Instant,
         resolved: Duration,
     ) -> Result<Dialed, DialError> {
@@ -2006,12 +2253,17 @@ impl SessionHop {
                 self.sockets.clone(),
             ),
         };
-        let buffers = socket_buffers(&target.purpose);
+        let target = match &dial {
+            SessionDial::Named(target, _) => Some(*target),
+            SessionDial::I2p(_, target) => *target,
+        };
+        let purpose = target.map_or(&Purpose::Torrent, |target| &target.purpose);
+        let buffers = socket_buffers(purpose);
         // A stream's socket stays in the tunnel after it closes, so the
         // tunnel holds its bytes once it holds the socket and gives them back
         // when it frees it. A dial that fails or is cancelled has its socket
         // discarded before it returns, and these bytes come back after.
-        let class = SocketClass::of(&target.purpose);
+        let class = SocketClass::of(purpose);
         let mut socket =
             StreamSocket::new(self.take_socket(&sockets, class, stream_bytes(buffers))?);
         // The control connection of a proxy's datagram association carries
@@ -2019,7 +2271,7 @@ impl SessionHop {
         // that went without a word, as the host's keepalive does for one
         // dialled from the host.
         if matches!(
-            target.purpose,
+            purpose,
             Purpose::ProxyEndpoint {
                 carrying: Some(SocketClass::TorrentSession),
                 ..
@@ -2032,7 +2284,7 @@ impl SessionHop {
         // kept after it is reclaimed at exactly these bytes. Only a DNS
         // connection is ever kept, so no other dial records one, nor makes
         // the keeper's holders.
-        if matches!(target.purpose, Purpose::Dns)
+        if matches!(purpose, Purpose::Dns)
             && let Some(socket) = socket.reclaimable(class)
         {
             outcome.reserved(Reservation {
@@ -2040,57 +2292,80 @@ impl SessionHop {
                 socket,
             });
         }
-        let mut connected = Err(DialError::Skipped("no destination".into()));
-        let mut tried = target.host.as_str();
-        for (index, destination) in destinations.iter().enumerate() {
-            tried = destination.as_str();
-            // Reserve part of the remaining budget for every other address.
-            let remaining = self
-                .inner
-                .budget()
-                .saturating_add(self.timeout)
-                .saturating_sub(started.elapsed().saturating_sub(resolved));
-            connected = tokio::time::timeout(
-                remaining / (destinations.len() - index) as u32,
-                provider.dial_sized(
-                    destination,
-                    target.port,
-                    outcome.clone(),
-                    buffers,
-                    &mut socket,
-                ),
-            )
+        let remaining = || {
+            self.window()
+                .saturating_sub(started.elapsed().saturating_sub(resolved))
+        };
+        let mut tried = "";
+        let i2p = matches!(dial, SessionDial::I2p(..));
+        let connected = match dial {
+            SessionDial::I2p(open, _) => tokio::time::timeout(remaining(), async {
+                provider
+                    .prepare()
+                    .await
+                    .map_err(|error| DialError::hop(self.id, error))?;
+                open.await
+                    .map(|peer| (peer.stream.into_tunnel(), peer.read_mark))
+            })
             .await
-            .map_err(|_| self.ran_out())
-            .and_then(|result| result.map_err(|error| DialError::hop(self.id, error)));
-            if connected.is_ok()
-                && let Ok(ip) = destination.parse()
-            {
-                record::connected(&target.host, ip);
+            .unwrap_or_else(|_| Err(self.ran_out())),
+            SessionDial::Named(target, destinations) => {
+                let mut connected = Err(DialError::Skipped(crate::Skip::NoDestination));
+                for (index, destination) in destinations.iter().enumerate() {
+                    tried = destination.as_str();
+                    // Reserve part of the remaining budget for every other address.
+                    connected = tokio::time::timeout(
+                        remaining() / (destinations.len() - index) as u32,
+                        provider.dial_marked(
+                            destination,
+                            target.port,
+                            outcome.clone(),
+                            buffers,
+                            &mut socket,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| self.ran_out())
+                    .and_then(|result| result.map_err(|error| DialError::hop(self.id, error)));
+                    if connected.is_ok()
+                        && let Ok(ip) = destination.parse()
+                    {
+                        record::connected(&target.host, ip);
+                    }
+                    if matches!(connected, Ok(_) | Err(DialError::Fatal(_))) {
+                        break;
+                    }
+                }
+                connected
             }
-            if matches!(connected, Ok(_) | Err(DialError::Fatal(_))) {
-                break;
-            }
-        }
+        };
         if let Some(kind) = self.provider.kind() {
             crate::metrics::record_stream(kind, &connected);
         }
         // A wait on a session that answered lately is the destination's, and
         // says nothing new of the session.
         let waited = matches!(&connected, Err(error) if ran_out(error)) && self.failure.alive();
-        let stream = match connected {
-            Ok(stream) => {
+        let (stream, read_mark) = match connected {
+            Ok(opened) => {
                 self.failure.clear();
-                stream
+                opened
             }
             Err(error) => {
                 let error = if waited {
-                    unanswered(target, &self.shown(tried), self.id)
+                    match target {
+                        Some(target) if !i2p => unanswered(target, tried, self.id),
+                        // The open was sent and no answer came back in time.
+                        _ => DialError::I2p(weaver_i2p_proto::session::Fault::Unreached(
+                            weaver_i2p_proto::session::Unreached::Unanswered,
+                        )),
+                    }
                 } else {
                     self.failure.note(&error, self.timeout);
                     error
                 };
-                if unreached(target, &error) {
+                if let Some(target) = target
+                    && unreached(target, &error)
+                {
                     self.naming_now().forget(self, &target.host);
                 }
                 drop(capacity);
@@ -2141,6 +2416,7 @@ impl SessionHop {
             peer,
             source,
             setup: None,
+            read_mark,
         })
     }
 }
@@ -2217,7 +2493,20 @@ impl Dialer for SessionHop {
         let resolving = tokio::time::Instant::now();
         let destinations = hop_destinations(self, target).await?;
         let resolved = resolving.elapsed();
-        self.dial_to(target, destinations, started, resolved).await
+        // An I2P leg's naming hands the name on, as recorded above; the leg
+        // opens it as its consumers open peers, and the router finds it.
+        if let Some(leg) = self.provider.i2p() {
+            let peer = crate::i2p::Peer::of_host(&target.host).checked()?;
+            let open = Box::pin(async move {
+                leg.open(peer, target.port, crate::i2p::session::Caller::SHARED)
+                    .await
+            });
+            return self
+                .dial_to(SessionDial::I2p(open, Some(target)), started, resolved)
+                .await;
+        }
+        self.dial_to(SessionDial::Named(target, &destinations), started, resolved)
+            .await
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         // A WireGuard tunnel asks its DNS servers from inside the tunnel. It
@@ -2269,9 +2558,9 @@ impl Dialer for SessionHop {
                         })
                         .inspect_err(|error| match error {
                             // The tunnel's resolver asked, and says it found nothing.
-                            TunnelError::Dial { detail, .. } => record::tunnel_failed(host, detail),
+                            TunnelError::Dial { cause, .. } => record::tunnel_failed(host, *cause),
                             TunnelError::Configuration(said) => {
-                                record::failed(host, LookupFailure::Other, || said.clone())
+                                record::failed(host, LookupFailure::Other, || said.to_string())
                             }
                             // The tunnel never came up to ask.
                             error => {
@@ -2380,10 +2669,7 @@ impl Dialer for SessionHop {
         Some(Arc::new(inbound::HopI2p { hop: self, leg }))
     }
     fn budget(&self) -> Duration {
-        self.inner
-            .budget()
-            .saturating_add(self.timeout)
-            .saturating_add(self.timeout)
+        self.window().saturating_add(self.timeout)
     }
     // Stops this hop's own session only. The stage beneath may be another
     // session shared with other routes, or one a probe runtime borrowed;
@@ -2606,10 +2892,9 @@ pub async fn as_named_by<'a>(
                 .filter(|ip| own.contains(ip))
                 .collect();
             if kept.is_empty() {
-                return Err(DialError::Skipped(format!(
-                    "{}: this rung resolves it to none of the addresses checked",
-                    target.host
-                )));
+                return Err(DialError::Skipped(Skip::NoneOfCheckedAddresses {
+                    host: crate::i2p::shown(&target.host),
+                }));
             }
             kept
         }
@@ -2652,7 +2937,7 @@ impl Dialer for Fallback {
         }
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
-        let mut last = DialError::Skipped("all rungs are unavailable".into());
+        let mut last = DialError::Skipped(crate::Skip::RungsUnavailable);
         let mut capacity_changes = Capacity::default();
         let answering = self.answering();
         for (index, rung) in self.rungs.iter().enumerate() {

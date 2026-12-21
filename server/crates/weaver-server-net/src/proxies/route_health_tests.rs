@@ -481,6 +481,9 @@ struct Stage {
 }
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for Stage {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         _: &weaver_tunnel::pipe::Target,
@@ -495,7 +498,7 @@ impl weaver_tunnel::pipe::Dialer for Stage {
             ))),
             Beneath::NoRoute => Err(DialError::Egress(io::Error::new(
                 io::ErrorKind::NetworkUnreachable,
-                "no route via eth3: network is unreachable",
+                weaver_tunnel::pipe::NoRouteVia::new("eth3", "network is unreachable"),
             ))),
             Beneath::Answers => {
                 let (near, mut far) = tokio::io::duplex(1024);
@@ -511,6 +514,7 @@ impl weaver_tunnel::pipe::Dialer for Stage {
                     peer: None,
                     source: None,
                     setup: None,
+                    read_mark: None,
                 })
             }
         }

@@ -305,6 +305,10 @@ async fn a_local_peer_is_dialed_before_a_global_one() {
 struct UnansweredDials(tokio::sync::mpsc::UnboundedSender<tokio::time::Instant>);
 
 impl crate::network::SocketFactory for UnansweredDials {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,
@@ -576,6 +580,10 @@ async fn an_incoming_encrypted_connection_is_advertised_encrypted_in_our_pex() {
 struct DialedTcp(crate::peer_info_reader::tests::Dialed);
 
 impl crate::network::SocketFactory for DialedTcp {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        self.0.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -632,6 +640,10 @@ impl Drop for CountedWant {
 }
 
 impl crate::network::SocketFactory for CrowdedDial {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        self.dialed.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,

@@ -327,7 +327,7 @@ impl LocalServiceDiscovery {
         Self::start(
             None,
             Some(join),
-            opts.cookie.unwrap_or_else(rand::random),
+            opts.cookie.unwrap_or_else(crate::random::draw),
             opts.cancel_token,
             tasks,
         )

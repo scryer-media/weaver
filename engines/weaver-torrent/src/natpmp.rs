@@ -115,9 +115,8 @@ struct Mapping {
 
 impl Mapping {
     fn new(request: PortMapRequest) -> Self {
-        use rand::Rng;
         let mut nonce = [0; 12];
-        rand::rng().fill_bytes(&mut nonce);
+        crate::random::fill(&mut nonce);
         Self {
             request,
             external_port: request.external_port,
@@ -1691,6 +1690,10 @@ mod tests {
     struct LeavingFrom(IpAddr, Arc<dyn HttpClients>);
 
     impl HttpClients for LeavingFrom {
+        fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
+
         fn client(
             &self,
             target: Option<crate::HttpTarget<'_>>,

@@ -86,6 +86,48 @@ async fn file_tail_reads_only_the_last_whole_lines() {
 }
 
 #[test]
+fn router_events_join_the_package_oldest_first() {
+    use weaver_server_core::proxies::network_metrics::i2p::events::{
+        Event, Events, LookupKind, NetDb, Role,
+    };
+    let events = Arc::new(Events::new());
+    for (at, kind) in [(5, LookupKind::Router), (9, LookupKind::Exploratory)] {
+        events.record(&Event::NetDb(NetDb::LookupSent { kind }), at);
+    }
+    let component = router_events(&[(Role::Serving, events)]);
+    assert_eq!(component.name, "i2p-router-events.txt");
+    assert_eq!(
+        String::from_utf8(component.outcome.clone().unwrap()).unwrap(),
+        "# Serving\n5 NetDb(LookupSent { kind: Router })\n9 NetDb(LookupSent { kind: Exploratory })\n"
+    );
+}
+
+#[test]
+fn router_diagnostics_include_only_the_aggregate_status_query() {
+    let group = GRAPHQL_COMPONENTS
+        .iter()
+        .find(|c| c.file == "i2p-router.json")
+        .unwrap();
+    assert!(group.redact);
+    assert_eq!(group.fields, &[("i2pRouterStatus", None)]);
+    let shape = SchemaShape::current().unwrap();
+    let query = graphql::root_query(shape, "i2pRouterStatus", None).unwrap();
+    for field in ["state", "reason", "knownRouters", "outboundOnly"] {
+        assert!(query.contains(field));
+    }
+    for private in [
+        "publicEndpoint",
+        "listenPort",
+        "location",
+        "trackerNames",
+        "host",
+        "identity",
+    ] {
+        assert!(!query.contains(private));
+    }
+}
+
+#[test]
 fn every_collected_root_field_is_selectable_within_the_schema_limits() {
     use weaver_server_api::context::{GRAPHQL_MAX_COMPLEXITY, GRAPHQL_MAX_DEPTH};
 

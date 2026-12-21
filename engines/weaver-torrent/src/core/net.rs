@@ -420,12 +420,117 @@ pub trait Resolver: Send + Sync + 'static {
 /// Whether `host` is a name only I2P resolves: `i2p`, or a name under it.
 /// Case is ignored, and so is one trailing dot; libtorrent's `is_i2p_url`
 /// (src/string_util.cpp:446-454 at v2.0.15) takes a host that ends `.i2p`.
-pub(crate) fn is_i2p_name(host: &str) -> bool {
+pub fn is_i2p_name(host: &str) -> bool {
     let host = host.trim_suffix('.');
     host.rsplit('.')
         .next()
         .is_some_and(|tld| tld.eq_ignore_ascii_case("i2p"))
 }
+
+/// `raw` as a tracker's URL. A host that is a whole I2P destination,
+/// `<base64>.i2p` or bare, is put as that destination's
+/// `<base32 hash>.b32.i2p` name before it is parsed: a URL's host is case
+/// folded, which corrupts base64, and a SOCKS5 name is at most 255 bytes
+/// (RFC 1928), which a destination passes. The hash names the same
+/// destination, on either router.
+pub fn tracker_url(raw: &str) -> Result<url::Url, url::ParseError> {
+    match destination_in(raw) {
+        Some((start, host, destination)) => url::Url::parse(&format!(
+            "{}{}{}",
+            &raw[..start],
+            weaver_tunnel::i2p::B32Host::b32_host(&destination.hash()),
+            &raw[start + host.len()..]
+        )),
+        None => url::Url::parse(raw),
+    }
+}
+
+/// The host `raw` names, as written, when it is a whole I2P destination,
+/// which [`tracker_url`] reads by its hash; None for any other host. A
+/// request to the URL is dialled at the hash and names this host in its
+/// `Host` header, as libtorrent's `http_connection::get` names the host it
+/// read from the URL (src/http_connection.cpp:195-197).
+pub fn destination_host(raw: &str) -> Option<&str> {
+    destination_in(raw).map(|(_, host, _)| host)
+}
+
+/// Where a redirect from `base`, whose host is named `host` as
+/// [`destination_host`] gives it, to `location` points: read as
+/// [`tracker_url`] reads a URL when `location` names its own host, and
+/// joined to `base` otherwise. With it, the host the target names when that
+/// is a whole I2P destination; a location on `base`'s host keeps `host`.
+pub fn redirect_url(
+    base: &url::Url,
+    host: Option<&str>,
+    location: &str,
+) -> Result<(url::Url, Option<String>), url::ParseError> {
+    let absolute = match location.strip_prefix("//") {
+        Some(_) => Some(format!("{}:{location}", base.scheme())),
+        None => url::Url::parse(location)
+            .is_ok()
+            .then(|| location.to_owned()),
+    };
+    match absolute {
+        Some(absolute) => Ok((
+            tracker_url(&absolute)?,
+            destination_host(&absolute).map(str::to_owned),
+        )),
+        None => Ok((base.join(location)?, host.map(str::to_owned))),
+    }
+}
+
+// Where in `raw` its host starts, the host as written (its port left out),
+// and the destination it is, when the host, `<base64>.i2p` or bare, is a
+// whole I2P destination.
+fn destination_in(raw: &str) -> Option<(usize, &str, weaver_tunnel::i2p::Destination)> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let authority = &rest[..rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len())];
+    let host_at = authority.rfind('@').map_or(0, |at| at + 1);
+    let host = &authority[host_at..];
+    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+    let named = host.trim_suffix('.');
+    let bare = named
+        .len()
+        .checked_sub(4)
+        .filter(|&at| named.is_char_boundary(at) && named[at..].eq_ignore_ascii_case(".i2p"))
+        .map_or(named, |at| &named[..at]);
+    if bare.len() < weaver_tunnel::i2p::FULL_DESTINATION {
+        return None;
+    }
+    let destination = weaver_tunnel::i2p::Destination::from_base64(bare).ok()?;
+    Some((scheme.len() + "://".len() + host_at, host, destination))
+}
+
+/// A name only I2P resolves ([`is_i2p_name`]), asked of a route with no
+/// I2P: refused before any name is looked up or any address dialled, for a
+/// tracker, a web seed or any other request. libtorrent fails an I2P URL
+/// with `no_i2p_router` when the session has no SAM connection
+/// (`http_connection::get`, src/http_connection.cpp:160-167 at v2.0.15),
+/// apart from `no_i2p_endpoint` while the connection has no destination
+/// yet (src/http_tracker_connection.cpp:160-166).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoI2p;
+
+impl std::fmt::Display for NoI2p {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the route has no I2P")
+    }
+}
+
+impl std::error::Error for NoI2p {}
+
+/// A request to a host off I2P on a route that reaches I2P alone. It is
+/// refused before any client, name lookup or dial is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OffI2p;
+
+impl std::fmt::Display for OffI2p {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the route reaches I2P alone")
+    }
+}
+
+impl std::error::Error for OffI2p {}
 
 /// `host` looked up with `resolver`, every address found carrying `port`;
 /// a name only I2P resolves ([`is_i2p_name`]) is refused and never reaches
@@ -499,7 +604,9 @@ pub enum ClientUse {
     /// Tracker requests. The client keeps no connection open after a
     /// request, so each announce dials and closes as one from a client
     /// built for it alone does; `title_case` writes each word of a header
-    /// name capitalised, as libtorrent writes them.
+    /// name capitalised, as libtorrent writes them. [`ClientShape::apply`]
+    /// stamps when each of its connections opened (see [`Opened`]), which
+    /// starts the next part of the announce's time limit.
     Tracker { title_case: bool },
     /// A WebSocket upgrade has no HTTP entity to decompress. Give it a
     /// separate client cache entry so ordinary announces keep compression.
@@ -565,15 +672,17 @@ impl ClientShape {
         let builder = match self.used_for {
             ClientUse::Fetch | ClientUse::Gateway => builder,
             ClientUse::Tracker { title_case } | ClientUse::TrackerUpgrade { title_case } => {
-                let mut builder = builder.pool_max_idle_per_host(0);
-                if matches!(self.used_for, ClientUse::TrackerUpgrade { .. }) {
-                    builder = builder
+                let builder = builder.pool_max_idle_per_host(0);
+                let builder = match self.used_for {
+                    ClientUse::Tracker { .. } => builder.connector_layer(StampsOpened),
+                    ClientUse::TrackerUpgrade { .. } => builder
                         .http1_only()
                         .no_gzip()
                         .no_brotli()
                         .no_deflate()
-                        .no_zstd();
-                }
+                        .no_zstd(),
+                    ClientUse::Fetch | ClientUse::Gateway => builder,
+                };
                 if title_case {
                     builder.http1_title_case_headers()
                 } else {
@@ -586,6 +695,81 @@ impl ClientShape {
             Some(tls) => builder
                 .identity(reqwest::Identity::from_pem(&tls.identity)?)
                 .add_root_certificate(reqwest::Certificate::from_der(&tls.ca)?),
+        })
+    }
+}
+
+tokio::task_local! {
+    /// Where the connection the request being sent in this task opens is
+    /// stamped.
+    static OPENING: Opened;
+}
+
+/// When the connection one tracker request rides was opened, as the
+/// connector of a client of [`ClientUse::Tracker`] stamps it. A tracker's
+/// client is shared by every request to its target, so the slot is the
+/// request's, not the client's: it is handed to the connector through the
+/// task the request is sent in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Opened(Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>);
+
+impl Opened {
+    /// When the connection was opened; None until it is.
+    pub(crate) fn at(&self) -> Option<tokio::time::Instant> {
+        *self.0.lock()
+    }
+
+    /// Stamps the connection open now.
+    pub(crate) fn stamp(&self) {
+        *self.0.lock() = Some(tokio::time::Instant::now());
+    }
+
+    /// `send`, with the connection it opens stamped here.
+    pub(crate) async fn during<F: Future>(&self, send: F) -> F::Output {
+        OPENING.scope(self.clone(), send).await
+    }
+}
+
+/// The layer a tracker client's connector carries. It stamps when each
+/// connection is opened in the [`Opened`] of the request that asked for it,
+/// and changes nothing else: what it dials, and how, is the connector's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StampsOpened;
+
+impl<S> tower_layer::Layer<S> for StampsOpened {
+    type Service = Stamping<S>;
+
+    fn layer(&self, inner: S) -> Stamping<S> {
+        Stamping(inner)
+    }
+}
+
+/// A connector whose connections are stamped as opened.
+#[derive(Clone, Debug)]
+pub(crate) struct Stamping<S>(S);
+
+impl<S, R> tower_service::Service<R> for Stamping<S>
+where
+    S: tower_service::Service<R>,
+    S::Future: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<S::Response, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, to: R) -> Self::Future {
+        let opening = OPENING.try_with(Opened::clone).ok();
+        let connecting = self.0.call(to);
+        Box::pin(async move {
+            let connection = connecting.await?;
+            if let Some(opening) = opening {
+                *opening.0.lock() = Some(tokio::time::Instant::now());
+            }
+            Ok(connection)
         })
     }
 }
@@ -605,6 +789,13 @@ pub trait HttpClients: Send + Sync + 'static {
         target: Option<HttpTarget<'_>>,
         shape: &ClientShape,
     ) -> anyhow::Result<reqwest::Client>;
+
+    /// The I2P leg these clients' route exits on, when it exits on one. A
+    /// request to an `.i2p` host goes to it, on a stream it opens, and is
+    /// never handed to a client; a route that exits on I2P reaches no
+    /// other host.
+    /// Every set of clients says, so none that wraps another drops it.
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>>;
 
     /// Where a request from these clients to `to` leaves. Clients that do
     /// not say are a proxy's: the proxy picks how it reaches `to`.
@@ -671,6 +862,10 @@ impl std::fmt::Debug for NoClients {
 }
 
 impl HttpClients for NoClients {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         _target: Option<HttpTarget<'_>>,

@@ -116,6 +116,8 @@ impl MessageKind {
             Message::Extended(extended) => match extended {
                 ExtendedMessage::Handshake(_) => Self::ExtendedHandshake,
                 ExtendedMessage::UtPex(_) | ExtendedMessage::I2pPex(_) => Self::Pex,
+                // The I2P DHT's PORT message.
+                ExtendedMessage::I2pDht(_) => Self::Port,
                 ExtendedMessage::UtMetadata(_) => Self::Metadata,
                 ExtendedMessage::UtHolepunch(_) => Self::Holepunch,
                 ExtendedMessage::UploadOnly(_) => Self::UploadOnly,
@@ -994,8 +996,11 @@ mod tests {
             (Some(Error::TorrentIsNotLive), "closed"),
             (Some(Error::PeerDisconnected), "peer_closed"),
             (Some(Error::PeerDisconnectedReadingHandshake), "peer_closed"),
-            (Some(Error::Timeout("reading")), "timeout"),
-            (Some(Error::ConnectTimeout("connecting")), "timeout"),
+            (Some(Error::Timeout(crate::IoStep::Reading)), "timeout"),
+            (
+                Some(Error::ConnectTimeout(crate::ConnectStep::Connecting)),
+                "timeout",
+            ),
             (Some(Error::TcpConnect(io())), "connect_failed"),
             (Some(Error::TcpDisabled), "not_allowed"),
             (Some(Error::Read(io())), "io"),

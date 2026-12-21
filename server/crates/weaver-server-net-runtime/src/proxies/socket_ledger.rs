@@ -19,8 +19,14 @@
 // room, its leg warns with what usenet is held to, and torrent TCP peers take
 // what the split gives torrents, and connect over uTP past it.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
+use weaver_i2p_router::RouteKey;
+
+use super::network_runtime::router::RouteFault;
 use weaver_tunnel::pipe::{
     Purpose, SIDES, SocketBudget, SocketDivider, datagram_bytes, listener_bytes, overhead_bytes,
     socket_buffers, stream_bytes,
@@ -30,6 +36,72 @@ use super::{
     Consumer, Failover, LegPath, ProxyKind, ProxyPool, ProxyProfile, Route, Rung,
     WIREGUARD_INSTANCE_BYTES,
 };
+
+// A built-in router also has a socket count, even on a direct path with
+// no tunnel byte budget. Rebuilding the route must not reset its count
+// while previous opens are draining. The underlying WireGuard session
+// still charges each of its own sockets in bytes, once, as usual.
+#[derive(Clone, Default)]
+pub(crate) struct RouterSocketLedger(Arc<Mutex<HashMap<RouteKey, u32>>>);
+
+#[derive(Clone)]
+pub(crate) struct RouterAccount {
+    ledger: RouterSocketLedger,
+    key: RouteKey,
+    ceiling: u32,
+}
+
+impl RouterSocketLedger {
+    pub(crate) fn account(&self, key: RouteKey, ceiling: u32) -> RouterAccount {
+        RouterAccount {
+            ledger: self.clone(),
+            key,
+            ceiling,
+        }
+    }
+}
+
+impl RouterAccount {
+    pub(crate) fn take(&self) -> Result<RouterSocket, RouteFault> {
+        self.take_many(1)
+    }
+
+    pub(crate) fn take_many(&self, count: u32) -> Result<RouterSocket, RouteFault> {
+        let mut routes = self.ledger.0.lock().expect("router socket ledger");
+        let held = routes.get(&self.key).copied().unwrap_or(0);
+        if count > self.ceiling.saturating_sub(held) {
+            return Err(RouteFault::Ledger);
+        }
+        routes.insert(self.key, held + count);
+        Ok(RouterSocket(self.clone(), count))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> u32 {
+        self.ledger
+            .0
+            .lock()
+            .unwrap()
+            .get(&self.key)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+#[must_use]
+pub(crate) struct RouterSocket(RouterAccount, u32);
+
+impl Drop for RouterSocket {
+    fn drop(&mut self) {
+        let account = &self.0;
+        let mut routes = account.ledger.0.lock().expect("router socket ledger");
+        let held = routes.get_mut(&account.key).expect("charged router socket");
+        *held -= self.1;
+        if *held == 0 {
+            routes.remove(&account.key);
+        }
+    }
+}
 
 // The tunnel's own TCP sockets kept for name lookups and probes.
 pub const SOCKET_CORE_BASE: usize = 8;

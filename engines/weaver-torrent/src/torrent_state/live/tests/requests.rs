@@ -169,9 +169,12 @@ async fn an_overdue_piece_is_free_again_at_the_timeout_and_its_requests_stay() {
     // Nothing more arrives: once the deadline passes, and not before, the
     // peer is snubbed and its piece, which waits on it alone, goes back to
     // the queue with the delivered chunk. No request is cancelled.
-    let mut watcher: Task<'_> = Box::pin(peer.time_out_requests());
+    let mut watcher: Task<'_> = Box::pin(peer.time_out_idle());
     h.until_released(&mut watcher).await;
     assert!(tokio::time::Instant::now() >= deadline);
+    // On the tick after it: a second at most, and the millisecond a timer
+    // goes off after its deadline.
+    assert!(tokio::time::Instant::now() <= deadline + Duration::from_millis(1001));
     assert!(h.snubbed(&peer));
     assert_eq!(h.queued_pieces(), vec![0, 1]);
     assert_eq!(h.missing_chunks(piece), vec![1, 2, 3]);
@@ -206,7 +209,7 @@ async fn a_rejected_or_timed_out_request_leaves_the_budget_untouched() {
     drop(requester);
 
     // The requests time out: the peer is snubbed and its piece goes back.
-    let mut watcher: Task<'_> = Box::pin(peer.time_out_requests());
+    let mut watcher: Task<'_> = Box::pin(peer.time_out_idle());
     h.until_released(&mut watcher).await;
     drop(watcher);
     assert!(h.snubbed(&peer));
@@ -275,7 +278,7 @@ async fn a_late_block_for_a_released_piece_completes_its_chunk() {
     let asked = next_requests(&mut requester, &mut slow_rx, CHUNKS_PER_PIECE as usize).await;
     let (piece, _) = *asked.first().unwrap();
     drop(requester);
-    let mut watcher: Task<'_> = Box::pin(slow.time_out_requests());
+    let mut watcher: Task<'_> = Box::pin(slow.time_out_idle());
     h.until_released(&mut watcher).await;
     drop(watcher);
 
@@ -406,6 +409,93 @@ async fn a_parole_peer_is_not_snubbed_of_its_requests() {
     }
 
     peer.on_requests_timed_out().unwrap();
+    assert!(h.snubbed(&peer));
+    assert!(h.owns(&peer, piece));
+    assert!(!h.queued_pieces().contains(&piece));
+    assert_eq!(h.inflight_count(&peer), CHUNKS_PER_PIECE as usize);
+    assert!(cancels_sent(&mut rx).is_empty());
+}
+
+// libtorrent `peer_connection::second_tick` looks at the request timeout
+// once a second: the peer is snubbed on the tick after its deadline, and
+// gives back one piece each tick it stays overdue.
+#[tokio::test]
+async fn the_second_tick_snubs_after_the_deadline_and_frees_a_piece_a_tick() {
+    let h = Harness::new("snub_on_the_tick").await;
+    let (peer, mut rx) = h.peer("127.0.0.1:6881");
+    tokio::time::pause();
+    peer.on_i_am_unchoked();
+    let take_and_ask = || {
+        let piece = peer.acquire_next_piece().unwrap().piece().unwrap().get();
+        for block in 0..CHUNKS_PER_PIECE {
+            h.peers
+                .with_live_mut(peer.addr, "test", |live| {
+                    live.add_inflight_request(h.chunk(piece, block))
+                })
+                .unwrap();
+        }
+        piece
+    };
+    let older = take_and_ask();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let newer = take_and_ask();
+    let deadline = h
+        .peers
+        .with_live(peer.addr, |live| live.request_deadline())
+        .unwrap()
+        .unwrap();
+
+    let mut watcher: Task<'_> = Box::pin(peer.time_out_idle());
+    h.until_released(&mut watcher).await;
+    let first = tokio::time::Instant::now();
+    assert!(first >= deadline);
+    assert!(first <= deadline + Duration::from_millis(1001));
+    assert!(h.snubbed(&peer));
+    assert!(!h.owns(&peer, newer));
+    assert!(h.owns(&peer, older));
+
+    h.until_released(&mut watcher).await;
+    let second = tokio::time::Instant::now();
+    assert!(second >= first + SNUB_INTERVAL);
+    assert!(second <= first + SNUB_INTERVAL + Duration::from_millis(1));
+    assert!(!h.owns(&peer, older));
+    assert_eq!(h.inflight_count(&peer), 2 * CHUNKS_PER_PIECE as usize);
+    assert!(cancels_sent(&mut rx).is_empty());
+}
+
+// libtorrent `peer_connection::snub_peer` on the second tick: a peer on
+// parole is snubbed on the tick after its deadline, and keeps its piece.
+#[tokio::test]
+async fn on_parole_the_second_tick_snubs_and_leaves_the_piece() {
+    let h = Harness::new("parole_snub_on_the_tick").await;
+    let (peer, mut rx) = h.peer("127.0.0.1:6881");
+    tokio::time::pause();
+    h.peers
+        .with_peer_mut(peer.addr, "test", |p| p.piece_failed(false, &h.peers))
+        .unwrap();
+    peer.on_i_am_unchoked();
+    let piece = peer.acquire_next_piece().unwrap().piece().unwrap().get();
+    for block in 0..CHUNKS_PER_PIECE {
+        h.peers
+            .with_live_mut(peer.addr, "test", |live| {
+                live.add_inflight_request(h.chunk(piece, block))
+            })
+            .unwrap();
+    }
+    let deadline = h
+        .peers
+        .with_live(peer.addr, |live| live.request_deadline())
+        .unwrap()
+        .unwrap();
+
+    let mut watcher: Task<'_> = Box::pin(peer.time_out_idle());
+    assert!(watcher.as_mut().now_or_never().is_none());
+    tokio::time::advance(deadline - tokio::time::Instant::now() - Duration::from_millis(1)).await;
+    assert!(watcher.as_mut().now_or_never().is_none());
+    assert!(!h.snubbed(&peer));
+    tokio::time::advance(Duration::from_millis(1001)).await;
+    assert!(watcher.as_mut().now_or_never().is_none());
+    assert!(tokio::time::Instant::now() <= deadline + Duration::from_secs(1));
     assert!(h.snubbed(&peer));
     assert!(h.owns(&peer, piece));
     assert!(!h.queued_pieces().contains(&piece));

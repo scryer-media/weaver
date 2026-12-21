@@ -5,10 +5,7 @@
 // the wire to the account the rest of Weaver reads: what went wrong, at
 // which server, which failure is told when every server fails, and the
 // words and outcome each comes to.
-use super::{
-    DnsServer, INVALID, NOT_VALIDATED, SERVER_TIMEOUT, UNRESOLVED, judge::validating,
-    probe::SOCKET_WAIT,
-};
+use super::{DnsServer, INVALID, SERVER_TIMEOUT, judge::validating, probe::SOCKET_WAIT};
 use crate::{
     TunnelError,
     resolution::{
@@ -57,10 +54,7 @@ impl Exchanged {
     // carried by its words, which are all a lookup says of it.
     pub(super) fn copy(&self) -> Self {
         match self {
-            Self::Unreached(error) => Self::Unreached(match error {
-                TunnelError::Engine(said) => TunnelError::Engine(said.clone()),
-                error => TunnelError::Engine(error.to_string()),
-            }),
+            Self::Unreached(error) => Self::Unreached(error.clone()),
             Self::Closed => Self::Closed,
             Self::Io(reason) => Self::Io(reason),
             Self::Cut => Self::Cut,
@@ -149,9 +143,9 @@ impl Failed {
             Self::NoAddress => format!("{at}NODATA"),
             Self::Wire(exchanged) => match exchanged {
                 // The stage's own words, as it failed to dial the server.
-                Exchanged::Unreached(error) => match error {
-                    TunnelError::Engine(said) => said.clone(),
-                    error => error.to_string(),
+                Exchanged::Unreached(error) => match crate::HopFault::of(error) {
+                    Some(own) => own.to_string(),
+                    None => error.to_string(),
                 },
                 Exchanged::Closed => format!("{at}the connection closed without a reply"),
                 Exchanged::Io(reason) => format!("{at}{reason}"),
@@ -360,9 +354,9 @@ impl Unanswered {
             Some(Failure {
                 failed: Failed::NoServers,
                 ..
-            }) => TunnelError::Configuration(NO_SERVERS.into()),
-            _ if self.worst.not_validated() => TunnelError::Engine(NOT_VALIDATED.into()),
-            _ => TunnelError::Engine(UNRESOLVED.into()),
+            }) => crate::HopFault::NoDnsServers.configuration(),
+            _ if self.worst.not_validated() => crate::HopFault::DnsNotValidated.engine(),
+            _ => crate::HopFault::DnsUnresolved.engine(),
         }
     }
 }
@@ -370,6 +364,7 @@ impl Unanswered {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dns::{NOT_VALIDATED, UNRESOLVED};
     use weaver_dnssec::BogusReason;
 
     fn server() -> DnsServer {
@@ -379,9 +374,9 @@ mod tests {
     // Every kind of failure, one of each.
     fn every() -> Vec<Failed> {
         vec![
-            Exchanged::Unreached(TunnelError::Engine(
-                "egress connection failed: no route".into(),
-            ))
+            Exchanged::Unreached(
+                crate::HopFault::StageSaid("egress connection failed: no route".into()).engine(),
+            )
             .into(),
             Exchanged::Closed.into(),
             Exchanged::Io("connection reset").into(),
@@ -513,8 +508,8 @@ mod tests {
                  Extended DNS Error codes 10",
             ),
             (
-                Exchanged::Unreached(TunnelError::Configuration("no route".into())),
-                &TunnelError::Configuration("no route".into()).to_string(),
+                Exchanged::Unreached(TunnelError::Configuration(crate::ConfigFault::NoDns)),
+                &TunnelError::Configuration(crate::ConfigFault::NoDns).to_string(),
             ),
         ];
         for (failed, said) in cases {
@@ -615,7 +610,7 @@ mod tests {
     fn the_server_is_kept_only_where_the_words_name_it() {
         let server = server();
         let unreached = Failure::new(
-            Exchanged::Unreached(TunnelError::Engine("no route".into())).into(),
+            Exchanged::Unreached(crate::HopFault::StageSaid("no route".into()).engine()).into(),
             &server,
         );
         assert_eq!(unreached.server, None);
@@ -647,7 +642,7 @@ mod tests {
         worst.consider(Exchanged::Http(500).into(), &server);
         worst.consider(Exchanged::Tls("unknown issuer").into(), &other);
         worst.consider(
-            Exchanged::Unreached(TunnelError::Engine("x".into())).into(),
+            Exchanged::Unreached(crate::HopFault::StageSaid("x".into()).engine()).into(),
             &server,
         );
         assert_eq!(
@@ -694,11 +689,8 @@ mod tests {
         }
     }
 
-    fn engine(error: &TunnelError) -> Option<&str> {
-        match error {
-            TunnelError::Engine(said) => Some(said),
-            _ => None,
-        }
+    fn engine(error: &TunnelError) -> Option<String> {
+        crate::HopFault::of(error).map(ToString::to_string)
     }
 
     // A lookup that found nothing for want of an answer that passed the
@@ -726,7 +718,7 @@ mod tests {
             })
         );
         assert_eq!(account.from, None);
-        assert_eq!(engine(&bogus.error()), Some(NOT_VALIDATED));
+        assert_eq!(engine(&bogus.error()), Some(NOT_VALIDATED.into()));
 
         let stripped = unanswered(&server, [Exchanged::Stripped(Vec::new()).into()]);
         let account = stripped.account();
@@ -735,7 +727,7 @@ mod tests {
             account.failure.map(|error| error.failure),
             Some(LookupFailure::DnssecUnavailable)
         );
-        assert_eq!(engine(&stripped.error()), Some(NOT_VALIDATED));
+        assert_eq!(engine(&stripped.error()), Some(NOT_VALIDATED.into()));
 
         let failed = unanswered(&server, [Exchanged::Rcode(2).into(), Failed::TimedOut]);
         let account = failed.account();
@@ -748,13 +740,13 @@ mod tests {
             })
         );
         assert_eq!(account.from, None);
-        assert_eq!(engine(&failed.error()), Some(UNRESOLVED));
+        assert_eq!(engine(&failed.error()), Some(UNRESOLVED.into()));
 
         let empty = unanswered(&server, []);
         let account = empty.account();
         assert_eq!(account.judged, None);
         assert_eq!(account.failure, None);
-        assert_eq!(engine(&empty.error()), Some(UNRESOLVED));
+        assert_eq!(engine(&empty.error()), Some(UNRESOLVED.into()));
     }
 
     #[test]
@@ -773,7 +765,10 @@ mod tests {
         assert_eq!(account.from, None);
         assert!(matches!(
             unanswered.error(),
-            TunnelError::Configuration(said) if said == "no DNS servers to ask"
+            error if matches!(
+                crate::HopFault::of(&error),
+                Some(crate::HopFault::NoDnsServers)
+            )
         ));
     }
 }

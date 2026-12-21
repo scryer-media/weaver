@@ -8,14 +8,20 @@ use std::collections::HashSet;
 
 use url::Url;
 
-use crate::core::net::NamedBy;
+use crate::core::net::{NamedBy, destination_host, tracker_url};
 
 /// A tracker a torrent announces to, and who named it.
 #[derive(Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Tracker {
+    /// Where it is asked, as [`tracker_url`] reads its URL.
     pub url: Url,
     #[serde(default)]
     pub named_by: NamedBy,
+    /// The host its URL names, as written, when that is a whole I2P
+    /// destination ([`destination_host`]): what its announces name in their
+    /// `Host` header. None for any other host, which `url` names as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl std::fmt::Debug for Tracker {
@@ -30,6 +36,7 @@ impl Tracker {
         Self {
             url,
             named_by: NamedBy::Torrent,
+            host: None,
         }
     }
 
@@ -38,7 +45,18 @@ impl Tracker {
         Self {
             url,
             named_by: NamedBy::Operator,
+            host: None,
         }
+    }
+
+    /// The tracker at `raw`, named by `named_by`, its URL read by
+    /// [`tracker_url`].
+    pub fn parse(raw: &str, named_by: NamedBy) -> Result<Self, url::ParseError> {
+        Ok(Self {
+            url: tracker_url(raw)?,
+            named_by,
+            host: destination_host(raw).map(str::to_owned),
+        })
     }
 }
 

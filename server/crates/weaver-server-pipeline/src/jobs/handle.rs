@@ -1865,7 +1865,7 @@ impl SchedulerHandle {
         bandwidth: crate::proxies::Bandwidth,
         replaces_schedule: bool,
     ) -> Result<(), SchedulerError> {
-        self.state.queue.write_intent(|inner| {
+        let scheduled = self.state.queue.write_intent(|inner| {
             let split_changed = inner.globals.bandwidth.split != bandwidth.split;
             inner.globals.bandwidth = bandwidth;
             // An operator's edit is in force at once: the schedule's rate
@@ -1878,8 +1878,13 @@ impl SchedulerHandle {
                     inner.globals.scheduled_split = None;
                 }
             }
-            Change::changed(())
+            Change::changed(inner.globals.scheduled_bandwidth)
         });
+        if let Some(runtime) = self.proxy_runtime() {
+            runtime
+                .network
+                .update_i2p_bandwidth(Some(bandwidth), scheduled);
+        }
         Ok(())
     }
 
@@ -1965,6 +1970,9 @@ impl SchedulerHandle {
                             inner.globals.scheduled_bandwidth = Some(scheduled);
                             Change::changed(())
                         });
+                        if let Some(runtime) = self.proxy_runtime() {
+                            runtime.network.update_i2p_bandwidth(None, Some(scheduled));
+                        }
                         tracing::info!(?scheduled, "schedule: set speed limit");
                     }
                     None => tracing::warn!(

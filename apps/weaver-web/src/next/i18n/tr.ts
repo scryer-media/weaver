@@ -1260,6 +1260,63 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.i2pMode": "Yönlendirici",
   "next.proxies.i2pModeExternal": "Harici",
   "next.proxies.i2pModeBuiltIn": "Yerleşik",
+  "next.i2p.shared": "Paylaşılan I2P yönlendiricisi",
+  "next.i2p.list": "I2P başlangıç listesi",
+  "next.i2p.outboundOnly": "Yalnızca giden",
+  "next.i2p.issue.unknownSource": "Kaynak artık kabul edilmiyor",
+  "next.i2p.issue.routeDown": "Rota kullanılamıyor",
+  "next.i2p.issue.name": "Ad çözümlemesi başarısız",
+  "next.i2p.issue.noSuchName": "Ad mevcut değil",
+  "next.i2p.issue.noAddress": "Adın adresi yok",
+  "next.i2p.issue.lookupTimedOut": "Ad çözümlemesi zaman aşımına uğradı",
+  "next.i2p.issue.notValidated": "Adın DNSSEC doğrulaması başarısız",
+  "next.i2p.issue.addressRefused": "Adres reddedildi",
+  "next.i2p.issue.addressFamily": "Etkin bir IP ailesinde adres yok",
+  "next.i2p.issue.connect": "Bağlanılamadı",
+  "next.i2p.issue.certificate": "TLS sertifikası reddedildi",
+  "next.i2p.issue.status": "Beklenmeyen HTTP durumu",
+  "next.i2p.issue.redirected": "Yönlendirme reddedildi",
+  "next.i2p.issue.tooLarge": "Dosya 512 KiB sınırını aşıyor",
+  "next.i2p.issue.read": "Dosya okunamadı",
+  "next.i2p.issue.expired": "SU3 dosyasının süresi doldu",
+  "next.i2p.issue.stale": "Yönlendirici kayıtları güncel değil",
+  "next.i2p.issue.wrongSigner": "SU3 imzacısı güvenilir değil",
+  "next.i2p.issue.invalidEnvelope": "Geçersiz SU3 dosyası veya imza",
+  "next.i2p.issue.invalidArchive": "Geçersiz reseed arşivi",
+  "next.i2p.issue.limit": "Arşiv boyut veya kayıt sınırını aşıyor",
+  "next.i2p.issue.empty": "Kullanılabilir yönlendirici kaydı yok",
+  "next.i2p.issue.duplicate": "Yeni yönlendirici kaydı yok",
+  "next.i2p.proposedList": "Yerleşik başlangıç listesini kullan",
+  "next.i2p.editSources":
+    "HTTPS kaynaklarını düzenle veya yerel SU3 dosyası kullan",
+  "next.i2p.httpsLines": "HTTPS kaynakları, satır başına bir URL",
+  "next.i2p.dnsHelp":
+    "İçe aktarmadan önce aynı özel DNS profilini hem vekil sunucuda hem de yönlendiricide kaydedin.",
+  "next.i2p.signers": "Güvenilir imzalayanlar",
+  "next.i2p.names": "Yerel I2P adları",
+  "next.i2p.nameAdd": "Eklendi",
+  "next.i2p.nameUpdate": "Güncellendi",
+  "next.i2p.nameSame": "Değişmedi",
+  "next.i2p.nameKeptEdited": "Düzenleme korundu",
+  "next.i2p.nameKeptRemoved": "Kaldırma korundu",
+  "next.i2p.trust":
+    "Bu dosyayı bağımsız olarak doğruladım. Tüm kaynakları ve imzalayanları değiştir ve listedeki adları güncelle.",
+  "next.i2p.invalid":
+    "En fazla 1 MiB boyutunda geçerli bir UTF-8 JSON listesi seçin.",
+  "next.i2p.revoke": "Tüm kaynakları ve imzalayanları kaldır",
+  "next.i2p.routers": "Bilinen yönlendiriciler",
+  "next.i2p.sockets": "Kayıtlı soket sınırı",
+  "next.i2p.addresses": "I2P adresleri",
+  "next.i2p.reachability": "Erişilebilirlik",
+  "next.i2p.published": "Yayımlanmış",
+  "next.i2p.firewalled": "Güvenlik duvarı arkasında",
+  "next.i2p.endpoint": "Genel IP ve bağlantı noktası",
+  "next.i2p.rebind": "Geçerli rotaya yeniden bağla",
+  "next.i2p.relay": "Aktarma",
+  "next.i2p.drain": "Kapanış bekleme süresi",
+  "next.i2p.clearRouters": "Bilinen yönlendiricileri temizle",
+  "next.i2p.clearHistory": "Yönlendirici geçmişini temizle",
+  "next.i2p.resetIdentity": "Kimliği ve bağlantı noktasını sıfırla",
   "next.proxies.i2pTunnels": "I2P tünelleri",
   "next.proxies.i2pInboundQuantity": "Gelen tüneller",
   "next.proxies.i2pOutboundQuantity": "Giden tüneller",
@@ -2257,8 +2314,40 @@ export const nextTr: LocaleDictionary = {
     "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
+  "next.i2p.conflict.changeInProgress":
+    "Başka bir I2P yönlendirici değişikliği hâlâ uygulanıyor. Tamamlandığında yeniden deneyin.",
+  "next.i2p.conflict.stopping":
+    "I2P yönlendiricisi kapanıyor. Weaver yeniden başladıktan sonra tekrar deneyin.",
+  "next.i2p.route.noPath":
+    "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",
+  "next.i2p.route.pathsDiffer":
+    "Yerleşik I2P kullanan tüm proxy'lere aynı yoldan ulaşılmalıdır.",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "Genel uç noktayı bulmak için etkin bir çıkışta doğrudan yol gerekir.",
+  "next.i2p.route.listenPortDiffers":
+    "Doğrudan yolda dinleme bağlantı noktası, genel uç noktanın bağlantı noktası olmalıdır.",
+  "next.i2p.route.endpointNotPublic":
+    "Genel uç nokta, ayrıcalıksız bağlantı noktasına sahip genel bir adres olmalıdır.",
+  "next.i2p.route.pathDisabled":
+    "Yerleşik I2P yolunun çıkışı veya üzerindeki bir proxy kapalı ya da kaldırılmış.",
+  "next.i2p.route.exitUnfit":
+    "Yerleşik I2P yolunun son proxy'si genel uç noktayı taşıyamaz.",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P yönlendiricisinin DNS profili proxy'lerin adreslerini bulamıyor.",
+  "next.i2p.route.endpointMissing":
+    "Yayımlanan bir aktarıcı için genel uç nokta gerekir.",
+  "next.i2p.route.endpointStale":
+    "Genel uç nokta başka bir yol için kaydedildi.",
+  "next.i2p.route.familyDiffers":
+    "Genel uç noktanın adres ailesi aktarıcınınki değil.",
+  "next.i2p.route.firewalled":
+    "Güvenlik duvarı arkasındaki bir yönlendirici aktarıcı yayımlayamaz.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "Bu Weaver'da yerleşik bir I2P yönlendiricisi yok.",
+    "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "Yerleşik I2P kullanan tüm vekil sunucular aynı çıkışı, vekil sunucu zincirini ve başlangıç DNS profilini kullanmalıdır.",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS kaynaklarını kabul etmeden önce I2P yönlendiricisi için bir DNS profili seçin.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Bir I2P proksi kimlik bilgisi almaz.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2341,6 +2430,8 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrent testini yalnızca bir torrent rotası çalıştırabilir.",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrentler kapalı.",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "Hız testleri clearnet'e gider, bu rota ise yalnızca I2P'ye ulaşır.",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL": "En az bir kolu açık bırakın.",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED": "İndirme kotası doldu: {{name}}.",
   "next.refusal.SPEED_TEST_LEASE_REFUSED":
@@ -2837,6 +2928,45 @@ export const nextTr: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "Devre dışı",
   "next.torrent.tracker.TRACKER_ERROR": "İzleyici hatası",
   "next.torrent.tracker.UNREACHABLE": "Ulaşılamıyor",
+  "next.torrent.tracker.UNSUPPORTED": "Desteklenmiyor",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "İzleyiciye I2P üzerinden ulaşılamadı",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "İzleyicinin I2P lease set'i kullanılamıyor",
+  "next.torrent.trackerI2pCause.noTunnels": "I2P tüneli yok",
+  "next.torrent.trackerI2pCause.nameUnknown": "Bilinmeyen I2P adı",
+  "next.torrent.trackerI2pCause.nameInvalid": "I2P adı değil",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P oturumu başlıyor",
+  "next.torrent.trackerI2pCause.noSession": "I2P oturumu yok",
+  "next.torrent.trackerI2pCause.routerStopped": "I2P yönlendiricisi çalışmıyor",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P yönlendiricisi başlatılamadı",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P yönlendiricisinin önyükleme kaynağı yok",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P yönlendiricisinin önyükleme kaynakları geçersiz",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P yönlendiricisinin önyüklemesi başarısız",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P yönlendiricisinin kimliği okunamıyor",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P yönlendiricisinin taşıması yok",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P yönlendiricisinin depolaması kullanılamıyor",
+  "next.torrent.trackerI2pCause.routerFull": "I2P yönlendiricisi kapasitede",
+  "next.torrent.trackerI2pCause.namesFull": "I2P ad tablosu dolu",
+  "next.torrent.trackerI2pCause.portInUse":
+    "I2P datagram bağlantı noktası kullanımda",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P oturum ayarları kabul edilmedi",
+  "next.torrent.trackerI2pCause.randomUnavailable": "Rastgele kaynak başarısız",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "Bu I2P rotasında UDP desteklenmiyor",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "I2P üzerinde HTTPS desteklenmiyor",
+  "next.torrent.trackerI2pCause.datagramTooLarge": "I2P datagramı çok büyük",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM köprüsüne ulaşılamıyor",
+  "next.torrent.trackerI2pCause.samError": "SAM köprüsü hatası",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "Eklendi",
   "next.torrent.addTrackers": "İzleyici ekle",
@@ -3157,7 +3287,7 @@ export const nextTr: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P yönlendiricisinin SAM köprüsü oturumu reddetti veya sonlandırdı.",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "Bu Weaver'da yerleşik bir I2P yönlendiricisi yok.",
+    "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
   "next.proxyFault.PROXY_UNAVAILABLE": "Proksi devre dışı ya da kurulamadı.",
   "next.proxyFault.STREAM_FAILED":
     "Proksi üzerinden bağlantı açıldıktan sonra başarısız oldu.",
@@ -3468,6 +3598,8 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "1 ile {{max}} arasında farklı sunucu seçin.",
   "next.posting.refusal.POSTING_DISABLED": "Yükleme kapalı. Ayarlar'dan açın.",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P üzerindeki UDP izleyicileri, bu torrentin paylaşıldığı rotada yerleşik I2P yönlendiricisini gerektirir.",
 
   // Posting
   "next.nav.upload": "Yüklemeler",
@@ -3523,6 +3655,7 @@ export const nextTr: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "Parça boyutu",
   "next.posting.torrent.pieces": "Parçalar",
   "next.posting.torrent.private": "Özel",
+  "next.posting.torrent.i2p": "I2P torrenti",
   "next.posting.torrent.trackers": "İzleyiciler",
   "next.posting.torrent.webSeeds": "Web gönderimleri",
   "next.posting.torrent.notUrl":

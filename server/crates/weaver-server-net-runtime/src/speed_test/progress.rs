@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use weaver_tunnel::bridge::ConnectionOutcome;
-use weaver_tunnel::pipe::{
-    DialError, DialPath, Dialed, Dialer, Purpose, Resolution, Target, Transports,
-};
+use weaver_tunnel::pipe::{DialError, DialPath, Dialed, Dialer, Purpose, Resolution, Target};
 use weaver_tunnel::{TunnelError, TunnelProvider, TunnelStream};
 
 use super::failure::SpeedTestFailure;
@@ -515,6 +513,9 @@ pub struct RecordingDialer {
 
 #[async_trait::async_trait]
 impl Dialer for RecordingDialer {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.inner).i2p()
+    }
     async fn prepare(&self) -> Result<(), DialError> {
         self.inner.prepare().await
     }
@@ -549,9 +550,6 @@ impl Dialer for RecordingDialer {
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         self.inner.resolve(host).await
-    }
-    fn offers(&self) -> Transports {
-        self.inner.offers()
     }
     fn budget(&self) -> Duration {
         self.inner.budget()
@@ -657,7 +655,7 @@ impl TunnelProvider for StreamProvider {
                 }
                 return Err(match error {
                     DialError::Fatal(error) => error,
-                    error => TunnelError::Engine(error.to_string()),
+                    error => weaver_tunnel::HopFault::from(error).engine(),
                 });
             }
         };

@@ -516,7 +516,7 @@ async fn a_close_the_runs_end_made_starts_no_wait_on_either_side_of_the_let_go()
     let settle = |addr: SocketAddr, error: Option<crate::Error>| {
         peers
             .with_peer_mut(addr.into(), "test", |peer| {
-                let close = Close::of(true, error.as_ref());
+                let close = Close::of(true, error.as_ref(), addr.into());
                 let needed = peer.connection_closing(t0, close, false, &peers);
                 peers.settle_closed(peer, needed);
             })
@@ -2316,4 +2316,24 @@ fn a_dial_that_ends_wakes_the_connect_loop_and_a_web_seed_is_no_dial() {
         peers.candidates_changed().now_or_never().is_some(),
         "the dial's end wakes the connect loop"
     );
+}
+
+// A peer on I2P that closes our connection before its BitTorrent handshake
+// counts a failure, so the next dial waits the longer reconnect time a
+// failure starts; a peer at an address closing the same way does not, as
+// libtorrent's `normal` close does not. A close once the handshake is in
+// counts no failure on either.
+#[test]
+fn a_peer_on_i2p_that_closes_before_its_handshake_fails() {
+    use crate::torrent_state::peer::Close;
+    let i2p = crate::type_aliases::PeerHandle::I2p(crate::peer_handle::BookKey::new(0, 0));
+    let ip: crate::type_aliases::PeerHandle = peer_addr(1).into();
+    let before = crate::Error::PeerDisconnectedReadingHandshake;
+    let after = crate::Error::PeerDisconnected;
+    assert!(Close::of(false, Some(&before), i2p).failed());
+    assert!(!Close::of(false, Some(&before), ip).failed());
+    assert!(!Close::of(false, Some(&after), i2p).failed());
+    assert!(!Close::of(false, Some(&after), ip).failed());
+    // The run's end lets it go whatever the error.
+    assert!(!Close::of(true, None, i2p).failed());
 }

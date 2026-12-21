@@ -318,7 +318,6 @@ fn riding(relay: Arc<Scripted>) -> Socks5Socket {
             let _states = states;
             std::future::pending().await
         }),
-        link_mtu: None,
     }
 }
 
@@ -386,8 +385,12 @@ impl Granting {
 
 #[async_trait::async_trait]
 impl Dialer for Granting {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, super::super::DialError> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        assert!(super::super::Names::current().is_some());
         let (near, mut far) = tokio::io::duplex(1024);
         let at_once = self.at_once.load(std::sync::atomic::Ordering::Relaxed);
         let mut hang_up = self.hang_up.subscribe();
@@ -413,6 +416,7 @@ impl Dialer for Granting {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {
@@ -434,6 +438,42 @@ impl DatagramTransport for ScriptedRelays {
     async fn bind(&self, _peer: SocketAddr) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
         Ok(Arc::new(Scripted::default()))
     }
+}
+
+#[tokio::test]
+async fn cancelling_an_unanswered_association_drops_the_control_dial() {
+    struct Unanswered {
+        started: tokio::sync::Notify,
+        active: Semaphore,
+    }
+    #[async_trait::async_trait]
+    impl Dialer for Unanswered {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+            None
+        }
+        async fn dial(&self, _: &Target) -> Result<Dialed, super::super::DialError> {
+            let _active = self.active.acquire().await.unwrap();
+            self.started.notify_one();
+            std::future::pending().await
+        }
+        fn budget(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+        fn describe(&self) -> String {
+            "unanswered".into()
+        }
+    }
+    let proxy = Arc::new(Unanswered {
+        started: Default::default(),
+        active: Semaphore::new(1),
+    });
+    let hop = hop(TransportKind::Socks5, RELAY, None, proxy.clone());
+    let transport = Socks5Datagrams::new(hop, Arc::new(ScriptedRelays));
+    tokio::select! {
+        _ = transport.open() => panic!("unanswered association opened"),
+        () = proxy.started.notified() => {}
+    }
+    drop(proxy.active.acquire().await.unwrap());
 }
 
 // An association that ends soon after it came up is a failure: a proxy

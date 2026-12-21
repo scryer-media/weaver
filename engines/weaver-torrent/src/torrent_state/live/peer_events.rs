@@ -251,7 +251,7 @@ impl PeerHandler {
         // that follows to wait behind. A connection to ourselves did not
         // either; it is banned below instead. A close the run's end made is
         // the end's, however it settles against the end ([`Close::of`]).
-        let close = Close::of(self.state.ended(), error.as_ref());
+        let close = Close::of(self.state.ended(), error.as_ref(), handle);
         let failed = close.failed();
         // A connect to a peer that speaks the holepunch extension failed,
         // and no holepunch asked for it: a peer that can introduce us is

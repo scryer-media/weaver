@@ -406,6 +406,13 @@ impl Session {
                 Arc::new(crate::i2p::I2pTransport::new(
                     endpoint,
                     Arc::clone(&peer_book),
+                    opts.i2p_dht_nodes
+                        .take()
+                        .map(|store| crate::i2p::dht::lookups::KeepOn {
+                            store,
+                            swarm: swarm.clone(),
+                            tasks: swarm_tasks.clone(),
+                        }),
                 ))
             });
             let stream_connector = Arc::new(

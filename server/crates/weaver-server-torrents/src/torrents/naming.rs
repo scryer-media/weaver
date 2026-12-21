@@ -18,7 +18,7 @@ use std::time::Duration;
 use weaver_torrent::network::{BoxFuture, DatagramSocket, Resolved, Resolver};
 use weaver_torrent::{ClientShape, Egress, HttpClients, HttpTarget, TorrentNaming};
 use weaver_tunnel::pipe::{
-    Capacity, DialError, Dialed, Dialer, Names, NamesSlot, Purpose, Resolution, Target, Transports,
+    Capacity, DialError, Dialed, Dialer, Names, NamesSlot, Purpose, Resolution, Target,
 };
 
 use crate::proxies::{PathBridge, TorrentLeg, TorrentScope};
@@ -100,8 +100,9 @@ impl LegNaming {
             leg: self.dialer.clone(),
             names,
         });
+        // A leg that reaches I2P carries its HTTP on its I2P: no bridge.
         let (bridge, seeds) = match (&self.kind, &self.leg) {
-            (LegKind::Ladder, Some(leg)) => (
+            (LegKind::Ladder, Some(leg)) if leg.i2p().is_none() => (
                 Some(leg.bridge_on(dialer.clone(), Purpose::TorrentHttp)?),
                 Some(scoped_seeds(leg, &dialer)),
             ),
@@ -190,6 +191,10 @@ impl Resolver for TorrentNames {
 }
 
 impl HttpClients for TorrentNames {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.now().0.http.i2p()
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -232,14 +237,15 @@ struct Scoped {
 
 #[async_trait::async_trait]
 impl Dialer for Scoped {
+    // The leg's I2P: what the route names does not change where a dial ends.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         Names::scope(self.names.get(), self.leg.dial(target)).await
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         Names::scope(self.names.get(), self.leg.resolve(host)).await
-    }
-    fn offers(&self) -> Transports {
-        self.leg.offers()
     }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.leg.room(purpose)
@@ -278,6 +284,10 @@ impl Resolver for Refused {
 }
 
 impl HttpClients for Refused {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         _target: Option<HttpTarget<'_>>,

@@ -74,7 +74,7 @@ impl ServersService {
                 .await
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
-            Err(error) => Err(error),
+            Err(error) => Err(error.to_string()),
         };
         if let Err(error) = rebuilt {
             // Failed activations must leave persistence and runtime in agreement,
@@ -228,7 +228,7 @@ impl ServersService {
                     .list_egress_interfaces()?
                     .into_iter()
                     .find(|egress| egress.id == egress_id)
-                    .ok_or_else(|| StateError::Database(format!("egress {egress_id} not found")))?;
+                    .ok_or(StateError::Network(crate::NetworkStoreFault::EgressGone))?;
                 egress.download_bps = previous;
                 db.update_egress_interface(&egress).map(|_| ())
             })
@@ -238,7 +238,7 @@ impl ServersService {
                     "{error}; restoring the egress's speed limit failed: {rollback:?}"
                 ));
             }
-            return Err(error);
+            return Err(error.to_string());
         }
         Ok(())
     }

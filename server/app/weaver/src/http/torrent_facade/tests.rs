@@ -597,6 +597,7 @@ fn a_trackers_status_reads_as_the_clients_number() {
         next_announce_ms: None,
         min_announce_ms: None,
         message: None,
+        i2p_cause: None,
         seeders: None,
         leechers: None,
         downloaded: None,
@@ -611,11 +612,13 @@ fn a_trackers_status_reads_as_the_clients_number() {
         TrackerStatus::NotWorking,
         TrackerStatus::TrackerError,
         TrackerStatus::Unreachable,
+        // libtorrent fails it with `unsupported_url_protocol`.
+        TrackerStatus::Unsupported,
     ]
     .into_iter()
     .map(|status| tracker_json(&tracker(status), CallerScope::Admin, Api::LATEST)["status"].clone())
     .collect();
-    assert_eq!(numbers, [0, 1, 2, 4, 5, 6]);
+    assert_eq!(numbers, [0, 1, 2, 4, 5, 6, 4]);
     // Before 5.2 a failed tracker is only not working.
     let numbers: Vec<Value> = [TrackerStatus::TrackerError, TrackerStatus::Unreachable]
         .into_iter()
@@ -1369,6 +1372,7 @@ fn the_current_tracker_is_the_one_that_last_answered() {
         next_announce_ms: None,
         min_announce_ms: None,
         message: None,
+        i2p_cause: None,
         seeders: None,
         leechers: None,
         downloaded: None,
@@ -4609,7 +4613,7 @@ fn a_listed_peer_shows_its_letters_connection_and_contribution() {
     // `SyncController::torrentPeersAction`).
     let on_i2p = PeerInfo {
         addr: weaver_server_core::torrents::PeerAddress::I2p(
-            weaver_server_core::torrents::I2pHash([0; 32]),
+            weaver_server_core::torrents::DestHash::new([0; 32]),
         ),
         connection: ConnectionKind::I2p,
         ..quiet

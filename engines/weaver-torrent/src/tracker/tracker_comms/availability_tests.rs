@@ -41,6 +41,7 @@ fn ws() -> Url {
 
 async fn task(access: crate::rtc::Access, token: &CancellationToken) -> TrackerTask {
     let protocols = TrackerProtocols::new(TrackerNet {
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
         timeouts: Default::default(),
         http_clients: crate::test_support::loopback(),
         reachable: reach_all(),
@@ -71,7 +72,7 @@ fn untouched(status: &TrackerStatus, why: crate::rtc::Unavailable) {
     let rows = status.announces();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
-    assert_eq!(row.not_used, Some(why));
+    assert_eq!(row.unannounced, Some(Unannounced::Rtc(why)));
     assert!(!row.in_flight);
     assert_eq!(row.fails, 0);
     assert!(row.last.is_none());
@@ -95,7 +96,7 @@ async fn a_plaintext_websocket_tracker_is_used() {
     let task = task(Ok(Arc::new(NoUdp::default())), &token).await;
     let url = Url::parse("ws://tracker.invalid/announce").unwrap();
     task.status.replace(op(vec![vec![url.clone()]]));
-    assert!(task.status.announces()[0].not_used.is_none());
+    assert!(task.status.announces()[0].unannounced.is_none());
     token.cancel();
 }
 
@@ -200,7 +201,7 @@ async fn restricted(i2p: bool) {
             .await
             .unwrap();
         let row = &current[0];
-        assert!(row.not_used.is_none());
+        assert!(row.unannounced.is_none());
         let reason = row.last.as_ref().unwrap().result.as_ref().unwrap_err();
         assert_eq!(reason.kind, AnnounceErrorKind::Skipped);
         assert!(reason.message.contains("UDP"));

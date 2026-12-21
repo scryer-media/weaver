@@ -82,6 +82,7 @@ pub(super) fn timed_protocols(
         allow_idna,
         contributions: Default::default(),
         timeouts,
+        i2p_caller: weaver_tunnel::i2p::session::Caller::SHARED,
     })
 }
 
@@ -144,9 +145,9 @@ fn tracker_privacy_debug_omits_url_secrets_and_status_text() {
     let protocols =
         TrackerProtocols::from_rows(vec![("wss", Arc::new(Inert(TrackerKind::WebSocket)))]);
     let supported = SupportedTracker::new(tracker.clone(), &protocols).unwrap();
-    let status = super::TrackerStatus::new([&supported], protocols, Default::default());
+    let status = super::TrackerStatus::new([&supported], &[], protocols, Default::default());
     let mut row = status.announces().remove(0);
-    row.not_used = Some(super::TrackerUnused::Disabled);
+    row.unannounced = Some(super::Unannounced::Rtc(super::TrackerUnused::Disabled));
     for shown in [
         format!("{tracker:?}"),
         format!("{row:#?}"),
@@ -938,8 +939,8 @@ fn a_tracker_interval_is_never_below_the_minimum_announce_interval() {
 
 #[tokio::test(start_paused = true)]
 async fn a_tracker_answer_that_outlasts_the_completion_timeout_fails() {
-    // A request that never ends: a tracker trickling bytes, each within
-    // the receive timeout, or a UDP exchange retried without end.
+    // A request that never ends: a tracker trickling bytes, or a UDP
+    // exchange retried without end.
     let start = tokio::time::Instant::now();
     let e = super::within_completion_timeout(
         super::COMPLETION_TIMEOUT,
@@ -951,8 +952,8 @@ async fn a_tracker_answer_that_outlasts_the_completion_timeout_fails() {
     assert!(start.elapsed() >= super::COMPLETION_TIMEOUT);
 }
 
-// A tracker on I2P is given four times as long (libtorrent 2.0.15
-// src/http_connection.cpp:298-300); any other the timeout as it is. The
+// A tracker on I2P is given four times as long (libtorrent 2.1
+// src/http_connection.cpp:280-282); any other the timeout as it is. The
 // rule holds for a configured timeout as for the default.
 #[test]
 fn a_tracker_on_i2p_is_given_four_times_the_completion_timeout() {
@@ -987,7 +988,7 @@ async fn a_silent_http_tracker_fails_the_announce() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(error.message.contains("sent nothing"), "{error}");
+    assert!(error.message.contains("did not answer"), "{error}");
     assert_eq!(error.kind, AnnounceErrorKind::Failed);
     drop(peers);
     stopped.wait_idle().await;
@@ -1045,20 +1046,35 @@ async fn a_silent_tracker_is_given_up_at(
     token.cancel();
 }
 
-// The session's receive timeout bounds how long a tracker may send
-// nothing: set short, it fails the announce at its own length, where the
-// default would still wait.
+// An HTTP tracker off I2P keeps libtorrent's bound: the completion
+// timeout from the request, 30 s by default (src/settings_pack.cpp:229,
+// src/http_tracker_connection.cpp:225-227).
 #[tokio::test(start_paused = true)]
-async fn a_configured_receive_timeout_gives_up_a_silent_tracker() {
+async fn a_silent_http_tracker_is_given_up_at_the_completion_timeout() {
+    assert_eq!(super::COMPLETION_TIMEOUT, Duration::from_secs(30));
+    a_silent_tracker_is_given_up_at(
+        TrackerTimeouts::default(),
+        super::COMPLETION_TIMEOUT,
+        "did not answer",
+    )
+    .await;
+}
+
+// The receive timeout is a UDP tracker's alone (libtorrent
+// src/udp_tracker_connection.cpp:121-124,168-171): an HTTP tracker silent
+// for longer than a short one is still waited for, to the completion
+// timeout.
+#[tokio::test(start_paused = true)]
+async fn an_http_tracker_is_not_held_to_the_receive_timeout() {
     const RECEIVE: Duration = Duration::from_secs(2);
-    assert!(RECEIVE < TrackerTimeouts::default().receive);
+    const COMPLETION: Duration = Duration::from_secs(20);
     a_silent_tracker_is_given_up_at(
         TrackerTimeouts {
             receive: RECEIVE,
-            completion: Duration::from_secs(86_400),
+            completion: COMPLETION,
         },
-        RECEIVE,
-        "sent nothing",
+        COMPLETION,
+        "did not answer",
     )
     .await;
 }

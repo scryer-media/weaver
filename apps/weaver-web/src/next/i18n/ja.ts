@@ -1257,6 +1257,63 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.i2pMode": "ルーター",
   "next.proxies.i2pModeExternal": "外部",
   "next.proxies.i2pModeBuiltIn": "内蔵",
+  "next.i2p.shared": "共有 I2P ルーター",
+  "next.i2p.list": "I2P 初期リスト",
+  "next.i2p.outboundOnly": "送信のみ",
+  "next.i2p.issue.unknownSource": "このソースは受け入れられなくなりました",
+  "next.i2p.issue.routeDown": "ルートを利用できません",
+  "next.i2p.issue.name": "名前解決に失敗しました",
+  "next.i2p.issue.noSuchName": "名前が存在しません",
+  "next.i2p.issue.noAddress": "名前にアドレスがありません",
+  "next.i2p.issue.lookupTimedOut": "名前解決がタイムアウトしました",
+  "next.i2p.issue.notValidated": "名前の DNSSEC 検証に失敗しました",
+  "next.i2p.issue.addressRefused": "アドレスが拒否されました",
+  "next.i2p.issue.addressFamily": "有効な IP ファミリーのアドレスがありません",
+  "next.i2p.issue.connect": "接続できませんでした",
+  "next.i2p.issue.certificate": "TLS 証明書が拒否されました",
+  "next.i2p.issue.status": "予期しない HTTP ステータス",
+  "next.i2p.issue.redirected": "リダイレクトが拒否されました",
+  "next.i2p.issue.tooLarge": "ファイルが 512 KiB を超えています",
+  "next.i2p.issue.read": "ファイルを読み取れませんでした",
+  "next.i2p.issue.expired": "SU3 ファイルの有効期限が切れています",
+  "next.i2p.issue.stale": "ルーター記録が古すぎます",
+  "next.i2p.issue.wrongSigner": "SU3 の署名者は信頼されていません",
+  "next.i2p.issue.invalidEnvelope": "SU3 ファイルまたは署名が無効です",
+  "next.i2p.issue.invalidArchive": "reseed アーカイブが無効です",
+  "next.i2p.issue.limit":
+    "アーカイブがサイズまたはレコード数の上限を超えています",
+  "next.i2p.issue.empty": "使用できるルーターレコードがありません",
+  "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
+  "next.i2p.proposedList": "内蔵の初期リストを使う",
+  "next.i2p.editSources": "HTTPS ソースを編集するかローカル SU3 ファイルを使用",
+  "next.i2p.httpsLines": "HTTPS ソース（1 行に 1 URL）",
+  "next.i2p.dnsHelp":
+    "インポート前に、プロキシとルーターで同じカスタム DNS プロファイルを保存してください。",
+  "next.i2p.signers": "信頼する署名者",
+  "next.i2p.names": "ローカル I2P 名",
+  "next.i2p.nameAdd": "追加",
+  "next.i2p.nameUpdate": "更新",
+  "next.i2p.nameSame": "変更なし",
+  "next.i2p.nameKeptEdited": "編集を保持",
+  "next.i2p.nameKeptRemoved": "削除を保持",
+  "next.i2p.trust":
+    "このファイルを独自に確認しました。すべての取得元と署名者を置き換え、記載された名前を更新します。",
+  "next.i2p.invalid":
+    "1 MiB 以下の有効な UTF-8 JSON リストを選択してください。",
+  "next.i2p.revoke": "取得元と署名者をすべて削除",
+  "next.i2p.routers": "既知のルーター",
+  "next.i2p.sockets": "保存済みソケット上限",
+  "next.i2p.addresses": "I2P アドレス",
+  "next.i2p.reachability": "到達性",
+  "next.i2p.published": "公開",
+  "next.i2p.firewalled": "ファイアウォール内",
+  "next.i2p.endpoint": "公開 IP とポート",
+  "next.i2p.rebind": "現在の経路に再度関連付ける",
+  "next.i2p.relay": "中継",
+  "next.i2p.drain": "停止時の猶予時間",
+  "next.i2p.clearRouters": "既知のルーターを消去",
+  "next.i2p.clearHistory": "ルーター履歴を消去",
+  "next.i2p.resetIdentity": "識別情報とポートをリセット",
   "next.proxies.i2pTunnels": "I2P トンネル",
   "next.proxies.i2pInboundQuantity": "受信トンネル数",
   "next.proxies.i2pOutboundQuantity": "送信トンネル数",
@@ -2264,8 +2321,40 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシを使えるのは Torrent 経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
+  "next.i2p.conflict.changeInProgress":
+    "別の I2P ルーターの変更をまだ適用中です。完了してからもう一度お試しください。",
+  "next.i2p.conflict.stopping":
+    "I2P ルーターを停止しています。Weaver の再起動後にもう一度お試しください。",
+  "next.i2p.route.noPath":
+    "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
+  "next.i2p.route.pathsDiffer":
+    "内蔵 I2P を使うすべてのプロキシには、同じ経路で到達する必要があります。",
+  "next.i2p.route.discoveryNeedsDirectPath":
+    "公開エンドポイントを見つけるには、有効な出口上の直接経路が必要です。",
+  "next.i2p.route.listenPortDiffers":
+    "直接経路では、待ち受けポートを公開エンドポイントのポートにする必要があります。",
+  "next.i2p.route.endpointNotPublic":
+    "公開エンドポイントは、特権ポート以外のポートを持つ公開アドレスにしてください。",
+  "next.i2p.route.pathDisabled":
+    "内蔵 I2P 経路の出口、またはその経路上のプロキシが無効か削除されています。",
+  "next.i2p.route.exitUnfit":
+    "内蔵 I2P 経路の最後のプロキシでは公開エンドポイントを運べません。",
+  "next.i2p.route.dnsProfileUnfit":
+    "I2P ルーターの DNS プロファイルでプロキシのアドレスを見つけられません。",
+  "next.i2p.route.endpointMissing":
+    "公開するリレーには公開エンドポイントが必要です。",
+  "next.i2p.route.endpointStale":
+    "公開エンドポイントは別の経路用に保存されています。",
+  "next.i2p.route.familyDiffers":
+    "公開エンドポイントのアドレスファミリーがリレーのものと異なります。",
+  "next.i2p.route.firewalled":
+    "ファイアウォール内のルーターはリレーを公開できません。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
-    "この Weaver には内蔵の I2P ルーターがありません。",
+    "この経路では内蔵 I2P ルーターを利用できません。",
+  "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
+    "内蔵 I2P を使うすべてのプロキシで、出口、プロキシチェーン、起動時の DNS プロファイルを統一してください。",
+  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
+    "HTTPS ソースを受け入れる前に、I2P ルーターの DNS プロファイルを選択してください。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P プロキシは認証情報を受け付けません。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2353,6 +2442,8 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE":
     "Torrent テストを実行できるのは Torrent のルートだけです。",
   "next.refusal.SPEED_TEST_TORRENTS_OFF": "Torrent はオフです。",
+  "next.refusal.SPEED_TEST_OVER_I2P":
+    "速度テストはクリアネットに接続しますが、このルートは I2P にしか届きません。",
   "next.refusal.SPEED_TEST_LEG_DOWN_ALL":
     "少なくとも 1 つのレグを有効にしてください。",
   "next.refusal.SPEED_TEST_QUOTA_BLOCKED":
@@ -2857,6 +2948,47 @@ export const nextJa: LocaleDictionary = {
   "next.torrent.tracker.DISABLED": "無効",
   "next.torrent.tracker.TRACKER_ERROR": "トラッカーエラー",
   "next.torrent.tracker.UNREACHABLE": "到達不能",
+  "next.torrent.tracker.UNSUPPORTED": "非対応",
+  "next.torrent.trackerI2pCause.trackerUnreached":
+    "I2P でトラッカーに到達できません",
+  "next.torrent.trackerI2pCause.trackerIncompatible":
+    "トラッカーの I2P リースセットを使用できません",
+  "next.torrent.trackerI2pCause.noTunnels": "I2P トンネルがありません",
+  "next.torrent.trackerI2pCause.nameUnknown": "不明な I2P 名",
+  "next.torrent.trackerI2pCause.nameInvalid": "I2P 名ではありません",
+  "next.torrent.trackerI2pCause.sessionStarting": "I2P セッションを開始中",
+  "next.torrent.trackerI2pCause.noSession": "I2P セッションがありません",
+  "next.torrent.trackerI2pCause.routerStopped":
+    "I2P ルーターが動作していません",
+  "next.torrent.trackerI2pCause.routerFailed":
+    "I2P ルーターを起動できませんでした",
+  "next.torrent.trackerI2pCause.routerNeedsSources":
+    "I2P ルーターにブートストラップ元がありません",
+  "next.torrent.trackerI2pCause.routerInvalidSources":
+    "I2P ルーターのブートストラップ元が無効です",
+  "next.torrent.trackerI2pCause.routerBootstrapFailed":
+    "I2P ルーターのブートストラップに失敗しました",
+  "next.torrent.trackerI2pCause.routerUnreadableIdentity":
+    "I2P ルーターの ID を読み取れません",
+  "next.torrent.trackerI2pCause.routerNoTransport":
+    "I2P ルーターにトランスポートがありません",
+  "next.torrent.trackerI2pCause.routerStorage":
+    "I2P ルーターのストレージを利用できません",
+  "next.torrent.trackerI2pCause.routerFull": "I2P ルーターが上限に達しています",
+  "next.torrent.trackerI2pCause.namesFull": "I2P 名前テーブルが満杯です",
+  "next.torrent.trackerI2pCause.portInUse":
+    "I2P データグラムポートが使用中です",
+  "next.torrent.trackerI2pCause.sessionSettings":
+    "I2P セッション設定が受け入れられません",
+  "next.torrent.trackerI2pCause.randomUnavailable": "乱数源に失敗しました",
+  "next.torrent.trackerI2pCause.udpUnsupported":
+    "この I2P ルートでは UDP に対応していません",
+  "next.torrent.trackerI2pCause.httpsUnsupported":
+    "I2P では HTTPS に対応していません",
+  "next.torrent.trackerI2pCause.datagramTooLarge":
+    "I2P データグラムが大きすぎます",
+  "next.torrent.trackerI2pCause.samUnreachable": "SAM ブリッジに到達できません",
+  "next.torrent.trackerI2pCause.samError": "SAM ブリッジのエラー",
   "next.torrent.trackerSource.TORRENT": "Torrent",
   "next.torrent.trackerSource.OPERATOR": "追加",
   "next.torrent.addTrackers": "トラッカーを追加",
@@ -3181,7 +3313,7 @@ export const nextJa: LocaleDictionary = {
   "next.proxyFault.I2P_SESSION_FAILED":
     "I2P ルーターの SAM ブリッジがセッションを拒否または終了しました。",
   "next.proxyFault.I2P_BUILTIN_UNAVAILABLE":
-    "この Weaver には内蔵の I2P ルーターがありません。",
+    "この経路では内蔵 I2P ルーターを利用できません。",
   "next.proxyFault.PROXY_UNAVAILABLE":
     "プロキシが無効か、設定できませんでした。",
   "next.proxyFault.STREAM_FAILED":
@@ -3496,6 +3628,8 @@ export const nextJa: LocaleDictionary = {
     "異なるサーバーを 1〜{{max}} 件選んでください。",
   "next.posting.refusal.POSTING_DISABLED":
     "投稿はオフです。設定でオンにしてください。",
+  "next.posting.refusal.I2P_UDP_UNSUPPORTED":
+    "I2P 上の UDP トラッカーには、このトレントをシードするルートに内蔵 I2P ルーターが必要です。",
 
   // Posting
   "next.nav.upload": "アップロード",
@@ -3551,6 +3685,7 @@ export const nextJa: LocaleDictionary = {
   "next.posting.torrent.pieceSize": "ピースサイズ",
   "next.posting.torrent.pieces": "ピース",
   "next.posting.torrent.private": "プライベート",
+  "next.posting.torrent.i2p": "I2P トレント",
   "next.posting.torrent.trackers": "トラッカー",
   "next.posting.torrent.webSeeds": "ウェブシード",
   "next.posting.torrent.notUrl":

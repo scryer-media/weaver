@@ -265,12 +265,12 @@ pub fn url_list(metainfo: &[u8]) -> Option<(Vec<&[u8]>, bool)> {
 }
 
 // Whether two web seed URLs name the same seed: the same text, or the same
-// URL once each is read.
+// URL once each is read as `tracker_url` reads it.
 pub fn same_web_seed_url(left: &str, right: &str) -> bool {
     left == right
-        || weaver_torrent::Url::parse(left)
+        || weaver_torrent::tracker_url(left)
             .ok()
-            .zip(weaver_torrent::Url::parse(right).ok())
+            .zip(weaver_torrent::tracker_url(right).ok())
             .is_some_and(|(left, right)| left == right)
 }
 
@@ -429,9 +429,10 @@ fn bencoded_end(buf: &[u8], mut at: usize) -> Option<usize> {
 }
 
 // A web seed URL without its user name, password, query and fragment, as
-// `without_web_seed_secrets` gives it; None for one that does not parse.
+// `without_web_seed_secrets` gives it, read as `tracker_url` reads it;
+// None for one that does not parse.
 pub fn web_seed_without_secrets(url: &str) -> Option<String> {
-    let mut url = weaver_torrent::Url::parse(url).ok()?;
+    let mut url = weaver_torrent::tracker_url(url).ok()?;
     url.set_username("").ok()?;
     url.set_password(None).ok()?;
     url.set_query(None);

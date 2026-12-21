@@ -1212,6 +1212,71 @@ fn settle_unused(leg: &mut NetworkLegFlow, sessions_opening: u64) {
         None => leg.state = "IDLE".into(),
     }
 }
+// Attach the shared router's status only to a leg using it. A mixed
+// ladder or pool with no selected exit may still use an external router.
+fn router_health(
+    leg: &mut NetworkLegFlow,
+    proxies: &std::collections::HashSet<u32>,
+    pools: &std::collections::HashSet<u32>,
+    state: weaver_i2p_router::driver::State,
+    outbound_only: bool,
+) {
+    use weaver_i2p_router::driver::{Reason, State};
+    let built_in = match leg.selected_proxy_id {
+        Some(id) => proxies.contains(&id),
+        None => {
+            !leg.path.direct_fallback
+                && !leg.path.rungs.is_empty()
+                && leg.path.rungs.iter().all(|rung| match rung.kind {
+                    RungKind::Proxy => rung.proxy_id.is_some_and(|id| proxies.contains(&id)),
+                    RungKind::Pool => rung.pool_id.is_some_and(|id| pools.contains(&id)),
+                    RungKind::Chain => rung.chain_ids.last().is_some_and(|id| proxies.contains(id)),
+                })
+        }
+    };
+    if !built_in {
+        return;
+    }
+    let (status, note) = match state {
+        State::Off => ("BLOCKED", "off"),
+        State::Idle => ("IDLE", "idle"),
+        State::Bootstrapping => ("OPENING", "bootstrapping"),
+        State::Connecting => ("OPENING", "connecting"),
+        State::Building => ("OPENING", "building tunnels"),
+        State::Ready => ("UP", "ready"),
+        State::Degraded => ("UP", "degraded"),
+        State::RouteDown => ("DOWN", "route down"),
+        State::Stopping => ("BLOCKED", "stopping"),
+        State::Blocked(reason) => (
+            "BLOCKED",
+            match reason {
+                Reason::NeedsSources => "needs a bootstrap source",
+                Reason::InvalidSources => "invalid bootstrap sources",
+                Reason::BootstrapFailed => "bootstrap failed",
+                Reason::UnreadableIdentity => "unreadable identity",
+                Reason::RandomUnavailable => "random source unavailable",
+                Reason::NoTransport => "no usable transport",
+                Reason::Storage => "storage unavailable",
+                Reason::LocalRecord => "own record cannot be built",
+            },
+        ),
+    };
+    if !matches!(leg.state.as_str(), "DOWN" | "BLOCKED") && status != "UP" {
+        leg.state = status.into();
+    }
+    let reachability = if outbound_only {
+        " (outbound only)"
+    } else {
+        ""
+    };
+    let mut report = format!("I2P router {note}{reachability}");
+    if let Some(existing) = leg.reason.take() {
+        report.push_str(" · ");
+        report.push_str(&existing);
+    }
+    leg.reason = Some(report);
+}
+
 // One pool on one egress as its plan and members report it. Members keep
 // their id order; `rank` carries where the plan dials each one.
 fn pool_flow(
@@ -1241,7 +1306,7 @@ fn pool_flow(
                     open: m.open,
                     opening: m.opening,
                     warmed: m.warmed,
-                    blocked: m.blocked,
+                    blocked: m.blocked.as_ref().map(ToString::to_string),
                     handshake_ms: m.session_handshake.map(|d| d.as_secs_f64() * 1000.0),
                     connect_ms: evidence
                         .and_then(|c| c.connect_time)
@@ -1409,6 +1474,27 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     pools.sort_by_key(|p| (p.pool_id, p.egress_id));
     legs.sort_by_key(|leg| (leg.consumer.clone(), leg.position));
     let (mut egresses, mut profiles, mut definitions) = runtime.network.configuration_snapshot();
+    let built_in: std::collections::HashSet<_> = profiles
+        .iter()
+        .filter(|p| p.enabled && p.i2p_mode == core::I2pMode::BuiltIn)
+        .map(|p| p.id)
+        .collect();
+    if !built_in.is_empty() {
+        let shared = definitions
+            .iter()
+            .filter(|pool| {
+                pool.enabled
+                    && !pool.member_ids.is_empty()
+                    && pool.member_ids.iter().all(|id| built_in.contains(id))
+            })
+            .map(|pool| pool.id)
+            .collect();
+        let (state, snapshot) = runtime.network.i2p_diagnostics();
+        let outbound_only = snapshot.is_some_and(|details| details.outbound_only);
+        for leg in &mut legs {
+            router_health(leg, &built_in, &shared, state, outbound_only);
+        }
+    }
     egresses.sort_by_key(|e| e.id);
     profiles.sort_by_key(|p| p.id);
     definitions.sort_by_key(|p| p.id);
@@ -1649,7 +1735,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1684,7 +1770,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1715,7 +1801,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(egress_gql(
             saved,
             &runtime.network.interfaces(),
@@ -1777,7 +1863,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1795,7 +1881,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1814,7 +1900,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(saved.into())
     }
     #[graphql(guard = "AdminGuard")]
@@ -1826,7 +1912,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
@@ -1876,7 +1962,7 @@ impl NetworkingMutation {
         runtime
             .reload()
             .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+            .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         // A posting route saved here gives its server a posting route of its
         // own, which only a new pool generation puts in force, as a server
         // save does.

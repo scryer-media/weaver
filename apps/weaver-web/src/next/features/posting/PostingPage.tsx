@@ -285,6 +285,7 @@ function NewUploadScreen() {
     abilities,
   );
   const { kind: segment } = useParams();
+  if (abilities.pending) return pending;
   const kind = kinds.find((each) => KIND_PATH[each] === segment);
   if (kind === undefined) return <Navigate to="/upload" replace />;
   return (
