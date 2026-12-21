@@ -5,6 +5,7 @@ import { memo, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { COLS_CLASS, columnStyle, type Columns } from "./columns";
 import { Eyebrow } from "./chrome";
+import type { MenuPoint } from "./context-menu-place";
 import { Icon, type IconName } from "./icons";
 
 /**
@@ -24,6 +25,57 @@ import { Icon, type IconName } from "./icons";
 const ROW_CONTROLS =
   "a, button, input, label, select, textarea, [role=button], [role=checkbox], [role=switch]";
 
+/** What keeps the browser's own menu: a link, and anywhere text is edited. */
+const BROWSER_MENU = "a, input, textarea, select, [contenteditable]";
+
+/** Whether the person has text selected in `row`, which the browser's menu copies. */
+function textSelectedIn(row: Element): boolean {
+  const selection = window.getSelection();
+  return (
+    selection !== null &&
+    !selection.isCollapsed &&
+    selection.toString() !== "" &&
+    selection.containsNode(row, true)
+  );
+}
+
+/** A right click on a row, or a press held on it where the browser reports one. */
+function menuFromPointer(
+  event: React.MouseEvent,
+  onMenu: (at: MenuPoint) => void,
+) {
+  if (
+    event.shiftKey ||
+    // A dialog the row opened reports through the row, but is not in it.
+    !event.currentTarget.contains(event.target as Element) ||
+    (event.target as Element).closest(BROWSER_MENU) !== null ||
+    textSelectedIn(event.currentTarget)
+  )
+    return;
+  event.preventDefault();
+  onMenu({ x: event.clientX, y: event.clientY });
+}
+
+/** Shift+F10 or the menu key on the focused row itself; true when it was one. */
+function menuFromKey(
+  event: React.KeyboardEvent,
+  onMenu: ((at: MenuPoint) => void) | undefined,
+): boolean {
+  if (
+    onMenu === undefined ||
+    event.target !== event.currentTarget ||
+    !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
+  )
+    return false;
+  event.preventDefault();
+  const row = event.currentTarget.getBoundingClientRect();
+  onMenu({
+    x: Math.min(row.left + 24, row.right),
+    y: Math.max(row.bottom - 4, row.top),
+  });
+  return true;
+}
+
 export function ListRow({
   left,
   right,
@@ -32,6 +84,7 @@ export function ListRow({
   picked = false,
   onClick,
   onDoubleClick,
+  onMenu,
   density = "comfortable",
   /** Draw the 3px leading rail that marks selection. Queue rows use it. */
   markSelection = false,
@@ -50,6 +103,8 @@ export function ListRow({
   onClick?: () => void;
   /** A double click on the row itself; one on a control inside it is that control's. */
   onDoubleClick?: () => void;
+  /** Asks for the row's menu: a right click, or Shift+F10 / the ContextMenu key on the focused row. */
+  onMenu?: (at: MenuPoint) => void;
   density?: "comfortable" | "compact";
   markSelection?: boolean;
   className?: string;
@@ -67,7 +122,14 @@ export function ListRow({
     <Element
       {...(interactive
         ? lead === undefined
-          ? { type: "button" as const, onClick, "aria-pressed": selected }
+          ? {
+              type: "button" as const,
+              onClick,
+              "aria-pressed": selected,
+              onKeyDown: (event: React.KeyboardEvent) => {
+                menuFromKey(event, onMenu);
+              },
+            }
           : {
               role: "button",
               tabIndex: 0,
@@ -75,13 +137,26 @@ export function ListRow({
               "aria-pressed": selected,
               onKeyDown: (event: React.KeyboardEvent) => {
                 if (event.target !== event.currentTarget) return;
+                if (menuFromKey(event, onMenu)) return;
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   onClick();
                 }
               },
             }
-        : {})}
+        : onMenu === undefined
+          ? {}
+          : {
+              tabIndex: 0,
+              onKeyDown: (event: React.KeyboardEvent) => {
+                menuFromKey(event, onMenu);
+              },
+            })}
+      onContextMenu={
+        onMenu === undefined
+          ? undefined
+          : (event: React.MouseEvent) => menuFromPointer(event, onMenu)
+      }
       onDoubleClick={
         onDoubleClick === undefined
           ? undefined
@@ -405,6 +480,7 @@ export function GridRow({
   gap = 12,
   selected = false,
   onClick,
+  onMenu,
   title,
   className,
   children,
@@ -414,6 +490,8 @@ export function GridRow({
   gap?: number;
   selected?: boolean;
   onClick?: () => void;
+  /** Asks for the row's menu: a right click, or Shift+F10 / the ContextMenu key on the focused row. */
+  onMenu?: (at: MenuPoint) => void;
   title?: string;
   className?: string;
   children: ReactNode;
@@ -429,13 +507,26 @@ export function GridRow({
             tabIndex: 0,
             onClick,
             onKeyDown: (event: React.KeyboardEvent) => {
+              if (menuFromKey(event, onMenu)) return;
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 onClick();
               }
             },
           }
-        : {})}
+        : onMenu === undefined
+          ? {}
+          : {
+              tabIndex: 0,
+              onKeyDown: (event: React.KeyboardEvent) => {
+                menuFromKey(event, onMenu);
+              },
+            })}
+      onContextMenu={
+        onMenu === undefined
+          ? undefined
+          : (event: React.MouseEvent) => menuFromPointer(event, onMenu)
+      }
       title={title}
       className={cn(
         COLS_CLASS,

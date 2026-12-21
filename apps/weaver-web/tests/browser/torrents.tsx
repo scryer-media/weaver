@@ -348,6 +348,7 @@ function Queue({ cards = false }: { cards?: boolean }) {
                 status.textContent = `opened ${id}`;
               }}
               onPause={() => {}}
+              onMenu={() => {}}
               statusLabel={statusLabel}
               held={null}
               hold={null}
@@ -376,6 +377,7 @@ function Queue({ cards = false }: { cards?: boolean }) {
             held={null}
             hold={null}
             onPause={() => {}}
+            onMenu={() => {}}
             onCancel={() => {}}
           />
         </li>
@@ -609,6 +611,7 @@ function SeedingRows() {
             held={null}
             hold={null}
             onPause={() => {}}
+            onMenu={() => {}}
             onCancel={() => {}}
             seeding={seeding}
             seedingColumn

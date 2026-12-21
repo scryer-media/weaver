@@ -3853,4 +3853,9 @@ export const nextEn: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} download left",
   "next.downloads.left.other": "{{count}} downloads left",
   "next.appearance.customProgress": "Custom",
+  "next.menu.open": "Open",
+  "next.menu.copyName": "Copy name",
+  "next.menu.nameCopied": "Name copied",
+  "next.menu.copyFailed": "Could not copy",
+  "next.menu.actionsFor": "Actions for {{name}}",
 };

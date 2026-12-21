@@ -4063,4 +4063,9 @@ export const nextUk: LocaleDictionary = {
   "next.downloads.left.many": "Залишилося {{count}} завантажень",
   "next.downloads.left.other": "Залишилося {{count}} завантажень",
   "next.appearance.customProgress": "Власні",
+  "next.menu.open": "Відкрити",
+  "next.menu.copyName": "Копіювати назву",
+  "next.menu.nameCopied": "Назву скопійовано",
+  "next.menu.copyFailed": "Не вдалося скопіювати",
+  "next.menu.actionsFor": "Дії: {{name}}",
 };

@@ -3613,4 +3613,9 @@ export const nextZh: LocaleDictionary = {
   "next.downloads.left.one": "还剩 {{count}} 个下载",
   "next.downloads.left.other": "还剩 {{count}} 个下载",
   "next.appearance.customProgress": "自定义",
+  "next.menu.open": "打开",
+  "next.menu.copyName": "复制名称",
+  "next.menu.nameCopied": "已复制名称",
+  "next.menu.copyFailed": "无法复制",
+  "next.menu.actionsFor": "{{name}} 的操作",
 };

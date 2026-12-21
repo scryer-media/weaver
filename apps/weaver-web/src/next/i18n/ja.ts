@@ -3938,4 +3938,9 @@ export const nextJa: LocaleDictionary = {
   "next.downloads.left.one": "残り {{count}} 件のダウンロード",
   "next.downloads.left.other": "残り {{count}} 件のダウンロード",
   "next.appearance.customProgress": "カスタム",
+  "next.menu.open": "開く",
+  "next.menu.copyName": "名前をコピー",
+  "next.menu.nameCopied": "名前をコピーしました",
+  "next.menu.copyFailed": "コピーできませんでした",
+  "next.menu.actionsFor": "{{name}} の操作",
 };

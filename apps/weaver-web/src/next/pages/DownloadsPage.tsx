@@ -27,6 +27,7 @@ import {
 } from "urql";
 import {
   CANCEL_JOB_MUTATION,
+  CANCEL_JOB_POST_PROCESSING_MUTATION,
   CANCEL_QUEUE_ITEMS_MUTATION,
   HISTORY_FACADE_EVENTS_SUBSCRIPTION,
   PAUSE_ALL_MUTATION,
@@ -41,12 +42,14 @@ import {
   SET_QUEUE_ITEMS_CATEGORY_MUTATION,
   SET_QUEUE_ITEMS_PRIORITY_MUTATION,
   STORAGE_VOLUMES_QUERY,
+  UPDATE_JOBS_MUTATION,
 } from "@/graphql/queries";
 import {
   formatJobReleaseName,
   type JobData,
   type JobProtocol,
 } from "@/lib/job-types";
+import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { usePageVisible } from "@/lib/page-visible";
 import { useNow } from "../data/clock";
@@ -70,6 +73,7 @@ import {
 } from "../components/BulkBar";
 import { EmptyState, MetricCell, SectionHeader } from "../components/chrome";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { useContextMenu, type MenuPoint } from "../components/ContextMenu";
 import { CheckRow } from "../features/networking/presentation";
 import {
   CheckBox,
@@ -185,6 +189,7 @@ import {
 import { DownloadInspector } from "./downloads/DownloadInspector";
 import { DownloadRow } from "./downloads/DownloadRow";
 import { QueueEtaContext } from "./downloads/queue-eta";
+import { queueRowMenu, queueSelectionMenu } from "./downloads/queue-menu";
 
 /** All, then the state tabs; All is no state filter. */
 type TabId = "all" | QueueTab;
@@ -510,6 +515,10 @@ export function DownloadsPage() {
   const [, resumeJob] = useMutation(RESUME_JOB_MUTATION);
   const [, cancelJob] = useMutation<{ cancelJob: boolean }>(
     CANCEL_JOB_MUTATION,
+  );
+  const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
+  const [, cancelPostProcessing] = useMutation(
+    CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
   const [{ data: systemInfo }] = useQuery<{
     systemInfo: { configuredStorage: StorageVolume[] };
@@ -1032,6 +1041,152 @@ export function DownloadsPage() {
     confirmRowCancel === null
       ? null
       : (jobs.find((job) => job.id === confirmRowCancel) ?? null);
+
+  /** A row's own change of priority or category; what is ticked stays as it is. */
+  const updateRow = async (
+    id: number,
+    kind: BulkReport,
+    mutation: TypedDocumentNode<
+      Record<string, BatchResult>,
+      Record<string, unknown>
+    >,
+    field: string,
+    extra: Record<string, unknown>,
+  ) => {
+    const result = await client
+      .mutation(mutation, { target: { ids: [id] }, ...extra })
+      .toPromise();
+    const answer = result.data?.[field];
+    setReport(
+      answer
+        ? bulkReport(kind, answer.matched, answer.refused.length)
+        : t("next.downloads.bulk.failed", {
+            message: result.error?.message ?? "",
+          }),
+    );
+    refreshQueue();
+  };
+
+  const contextMenu = useContextMenu();
+  const copyMagnets = (ids: readonly number[]) =>
+    void copyMagnetLinks(client, ids, t).then((outcome) =>
+      setReport(outcome.message),
+    );
+
+  const openSelectionMenu = (at: MenuPoint) =>
+    contextMenu.open({
+      at,
+      label: t("bulk.selected", { count: pickedCount }),
+      entries: queueSelectionMenu(
+        { busy: bulkBusy, copyMagnet: torrentsOn && !allMatching },
+        { priorities: priorityOptions, categories: categoryOptions },
+        {
+          pause: t("action.pause"),
+          resume: t("action.resume"),
+          priority: t("table.priority"),
+          category: t("table.category"),
+          copyMagnet: t("next.torrent.copyMagnet"),
+          cancel: t("next.downloads.cancelTitle"),
+        },
+        {
+          onPause: () => void pausePicked(),
+          onResume: () => void resumePicked(),
+          onPriority: (priority) => void setPickedPriority(priority),
+          onCategory: (category) => void setPickedCategory(category),
+          onCopyMagnet: () => copyMagnets([...picked]),
+          onCancel: () => setConfirmCancel(true),
+        },
+      ),
+    });
+
+  const openRowMenu = (job: JobData, at: MenuPoint) => {
+    const { id } = job;
+    const name = formatJobReleaseName(job);
+    contextMenu.open({
+      at,
+      label: t("next.menu.actionsFor", { name }),
+      entries: queueRowMenu(
+        {
+          paused: statusToken(job.status) === "paused",
+          torrent: job.protocol === "TORRENT",
+          torrentsOn,
+          // Only while scripts run: a job waiting for a script slot reports itself as queued.
+          postProcessing: job.status === "POST_PROCESSING",
+        },
+        { priorities: priorityOptions, categories: categoryOptions },
+        {
+          pause: t("action.pause"),
+          resume: t("action.resume"),
+          top: t("next.inspector.topOfQueue"),
+          priority: t("table.priority"),
+          category: t("table.category"),
+          open: t("next.menu.open"),
+          copyName: t("next.menu.copyName"),
+          copyMagnet: t("next.torrent.copyMagnet"),
+          stopScripts: t("next.inspector.stopScripts"),
+          cancel: t("next.job.cancelTitle"),
+        },
+        {
+          onPause: () => pauseRow(id, true),
+          onResume: () => pauseRow(id, false),
+          onTop: () =>
+            void updateJobs({ ids: [id], priority: "HIGH" }).then((result) => {
+              if (result.error) setReport(torrentErrorText(result.error));
+              refreshQueue();
+            }),
+          onPriority: (priority) =>
+            void updateRow(
+              id,
+              "priority",
+              SET_QUEUE_ITEMS_PRIORITY_MUTATION,
+              "setQueueItemsPriority",
+              { priority },
+            ),
+          onCategory: (category) =>
+            void updateRow(
+              id,
+              "category",
+              SET_QUEUE_ITEMS_CATEGORY_MUTATION,
+              "setQueueItemsCategory",
+              { category },
+            ),
+          onOpen: () => pane.open(id),
+          onCopyName: () =>
+            void copyText(name).then((taken) =>
+              setReport(
+                t(taken ? "next.menu.nameCopied" : "next.menu.copyFailed"),
+              ),
+            ),
+          onCopyMagnet: () => copyMagnets([id]),
+          onStopScripts: () =>
+            void cancelPostProcessing({ jobId: id }).then((result) => {
+              if (result.error) setReport(result.error.message);
+            }),
+          onCancel: () => askCancelRow(id),
+        },
+      ),
+    });
+  };
+
+  /** The menu of a right-clicked row: the selection's when the row is one of several ticked. */
+  const openMenu = (id: number, at: MenuPoint) => {
+    // Every match is the selection on whichever page the row is drawn.
+    if (allMatching || (picked.has(id) && picked.size > 1)) {
+      openSelectionMenu(at);
+      return;
+    }
+    const job = jobs.find((candidate) => candidate.id === id);
+    if (job) openRowMenu(job, at);
+  };
+  // The rows get one callback that never changes; it reads the page as last drawn.
+  const openMenuRef = useRef(openMenu);
+  useLayoutEffect(() => {
+    openMenuRef.current = openMenu;
+  });
+  const onRowMenu = useCallback(
+    (id: number, at: MenuPoint) => openMenuRef.current(id, at),
+    [],
+  );
 
   // An egress or a provider quota stops every download that would otherwise
   // be fetching, whatever its own status says; so does pausing everything.
@@ -1687,6 +1842,7 @@ export function DownloadsPage() {
                   statusLabel={statusLabel}
                   onPause={pauseRow}
                   onCancel={askCancelRow}
+                  onMenu={onRowMenu}
                   torrents={torrents}
                   seedingColumn={seedingColumn}
                   offWifi={offWifi}
@@ -1762,6 +1918,8 @@ export function DownloadsPage() {
           onClose={() => setSelectedId(null)}
         />
       )}
+
+      {contextMenu.menu}
 
       <ConfirmDialog
         open={confirmCancel}
@@ -1913,6 +2071,8 @@ interface QueueGroupProps {
   statusLabel: (status: string) => string;
   onPause: (id: number, paused: boolean) => void;
   onCancel: (id: number) => void;
+  /** Open the menu of a row, or of the selection it is in, at a point. */
+  onMenu: (id: number, at: MenuPoint) => void;
   /** The device's Wi-Fi holds the whole queue, so no resume moves its rows. */
   offWifi: boolean;
   heldOf: (job: JobData) => string | null;
@@ -1945,6 +2105,7 @@ const QueueGroup = memo(function QueueGroup({
   statusLabel,
   onPause,
   onCancel,
+  onMenu,
   offWifi,
   heldOf,
   holdOf,
@@ -1975,6 +2136,7 @@ const QueueGroup = memo(function QueueGroup({
               onPick={onPick}
               onOpen={onOpen}
               onPause={onPause}
+              onMenu={onMenu}
               statusLabel={statusLabel}
               held={heldOf(job)}
               hold={
@@ -2036,6 +2198,7 @@ const QueueGroup = memo(function QueueGroup({
             statusLabel={statusLabel}
             onPause={onPause}
             onCancel={onCancel}
+            onMenu={onMenu}
             held={heldOf(job)}
             hold={
               stateLabel(torrents.get(job.id)) ??

@@ -49,5 +49,10 @@ export const jobIds = {
   jobDownloadRecovery: "job-download-recovery",
   jobDownloadPending: "job-download-pending",
   jobDownloadUnrecorded: "job-download-unrecorded",
+
+  // A row's menu: the menu, its entries keyed by what each does, and a choice's options.
+  contextMenu: "context-menu",
+  contextMenuItem: (id: string) => `context-menu-item-${id}`,
+  contextMenuOption: (id: string, value: string) => `context-menu-option-${id}-${value}`,
 } as const;
 // testids:end

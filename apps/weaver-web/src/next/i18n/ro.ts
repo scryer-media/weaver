@@ -4046,4 +4046,9 @@ export const nextRo: LocaleDictionary = {
   "next.downloads.left.few": "Au rămas {{count}} descărcări",
   "next.downloads.left.other": "Au rămas {{count}} de descărcări",
   "next.appearance.customProgress": "Personalizate",
+  "next.menu.open": "Deschide",
+  "next.menu.copyName": "Copiază numele",
+  "next.menu.nameCopied": "Numele a fost copiat",
+  "next.menu.copyFailed": "Nu s-a putut copia",
+  "next.menu.actionsFor": "Acțiuni pentru {{name}}",
 };

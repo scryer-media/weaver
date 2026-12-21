@@ -3902,4 +3902,9 @@ export const nextSv: LocaleDictionary = {
   "next.downloads.left.one": "{{count}} nedladdning kvar",
   "next.downloads.left.other": "{{count}} nedladdningar kvar",
   "next.appearance.customProgress": "Anpassade",
+  "next.menu.open": "Öppna",
+  "next.menu.copyName": "Kopiera namn",
+  "next.menu.nameCopied": "Namnet har kopierats",
+  "next.menu.copyFailed": "Det gick inte att kopiera",
+  "next.menu.actionsFor": "Åtgärder för {{name}}",
 };
