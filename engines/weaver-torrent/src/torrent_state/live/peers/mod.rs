@@ -5,7 +5,7 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use crate::peer_handle::Network;
+use crate::peer_handle::{Candidate, Network, TrackerPeerId};
 use crate::session::Networks;
 use std::{
     cmp::Reverse,
@@ -854,6 +854,17 @@ impl Drop for PeerStates {
 }
 
 impl PeerStates {
+    /// Whether a WebRTC setup with `candidate` may go on: no ban covers its
+    /// address, or no connection holds the id its tracker named it by.
+    pub(crate) fn rtc_permits(&self, candidate: Candidate) -> bool {
+        match candidate {
+            Candidate::Ip(addr) => !self.is_banned(addr),
+            Candidate::Rtc(TrackerPeerId(id)) => !self.has_peer_id(id),
+            // No data channel reaches a destination.
+            Candidate::I2p(_) => false,
+        }
+    }
+
     pub(crate) fn has_peer_id(&self, peer: Id20) -> bool {
         self.peer_ids.lock().contains_key(&peer)
     }

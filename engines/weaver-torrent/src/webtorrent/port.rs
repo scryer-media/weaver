@@ -9,6 +9,7 @@ use crate::{
     core::hash_id::Id20,
     core::net::{datagram_retry_wait, is_closed_socket_error, is_datagram_error},
     network::{BoxFuture, DatagramSocket, DatagramTap, DhtTap},
+    peer_handle::Candidate,
 };
 use parking_lot::Mutex;
 use std::{
@@ -608,7 +609,7 @@ impl Port {
         let Some(addr) = Allowed::check(from, |addr| {
             session
                 .upgrade()
-                .is_some_and(|s| s.rtc_permits(hash, None, Some(addr)))
+                .is_some_and(|s| s.rtc_permits(hash, Candidate::Ip(addr)))
         }) else {
             return false;
         };

@@ -29,6 +29,7 @@ use tokio::time::Instant;
 use crate::mse::Encryption;
 use crate::peer_book::BookEntry;
 use crate::peer_connection::WriterRequest;
+use crate::peer_handle::Candidate;
 use crate::peer_protocol::extended::ut_pex::{
     PEX_ENCRYPTION, PEX_HOLEPUNCH, PEX_SEED, PEX_UTP, PexPeerInfo,
 };
@@ -38,7 +39,9 @@ use crate::type_aliases::{BF, PeerHandle, PeerSourceFlag, PeerSources};
 
 use super::PeerStates;
 use super::choker::Transfer;
-use super::peers::connect_order::{ConnectRank, ConnectRanking, source_rank};
+use super::peers::connect_order::{
+    ConnectRank, ConnectRanking, Introduction, Locality, SeedFlag, TransportRank, source_rank,
+};
 use super::peers::holepunch::is_local;
 use super::peers::index::Indexed;
 use stats::atomic::PeerCountersAtomic;
@@ -772,22 +775,48 @@ impl Peer {
 
     /// Where the peer stands among connect candidates due together while we
     /// are `finished` or not; see [`ConnectRank`]. libtorrent
-    /// `peer_list::compare_peer` (peer_list.cpp:110-142) takes every step
+    /// `peer_list::compare_peer` (peer_list.cpp:89-120 in 2.1) takes every step
     /// but the first: a holepunch introduction connects at once there
     /// (`bt_peer_connection::on_holepunch` calls `torrent::connect_to_peer`),
-    /// not through the candidates, so here it goes before them.
+    /// not through the candidates, so here it goes before them. A peer on
+    /// I2P has no IP address, and I2P PEX carries no flags, so it is ranked
+    /// by its failures, its last close and its sources.
     pub(crate) fn connect_rank(&self, order: &ConnectRanking, finished: bool) -> ConnectRank {
-        // Only a peer at an address is a connect candidate.
-        let addr = self.addr.addr();
-        (
-            !self.holepunch,
-            self.failcount,
-            !addr.is_some_and(|addr| is_local(addr.ip())),
-            order.session_seconds(self.last_connected),
-            finished && self.maybe_upload_only,
-            Reverse(source_rank(self.sources)),
-            Reverse(addr.map_or(0, |addr| order.peer_rank(addr))),
-        )
+        let (introduction, locality, seed, transport) = match self.addr.candidate() {
+            Some(Candidate::Ip(addr)) => (
+                if self.holepunch {
+                    Introduction::Holepunch
+                } else {
+                    Introduction::None
+                },
+                if is_local(addr.ip()) {
+                    Locality::Local
+                } else {
+                    Locality::Remote
+                },
+                match (finished, self.maybe_upload_only) {
+                    (false, _) => SeedFlag::DoesNotApply,
+                    (true, true) => SeedFlag::Flagged,
+                    (true, false) => SeedFlag::Unflagged,
+                },
+                TransportRank::Priority(order.peer_rank(addr)),
+            ),
+            Some(Candidate::I2p(_) | Candidate::Rtc(_)) | None => (
+                Introduction::DoesNotApply,
+                Locality::DoesNotApply,
+                SeedFlag::DoesNotApply,
+                TransportRank::DoesNotApply,
+            ),
+        };
+        ConnectRank {
+            introduction,
+            failures: self.failcount,
+            locality,
+            last_close: order.session_seconds(self.last_connected),
+            seed,
+            source: source_rank(self.sources),
+            transport,
+        }
     }
 
     /// The connections that failed in a row.
@@ -2951,21 +2980,24 @@ impl BlockTime {
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
-
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::time::Instant;
 
+    use super::super::peers::connect_order::{ConnectOrder, OurEndpoints};
     use super::{
-        INACTIVITY_TIMEOUT, LivePeerState, NO_REQUEST_TIMEOUT, TimedOut, Trust, allowed_fast_set,
-        stats, unbounded_channel,
+        ConnectRank, INACTIVITY_TIMEOUT, Introduction, LivePeerState, Locality, NO_REQUEST_TIMEOUT,
+        Peer, PeerHandle, PeerSourceFlag, SeedFlag, TimedOut, TransportRank, Trust,
+        allowed_fast_set, stats, unbounded_channel,
     };
     use crate::{
         core::{
             hash_id::Id20,
             lengths::{ChunkInfo, Lengths},
         },
+        peer_handle::BookKey,
         stream_connect::ConnectionKind,
     };
 
@@ -3746,5 +3778,148 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    fn ranked(addr: PeerHandle, facts: impl FnOnce(&mut Peer)) -> Peer {
+        let mut peer = Peer::not_connected(addr, addr.dial_addr(), PeerSourceFlag::Tracker.into());
+        facts(&mut peer);
+        peer
+    }
+
+    fn on_i2p(index: u32) -> PeerHandle {
+        PeerHandle::I2p(BookKey::new(index, 0))
+    }
+
+    // Each key of the rank decides between two peers the keys before it
+    // leave equal, whatever the keys after it say.
+    #[test]
+    fn each_key_of_the_connect_rank_counts_before_those_after_it() {
+        let start = Instant::now();
+        let order = ConnectOrder::new(start, Arc::new(OurEndpoints::default)).now();
+        let base = ranked(
+            "203.0.113.9:6881".parse::<SocketAddr>().unwrap().into(),
+            |_| (),
+        );
+        let base = base.connect_rank(&order, true);
+        assert!(matches!(
+            base,
+            ConnectRank {
+                introduction: Introduction::None,
+                locality: Locality::Remote,
+                seed: SeedFlag::Unflagged,
+                transport: TransportRank::Priority(_),
+                ..
+            }
+        ));
+        // From the last key to the first, each step worse than the rank
+        // before it, with every later key at its best.
+        let best = ConnectRank {
+            introduction: Introduction::Holepunch,
+            failures: 0,
+            locality: Locality::Local,
+            last_close: 0,
+            seed: SeedFlag::Unflagged,
+            source: u8::MAX,
+            transport: TransportRank::Priority(u32::MAX),
+        };
+        let steps = [
+            best,
+            ConnectRank {
+                transport: TransportRank::Priority(1),
+                ..best
+            },
+            ConnectRank { source: 32, ..best },
+            ConnectRank {
+                seed: SeedFlag::Flagged,
+                ..best
+            },
+            ConnectRank {
+                last_close: 1,
+                ..best
+            },
+            ConnectRank {
+                locality: Locality::Remote,
+                ..best
+            },
+            ConnectRank {
+                failures: 1,
+                ..best
+            },
+            ConnectRank {
+                introduction: Introduction::None,
+                ..best
+            },
+        ];
+        assert!(steps.is_sorted_by(|a, b| a < b));
+    }
+
+    // A key that does not apply neither prefers a peer nor holds it back.
+    #[test]
+    fn a_key_that_does_not_apply_stands_with_the_peers_it_says_nothing_for() {
+        let plain = ConnectRank {
+            introduction: Introduction::None,
+            failures: 1,
+            locality: Locality::Remote,
+            last_close: 7,
+            seed: SeedFlag::Unflagged,
+            source: 32,
+            transport: TransportRank::Priority(0),
+        };
+        let hostless = ConnectRank {
+            introduction: Introduction::DoesNotApply,
+            locality: Locality::DoesNotApply,
+            seed: SeedFlag::DoesNotApply,
+            transport: TransportRank::DoesNotApply,
+            ..plain
+        };
+        assert_eq!(hostless, plain);
+        for ahead in [
+            ConnectRank {
+                introduction: Introduction::Holepunch,
+                ..plain
+            },
+            ConnectRank {
+                locality: Locality::Local,
+                ..plain
+            },
+            ConnectRank {
+                transport: TransportRank::Priority(1),
+                ..plain
+            },
+        ] {
+            assert!(ahead < hostless);
+        }
+        let flagged = ConnectRank {
+            seed: SeedFlag::Flagged,
+            ..plain
+        };
+        assert!(hostless < flagged);
+    }
+
+    // A peer on I2P is ranked by its failures, its last close and who named
+    // it, and by none of the keys an IP address or a PEX flag gives.
+    #[test]
+    fn a_peer_on_i2p_is_ranked_by_failures_last_close_and_source() {
+        let start = Instant::now();
+        let order = ConnectOrder::new(start, Arc::new(OurEndpoints::default)).now();
+        let rank = |peer: &Peer| peer.connect_rank(&order, true);
+        let fresh = ranked(on_i2p(0), |_| ());
+        assert!(matches!(
+            rank(&fresh),
+            ConnectRank {
+                introduction: Introduction::DoesNotApply,
+                failures: 0,
+                locality: Locality::DoesNotApply,
+                last_close: 0,
+                seed: SeedFlag::DoesNotApply,
+                source: 32,
+                transport: TransportRank::DoesNotApply,
+            }
+        ));
+        let gossiped = ranked(on_i2p(1), |p| p.sources = PeerSourceFlag::Pex.into());
+        let closed = ranked(on_i2p(2), |p| p.last_connected = Some(start));
+        let failed = ranked(on_i2p(3), |p| p.failcount = 1);
+        let order = [&fresh, &gossiped, &closed, &failed].map(rank);
+        assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
     }
 }
