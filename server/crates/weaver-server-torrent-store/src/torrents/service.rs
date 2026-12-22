@@ -627,20 +627,25 @@ pub fn delete_written(deletion: &Deletion) {
     }
     let mut folders = BTreeSet::new();
     let mut links = Links::under(&deletion.dir);
-    // The folders its unpacked files were moved into, each swept once of
-    // the hidden copies its job's moves left there (`JobMoves`).
+    // Each folder of a file of its own is swept once of the hidden copies
+    // its job left there (`JobMoves`): of a move between disks, or of a file
+    // copied before it was written. One whose files stay is swept too.
     let mut swept: HashSet<&Path> = HashSet::new();
+    let files = deletion.paths.iter().chain(&deletion.made);
+    for path in files.chain(&deletion.spared) {
+        if let (Some(owner), Some(folder)) = (deletion.owner, path.parent())
+            && !links.above(path)
+            && swept.insert(folder)
+        {
+            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
+        }
+    }
     let listed = deletion.paths.iter().map(|path| (path, false));
     let made = deletion.made.iter().map(|path| (path, true));
     for (path, made) in listed.chain(made) {
         if links.above(path) {
             tracing::warn!(file = %path.display(), "a torrent's file is under a link, and stays");
             continue;
-        }
-        if let (true, Some(owner), Some(folder)) = (made, deletion.owner, path.parent())
-            && swept.insert(folder)
-        {
-            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
         }
         let removed = match std::fs::symlink_metadata(path) {
             Ok(found) if found.is_dir() => {

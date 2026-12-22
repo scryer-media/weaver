@@ -931,6 +931,36 @@ fn deleting_a_torrents_files_takes_those_there_before_it() {
     assert_eq!(left, ["kept", "kept/notes.txt"]);
 }
 
+// A copy of a file its job began and did not end goes with the torrent's
+// files, in the folder of each of them, a file that stays too; another
+// job's copy stays.
+#[test]
+fn deleting_a_torrents_files_takes_the_copies_its_job_left() {
+    use weaver_server_disk::runtime::fs::move_copy_name;
+    let names = ["a.bin", "sub/b.bin", "stays/c.bin"];
+    let shim = shim(1024, names.iter().map(|name| file(name, 1024)).collect());
+    let torrent = noise(3072, 5);
+    for piece in 0..3 {
+        shim.complete(piece, &torrent);
+    }
+    let dir = shim.dir.path().to_path_buf();
+    shim.store.forget_now();
+    for name in names {
+        let folder = dir.join(name).parent().unwrap().to_path_buf();
+        std::fs::write(folder.join(move_copy_name(7, 0)), b"part").unwrap();
+    }
+    std::fs::write(dir.join("stays").join(move_copy_name(8, 0)), b"part").unwrap();
+    let mut written = deletion(shim.store.files(), &[], None);
+    written.owner = Some(JobId(7));
+    let stays = dir.join("stays/c.bin");
+    written.paths.retain(|path| *path != stays);
+    written.spared.push(stays);
+    delete_written(&written);
+    let mut left = walkdir(&dir);
+    left.sort();
+    assert_eq!(left, ["stays", "stays/.wvr-8-0", "stays/c.bin"]);
+}
+
 // libtorrent `storage_utils::delete_one_file`: a torrent's file is removed
 // as a file. A folder now where one of its files was is not the torrent's,
 // and stays with all it holds; what unpacking placed goes as a file, and
