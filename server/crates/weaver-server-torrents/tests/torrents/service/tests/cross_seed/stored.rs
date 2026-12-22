@@ -5,15 +5,9 @@
 // when the write that stores it is not plainly answered.
 
 use super::*;
-use crate::jobs::class::{ClassIntake, CrossSeedCame, CrossSeedMade, CrossSeedWait};
+use crate::jobs::class::{ClassIntake, CrossSeedCame, CrossSeedMade};
 use crate::jobs::working_dir::{UNFINISHED_DIR_MARK, is_unfinished_output_dir};
-use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
-use crate::post_processing::model::QueueEvent;
-use crate::post_processing::settings::PostProcessingSettingsQueries;
-use crate::settings::persistence::SettingsPersistenceQueries;
-use crate::tags::TagsQueries;
 use crate::torrents::snatches::{CrossSeedSnatches, SnatchDecision, SnatchKey, SnatchState};
-use weaver_server_torrents::torrents::service::cross_seed::CrossSeedFailure;
 
 fn candidate() -> Vec<u8> {
     let [a, b] = content();
@@ -54,50 +48,39 @@ async fn a_cross_seed_stored_under_a_lost_answer_is_added() {
     service.stop().await;
 }
 
-// Not stored, it is undone, and its item is not decided.
+// Its write refused, or its commit not answered and its row not there or not
+// to be read: it is undone, and its item is not decided.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seed_whose_write_failed_is_undone() {
     let held = Held::new().await;
     let service = &held.rig.service;
     let key = item(&held.rig.db, 1);
     let seams = &service.inner.holds.seams;
-    seams.insert_refused.store(true, Ordering::SeqCst);
-    let asker = CrossSeedAsker::feed(1).for_item(key);
-    let refused = asked_for(service, candidate(), asker).await.unwrap_err();
-    assert!(
-        matches!(refused, CrossSeedRefusal::Add(AddError::State(_))),
-        "{refused:?}"
-    );
-    assert_eq!(decided(&held.rig.db, key), None);
-    held.assert_nothing_added().await;
+    for failing in [
+        &[&seams.insert_refused][..],
+        &[&seams.insert_ack_lost, &seams.insert_undone],
+        &[
+            &seams.insert_ack_lost,
+            &seams.insert_undone,
+            &seams.insert_unread,
+        ],
+    ] {
+        for seam in failing {
+            seam.store(true, Ordering::SeqCst);
+        }
+        let asker = CrossSeedAsker::feed(1).for_item(key);
+        let refused = asked_for(service, candidate(), asker).await.unwrap_err();
+        assert!(
+            matches!(refused, CrossSeedRefusal::Add(AddError::State(_))),
+            "{refused:?}"
+        );
+        for seam in failing {
+            assert!(!seam.load(Ordering::SeqCst));
+        }
+        assert_eq!(decided(&held.rig.db, key), None);
+        held.assert_nothing_added().await;
+    }
     service.stop().await;
-}
-
-// Not known to be stored or not, nothing of it is taken away: it may be
-// there, and is after the next start.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_that_may_be_stored_keeps_its_files() {
-    let held = Held::new().await;
-    let service = &held.rig.service;
-    let seams = &service.inner.holds.seams;
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    seams.insert_unread.store(true, Ordering::SeqCst);
-    let refused = service.cross_seed(candidate(), Mode::default()).await;
-    let refused = refused.unwrap_err();
-    assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
-    assert_eq!(refused.wait(), Some(CrossSeedWait::Store));
-    let dir = held.place().join("no-tracker").join("Other");
-    assert_placed(&dir);
-    assert!(is_unfinished_output_dir(&dir).unwrap());
-    service.stop().await;
-
-    let rig = &held.rig;
-    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
-    reopen(&again).await;
-    let stored = rig.db.list_torrents().unwrap();
-    let added = stored.iter().find(|one| one.job_id != held.source).unwrap();
-    assert!(again.torrent(added.job_id).await.is_some());
-    again.stop().await;
 }
 
 // The torrent and what it decides of its item are one write. Asked for by it
@@ -132,369 +115,6 @@ async fn a_cross_seed_decides_its_item_as_it_is_stored() {
         let asked = intake.cross_seed(candidate(), asker.for_item(key), Reached::default());
         assert_eq!(asked.await.unwrap().came, expected);
     }
-    service.stop().await;
-}
-
-// Not there though its commit was never answered, it never will be: it is
-// undone, and is added when it is asked for again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_whose_commit_was_lost_is_undone() {
-    let held = Held::new().await;
-    let service = &held.rig.service;
-    let seams = &service.inner.holds.seams;
-    seams.insert_undone.store(true, Ordering::SeqCst);
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    let refused = held.refused(candidate(), HARD_LINKS).await;
-    assert!(
-        matches!(refused, CrossSeedRefusal::Add(AddError::State(_))),
-        "{refused:?}"
-    );
-    held.assert_nothing_added().await;
-
-    let dir = held.place().join("no-tracker").join("Other");
-    let added = service.cross_seed(candidate(), Mode::default());
-    let added = added.await.unwrap();
-    let view = service.torrent(added.job_id).await.unwrap();
-    assert_eq!(view.storage_dir.map(PathBuf::from), Some(dir.clone()));
-    assert_placed(&dir);
-    assert!(!is_unfinished_output_dir(&dir).unwrap());
-    service.stop().await;
-}
-
-// Stored by an add that could not tell, it is brought to join the others as
-// soon as it is found: asked for again it is here already, and is shown, and
-// its item has the torrent made for it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_found_stored_is_shown_without_a_restart() {
-    let held = Held::new().await;
-    let (service, db) = (&held.rig.service, &held.rig.db);
-    let key = item(db, 1);
-    let asker = CrossSeedAsker::feed(1).for_item(key);
-    let seams = &service.inner.holds.seams;
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    seams.insert_unread.store(true, Ordering::SeqCst);
-    let refused = asked_for(service, candidate(), asker).await.unwrap_err();
-    assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
-    let queue = queue();
-    let mut changes = queue.state().subscribe_job_changes();
-    service.publish_to(queue);
-
-    let CrossSeedRefusal::AlreadyHeld(job_id) = held.refused(candidate(), HARD_LINKS).await else {
-        panic!("it was stored");
-    };
-    assert_ne!(job_id, held.source);
-    assert!(service.torrent(job_id).await.is_some());
-    let view = seeding_view(service, &mut changes, job_id).await;
-    let dir = PathBuf::from(view.storage_dir.unwrap());
-    assert_placed(&dir);
-    assert!(!dir.join(UNFINISHED_DIR_MARK).exists());
-    let class = service.class();
-    let intake: &dyn ClassIntake = class.intake().unwrap();
-    let asked = intake.cross_seed(candidate(), asker, Reached::default());
-    let made = CrossSeedMade {
-        job_id,
-        decision: SnatchDecision::Added,
-    };
-    assert_eq!(asked.await.unwrap().came, CrossSeedCame::Made(made));
-    service.stop().await;
-}
-
-// What became of every add is known: there is none to look for.
-fn settled(service: &TorrentService) -> bool {
-    service.settled_unsure().is_none()
-}
-
-// Nobody asks for it again: the tick finds it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_stored_unknown_to_its_add_is_brought_by_a_tick() {
-    let held = Held::new().await;
-    let (service, db) = (&held.rig.service, &held.rig.db);
-    assert!(settled(service));
-    let key = item(db, 1);
-    let asker = CrossSeedAsker::feed(1).for_item(key);
-    let seams = &service.inner.holds.seams;
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    seams.insert_unread.store(true, Ordering::SeqCst);
-    let refused = asked_for(service, candidate(), asker).await.unwrap_err();
-    assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
-    let (job_id, _) = db.snatch_made(key).unwrap().unwrap();
-    assert!(service.torrent(job_id).await.is_none());
-
-    // Not read, it is as it was.
-    seams.insert_unread.store(true, Ordering::SeqCst);
-    service.settled_unsure().unwrap().await;
-    assert!(!seams.insert_unread.load(Ordering::SeqCst));
-    assert!(service.torrent(job_id).await.is_none());
-    assert!(!settled(service));
-
-    let queue = queue();
-    let mut changes = queue.state().subscribe_job_changes();
-    service.publish_to(queue);
-    service.tick().await;
-    while service.torrent(job_id).await.is_none() {
-        changes.changed().await.unwrap();
-    }
-    let view = seeding_view(service, &mut changes, job_id).await;
-    let dir = PathBuf::from(view.storage_dir.unwrap());
-    assert_placed(&dir);
-    assert!(!dir.join(UNFINISHED_DIR_MARK).exists());
-    assert!(settled(service));
-    service.stop().await;
-}
-
-// Never stored, what was placed for it is taken away once that is read.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_never_stored_unknown_to_its_add_is_undone_by_a_look() {
-    let held = Held::new().await;
-    let service = &held.rig.service;
-    let seams = &service.inner.holds.seams;
-    let dir = held.place().join("no-tracker").join("Other");
-    let unsure = async || {
-        seams.insert_undone.store(true, Ordering::SeqCst);
-        seams.insert_ack_lost.store(true, Ordering::SeqCst);
-        seams.insert_unread.store(true, Ordering::SeqCst);
-        let refused = held.refused(candidate(), HARD_LINKS).await;
-        assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
-        assert_placed(&dir);
-        assert!(!settled(service));
-    };
-    unsure().await;
-    let look = service.settled_unsure().unwrap();
-    // One look at a time.
-    assert!(service.settled_unsure().is_none());
-    look.await;
-    assert!(!dir.exists());
-    assert!(settled(service));
-    held.assert_held_whole();
-
-    // Placed there since by another, it is that one's.
-    unsure().await;
-    let added = service.cross_seed(candidate(), Mode::default()).await;
-    let added = added.unwrap();
-    service.settled_unsure().unwrap().await;
-    assert!(settled(service));
-    assert_placed(&dir);
-    let view = service.torrent(added.job_id).await.unwrap();
-    assert_eq!(view.storage_dir.map(PathBuf::from), Some(dir));
-    service.stop().await;
-}
-
-// An ordinary torrent, the same: what was made for it goes only when it is
-// known not to be stored, and found stored it is shown.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_torrents_folder_goes_only_when_it_is_known_not_to_be_stored() {
-    let rig = rig(set_clock());
-    let service = &rig.service;
-    service.open().await.unwrap();
-    let seams = &service.inner.holds.seams;
-    let folder = |job_id: JobId| {
-        // The folder that has the job's marker, wherever it was made.
-        let mut folders = vec![rig.dir.path().to_path_buf()];
-        while let Some(dir) = folders.pop() {
-            if crate::jobs::working_dir::output_dir_owner(&dir)
-                == Some(crate::jobs::working_dir::OutputDirOwner::Job(job_id))
-            {
-                return Some(dir);
-            }
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let entry = entry.unwrap();
-                if entry.file_type().unwrap().is_dir() {
-                    folders.push(entry.path());
-                }
-            }
-        }
-        None
-    };
-    let [a, _] = content();
-    let one = metainfo("one", &[("one.bin", &a), ("two.bin", &a)], PIECE, false);
-    let add = || service.add(request(AddSource::Metainfo(one.clone())));
-
-    seams.insert_refused.store(true, Ordering::SeqCst);
-    assert!(matches!(add().await, Err(AddError::State(_))));
-    let last = rig.db.reserve_next_job_id().unwrap().0;
-    assert_eq!(folder(JobId(last - 1)), None);
-
-    // Its commit was never answered, and it is not there.
-    seams.insert_undone.store(true, Ordering::SeqCst);
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    assert!(matches!(add().await, Err(AddError::State(_))));
-    assert_eq!(folder(JobId(last + 1)), None);
-
-    // It is there, and could not be read.
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    seams.insert_unread.store(true, Ordering::SeqCst);
-    assert!(matches!(add().await, Err(AddError::State(_))));
-    let stored = JobId(last + 2);
-    assert!(folder(stored).is_some());
-    assert!(service.torrent(stored).await.is_none());
-    assert!(matches!(add().await, Err(AddError::Duplicate(found)) if found == stored));
-    assert!(service.torrent(stored).await.is_some());
-    assert!(settled(service));
-
-    // What was made for a magnet goes by the same rule.
-    let mut settings = service.settings();
-    settings.torrent.incomplete_dir = Some(rig.dir.path().join("incomplete"));
-    service.set_settings(settings).await;
-    let magnet = format!(
-        "magnet:?xt=urn:btih:{}&tr=http://127.0.0.1:9/announce",
-        "ab".repeat(20)
-    );
-    let mut last = stored;
-    for (read, stays) in [(true, false), (false, true)] {
-        seams.insert_undone.store(true, Ordering::SeqCst);
-        seams.insert_unread.store(!read, Ordering::SeqCst);
-        seams.insert_ack_lost.store(true, Ordering::SeqCst);
-        let added = service.add(request(AddSource::Magnet(magnet.clone())));
-        assert!(matches!(added.await, Err(AddError::State(_))));
-        last = JobId(rig.db.reserve_next_job_id().unwrap().0 - 1);
-        assert_eq!(folder(last).is_some(), stays);
-        assert_eq!(settled(service), !stays);
-    }
-    service.settled_unsure().unwrap().await;
-    assert!(settled(service));
-    assert_eq!(folder(last), None);
-    service.stop().await;
-}
-
-// How many jobs the queue said were created, each of `of`.
-fn creations(
-    events: &mut tokio::sync::broadcast::Receiver<weaver_server_base::events::model::PipelineEvent>,
-    of: &[JobId],
-) -> usize {
-    use weaver_server_base::events::model::PipelineEvent;
-    let mut created = 0;
-    while let Ok(event) = events.try_recv() {
-        if let PipelineEvent::JobCreated { job_id, .. } = event {
-            assert!(of.contains(&job_id));
-            created += 1;
-        }
-    }
-    created
-}
-
-// Found stored, each is as its add would have left it: with its tags, and
-// without the files left out, said to be added, once, however many a look
-// finds.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn torrents_found_stored_are_as_their_adds_would_have_left_them() {
-    let rig = rig(set_clock());
-    let service = &rig.service;
-    rig.db.enable_queue_scripts_for_test(rig.dir.path());
-    service.open().await.unwrap();
-    rig.db
-        .save_post_processing_settings(&PostProcessingSettings {
-            execution_enabled: true,
-            unacceptable_extensions: vec!["nfo".into()],
-            ..PostProcessingSettings::default()
-        })
-        .unwrap();
-    let queue = queue();
-    service.publish_to(queue.clone());
-    let seams = &service.inner.holds.seams;
-    let next = || JobId(rig.db.reserve_next_job_id().unwrap().0 + 1);
-    let unsure = async |stored: bool, source| {
-        let job_id = next();
-        seams.insert_undone.store(!stored, Ordering::SeqCst);
-        seams.insert_ack_lost.store(true, Ordering::SeqCst);
-        seams.insert_unread.store(true, Ordering::SeqCst);
-        let request = AddRequest {
-            tags: vec!["kept".to_owned()],
-            ..request(source)
-        };
-        assert!(matches!(
-            service.add(request).await,
-            Err(AddError::State(_))
-        ));
-        assert!(rig.db.job_tags(job_id).unwrap().is_empty());
-        job_id
-    };
-    let files: [(&str, &[u8]); 2] = [("a.bin", &[1; 128]), ("b.nfo", &[2; 64])];
-    let of = |name: &str| AddSource::Metainfo(metainfo(name, &files, 64, false));
-    let magnet = format!(
-        "magnet:?xt=urn:btih:{}&tr=http://127.0.0.1:9/announce",
-        "ab".repeat(20)
-    );
-    let found = [
-        unsure(true, of("one")).await,
-        unsure(true, of("two")).await,
-        unsure(true, of("three")).await,
-        unsure(true, AddSource::Magnet(magnet)).await,
-    ];
-    let never = [
-        unsure(false, of("four")).await,
-        unsure(false, of("five")).await,
-    ];
-    let added = |job_id: JobId| {
-        let events = rig.db.queued_script_events(QueueEvent::TorrentAdded);
-        events
-            .iter()
-            .filter(|event| event.job_id == Some(job_id.0))
-            .count()
-    };
-    let counted = || service.inner.counters.count(TorrentEvent::Added);
-    assert_eq!(counted(), 0);
-
-    let mut events = queue.subscribe_events();
-    service.settled_unsure().unwrap().await;
-    assert!(settled(service));
-    assert_eq!(creations(&mut events, &found), found.len());
-
-    rig.db.admitted_so_far().await;
-    assert_eq!(counted(), found.len() as u64);
-    for job_id in found {
-        assert_eq!(added(job_id), 1);
-        assert_eq!(rig.db.job_tags(job_id).unwrap(), ["kept"]);
-        assert_eq!(service.torrent(job_id).await.unwrap().tags, ["kept"]);
-        assert!(queue.get_job(job_id).is_ok());
-    }
-    for job_id in &found[..3] {
-        let levels = [FilePriority::Normal, FilePriority::Ignored];
-        assert_eq!(rig.db.torrent_file_priorities(*job_id).unwrap(), levels);
-        assert_eq!(service.torrent(*job_id).await.unwrap().wanted_bytes, 128);
-    }
-    for job_id in never {
-        assert_eq!(added(job_id), 0);
-        assert!(service.torrent(job_id).await.is_none());
-        assert!(rig.db.job_tags(job_id).unwrap().is_empty());
-    }
-
-    // Asked for again, or looked for, none is said to be added again.
-    let again = service.add(request(of("one"))).await;
-    assert!(matches!(again, Err(AddError::Duplicate(job_id)) if job_id == found[0]));
-    service.tick().await;
-    rig.db.admitted_so_far().await;
-    assert_eq!((added(found[0]), counted()), (1, found.len() as u64));
-    service.stop().await;
-}
-
-// A cross-seed, the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_found_stored_is_said_to_be_added_once() {
-    let held = Held::new().await;
-    let (service, db) = (&held.rig.service, &held.rig.db);
-    db.enable_queue_scripts_for_test(held.rig.dir.path());
-    let seams = &service.inner.holds.seams;
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    seams.insert_unread.store(true, Ordering::SeqCst);
-    let refused = held.refused(candidate(), HARD_LINKS).await;
-    assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
-    let counted = service.inner.counters.count(TorrentEvent::Added);
-    let queue = queue();
-    let mut events = queue.subscribe_events();
-    service.publish_to(queue);
-    let CrossSeedRefusal::AlreadyHeld(job_id) = held.refused(candidate(), HARD_LINKS).await else {
-        panic!("it was stored");
-    };
-    held.refused(candidate(), HARD_LINKS).await;
-    db.admitted_so_far().await;
-    let added = db.queued_script_events(QueueEvent::TorrentAdded);
-    assert_eq!(added.len(), 1);
-    assert_eq!(added[0].job_id, Some(job_id.0));
-    assert_eq!(
-        service.inner.counters.count(TorrentEvent::Added),
-        counted + 1
-    );
-    assert_eq!(creations(&mut events, &[job_id]), 1);
     service.stop().await;
 }
 

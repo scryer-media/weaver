@@ -27,12 +27,11 @@ use weaver_torrent::storage::FilesShut;
 
 use super::cross_place::{self, Owners};
 use super::file_index::{IndexedFile, TorrentFileIndexQueries};
-use super::file_paths::read_settled;
 use super::files::Files;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, binds, count, metainfo_among};
 use super::service::LiveHeld;
-use super::shared::{Doubt, shared_among};
+use super::shared::{Doubt, shared_paths};
 use super::writes::TorrentDisk;
 
 // The most one read takes: a run of blocks on a solid-state volume, and a
@@ -239,23 +238,22 @@ impl<T: TorrentDatabase> StoredTorrents<'_, T> {
 
 // Whether a torrent, a job in the queue or one in history is `owner`, and
 // whether a torrent here has files under `dir`, one being removed too: by
-// its key, and by the index of what each holds. That it is none is final:
-// no add of it is still to be answered.
+// its key, and by the index of what each holds.
 impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
     fn known(&self, owner: Option<JobId>, dir: &Path) -> Result<bool, StateError> {
         if let Some(owner) = owner {
             let id = SqlArg::I64(stored(owner.0)?);
             let datastore = self.0.borrow().datastore();
             let stored = self.0.borrow().run_sql_blocking_read(async move {
-                read_settled(
-                    &datastore,
+                SqlRuntime::fetch_optional(
+                    datastore.read_exec(),
                     "SELECT 1 AS found WHERE EXISTS (SELECT 1 FROM torrents WHERE job_id = {}) \
                         OR EXISTS (SELECT 1 FROM active_jobs WHERE job_id = {}) \
                         OR EXISTS (SELECT 1 FROM job_history WHERE job_id = {})",
                     &[id.clone(), id.clone(), id],
                 )
                 .await
-                .map(|rows| !rows.is_empty())
+                .map(|row| row.is_some())
             })?;
             if stored {
                 return Ok(true);
@@ -264,19 +262,8 @@ impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
         LiveHeld::any_under(self.0, dir)
     }
 
-    fn held(&self, dirs: &[&Path]) -> Result<Vec<bool>, StateError> {
-        LiveHeld::any_under_each(self.0, dirs)
-    }
-
-    fn listed(&self, under: &[(&Path, &[PathBuf])]) -> Result<Vec<bool>, Doubt> {
-        let shared = shared_among(self.0, None, under)?;
-        let mut from = 0;
-        let any = |(_, files): &(&Path, &[PathBuf])| {
-            let of = from..from + files.len();
-            from = of.end;
-            of.into_iter().any(|at| shared.holds(at))
-        };
-        Ok(under.iter().map(any).collect())
+    fn listed(&self, owner: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt> {
+        shared_paths(self.0, owner, dir, files).map(|shared| !shared.is_empty())
     }
 }
 

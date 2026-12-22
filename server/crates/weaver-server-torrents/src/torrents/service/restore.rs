@@ -9,9 +9,8 @@ use super::settings::TorrentSettings;
 use super::tick::Leveling;
 use super::{
     Asked, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, TorrentService, certificate_of,
-    fetch_levels, files_dir, files_dir_of, give_back, held_by, identity_of, ignored_of,
-    in_table_order, locked, placed, queued, ratelimits_of, ssl_identity, state_error,
-    tracker_tiers,
+    fetch_levels, files_dir, files_dir_of, held_by, identity_of, ignored_of, in_table_order,
+    locked, placed, queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
 };
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -49,104 +48,19 @@ use crate::torrents::{
     FilePriority, KeptIntent, TorrentCounters, TorrentIntent, TorrentRecord, TrackerEntry,
 };
 use bytes::Bytes;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
-use weaver_server_torrent_store::torrents::cross_place::{Refusal, ToPlace};
-use weaver_server_torrent_store::torrents::cross_seed::StoredTorrents;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, BF, Checkpoint, Identity, ManagedTorrent,
     ResumePeers, Session, TorrentTotals,
 };
-
-// A torrent whose add ended without its being known whether it is stored.
-pub(super) struct Unsure {
-    left: Left,
-    asks: Asks,
-    // Held by the one that settles it.
-    turn: Arc<tokio::sync::Mutex<()>>,
-    // Whether it was said that it is stored and could not be read.
-    told: std::sync::atomic::AtomicBool,
-}
-
-// What was made for one, its own if it is stored and nobody's if it is not.
-pub(super) enum Left {
-    // Folders claimed for its job.
-    Folders(Vec<String>),
-    // The folder its files were placed in.
-    Placed(Arc<ToPlace>),
-}
-
-// What an add asks of its torrent that is written once its row is there.
-#[derive(Default)]
-pub(super) struct Asks {
-    pub(super) tags: Vec<String>,
-    // The files of its metainfo's listing that admission leaves out, by
-    // their index among the manifest's paths.
-    pub(super) left_out: Option<(Arc<PieceLayout>, Vec<usize>)>,
-}
-
-// The torrents whose add ended so, by job.
-#[derive(Default)]
-pub(super) struct UnsureAdds {
-    adds: BTreeMap<JobId, Arc<Unsure>>,
-    // Whether it was said that no more are kept.
-    full: bool,
-}
-
-// The most of them kept. Past it one is left as a stop would leave it: a row
-// it has is read at the next start, and its folder keeps its mark.
-const MOST_UNSURE: usize = 4096;
-
-impl UnsureAdds {
-    fn keep(&mut self, job_id: JobId, left: Left, asks: Asks) {
-        if self.adds.len() >= MOST_UNSURE {
-            if !std::mem::replace(&mut self.full, true) {
-                tracing::warn!(
-                    job_id = job_id.0,
-                    most = MOST_UNSURE,
-                    "too many torrents are not known to be stored: this one, and any more, is looked for at the next start"
-                );
-            }
-            return;
-        }
-        self.full = false;
-        let unsure = Unsure {
-            left,
-            asks,
-            turn: Arc::default(),
-            told: std::sync::atomic::AtomicBool::new(false),
-        };
-        self.adds.insert(job_id, Arc::new(unsure));
-    }
-}
-
-// One of them, while it is settled.
-struct Settling {
-    job_id: JobId,
-    unsure: Arc<Unsure>,
-    _turn: tokio::sync::OwnedMutexGuard<()>,
-}
-
-// Says once of each of `these`, not once for each try, that it is stored and
-// did not read: the next look reads it again.
-fn unread(these: &[Settling], error: &str) {
-    for one in these {
-        if !one.unsure.told.swap(true, Ordering::Relaxed) {
-            tracing::warn!(job_id = one.job_id.0, %error, "a torrent stored by an add that did not know it could not be read; it is read again");
-        }
-    }
-}
-
-// How many folders of cross-seeds never stored are taken away at once: each
-// is kept from other placements meanwhile.
-const TAKEN_BACK_AT_ONCE: usize = 64;
 
 // The one place a torrent's archive passwords are chosen: the passwords of
 // the rule it is under, then the global list, a value already in the list
@@ -789,18 +703,29 @@ impl TorrentService {
                 Vec::new()
             });
         if !left_out.is_empty() {
-            stored = match self
-                .leave_out(job_id, &parsed.layout, stored, left_out)
+            let left_out: HashSet<usize> = left_out.iter().copied().collect();
+            stored.resize(parsed.layout.file_count(), FilePriority::Normal);
+            let listed = parsed
+                .layout
+                .files()
+                .enumerate()
+                .filter(|(_, file)| !file.padding)
+                .map(|(index, _)| index);
+            for (path, index) in listed.enumerate() {
+                if left_out.contains(&path) {
+                    stored[index] = FilePriority::Ignored;
+                }
+            }
+            let levels = stored.clone();
+            if let Err(error) = self
+                .db(move |db| db.set_torrent_file_priorities(job_id, &levels))
                 .await
             {
-                Ok(levels) => levels,
-                Err(error) => {
-                    return MetainfoMade {
-                        described: None,
-                        store: Err(state_error(error)),
-                    };
-                }
-            };
+                return MetainfoMade {
+                    described: None,
+                    store: Err(state_error(error)),
+                };
+            }
         }
         let described = self.described(record, rule_id, parsed, stored);
         if let Some(unpack) = described.fixed
@@ -831,35 +756,6 @@ impl TorrentService {
             described: Some(described),
             store,
         }
-    }
-
-    // The levels of the files of `layout`, `levels` but for the files
-    // `left_out`, by their index among the manifest's paths, which are not
-    // downloaded: written to the row of `job_id`.
-    async fn leave_out(
-        &self,
-        job_id: JobId,
-        layout: &PieceLayout,
-        mut levels: Vec<FilePriority>,
-        left_out: &[usize],
-    ) -> Result<Vec<FilePriority>, crate::StateError> {
-        let left_out: HashSet<usize> = left_out.iter().copied().collect();
-        levels.resize(layout.file_count(), FilePriority::Normal);
-        let listed = layout
-            .files()
-            .enumerate()
-            .filter(|(_, file)| !file.padding)
-            .map(|(index, _)| index);
-        for (path, index) in listed.enumerate() {
-            if left_out.contains(&path) {
-                levels[index] = FilePriority::Ignored;
-            }
-        }
-        self.db(move |db| {
-            db.set_torrent_file_priorities(job_id, &levels)
-                .map(|_| levels)
-        })
-        .await
     }
 
     // The torrent of `give_metainfo` given what `metainfo_made` made of
@@ -2322,11 +2218,7 @@ impl TorrentService {
     // asks: one read at a time, from the page that failed. The tick's
     // period is its only timer, and a read that fails again writes
     // nothing and says nothing new.
-    //
-    // The adds that ended without knowing what became of them are settled by
-    // the same tick.
     pub(super) fn resume_load(&self) {
-        self.settle_unsure();
         if let Some(resumed) = self.resumed_load() {
             self.keep(tokio::spawn(resumed));
         }
@@ -2571,252 +2463,6 @@ impl TorrentService {
                 wanted.push((job_id, bytes));
             }
         }
-    }
-
-    // `job_id` as the add of it leaves it that could not tell whether it is
-    // stored.
-    pub(super) fn unsure(&self, job_id: JobId, left: Left, asks: Asks) {
-        locked(&self.inner.unsure).keep(job_id, left, asks);
-    }
-
-    // Those of `job_ids` not known to be stored, by job id, each this one's
-    // to settle until it is dropped: one another settles is waited for, and
-    // is among them only if that one left it.
-    async fn take_unsure(&self, job_ids: &[JobId]) -> Vec<Settling> {
-        let asked: Vec<(JobId, Arc<Unsure>)> = {
-            let unsure = locked(&self.inner.unsure);
-            let of = |job_id: &JobId| Some((*job_id, Arc::clone(unsure.adds.get(job_id)?)));
-            job_ids.iter().filter_map(of).collect()
-        };
-        let mut settling = Vec::with_capacity(asked.len());
-        for (job_id, unsure) in asked {
-            let turn = Arc::clone(&unsure.turn).lock_owned().await;
-            settling.push(Settling {
-                job_id,
-                unsure,
-                _turn: turn,
-            });
-        }
-        let left = locked(&self.inner.unsure);
-        settling.retain(|one| left.adds.contains_key(&one.job_id));
-        settling
-    }
-
-    // What became of `settled` is known.
-    fn drop_unsure(&self, settled: impl IntoIterator<Item = JobId>) {
-        let mut unsure = locked(&self.inner.unsure);
-        for job_id in settled {
-            unsure.adds.remove(&job_id);
-        }
-    }
-
-    // Looks for the torrents not known to be stored, off the tick that asks.
-    fn settle_unsure(&self) {
-        if let Some(settled) = self.settled_unsure() {
-            self.keep(tokio::spawn(settled));
-        }
-    }
-
-    // The look `settle_unsure` begins, when there is one to begin: one at a
-    // time, of one read. Those found are brought, and what was made for those
-    // that are not stored, and so never will be, is taken away. A look that
-    // could not read leaves them all to the next, and says nothing.
-    pub fn settled_unsure(&self) -> Option<impl Future<Output = ()> + Send + 'static> {
-        let asked: Vec<JobId> = locked(&self.inner.unsure).adds.keys().copied().collect();
-        if asked.is_empty() || self.inner.looking.swap(true, Ordering::AcqRel) {
-            return None;
-        }
-        let service = DropGuard::new(self.clone(), |service| {
-            service.inner.looking.store(false, Ordering::Release);
-        });
-        Some(async move {
-            #[cfg(any(test, feature = "test-support"))]
-            let seams = Arc::clone(&service.inner.holds.seams);
-            let ids = asked.clone();
-            let stored = service
-                .db(move |db| {
-                    #[cfg(any(test, feature = "test-support"))]
-                    seams.insert_read()?;
-                    db.torrent_job_ids_settled(&ids)
-                })
-                .await;
-            let Ok(stored) = stored else {
-                return;
-            };
-            let (found, never): (Vec<JobId>, Vec<JobId>) = asked
-                .into_iter()
-                .partition(|job_id| stored.contains(job_id));
-            service.bring_unsure(found).await;
-            service.never_stored(&never).await;
-        })
-    }
-
-    // Takes away what was made for `job_ids`, whose adds could not tell, now
-    // that they are known not to be stored.
-    async fn never_stored(&self, job_ids: &[JobId]) {
-        let settling = self.take_unsure(job_ids).await;
-        let mut gone = Vec::with_capacity(settling.len());
-        let mut placed = Vec::new();
-        for Settling { job_id, unsure, .. } in &settling {
-            match &unsure.left {
-                Left::Folders(folders) => {
-                    for folder in folders {
-                        give_back(folder, *job_id).await;
-                    }
-                    gone.push(*job_id);
-                }
-                Left::Placed(to_place) => placed.push((*job_id, Arc::clone(to_place))),
-            }
-        }
-        for placed in placed.chunks(TAKEN_BACK_AT_ONCE) {
-            let (job_ids, these): (Vec<JobId>, Vec<Arc<ToPlace>>) = placed.iter().cloned().unzip();
-            let taken = self
-                .db(move |db| Ok(ToPlace::take_back(&these, &StoredTorrents(db))))
-                .await;
-            // The next look asks again.
-            let Ok(taken) = taken else {
-                break;
-            };
-            for (job_id, taken) in job_ids.into_iter().zip(taken) {
-                match taken {
-                    Ok(()) => {}
-                    // The next look asks again.
-                    Err(Refusal::BeingPlaced | Refusal::OwnerUnread) => continue,
-                    // The next placement there finds it as this one did.
-                    Err(
-                        refusal @ (Refusal::DestinationExists
-                        | Refusal::Folder(_)
-                        | Refusal::NoLink
-                        | Refusal::SharedPiece { .. }
-                        | Refusal::SourceClosed
-                        | Refusal::SourceMissing { .. }
-                        | Refusal::SourceOutside { .. }
-                        | Refusal::SourceChanged { .. }
-                        | Refusal::Path { .. }
-                        | Refusal::PathTaken { .. }
-                        | Refusal::File { .. }),
-                    ) => {
-                        tracing::warn!(job_id = job_id.0, %refusal, "the folder of a cross-seed that was not added stays");
-                    }
-                }
-                gone.push(job_id);
-            }
-        }
-        for job_id in &gone {
-            tracing::info!(
-                job_id = job_id.0,
-                "a torrent whose add did not know it is not stored"
-            );
-        }
-        self.drop_unsure(gone);
-    }
-
-    // The torrents `job_ids`, stored by adds that ended without knowing it,
-    // now that they were found: each given what its add asked of it and
-    // brought to join the live ones as a start brings it, then said to be
-    // added as its add would have. Nothing is done for any other: one its
-    // add is still about to hand in is not brought by another. Their jobs
-    // come back in the pass a tick makes for those a start brought.
-    //
-    // Named, as `ensure` is: what a torrent brought goes on to do adds
-    // torrents in turn.
-    pub(super) fn bring_unsure(
-        &self,
-        job_ids: Vec<JobId>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        let none = {
-            let unsure = locked(&self.inner.unsure);
-            !job_ids
-                .iter()
-                .any(|job_id| unsure.adds.contains_key(job_id))
-        };
-        if none {
-            return Box::pin(std::future::ready(()));
-        }
-        Box::pin(async move {
-            let mut settling = self.take_unsure(&job_ids).await;
-            if settling.is_empty() {
-                return;
-            }
-            let found: Vec<JobId> = settling.iter().map(|one| one.job_id).collect();
-            let mut sized = match self.db(move |db| db.torrent_sizes_of(&found)).await {
-                Ok(sized) => sized,
-                Err(error) => return unread(&settling, &state_error(error)),
-            };
-            // One not among them is going, or gone: its removal takes what
-            // is its own.
-            let there: BTreeSet<JobId> = sized.iter().map(|(job_id, _)| *job_id).collect();
-            let gone = settling.extract_if(.., |one| !there.contains(&one.job_id));
-            self.drop_unsure(gone.map(|one| one.job_id));
-            // One of whom that is not written stays for the next look, and
-            // keeps no other from being brought.
-            for one in std::mem::take(&mut settling) {
-                let Asks { tags, left_out } = &one.unsure.asks;
-                self.tag_added(one.job_id, tags).await;
-                if let Some((layout, left_out)) = left_out
-                    && let Err(error) = self
-                        .leave_out(one.job_id, layout, Vec::new(), left_out)
-                        .await
-                {
-                    sized.retain(|(job_id, _)| *job_id != one.job_id);
-                    unread(&[one], &state_error(error));
-                    continue;
-                }
-                settling.push(one);
-            }
-            let brought = self.bring(sized).await;
-            let mut here = Vec::with_capacity(settling.len());
-            let not_here: Vec<Settling> = {
-                let live = self.inner.live.lock().await;
-                settling
-                    .extract_if(.., |one| match live.get(&one.job_id) {
-                        Some(torrent) => {
-                            self.say_added(torrent);
-                            here.push((one.job_id, torrent.record.storage_dir.clone()));
-                            false
-                        }
-                        None => true,
-                    })
-                    .collect()
-            };
-            match brought {
-                // Gone since, as one that failed is.
-                Ok(()) => self.drop_unsure(not_here.iter().map(|one| one.job_id)),
-                Err(error) => unread(&not_here, &error),
-            }
-            if here.is_empty() {
-                return;
-            }
-            self.drop_unsure(here.iter().map(|(job_id, _)| *job_id));
-            let here = tokio::task::spawn_blocking(move || {
-                for (job_id, dir) in &here {
-                    if let Some(dir) = dir
-                        && let Err(error) =
-                            crate::jobs::working_dir::finish_output_dir(Path::new(dir), *job_id)
-                    {
-                        tracing::warn!(job_id = job_id.0, dir, %error, "a stored torrent's folder still has the mark of an unfinished one");
-                    }
-                    tracing::info!(
-                        job_id = job_id.0,
-                        "a torrent stored by an add that did not know it is here"
-                    );
-                }
-                here
-            })
-            .await
-            .unwrap_or_default();
-            self.apply_queue().await;
-            self.start_restores();
-            self.publish().await;
-            if let Some(queue) = self.queue() {
-                for job in here
-                    .iter()
-                    .filter_map(|(job_id, _)| queue.get_job(*job_id).ok())
-                {
-                    queue.created_owned_job(&job);
-                }
-            }
-        })
     }
 
     // Of `wanted`, the torrents no asker is reading are left in it and
@@ -3526,34 +3172,4 @@ impl Described {
 pub(super) struct MetainfoMade {
     described: Option<Described>,
     store: Result<Option<(TorrentStore, bool, bool)>, String>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // No more are kept than are ever looked at, and it is said once, until
-    // one is kept again.
-    #[test]
-    fn no_more_unsure_adds_are_kept_than_the_most() {
-        let mut unsure = UnsureAdds::default();
-        let most = MOST_UNSURE as u64;
-        let keep = |unsure: &mut UnsureAdds, job| {
-            unsure.keep(JobId(job), Left::Folders(Vec::new()), Asks::default());
-        };
-        for job in 1..=most {
-            keep(&mut unsure, job);
-        }
-        assert!(!unsure.full);
-        for job in [most + 1, most + 2] {
-            keep(&mut unsure, job);
-            assert!(unsure.full);
-            assert_eq!(unsure.adds.len(), MOST_UNSURE);
-            assert!(!unsure.adds.contains_key(&JobId(job)));
-        }
-        unsure.adds.remove(&JobId(1));
-        keep(&mut unsure, most + 3);
-        assert!(!unsure.full);
-        assert!(unsure.adds.contains_key(&JobId(most + 3)));
-    }
 }

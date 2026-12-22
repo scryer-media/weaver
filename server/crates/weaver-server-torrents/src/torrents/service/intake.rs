@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::live::Live;
-use super::restore::{Asks, Left};
 use super::retire::{held_at, held_tops};
 use super::settings::TorrentSettings;
 use super::{
@@ -301,35 +300,13 @@ pub(super) struct Begins {
     pub(super) renamed: Renamed,
 }
 
-// What an add does when the write of its torrent is answered with an error,
-// which may be of the answer alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OnError {
-    // Read whether it is there, once its write has ended.
-    ReadSettled,
-    // Nothing: that read may wait, and the caller holds what others need.
-    // The tick's look says what became of it.
-    LeaveUnsure,
-}
-
-// Why a torrent is not known to be in the database.
+// Why a torrent was not written.
 pub(super) enum NotInserted {
-    // It is not there, and will not be.
     Refused(AddError),
     // Another torrent of its hashes is there: this one. What an add says of
-    // that is `already`'s, which takes the live torrents: asked for once the
-    // caller holds none.
+    // that is `not_inserted`'s, which takes the live torrents: asked for once
+    // the caller holds none.
     Duplicate(JobId),
-    // Its write was answered with this error, and whether it is there could
-    // not be read either, or was not asked (`OnError`). What was made for it
-    // stays, and is handed to `unsure`.
-    Unsure(crate::StateError),
-}
-
-impl From<AddError> for NotInserted {
-    fn from(error: AddError) -> Self {
-        Self::Refused(error)
-    }
 }
 
 // Why a caller that only controls is refused a save location.
@@ -764,34 +741,17 @@ impl TorrentService {
                         &adopted,
                         Some(held),
                         Begins::default(),
-                        OnError::ReadSettled,
                     )
                     .await
                 {
                     Ok(torrent) => torrent,
-                    Err(NotInserted::Unsure(error)) => {
-                        let left = std::iter::once(dir).chain(download_dir).collect();
-                        let asks = Asks {
-                            tags: request.tags,
-                            left_out: (!left_out.is_empty())
-                                .then(|| (Arc::clone(&parsed.layout), left_out)),
-                        };
-                        self.unsure(job_id, Left::Folders(left), asks);
-                        return Err(AddError::State(state_error(error)));
-                    }
-                    Err(NotInserted::Refused(error)) => {
+                    Err(why) => {
+                        let error = self.not_inserted(why).await;
                         give_back(&dir, job_id).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
                         return Err(error);
-                    }
-                    Err(NotInserted::Duplicate(existing)) => {
-                        give_back(&dir, job_id).await;
-                        if let Some(download_dir) = &download_dir {
-                            give_back(download_dir, job_id).await;
-                        }
-                        return Err(self.already(existing).await);
                     }
                 };
                 self.begin_added(torrent, &parsed, &left_out, &request.tags)
@@ -888,37 +848,16 @@ impl TorrentService {
                     renamed: Renamed::new(),
                 };
                 let mut torrent = match self
-                    .insert(
-                        record,
-                        &trackers,
-                        &Adopted::default(),
-                        None,
-                        begins,
-                        OnError::ReadSettled,
-                    )
+                    .insert(record, &trackers, &Adopted::default(), None, begins)
                     .await
                 {
                     Ok(torrent) => torrent,
-                    Err(NotInserted::Unsure(error)) => {
-                        let left = download_dir.into_iter().collect();
-                        let asks = Asks {
-                            tags: request.tags,
-                            left_out: None,
-                        };
-                        self.unsure(job_id, Left::Folders(left), asks);
-                        return Err(AddError::State(state_error(error)));
-                    }
-                    Err(NotInserted::Refused(error)) => {
+                    Err(why) => {
+                        let error = self.not_inserted(why).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
                         return Err(error);
-                    }
-                    Err(NotInserted::Duplicate(existing)) => {
-                        if let Some(download_dir) = &download_dir {
-                            give_back(download_dir, job_id).await;
-                        }
-                        return Err(self.already(existing).await);
                     }
                 };
                 self.tag_added(job_id, &request.tags).await;
@@ -926,10 +865,11 @@ impl TorrentService {
                 torrent
                     .route
                     .set(Some(plan.key.clone()), &self.inner.route_loads);
-                self.say_added(&torrent);
+                self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
                 self.enqueue(torrent).await;
                 self.resolve_link(job_id, Some(MagnetLink { listed, uri, tiers }))
                     .await;
+                self.inner.counters.event(TorrentEvent::Added);
                 self.publish_added(job_id).await;
                 Ok(job_id)
             }
@@ -949,7 +889,9 @@ impl TorrentService {
         let job_id = torrent.record.job_id;
         self.tag_added(job_id, tags).await;
         let made = self.give_metainfo(&mut torrent, parsed, left_out).await;
-        self.say_added(&torrent);
+        // Raised for an add, never for a restore (qBittorrent emits
+        // `torrentAdded` from `addTorrent_impl` alone).
+        self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
         self.enqueue(torrent).await;
         // Answered without waiting on its route: it reads as opening
         // until its route's session is open, then goes on by itself.
@@ -962,20 +904,14 @@ impl TorrentService {
             }
             Err(error) => self.fail(job_id, error).await,
         }
-        self.publish_added(job_id).await;
-    }
-
-    // `torrent` was added: raised for an add, never for a restore
-    // (qBittorrent emits `torrentAdded` from `addTorrent_impl` alone).
-    pub(super) fn say_added(&self, torrent: &Live) {
-        self.raise_script_event(torrent, QueueEvent::TorrentAdded, &[]);
         self.inner.counters.event(TorrentEvent::Added);
+        self.publish_added(job_id).await;
     }
 
     // A torrent just added takes the tags it was added with. It is in the
     // store already, so a tag that cannot be written leaves it untagged
     // rather than undoing the add.
-    pub(super) async fn tag_added(&self, job_id: JobId, tags: &[String]) {
+    async fn tag_added(&self, job_id: JobId, tags: &[String]) {
         let tags = tags.to_vec();
         if let Err(error) = self
             .db(move |db| db.tag_new_job(job_id, tags.iter().map(String::as_str)))
@@ -1202,18 +1138,20 @@ impl TorrentService {
 
     // Why an add of a torrent that is already `job_id` is refused: still
     // being removed when a removal has marked it, a duplicate otherwise.
-    // The add never waits on that removal. A duplicate is named here, and
-    // shown, however the add of it ended.
-    //
-    // Takes the live torrents: never asked for by who holds them.
-    pub(super) async fn already(&self, job_id: JobId) -> AddError {
+    // The add never waits on that removal.
+    async fn already(&self, job_id: JobId) -> AddError {
         match self.db(move |db| db.torrent_is_retiring(job_id)).await {
             Ok(true) => AddError::Refused(Refusal::Removing(job_id)),
-            Ok(false) => {
-                self.bring_unsure(vec![job_id]).await;
-                AddError::Duplicate(job_id)
-            }
+            Ok(false) => AddError::Duplicate(job_id),
             Err(error) => AddError::State(state_error(error)),
+        }
+    }
+
+    // What the add of a torrent that was not written says of it.
+    pub(super) async fn not_inserted(&self, why: NotInserted) -> AddError {
+        match why {
+            NotInserted::Refused(error) => error,
+            NotInserted::Duplicate(existing) => self.already(existing).await,
         }
     }
 
@@ -1515,7 +1453,6 @@ impl TorrentService {
         // its whole folder until its metainfo arrives.
         held: Option<Vec<String>>,
         begins: Begins,
-        on_error: OnError,
     ) -> Result<Live, NotInserted> {
         let Begins {
             peers,
@@ -1553,49 +1490,34 @@ impl TorrentService {
                     || db.insert_placed_torrent(&record, &trackers, &adopted, held.as_deref(), with);
                 #[cfg(any(test, feature = "test-support"))]
                 let insert = || seams.inserted(insert);
-                let committed = || {
+                let stored = || {
                     #[cfg(any(test, feature = "test-support"))]
                     seams.insert_read()?;
-                    db.torrent_job_ids_settled(&[record.job_id])
+                    db.torrent_job_ids_among(&[job_id])
                 };
-                // An error may be of the answer alone: whether its row is
-                // there, once its write has ended, says what became of the
-                // add.
-                let read = |error: crate::StateError| match on_error {
-                    OnError::LeaveUnsure => Err(NotInserted::Unsure(error)),
-                    OnError::ReadSettled => match committed() {
-                        Ok(stored) if stored.contains(&job_id) => {
-                            tracing::warn!(job_id = job_id.0, %error, "a torrent was stored though its write was answered with an error");
-                            Ok(TorrentInsert::Inserted)
-                        }
-                        Ok(_) => Err(AddError::State(state_error(error)).into()),
-                        Err(unread) => {
-                            tracing::warn!(job_id = job_id.0, %error, %unread, "whether a torrent was stored could not be read");
-                            Err(NotInserted::Unsure(error))
-                        }
-                    },
-                };
-                let inserted = match insert() {
-                    Ok(Commit::Confirmed(inserted)) => Ok(inserted),
-                    Ok(Commit::Unknown(TorrentInsert::Inserted, error)) => read(error),
+                let inserted = match insert()? {
+                    Commit::Confirmed(inserted) => inserted,
                     // Told before the commit, which had nothing to write.
-                    Ok(Commit::Unknown(
+                    Commit::Unknown(
                         refused @ (TorrentInsert::Duplicate(_) | TorrentInsert::FilesLeaving(_)),
                         _,
-                    )) => Ok(refused),
-                    Err(error) => read(error),
+                    ) => refused,
+                    // A cross-seed's files are there already, and stay only
+                    // for a row that is: it is looked for, once.
+                    Commit::Unknown(TorrentInsert::Inserted, error)
+                        if record.cross_seed.is_some()
+                            && stored().is_ok_and(|ids| ids.contains(&job_id)) =>
+                    {
+                        tracing::warn!(job_id = job_id.0, %error, "a cross-seed was stored though its write was answered with an error");
+                        TorrentInsert::Inserted
+                    }
+                    Commit::Unknown(TorrentInsert::Inserted, error) => return Err(error),
                 };
                 Ok((inserted, record, trackers, pending))
             })
-            .await
-            .map_err(NotInserted::Unsure)
-            .and_then(|(inserted, record, trackers, pending)| {
-                Ok((inserted?, record, trackers, pending))
-            });
-        let (inserted, record, trackers, pending) = match inserted {
-            Ok(inserted) => inserted,
-            Err(why) => return Err(why),
-        };
+            .await;
+        let (inserted, record, trackers, pending) =
+            inserted.map_err(|error| NotInserted::Refused(AddError::State(state_error(error))))?;
         match inserted {
             TorrentInsert::Inserted => {
                 self.drop_gone(&record, there, &renamed).await;
@@ -1608,9 +1530,9 @@ impl TorrentService {
                 Ok(torrent)
             }
             TorrentInsert::Duplicate(existing) => Err(NotInserted::Duplicate(existing)),
-            TorrentInsert::FilesLeaving(other) => {
-                Err(AddError::Refused(Refusal::FilesLeaving(other)).into())
-            }
+            TorrentInsert::FilesLeaving(other) => Err(NotInserted::Refused(AddError::Refused(
+                Refusal::FilesLeaving(other),
+            ))),
         }
     }
 

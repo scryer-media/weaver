@@ -85,13 +85,9 @@ pub trait Owners {
     // being removed too, has anything in `dir`.
     fn known(&self, owner: Option<JobId>, dir: &Path) -> Result<bool, StateError>;
 
-    // Whether a torrent here, one being removed too, has anything in each of
-    // `dirs`, of one read.
-    fn held(&self, dirs: &[&Path]) -> Result<Vec<bool>, StateError>;
-
-    // Whether a torrent lists any of the files under each of some folders,
-    // by the index every removal asks (`super::shared`), of one lookup.
-    fn listed(&self, under: &[(&Path, &[PathBuf])]) -> Result<Vec<bool>, Doubt>;
+    // Whether a torrent other than `owner` lists any of `files`, paths under
+    // `dir`, by the index every removal asks (`super::shared`).
+    fn listed(&self, owner: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt>;
 }
 
 // The folders files are being placed in, each with the job they are placed
@@ -359,7 +355,7 @@ impl Placement {
         }
     }
 
-    // Takes away what was placed, for a torrent known not to be stored.
+    // Takes away what was placed, for a torrent that is not added.
     pub fn undo(self) {
         self.made.undo();
     }
@@ -463,74 +459,13 @@ impl ToPlace {
         }
     }
 
-    // Takes away what the placement of each of `these` left, their torrents
-    // known not to be stored, as the next placement there would, with who
-    // has anything in them read once for all. Nothing is done where a folder
-    // is not its placement's any more. What came of each, in their order;
-    // each folder is kept from other placements until all are done.
-    pub fn take_back(these: &[Arc<Self>], owners: &dyn Owners) -> Vec<Result<(), Refusal>> {
-        let mut taken = vec![Ok(()); these.len()];
-        let mut left: Vec<(usize, JobId, PathBuf, Placed)> = Vec::new();
-        for (at, this) in these.iter().enumerate() {
-            let dir = this.dir();
-            let ours = || output_dir_owner(&dir) == Some(OutputDirOwner::Job(this.job_id));
-            if !ours() {
-                continue;
-            }
-            match this.placing.begin(&dir, this.job_id) {
-                // Asked again, now that no other placement begins there.
-                Some(placed) if ours() => left.push((at, this.job_id, dir, placed)),
-                Some(_) => {}
-                None => taken[at] = Err(Refusal::BeingPlaced),
-            }
-        }
-        let dirs: Vec<&Path> = left.iter().map(|(_, _, dir, _)| dir.as_path()).collect();
-        let held = if dirs.is_empty() {
-            Ok(Vec::new())
-        } else {
-            owners.held(&dirs)
-        };
-        let held = held.unwrap_or_else(|error| {
-            tracing::warn!(folders = dirs.len(), %error, "could not read whether cross-seed folders are a torrent's");
-            Vec::new()
-        });
-        let mut behind = Vec::with_capacity(left.len());
-        for (one, (at, _, dir, _)) in left.iter().enumerate() {
-            let found = match held.get(one) {
-                Some(false) => these[*at].behind(dir),
-                Some(true) => Err(Refusal::DestinationExists),
-                None => Err(Refusal::OwnerUnread),
-            };
-            match found {
-                Ok(found) => behind.push((*at, one, found)),
-                Err(refusal) => taken[*at] = Err(refusal),
-            }
-        }
-        let under: Vec<(&Path, &[PathBuf])> = behind
-            .iter()
-            .map(|(_, one, found)| (left[*one].2.as_path(), found.files.as_slice()))
-            .collect();
-        for (free, (at, one, found)) in unlisted(&under, owners).into_iter().zip(&behind) {
-            let (_, owner, dir, _) = &left[*one];
-            taken[*at] = free.and_then(|()| found.take_away(dir, *owner));
-        }
-        taken
-    }
-
-    fn dir(&self) -> PathBuf {
-        self.parent
-            .join(CROSS_SEED_DIR)
-            .join(&self.tracker_dir)
-            .join(sanitize_path_component(self.name.trim()))
-    }
-
     // The folder the files go in, made for the job. One placement is in a
     // folder at a time, from before it is made or taken.
     fn folder(&self, owners: &dyn Owners) -> Result<(PathBuf, Placed), Refusal> {
         let name = sanitize_path_component(self.name.trim());
         let shared = [CROSS_SEED_DIR, &self.tracker_dir];
         let make = || make_under_shared_dirs(&self.parent, &shared, &name, self.job_id);
-        let dir = self.dir();
+        let dir = self.parent.join(shared[0]).join(shared[1]).join(&name);
         let placed = self
             .placing
             .begin(&dir, self.job_id)
@@ -564,34 +499,43 @@ impl ToPlace {
         let Some(OutputDirOwner::Job(owner)) = output_dir_owner(dir) else {
             return take_empty(dir, owners);
         };
+        let failed = |error: io::Error| Refusal::Folder(error.kind());
         // Asked before whether it is stored: it is, once it is not placed.
         if owner != self.job_id && self.placing.places(owner) {
             return Err(Refusal::BeingPlaced);
         }
         nobodys(Some(owner), dir, owners)?;
-        let found = self.behind(dir)?;
-        unlisted(&[(dir, &found.files)], owners)
-            .into_iter()
-            .collect::<Result<(), _>>()?;
-        found.take_away(dir, owner)
-    }
-
-    // What is in `dir`, a folder made for a placement, for it to go: nothing
-    // when it has no mark, as it goes then only when its marker is all there
-    // is of it.
-    fn behind(&self, dir: &Path) -> Result<Behind, Refusal> {
-        let unfinished =
-            is_unfinished_output_dir(dir).map_err(|error| Refusal::Folder(error.kind()))?;
-        if unfinished {
-            self.left_behind(dir)
+        let (files, folders) = if is_unfinished_output_dir(dir).map_err(failed)? {
+            self.left_behind(dir)?
         } else {
-            Ok(Behind::default())
+            // It goes only when its marker is all there is of it.
+            Default::default()
+        };
+        match owners.listed(owner, dir, &files) {
+            Ok(false) => {}
+            Ok(true) => return Err(Refusal::DestinationExists),
+            Err(doubt) => {
+                tracing::warn!(dir = %dir.display(), %doubt, "whether a torrent lists files of an unfinished cross-seed folder is not known");
+                return Err(Refusal::OwnerUnread);
+            }
         }
+        for file in &files {
+            std::fs::remove_file(file).map_err(failed)?;
+        }
+        // Each is found after the one it is in.
+        for folder in folders.iter().rev() {
+            std::fs::remove_dir(folder).map_err(failed)?;
+        }
+        if !remove_emptied_output_dir(dir, owner).map_err(failed)? {
+            return Err(Refusal::DestinationExists);
+        }
+        tracing::info!(dir = %dir.display(), job_id = owner.0, files = files.len(), "a cross-seed folder that was never finished was taken away");
+        Ok(())
     }
 
     // The files and folders in `dir`, when all of them are as this placement
     // would make them.
-    fn left_behind(&self, dir: &Path) -> Result<Behind, Refusal> {
+    fn left_behind(&self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Refusal> {
         let there = Files::new(&self.layout, &Default::default(), dir.to_path_buf())
             .map_err(|error| Refusal::Folder(error.kind()))?;
         let there = there.placed();
@@ -644,7 +588,7 @@ impl ToPlace {
             next = folders.get(looked).cloned();
             looked += 1;
         }
-        Ok(Behind { files, folders })
+        Ok((files, folders))
     }
 
     fn link_all(&self, links: &dyn Links, made: &mut Made) -> Result<LinkKind, Refusal> {
@@ -755,53 +699,6 @@ impl ToPlace {
             *own = Some(here);
         }
         Ok(())
-    }
-}
-
-// The files and folders a placement left in its folder.
-#[derive(Default)]
-struct Behind {
-    files: Vec<PathBuf>,
-    // Each after the one it is in.
-    folders: Vec<PathBuf>,
-}
-
-impl Behind {
-    // Takes them away, and `dir`, the folder they are in, made for `owner`.
-    fn take_away(&self, dir: &Path, owner: JobId) -> Result<(), Refusal> {
-        let failed = |error: io::Error| Refusal::Folder(error.kind());
-        for file in &self.files {
-            std::fs::remove_file(file).map_err(failed)?;
-        }
-        for folder in self.folders.iter().rev() {
-            std::fs::remove_dir(folder).map_err(failed)?;
-        }
-        if !remove_emptied_output_dir(dir, owner).map_err(failed)? {
-            return Err(Refusal::DestinationExists);
-        }
-        tracing::info!(dir = %dir.display(), job_id = owner.0, files = self.files.len(), "a cross-seed folder that was never finished was taken away");
-        Ok(())
-    }
-}
-
-// Refuses each folder of `under`, with its files, that a torrent lists a
-// file of.
-fn unlisted(under: &[(&Path, &[PathBuf])], owners: &dyn Owners) -> Vec<Result<(), Refusal>> {
-    if under.is_empty() {
-        return Vec::new();
-    }
-    match owners.listed(under) {
-        Ok(listed) => listed
-            .into_iter()
-            .map(|listed| match listed {
-                false => Ok(()),
-                true => Err(Refusal::DestinationExists),
-            })
-            .collect(),
-        Err(doubt) => {
-            tracing::warn!(dir = %under[0].0.display(), folders = under.len(), %doubt, "whether a torrent lists files of an unfinished cross-seed folder is not known");
-            vec![Err(Refusal::OwnerUnread); under.len()]
-        }
     }
 }
 
@@ -978,10 +875,6 @@ mod tests {
         stored: Option<Vec<u64>>,
         // The files another torrent lists, or None when that is not known.
         listed: Option<Vec<PathBuf>>,
-        // How many times who has the folders, and who lists the files, was
-        // read.
-        held_reads: std::cell::Cell<u32>,
-        listed_reads: std::cell::Cell<u32>,
     }
 
     impl Owners for Rig {
@@ -994,21 +887,12 @@ mod tests {
             }
         }
 
-        fn held(&self, dirs: &[&Path]) -> Result<Vec<bool>, StateError> {
-            self.held_reads.set(self.held_reads.get() + 1);
-            dirs.iter().map(|dir| self.known(None, dir)).collect()
-        }
-
-        fn listed(&self, under: &[(&Path, &[PathBuf])]) -> Result<Vec<bool>, Doubt> {
-            self.listed_reads.set(self.listed_reads.get() + 1);
-            let Some(listed) = &self.listed else {
-                return Err(Doubt::NotIndexed(JobId(3)));
-            };
-            let any = |(dir, files): &(&Path, &[PathBuf])| {
-                assert!(files.iter().all(|file| file.starts_with(dir)));
-                files.iter().any(|file| listed.contains(file))
-            };
-            Ok(under.iter().map(any).collect())
+        fn listed(&self, _: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt> {
+            assert!(files.iter().all(|file| file.starts_with(dir)));
+            match &self.listed {
+                Some(listed) => Ok(files.iter().any(|file| listed.contains(file))),
+                None => Err(Doubt::NotIndexed(JobId(3))),
+            }
         }
     }
 
@@ -1031,8 +915,6 @@ mod tests {
                 placing: Arc::default(),
                 stored: Some(Vec::new()),
                 listed: Some(Vec::new()),
-                held_reads: Default::default(),
-                listed_reads: Default::default(),
             }
         }
 
@@ -1422,95 +1304,6 @@ mod tests {
         let _placed = rig.again().unwrap();
     }
 
-    // Taken back by what placed it, once its torrent is known not to be
-    // stored, and only while it is still that one's.
-    #[test]
-    fn what_a_placement_left_is_taken_back() {
-        let mut rig = Rig::new();
-        let more = [(".pad/548", 548, true), ("x/c.bin", 900, false)];
-        let seven = [Arc::new(rig.to_place(7, &more, &[5]))];
-        let dir = rig.cut_short();
-        let before = listed(&dir);
-        rig.stored = None;
-        assert_eq!(
-            ToPlace::take_back(&seven, &rig),
-            [Err(Refusal::OwnerUnread)]
-        );
-        rig.stored = Some(vec![7]);
-        assert_eq!(
-            ToPlace::take_back(&seven, &rig),
-            [Err(Refusal::DestinationExists)]
-        );
-        rig.stored = Some(Vec::new());
-        let other = rig.placing.begin(&dir, JobId(8));
-        assert_eq!(
-            ToPlace::take_back(&seven, &rig),
-            [Err(Refusal::BeingPlaced)]
-        );
-        drop(other);
-        assert_eq!(listed(&dir), before);
-        assert_eq!(ToPlace::take_back(&seven, &rig), [Ok(())]);
-        assert!(!dir.exists());
-        assert_eq!(ToPlace::take_back(&seven, &rig), [Ok(())]);
-
-        drop(rig.again().unwrap());
-        assert_eq!(ToPlace::take_back(&seven, &rig), [Ok(())]);
-        assert_eq!(listed(&dir), before);
-    }
-
-    // Several at once, each as it is alone, with what the database has asked
-    // once.
-    #[test]
-    fn what_several_placements_left_is_taken_back_of_one_read() {
-        let mut rig = Rig::new();
-        let more = [(".pad/548", 548, true), ("x/c.bin", 900, false)];
-        let cut = |job, name: &str| {
-            let mut to_place = rig.to_place(job, &more, &[5]);
-            to_place.name = name.to_owned();
-            let placed = to_place.run(&LINKS_ONLY, &rig).unwrap();
-            (Arc::new(to_place), placed.dir.clone())
-        };
-        let (these, dirs): (Vec<_>, Vec<_>) = [
-            (7, "seven"),
-            (8, "eight"),
-            (9, "nine"),
-            (10, "ten"),
-            (11, "eleven"),
-        ]
-        .map(|(job, name)| cut(job, name))
-        .into_iter()
-        .unzip();
-        // One a torrent lists a file of, one with a file of nobody's, one
-        // another is placed in, and one that is another's by now.
-        let taken_by = rig.placing.begin(&dirs[3], JobId(12));
-        rig.listed = Some(vec![dirs[1].join("x/c.bin")]);
-        std::fs::write(dirs[2].join("mine"), b"mine").unwrap();
-        std::fs::remove_dir_all(&dirs[4]).unwrap();
-        rig.held_reads.set(0);
-        rig.listed_reads.set(0);
-        assert_eq!(
-            ToPlace::take_back(&these, &rig),
-            [
-                Ok(()),
-                Err(Refusal::DestinationExists),
-                Err(Refusal::DestinationExists),
-                Err(Refusal::BeingPlaced),
-                Ok(()),
-            ]
-        );
-        assert_eq!((rig.held_reads.get(), rig.listed_reads.get()), (1, 1));
-        let left: Vec<bool> = dirs.iter().map(|dir| dir.exists()).collect();
-        assert_eq!(left, [false, true, true, true, false]);
-        assert!(dirs[1].join("x/c.bin").exists());
-        drop(taken_by);
-        rig.listed = None;
-        let refused = Err(Refusal::OwnerUnread);
-        assert_eq!(ToPlace::take_back(&these[1..2], &rig), [refused]);
-        rig.listed = Some(Vec::new());
-        assert_eq!(ToPlace::take_back(&these[1..2], &rig), [Ok(())]);
-        assert!(!dirs[1].exists());
-    }
-
     // What the mark says is that it is there: a process that died, or lost
     // its power, as it wrote one leaves any part of it.
     #[test]
@@ -1560,14 +1353,9 @@ mod tests {
                 self.0.known(owner, dir)
             }
 
-            fn held(&self, dirs: &[&Path]) -> Result<Vec<bool>, StateError> {
+            fn listed(&self, owner: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt> {
                 self.free();
-                self.0.held(dirs)
-            }
-
-            fn listed(&self, under: &[(&Path, &[PathBuf])]) -> Result<Vec<bool>, Doubt> {
-                self.free();
-                self.0.listed(under)
+                self.0.listed(owner, dir, files)
             }
         }
         let rig = Rig::new();

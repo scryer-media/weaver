@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::torrents::file_paths::read_settled;
 use crate::torrents::model::{
     ContentLayout, CrossSeed, CrossSeedOrigin, FilePriority, Infohash, KeptIntent, LinkKind,
     LinkedFiles, PendingWebSeed, TorrentCounters, TorrentRecord, TorrentSource, TrackerEntry,
@@ -786,15 +785,6 @@ pub trait TorrentsInternalQueries {
         &self,
         job_ids: &[JobId],
     ) -> Result<std::collections::BTreeSet<JobId>, StateError>;
-    fn torrent_job_ids_settled(
-        &self,
-        job_ids: &[JobId],
-    ) -> Result<std::collections::BTreeSet<JobId>, StateError>;
-    fn job_ids_among(
-        &self,
-        job_ids: &[JobId],
-        settled: bool,
-    ) -> Result<std::collections::BTreeSet<JobId>, StateError>;
     fn torrent_list_ids(
         &self,
         filter: &TorrentListFilter,
@@ -854,23 +844,6 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
         &self,
         job_ids: &[JobId],
     ) -> Result<std::collections::BTreeSet<JobId>, StateError> {
-        self.job_ids_among(job_ids, false)
-    }
-
-    // The same, of torrents whose add may not have been answered: one that
-    // is not among them then was not stored, and will not be.
-    fn torrent_job_ids_settled(
-        &self,
-        job_ids: &[JobId],
-    ) -> Result<std::collections::BTreeSet<JobId>, StateError> {
-        self.job_ids_among(job_ids, true)
-    }
-
-    fn job_ids_among(
-        &self,
-        job_ids: &[JobId],
-        settled: bool,
-    ) -> Result<std::collections::BTreeSet<JobId>, StateError> {
         if job_ids.is_empty() {
             return Ok(Default::default());
         }
@@ -885,12 +858,12 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
             for chunk in ids.chunks(rows_per) {
                 let placeholders = vec!["{}"; chunk.len()].join(", ");
                 let args = chunk.iter().copied().map(SqlArg::I64).collect::<Vec<_>>();
-                let sql = format!("SELECT job_id FROM torrents WHERE job_id IN ({placeholders})");
-                let rows = if settled {
-                    read_settled(&datastore, &sql, &args).await?
-                } else {
-                    SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?
-                };
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!("SELECT job_id FROM torrents WHERE job_id IN ({placeholders})"),
+                    &args,
+                )
+                .await?;
                 for row in rows {
                     torrents.insert(JobId(count(&row, "job_id")?));
                 }
