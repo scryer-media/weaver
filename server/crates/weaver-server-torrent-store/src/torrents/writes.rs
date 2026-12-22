@@ -29,12 +29,13 @@ use tokio::sync::Notify;
 
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_disk::operations::disk::VolumeBuffers;
-use weaver_server_disk::operations::disk::beneath::{self, Access};
+use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
 use weaver_server_disk::operations::disk::reader::VolumeReads;
 use weaver_server_disk::operations::disk::volume::{Reservation, Volume};
 use weaver_server_disk::operations::disk::writer::{
     Barrier, Create, DiskOwner, Failure, OpenSteps, Opened, Owner, Submitter, VolumeWriters,
 };
+use weaver_server_disk::runtime::fs::{JobMoves, link_count};
 
 // What a piece handed to be written came to, told once on whatever thread
 // it ended on. Dropped untold when the writes were given up.
@@ -113,6 +114,7 @@ impl TorrentDisk {
                 generation: None,
                 retired: false,
             }),
+            copies: Mutex::new(JobMoves::of(key)),
         });
         lock(&self.heard.keys).insert(key, Arc::downgrade(&current));
         Writes { current }
@@ -200,8 +202,11 @@ pub struct Writes {
 
 struct Current {
     disk: Arc<TorrentDisk>,
+    // The torrent's job.
     key: u64,
     state: Mutex<State>,
+    // Makes the copies of its files with another name, one at a time.
+    copies: Mutex<JobMoves>,
 }
 
 struct State {
@@ -655,6 +660,56 @@ impl Writes {
         })
     }
 
+    // Before the first write to `file`, which is at `place`: a file with
+    // another name on the disk gets bytes of its own there, by a copy that
+    // takes its place, so the other name keeps what it had. True when it
+    // was copied; one with no other name, or not there yet, is left as it
+    // is for one look. `go_on` is asked as it is copied: its error, or any
+    // other, leaves the file as it was. For a thread that may wait on a
+    // disk.
+    pub fn own(
+        &self,
+        file: usize,
+        place: &Place,
+        go_on: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let copies = lock(&self.current.copies);
+        let name = beneath_name(&place.path, &place.within)?;
+        let found = match beneath::open(&place.within, name, Access::Read) {
+            Ok(found) => found,
+            Err(BeneathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(false);
+            }
+            // The write's own open refuses it, and says why.
+            Err(BeneathError::Outside { .. }) => return Ok(false),
+            Err(BeneathError::Io(error)) => return Err(error),
+        };
+        if !found.metadata()?.is_file() || link_count(&found)? < 2 {
+            return Ok(false);
+        }
+        drop(found);
+        // What was queued for it before is written first, and its writer
+        // opens it anew after.
+        self.close(file);
+        let real = beneath::real_path(&place.within, name)?;
+        copies.copy_over(&real, &real, go_on)?;
+        Ok(true)
+    }
+
+    // The writer's handle of `file` let go, once every write queued before
+    // is written.
+    fn close(&self, file: usize) {
+        let Some(generation) = lock(&self.current.state).generation.clone() else {
+            return;
+        };
+        {
+            let mut open = lock(&generation.open);
+            open.retain(|open| *open != file as u64);
+            generation.submitter.release(file as u64);
+        }
+        generation.submitter.barrier().wait_aside();
+    }
+
     // Run `run` off the writer's thread, where it may stand still: on the
     // runtime's blocking threads, or here when there is no runtime.
     pub fn aside(&self, run: impl FnOnce() + Send + 'static) {
@@ -832,16 +887,7 @@ fn open_piece_file(path: &Path, _length: Option<u64>, within: Option<&Path>) -> 
 // beneath a folder; by path when not, for files no torrent names.
 fn open_for_write(path: &Path, within: Option<&Path>) -> io::Result<File> {
     if let Some(within) = within {
-        let name = path.strip_prefix(within).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "{} is not under {}, so it is not opened",
-                    path.display(),
-                    within.display()
-                ),
-            )
-        })?;
+        let name = beneath_name(path, within)?;
         return beneath::open(within, name, Access::Write).map_err(Into::into);
     }
     let open = || {
@@ -861,6 +907,20 @@ fn open_for_write(path: &Path, within: Option<&Path>) -> io::Result<File> {
         }
         opened => opened,
     }
+}
+
+// `path` as it is named under `within`.
+fn beneath_name<'p>(path: &'p Path, within: &Path) -> io::Result<&'p Path> {
+    path.strip_prefix(within).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is not under {}, so it is not opened",
+                path.display(),
+                within.display()
+            ),
+        )
+    })
 }
 
 // The file made `length` long when it is shorter, so a file whose pieces

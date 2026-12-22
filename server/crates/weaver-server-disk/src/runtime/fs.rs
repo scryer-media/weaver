@@ -994,16 +994,39 @@ fn file_identity(path: &Path) -> io::Result<(u32, u64)> {
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    let info = file_information(&file)?;
+    Ok((
+        info.dwVolumeSerialNumber,
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+#[cfg(windows)]
+fn file_information(file: &std::fs::File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     let result = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
     if result == 0 {
         return Err(io::Error::last_os_error());
     }
-    let info = unsafe { info.assume_init() };
-    Ok((
-        info.dwVolumeSerialNumber,
-        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    ))
+    Ok(unsafe { info.assume_init() })
+}
+
+/// How many names the open `file` has on its disk, every hard link one of
+/// them. One where the system does not say.
+pub fn link_count(file: &std::fs::File) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        Ok(file.metadata()?.nlink())
+    }
+    #[cfg(windows)]
+    {
+        Ok(u64::from(file_information(file)?.nNumberOfLinks))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        Ok(1)
+    }
 }
 
 fn directory_fingerprint_from_path(path: &Path) -> io::Result<DirectoryFingerprint> {
@@ -1215,6 +1238,19 @@ fn current_umask() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_files_names_on_its_disk_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, b"a").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        assert_eq!(link_count(&file).unwrap(), 1);
+        std::fs::hard_link(&path, dir.path().join("b")).unwrap();
+        assert_eq!(link_count(&file).unwrap(), 2);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(link_count(&file).unwrap(), 1);
+    }
+
     #[test]
     fn two_directories_on_one_device_are_one_device_even_before_they_exist() {
         let root = tempfile::tempdir().expect("temp dir");

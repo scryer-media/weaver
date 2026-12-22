@@ -34,6 +34,8 @@ mod bench;
 mod blocks;
 #[cfg(unix)]
 mod memory;
+#[cfg(unix)]
+mod own;
 mod pause;
 
 fn accountant(resident_limit: u64) -> Arc<HoldsAccountant> {

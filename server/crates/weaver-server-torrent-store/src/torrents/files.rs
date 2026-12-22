@@ -311,7 +311,9 @@ struct At {
     // Each file's path under the directory now; none for padding, which is
     // never on disk. Changed only under the write lock, by a rename.
     names: Arc<Vec<Option<PathBuf>>>,
-    reads: Vec<u64>,
+    // One changes while the files stay where they are when its file is
+    // replaced there (`Placed::renew`).
+    reads: Vec<AtomicU64>,
     // No read is made of the files: a move left one among them that is not
     // the torrent's own while the torrent still holds its pieces as had
     // (`Files::relocate`), until those are forgotten (`Files::let_read`,
@@ -325,10 +327,19 @@ impl At {
     fn new(dir: PathBuf, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
         Self {
             dir,
-            reads: (0..names.len()).map(|_| key()).collect(),
+            reads: (0..names.len()).map(|_| AtomicU64::new(key())).collect(),
             names,
             shut,
         }
+    }
+
+    // The key the file's handle to read is open under.
+    fn key(&self, file: usize) -> u64 {
+        self.reads[file].load(Ordering::Acquire)
+    }
+
+    fn keys(&self) -> Vec<u64> {
+        (0..self.reads.len()).map(|file| self.key(file)).collect()
     }
 
     // A read is refused while the files are shut.
@@ -524,7 +535,7 @@ impl Files {
         let at = self.at();
         let name = at.name(file)?;
         at.read()?;
-        let handle = self.pool.open(at.reads[file], || {
+        let handle = self.pool.open(at.key(file), || {
             beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         counted(
@@ -550,7 +561,7 @@ impl Files {
         if at.shut {
             return;
         }
-        if let Ok(handle) = self.pool.open(at.reads[file], || {
+        if let Ok(handle) = self.pool.open(at.key(file), || {
             beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         }) {
             advise_will_need(&handle, offset, len);
@@ -563,7 +574,7 @@ impl Files {
         let at = self.at();
         let name = at.name(file)?;
         at.read()?;
-        let handle = self.pool.open(at.reads[file], || {
+        let handle = self.pool.open(at.key(file), || {
             beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         let len = outs.iter().map(|out| out.len()).sum();
@@ -631,7 +642,7 @@ impl Files {
     // replaced; the next read opens them again under fresh keys.
     pub fn release(&self) {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
-        self.pool.forget(&at.reads);
+        self.pool.forget(&at.keys());
         let dir = std::mem::take(&mut at.dir);
         *at = At::new(dir, Arc::clone(&at.names), at.shut);
     }
@@ -654,7 +665,7 @@ impl Files {
         shut: impl FnOnce(Result<&T, &E>) -> bool,
     ) -> Result<T, E> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
-        self.pool.forget(&at.reads);
+        self.pool.forget(&at.keys());
         match relocate(&at.dir) {
             Ok((to, outcome)) => {
                 let shut = at.shut || shut(Ok(&outcome));
@@ -689,7 +700,7 @@ impl Files {
     ) -> Result<(), super::rename::RenameRefusal> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         before();
-        self.pool.forget(&at.reads);
+        self.pool.forget(&at.keys());
         let names = super::rename::rename(
             &at.dir, &at.names, changes, outputs, kept_dirs, shared, record,
         );
@@ -733,6 +744,12 @@ impl Placed<'_> {
             path: self.path(file)?,
             within: self.at.dir.clone(),
         })
+    }
+
+    // Another file is at the file's path now: the next read opens that one.
+    pub fn renew(&self, file: usize) {
+        let old = self.at.reads[file].swap(key(), Ordering::AcqRel);
+        self.files.pool.forget(&[old]);
     }
 
     // A write of `len` bytes at `offset` of the file, counted as it is
@@ -1006,13 +1023,13 @@ mod tests {
         put(&dir.path().join("a.bin"), 0, b"abcd");
         let mut out = [0; 4];
         files.read(0, 0, &mut out).unwrap();
-        let before = files.at().reads[0];
+        let before = files.at().key(0);
         assert!(pool.is_open(before));
         files.release();
         assert!(!pool.is_open(before));
         files.read(0, 0, &mut out).unwrap();
-        assert!(pool.is_open(files.at().reads[0]));
-        assert_ne!(files.at().reads[0], before);
+        assert!(pool.is_open(files.at().key(0)));
+        assert_ne!(files.at().key(0), before);
     }
 
     // No byte is read, served or sized through a link that leads out of
