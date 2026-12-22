@@ -609,6 +609,7 @@ fn outputs_page_is_the_window(db: &Database) {
     use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
     let job_id = JobId(1);
     let record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,
@@ -718,6 +719,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
         v2[31] = 7;
         let v2_only = job_id.is_multiple_of(7);
         let record = TorrentRecord {
+            cross_seed: None,
             unpack_in_force: None,
             unpack_over: false,
             unpack_end: None,

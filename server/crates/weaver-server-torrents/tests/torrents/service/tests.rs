@@ -1033,6 +1033,7 @@ async fn paused_by(service: &TorrentService, job_id: JobId) -> Option<HoldOrigin
 // any level but the global defaults.
 fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
     let record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,

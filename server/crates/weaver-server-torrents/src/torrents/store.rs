@@ -48,8 +48,19 @@ fn unwritten() -> io::Error {
     io::Error::other("the copy out of the side store was not written to the torrent's files")
 }
 
+use weaver_server_torrent_store::torrents::model::WritePolicy;
 use weaver_server_torrent_store::torrents::pieces::Have;
 pub use weaver_server_torrent_store::torrents::pieces::{Kept, has_files};
+
+// Why a torrent whose files are another torrent's too stops: they are never
+// written, so nothing the files lack can be fetched into them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LinkedFault {
+    #[error("the files are linked from another torrent, and nothing is written to them")]
+    Write,
+    #[error("a linked file no longer matches the torrent: piece {piece} failed its check")]
+    Changed { piece: u32 },
+}
 
 // A move of a torrent's placed files is under way until this is dropped
 // (`TorrentStore::mid_move`).
@@ -72,7 +83,13 @@ pub(crate) struct Replayed {
 
 pub struct TorrentStore {
     layout: Arc<PieceLayout>,
-    files: Files,
+    // Shared with a proof that reads them for another torrent.
+    files: Arc<Files>,
+    // Whether it may write to them.
+    policy: WritePolicy,
+    // What stopped it of files it may not write, until a check of every
+    // piece begins.
+    fault: Mutex<Option<LinkedFault>>,
     // Shared with what follows a piece's writes on its writer.
     have: Arc<Mutex<Have>>,
     // The pieces as the database last took them, or as they were read from
@@ -155,7 +172,9 @@ impl TorrentStore {
         let have = Have::kept(&layout, kept);
         let store = Self {
             layout,
-            files,
+            files: Arc::new(files),
+            policy: WritePolicy::Writable,
+            fault: Mutex::default(),
             have: Arc::new(Mutex::new(have)),
             saved: Mutex::new(None),
             tee: Arc::new(RwLock::new(tee)),
@@ -169,6 +188,34 @@ impl TorrentStore {
         };
         *store.saved() = Some(store.kept());
         store
+    }
+
+    // The store under `policy`.
+    pub fn under(mut self, policy: WritePolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    fn linked(&self) -> bool {
+        self.policy == WritePolicy::Linked
+    }
+
+    // Why it stopped, when that was for files it may not write.
+    pub fn linked_fault(&self) -> Option<LinkedFault> {
+        *lock(&self.fault)
+    }
+
+    fn faulted(&self, fault: LinkedFault) -> LinkedFault {
+        lock(&self.fault).get_or_insert(fault);
+        fault
+    }
+
+    // Nothing, or the refusal of a write to files it may not write.
+    fn may_write(&self) -> Result<(), LinkedFault> {
+        match self.policy {
+            WritePolicy::Writable => Ok(()),
+            WritePolicy::Linked => Err(self.faulted(LinkedFault::Write)),
+        }
     }
 
     // The store, shared, and named to its tee as what reads its pieces back
@@ -286,6 +333,7 @@ impl TorrentStore {
                     // levels would.
                     for span in self.layout.spans(piece) {
                         if opened.recorded(span.file) && !aside[span.file] {
+                            self.may_write().map_err(io::Error::other)?;
                             let mut buffer = vec![0; span.range.len() as usize];
                             opened.read(piece, span.at, &mut buffer)?;
                             let place = placed.place(span.file)?;
@@ -423,6 +471,7 @@ impl TorrentStore {
             })
             .collect();
         if !touched.is_empty() {
+            self.may_write().map_err(io::Error::other)?;
             let barrier = self.writes.queue(|batch| {
                 for piece in &touched {
                     for span in self.layout.spans(*piece) {
@@ -520,6 +569,11 @@ impl TorrentStore {
         &self.files
     }
 
+    // The same files, to read while the store may go.
+    pub(crate) fn shared_files(&self) -> Arc<Files> {
+        Arc::clone(&self.files)
+    }
+
     pub fn tee(&self) -> Option<Arc<Tee>> {
         held_tee(&self.tee)
     }
@@ -555,6 +609,7 @@ impl TorrentStore {
     // the operator asks for, the start after an error, a session joined)
     // reads them, and none is left with files it can never check.
     fn check_every_piece(&self) -> bool {
+        *lock(&self.fault) = None;
         let had = {
             let mut have = self.have();
             let had = have.pieces.clone();
@@ -720,6 +775,9 @@ impl TorrentStore {
                 }
             }
         }
+        if replayed.dropped > 0 {
+            self.lost();
+        }
         replayed
     }
 
@@ -822,7 +880,19 @@ impl TorrentStore {
                 "a torrent's files changed since it last ran; their pieces are checked again"
             );
         }
+        if dropped > 0 {
+            self.lost();
+        }
         Some(dropped)
+    }
+
+    // Pieces its files no longer hold were let go of. Files it may write
+    // have them fetched again; files it may not are checked whole, and the
+    // first piece missing stops the torrent before it asks a peer for any.
+    fn lost(&self) {
+        if self.linked() {
+            self.unvouch();
+        }
     }
 
     // A piece found where the files were placed, had from there, under
@@ -1048,7 +1118,14 @@ impl TorrentStore {
     // move ends. A piece whose room was counted on a volume its files are no
     // longer on is handed back: queued here, it would stand still until the
     // volume they are on has room for it.
+    //
+    // Every write of a piece or a block comes through here: one to files it
+    // may not write goes no further, and `done` hears why.
     fn hand_over(&self, parked: Parked) -> Option<Parked> {
+        if let Err(refused) = self.may_write() {
+            (parked.done)(Err(refused.into()));
+            return None;
+        }
         let mut moves = lock(&self.moves);
         if moves.moving {
             // A torrent gone keeps nothing for its move to queue.
@@ -1350,8 +1427,13 @@ impl Pieces for TorrentStore {
         self.writes.retired()
     }
 
-    // A piece the side store keeps is dropped from it with the piece.
+    // A piece the side store keeps is dropped from it with the piece. One
+    // of files it may not write cannot be fetched again: it is not let go
+    // of, and the error stops the torrent.
     fn failed(&self, piece: u32) -> anyhow::Result<bool> {
+        if self.linked() {
+            return Err(self.faulted(LinkedFault::Changed { piece }).into());
+        }
         self.side().drop_piece(piece)?;
         let mut have = self.have();
         if let Some(mut bit) = have.unchecked.get_mut(piece as usize) {
@@ -1455,6 +1537,15 @@ impl Pieces for TorrentStore {
             .is_some_and(|have| *have >= length);
         if !whole {
             return Ok(());
+        }
+        if self.linked() {
+            // At its length already, or never: it is not made so.
+            let there = self.files.held_since(file).map(|(held, _)| held);
+            return if there == Some(length) {
+                Ok(())
+            } else {
+                self.may_write().map_err(io::Error::other)
+            };
         }
         let place = self.files.placed().place(file)?;
         let grown = self.writes.grow(place, length);

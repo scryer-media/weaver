@@ -14,6 +14,7 @@ use crate::jobs::handle::HoldTarget;
 use crate::jobs::{HoldOrigin, HoldOwner, HoldSet};
 use crate::settings::TorrentLimit;
 use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
+use crate::torrents::store::LinkedFault;
 use crate::torrents::{TorrentIntent, TorrentState};
 
 /// A reason the service gives a torrent's state itself, carried typed, never
@@ -96,6 +97,9 @@ pub enum Engine {
     /// An SSL torrent with no identity to present: it runs nowhere.
     NeedsCertificate,
     Error(String),
+    /// Stopped for files that are another torrent's too, which it may not
+    /// write.
+    Linked(LinkedFault),
 }
 
 impl Engine {
@@ -422,6 +426,7 @@ pub fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
         Engine::Paused { .. } => (TorrentState::Paused, None),
         Engine::NeedsCertificate => (TorrentState::NeedsCertificate, None),
         Engine::Error(error) => (TorrentState::Stopped, Some(error.as_str().into())),
+        Engine::Linked(fault) => (TorrentState::Stopped, Some(fault.to_string().into())),
     }
 }
 
@@ -1395,18 +1400,15 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let holds = [
-            HoldSet::default(),
-            {
-                let mut holds = HoldSet::default();
-                holds.hold(Hold {
-                    origin: HoldOrigin::Scheduled,
-                    scope: HoldScope::Everything,
-                    owner: HoldOwner::Class(crate::torrents::CLASS),
-                });
-                holds
-            },
-        ];
+        let holds = [HoldSet::default(), {
+            let mut holds = HoldSet::default();
+            holds.hold(Hold {
+                origin: HoldOrigin::Scheduled,
+                scope: HoldScope::Everything,
+                owner: HoldOwner::Class(crate::torrents::CLASS),
+            });
+            holds
+        }];
         for _ in 0..500 {
             let torrents: Vec<Queued> = (0..next() % 40)
                 .map(|id| {

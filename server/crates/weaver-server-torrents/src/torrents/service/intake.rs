@@ -1151,10 +1151,9 @@ impl TorrentService {
             };
             if let Some(there) = there {
                 let names = manifest.paths.clone();
-                let adopted =
-                    tokio::task::spawn_blocking(move || files::adopted(&there, &names))
-                        .await
-                        .map_err(|error| AddError::State(error.to_string()))?;
+                let adopted = tokio::task::spawn_blocking(move || files::adopted(&there, &names))
+                    .await
+                    .map_err(|error| AddError::State(error.to_string()))?;
                 if !adopted.files.is_empty() {
                     return Ok(None);
                 }
@@ -1168,7 +1167,9 @@ impl TorrentService {
         )
         .await
         .map_err(|error| {
-            AddError::State(format!("could not make the torrent's download folder: {error}"))
+            AddError::State(format!(
+                "could not make the torrent's download folder: {error}"
+            ))
         })?;
         let db = self.inner.db.clone();
         let marked = dir.clone();
@@ -1361,7 +1362,7 @@ impl TorrentService {
                 .fetch_add(1, Ordering::Relaxed),
             pool_member: None,
             private: false,
-        cross_seed: None,
+            cross_seed: None,
         }
     }
 

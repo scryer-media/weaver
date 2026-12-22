@@ -995,12 +995,20 @@ impl Live {
             Some(DiskHeld::Starting) => true,
             None => false,
         };
-        let engine = self
-            .run_error
-            .clone()
-            .or_else(|| self.copy_error.clone())
-            .or_else(|| self.restore_held.clone())
-            .map_or(engine, Engine::Error);
+        // Stopped in its session for files it may not write: the store
+        // knows which, where the session has words alone.
+        let fault = matches!(engine, Engine::Error(_))
+            .then(|| self.store.as_ref()?.linked_fault())
+            .flatten();
+        let engine = match fault {
+            Some(fault) => Engine::Linked(fault),
+            None => self
+                .run_error
+                .clone()
+                .or_else(|| self.copy_error.clone())
+                .or_else(|| self.restore_held.clone())
+                .map_or(engine, Engine::Error),
+        };
         Observed {
             // In no session while its job is yet to come back, it shows that
             // it starts from what was saved, as qBittorrent shows a torrent

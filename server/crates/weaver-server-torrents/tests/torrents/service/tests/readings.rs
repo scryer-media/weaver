@@ -255,6 +255,7 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
     (1..=count)
         .map(|job_id| {
             let record = TorrentRecord {
+                cross_seed: None,
                 job_id: JobId(job_id),
                 infohash_v1: Some(Sha1::digest(job_id.to_le_bytes()).into()),
                 infohash_v2: None,
@@ -1588,6 +1589,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             )
         };
         let record = TorrentRecord {
+            cross_seed: None,
             job_id: JobId(job_id),
             infohash_v1,
             infohash_v2: None,

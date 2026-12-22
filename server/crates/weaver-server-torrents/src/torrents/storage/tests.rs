@@ -318,6 +318,114 @@ fn a_kept_store_gives_the_session_the_pieces_it_has() {
     assert_eq!(placed.initial_have(false).unwrap().count_ones(), 0);
 }
 
+// A torrent whose files are another's too, as a hard link places them: no
+// write reaches them, a piece that fails its check is not let go of to be
+// fetched, and pieces its files lost are checked before anything starts.
+#[test]
+fn files_linked_from_another_torrent_are_never_written() {
+    use crate::torrents::model::WritePolicy;
+    use crate::torrents::store::LinkedFault;
+
+    let (source, torrent) = three_files();
+    for piece in 0..5 {
+        source.complete(piece, &torrent);
+    }
+    let kept = source.store.kept();
+    source.store.forget_now();
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.bin", "b.bin", "c.bin"] {
+        std::fs::hard_link(source.dir.path().join(name), dir.path().join(name)).unwrap();
+    }
+    let linked = |kept: Option<&Kept>| {
+        Arc::new(
+            TorrentStore::new(
+                Arc::clone(&source.layout),
+                Files::new(
+                    &source.layout,
+                    &Default::default(),
+                    dir.path().to_path_buf(),
+                )
+                .unwrap(),
+                kept,
+                None,
+                crate::torrents::writes::Writes::for_test(),
+            )
+            .under(WritePolicy::Linked),
+        )
+    };
+    let fault = |refused: anyhow::Error| refused.downcast_ref::<LinkedFault>().copied().unwrap();
+
+    let store = linked(None);
+    let other = noise(4200, 9);
+    let piece = Bytes::copy_from_slice(&other[..1024]);
+    assert_eq!(
+        fault(store.verified(0, &piece).unwrap_err()),
+        LinkedFault::Write
+    );
+    let (told, heard) = std::sync::mpsc::channel();
+    Arc::clone(&store).store(
+        0,
+        piece,
+        None,
+        Box::new(move |written| told.send(written).unwrap()),
+    );
+    assert_eq!(
+        fault(heard.recv().unwrap().unwrap_err()),
+        LinkedFault::Write
+    );
+    assert_eq!(
+        fault(store.write_block(0, 0, 0, 0, &other[..100]).unwrap_err()),
+        LinkedFault::Write
+    );
+    assert_eq!(store.count(), 0);
+    assert_eq!(store.linked_fault(), Some(LinkedFault::Write));
+    store.forget_now();
+
+    let store = linked(Some(&kept));
+    assert_eq!(store.linked_fault(), None);
+    // A file of its length already is made no longer.
+    store.grow(0, 1000).unwrap();
+    assert_eq!(
+        fault(store.failed(2).unwrap_err()),
+        LinkedFault::Changed { piece: 2 }
+    );
+    assert!(store.has(2));
+    assert_eq!(
+        store.linked_fault(),
+        Some(LinkedFault::Changed { piece: 2 })
+    );
+    // A check of every piece says anew.
+    store.checking().unwrap();
+    assert_eq!(store.linked_fault(), None);
+    store.forget_now();
+
+    assert_eq!(
+        [
+            std::fs::read(source.dir.path().join("a.bin")).unwrap(),
+            std::fs::read(source.dir.path().join("b.bin")).unwrap(),
+            std::fs::read(source.dir.path().join("c.bin")).unwrap(),
+        ]
+        .concat(),
+        torrent
+    );
+
+    // Cut short: a store that may write fetches the pieces it lost, and
+    // this one vouches for none, so its session checks them all.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("b.bin"))
+        .unwrap()
+        .set_len(2499)
+        .unwrap();
+    let store = linked(Some(&kept));
+    assert_eq!(store.drop_unbacked(), Some(1));
+    assert!(store.initial_have(false).is_none());
+    store.forget_now();
+    let store = store_in(&source.layout, dir.path(), Some(&kept));
+    assert_eq!(store.drop_unbacked(), Some(1));
+    assert!(store.initial_have(false).is_some());
+}
+
 // libtorrent `storage_utils::verify_resume_data`: the pieces kept are had
 // at the next start only while their files hold them. A file gone, a file
 // cut short and a folder in a file's place each lose the pieces whose bytes

@@ -35,6 +35,7 @@ use crate::settings::model::{TrackerCertificate, TrackerRule};
 use crate::torrents::files::Files;
 use crate::torrents::intake::{Holds, Intake, Room};
 use crate::torrents::layout::PieceLayout;
+use crate::torrents::model::WritePolicy;
 use crate::torrents::naming::TorrentNames;
 use crate::torrents::queries::RestoredTorrent;
 use crate::torrents::saved_peers::PeersSaved;
@@ -357,6 +358,7 @@ impl TorrentService {
             kept,
             stamps: boot_stamps,
             renamed,
+            policy,
         } = made;
         // One policy for both of a restore's database reads, the pieces it
         // kept and the tee's checkpoint: one the database fails to give
@@ -423,6 +425,7 @@ impl TorrentService {
             None => None,
         };
         let store = TorrentStore::new(layout, files, kept.as_ref(), tee, writes)
+            .under(policy)
             .with_side(side, &ignored)
             .map_err(|error| {
                 Unmade::Fails(format!("could not open the torrent's side store: {error}"))
@@ -585,6 +588,7 @@ impl TorrentService {
             kept: None,
             stamps: None,
             renamed: Arc::clone(renamed),
+            policy: WritePolicy::of(record.cross_seed.as_ref()),
         })
     }
 
@@ -3125,6 +3129,8 @@ struct Making {
     stamps: Option<Vec<(u32, i64)>>,
     // The names its renamed files go by.
     renamed: Arc<crate::torrents::model::Renamed>,
+    // Whether its files may be written.
+    policy: WritePolicy,
 }
 
 // What a torrent's metainfo says of it, for `give` to set on it at once.
