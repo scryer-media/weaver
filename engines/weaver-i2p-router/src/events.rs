@@ -426,7 +426,8 @@ pub enum Stall {
 
 /// The life of one end-to-end session. A message the router could not
 /// open is counted, not emitted: its causes arrive in
-/// [`Inbound::Discarded`] as `NoSession`, `SessionFailed` and `Replayed`.
+/// [`Inbound::Discarded`] as `NoSession`, `LaterReply`,
+/// `SessionFailed` and `Replayed`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Garlic {
     /// A handshake began: our new-session message went out, or a peer's
@@ -962,8 +963,9 @@ fieldless! {
         Unbound,
     ];
     Discard => [
-        Malformed, Expired, UnknownTunnel, EndedTunnel, NotForUs, NoSession, SessionFailed,
-        Replayed, UnknownSender, LeaseSet, Unexpected, Reply, Build, Busy, Stopped,
+        Malformed, Expired, UnknownTunnel, EndedTunnel, NotForUs, NoSession, LateAnswer,
+        LaterReply, SessionFailed, Replayed, UnknownSender, LeaseSet, Unexpected, Reply, Build,
+        Busy, Stopped,
     ];
     FirstFragment => [
         Missing, Garlic, Data, DeliveryStatus, DatabaseStore, DatabaseLookup,

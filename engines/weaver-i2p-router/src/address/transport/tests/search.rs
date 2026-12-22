@@ -499,7 +499,11 @@ async fn lease_validation_releases_its_slot_under_control_pressure() {
     let before = budget.used(Class::Directory);
     f.answer(tags[0], store).unwrap();
     f.verified().await;
-    assert_eq!(f.addr.budget.used(Class::Directory), before);
+    // The query it answered is over; its tag alone is still held.
+    assert_eq!(
+        f.addr.budget.used(Class::Directory),
+        before + f.addr.spent.bytes()
+    );
     assert_eq!(f.addr.batches[&target].tags, tags[1..]);
     drop(pressure);
     f.answer(tags[1], store).unwrap();
@@ -771,6 +775,21 @@ fn negative(target: DestHash, from: RouterHash, referred: &[RouterHash]) -> Vec<
 }
 
 impl Fixture {
+    /// Why garlic under `tag` that nothing can open was dropped here; none
+    /// when it was handed to the pump.
+    fn garlic(&mut self, tag: [u8; 8]) -> Option<Discard> {
+        let mut body = 48u32.to_be_bytes().to_vec();
+        body.extend(tag);
+        body.extend([7; 40]);
+        let mut wire = message(MessageType::Garlic, &body);
+        wire.expiration_ms += 600_000;
+        let (owner, inbound) = (self.addr.owner(), self.inbound);
+        self.addr
+            .receive_packet(&self.env, owner, inbound, wire, None, None)
+            .err()
+            .map(|dropped| dropped.reason)
+    }
+
     /// Lookup results, and the pump's own input, kept open so the pump
     /// keeps running.
     fn results(&mut self) -> (mpsc::Receiver<Input>, mpsc::Sender<Input>) {
@@ -1004,6 +1023,74 @@ fn a_query_lapses_after_the_measured_round_trip_within_its_bounds() {
     assert_eq!(slow.timeout(), Duration::from_secs(6));
     slow.sample(Duration::from_secs(9));
     assert_eq!(slow.timeout(), QUERY_CAP);
+}
+
+/// The answers to queries that ended while the queries were out: the other
+/// queries of a lookup one answer completed, a verification and a router's
+/// record past their time. Each is known by its tag and dropped, and never
+/// reaches the pump, where garlic it cannot read makes a silent session
+/// look broken. A tag no query had, or one past its bound, goes there.
+#[tokio::test]
+async fn an_answer_to_a_query_that_ended_is_known_and_never_reaches_the_pump() {
+    let mut f = Fixture::new().await;
+    for n in 11..17 {
+        f.dir.direct(Hop::new(n).record).unwrap();
+    }
+    f.publish_acknowledged(33).await;
+    let (_, verify, ..) = f.verify_due();
+    let source = f.dir.iter().next().unwrap().hash();
+    let probed = RouterHash::new([51; 32]);
+    let until = f.env.now() + ATTEMPT;
+    f.addr.resolver.suggest(source, probed, until);
+    while f.next().is_some() {}
+    let (_, probe) = f.addr.resolver.secret(probed);
+    f.sim.advance(ATTEMPT);
+    f.addr.expire(f.env.now()).unwrap();
+    while f.next().is_some() {}
+    let (target, wire) = signed_lease(&mut f.env);
+    let tags = f.launch(target);
+    f.answer(
+        tags[0],
+        Message::parse(Header::Standard, &wire, 8192).unwrap(),
+    )
+    .unwrap();
+    f.verified().await;
+    assert!(f.addr.lookups.is_empty());
+    let (mut pump, _open) = f.results();
+    let ended = [tags[1], tags[2], verify, probe];
+    for tag in ended {
+        assert_eq!(f.garlic(tag), Some(Discard::LateAnswer));
+    }
+    assert!(pump.try_recv().is_err());
+    assert_eq!(f.garlic([0xa5; 8]), None);
+    assert!(matches!(pump.try_recv(), Ok(Input::Packet(..))));
+    f.sim.advance(LATE_ANSWER);
+    f.addr.expire(f.env.now()).unwrap();
+    for tag in ended {
+        assert_eq!(f.garlic(tag), None);
+        assert!(matches!(pump.try_recv(), Ok(Input::Packet(..))));
+    }
+}
+
+/// An address keeps the tags of at most `MAX_ASKED` ended queries for each
+/// lookup it may have out, and each is charged.
+#[tokio::test]
+async fn the_tags_of_ended_queries_are_bounded_and_charged() {
+    let mut f = Fixture::new().await;
+    let limit = MAX_ASKED * f.addr.budget.lookups_per_address();
+    let before = f.addr.budget.used(Class::Directory);
+    let now = f.env.now();
+    for n in 0..limit as u64 + 5 {
+        f.addr.spend(n.to_be_bytes(), now);
+    }
+    assert_eq!(f.addr.spent.len(), limit);
+    assert_eq!(
+        f.addr.budget.used(Class::Directory) - before,
+        limit * Spent::<Instant>::ENTRY_BYTES
+    );
+    f.addr.expire(now + LATE_ANSWER).unwrap();
+    assert_eq!(f.addr.spent.len(), 0);
+    assert_eq!(f.addr.budget.used(Class::Directory), before);
 }
 
 #[tokio::test]

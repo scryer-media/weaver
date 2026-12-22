@@ -26,7 +26,7 @@ mod tests;
 
 /// The I2NP payload length includes the four-byte garlic length.
 const MAX_WIRE: usize = u16::MAX as usize - 4;
-const REPLY_TAGS: usize = 12;
+pub const REPLY_TAGS: usize = 12;
 /// Two overlapping receive generations, each at its full look-ahead with
 /// as many tags kept behind.
 pub const MAX_TAGS: usize = 2 * 2 * chain::AHEAD;

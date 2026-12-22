@@ -8,6 +8,7 @@
 use super::{
     pump::{Input, Out, Port, Pump},
     sessions::draw,
+    spent::Spent,
     *,
 };
 use crate::{
@@ -130,6 +131,7 @@ impl Requests {
             rtt: Rtt::default(),
             heard: Vec::new(),
             misses: misses::Misses::default(),
+            spent: Spent::default(),
             paths_until: None,
             published: None,
             acknowledged: false,
@@ -150,6 +152,10 @@ const PARALLEL: usize = 3;
 const ATTEMPT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(1);
 const LOOKUP_TIMEOUT: Duration = weaver_i2p_proto::session::LOOKUP_BOUND;
+/// How long the reply tag of a query that ended is still known: the
+/// longest any query's answer is waited for. It holds no key. An address
+/// keeps at most `MAX_ASKED` for each lookup it may have out at once.
+const LATE_ANSWER: Duration = LOOKUP_TIMEOUT;
 /// The most floodfills one lookup asks: i2pd asks 7
 /// (`MAX_NUM_FLOODFILLS_PER_REQUEST`), Java 5 or more.
 const MAX_ASKED: usize = 8;
@@ -428,6 +434,8 @@ pub struct Transport {
     /// for the directory at the next turn.
     heard: Vec<(RouterHash, bool)>,
     misses: misses::Misses,
+    /// Reply tags of queries that ended, whose answers may still come.
+    spent: Spent<Instant>,
     workers: Arc<Workers>,
     resolver: Resolver,
     serial: u64,
@@ -750,11 +758,15 @@ impl Transport {
         self.inbound = inbound.to_vec();
         self.published = None;
         self.acknowledged = false;
-        self.verify = None;
+        if let Some(query) = self.verify.take().and_then(|v| v.query) {
+            self.spend(query.tag, now);
+        }
         self.ready.retain(|a| !matches!(a.item, Out::Store(..)));
         self.retries
             .retain(|(_, a)| !matches!(a.item, Out::Store(..)));
-        self.resolver.retain_paths(&seen);
+        for tag in self.resolver.retain_paths(&seen) {
+            self.spend(tag, now);
+        }
         // A query whose reply tunnel is gone can never be answered: it is
         // dropped, and its lookup asks another floodfill in its place.
         let dead: Vec<[u8; 8]> = (self.lookups.iter())
@@ -764,6 +776,7 @@ impl Transport {
         for tag in dead {
             let query = self.lookups.remove(&tag).unwrap();
             self.query_deadlines.remove(&(query.until, tag));
+            self.spend(tag, now);
             let batch = self.batches.get_mut(&query.target).unwrap();
             batch.tags.retain(|t| *t != tag);
             batch.lapsed.retain(|t| *t != tag);
@@ -779,6 +792,7 @@ impl Transport {
             .into_iter()
             .chain(self.query_deadlines.first().map(|p| p.0))
             .chain(self.misses.deadline())
+            .chain(self.spent.deadline())
             .chain(self.paths_until)
             .chain(self.published.as_ref().map(|p| p.until))
             .chain(self.resolver.deadline())
@@ -802,8 +816,11 @@ impl Transport {
         while self.retries.front().is_some_and(|p| p.0 <= now) {
             self.ready.push_back(self.retries.pop_front().unwrap().1);
         }
-        self.resolver.expire(now);
+        for tag in self.resolver.expire(now) {
+            self.spend(tag, now);
+        }
         self.misses.expire(now);
+        self.spent.expire(&self.budget, now);
         if self.published.as_ref().is_some_and(|p| p.until <= now) {
             self.counts
                 .lease(crate::driver::metrics::LeaseEvent::PublishUnconfirmed, 1);
@@ -1296,6 +1313,11 @@ impl Transport {
                 .directory
                 .received(msg.payload.len() + Header::Standard.size());
             return Ok(());
+        }
+        // The query is over: no session holds its tag, so the pump, which
+        // would take it for garlic it cannot read, is not given it.
+        if self.spent.holds(&tag) {
+            return Err(Dropped::new(Discard::LateAnswer));
         }
         let (wire, charge) = if let Some(raw) = incoming {
             raw.retain(&self.budget)
