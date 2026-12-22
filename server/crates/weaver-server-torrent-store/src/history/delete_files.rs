@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::torrents::history_persistence::HistoryFile;
 use crate::torrents::history_persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+use crate::torrents::history_persistence::{HistoryFile, HistoryList};
 use crate::torrents::live::ProtocolLiveAmong;
 use crate::torrents::queries::TorrentDatabase;
 use std::collections::{BTreeMap, BTreeSet};
@@ -520,7 +520,7 @@ async fn scan_marked_dirs<D: DeleteFilesDatabase>(
 async fn listed_files<D: DeleteFilesDatabase>(
     db: &D,
     job_ids: Vec<JobId>,
-) -> Result<BTreeMap<JobId, Vec<HistoryFile>>, weaver_server_jobs::jobs::error::SchedulerError> {
+) -> Result<BTreeMap<JobId, HistoryList>, weaver_server_jobs::jobs::error::SchedulerError> {
     if job_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -540,14 +540,14 @@ async fn listed_files<D: DeleteFilesDatabase>(
 // every listed file of the call where it is.
 async fn live_held<D: DeleteFilesDatabase>(
     db: &D,
-    listed: &BTreeMap<JobId, (PathBuf, Vec<HistoryFile>)>,
+    listed: &BTreeMap<JobId, Listed>,
 ) -> Result<std::sync::Arc<crate::torrents::service::LiveHeld>, String> {
     if listed.is_empty() {
         return Ok(Default::default());
     }
     let dirs = listed
         .values()
-        .map(|(dir, _)| dir.clone())
+        .flat_map(|listed| [listed.dir.clone(), listed.base.clone()])
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -565,8 +565,9 @@ async fn live_held<D: DeleteFilesDatabase>(
 // has too, each with why.
 async fn unsettled_files<D: DeleteFilesDatabase>(
     db: &D,
+    intermediate_dir: &std::path::Path,
     rows: &BTreeMap<JobId, Option<String>>,
-    listed: &BTreeMap<JobId, Vec<HistoryFile>>,
+    listed: &BTreeMap<JobId, HistoryList>,
 ) -> Result<
     BTreeMap<JobId, weaver_server_jobs::jobs::error::FilesUnsettled>,
     weaver_server_jobs::jobs::error::SchedulerError,
@@ -575,10 +576,11 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
     use weaver_server_jobs::jobs::error::FilesUnsettled;
     let asked: Vec<(JobId, PathBuf, Vec<HistoryFile>)> = listed
         .iter()
-        .filter(|(_, files)| !files.is_empty())
-        .filter_map(|(job_id, files)| {
+        .filter(|(_, list)| !list.files.is_empty())
+        .filter_map(|(job_id, list)| {
             let dir = rows.get(job_id)?.as_deref()?;
-            Some((*job_id, PathBuf::from(dir), files.clone()))
+            let listed = Listed::of(PathBuf::from(dir), list.clone(), intermediate_dir);
+            Some((*job_id, listed.base, listed.files))
         })
         .collect();
     if asked.is_empty() {
@@ -607,30 +609,36 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
     })
 }
 
-// Removes the files a torrent's job listed under `dir`, the folder its row
-// records, while its marker names the job, leaving what a live torrent
-// holds (`remove_history_files`) or lists, which is that one's from then on
-// (`shared::remove_unshared`). While it is not known what others list, everything
-// stays, not managed.
+// Removes the files a torrent's job listed, whoever made them, leaving what
+// a live torrent holds (`remove_history_files`) or lists, which is that
+// one's from then on (`shared::remove_unshared`). While it is not known what
+// others list, everything stays, not managed.
 async fn remove_listed_files<D: DeleteFilesDatabase>(
     db: &D,
     job_id: JobId,
     intermediate_dir: &std::path::Path,
-    dir: PathBuf,
-    files: Vec<HistoryFile>,
+    listed: Listed,
     held: std::sync::Arc<crate::torrents::service::LiveHeld>,
 ) -> std::io::Result<crate::torrents::service::ListedRemoval> {
     let intermediate = intermediate_dir.to_path_buf();
     let db = db.clone();
     tokio::task::spawn_blocking(move || {
-        crate::torrents::shared::remove_unshared(&db, job_id, &dir, files, |files| {
-            crate::torrents::service::remove_history_files(job_id, &intermediate, &dir, files, &held)
+        let Listed { dir, base, files } = listed;
+        crate::torrents::shared::remove_unshared(&db, job_id, &base, files, |files| {
+            crate::torrents::service::remove_history_files(
+                job_id,
+                &intermediate,
+                &dir,
+                &base,
+                files,
+                &held,
+            )
         })
         .unwrap_or_else(|doubt| {
             warn!(job_id = job_id.0, %doubt, "a removed torrent's listed files stay: another torrent may list them");
             crate::torrents::service::ListedRemoval {
                 removed: 0,
-                not_managed: vec![dir],
+                not_managed: vec![base],
             }
         })
     })
@@ -717,7 +725,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     let mut listed_dirs = BTreeMap::new();
     // Read before any row goes: an entry is all that says its files are
     // Weaver's to remove.
-    let mut unsettled = match unsettled_files(db, &rows, &listed).await {
+    let mut unsettled = match unsettled_files(db, intermediate_dir, &rows, &listed).await {
         Ok(unsettled) => unsettled,
         Err(error) => return (BTreeSet::new(), Err(error)),
     };
@@ -740,7 +748,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
             .map(PathBuf::from);
         // A job that lists its files is a torrent's: its folder is where its
         // files are, theirs, and what goes of it is what it lists.
-        let (recorded, files) = take_listed(recorded, listed.remove(&job_id));
+        let (recorded, files) = take_listed(recorded, listed.remove(&job_id), intermediate_dir);
         let planned = JobCleanupDirs::plan(
             intermediate_dir,
             job_id,
@@ -889,18 +897,11 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
                 if let Some(dir) = output_dirs.get(&job_id) {
                     delete_owned_output_dir(db, dir, job_id, legacy_ok(&shared, dir)).await;
                 }
-                if let Some((dir, files)) = listed_dirs.remove(&job_id)
+                if let Some(listed) = listed_dirs.remove(&job_id)
                     && let Ok(held) = &held
                 {
-                    match remove_listed_files(
-                        db,
-                        job_id,
-                        intermediate_dir,
-                        dir,
-                        files,
-                        held.clone(),
-                    )
-                    .await
+                    match remove_listed_files(db, job_id, intermediate_dir, listed, held.clone())
+                        .await
                     {
                         Ok(listed) if !listed.not_managed.is_empty() => info!(
                             job_id = job_id.0,
@@ -1108,7 +1109,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             );
             continue;
         }
-        let (recorded, files) = take_listed(recorded, listed.remove(&job_id));
+        let (recorded, files) = take_listed(recorded, listed.remove(&job_id), intermediate_dir);
         if let Some(files) = files {
             listed_dirs.insert(job_id, files);
         }
@@ -1300,21 +1301,14 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         )
         .await;
         let removal = match (removal, listed_dirs.remove(&job_id)) {
-            (Ok(mut removal), Some((dir, files))) => match &held {
+            (Ok(mut removal), Some(listed)) => match &held {
                 Ok(held) => {
-                    match remove_listed_files(
-                        db,
-                        job_id,
-                        intermediate_dir,
-                        dir,
-                        files,
-                        held.clone(),
-                    )
-                    .await
+                    match remove_listed_files(db, job_id, intermediate_dir, listed, held.clone())
+                        .await
                     {
-                        Ok(listed) => {
-                            removal.removed += listed.removed;
-                            for left in listed.not_managed {
+                        Ok(gone) => {
+                            removal.removed += gone.removed;
+                            for left in gone.not_managed {
                                 if !removal.not_managed.contains(&left) {
                                     removal.not_managed.push(left);
                                 }
@@ -1436,15 +1430,34 @@ struct JobFilesRemoval {
     not_managed: Vec<PathBuf>,
 }
 
+// What a torrent's job lists, by where it is: `dir`, the folder its row
+// records, and `base`, the one its files are under (`history_base`), which
+// is another where they went to a folder of others' beside it.
+struct Listed {
+    dir: PathBuf,
+    base: PathBuf,
+    files: Vec<HistoryFile>,
+}
+
+impl Listed {
+    fn of(dir: PathBuf, list: HistoryList, intermediate_dir: &std::path::Path) -> Self {
+        let HistoryList { files, root } = list;
+        let base =
+            crate::torrents::service::history_base(&dir, root.as_deref(), &files, intermediate_dir);
+        Self { dir, base, files }
+    }
+}
+
 // A job's recorded folder and the files its row lists: with a list, the
 // folder is where those files are, and is no folder of the job's to prove or
-// take; only what the list names under it goes.
+// take; only what the list names goes.
 fn take_listed(
     recorded: Option<PathBuf>,
-    files: Option<Vec<HistoryFile>>,
-) -> (Option<PathBuf>, Option<(PathBuf, Vec<HistoryFile>)>) {
-    match (recorded, files) {
-        (Some(dir), Some(files)) => (None, Some((dir, files))),
+    list: Option<HistoryList>,
+    intermediate_dir: &std::path::Path,
+) -> (Option<PathBuf>, Option<Listed>) {
+    match (recorded, list) {
+        (Some(dir), Some(list)) => (None, Some(Listed::of(dir, list, intermediate_dir))),
         (recorded, _) => (recorded, None),
     }
 }

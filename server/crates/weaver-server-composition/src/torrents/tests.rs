@@ -101,52 +101,6 @@ fn a_torrent_round_trips_with_its_files_trackers_and_ledger() {
     assert_eq!(db.get_torrent(JobId(8)).unwrap(), None);
 }
 
-// What was on disk before a torrent's files is kept with its row, from the
-// add and from a magnet's metadata, and reads back as nothing for a torrent
-// that found nothing.
-#[test]
-fn what_was_on_disk_before_a_torrent_is_kept_with_it() {
-    use crate::torrents::model::Adopted;
-    let db = Database::open_in_memory().unwrap();
-    let found = Adopted {
-        all_files: false,
-        files: vec!["kept/a.bin".to_owned()],
-        dirs: vec![String::new(), "kept".to_owned()],
-    };
-    db.insert_placed_torrent(
-        &torrent(5, Some([5; 20]), None),
-        &[],
-        &found,
-        None,
-        BeginsWith::default(),
-    )
-    .unwrap()
-    .confirmed()
-    .unwrap();
-    assert_eq!(db.torrent_adopted(JobId(5)).unwrap(), Some(found));
-
-    db.insert_torrent(&torrent(6, Some([6; 20]), None), &[])
-        .unwrap();
-    assert_eq!(
-        db.torrent_adopted(JobId(6)).unwrap(),
-        Some(Adopted::default())
-    );
-    let all = Adopted {
-        all_files: true,
-        ..Adopted::default()
-    };
-    db.set_torrent_adopted(JobId(6), &all).unwrap();
-    assert_eq!(db.torrent_adopted(JobId(6)).unwrap(), Some(all));
-    db.set_torrent_adopted(JobId(6), &Adopted::default())
-        .unwrap();
-    assert_eq!(
-        db.torrent_adopted(JobId(6)).unwrap(),
-        Some(Adopted::default())
-    );
-    db.forget_torrent_adopted(JobId(6)).unwrap();
-    assert_eq!(db.torrent_adopted(JobId(6)).unwrap(), None, "never written");
-}
-
 #[test]
 fn rate_limits_update_in_place() {
     let db = Database::open_in_memory().unwrap();
@@ -410,7 +364,7 @@ fn deleting_a_torrent_removes_its_rows() {
     record.metadata = vec![("tier".to_owned(), "1".to_owned())].into();
     db.insert_torrent(&record, &trackers()).unwrap();
     assert!(
-        db.set_torrent_made(JobId(5), &["a.mkv".to_owned()], None, false)
+        db.set_torrent_made(JobId(5), &["a.mkv".to_owned()], false)
             .unwrap()
     );
     assert_eq!(rows_of(&db, "torrent_metainfo", 5), 1);
@@ -470,7 +424,7 @@ fn a_torrents_placed_files_are_added_dropped_replaced_and_paged() {
     assert!(db.torrent_outputs_page(JobId(1), 4, 10).unwrap().is_empty());
 
     assert!(
-        db.set_torrent_made(JobId(1), &names(&["x", "y", "x"]), None, false)
+        db.set_torrent_made(JobId(1), &names(&["x", "y", "x"]), false)
             .unwrap()
     );
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["x", "y"]);
@@ -484,12 +438,12 @@ fn a_torrents_placed_files_are_added_dropped_replaced_and_paged() {
     )
     .unwrap();
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["z"]);
-    assert!(db.set_torrent_made(JobId(1), &[], None, false).unwrap());
+    assert!(db.set_torrent_made(JobId(1), &[], false).unwrap());
     assert!(db.torrent_outputs(JobId(1)).unwrap().is_empty());
 
     // No row: nothing is written, and nothing reads.
     assert!(
-        !db.set_torrent_made(JobId(2), &names(&["a"]), None, false)
+        !db.set_torrent_made(JobId(2), &names(&["a"]), false)
             .unwrap()
     );
     db.finish_torrent_unpack(JobId(2), &names(&["a"]), &[], &[], &end)
@@ -512,7 +466,7 @@ fn a_torrents_placed_files_past_one_statements_binds_keep_their_order() {
     let many = max_rows_for_engine(SqlEngine::Sqlite, 1) + 7;
     assert!(many > max_rows_for_engine(SqlEngine::Sqlite, 3));
     let names: Vec<String> = (0..many).map(|n| format!("f{n:06}")).collect();
-    assert!(db.set_torrent_made(JobId(1), &names, None, false).unwrap());
+    assert!(db.set_torrent_made(JobId(1), &names, false).unwrap());
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), names);
     assert_eq!(
         db.torrent_outputs_page(JobId(1), many - 3, 10).unwrap(),

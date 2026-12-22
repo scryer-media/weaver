@@ -16,7 +16,6 @@ use crate::persistence::Database;
 use crate::post_processing::events::EventContext;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
-use crate::torrents::model::Adopted;
 use crate::torrents::model::{HistoryEnd, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
@@ -895,8 +894,8 @@ pub(in crate::torrents) struct WrittenOf {
     store: Option<Arc<TorrentStore>>,
     claimed: Option<PathBuf>,
     work: PathBuf,
-    // What its row says it made, when its batch read that for all of them
-    // at once (`Database::torrents_made`); read here otherwise.
+    // What its row says its unpacking placed, when its batch read that for
+    // all of them at once (`Database::torrents_made`); read here otherwise.
     made: Option<MadeRead>,
 }
 
@@ -910,7 +909,7 @@ pub(in crate::torrents) struct Wrote {
     pub(in crate::torrents) outputs: Vec<String>,
 }
 
-// `written_paths`, off the runtime: its two database reads and the marker
+// `written_paths`, off the runtime: its database read and the marker
 // read of its unpacking directory block.
 pub(in crate::torrents) async fn read_written(of: WrittenOf) -> Wrote {
     let job_id = of.job_id;
@@ -923,17 +922,14 @@ pub(in crate::torrents) async fn read_written(of: WrittenOf) -> Wrote {
 }
 
 // What a deletion of the torrent's files removes (libtorrent
-// `storage_utils::delete_files`): its listed files Weaver made, what
-// unpacking placed beside them, and its tee's directory, nothing else.
-// A file that was there before the torrent stays; so does a folder
-// that was. On a failed read of what was there, every listed file is; when
-// what was there was never written (a row from before it was kept), it is
-// not known, and no file goes, as at a start (`retiring_deletion`).
+// `storage_utils::delete_files`): its listed files, whoever made them, what
+// unpacking placed beside them, and its tee's directory, nothing else. What
+// another torrent lists is left out as they go (`spare_shared`).
 fn written_paths(mut of: WrittenOf) -> Wrote {
     let job_id = of.job_id;
     let Some(store) = &of.store else {
         let outputs = match of.made.take() {
-            Some((_, outputs)) => outputs,
+            Some(outputs) => outputs,
             None => of.db.torrent_outputs(job_id),
         };
         return Wrote {
@@ -941,30 +937,15 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
             ..Wrote::default()
         };
     };
-    let (adopted, outputs) = match of.made.take() {
-        Some(made) => made,
-        None => (of.db.torrent_adopted(job_id), of.db.torrent_outputs(job_id)),
+    let outputs = match of.made.take() {
+        Some(outputs) => outputs,
+        None => of.db.torrent_outputs(job_id),
     };
-    let adopted = adopted.unwrap_or_else(|error| {
-        tracing::warn!(job_id = job_id.0, error = %error, "could not read what was on disk before a torrent");
-        Some(Adopted {
-            all_files: true,
-            dirs: vec![String::new()],
-            ..Adopted::default()
-        })
-    });
     let outputs = outputs.unwrap_or_else(|error| {
         tracing::warn!(job_id = job_id.0, error = %error, "could not read what a torrent unpacked");
         Vec::new()
     });
-    let mut deletion = match &adopted {
-        Some(adopted) => deletion(store.files(), adopted, &outputs, of.claimed.clone()),
-        None => Deletion {
-            dir: store.files().dir(),
-            claimed: of.claimed.clone(),
-            ..Deletion::default()
-        },
-    };
+    let mut deletion = deletion(store.files(), &outputs, of.claimed.clone());
     deletion.owner = Some(job_id);
     // With or without a tee: one whose unpacked files were not placed
     // keeps its directory past it. It goes only as the torrent's job's.

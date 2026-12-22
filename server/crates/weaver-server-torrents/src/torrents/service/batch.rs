@@ -684,8 +684,8 @@ impl TorrentService {
                 return outcome;
             }
         }
-        // What each made, read for all of them in a few statements, not two
-        // reads a torrent. One without files still lists what its unpacking
+        // What each unpacked, read for all of them in a few statements, not
+        // one read a torrent. One without files still lists what its unpacking
         // placed.
         let db = self.inner.db.clone();
         let ids: Vec<JobId> = begun.iter().map(|(job_id, _)| *job_id).collect();

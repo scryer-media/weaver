@@ -156,17 +156,17 @@ async fn a_source_removed_hands_its_files_to_the_cross_seed_in_place() {
     }
 }
 
-// Files that were there before its source came are neither's to delete, in
-// whichever order the two go.
+// Files that were there before its source came stay while either torrent
+// lists them, in whichever order the two go, and go with the last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn files_there_before_both_stay_when_both_are_removed() {
+async fn files_there_before_both_go_with_the_last_of_them() {
     for source_first in [true, false] {
         let held = Held::asking_in_place().await;
         let service = &held.rig.service;
         let twin = held.twin().await;
         // Listed by a torrent again, with none here that made them.
         service.remove(held.source, false).await.unwrap();
-        held.remove(twin).await;
+        service.remove(twin, false).await.unwrap();
         held.assert_held_whole();
         let before = tree(&held.dir);
         let source = held.twin().await;
@@ -177,10 +177,10 @@ async fn files_there_before_both_stay_when_both_are_removed() {
         if !source_first {
             pair.reverse();
         }
-        for one in pair {
-            held.remove(one).await;
-            assert_eq!(tree(&held.dir), before);
-        }
+        held.remove(pair[0]).await;
+        assert_eq!(tree(&held.dir), before);
+        held.remove(pair[1]).await;
+        assert!(!held.dir.exists(), "{:?}", tree(&held.dir));
         service.stop().await;
     }
 }

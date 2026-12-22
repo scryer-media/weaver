@@ -61,14 +61,6 @@ impl RenameRefusal {
 pub struct Done<'a> {
     /// Each file's path under the folder from now on; none for padding.
     pub names: &'a [Option<PathBuf>],
-    /// The folders, under the folder, that were already on the way to a
-    /// new name and hold none of the torrent's files or what unpacking
-    /// placed: someone else's, kept on removal as what was there before.
-    pub found_dirs: &'a [PathBuf],
-    /// The torrent's files, by index, that were not on disk and now go by
-    /// the name of one that is: another torrent's, which both have from
-    /// here, kept as what was there before.
-    pub found_files: &'a [usize],
 }
 
 // What the call did on disk, undone in reverse.
@@ -138,7 +130,6 @@ pub(crate) fn rename(
     current: &[Option<PathBuf>],
     changes: &[(usize, String)],
     outputs: &[String],
-    kept_dirs: &HashSet<PathBuf>,
     shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
     record: impl FnOnce(&Done<'_>) -> Result<(), RenameRefusal>,
 ) -> Result<Vec<Option<PathBuf>>, RenameRefusal> {
@@ -181,9 +172,8 @@ pub(crate) fn rename(
     // Each file's path on disk checked before any moves.
     let mut links = Links::under(dir);
     let mut plan = Vec::with_capacity(moving.len());
-    let mut found_files = Vec::new();
     let mut found_paths = Vec::new();
-    for (file, from, to) in &moving {
+    for (_, from, to) in &moving {
         let source = dir.join(from);
         let target = dir.join(to);
         if links.above(&source) || links.above(&target) {
@@ -206,7 +196,6 @@ pub(crate) fn rename(
             if present || !there.is_file() {
                 return Err(on_disk_already(to));
             }
-            found_files.push(*file);
             found_paths.push(target.clone());
         }
         plan.push((from, to, source, target, present, itself));
@@ -234,22 +223,7 @@ pub(crate) fn rename(
         .collect();
     unshared(dir, &on_disk, &shared)?;
 
-    // The folders a file of the torrent or an unpacked one lives in now:
-    // Weaver's, or kept already.
-    let used: HashSet<&Path> = current
-        .iter()
-        .flatten()
-        .map(PathBuf::as_path)
-        .chain(outputs.iter().map(Path::new))
-        .flat_map(Path::ancestors)
-        .collect();
-
     let mut undo = Undo::default();
-    // The folders found on the way, in the order they were met, and the
-    // same as a set; and the ones this call made, which are Weaver's.
-    let mut found = Vec::new();
-    let mut seen: HashSet<&Path> = HashSet::new();
-    let mut made: HashSet<&Path> = HashSet::new();
     for (from, to, source, target, present, itself) in &plan {
         for folder in to.ancestors().skip(1).collect::<Vec<_>>().into_iter().rev() {
             if folder.as_os_str().is_empty() {
@@ -257,19 +231,12 @@ pub(crate) fn rename(
             }
             let at = dir.join(folder);
             match std::fs::symlink_metadata(&at) {
-                Ok(_) => {
-                    if !used.contains(folder) && !made.contains(folder) && seen.insert(folder) {
-                        found.push(folder.to_path_buf());
-                    }
-                }
+                Ok(_) => {}
                 // A file not on disk yet makes no folder: the rest of the
-                // way is made, as Weaver's, when its pieces come.
+                // way is made when its pieces come.
                 Err(_) if !present => break,
                 Err(_) => match std::fs::create_dir(&at) {
-                    Ok(()) => {
-                        undo.made.push(at);
-                        made.insert(folder);
-                    }
+                    Ok(()) => undo.made.push(at),
                     Err(error) => {
                         undo.undo();
                         return Err(failed(from, to, &error));
@@ -297,11 +264,7 @@ pub(crate) fn rename(
         undo.renamed.push((source.clone(), target.clone()));
     }
 
-    let done = Done {
-        names: &next,
-        found_dirs: &found,
-        found_files: &found_files,
-    };
+    let done = Done { names: &next };
     if let Err(refusal) = record(&done) {
         undo.undo();
         return Err(refusal);
@@ -311,9 +274,7 @@ pub(crate) fn rename(
         .filter(|(.., present, itself)| *present && !*itself)
         .map(|(_, _, source, ..)| source.as_path())
         .collect();
-    let mut kept: HashSet<PathBuf> = kept_dirs.clone();
-    kept.extend(found.iter().map(|folder| dir.join(folder)));
-    super::relocate::remove_emptied_but(dir, sources.into_iter(), &kept);
+    super::relocate::remove_emptied(dir, sources.into_iter());
     Ok(next)
 }
 
@@ -413,73 +374,34 @@ mod tests {
         taken_by_name(&next, &moving, &outputs).is_ok()
     }
 
-    // A new name is taken by what unpacking placed: at an output, under
-    // one, or above one. Names are compared a part at a time, so one that
-    // only starts with an output's letters is free.
-    // The folders `rename` reports as found, renaming under a new folder
-    // `dir` whose files are named `current` and are on disk when `present`
-    // names them, with `there` made beforehand.
-    fn found_by(
-        current: &[&str],
-        present: &[&str],
-        there: &[&str],
-        changes: &[(usize, &str)],
-    ) -> (tempfile::TempDir, Vec<PathBuf>) {
+    // Files are renamed under one new folder, which the first makes; one
+    // not on disk yet takes its new name, and makes no folder.
+    #[test]
+    fn files_are_renamed_under_a_folder_the_first_of_them_makes() {
         let dir = tempfile::tempdir().unwrap();
-        for folder in there {
-            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        for name in ["a.bin", "b.bin"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
         }
-        for file in present {
-            std::fs::write(dir.path().join(file), b"x").unwrap();
-        }
-        let current: Vec<Option<PathBuf>> = current
-            .iter()
-            .map(|name| Some(PathBuf::from(name)))
-            .collect();
-        let changes: Vec<(usize, String)> = changes
-            .iter()
-            .map(|(file, name)| (*file, (*name).to_owned()))
-            .collect();
-        let mut found = Vec::new();
-        rename(
+        let current = ["a.bin", "b.bin", "c.bin"].map(|name| Some(PathBuf::from(name)));
+        let changes = [(0, "new/a.bin"), (1, "new/b.bin"), (2, "later/c.bin")]
+            .map(|(file, name)| (file, name.to_owned()));
+        let names = rename(
             dir.path(),
             &current,
             &changes,
             &[],
-            &HashSet::new(),
             |_, _| Ok(Shared::default()),
-            |done| {
-                found = done.found_dirs.to_vec();
-                Ok(())
-            },
+            |_| Ok(()),
         )
         .unwrap();
-        (dir, found)
-    }
-
-    // A file not on disk yet, renamed under a folder that was already
-    // there, has that folder kept as someone else's, and makes no folder.
-    #[test]
-    fn a_file_not_on_disk_yet_finds_the_folders_already_there() {
-        let (dir, found) = found_by(&["a.bin"], &[], &["theirs"], &[(0, "theirs/new/a.bin")]);
-        assert_eq!(found, [PathBuf::from("theirs")]);
-        assert!(!dir.path().join("theirs/new").exists());
-    }
-
-    // A folder the rename made for one file is Weaver's when the next file
-    // goes under it, whether that file is on disk or not.
-    #[test]
-    fn a_folder_the_rename_made_is_not_found() {
-        let (dir, found) = found_by(
-            &["a.bin", "b.bin", "c.bin"],
-            &["a.bin", "b.bin"],
-            &["theirs"],
-            &[(0, "new/a.bin"), (1, "new/b.bin"), (2, "new/c.bin")],
-        );
-        assert_eq!(found, Vec::<PathBuf>::new());
+        assert_eq!(names[2], Some(PathBuf::from("later/c.bin")));
         assert!(dir.path().join("new/b.bin").is_file());
+        assert!(!dir.path().join("later").exists());
     }
 
+    // A new name is taken by what unpacking placed: at an output, under
+    // one, or above one. Names are compared a part at a time, so one that
+    // only starts with an output's letters is free.
     #[test]
     fn a_new_name_is_checked_against_what_unpacking_placed() {
         let outputs = ["out/movie.mkv", "out/extras/notes.txt", "single.bin"];
@@ -549,7 +471,6 @@ mod tests {
             &current,
             &[(1, "ONE.bin".to_owned())],
             &[],
-            &HashSet::new(),
             |_, _| Ok(Shared::default()),
             |_| panic!("a refused rename is not recorded"),
         )

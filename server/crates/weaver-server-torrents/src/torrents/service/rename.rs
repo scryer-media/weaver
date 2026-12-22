@@ -13,12 +13,11 @@ use crate::jobs::JobId;
 use crate::torrents::file_paths::PathsWritten;
 use crate::torrents::files::valid_name;
 use crate::torrents::layout::PieceLayout;
-use crate::torrents::model::{Adopted, Renamed};
+use crate::torrents::model::Renamed;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::rename::{Done, RenameCode, RenameRefusal};
 use crate::torrents::shared::shared_paths;
 use crate::torrents::store::TorrentStore;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
@@ -375,24 +374,6 @@ impl TorrentService {
                 )
             };
             let outputs = db.torrent_outputs(job_id).map_err(unread)?;
-            let adopted = db.torrent_adopted(job_id).map_err(unread)?;
-            let dir = store.files().dir();
-            // What was there before stays; where that is not known, every
-            // folder a file leaves does.
-            let kept: HashSet<PathBuf> = match &adopted {
-                Some(adopted) => adopted.dirs.iter().map(|folder| dir.join(folder)).collect(),
-                None => store
-                    .files()
-                    .names()
-                    .iter()
-                    .flatten()
-                    .flat_map(|name| {
-                        name.ancestors()
-                            .map(|folder| dir.join(folder))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect(),
-            };
             let originals: Vec<Option<PathBuf>> = store.files().originals().to_vec();
             let mut rows = Vec::new();
             let record = |done: &Done<'_>| {
@@ -405,9 +386,6 @@ impl TorrentService {
                         Some((index, (Some(name) != original).then(|| slashed(name))))
                     })
                     .collect();
-                let adopted = adopted
-                    .as_ref()
-                    .map(|adopted| with_found(adopted, done, &originals));
                 let names: Vec<String> = done
                     .names
                     .iter()
@@ -416,7 +394,7 @@ impl TorrentService {
                     .collect();
                 let tops = held_tops(names.iter().chain(&outputs).map(String::as_str));
                 let held = held_of(storage_dir.as_deref(), files_dir.as_deref(), tops.as_ref());
-                match db.record_torrent_rename(job_id, &rows, adopted.as_ref(), &held) {
+                match db.record_torrent_rename(job_id, &rows, &held) {
                     Ok(PathsWritten::Written) => Ok(()),
                     Ok(PathsWritten::NoTorrent) => Err(RenameRefusal::new(
                         RenameCode::RenameFailed,
@@ -436,7 +414,6 @@ impl TorrentService {
                 .rename(
                     &changes,
                     &outputs,
-                    &kept,
                     |dir, files| shared_paths(&db, job_id, dir, files),
                     record,
                 )
@@ -452,33 +429,3 @@ impl TorrentService {
 // being removed with its files.
 pub(super) const LEAVING_WITH_FILES: &str =
     "another torrent has a file at that name, and is being removed with its files";
-
-// What was there before the torrent, with the folders a rename found on
-// the way to a new name, and the files of another torrent it took the names
-// of, each as the metainfo names it (`originals`).
-fn with_found(adopted: &Adopted, done: &Done<'_>, originals: &[Option<PathBuf>]) -> Adopted {
-    let found = done.found_dirs;
-    let mut files = adopted.files.clone();
-    if !adopted.all_files {
-        let had: HashSet<&str> = adopted.files.iter().map(String::as_str).collect();
-        files.extend(
-            done.found_files
-                .iter()
-                .filter_map(|file| originals.get(*file)?.as_deref().map(slashed))
-                .filter(|name| !had.contains(name.as_str())),
-        );
-    }
-    let mut dirs = adopted.dirs.clone();
-    let mut held: HashSet<&str> = adopted.dirs.iter().map(String::as_str).collect();
-    let found: Vec<String> = found.iter().map(|folder| slashed(folder)).collect();
-    for folder in &found {
-        if held.insert(folder) {
-            dirs.push(folder.clone());
-        }
-    }
-    Adopted {
-        all_files: adopted.all_files,
-        files,
-        dirs,
-    }
-}

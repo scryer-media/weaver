@@ -21,7 +21,6 @@ use crate::jobs::JobId;
 use crate::torrents::files::{self, Files};
 use crate::torrents::intake::Holds;
 use crate::torrents::layout::{PieceFile, PieceLayout, layout_of};
-use crate::torrents::model::Adopted;
 use crate::torrents::relocate::{Existing, Shares};
 use crate::torrents::service::{Listed, delete_written, deletion, move_listed};
 use crate::torrents::store::{Kept, TorrentStore};
@@ -890,12 +889,7 @@ fn deleting_a_torrents_files_removes_them_and_its_output_and_nothing_else() {
     std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
     shim.store.forget_now();
 
-    let written = deletion(
-        shim.store.files(),
-        &Adopted::default(),
-        &["out/member.txt".to_owned()],
-        None,
-    );
+    let written = deletion(shim.store.files(), &["out/member.txt".to_owned()], None);
     delete_written(&written);
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -908,25 +902,17 @@ fn deleting_a_torrents_files_removes_them_and_its_output_and_nothing_else() {
     assert!(!dir.exists());
 }
 
-// A file that was where the torrent's files go before Weaver opened it is
-// never deleted with them, nor is a folder that was there: only what Weaver
-// made goes, and each folder it made that this leaves empty.
+// Whoever made a file the torrent lists, it goes with the torrent's files,
+// and each folder that leaves empty goes, one that was there before too. A
+// folder there before that still holds something stays with it.
 #[test]
-fn deleting_a_torrents_files_leaves_what_was_there_before_it() {
+fn deleting_a_torrents_files_takes_those_there_before_it() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("kept")).unwrap();
-    std::fs::write(dir.path().join("kept/a.bin"), b"the operator's").unwrap();
-    std::fs::create_dir_all(dir.path().join("empty")).unwrap();
-    let names = [
-        "kept/a.bin".to_owned(),
-        "kept/b.bin".to_owned(),
-        "made/c.bin".to_owned(),
-        "empty/d.bin".to_owned(),
-    ];
-    let adopted = files::adopted(dir.path(), &names);
-    assert_eq!(adopted.files, ["kept/a.bin"]);
-    assert!(!adopted.all_files);
-
+    std::fs::write(dir.path().join("kept/a.bin"), b"there before").unwrap();
+    std::fs::write(dir.path().join("kept/notes.txt"), b"notes").unwrap();
+    std::fs::create_dir_all(dir.path().join("empty/deep")).unwrap();
+    let names = ["kept/a.bin", "kept/b.bin", "made/c.bin", "empty/deep/d.bin"];
     let shim = shim_in(
         dir,
         1024,
@@ -938,12 +924,11 @@ fn deleting_a_torrents_files_leaves_what_was_there_before_it() {
     }
     let dir = shim.dir.path().to_path_buf();
     shim.store.forget_now();
-    delete_written(&deletion(shim.store.files(), &adopted, &[], None));
+    delete_written(&deletion(shim.store.files(), &[], None));
 
     let mut left: Vec<_> = walkdir(&dir);
     left.sort();
-    assert_eq!(left, ["empty", "kept", "kept/a.bin"]);
-    assert!(dir.exists());
+    assert_eq!(left, ["kept", "kept/notes.txt"]);
 }
 
 // libtorrent `storage_utils::delete_one_file`: a torrent's file is removed
@@ -967,7 +952,6 @@ fn deleting_a_torrents_files_leaves_a_folder_where_a_file_was() {
 
     delete_written(&deletion(
         shim.store.files(),
-        &Adopted::default(),
         &["out/inner/member.txt".to_owned()],
         None,
     ));
@@ -1005,7 +989,7 @@ fn deleting_a_torrents_files_leaves_a_folder_or_link_where_an_output_was() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(elsewhere.path(), dir.join("linked")).unwrap();
 
-    let written = deletion(shim.store.files(), &Adopted::default(), &outputs, None);
+    let written = deletion(shim.store.files(), &outputs, None);
     let listed: Vec<String> = crate::torrents::service::listed_files(&written)
         .into_iter()
         .map(|file| file.path)
@@ -1054,7 +1038,6 @@ fn deleting_a_torrents_files_follows_no_link_inside_its_folder() {
 
     delete_written(&deletion(
         shim.store.files(),
-        &Adopted::default(),
         &["sub/member.txt".to_owned()],
         None,
     ));
@@ -1101,12 +1084,7 @@ fn deleting_a_torrents_files_never_follows_a_link_outside() {
     std::fs::create_dir_all(dir.join("mid")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path().join("deep"), dir.join("mid/deep")).unwrap();
 
-    delete_written(&deletion(
-        shim.store.files(),
-        &Adopted::default(),
-        &[],
-        None,
-    ));
+    delete_written(&deletion(shim.store.files(), &[], None));
     assert!(
         std::fs::symlink_metadata(dir.join("a.bin")).is_err(),
         "the link at a listed name goes, as a link"
@@ -1479,13 +1457,11 @@ fn files_left_shut_join_a_session_with_every_piece_to_check() {
     assert_eq!(buf, torrent[..16]);
 }
 
-// What was at the new place before a move is told by the move and outlives
-// it: the place itself only when it was there, a folder there that only
-// unpacked files go in, and a folder of the torrent's own files that was
-// there. A move that ends unrecorded removes the folders it made and none
-// that was there.
+// A move that ends unrecorded removes the folders it made at the new place
+// and none that was there: not a folder of the torrent's own files, nor one
+// only unpacked files go in.
 #[test]
-fn folders_at_the_new_place_before_a_move_are_told_and_stay() {
+fn folders_at_the_new_place_before_a_move_outlive_one_that_ends_unrecorded() {
     let files = || vec![file("in/a.bin", 1000), file("made/b.bin", 1000)];
     let unpacked = |placed: &Path| {
         std::fs::create_dir_all(placed.join("subs")).unwrap();
@@ -1496,30 +1472,7 @@ fn folders_at_the_new_place_before_a_move_are_told_and_stay() {
     let outputs = ["subs/a.srt", "extras/e.txt"];
     let torrent = noise(2000, 23);
 
-    // A place the move makes, with nothing in it before.
-    let shim_new = shim(1024, files());
-    shim_new.complete(0, &torrent);
-    shim_new.complete(1, &torrent);
-    unpacked(shim_new.dir.path());
     let root = tempfile::tempdir().unwrap();
-    let to = root.path().join("new");
-    let went = move_with(&shim_new.store, &to, &outputs, Existing::Keep, |_| Ok(())).unwrap();
-    assert!(went.dirs.is_empty(), "{:?}", went.dirs);
-
-    // A place that was there, with a folder of the torrent's files and one
-    // only an unpacked file goes in.
-    let shim_there = shim(1024, files());
-    shim_there.complete(0, &torrent);
-    shim_there.complete(1, &torrent);
-    unpacked(shim_there.dir.path());
-    let to = root.path().join("there");
-    std::fs::create_dir_all(to.join("in")).unwrap();
-    std::fs::create_dir_all(to.join("subs")).unwrap();
-    let went = move_with(&shim_there.store, &to, &outputs, Existing::Keep, |_| Ok(())).unwrap();
-    assert_eq!(went.dirs, ["", "in", "subs"]);
-
-    // The same place, the move unrecorded: what it made there goes, and
-    // the folders that were there stay, empty as they were.
     let shim_back = shim(1024, files());
     shim_back.complete(0, &torrent);
     shim_back.complete(1, &torrent);

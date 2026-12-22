@@ -2519,13 +2519,14 @@ impl TorrentService {
 }
 
 // The marker of the folder a torrent's files go in, `dir`, naming its job:
-// the one job that may remove from it once the torrent is in history. A
+// the one job whose removal from history may take the folder itself, once
+// its files are gone. A
 // folder Weaver made for the torrent (`existed` false) takes it; one that
 // was there takes it only from a torrent's job that is in history and no
 // longer a torrent, as when a torrent removed with its files kept is added
 // again over them. An unmarked folder that was there, an NZB job's, or one
-// a live torrent's marker holds, stays as it is: nothing in the new
-// torrent's history removes from it. A read that fails takes nothing.
+// a live torrent's marker holds, stays as it is. A read that fails takes
+// nothing.
 fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
     use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner};
     let take = !existed
@@ -2541,7 +2542,7 @@ fn mark_storage(db: &Database, dir: &Path, job_id: JobId, existed: bool) {
         };
     if take && let Err(error) = crate::jobs::working_dir::mark_weaver_owned_output_dir(dir, job_id)
     {
-        tracing::warn!(job_id = job_id.0, dir = %dir.display(), error = %error, "could not mark a torrent's folder; history leaves its files");
+        tracing::warn!(job_id = job_id.0, dir = %dir.display(), error = %error, "could not mark a torrent's folder; the folder may stay when its files go");
     }
 }
 

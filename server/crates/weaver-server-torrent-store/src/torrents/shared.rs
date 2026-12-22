@@ -112,7 +112,6 @@ struct Sharer {
     dir: PathBuf,
     base: PathBuf,
     names: std::sync::Arc<Vec<Option<PathBuf>>>,
-    originals: Vec<Option<PathBuf>>,
 }
 
 /// Which of torrent `job_id`'s files `files`, by their index in its
@@ -334,7 +333,6 @@ fn sharer<D: TorrentDatabase>(db: &D, mut layout: StoredLayout) -> Result<Sharer
         dir,
         base,
         names: files.names(),
-        originals: files.originals().to_vec(),
     })
 }
 
@@ -365,12 +363,12 @@ impl Sharer {
     }
 }
 
-// Leaves out of `deletion` every file another torrent lists, and passes
-// what this torrent would have deleted on to those that list it, so the
-// last of them to go with its files takes it. Where it is not known who
-// lists what, every file stays, and is still listed as the torrent's
-// (`Deletion::spared`). Never fails: what is not certain stays. For a
-// thread that may block.
+// Leaves out of `deletion` every file another torrent lists, and passes a
+// folder of this torrent's own on to one of those that list them
+// (`hand_over`): the last of them to go with its files takes both. Where it
+// is not known who lists what, every file stays, and is still listed as the
+// torrent's (`Deletion::spared`). Never fails: what is not certain stays.
+// For a thread that may block.
 pub fn spare_shared<D: TorrentDatabase>(db: &D, job_id: JobId, deletion: &mut Deletion) {
     own_handed(job_id, deletion);
     let asked: Vec<PathBuf> = deletion
@@ -395,8 +393,8 @@ pub fn spare_shared<D: TorrentDatabase>(db: &D, job_id: JobId, deletion: &mut De
         files = shared.files.len(),
         "files of a removed torrent stay: another torrent lists them"
     );
-    if let Err(error) = hand_over(db, job_id, deletion, &asked, &shared) {
-        tracing::warn!(job_id = job_id.0, %error, "the files a removed torrent leaves to another could not be recorded as that one's; its own removal will leave them on disk");
+    if let Err(error) = hand_over(job_id, deletion, &asked, &shared) {
+        tracing::warn!(job_id = job_id.0, %error, "the folder a removed torrent leaves to another could not be marked as that one's; its own removal will leave the folder on disk");
     }
     let mut at = 0..;
     let mut keep = |_: &PathBuf| at.next().is_some_and(|at| !shared.holds(at));
@@ -421,10 +419,10 @@ fn listed_paths(files: &[HistoryFile]) -> Vec<PathBuf> {
 
 // Has `remove` take what history may of `files`, those a torrent that is
 // gone lists under `dir`: all but the ones a torrent still stored lists.
-// Those are then passed on to it, as the removal of the torrent with its
+// The folder is then passed on to it, as the removal of the torrent with its
 // files would have (`spare_shared`), while the folder's marker names the
-// job: without it they were not history's to remove. After, not before, as
-// the marker `remove` goes by moves with them. For a thread that may block.
+// job. After, not before, as the marker `remove` goes by moves with it. For
+// a thread that may block.
 pub fn remove_unshared<D: TorrentDatabase, R>(
     db: &D,
     job_id: JobId,
@@ -457,8 +455,8 @@ pub fn remove_unshared<D: TorrentDatabase, R>(
             own: true,
             ..Deletion::default()
         };
-        if let Err(error) = hand_over(db, job_id, &left, &paths, &shared) {
-            tracing::warn!(job_id = job_id.0, %error, "the files history leaves to another torrent could not be recorded as that one's; its own removal will leave them on disk");
+        if let Err(error) = hand_over(job_id, &left, &paths, &shared) {
+            tracing::warn!(job_id = job_id.0, %error, "the folder history leaves to another torrent could not be marked as that one's; its own removal will leave the folder on disk");
         }
     }
     Ok(removed)
@@ -494,10 +492,7 @@ fn another_in<D: TorrentDatabase>(db: &D, but: Option<JobId>, dir: &Path) -> boo
 // A folder that is not the torrent's by its row, but was handed to it with
 // another's files, is its own.
 fn own_handed(job_id: JobId, deletion: &mut Deletion) {
-    if !deletion.own
-        && !deletion.kept_dirs.contains(&deletion.dir)
-        && output_dir_owner(&deletion.dir) == Some(OutputDirOwner::Job(job_id))
-    {
+    if !deletion.own && output_dir_owner(&deletion.dir) == Some(OutputDirOwner::Job(job_id)) {
         deletion.own = true;
     }
 }
@@ -566,17 +561,16 @@ impl Leaving {
         !self.shares.copied.is_empty() || another_in(db, Some(job_id), dir)
     }
 
-    /// The torrent's files are elsewhere now: what it would have deleted
-    /// where they were, `deletion`, and another lists there, is that one's
-    /// from now on, as when the torrent goes with its files; and a folder
-    /// of its own that holds nothing more goes.
-    pub fn left<D: TorrentDatabase>(&self, db: &D, job_id: JobId, mut deletion: Deletion) {
+    /// The torrent's files are elsewhere now: a folder of its own where they
+    /// were, `deletion`'s, goes to one that lists files there, as when the
+    /// torrent goes with its files; and one that holds nothing more goes.
+    pub fn left(&self, job_id: JobId, mut deletion: Deletion) {
         own_handed(job_id, &mut deletion);
         if let Some(shared) = &self.shared
             && !shared.is_empty()
-            && let Err(error) = hand_over(db, job_id, &deletion, &self.asked, shared)
+            && let Err(error) = hand_over(job_id, &deletion, &self.asked, shared)
         {
-            tracing::warn!(job_id = job_id.0, %error, "the files a moved torrent leaves to another could not be recorded as that one's; its own removal will leave them on disk");
+            tracing::warn!(job_id = job_id.0, %error, "the folder a moved torrent leaves to another could not be marked as that one's; its own removal will leave the folder on disk");
         }
         if deletion.own
             && output_dir_owner(&deletion.dir) == Some(OutputDirOwner::Job(job_id))
@@ -587,42 +581,9 @@ impl Leaving {
     }
 }
 
-/// `adopted`, what was there before a torrent whose files its metainfo
-/// names `originals`, less the files `mine`: copies made for it, or files
-/// handed to it.
-pub fn less(
-    adopted: Adopted,
-    originals: &[Option<PathBuf>],
-    mine: impl IntoIterator<Item = impl AsRef<Path>>,
-) -> Adopted {
-    let mine: HashSet<PathBuf> = mine
-        .into_iter()
-        .map(|name| name.as_ref().to_path_buf())
-        .collect();
-    if mine.is_empty() {
-        return adopted;
-    }
-    let there: Vec<String> = match adopted.all_files {
-        true => originals
-            .iter()
-            .flatten()
-            .map(|name| files::slashed(name))
-            .collect(),
-        false => adopted.files,
-    };
-    Adopted {
-        all_files: false,
-        files: there
-            .into_iter()
-            .filter(|name| files::relative(name).map_or(true, |name| !mine.contains(&name)))
-            .collect(),
-        dirs: adopted.dirs,
-    }
-}
-
 /// Torrent `job_id`'s record of what was there before it, made what `now`
 /// makes of it. For a thread that may block.
-pub fn set_adopted<D: TorrentDatabase>(
+fn set_adopted<D: TorrentDatabase>(
     db: &D,
     job_id: JobId,
     now: impl Fn(Adopted) -> Adopted,
@@ -677,86 +638,35 @@ pub fn drop_gone<D: TorrentDatabase>(
     })
 }
 
-// A torrent added where another's files are has them down as there before
-// it, and never deletes them. Once the torrent that made them goes with its
-// files, they are the ones left's: each such torrent's row stops naming
-// them, and the folders made for them, as there before it, and a folder of
-// the leaving torrent's own takes the marker of one whose files are in it.
-fn hand_over<D: TorrentDatabase>(
-    db: &D,
+// Torrent `job_id`, going with what `deletion` takes, leaves the files of
+// `shared`, places in `asked`, to those that list them: a folder of its own
+// takes the marker of one whose files are in it, which is what lets the
+// folder go once it is empty.
+fn hand_over(
     job_id: JobId,
     deletion: &Deletion,
     asked: &[PathBuf],
     shared: &Shared,
-) -> Result<(), StateError> {
-    // A file that was there before this torrent too is not its to hand.
+) -> io::Result<()> {
+    if !deletion.own || output_dir_owner(&deletion.dir) != Some(OutputDirOwner::Job(job_id)) {
+        return Ok(());
+    }
     let its: HashSet<&PathBuf> = deletion.paths.iter().chain(&deletion.made).collect();
-    let mut handed: BTreeMap<JobId, HashSet<u32>> = BTreeMap::new();
-    for (_, by) in shared.files().filter(|(at, _)| its.contains(&asked[*at])) {
-        for file in by {
-            handed.entry(file.job_id).or_default().insert(file.file);
-        }
-    }
-    if handed.is_empty() {
-        return Ok(());
-    }
-    // The folders this torrent made, by the key a disk that folds names
-    // gives them.
-    let root = resolved(&deletion.dir);
-    let made: HashSet<String> = deletion
-        .paths
-        .iter()
-        .chain(&deletion.made)
-        .flat_map(|path| path.ancestors().skip(1))
-        .filter(|folder| folder.starts_with(&deletion.dir))
-        .filter(|folder| deletion.own || *folder != deletion.dir)
-        .filter(|folder| !deletion.kept_dirs.contains(*folder))
-        .filter_map(|folder| Some(root.join(folder.strip_prefix(&deletion.dir).ok()?)))
+    let root = key_of(&resolved(&deletion.dir));
+    let next = shared
+        .files()
+        .filter(|(at, _)| its.contains(&asked[*at]))
+        .flat_map(|(_, by)| by.iter().map(|file| &file.job_id))
         .collect::<BTreeSet<_>>()
-        .iter()
-        .map(|folder| key_of(folder))
-        .collect();
-    let ids: Vec<JobId> = handed.keys().copied().collect();
-    db.hand_over_files(&ids, |other, adopted| {
-        let (Some(sharer), Some(files)) = (shared.sharers.get(&other), handed.get(&other)) else {
-            return adopted;
-        };
-        sharer.taking(adopted, files, &made)
-    })?;
-    // The marker is what lets a torrent's own folder go once it is empty.
-    if !deletion.own || !made.contains(&key_of(&root)) {
-        return Ok(());
-    }
-    if output_dir_owner(&deletion.dir) != Some(OutputDirOwner::Job(job_id)) {
-        return Ok(());
-    }
-    let next = ids.iter().find(|other| {
-        shared
-            .sharers
-            .get(other)
-            .is_some_and(|sharer| key_of(&sharer.base) == key_of(&root))
-    });
+        .into_iter()
+        .find(|other| {
+            shared
+                .sharers
+                .get(other)
+                .is_some_and(|sharer| key_of(&sharer.base) == root)
+        });
     if let Some(next) = next {
         mark_weaver_owned_output_dir(&deletion.dir, *next)?;
     }
     Ok(())
-}
-
-impl Sharer {
-    // `adopted`, what was there before this torrent, less its files `files`
-    // and the folders of `made`.
-    fn taking(&self, adopted: Adopted, files: &HashSet<u32>, made: &HashSet<String>) -> Adopted {
-        let taken = files
-            .iter()
-            .filter_map(|file| self.originals.get(usize::try_from(*file).ok()?)?.as_deref());
-        let mut adopted = less(adopted, &self.originals, taken);
-        adopted.dirs.retain(|folder| {
-            let at = match folder.is_empty() {
-                true => self.base.clone(),
-                false => self.base.join(folder),
-            };
-            !made.contains(&key_of(&at))
-        });
-        adopted
-    }
 }

@@ -298,13 +298,8 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
             magnet(db, job_id);
         }
         arrives(db, 1, "/data/set", &one);
-        db.set_torrent_made(
-            JobId(1),
-            &["out/film.mkv".to_owned()],
-            Some(&Adopted::default()),
-            false,
-        )
-        .unwrap();
+        db.set_torrent_made(JobId(1), &["out/film.mkv".to_owned()], false)
+            .unwrap();
         let ask = || {
             let paths = [PathBuf::from("/data/set/a.bin")];
             shared_paths(db, JobId(1), Path::new("/data/set"), &paths).unwrap()
@@ -339,12 +334,12 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
         assert_eq!(lands(4, "/data/else", &one), PathsWritten::Written);
         // Nor does a rename or a new folder put one on them.
         assert_eq!(
-            db.record_torrent_rename(JobId(3), &[(0, Some("a.bin".to_owned()))], None, &[])
+            db.record_torrent_rename(JobId(3), &[(0, Some("a.bin".to_owned()))], &[])
                 .unwrap(),
             PathsWritten::Leaving(JobId(1))
         );
         assert_eq!(
-            db.take_up_torrent_dir(JobId(4), "/data/set", None).unwrap(),
+            db.take_up_torrent_dir(JobId(4), "/data/set").unwrap(),
             PathsWritten::Leaving(JobId(1))
         );
 
