@@ -76,6 +76,7 @@ fn zip_options(method: zip::CompressionMethod) -> zip::write::SimpleFileOptions 
     zip::write::SimpleFileOptions::default()
         .compression_method(method)
         .last_modified_time(zip::DateTime::from_date_and_time(2025, 1, 1, 0, 0, 0).unwrap())
+        .system(zip::System::Unix)
         .unix_permissions(0o600)
 }
 
