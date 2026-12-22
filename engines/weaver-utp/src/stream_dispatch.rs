@@ -733,6 +733,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         );
         // The payload of the packet the pacer held back, if one was.
         let mut paced = None;
+        let acked_seq_nr = self.user_tx_segments.acked_seq_nr();
 
         // Retransmit timer expired, rewind state backwards.
         if self.timers.retransmit.expired(self.this_poll.now) && !self.timer_awaits_departure() {
@@ -809,7 +810,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     );
                     return Err(Error::MaxRetransmissionsReached);
                 }
+                let lost_flight = seg.flight_when_sent();
                 if send_data!(self, cx, header, seg)? {
+                    seg.on_sent_into(seg.payload_size());
                     if self.fast_resend_seq_nr == seg.seq_nr() {
                         self.fast_resend_seq_nr += 1;
                     }
@@ -827,6 +830,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         self.congestion_controller.on_retransmission_timeout(
                             self.this_poll.now,
                             self.highest_sent_seq_nr + 1,
+                        );
+                        self.pacer.on_loss(
+                            self.this_poll.now,
+                            lost_flight,
+                            acked_seq_nr,
+                            self.highest_sent_seq_nr,
                         );
                         self.rtte.on_rto_timeout();
                         self.recovery
@@ -997,7 +1006,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 }
 
                 let was_probe = give_up_resent_probe(&mut seg, head, &mut self.segment_sizes);
+                let lost_flight = seg.flight_when_sent();
                 if send_data!(self, cx, header, seg)? {
+                    seg.on_sent_into(rec.pipe_estimate.pipe + seg.payload_size());
                     event!(
                         RECOVERY_TRACING_LOG_LEVEL,
                         %header.seq_nr,
@@ -1017,6 +1028,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                             self.this_poll.now,
                             seg.seq_nr(),
                             self.highest_sent_seq_nr + 1,
+                        );
+                        self.pacer.on_loss(
+                            self.this_poll.now,
+                            lost_flight,
+                            acked_seq_nr,
+                            self.highest_sent_seq_nr,
                         );
                     }
                     seg.on_resent_as_lost();
@@ -1166,10 +1183,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     break;
                 }
                 let was_probe = give_up_resent_probe(&mut seg, head, &mut self.segment_sizes);
+                let lost_flight = seg.flight_when_sent();
                 if !send_data!(self, cx, header, seg)? {
                     self.resend_refused = true;
                     return Ok(());
                 }
+                seg.on_sent_into(in_flight);
                 event!(
                     RECOVERY_TRACING_LOG_LEVEL,
                     %header.seq_nr,
@@ -1183,6 +1202,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         self.this_poll.now,
                         seg.seq_nr(),
                         self.highest_sent_seq_nr + 1,
+                    );
+                    self.pacer.on_loss(
+                        self.this_poll.now,
+                        lost_flight,
+                        acked_seq_nr,
+                        self.highest_sent_seq_nr,
                     );
                 }
                 seg.on_resent_as_lost();
@@ -1219,12 +1244,17 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             .user_tx_segments
             .calc_flight_size(self.last_sent_seq_nr);
         let peer_room = (self.last_remote_window as usize).saturating_sub(in_flight);
-        let mut remaining_cwnd = match self.recovery.remaining_cwnd(self.last_remote_window) {
+        // The pacer's ceiling bounds both.
+        self.pacer
+            .advance_round(self.this_poll.now, acked_seq_nr, self.highest_sent_seq_nr);
+        let ceiling = self.pacer.flight_ceiling();
+        let peer_bound = ceiling.min(self.last_remote_window as usize);
+        let mut remaining_cwnd = match self.recovery.remaining_cwnd(peer_bound) {
             Some(recovery_room) => recovery_room.min(peer_room),
             None => self
                 .congestion_controller
                 .window()
-                .min(self.last_remote_window as usize)
+                .min(peer_bound)
                 .saturating_sub(in_flight),
         };
         if lost_left {
@@ -1232,6 +1262,8 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         }
 
         let mut sent_count = 0;
+        let mut flight = self.recovery.pipe().unwrap_or(in_flight);
+        let flight_before = flight;
 
         // Send the stuff we haven't sent yet, up to sender's window.
         for mut item in self
@@ -1239,6 +1271,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             .iter_mut_for_sending(Some(self.last_sent_seq_nr + 1))
         {
             if remaining_cwnd < item.payload_size() {
+                if flight + item.payload_size() > ceiling && !lost_left {
+                    self.pacer.on_ceiling_held();
+                }
                 self.socket.stats.send_window_exhausted.increment(1);
                 weaver_log_throttle::trace_throttled!(
                     every = std::time::Duration::from_millis(100),
@@ -1268,6 +1303,8 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         "sent ST_DATA"
                     );
                     remaining_cwnd -= item.payload_size();
+                    flight += item.payload_size();
+                    item.on_sent_into(flight);
                     self.pacer.charge(item.payload_size());
                     sent_count += 1;
                 }
@@ -1278,6 +1315,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 Err(e) => return Err(e),
             }
         }
+        self.recovery.on_new_data_sent(flight - flight_before);
         if let Some(at) = paced.and_then(|payload| self.pacer.ready_at(payload)) {
             self.timers.pace.set(at);
         }
@@ -2295,16 +2333,24 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         );
         let acked_bytes =
             result.on_ack_result.acked_bytes + result.on_ack_result.newly_sacked_byte_count;
+        if let Some(rtt) = result.on_ack_result.new_rtt {
+            self.congestion_controller.on_round_trip(rtt);
+        }
         if sampled.is_some() && acked_bytes > 0 && in_flight_before > 0 {
+            let in_flight_after = self
+                .user_tx_segments
+                .calc_flight_size(self.last_sent_seq_nr);
+            let segment = usize::from(self.segment_sizes.probe_size());
+            let ceiling = self.pacer.flight_ceiling();
             self.congestion_controller.on_delay_sample(
                 DelaySample {
                     delay: self.delay.controller_delay(result.on_ack_result.new_rtt),
                     acked_bytes,
                     in_flight_before,
-                    in_flight_after: self
-                        .user_tx_segments
-                        .calc_flight_size(self.last_sent_seq_nr),
-                    segment: self.segment_sizes.probe_size().into(),
+                    in_flight_after,
+                    segment,
+                    flight_bound_held: ceiling < self.congestion_controller.window()
+                        && in_flight_after + acked_bytes + segment > ceiling,
                 },
                 &self.socket.stats,
             );
@@ -2317,6 +2363,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
 
         self.congestion_controller
             .advance_loss_gate(self.user_tx_segments.acked_seq_nr());
+        self.congestion_controller.on_acknowledged(
+            self.user_tx_segments.acked_seq_nr(),
+            self.highest_sent_seq_nr + 1,
+        );
         self.recovery.on_ack(
             &msg.header,
             &result.on_ack_result,

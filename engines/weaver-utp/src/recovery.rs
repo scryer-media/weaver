@@ -169,13 +169,28 @@ impl Recovery {
         }
     }
 
-    pub fn remaining_cwnd(&self, last_remote_window: u32) -> Option<usize> {
+    // `bound` is the most that may be in flight whatever the window.
+    pub fn remaining_cwnd(&self, bound: usize) -> Option<usize> {
         match &self.phase {
-            RecoveryPhase::Recovering(rec) => Some(
-                rec.cwnd
-                    .min(last_remote_window as usize)
-                    .saturating_sub(rec.pipe_estimate.pipe),
-            ),
+            RecoveryPhase::Recovering(rec) => {
+                Some(rec.cwnd.min(bound).saturating_sub(rec.pipe_estimate.pipe))
+            }
+            _ => None,
+        }
+    }
+
+    // Counts new data sent during recovery in flight until the next ACK
+    // counts the pipe again.
+    pub(crate) fn on_new_data_sent(&mut self, bytes: usize) {
+        if let RecoveryPhase::Recovering(rec) = &mut self.phase {
+            rec.pipe_estimate.pipe += bytes;
+        }
+    }
+
+    // Bytes estimated in flight during recovery.
+    pub(crate) fn pipe(&self) -> Option<usize> {
+        match &self.phase {
+            RecoveryPhase::Recovering(rec) => Some(rec.pipe_estimate.pipe),
             _ => None,
         }
     }

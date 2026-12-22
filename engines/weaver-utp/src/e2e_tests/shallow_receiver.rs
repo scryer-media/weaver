@@ -717,8 +717,8 @@ async fn a_short_path_resends_on_sack_evidence_and_times_out_only_on_its_tail() 
         drain_every: Duration::from_millis(1),
     };
     let mut tail_timeouts = 0;
-    // 4_593_732 and 4_666_332 end in an overflow at 0.5 ms; the overflows
-    // at the end are a few packets wide, 72 kB apart.
+    // 5_165_000, and 4_876_000 and 5_163_000 of the spaced lengths, end in
+    // an overflow.
     let lengths = [
         3_477_000,
         4_110_000,
@@ -913,8 +913,10 @@ async fn a_writer_in_pieces_fills_every_packet() {
     }
 }
 
-// An upload capped at 20 MB/s, a second's quota written at once, to the
-// same receiver 1 ms away: about one datagram in fifteen is lost. Through a
+// An upload capped at 20 MB/s, a second's quota written at once, to a
+// receiver 1 ms away that holds 32 datagrams between two reads, fewer than
+// the window grows to: the flight climbs past that and loses a few, over and
+// over. Through a
 // sender socket that takes 48 datagrams every 2 ms, many sends are
 // refused as well. The stream never dies and every byte arrives; only the
 // tail of a lump waits for the retransmission timer.
@@ -923,7 +925,7 @@ async fn a_capped_upload_through_a_full_socket_never_dies() {
     const BYTES: usize = 64 * 1024 * 1024;
     const LUMP: usize = 20_000_000;
     let shallow = Shallow {
-        queue_packets: 48,
+        queue_packets: 32,
         drain_every: Duration::from_millis(1),
     };
     let full_socket = Shallow {
@@ -955,10 +957,8 @@ async fn a_capped_upload_through_a_full_socket_never_dies() {
         if send_queue.is_some() {
             assert!(counters.refused > 0, "{case}: {counters:?}");
         } else {
-            assert!(
-                counters.dropped * 20 > counters.data_sent,
-                "{case}: {counters:?}"
-            );
+            assert!(counters.dropped > 0, "{case}: {counters:?}");
+            assert!(counters.recoveries > 1, "{case}: {counters:?}");
         }
     }
 }

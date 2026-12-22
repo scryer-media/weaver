@@ -53,6 +53,8 @@ pub struct Segment {
     // A probe given up on as too large, resent whole as ordinary data. Its
     // delivery proves no size: the ceiling is already below it.
     size_given_up: bool,
+    // Bytes in flight as its newest send left, itself among them.
+    flight_when_sent: usize,
     // Resends past the first that SACKs of later sends asked for.
     evidence_resends: usize,
     // Resends of the flight's tail as a tail-loss probe.
@@ -165,6 +167,16 @@ impl SegmentForSending<'_> {
         if self.segment.retransmit_count() - self.segment.probe_resends > 1 {
             self.segment.evidence_resends += 1;
         }
+    }
+
+    // `flight` is the bytes in flight with this send, as the sender counts
+    // them.
+    pub(crate) fn on_sent_into(&mut self, flight: usize) {
+        self.segment.flight_when_sent = flight;
+    }
+
+    pub(crate) fn flight_when_sent(&self) -> usize {
+        self.segment.flight_when_sent
     }
 
     // Resent as a tail-loss probe: the probe asks for an ACK, it is no
@@ -516,6 +528,7 @@ impl Segments {
             is_mtu_probe,
             size_given_up: false,
             sent: SentStatus::NotSent,
+            flight_when_sent: 0,
             evidence_resends: 0,
             probe_resends: 0,
             is_lost: false,

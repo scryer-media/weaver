@@ -3,6 +3,7 @@
 // Lifted from librqbit-utp 0.7.0 (Apache-2.0), Copyright (c) the librqbit authors.
 // Modified by the Weaver authors, 2026-11-03.
 
+mod hystart;
 pub mod ledbat;
 
 use std::time::Duration;
@@ -17,4 +18,7 @@ pub struct DelaySample {
     pub in_flight_after: usize,
     /// The largest segment the sender may send next.
     pub segment: usize,
+    /// The sender's own flight bound, not a want of data, held the flight
+    /// under the window.
+    pub flight_bound_held: bool,
 }
