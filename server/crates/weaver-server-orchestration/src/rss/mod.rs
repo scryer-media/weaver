@@ -5,6 +5,7 @@
 // and its poller, which submit to the scheduler.
 pub use weaver_server_composition::rss::*;
 
+mod matching;
 mod poller;
 pub mod service;
 

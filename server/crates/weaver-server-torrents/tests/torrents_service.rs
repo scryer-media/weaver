@@ -21,7 +21,7 @@ use weaver_server_composition::{
     SchedulerError, StateError, operations, persistence, post_processing, proxies,
     schema_migrations, tags,
 };
-use weaver_server_orchestration::{bandwidth, history, ingest};
+use weaver_server_orchestration::{bandwidth, history, ingest, rss};
 use weaver_server_pipeline::{jobs, pipeline, settings};
 
 mod torrents {

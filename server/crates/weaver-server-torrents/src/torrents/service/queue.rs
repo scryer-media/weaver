@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cross_seed::CrossSeedRefusal;
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
 use super::intake::{AddError, AddRequest};
@@ -9,7 +10,8 @@ use super::{ActionError, Asked, Inner, TorrentService, locked, state_error};
 use crate::SchedulerError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
-    AddRefusal, ClassIntake, ClassRate, ClassRates, JobClass, RefusalReason, Submission,
+    AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker,
+    CrossSeedRefused, JobClass, RefusalReason, Submission,
 };
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::Protocol;
@@ -19,6 +21,9 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError, Weak};
+use weaver_server_cross_seed::matcher::Mode;
+use weaver_server_torrent_store::torrents::cross_place::OnMount;
+use weaver_server_torrent_store::torrents::snatches::SnatchDecision;
 
 // A snapshot of the download queue's end from the last pass, extended by
 // each torrent added since: the slots still free, the ranks given, and the
@@ -504,6 +509,43 @@ impl ClassIntake for TorrentClass {
             .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
         let request = AddRequest::of(submission).map_err(refusal)?;
         service.add(request).await.map_err(refusal)
+    }
+
+    async fn cross_seed(
+        &self,
+        metainfo: Vec<u8>,
+        asker: CrossSeedAsker,
+    ) -> Result<CrossSeedAnswer, AddRefusal> {
+        let service = self
+            .service()
+            .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
+        let (hashes, added) = service
+            .cross_seed_for(metainfo, Mode::default(), asker, Arc::new(OnMount))
+            .await;
+        let added = match added {
+            Ok(added) => Ok(added.job_id),
+            Err(refused) => Err(CrossSeedRefused {
+                text: refused.to_string(),
+                decision: match refused {
+                    CrossSeedRefusal::AlreadyHeld(_) => SnatchDecision::AlreadyHeld,
+                    CrossSeedRefusal::Add(error) => match error {
+                        AddError::Off => return Err(refusal(AddError::Off)),
+                        AddError::Invalid(_) => SnatchDecision::NotATorrent,
+                        AddError::Refused(_)
+                        | AddError::Duplicate(_)
+                        | AddError::EndedFor(_)
+                        | AddError::NoNetwork(_)
+                        | AddError::State(_)
+                        | AddError::Forbidden(_) => SnatchDecision::NotAdmitted,
+                    },
+                    CrossSeedRefusal::NothingAlike { .. } => SnatchDecision::NothingAlike,
+                    CrossSeedRefusal::NoMatch { .. } => SnatchDecision::NoMatch,
+                    CrossSeedRefusal::NotProven { .. } => SnatchDecision::NotProven,
+                    CrossSeedRefusal::NotPlaced { .. } => SnatchDecision::NotPlaced,
+                },
+            }),
+        };
+        Ok(CrossSeedAnswer { hashes, added })
     }
 }
 

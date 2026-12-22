@@ -6125,6 +6125,7 @@ type RssRule {
 enum RssRuleActionGql {
 	ACCEPT
 	REJECT
+	MATCH
 }
 
 input RssRuleInput {

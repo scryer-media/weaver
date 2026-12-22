@@ -7,6 +7,8 @@ use weaver_server_db::persistence::StateError;
 pub enum RssRuleAction {
     Accept,
     Reject,
+    /// An item is a cross-seed of a torrent held here, or nothing.
+    Match,
 }
 
 impl RssRuleAction {
@@ -14,6 +16,7 @@ impl RssRuleAction {
         match self {
             Self::Accept => "accept",
             Self::Reject => "reject",
+            Self::Match => "match",
         }
     }
 
@@ -21,6 +24,7 @@ impl RssRuleAction {
         match value {
             "accept" => Ok(Self::Accept),
             "reject" => Ok(Self::Reject),
+            "match" => Ok(Self::Match),
             other => Err(StateError::Database(format!(
                 "invalid RSS rule action: {other}"
             ))),

@@ -633,3 +633,5 @@ async fn a_cross_seed_not_stored_is_undone() {
     held.assert_nothing_added().await;
     held.rig.service.stop().await;
 }
+
+mod feeds;

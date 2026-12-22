@@ -17,7 +17,10 @@ use crate::jobs::handle::{CancellationOrigin, QueueAction};
 use crate::jobs::model::Protocol;
 use crate::pipeline::queue::Queue;
 use crate::settings::SeedingPolicy;
+use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::snatches::SnatchDecision;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_torrent::core::hash_id::InfoHashes;
 
 /// One `T` for each protocol, indexed by protocol: a protocol added to the
 /// table adds its entry here with no site of its own.
@@ -191,6 +194,44 @@ impl AddRefusal {
     }
 }
 
+/// Who asks for a cross-seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrossSeedAsker {
+    pub origin: CrossSeedOrigin,
+    /// The source of that origin, for one that has several.
+    pub id: Option<u32>,
+}
+
+impl CrossSeedAsker {
+    pub const OPERATOR: Self = Self {
+        origin: CrossSeedOrigin::Operator,
+        id: None,
+    };
+
+    pub const fn feed(id: u32) -> Self {
+        Self {
+            origin: CrossSeedOrigin::Feed,
+            id: Some(id),
+        }
+    }
+}
+
+/// What came of a .torrent handed over to be a cross-seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossSeedAnswer {
+    /// The torrent's, once its metainfo is read.
+    pub hashes: Option<InfoHashes>,
+    /// The job it was added as, or why it was not.
+    pub added: Result<JobId, CrossSeedRefused>,
+}
+
+/// Why a .torrent was not added as a cross-seed, in the class's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrossSeedRefused {
+    pub decision: SnatchDecision,
+    pub text: String,
+}
+
 /// How a class takes new jobs from the intakes.
 #[async_trait::async_trait]
 pub trait ClassIntake: Send + Sync {
@@ -199,6 +240,14 @@ pub trait ClassIntake: Send + Sync {
     fn takes_new(&self) -> Result<(), AddRefusal>;
     /// Add the job `submission` asks for.
     async fn add(&self, submission: Submission) -> Result<JobId, AddRefusal>;
+    /// Add the torrent whose .torrent `metainfo` is as a cross-seed of one
+    /// held here, or not at all. The error is for one the class did not
+    /// look at, and may later.
+    async fn cross_seed(
+        &self,
+        metainfo: Vec<u8>,
+        asker: CrossSeedAsker,
+    ) -> Result<CrossSeedAnswer, AddRefusal>;
 }
 
 /// One class of job. Each job id has one class: the one that published it,

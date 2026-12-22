@@ -78,6 +78,8 @@ pub(super) enum NotAdded {
     // Held, not seen, with the class's word on why: judged anew once its
     // class takes new jobs.
     Waiting(String),
+    // Its file did not come, and may be asked for again.
+    Unfetched(String),
     Failed(String),
 }
 
@@ -363,7 +365,7 @@ impl RssService {
         self.send_rss_request(feed, &feed.url, true).await
     }
 
-    async fn send_rss_request(
+    pub(super) async fn send_rss_request(
         &self,
         feed: &RssFeedRow,
         url: &str,

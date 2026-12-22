@@ -72,7 +72,7 @@ impl RssService {
                 let decision = evaluate_item(&rules, &item).map_or(
                     RssSeenDecision::Ignored,
                     |rule| match rule.row.action {
-                        RssRuleAction::Accept => RssSeenDecision::Accepted,
+                        RssRuleAction::Accept | RssRuleAction::Match => RssSeenDecision::Accepted,
                         RssRuleAction::Reject => RssSeenDecision::Rejected,
                     },
                 );
@@ -298,6 +298,7 @@ impl RssService {
             .inner
             .db
             .purge_old_rss_seen_items(self.now() - RSS_SEEN_RETENTION_SECS);
+        self.prune_matched().await;
 
         Ok(report)
     }
@@ -472,9 +473,10 @@ impl RssService {
             .list_rss_rules(feed.id)
             .map_err(|e| RssServiceError::Http(e.to_string()))?;
         let compiled_rules = compile_rules(rules);
-        let accepts_any = compiled_rules
-            .iter()
-            .any(|rule| rule.row.action == RssRuleAction::Accept);
+        let accepts_any = compiled_rules.iter().any(|rule| match rule.row.action {
+            RssRuleAction::Accept | RssRuleAction::Match => true,
+            RssRuleAction::Reject => false,
+        });
 
         let mut report = RssFeedSyncReport {
             feed_id: feed.id,
@@ -516,16 +518,23 @@ impl RssService {
             report.items_new += 1;
             let decision = evaluate_item(&compiled_rules, &item);
             match decision {
-                Some(rule) if rule.row.action == RssRuleAction::Reject => {
-                    report.items_ignored += 1;
-                    record!(&item, RssSeenDecision::Rejected, None, None);
-                }
                 Some(rule) => {
+                    let added = match rule.row.action {
+                        RssRuleAction::Reject => {
+                            report.items_ignored += 1;
+                            record!(&item, RssSeenDecision::Rejected, None, None);
+                            continue;
+                        }
+                        RssRuleAction::Accept => {
+                            self.accept_item_cancellable(feed, &rule.row, &item, cancellation)
+                                .await
+                        }
+                        RssRuleAction::Match => {
+                            self.match_item_cancellable(feed, &item, cancellation).await
+                        }
+                    };
                     report.items_accepted += 1;
-                    match self
-                        .accept_item_cancellable(feed, &rule.row, &item, cancellation)
-                        .await
-                    {
+                    match added {
                         Ok(job_id) => {
                             report.items_submitted += 1;
                             record!(&item, RssSeenDecision::Submitted, Some(job_id), None);
@@ -539,6 +548,16 @@ impl RssService {
                         // once torrents are on.
                         Err(NotAdded::Waiting(reason)) => {
                             record!(&item, RssSeenDecision::Waiting, None, Some(&reason));
+                        }
+                        // Not seen: asked for again at its next sighting,
+                        // but not twice in one page.
+                        Err(NotAdded::Unfetched(error)) => {
+                            if cancellation.is_cancelled() {
+                                return self.keep_cut_short(rows, report);
+                            }
+                            report.items_ignored += 1;
+                            report.errors.push(error);
+                            seen.insert(item.item_id.clone());
                         }
                         Err(NotAdded::Failed(error)) => {
                             if cancellation.is_cancelled() {

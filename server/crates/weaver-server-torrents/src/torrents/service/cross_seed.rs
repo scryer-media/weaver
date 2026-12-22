@@ -21,13 +21,15 @@ use weaver_server_torrent_store::torrents::cross_place::{
 use weaver_server_torrent_store::torrents::cross_seed::{StoredTorrents, ToProve};
 use weaver_server_torrent_store::torrents::files::Files;
 use weaver_torrent::ResumePeers;
+use weaver_torrent::core::hash_id::InfoHashes;
 
 use super::TorrentService;
 use super::intake::{AddError, AddRequest, AddSource, Parsed, parse_off};
 use super::live::Live;
 use super::retire::{held_at, held_tops};
 use crate::jobs::JobId;
-use crate::torrents::model::{Adopted, CrossSeed, CrossSeedOrigin, LinkKind};
+use crate::jobs::class::CrossSeedAsker;
+use crate::torrents::model::{Adopted, CrossSeed, LinkKind};
 use crate::torrents::{TorrentRecord, TorrentSource};
 
 /// A cross-seed added.
@@ -159,11 +161,41 @@ impl TorrentService {
         mode: Mode,
         links: Arc<dyn Links>,
     ) -> Result<CrossSeeded, CrossSeedRefusal> {
+        self.cross_seed_for(metainfo, mode, CrossSeedAsker::OPERATOR, links)
+            .await
+            .1
+    }
+
+    /// [`Self::cross_seed_by`] as `asker` asks for it, with the torrent's
+    /// hashes once its metainfo is read.
+    pub async fn cross_seed_for(
+        &self,
+        metainfo: Vec<u8>,
+        mode: Mode,
+        asker: CrossSeedAsker,
+        links: Arc<dyn Links>,
+    ) -> (Option<InfoHashes>, Result<CrossSeeded, CrossSeedRefusal>) {
         if !self.takes_new() {
-            return Err(AddError::Off.into());
+            return (None, Err(AddError::Off.into()));
         }
         let metainfo = Bytes::from(metainfo);
-        let parsed = parse_off(&metainfo).await?;
+        let parsed = match parse_off(&metainfo).await {
+            Ok(parsed) => parsed,
+            Err(error) => return (None, Err(error.into())),
+        };
+        let hashes = parsed.hashes;
+        let added = self.cross_seed_parsed(metainfo, parsed, mode, asker, links);
+        (Some(hashes), added.await)
+    }
+
+    async fn cross_seed_parsed(
+        &self,
+        metainfo: Bytes,
+        parsed: Parsed,
+        mode: Mode,
+        asker: CrossSeedAsker,
+        links: Arc<dyn Links>,
+    ) -> Result<CrossSeeded, CrossSeedRefusal> {
         // Refused where an ordinary add is. The files it would leave out
         // are here already, and seeded with the rest.
         self.admit(&parsed.manifest).await?;
@@ -172,9 +204,13 @@ impl TorrentService {
         // To its end whatever becomes of the caller, so files are never
         // left placed for no torrent.
         let service = self.clone();
-        tokio::spawn(async move { service.place_and_add(metainfo, parsed, proven, links).await })
-            .await
-            .map_err(state)?
+        tokio::spawn(async move {
+            service
+                .place_and_add(metainfo, parsed, proven, asker, links)
+                .await
+        })
+        .await
+        .map_err(state)?
     }
 
     // The first torrent here, in the lookup's order, proven to have the
@@ -269,6 +305,7 @@ impl TorrentService {
         metainfo: Bytes,
         parsed: Parsed,
         proven: Proven,
+        asker: CrossSeedAsker,
         links: Arc<dyn Links>,
     ) -> Result<CrossSeeded, CrossSeedRefusal> {
         let settings = self.settings();
@@ -324,8 +361,8 @@ impl TorrentService {
             cross_seed: Some(CrossSeed {
                 source: Some(proven.source),
                 link: Some(link),
-                origin: Some(CrossSeedOrigin::Operator),
-                origin_id: None,
+                origin: Some(asker.origin),
+                origin_id: asker.id,
             }),
             ..self.record(
                 job_id,

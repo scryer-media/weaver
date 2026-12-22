@@ -365,12 +365,38 @@ impl RoutedBody {
 
 // Reads a whole body, refusing one larger than `limit`. A body that breaks
 // off fails the read only: the path carried it.
-pub async fn read_body(mut response: reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
+pub async fn read_body(response: reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
+    read_bounded_body(response, limit)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+// Why a body was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyError {
+    TooLarge { limit: u64 },
+    Broken,
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { limit } => write!(f, "response exceeds {limit} bytes"),
+            Self::Broken => f.write_str("body read failed"),
+        }
+    }
+}
+
+// `read_body`, its refusal told apart.
+pub async fn read_bounded_body(
+    mut response: reqwest::Response,
+    limit: u64,
+) -> Result<Vec<u8>, BodyError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit)
     {
-        return Err(format!("response exceeds {limit} bytes"));
+        return Err(BodyError::TooLarge { limit });
     }
     let route = response.extensions().get::<RoutedBody>().cloned();
     let mut body = Vec::new();
@@ -380,11 +406,11 @@ pub async fn read_body(mut response: reqwest::Response, limit: u64) -> Result<Ve
         if let Some(route) = &route {
             route.failed();
         }
-        "body read failed".to_string()
+        BodyError::Broken
     })? {
         let next_len = body.len().saturating_add(chunk.len());
         if next_len as u64 > limit {
-            return Err(format!("response exceeds {limit} bytes"));
+            return Err(BodyError::TooLarge { limit });
         }
         body.extend_from_slice(&chunk);
     }

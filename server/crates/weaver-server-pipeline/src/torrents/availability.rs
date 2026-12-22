@@ -9,7 +9,9 @@ pub use weaver_server_composition::torrents::availability::*;
 
 use crate::SchedulerError;
 use crate::jobs::JobId;
-use crate::jobs::class::{AddRefusal, ClassIntake, JobClass, RefusalReason, Submission};
+use crate::jobs::class::{
+    AddRefusal, ClassIntake, CrossSeedAnswer, CrossSeedAsker, JobClass, RefusalReason, Submission,
+};
 use crate::jobs::handle::{QueueAction, SchedulerHandle};
 use crate::jobs::model::Protocol;
 use std::collections::BTreeMap;
@@ -60,6 +62,14 @@ impl ClassIntake for Unavailable {
     }
 
     async fn add(&self, _submission: Submission) -> Result<JobId, AddRefusal> {
+        Err(unavailable())
+    }
+
+    async fn cross_seed(
+        &self,
+        _metainfo: Vec<u8>,
+        _asker: CrossSeedAsker,
+    ) -> Result<CrossSeedAnswer, AddRefusal> {
         Err(unavailable())
     }
 }
