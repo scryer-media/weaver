@@ -177,6 +177,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("torrent_metainfo", ResetOnRestore, RequireEmpty),
     table!("torrent_file_lengths", ResetOnRestore, RequireEmpty),
     table!("torrent_file_roots", ResetOnRestore, RequireEmpty),
+    table!("torrent_cross_seeds", ResetOnRestore, RequireEmpty),
     table!("torrent_outputs", ResetOnRestore, RequireEmpty),
     table!("torrent_operator_web_seeds", ResetOnRestore, RequireEmpty),
     table!("torrent_bans", ResetOnRestore, RequireEmpty),

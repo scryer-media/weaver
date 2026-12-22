@@ -1610,7 +1610,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 171);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 172);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3626,6 +3626,36 @@ mod tests {
                     "{query}: {plan:?}"
                 );
             }
+        }
+        pool.close().await;
+    }
+
+    // Removing a source finds the torrents placed from it in an index.
+    #[tokio::test]
+    async fn a_removed_source_finds_its_cross_seeds_in_an_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("cross.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (
+                "SELECT job_id FROM torrent_cross_seeds WHERE source_job_id = 7",
+                "idx_torrent_cross_seeds_source",
+            ),
+            (
+                "SELECT link_kind FROM torrent_cross_seeds WHERE job_id IN (7, 8)",
+                "INTEGER PRIMARY KEY",
+            ),
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| step.starts_with("SEARCH") && step.contains(index)),
+                "{query}: {plan:?}"
+            );
         }
         pool.close().await;
     }

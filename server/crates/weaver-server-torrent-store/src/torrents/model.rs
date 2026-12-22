@@ -373,6 +373,82 @@ impl Adopted {
     }
 }
 
+/// How a torrent's files were made from another torrent's. Its code is what
+/// the table keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    /// Files of their own that share blocks until one is written.
+    Cloned,
+    /// The source's very files under other names.
+    HardLinked,
+}
+
+impl LinkKind {
+    pub const ALL: [Self; 2] = [Self::Cloned, Self::HardLinked];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Cloned => "cloned",
+            Self::HardLinked => "hard_linked",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+}
+
+/// What asked for a torrent placed from another's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CrossSeedOrigin {
+    Operator,
+}
+
+impl CrossSeedOrigin {
+    pub const ALL: [Self; 1] = [Self::Operator];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|origin| origin.code() == code)
+    }
+}
+
+/// A torrent whose files are links to another's. A code this build does not
+/// know reads as None.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrossSeed {
+    /// The torrent its files were linked from, as of when this was read;
+    /// None once that one is removed.
+    pub source: Option<JobId>,
+    pub link: Option<LinkKind>,
+    pub origin: Option<CrossSeedOrigin>,
+}
+
+/// Whether a torrent may write to its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WritePolicy {
+    #[default]
+    Writable,
+    /// Its files are another torrent's too: nothing is written to them.
+    Linked,
+}
+
+impl WritePolicy {
+    /// The policy of a torrent placed as `cross_seed` says. One whose link
+    /// this build does not know may share its files, so it writes nothing.
+    pub fn of(cross_seed: Option<&CrossSeed>) -> Self {
+        match cross_seed.map(|placed| placed.link) {
+            None | Some(Some(LinkKind::Cloned)) => Self::Writable,
+            Some(Some(LinkKind::HardLinked) | None) => Self::Linked,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TorrentRecord {
     pub job_id: JobId,
@@ -456,6 +532,9 @@ pub struct TorrentRecord {
     // says; false while a magnet has none. Written with the metainfo, never
     // apart from it, so a list keeps a privacy in the table.
     pub private: bool,
+    // How its files were placed when they are links to another torrent's;
+    // None for one that has files of its own.
+    pub cross_seed: Option<CrossSeed>,
 }
 
 impl TorrentRecord {

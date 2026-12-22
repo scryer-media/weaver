@@ -2,8 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::torrents::model::{
-    ContentLayout, FilePriority, Infohash, KeptIntent, PendingWebSeed, TorrentCounters,
-    TorrentRecord, TorrentSource, TrackerEntry, UnpackCause, UnpackEnd, UnpackResult,
+    ContentLayout, CrossSeed, CrossSeedOrigin, FilePriority, Infohash, KeptIntent, LinkKind,
+    PendingWebSeed, TorrentCounters, TorrentRecord, TorrentSource, TrackerEntry, UnpackCause,
+    UnpackEnd, UnpackResult,
 };
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
 use weaver_server_base::jobs::ids::JobId;
@@ -243,6 +244,35 @@ pub async fn names_among(
     Ok(names)
 }
 
+// How each of the torrents `among`'s binds `args` name was placed from
+// another's files: one read by its table's key, no row for a torrent that
+// was not.
+pub async fn cross_seeds_among(
+    datastore: &weaver_server_db::persistence::sql_runtime::StoreDatastore,
+    among: &str,
+    args: &[SqlArg],
+) -> Result<Vec<(JobId, CrossSeed)>, StateError> {
+    let rows = SqlRuntime::fetch_all(
+        datastore.read_exec(),
+        &format!(
+            "SELECT job_id, source_job_id, link_kind, origin FROM torrent_cross_seeds \
+              WHERE job_id IN ({among})"
+        ),
+        args,
+    )
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let placed = CrossSeed {
+                source: opt_u64(row, "source_job_id")?.map(JobId),
+                link: LinkKind::of_code(&row.text("link_kind")?),
+                origin: CrossSeedOrigin::of_code(&row.text("origin")?),
+            };
+            Ok((JobId(count(row, "job_id")?), placed))
+        })
+        .collect()
+}
+
 // A torrent's row, with no metainfo: that is read from its own table.
 pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
     let source = row.text("source")?;
@@ -272,6 +302,7 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
         unpack_in_force: row.opt_bool("unpack_in_force")?,
         // Read by the callers that use it, from its own rows.
         metadata: Default::default(),
+        cross_seed: None,
         upload_limit: opt_u64(row, "upload_limit")?,
         download_limit: opt_u64(row, "download_limit")?,
         sequential: row.bool("sequential")?,
@@ -908,8 +939,8 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
     // ledger, saved peers and kept pieces, the names its renamed files go
     // by, and, when its held paths are not its own, the files unpacking
     // placed, and, for a magnet with no metainfo, the web seeds it holds:
-    // what a boot reads of a torrent, six statements a page, a seventh for
-    // the page's torrents whose held paths are not their own and an eighth
+    // what a boot reads of a torrent, a set number of statements a page, one
+    // more for the page's torrents whose held paths are not their own and one
     // for its magnets with no metainfo, each by its table's key. A row that
     // does not read fails the read; a metainfo that does not open, a level,
     // a seed-mode column, a tracker URL or a part of the ledger that does
@@ -977,7 +1008,7 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 let among = binds(chunk.len());
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(reads) = &reads {
-                    reads.fetch_add(9, std::sync::atomic::Ordering::Relaxed);
+                    reads.fetch_add(10, std::sync::atomic::Ordering::Relaxed);
                 }
                 // The attributes of the page, its rows and its file names in
                 // one read each by key.
@@ -1036,6 +1067,11 @@ impl<T: TorrentDatabase> TorrentsInternalQueries for T {
                 {
                     if let Some(&index) = at.get(&job_id.0) {
                         restored[index].counters = Some(row);
+                    }
+                }
+                for (job_id, placed) in cross_seeds_among(&datastore, &among, &args).await? {
+                    if let Some(&index) = at.get(&job_id.0) {
+                        restored[index].record.cross_seed = Some(placed);
                     }
                 }
                 for (job_id, file, name) in names_among(&datastore, &among, &args).await? {
@@ -1194,6 +1230,11 @@ impl<T: TorrentDatabase> TorrentsQueries for T {
             .await?
             .list()
             .into();
+            record.cross_seed =
+                cross_seeds_among(&datastore, "{}", &[SqlArg::I64(job_id.0 as i64)])
+                    .await?
+                    .pop()
+                    .map(|(_, placed)| placed);
             let stored = SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 "SELECT metainfo FROM torrent_metainfo WHERE job_id = {}",

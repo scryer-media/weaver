@@ -2666,3 +2666,20 @@ kind = "sql"
 file = "migrations/0171_torrent_file_index/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 172
+description = "Torrents placed as links to another torrent's files"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0172_torrent_cross_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0172_torrent_cross_seeds/postgres.sql"
+engine = "postgres"
+scope = "all"

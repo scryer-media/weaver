@@ -1361,6 +1361,7 @@ impl TorrentService {
                 .fetch_add(1, Ordering::Relaxed),
             pool_member: None,
             private: false,
+        cross_seed: None,
         }
     }
 

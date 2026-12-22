@@ -8,7 +8,6 @@
 use std::io;
 use std::sync::Arc;
 
-use bitvec::prelude::{BitSlice, Msb0};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::lookup::Searchees;
 use weaver_server_cross_seed::matcher::Pairing;
@@ -17,7 +16,7 @@ use weaver_server_cross_seed::prover::{
 };
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::sql_runtime::SqlArg;
 use weaver_server_disk::operations::disk::beneath::is_outside;
 use weaver_server_disk::operations::disk::reader::TurnStop;
 use weaver_torrent::core::Id32;
@@ -105,68 +104,6 @@ impl<T: TorrentDatabase> Searchees for StoredTorrents<'_, T> {
     }
 }
 
-pub trait SearcheeQueries {
-    /// How far stored torrent `job_id`, whose metainfo is `torrent`, may be
-    /// trusted as a searchee, by what it last kept; none when there is no
-    /// such torrent, or a removal has begun on it.
-    fn searchee_state(
-        &self,
-        job_id: JobId,
-        torrent: &Torrent,
-    ) -> Result<Option<SearcheeState>, StateError>;
-}
-
-// Whether `bits` holds each of the first `count` pieces.
-fn every_piece(bits: &[u8], count: u64) -> bool {
-    usize::try_from(count).is_ok_and(|count| {
-        BitSlice::<u8, Msb0>::from_slice(bits)
-            .get(..count)
-            .is_some_and(|pieces| pieces.all())
-    })
-}
-
-impl<T: TorrentDatabase> SearcheeQueries for T {
-    fn searchee_state(
-        &self,
-        job_id: JobId,
-        torrent: &Torrent,
-    ) -> Result<Option<SearcheeState>, StateError> {
-        let id = stored(job_id.0)?;
-        let count = torrent.piece_count();
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking_read(async move {
-            let row = SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                "SELECT t.seed_mode, t.seed_verified, c.pieces, c.pieces_checking \
-                   FROM torrents t LEFT JOIN torrent_counters c ON c.job_id = t.job_id \
-                  WHERE t.job_id = {} AND t.retiring IS NULL",
-                &[SqlArg::I64(id)],
-            )
-            .await?;
-            let Some(row) = row else { return Ok(None) };
-            if row.bool("seed_mode")? {
-                let checked = row
-                    .opt_bytes("seed_verified")?
-                    .is_some_and(|bits| every_piece(&bits, count));
-                return Ok(Some(if checked {
-                    SearcheeState::Complete
-                } else {
-                    SearcheeState::SeedModeUnchecked
-                }));
-            }
-            let complete = match row.opt_bytes("pieces")? {
-                Some(bits) => every_piece(&bits, count) && !row.bool("pieces_checking")?,
-                None => false,
-            };
-            Ok(Some(if complete {
-                SearcheeState::Complete
-            } else {
-                SearcheeState::Incomplete
-            }))
-        })
-    }
-}
-
 // A searchee's files, read where the torrent has them now.
 struct OnDisk {
     files: Arc<Files>,
@@ -220,6 +157,7 @@ pub struct ToProve {
     pub candidate: Arc<Torrent>,
     pub searchee: Arc<Torrent>,
     pub pairing: Pairing,
+    // What the searchee has now, as its live torrent says.
     pub state: SearcheeState,
     pub files: Arc<Files>,
     pub disk: Arc<TorrentDisk>,

@@ -2218,6 +2218,21 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
     fn set_torrent_settings(&self, rows: &TorrentSettingRows) -> Result<(), StateError>;
 }
 
+// The source, link and origin of a torrent placed from another's files, as
+// its row takes them. Only what this build knows is written.
+fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 3], StateError> {
+    let (Some(link), Some(origin)) = (placed.link, placed.origin) else {
+        return Err(StateError::Database(
+            "a torrent placed from another's files needs its link and its origin".to_string(),
+        ));
+    };
+    Ok([
+        SqlArg::OptI64(placed.source.map(|source| stored(source.0)).transpose()?),
+        SqlArg::Text(link.code().to_string()),
+        SqlArg::Text(origin.code().to_string()),
+    ])
+}
+
 impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries for T {
     // [`Self::insert_torrent`], with what was already on disk where its
     // files go, in the same transaction.
@@ -2282,9 +2297,15 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             })
             .transpose()?;
         let attributes = torrent.metadata.clone();
+        let cross_seed = torrent
+            .cross_seed
+            .as_ref()
+            .map(cross_seed_args)
+            .transpose()?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "insert_torrent", |tx| {
+                let cross_seed = cross_seed.clone();
                 let attributes = attributes.clone();
                 let infohashes = infohashes.clone();
                 let torrent_args = torrent_args.clone();
@@ -2317,6 +2338,17 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         .await?;
                     }
                     super::file_index::insert_tx(tx, &[(id, &files)]).await?;
+                    if let Some([source, link, origin]) = cross_seed {
+                        // A source removed since its files were linked is no
+                        // row to point at.
+                        tx.execute(
+                            "INSERT INTO torrent_cross_seeds \
+                                    (job_id, source_job_id, link_kind, origin) \
+                             VALUES ({}, (SELECT job_id FROM torrents WHERE job_id = {}), {}, {})",
+                            &[SqlArg::I64(id), source, link, origin],
+                        )
+                        .await?;
+                    }
                     insert_trackers(tx, id, &trackers, key.as_ref()).await?;
                     insert_pending_web_seeds_tx(tx, id, &pending, key.as_ref()).await?;
                     insert_held_tx(tx, id, &held).await?;

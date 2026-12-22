@@ -980,6 +980,7 @@ mod tests {
     fn record(job_id: JobId) -> crate::torrents::TorrentRecord {
         use crate::torrents::{KeptIntent, TorrentIntent, TorrentRecord, TorrentSource};
         TorrentRecord {
+            cross_seed: None,
             unpack_in_force: None,
             unpack_over: false,
             unpack_end: None,

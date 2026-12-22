@@ -4,18 +4,18 @@
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::lookup::find;
 use weaver_server_cross_seed::matcher::{Decision, Mode, Refusal};
-use weaver_server_cross_seed::prover::SearcheeState;
 use weaver_server_cross_seed::torrent::Torrent;
-use weaver_server_torrent_store::torrents::persistence::TorrentCheckpoint;
-use weaver_server_torrent_store::torrents::pieces::Kept;
+use weaver_server_torrent_store::torrents::model::{
+    CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
+};
 use weaver_torrent::TorrentFormat;
 
-use super::cross_seed::{SearcheeQueries, StoredTorrents};
+use super::cross_seed::StoredTorrents;
 use super::file_index_tests::{add, execute, made};
-use super::persistence::{
-    TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
-};
+use super::persistence::TorrentsPersistenceInsertTorrentQueries;
+use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::test_fixture::torrent;
+use super::{TorrentInsert, TorrentRecord};
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::SqlArg;
 
@@ -66,59 +66,104 @@ fn a_candidate_finds_the_stored_torrents_that_hold_its_files() {
     assert_eq!((found.unread, found.more), (1, false));
 }
 
+fn placed_from(job_id: u64, source: Option<u64>, link: LinkKind) -> TorrentRecord {
+    TorrentRecord {
+        cross_seed: Some(CrossSeed {
+            source: source.map(JobId),
+            link: Some(link),
+            origin: Some(CrossSeedOrigin::Operator),
+        }),
+        ..torrent(job_id, Some([job_id as u8; 20]), None)
+    }
+}
+
+fn kept(db: &Database, job_id: u64) -> Option<CrossSeed> {
+    let read = db.get_torrent(JobId(job_id)).unwrap().unwrap().cross_seed;
+    // A start reads the same.
+    let restored = db.restored_torrents(&[JobId(job_id)]).unwrap();
+    assert_eq!(restored[0].record.cross_seed, read);
+    read
+}
+
 #[test]
-fn a_searchees_state_is_what_the_torrent_last_kept() {
+fn a_cross_seed_keeps_its_source_until_the_source_is_removed() {
     let db = Database::open_in_memory().unwrap();
-    // Twelve pieces: a byte of bits and half of another.
-    let metainfo = made(&[("a", &[7; 12 * (16 << 10)])], TorrentFormat::V1);
-    let parsed = Torrent::parse(&metainfo).unwrap();
-    assert_eq!(parsed.piece_count(), 12);
-    let state = |job_id| db.searchee_state(JobId(job_id), &parsed).unwrap();
-    let keep = |job_id, bits: &[u8], checking| {
-        db.save_torrent_checkpoints(vec![TorrentCheckpoint {
-            job_id: JobId(job_id),
-            pieces: Some(Kept {
-                bits: bits.to_vec(),
-                checking,
-            }),
-            stamps: Vec::new(),
-            counters: None,
-            peers: None,
-            row: None,
-        }])
+    db.insert_torrent(&torrent(1, Some([1; 20]), None), &[])
         .unwrap();
-    };
-
-    assert_eq!(state(1), None);
-    add(&db, 1, &metainfo);
-    assert_eq!(state(1), Some(SearcheeState::Incomplete));
-    keep(1, &[0xff, 0xe0], false);
-    assert_eq!(state(1), Some(SearcheeState::Incomplete));
-    keep(1, &[0xff, 0xf0], true);
-    assert_eq!(state(1), Some(SearcheeState::Incomplete));
-    keep(1, &[0xff, 0xf0], false);
-    assert_eq!(state(1), Some(SearcheeState::Complete));
-
-    // In seed mode it has every piece by its own word: only those it has
-    // checked count.
-    let mut seeding = torrent(2, Some([2; 20]), None);
-    seeding.metainfo = Some(metainfo.clone());
-    seeding.seed_mode = true;
-    db.insert_torrent(&seeding, &[]).unwrap();
-    keep(2, &[0xff, 0xf0], false);
-    assert_eq!(state(2), Some(SearcheeState::SeedModeUnchecked));
-    db.set_torrent_seed_verified(JobId(2), &[0xff, 0xe0])
+    for (job_id, link) in [(2, LinkKind::Cloned), (3, LinkKind::HardLinked)] {
+        let record = placed_from(job_id, Some(1), link);
+        assert_eq!(
+            db.insert_torrent(&record, &[]).unwrap(),
+            TorrentInsert::Inserted
+        );
+        assert_eq!(kept(&db, job_id), record.cross_seed);
+    }
+    // A source gone before the torrent placed from it is stored.
+    db.insert_torrent(&placed_from(4, Some(99), LinkKind::Cloned), &[])
         .unwrap();
-    assert_eq!(state(2), Some(SearcheeState::SeedModeUnchecked));
-    db.set_torrent_seed_verified(JobId(2), &[0xff, 0xf0])
-        .unwrap();
-    assert_eq!(state(2), Some(SearcheeState::Complete));
+    assert_eq!(kept(&db, 4).unwrap().source, None);
+    assert_eq!(kept(&db, 1), None);
 
-    // A removal has begun on it.
+    assert!(db.delete_torrent(JobId(2)).unwrap());
+    assert_eq!(rows(&db), 2);
+    assert!(db.delete_torrent(JobId(1)).unwrap());
+    assert_eq!(
+        kept(&db, 3),
+        placed_from(3, None, LinkKind::HardLinked).cross_seed
+    );
+}
+
+// Codes a later build wrote are not guessed at: a torrent whose link is not
+// known writes nothing.
+#[test]
+fn a_link_or_origin_this_build_does_not_know_is_unknown() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&placed_from(1, None, LinkKind::Cloned), &[])
+        .unwrap();
+    assert_eq!(
+        WritePolicy::of(kept(&db, 1).as_ref()),
+        WritePolicy::Writable
+    );
     execute(
         &db,
-        "UPDATE torrents SET retiring = 'delete' WHERE job_id = 1",
+        "UPDATE torrent_cross_seeds SET link_kind = 'woven', origin = 'comet'",
         vec![],
     );
-    assert_eq!(state(1), None);
+    let unknown = CrossSeed {
+        source: None,
+        link: None,
+        origin: None,
+    };
+    assert_eq!(kept(&db, 1), Some(unknown));
+    assert_eq!(WritePolicy::of(Some(&unknown)), WritePolicy::Linked);
+    assert_eq!(WritePolicy::of(None), WritePolicy::Writable);
+    assert_eq!(
+        WritePolicy::of(
+            placed_from(1, None, LinkKind::HardLinked)
+                .cross_seed
+                .as_ref()
+        ),
+        WritePolicy::Linked
+    );
+    // Nor is one written.
+    let mut record = placed_from(5, None, LinkKind::Cloned);
+    record.cross_seed = Some(unknown);
+    assert!(db.insert_torrent(&record, &[]).is_err());
+    for kind in LinkKind::ALL {
+        assert_eq!(LinkKind::of_code(kind.code()), Some(kind));
+    }
+    for origin in CrossSeedOrigin::ALL {
+        assert_eq!(CrossSeedOrigin::of_code(origin.code()), Some(origin));
+    }
+}
+
+fn rows(db: &Database) -> usize {
+    [1, 2, 3, 4]
+        .into_iter()
+        .filter(|job_id| {
+            db.get_torrent(JobId(*job_id))
+                .unwrap()
+                .is_some_and(|torrent| torrent.cross_seed.is_some())
+        })
+        .count()
 }
