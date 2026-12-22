@@ -5,6 +5,7 @@
 // service's own clock.
 
 use std::collections::BTreeMap;
+use std::task::Poll;
 
 use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
@@ -510,6 +511,41 @@ async fn one_trackers_releases_leave_places_for_the_others() {
     });
     for guid in [&(MAX_WAITING - 2).to_string(), "3-15"] {
         assert_eq!(told.snatch(guid).unwrap().state, SnatchState::Fetched);
+    }
+}
+
+// Due, and with no place in the queue yet, they are held as before: another
+// of their host is refused until they have one.
+#[tokio::test]
+async fn a_release_due_again_counts_until_it_has_a_place() {
+    let told = Told::new();
+    let taken = async |release| assert_eq!(told.told(release).await, Announced::Taken);
+    for at in 0..MAX_PARKED_OF_HOST {
+        taken(release_of(0, &format!("due-{at}"))).await;
+        told.service.fetch_announced().await;
+    }
+    pass(FETCH_WAITS_SECS[0] + 60).await;
+    // Every place in the queue is taken.
+    for at in 0..MAX_WAITING {
+        taken(release_of(1, &format!("new-{at}"))).await;
+    }
+    told.comes(Comes::Body);
+    let announcing = &told.service.inner.announcing;
+    let link = release_of(0, "").link;
+    let mut unpark = std::pin::pin!(told.service.unpark());
+    // It goes as far as it can with no place.
+    let waits = std::future::poll_fn(|cx| Poll::Ready(unpark.as_mut().poll(cx).is_pending()));
+    assert!(waits.await);
+    assert!(announcing.full(&link));
+    tokio::join!(unpark, async {
+        for _ in 0..MAX_WAITING + MAX_PARKED_OF_HOST {
+            told.service.fetch_announced().await;
+        }
+    });
+    assert!(!announcing.full(&link));
+    for at in 0..MAX_PARKED_OF_HOST {
+        let came = told.snatch(&format!("due-{at}")).unwrap();
+        assert_eq!(came.state, SnatchState::Fetched);
     }
 }
 

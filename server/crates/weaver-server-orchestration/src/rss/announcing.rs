@@ -181,8 +181,20 @@ impl Announcing {
         self.parked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn is_due(&self, at: Instant) -> bool {
+        self.parked().iter().any(|parked| parked.due <= at)
+    }
+
+    // The first of those due at `at`, held here no more.
+    fn take_due(&self, at: Instant) -> Option<Parked> {
+        let mut parked = self.parked();
+        let due = parked.iter().enumerate().filter(|(_, one)| one.due <= at);
+        let (first, _) = due.min_by_key(|(_, one)| one.due)?;
+        Some(parked.remove(first))
+    }
+
     // Whether one more of `link`'s host has no place among those held.
-    fn full(&self, link: &Url) -> bool {
+    pub(super) fn full(&self, link: &Url) -> bool {
         let mut held = HashMap::new();
         for one in self.parked().iter() {
             if let Some(host) = one.next.link.host_str() {
@@ -304,18 +316,17 @@ impl RssService {
         }
     }
 
-    // Queues those parked that are due. One that may not be begun now is let
-    // go: its row says why.
+    // Queues those parked that are due, the first due first. Each is among
+    // those held, and counts there, until it has a place in the queue. One
+    // that may not be begun now is let go: its row says why.
     pub(super) async fn unpark(&self) {
         let (now, at) = (self.now(), Instant::now());
-        let due: Vec<_> = self
-            .inner
-            .announcing
-            .parked()
-            .extract_if(.., |parked| parked.due <= at)
-            .collect();
-        for Parked { mut next, .. } in due {
-            let Ok(place) = self.inner.announcing.queue.reserve().await else {
+        let announcing = &self.inner.announcing;
+        while announcing.is_due(at) {
+            let Ok(place) = announcing.queue.reserve().await else {
+                return;
+            };
+            let Some(Parked { mut next, .. }) = announcing.take_due(at) else {
                 return;
             };
             let key = next.held.key;
