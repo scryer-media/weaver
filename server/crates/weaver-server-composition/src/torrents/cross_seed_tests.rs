@@ -8,11 +8,14 @@ use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_torrent_store::torrents::model::{
     CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
 };
+use weaver_server_torrent_store::torrents::relocate::Carried;
 use weaver_torrent::TorrentFormat;
 
 use super::cross_seed::StoredTorrents;
 use super::file_index_tests::{add, execute, made};
-use super::persistence::TorrentsPersistenceInsertTorrentQueries;
+use super::persistence::{
+    TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
+};
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::test_fixture::torrent;
 use super::{TorrentInsert, TorrentRecord};
@@ -111,6 +114,49 @@ fn a_cross_seed_keeps_its_source_until_the_source_is_removed() {
         kept(&db, 3),
         placed_from(3, None, LinkKind::HardLinked).cross_seed
     );
+}
+
+// A move that copied a torrent's hard links records with itself that they
+// are links no longer; one by rename changes nothing, and clones stay what
+// they are.
+#[test]
+fn a_move_that_copied_hard_links_says_so_on_the_row() {
+    let db = Database::open_in_memory().unwrap();
+    for (job_id, link) in [
+        (1, LinkKind::HardLinked),
+        (2, LinkKind::HardLinked),
+        (3, LinkKind::Cloned),
+    ] {
+        db.insert_torrent(&placed_from(job_id, None, link), &[])
+            .unwrap();
+    }
+    let link = |job_id| kept(&db, job_id).unwrap().link.unwrap();
+    let dir = |job_id, carried| {
+        db.record_torrent_dir_move(JobId(job_id), "/moved", carried)
+            .unwrap()
+    };
+    let files = |job_id, carried| {
+        db.record_torrent_files_move(JobId(job_id), "/files", &[], None, &[], false, carried)
+            .unwrap()
+    };
+    assert!(dir(1, Carried::Renamed));
+    files(2, Carried::Renamed);
+    assert_eq!(
+        [link(1), link(2)],
+        [LinkKind::HardLinked, LinkKind::HardLinked]
+    );
+    assert!(dir(1, Carried::Copied));
+    files(2, Carried::Copied);
+    assert!(dir(3, Carried::Copied));
+    assert_eq!(
+        [link(1), link(2), link(3)],
+        [LinkKind::Copied, LinkKind::Copied, LinkKind::Cloned]
+    );
+    assert_eq!(
+        WritePolicy::of(kept(&db, 1).as_ref()),
+        WritePolicy::Writable
+    );
+    assert!(!dir(9, Carried::Copied));
 }
 
 // Codes a later build wrote are not guessed at: a torrent whose link is not

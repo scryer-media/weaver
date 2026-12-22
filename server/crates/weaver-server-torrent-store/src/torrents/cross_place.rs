@@ -293,6 +293,8 @@ fn source_linked(
     }
     let linked = match kind {
         LinkKind::Cloned => links.clone_file(&opened, to),
+        // What a move leaves, never how a file is placed.
+        LinkKind::Copied => return Ok(false),
         LinkKind::HardLinked => {
             // By its real path: a link by name would be a second name of a
             // symbolic link, not of the file it leads to.
@@ -453,6 +455,7 @@ mod tests {
         match placed.link {
             LinkKind::Cloned => assert_eq!(source, [1; 1500]),
             LinkKind::HardLinked => assert_eq!(source, [9; 1500]),
+            LinkKind::Copied => panic!("a placement never copies"),
         }
     }
 

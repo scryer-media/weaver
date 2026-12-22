@@ -381,15 +381,19 @@ pub enum LinkKind {
     Cloned,
     /// The source's very files under other names.
     HardLinked,
+    /// Hard links once, copied since by a move to another disk: files of
+    /// their own.
+    Copied,
 }
 
 impl LinkKind {
-    pub const ALL: [Self; 2] = [Self::Cloned, Self::HardLinked];
+    pub const ALL: [Self; 3] = [Self::Cloned, Self::HardLinked, Self::Copied];
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::Cloned => "cloned",
             Self::HardLinked => "hard_linked",
+            Self::Copied => "copied",
         }
     }
 
@@ -443,7 +447,7 @@ impl WritePolicy {
     /// this build does not know may share its files, so it writes nothing.
     pub fn of(cross_seed: Option<&CrossSeed>) -> Self {
         match cross_seed.map(|placed| placed.link) {
-            None | Some(Some(LinkKind::Cloned)) => Self::Writable,
+            None | Some(Some(LinkKind::Cloned | LinkKind::Copied)) => Self::Writable,
             Some(Some(LinkKind::HardLinked) | None) => Self::Linked,
         }
     }

@@ -480,6 +480,59 @@ async fn a_source_removed_leaves_its_cross_seed_whole() {
     );
 }
 
+// A move by rename leaves a cross-seed's files its source's too; one to
+// another disk copies them, and they are its own from then on: written to,
+// now and after a restart, with the source's left as they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hard_linked_cross_seed_copied_by_a_move_is_written_to() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let (added, _) = held.seeded(HARD_LINKS, false).await;
+    let job_id = added.job_id;
+    let link_kept = || {
+        let kept = held.rig.db.get_torrent(job_id).unwrap().unwrap();
+        kept.cross_seed.unwrap().link
+    };
+    let piece = Bytes::from(content().concat()[..PIECE].to_vec());
+    let store = service.inner.live.lock().await[&job_id]
+        .store
+        .clone()
+        .unwrap();
+
+    let near = held.rig.dir.path().join("near");
+    let parent = near.to_string_lossy().into_owned();
+    service.set_location(job_id, parent).await.unwrap();
+    assert_eq!(link_kept(), Some(LinkKind::HardLinked));
+    assert!(store.policy() == WritePolicy::Linked);
+    held.assert_held_whole();
+
+    let seams = &service.inner.holds.seams;
+    seams.move_crosses_disks.store(true, Ordering::Release);
+    let far = held.rig.dir.path().join("far");
+    let parent = far.to_string_lossy().into_owned();
+    service.set_location(job_id, parent).await.unwrap();
+    assert!(!seams.move_crosses_disks.load(Ordering::Acquire));
+    assert_eq!(link_kept(), Some(LinkKind::Copied));
+    assert!(store.policy() == WritePolicy::Writable);
+    drop(store);
+    service.stop().await;
+
+    let rig = &held.rig;
+    let restarted = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&restarted).await;
+    let (store, live_link) = {
+        let live = restarted.inner.live.lock().await;
+        let torrent = &live[&job_id];
+        let link = torrent.record.cross_seed.unwrap().link;
+        (torrent.store.clone().unwrap(), link)
+    };
+    assert_eq!(live_link, Some(LinkKind::Copied));
+    assert!(store.verified(0, &piece).is_ok());
+    drop(store);
+    restarted.stop().await;
+    held.assert_held_whole();
+}
+
 // A hard-linked file changed under a cross-seed: the piece fails its check,
 // and the torrent stops for that. Nothing is written over the file, which is
 // its source's too, then or after a restart.

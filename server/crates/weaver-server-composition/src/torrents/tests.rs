@@ -471,8 +471,16 @@ fn a_torrents_placed_files_are_added_dropped_replaced_and_paged() {
             .unwrap()
     );
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["x", "y"]);
-    db.record_torrent_files_move(JobId(1), "/data/moved", &names(&["z"]), None, &[], false)
-        .unwrap();
+    db.record_torrent_files_move(
+        JobId(1),
+        "/data/moved",
+        &names(&["z"]),
+        None,
+        &[],
+        false,
+        weaver_server_torrent_store::torrents::relocate::Carried::Renamed,
+    )
+    .unwrap();
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["z"]);
     assert!(db.set_torrent_made(JobId(1), &[], None, false).unwrap());
     assert!(db.torrent_outputs(JobId(1)).unwrap().is_empty());

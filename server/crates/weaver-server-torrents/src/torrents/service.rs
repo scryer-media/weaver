@@ -1993,6 +1993,8 @@ pub struct Seams {
     // The write that ends a failed move of placed files, of what the
     // torrent made as the move left it, is refused once.
     pub move_undo_fails: std::sync::atomic::AtomicBool,
+    // The next move of a torrent's directory goes as between two disks.
+    pub move_crosses_disks: std::sync::atomic::AtomicBool,
     // Run with the name each of a torrent's unpacked files is about to
     // move to, the look having found it free, right before the move.
     pub output_meets: Mutex<Option<OutputMeets>>,

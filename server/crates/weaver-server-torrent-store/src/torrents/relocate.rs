@@ -170,9 +170,21 @@ fn confined(from: &Path, moves: &[(PathBuf, PathBuf)]) -> Result<(), MoveError> 
     Ok(())
 }
 
+// Whether files that moved are still those that were there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Carried {
+    // At least one is, or may be: another name of such a file is one still.
+    #[default]
+    Renamed,
+    // Every one was copied to another disk, and shares nothing with any
+    // file where they were.
+    Copied,
+}
+
 // What a move of files did, each file by its place in the list moved.
 #[derive(Debug, Default)]
 pub struct Moved {
+    pub carried: Carried,
     // The files whose destination held a file already, which was kept.
     pub kept: Vec<usize>,
     // The files that moved, in the order they did.
@@ -392,9 +404,17 @@ fn move_files_using(
         left_behind(source, std::fs::remove_file(source));
     }
     remove_emptied(from, moves.iter().map(|(source, _)| source.as_path()));
+    let carried = match renamed.is_empty() && kept.is_empty() && !copied.is_empty() {
+        true => Carried::Copied,
+        false => Carried::Renamed,
+    };
     let mut moved = renamed;
     moved.extend(copied);
-    Ok(Moved { kept, moved })
+    Ok(Moved {
+        carried,
+        kept,
+        moved,
+    })
 }
 
 // The folders above each of `paths`, under `from`, that hold nothing now.
@@ -423,20 +443,28 @@ pub fn remove_emptied_but<'a>(
 // Move the directory at `from` to `to`, an empty directory that exists:
 // renamed where one device holds both, else copied whole and then removed,
 // with nothing left at `to` when the copy fails partway.
-pub fn move_directory(from: &Path, to: &Path) -> Result<(), MoveError> {
+pub fn move_directory(from: &Path, to: &Path) -> Result<Carried, MoveError> {
     move_directory_using(from, to, |from, to| std::fs::rename(from, to))
+}
+
+// `move_directory` as between two disks.
+#[cfg(any(test, feature = "test-support"))]
+pub fn move_directory_across(from: &Path, to: &Path) -> Result<Carried, MoveError> {
+    move_directory_using(from, to, |_, _| {
+        Err(io::Error::from(io::ErrorKind::CrossesDevices))
+    })
 }
 
 fn move_directory_using(
     from: &Path,
     to: &Path,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> Result<(), MoveError> {
+) -> Result<Carried, MoveError> {
     // The claimed directory makes way for the rename, which on every
     // platform needs the destination absent.
     std::fs::remove_dir(to).map_err(MoveError::at(to))?;
     match rename(from, to) {
-        Ok(()) => return Ok(()),
+        Ok(()) => return Ok(Carried::Renamed),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
         Err(error) => {
             // The claim stands as it was.
@@ -455,7 +483,7 @@ fn move_directory_using(
     // The copy is whole, so the move is done: a source that will not go is
     // only left behind (libtorrent `storage_utils.cpp:295-335`).
     left_behind(from, std::fs::remove_dir_all(from));
-    Ok(())
+    Ok(Carried::Copied)
 }
 
 // A source a finished move could not remove, which stays where it was.
@@ -548,7 +576,7 @@ mod tests {
         tree(&from);
         let expected = contents(&from);
         std::fs::create_dir(&to).unwrap();
-        move_directory(&from, &to).unwrap();
+        assert_eq!(move_directory(&from, &to).unwrap(), Carried::Renamed);
         assert!(!from.exists());
         assert_eq!(contents(&to), expected);
     }
@@ -562,12 +590,43 @@ mod tests {
         tree(&from);
         let expected = contents(&from);
         std::fs::create_dir(&to).unwrap();
-        move_directory_using(&from, &to, |_, _| {
-            Err(io::Error::from(io::ErrorKind::CrossesDevices))
-        })
-        .unwrap();
+        assert_eq!(move_directory_across(&from, &to).unwrap(), Carried::Copied);
         assert!(!from.exists());
         assert_eq!(contents(&to), expected);
+    }
+
+    // Files are told as copied only when every one was: one renamed, or one
+    // kept where they went, may still be another torrent's too.
+    #[test]
+    fn files_are_copied_only_when_every_one_was() {
+        let across = |_: &Path, _: &Path| Err(io::Error::from(io::ErrorKind::CrossesDevices));
+        let mixed = |from: &Path, to: &Path| match from.ends_with("a.bin") {
+            true => std::fs::rename(from, to),
+            false => across(from, to),
+        };
+        type Rename<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
+        let cases: [(Rename<'_>, bool, Carried); 4] = [
+            (&across, false, Carried::Copied),
+            (&mixed, false, Carried::Renamed),
+            (&across, true, Carried::Renamed),
+            (
+                &|from, to| std::fs::rename(from, to),
+                false,
+                Carried::Renamed,
+            ),
+        ];
+        for (rename, there, carried) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let (from, to) = (root.path().join("from"), root.path().join("to"));
+            tree(&from);
+            std::fs::create_dir(&to).unwrap();
+            if there {
+                std::fs::write(to.join("a.bin"), b"theirs").unwrap();
+            }
+            let moves = ["a.bin", "sub/b.bin"].map(|name| (from.join(name), to.join(name)));
+            let moved = move_files_using(&from, &moves, Existing::Keep, rename).unwrap();
+            assert_eq!(moved.carried, carried);
+        }
     }
 
     // libtorrent `storage_utils::move_storage`: a file that will not move

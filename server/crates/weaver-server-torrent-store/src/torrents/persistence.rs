@@ -9,15 +9,16 @@ use weaver_server_settings::settings::model::tracker_host;
 
 use super::file_index::FileRows;
 use super::model::{
-    FilePriority, KeptIntent, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
-    TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEdit, TrackerEntry,
-    UnpackEnd, file_priorities_str, named_by_str, on_i2p,
+    FilePriority, KeptIntent, LinkKind, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS,
+    PendingWebSeed, TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEdit,
+    TrackerEntry, UnpackEnd, file_priorities_str, named_by_str, on_i2p,
 };
 use super::pieces::Kept;
 use super::queries::{
     TORRENT_COLUMNS, TorrentDatabase, TorrentsInternalQueries, count, counters_from_row,
     outputs_among, torrent_by_infohash_tx,
 };
+use super::relocate::Carried;
 use super::saved_peers::{PeersDelta, PeersSaved};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1348,6 +1349,12 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         operator_web_seeds: &[String],
     ) -> Result<bool, StateError>;
     fn set_torrent_storage_dir(&self, job_id: JobId, dir: &str) -> Result<bool, StateError>;
+    fn record_torrent_dir_move(
+        &self,
+        job_id: JobId,
+        dir: &str,
+        carried: Carried,
+    ) -> Result<bool, StateError>;
     fn set_torrent_metainfo_bytes(
         &self,
         job_id: JobId,
@@ -1874,6 +1881,37 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         })
     }
 
+    // `set_torrent_storage_dir` for a torrent whose directory a move took
+    // there: files that were hard links and were copied on the way are links
+    // no longer, in the same transaction.
+    fn record_torrent_dir_move(
+        &self,
+        job_id: JobId,
+        dir: &str,
+        carried: Carried,
+    ) -> Result<bool, StateError> {
+        let id = stored(job_id.0)?;
+        let dir = dir.to_owned();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "record_torrent_dir_move", |tx| {
+                let dir = dir.clone();
+                Box::pin(async move {
+                    let changed = tx
+                        .execute(
+                            "UPDATE torrents SET storage_dir = {}, held_set = FALSE \
+                              WHERE job_id = {}",
+                            &[SqlArg::Text(dir), SqlArg::I64(id)],
+                        )
+                        .await?;
+                    carried_tx(tx, id, carried).await?;
+                    Ok(changed > 0)
+                })
+            })
+            .await
+        })
+    }
+
     // The torrent's own upload and download limits in bytes per second:
     // `None` keeps a limit as it is, `Some(None)` is unlimited and zero
     // closed. Returns whether the torrent exists.
@@ -2172,6 +2210,7 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         adopted: Option<&super::model::Adopted>,
         held: &[String],
         checking: bool,
+        carried: Carried,
     ) -> Result<(), StateError>;
     fn record_torrent_rename(
         &self,
@@ -2216,6 +2255,25 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         forced: &[(JobId, bool)],
     ) -> Result<(), StateError>;
     fn set_torrent_settings(&self, rows: &TorrentSettingRows) -> Result<(), StateError>;
+}
+
+// A torrent's files moved: hard links that were copied are links no longer.
+async fn carried_tx(tx: &mut SqlTx<'_>, id: i64, carried: Carried) -> Result<(), StateError> {
+    match carried {
+        Carried::Renamed => Ok(()),
+        Carried::Copied => tx
+            .execute(
+                "UPDATE torrent_cross_seeds SET link_kind = {} \
+                  WHERE job_id = {} AND link_kind = {}",
+                &[
+                    SqlArg::Text(LinkKind::Copied.code().to_owned()),
+                    SqlArg::I64(id),
+                    SqlArg::Text(LinkKind::HardLinked.code().to_owned()),
+                ],
+            )
+            .await
+            .map(drop),
+    }
 }
 
 // The source, link and origin of a torrent placed from another's files, as
@@ -2726,6 +2784,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         adopted: Option<&super::model::Adopted>,
         held: &[String],
         checking: bool,
+        carried: Carried,
     ) -> Result<(), StateError> {
         let id = stored(job_id.0)?;
         let to = to.to_owned();
@@ -2756,6 +2815,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                             "the torrent has no row to record its move on".to_owned(),
                         ));
                     }
+                    carried_tx(tx, id, carried).await?;
                     replace_outputs_tx(tx, id, &outputs).await?;
                     tx.execute(
                         "UPDATE torrent_counters SET pieces_checking = {} WHERE job_id = {}",

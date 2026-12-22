@@ -76,8 +76,9 @@ pub struct TorrentStore {
     layout: Arc<PieceLayout>,
     // Shared with a proof that reads them for another torrent.
     files: Arc<Files>,
-    // Whether it may write to them.
-    policy: WritePolicy,
+    // Whether it may write to them: a move that copies linked files gives
+    // the torrent files of its own.
+    policy: RwLock<WritePolicy>,
     // What stopped it of files it may not write, until a check of every
     // piece begins.
     fault: Mutex<Option<LinkedFault>>,
@@ -164,7 +165,7 @@ impl TorrentStore {
         let store = Self {
             layout,
             files: Arc::new(files),
-            policy: WritePolicy::Writable,
+            policy: RwLock::default(),
             fault: Mutex::default(),
             have: Arc::new(Mutex::new(have)),
             saved: Mutex::new(None),
@@ -182,13 +183,21 @@ impl TorrentStore {
     }
 
     // The store under `policy`.
-    pub fn under(mut self, policy: WritePolicy) -> Self {
-        self.policy = policy;
+    pub fn under(self, policy: WritePolicy) -> Self {
+        self.set_policy(policy);
         self
     }
 
+    pub(crate) fn set_policy(&self, policy: WritePolicy) {
+        *self.policy.write().unwrap_or_else(PoisonError::into_inner) = policy;
+    }
+
+    pub fn policy(&self) -> WritePolicy {
+        *self.policy.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn linked(&self) -> bool {
-        self.policy == WritePolicy::Linked
+        self.policy() == WritePolicy::Linked
     }
 
     // Why it stopped, when that was for files it may not write.
@@ -203,7 +212,7 @@ impl TorrentStore {
 
     // Nothing, or the refusal of a write to files it may not write.
     fn may_write(&self) -> Result<(), LinkedFault> {
-        match self.policy {
+        match self.policy() {
             WritePolicy::Writable => Ok(()),
             WritePolicy::Linked => Err(self.faulted(LinkedFault::Write)),
         }

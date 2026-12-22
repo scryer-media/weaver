@@ -8,11 +8,11 @@ use crate::StateError;
 use crate::jobs::JobId;
 use crate::pipeline::claim_complete_destination_path;
 use crate::torrents::files;
-use crate::torrents::model::Adopted;
+use crate::torrents::model::{Adopted, LinkKind, WritePolicy};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::relocate;
-use crate::torrents::relocate::{Existing, MoveError};
+use crate::torrents::relocate::{Carried, Existing, MoveError};
 use crate::torrents::storage::Pieces;
 use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Placed;
@@ -291,20 +291,30 @@ impl TorrentService {
                 "the torrent was not moved: what it holds there could not be recorded ({error})"
             )));
         }
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = Arc::clone(&self.inner.holds.seams);
         let outcome = tokio::task::spawn_blocking(move || {
             store.relocate(|dir| {
                 // Its marker is made for the folder's path, so the moved
                 // folder takes one made for where it went, as the job's own.
                 let owned = crate::jobs::working_dir::output_dir_owner(dir)
                     == Some(crate::jobs::working_dir::OutputDirOwner::Job(job_id));
-                relocate::move_directory(dir, &to)?;
+                #[cfg(any(test, feature = "test-support"))]
+                let across = seams.move_crosses_disks.swap(false, std::sync::atomic::Ordering::AcqRel);
+                #[cfg(any(test, feature = "test-support"))]
+                let carried = match across {
+                    true => relocate::move_directory_across(dir, &to)?,
+                    false => relocate::move_directory(dir, &to)?,
+                };
+                #[cfg(not(any(test, feature = "test-support")))]
+                let carried = relocate::move_directory(dir, &to)?;
                 if owned
                     && let Err(error) =
                         crate::jobs::working_dir::mark_weaver_owned_output_dir(&to, job_id)
                 {
                     tracing::warn!(job_id = job_id.0, dir = %to.display(), error = %error, "could not mark a torrent's moved folder; history leaves its files");
                 }
-                Ok((to.clone(), Moved::of_dir(to)))
+                Ok((to.clone(), Moved::of_dir(to, carried)))
             }, |_| false)
         })
         .await
@@ -575,6 +585,7 @@ impl TorrentService {
                     adopted.as_ref(),
                     &moved.held,
                     store.unvouched(),
+                    moved.carried,
                 );
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(meets) = super::locked(&seams.move_recorded_meets).take() {
@@ -853,6 +864,7 @@ impl TorrentService {
                     handle.files_moved();
                 }
                 let kept_existing = !moved.kept.is_empty();
+                let carried = moved.carried;
                 let to = moved.to.to_string_lossy().into_owned();
                 let files = matches!(moving, Some(Moving::Files));
                 // Kept on its row before the torrent shows it, under the
@@ -870,7 +882,7 @@ impl TorrentService {
                         Ok(true)
                     } else {
                         let to = to.clone();
-                        self.db(move |db| db.set_torrent_storage_dir(job_id, &to))
+                        self.db(move |db| db.record_torrent_dir_move(job_id, &to, carried))
                             .await
                     };
                     if files {
@@ -878,6 +890,15 @@ impl TorrentService {
                         torrent.record.save_path = Some(to.clone());
                     } else {
                         torrent.record.storage_dir = Some(to.clone());
+                    }
+                    if carried == Carried::Copied
+                        && let Some(placed) = &mut torrent.record.cross_seed
+                        && placed.link == Some(LinkKind::HardLinked)
+                    {
+                        placed.link = Some(LinkKind::Copied);
+                        if let Some(store) = &torrent.store {
+                            store.set_policy(WritePolicy::of(Some(placed)));
+                        }
                     }
                     // Its pieces land on the disk of its new folder,
                     // looked up now: none is let through until then.
@@ -1162,6 +1183,8 @@ pub(in crate::torrents) struct Moved {
     pub(in crate::torrents) outputs: Vec<String>,
     // What the torrent holds from now on.
     pub(in crate::torrents) held: Vec<String>,
+    // Whether its files are still those that were there.
+    pub(in crate::torrents) carried: Carried,
 }
 
 // A move of a torrent's files that failed, with what it had moved put back.
@@ -1196,9 +1219,10 @@ fn with(names: &[String], more: impl IntoIterator<Item = String>) -> Vec<String>
 
 impl Moved {
     // A move of its whole directory, which meets no file.
-    fn of_dir(to: PathBuf) -> Self {
+    fn of_dir(to: PathBuf, carried: Carried) -> Self {
         Self {
             to,
+            carried,
             ..Self::default()
         }
     }
@@ -1349,6 +1373,10 @@ pub(in crate::torrents) fn move_listed(
                     dirs: dirs.clone(),
                     outputs,
                     held: held_of(moving.storage, Some(&to.to_string_lossy()), tops.as_ref()),
+                    carried: listed
+                        .as_ref()
+                        .map(|listed| listed.carried)
+                        .unwrap_or_default(),
                 };
                 record(&moved).map(|()| moved).map_err(|error| MoveError {
                     path: to.clone(),
