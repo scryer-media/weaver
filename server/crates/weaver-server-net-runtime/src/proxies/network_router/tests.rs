@@ -31,6 +31,7 @@ struct Wire {
     rx: Mutex<VecDeque<(SocketAddr, Vec<u8>)>>,
     tx: Mutex<Vec<(SocketAddr, Vec<u8>)>>,
     tcp: Mutex<Vec<(String, Vec<IpAddr>)>>,
+    purposes: Mutex<Vec<Purpose>>,
     pending_dial: Mutex<Option<tokio::sync::oneshot::Receiver<Dialed>>>,
     peers: Mutex<Vec<tokio::io::DuplexStream>>,
 }
@@ -119,6 +120,7 @@ impl Dialer for Leg {
         None
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
+        self.0.purposes.lock().unwrap().push(target.purpose.clone());
         self.0
             .tcp
             .lock()
@@ -588,6 +590,34 @@ async fn retained_ports_and_verified_observations_are_generation_bound() {
     explicit.verified_endpoint(([1, 1, 1, 1], 12345).into());
     assert!(explicit.next_endpoint().is_none());
     assert!(explicit.check().is_ok());
+}
+
+// The router dials its links as its own, so none asks its host for the send
+// buffer the settings give torrent peers.
+#[tokio::test]
+async fn a_link_is_dialled_as_the_routers_own_and_asks_for_no_send_buffer() {
+    use weaver_tunnel::send_buffer::{send_bytes, set_torrent_send_bytes};
+
+    let wire = Arc::new(Wire {
+        connect: true,
+        ..Default::default()
+    });
+    let sockets = Sockets::new(
+        Arc::new(Leg(wire.clone())),
+        RouteKey([1; 32]),
+        Generation(1),
+        Some(FamilyCaps::default()),
+        None,
+    );
+    set_torrent_send_bytes(16 * 1024 * 1024);
+    let _link = sockets.connect(REMOTE.into()).await.unwrap();
+    let purposes = wire.purposes.lock().unwrap();
+    assert!(
+        matches!(purposes[..], [Purpose::I2pRouterLink]),
+        "{purposes:?}"
+    );
+    assert_eq!(send_bytes(&purposes[0]), None);
+    assert!(send_bytes(&Purpose::Torrent).is_some());
 }
 
 #[tokio::test]

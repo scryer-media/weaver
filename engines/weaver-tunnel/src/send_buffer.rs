@@ -48,6 +48,7 @@ pub fn send_bytes(purpose: &Purpose) -> Option<NonZeroU32> {
         | Purpose::ProxyEndpoint { .. }
         | Purpose::Feed { .. }
         | Purpose::Outbound
+        | Purpose::I2pRouterLink
         | Purpose::TorrentHttp
         | Purpose::TorrentWebSeed
         | Purpose::Probe
