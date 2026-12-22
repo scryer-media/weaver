@@ -2019,3 +2019,189 @@ async fn a_provider_that_refuses_the_connection_is_refused_as_such() {
     runtime.stop_all().await;
     drop(held);
 }
+
+fn sign_in_request(url: String, limit: usize) -> weaver_server_oidc::OidcRequest {
+    weaver_server_oidc::OidcRequest {
+        url: url.parse().unwrap(),
+        body: weaver_server_oidc::RequestBody::Form(weaver_server_oidc::Secret::new("a=b")),
+        authorization: Some(weaver_server_oidc::Secret::new("Basic abc")),
+        limit,
+    }
+}
+
+// A sign-in request goes over its own route, keeps a redirect as an answer,
+// and stops reading at the caller's limit.
+#[tokio::test]
+async fn a_sign_in_request_is_sent_once_and_read_within_its_limit() {
+    use weaver_server_net_runtime::sign_in::RoutedOidcHttp;
+    use weaver_server_oidc::{OidcHttp, TransportError};
+    type Seen = Arc<Mutex<Vec<(String, HashMap<String, String>, String)>>>;
+    let seen = Seen::default();
+    let log = seen.clone();
+    let app = Router::new().fallback(axum::routing::any(
+        move |uri: axum::http::Uri, headers: HeaderMap, body: String| {
+            let log = log.clone();
+            async move {
+                let headers = headers
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+                    .collect();
+                log.lock()
+                    .unwrap()
+                    .push((uri.path().to_owned(), headers, body));
+                match uri.path() {
+                    "/moved" => {
+                        (StatusCode::FOUND, [(header::LOCATION, "/answer")]).into_response()
+                    }
+                    _ => {
+                        ([(header::CONTENT_TYPE, "application/json")], "0123456789").into_response()
+                    }
+                }
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let runtime = direct_runtime();
+    let http = RoutedOidcHttp::new(runtime.clone(), None).unwrap();
+
+    let answer = http
+        .send(sign_in_request(format!("http://{addr}/answer"), 10))
+        .await
+        .unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+    assert_eq!(answer.body, b"0123456789");
+    let moved = http
+        .send(sign_in_request(format!("http://{addr}/moved"), 10))
+        .await
+        .unwrap();
+    assert_eq!(moved.status, 302);
+    assert_eq!(
+        http.send(sign_in_request(format!("http://{addr}/answer"), 9))
+            .await
+            .unwrap_err(),
+        TransportError::TooLarge
+    );
+    {
+        let seen = seen.lock().unwrap();
+        let paths: Vec<_> = seen.iter().map(|(path, ..)| path.as_str()).collect();
+        assert_eq!(paths, ["/answer", "/moved", "/answer"]);
+        let (_, headers, body) = &seen[0];
+        assert_eq!(body, "a=b");
+        assert_eq!(headers["accept"], "application/json");
+        assert_eq!(headers["authorization"], "Basic abc");
+        assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
+    }
+
+    runtime.set_allow_private_network(false);
+    assert_eq!(
+        http.send(sign_in_request(format!("http://{addr}/answer"), 10))
+            .await
+            .unwrap_err(),
+        TransportError::AddressRefused
+    );
+    assert_eq!(seen.lock().unwrap().len(), 3);
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A sign-in route whose proxy is down reaches the provider by no other way.
+#[tokio::test]
+async fn a_sign_in_route_that_is_down_fails_closed() {
+    use weaver_server_net_runtime::sign_in::RoutedOidcHttp;
+    use weaver_server_oidc::{OidcHttp, TransportError};
+    let (addr, log, task) = origin().await;
+    let proxy = weaver_tunnel::test_support::proxy::ProxyServerDouble::start(
+        weaver_tunnel::transport::TransportKind::Socks5,
+        None,
+        HashMap::new(),
+    )
+    .await;
+    let runtime = super::only_through(Consumer::SignIn, ProxyKind::Socks5, proxy.addr.port());
+    let http = RoutedOidcHttp::new(runtime.clone(), None).unwrap();
+    assert_eq!(
+        http.send(sign_in_request(
+            format!("http://localhost:{}/token", addr.port()),
+            10
+        ))
+        .await
+        .unwrap_err(),
+        TransportError::Unreachable
+    );
+    assert_eq!(
+        proxy.targets.lock().unwrap().clone(),
+        [("localhost".to_owned(), addr.port())]
+    );
+    assert!(requests(&log).is_empty());
+    runtime.stop_all().await;
+    task.abort();
+}
+
+// A provider behind a private authority is trusted only once its
+// certificate is given, and only a readable certificate is taken.
+#[tokio::test]
+async fn a_sign_in_request_trusts_the_authority_it_is_given() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls;
+    use weaver_server_net_runtime::sign_in::{RoutedOidcHttp, UnreadableCertificates};
+    use weaver_server_oidc::{OidcHttp, TransportError};
+    let certificate = weaver_tunnel::test_support::tls::loopback_certificate();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![certificate.cert_der.clone().into()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(certificate.key_pkcs8_der.clone().into()),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // A client that refuses the certificate ends the handshake.
+            let Ok(mut stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"a=b") {
+                if stream.read_buf(&mut request).await.unwrap() == 0 {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+    let runtime = direct_runtime();
+    let url = format!("https://{addr}/token");
+    let stranger = RoutedOidcHttp::new(runtime.clone(), None).unwrap();
+    assert_eq!(
+        stranger
+            .send(sign_in_request(url.clone(), 10))
+            .await
+            .unwrap_err(),
+        TransportError::Tls
+    );
+    let trusting = RoutedOidcHttp::new(runtime.clone(), Some(&certificate.cert_pem)).unwrap();
+    assert_eq!(
+        trusting.send(sign_in_request(url, 10)).await.unwrap().body,
+        b"ok"
+    );
+    for unreadable in ["", "not a certificate"] {
+        assert!(matches!(
+            RoutedOidcHttp::new(runtime.clone(), Some(unreadable)),
+            Err(UnreadableCertificates)
+        ));
+    }
+    runtime.stop_all().await;
+    task.abort();
+}

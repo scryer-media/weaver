@@ -28,6 +28,12 @@ impl AuthQuery {
         })
     }
 
+    /// The sign-in provider's settings.
+    #[graphql(guard = "AdminGuard")]
+    async fn oidc_settings(&self, ctx: &Context<'_>) -> Result<crate::auth::oidc::OidcSettings> {
+        crate::auth::oidc::settings(ctx).await
+    }
+
     /// Admin-facing auth status moved to query semantics.
     #[graphql(guard = "AdminGuard")]
     async fn admin_login_status(

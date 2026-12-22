@@ -4025,4 +4025,152 @@ export const nextRu: LocaleDictionary = {
   "next.menu.nameCopied": "Имя скопировано",
   "next.menu.copyFailed": "Не удалось скопировать",
   "next.menu.actionsFor": "Действия: {{name}}",
+  "next.oidc.reason.unknown": "Не удалось войти.",
+  "next.oidc.title": "Единый вход",
+  "next.oidc.on": "Вкл.",
+  "next.oidc.off": "Выкл.",
+  "next.oidc.provider": "Провайдер",
+  "next.oidc.setUp": "Настроить провайдера",
+  "next.oidc.edit": "Изменить провайдера",
+  "next.oidc.remove": "Удалить провайдера",
+  "next.oidc.removeBody":
+    "Удалить {{name}}? Все, кто вошёл через него, выйдут из системы.",
+  "next.oidc.account": "Разрешённая учётная запись",
+  "next.oidc.useMyAccount": "Использовать мою учётную запись",
+  "next.oidc.callbackAddress": "Адрес обратного вызова",
+  "next.oidc.logoutAddress": "Адрес выхода по запросу провайдера",
+  "next.oidc.copyAddress": "Копировать адрес",
+  "next.oidc.enabled": "Разрешить вход через этого провайдера",
+  "next.oidc.displayName": "Имя",
+  "next.oidc.issuer": "Издатель",
+  "next.oidc.clientId": "ID клиента",
+  "next.oidc.clientSecret": "Секрет клиента",
+  "next.oidc.saved": "Сохранено",
+  "next.oidc.caCertificate": "Сертификат ЦС",
+  "next.oidc.caRemove": "Удалить сохранённый сертификат",
+  "next.oidc.extraScopes": "Дополнительные области доступа",
+  "next.oidc.access": "Кто может войти",
+  "next.oidc.requiredGroup": "Обязательная группа",
+  "next.oidc.groupsClaim": "Claim с группами",
+  "next.oidc.providerOnly": "Отключить вход по паролю",
+  "next.oidc.test": "Проверить провайдера",
+  "next.oidc.testing": "Проверка…",
+  "next.oidc.testOk": "Провайдер работает.",
+  "next.login.withProvider": "Войти через {{name}}",
+  "next.login.passwordOff": "Вход по паролю отключён.",
+  "next.networking.signInProvider": "Провайдер входа",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Единый вход отключён.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED": "Вход был начат с другого сайта.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Время входа истекло. Повторите попытку.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Настройки провайдера изменились во время входа. Повторите попытку.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Этой учётной записи вход не разрешён.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Эта учётная запись не входит в обязательную группу.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Провайдер не прислал группы для этой учётной записи.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Провайдер прислал группы в виде, который Weaver не может прочитать.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Провайдер прислал слишком много групп.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Подтвердите пароль и повторите попытку.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Ваш сеанс завершился до привязки учётной записи.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Слишком много попыток. Повторите позже.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver не удалось завершить вход.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Введите имя не длиннее 64 символов.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Одна из настроек слишком длинная.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Укажите обязательную группу или разрешённую учётную запись.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Войдите через провайдера, прежде чем отключать пароль.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Издатель не является допустимым адресом HTTPS.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "Недопустимый ID клиента.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Секрет клиента отсутствует или недопустим.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Недопустимый адрес обратного вызова.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID":
+    "Одна из областей доступа недопустима.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Недопустимый claim с группами.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Не удаётся прочитать сертификат ЦС.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Провайдер недоступен по сети.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Провайдер не ответил вовремя.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Сертификат провайдера не является доверенным.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Адрес провайдера не разрешён.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Провайдер временно недоступен.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS": "Провайдер ответил ошибкой.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Ответ провайдера слишком большой.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Не удаётся прочитать ответ провайдера.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Недопустимый документ discovery провайдера.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Провайдер указывает другого издателя.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "У провайдера нет функции, нужной Weaver.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Недопустимые ключи подписи провайдера.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Провайдер использовал для подписи неизвестный ключ.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Недопустимый обратный вызов провайдера.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Этот вход начат не в этом браузере. Повторите попытку.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "В обратном вызове провайдера не указан издатель.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Обратный вызов пришёл от другого издателя.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED": "Провайдер отказал во входе.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Провайдер отклонил клиента. Проверьте ID и секрет клиента.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Недопустимый ответ провайдера с токеном.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Не удаётся прочитать токен провайдера.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Токен провайдера содержит неподдерживаемый заголовок.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Провайдер прислал токен неверного типа.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Токен провайдера использует неразрешённый алгоритм.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Недействительная подпись токена провайдера.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "В токене провайдера указан другой издатель.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Токен провайдера предназначен для другого приложения.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Токен провайдера выдан другому приложению.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Срок действия токена провайдера истёк. Проверьте часы на обеих сторонах.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Токен провайдера ещё не действует. Проверьте часы на обеих сторонах.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Токен провайдера слишком старый. Проверьте часы на обеих сторонах.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "В токене провайдера нет обязательного claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "В токене провайдера есть недопустимый claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Токен провайдера относится к другому входу. Повторите попытку.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Токены провайдера не соответствуют друг другу.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Данные пользователя от провайдера относятся к другой учётной записи.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Данные пользователя от провайдера имеют неподдерживаемый формат.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver не удалось создать безопасный вход.",
 };

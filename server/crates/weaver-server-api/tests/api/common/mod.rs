@@ -297,6 +297,8 @@ impl TestHarness {
                 Arc::new(NoReload),
             )
         });
+        let oidc_sign_in =
+            weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(proxies.clone());
         let application_upgrade =
             weaver_server_core::application_upgrade::ApplicationUpgradeService::new(
                 db.clone(),
@@ -400,6 +402,7 @@ impl TestHarness {
             vpn_accounts,
             posting: posting.clone(),
             torrent_create: torrent_create.clone(),
+            oidc_sign_in: Some(oidc_sign_in),
         });
 
         Self {

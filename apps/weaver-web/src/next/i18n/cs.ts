@@ -3954,4 +3954,153 @@ export const nextCs: LocaleDictionary = {
   "next.menu.nameCopied": "Název zkopírován",
   "next.menu.copyFailed": "Kopírování se nezdařilo",
   "next.menu.actionsFor": "Akce pro {{name}}",
+  "next.oidc.reason.unknown": "Přihlášení se nezdařilo.",
+  "next.oidc.title": "Jednotné přihlášení",
+  "next.oidc.on": "Zapnuto",
+  "next.oidc.off": "Vypnuto",
+  "next.oidc.provider": "Poskytovatel",
+  "next.oidc.setUp": "Nastavit poskytovatele",
+  "next.oidc.edit": "Upravit poskytovatele",
+  "next.oidc.remove": "Odebrat poskytovatele",
+  "next.oidc.removeBody":
+    "Odebrat {{name}}? Všichni, kdo se přes něj přihlásili, budou odhlášeni.",
+  "next.oidc.account": "Povolený účet",
+  "next.oidc.useMyAccount": "Použít můj účet",
+  "next.oidc.callbackAddress": "Adresa zpětného volání",
+  "next.oidc.logoutAddress": "Adresa pro odhlášení od poskytovatele",
+  "next.oidc.copyAddress": "Kopírovat adresu",
+  "next.oidc.enabled": "Povolit přihlášení přes tohoto poskytovatele",
+  "next.oidc.displayName": "Název",
+  "next.oidc.issuer": "Vydavatel",
+  "next.oidc.clientId": "ID klienta",
+  "next.oidc.clientSecret": "Tajný klíč klienta",
+  "next.oidc.saved": "Uloženo",
+  "next.oidc.caCertificate": "Certifikát CA",
+  "next.oidc.caRemove": "Odebrat uložený certifikát",
+  "next.oidc.extraScopes": "Další rozsahy",
+  "next.oidc.access": "Kdo se smí přihlásit",
+  "next.oidc.requiredGroup": "Požadovaná skupina",
+  "next.oidc.groupsClaim": "Claim se skupinami",
+  "next.oidc.providerOnly": "Vypnout přihlášení heslem",
+  "next.oidc.test": "Otestovat poskytovatele",
+  "next.oidc.testing": "Testování…",
+  "next.oidc.testOk": "Poskytovatel funguje.",
+  "next.login.withProvider": "Přihlásit se přes {{name}}",
+  "next.login.passwordOff": "Přihlášení heslem je vypnuté.",
+  "next.networking.signInProvider": "Poskytovatel přihlášení",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Jednotné přihlášení je vypnuté.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Přihlášení bylo spuštěno z jiného webu.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "Platnost přihlášení vypršela. Zkuste to znovu.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Nastavení poskytovatele se během přihlášení změnilo. Zkuste to znovu.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Tento účet se nesmí přihlásit.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Tento účet není v požadované skupině.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Poskytovatel pro tento účet neposlal žádné skupiny.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Poskytovatel poslal skupiny v podobě, kterou Weaver neumí přečíst.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Poskytovatel poslal příliš mnoho skupin.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Potvrďte své heslo a zkuste to znovu.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Vaše relace skončila dřív, než byl účet propojen.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Příliš mnoho pokusů. Zkuste to později.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver nemohl přihlášení dokončit.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Zadejte název o délce nejvýše 64 znaků.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG":
+    "Některé nastavení je příliš dlouhé.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Zadejte požadovanou skupinu nebo povolený účet.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Před vypnutím hesla se přihlaste přes poskytovatele.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID": "Vydavatel není platná adresa HTTPS.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "ID klienta není platné.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Tajný klíč klienta chybí nebo není platný.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Adresa zpětného volání není platná.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Některý rozsah není platný.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claim se skupinami není platný.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Certifikát CA nelze přečíst.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Poskytovatel není dosažitelný.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Poskytovatel neodpověděl včas.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Certifikát poskytovatele není důvěryhodný.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Adresa poskytovatele není povolená.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE": "Poskytovatel není dostupný.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Poskytovatel odpověděl chybou.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Odpověď poskytovatele je příliš velká.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Odpověď poskytovatele nelze přečíst.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Dokument discovery poskytovatele není platný.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Poskytovatel uvádí jiného vydavatele.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Poskytovateli chybí funkce, kterou Weaver potřebuje.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Podpisové klíče poskytovatele nejsou platné.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN": "Poskytovatel podepsal neznámým klíčem.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Zpětné volání poskytovatele není platné.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Přihlášení nepatří tomuto prohlížeči. Zkuste to znovu.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Zpětné volání poskytovatele neuvádí vydavatele.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Zpětné volání přišlo od jiného vydavatele.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Poskytovatel přihlášení odmítl.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Poskytovatel odmítl klienta. Zkontrolujte ID a tajný klíč klienta.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Odpověď poskytovatele s tokenem není platná.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED": "Token poskytovatele nelze přečíst.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Token poskytovatele má nepodporovanou hlavičku.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Poskytovatel poslal nesprávný typ tokenu.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Token poskytovatele používá nepovolený algoritmus.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Token poskytovatele má neplatný podpis.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Token poskytovatele uvádí jiného vydavatele.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Token poskytovatele je určen jiné aplikaci.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Token poskytovatele byl vydán jiné aplikaci.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Platnost tokenu poskytovatele vypršela. Zkontrolujte oboje hodiny.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Token poskytovatele ještě neplatí. Zkontrolujte oboje hodiny.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Token poskytovatele je příliš starý. Zkontrolujte oboje hodiny.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "V tokenu poskytovatele chybí povinný claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Token poskytovatele obsahuje neplatný claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Token poskytovatele patří k jinému přihlášení. Zkuste to znovu.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Tokeny poskytovatele k sobě nepatří.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Údaje o uživateli od poskytovatele patří jinému účtu.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Údaje o uživateli od poskytovatele mají nepodporovaný formát.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver nemohl vytvořit bezpečné přihlášení.",
 };

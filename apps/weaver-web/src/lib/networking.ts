@@ -167,7 +167,8 @@ export type PoolFlow = {
   members: PoolMemberFlow[];
 };
 /**
- * What owns a route: a server, a server's posting, a feed, Default outbound,
+ * What owns a route: a server, a server's posting, a feed, the sign-in
+ * provider, Default outbound,
  * which carries every other fetch, or torrent traffic: the default route, or
  * one category's or one tracker rule's own.
  */
@@ -176,6 +177,7 @@ export type ConsumerKind =
   | "SERVER_POSTING"
   | "RSS"
   | "OUTBOUND"
+  | "SIGN_IN"
   | "TORRENT_DEFAULT"
   | "TORRENT_CATEGORY"
   | "TORRENT_TRACKER";
@@ -192,6 +194,8 @@ export const isTorrentConsumer = (
   kind === "TORRENT_TRACKER";
 /** Default outbound's key: there is one, and it is never made or removed. */
 export const OUTBOUND_CONSUMER = "outbound";
+/** The sign-in provider's key: there is one, and it is never made or removed. */
+export const SIGN_IN_CONSUMER = "sign-in";
 /** The default torrent route's key: there is one, like Default outbound. */
 export const TORRENT_DEFAULT_CONSUMER = "torrent:default";
 export const directLeg = (): Leg => ({

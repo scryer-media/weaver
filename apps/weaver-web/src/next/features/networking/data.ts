@@ -17,6 +17,7 @@ import {
   directLeg,
   isTorrentConsumer,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
   TORRENT_DEFAULT_CONSUMER,
   type ConsumerKind,
   type Egress,
@@ -115,17 +116,19 @@ export const defaultRoute = (): NetworkRoute => ({
   failover: "REDISTRIBUTE",
 });
 
-/** A consumer's name. Default outbound and the torrent routes are named here, in the reader's language, not by the daemon. */
+/** A consumer's name. Default outbound, the sign-in provider and the torrent routes are named here, in the reader's language, not by the daemon. */
 export const consumerName = (t: Translate, key: string, name: string) =>
   key === OUTBOUND_CONSUMER
     ? t("next.networking.defaultOutbound")
-    : key === TORRENT_DEFAULT_CONSUMER
-      ? t("next.networking.defaultTorrent")
-      : key.startsWith(TORRENT_CATEGORY_PREFIX)
-        ? t("next.networking.torrentCategory", { name })
-        : key.startsWith(TORRENT_TRACKER_PREFIX)
-          ? t("next.networking.torrentTracker", { name })
-          : name;
+    : key === SIGN_IN_CONSUMER
+      ? t("next.networking.signInProvider")
+      : key === TORRENT_DEFAULT_CONSUMER
+        ? t("next.networking.defaultTorrent")
+        : key.startsWith(TORRENT_CATEGORY_PREFIX)
+          ? t("next.networking.torrentCategory", { name })
+          : key.startsWith(TORRENT_TRACKER_PREFIX)
+            ? t("next.networking.torrentTracker", { name })
+            : name;
 
 /**
  * Everything that owns a route. The flow names them once the daemon has

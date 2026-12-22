@@ -313,6 +313,11 @@ impl ProxyRuntime {
                 1,
             )))
             .chain(std::iter::once((
+                Consumer::SignIn,
+                "Sign-in provider".to_owned(),
+                1,
+            )))
+            .chain(std::iter::once((
                 Consumer::Torrent(TorrentScope::Default),
                 "Default torrent".to_owned(),
                 1,

@@ -749,6 +749,86 @@ mod tests {
         assert_eq!(stored, 7);
     }
 
+    // Sessions kept before the sign-in provider were signed in with the
+    // password, and there is at most one provider.
+    #[tokio::test]
+    async fn the_sign_in_provider_migration_keeps_password_sessions() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("OpenID Connect provider"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO browser_sessions
+                (token_hash, csrf_verifier, origin, created_at, expires_at)
+             VALUES ('hash', 'csrf', 'http://localhost', 1, 2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+
+        let kept: (String, Option<String>) =
+            sqlx::query_as("SELECT sign_in, sign_in_subject FROM browser_sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, ("password".to_string(), None));
+
+        // Ending one account's sessions reads the unexpired ones by the
+        // expiry index, not the whole table.
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN UPDATE browser_sessions SET revoked_at = ?1
+             WHERE expires_at > ?2 AND revoked_at IS NULL
+               AND sign_in = ?3 AND sign_in_subject = ?4",
+        )
+        .bind(1_i64)
+        .bind(1_i64)
+        .bind("oidc")
+        .bind("subject")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter()
+                .any(|(.., step)| step.contains("idx_browser_sessions_expiry")),
+            "{plan:?}"
+        );
+        for (id, kept) in [(1, true), (1, false), (2, false)] {
+            let saved = sqlx::query(
+                "INSERT INTO oidc_provider
+                    (id, display_name, issuer, client_id, client_secret, extra_scopes,
+                     groups_claim, enabled, password_login_disabled)
+                 VALUES (?1, 'n', 'i', 'c', 's', '', 'groups', 0, 0)",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await;
+            assert_eq!(saved.is_ok(), kept, "id {id}");
+        }
+    }
+
     // 0151: an upload job kept before chose no servers, and a job's choice
     // is stored as given.
     #[tokio::test]
@@ -1610,7 +1690,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 169);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 171);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

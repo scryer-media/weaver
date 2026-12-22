@@ -84,6 +84,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("tracker_rule_hosts", Export, Replace),
     table!("api_keys", Export, RequireEmpty),
     table!("auth_credentials", Export, Replace),
+    // The sign-in provider is configuration; its secret travels sealed.
+    table!("oidc_provider", Export, Replace),
     // Restoring configuration must never resurrect browser authority.
     table!("browser_session_verifications", ResetOnRestore, Replace),
     table!("browser_sessions", ResetOnRestore, Replace),

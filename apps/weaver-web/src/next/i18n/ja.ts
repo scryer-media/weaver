@@ -3943,4 +3943,156 @@ export const nextJa: LocaleDictionary = {
   "next.menu.nameCopied": "名前をコピーしました",
   "next.menu.copyFailed": "コピーできませんでした",
   "next.menu.actionsFor": "{{name}} の操作",
+  "next.oidc.reason.unknown": "サインインに失敗しました。",
+  "next.oidc.title": "シングルサインオン",
+  "next.oidc.on": "オン",
+  "next.oidc.off": "オフ",
+  "next.oidc.provider": "プロバイダー",
+  "next.oidc.setUp": "プロバイダーを設定",
+  "next.oidc.edit": "プロバイダーを編集",
+  "next.oidc.remove": "プロバイダーを削除",
+  "next.oidc.removeBody":
+    "{{name}} を削除しますか？これでサインインした全員がサインアウトされます。",
+  "next.oidc.account": "許可するアカウント",
+  "next.oidc.useMyAccount": "自分のアカウントを使用",
+  "next.oidc.callbackAddress": "コールバックアドレス",
+  "next.oidc.logoutAddress": "プロバイダーからのログアウト用アドレス",
+  "next.oidc.copyAddress": "アドレスをコピー",
+  "next.oidc.enabled": "このプロバイダーでのサインインを許可",
+  "next.oidc.displayName": "名前",
+  "next.oidc.issuer": "発行者",
+  "next.oidc.clientId": "クライアント ID",
+  "next.oidc.clientSecret": "クライアントシークレット",
+  "next.oidc.saved": "保存しました",
+  "next.oidc.caCertificate": "CA 証明書",
+  "next.oidc.caRemove": "保存済みの証明書を削除",
+  "next.oidc.extraScopes": "追加のスコープ",
+  "next.oidc.access": "サインインできる人",
+  "next.oidc.requiredGroup": "必須グループ",
+  "next.oidc.groupsClaim": "グループのクレーム",
+  "next.oidc.providerOnly": "パスワードでのサインインをオフにする",
+  "next.oidc.test": "プロバイダーをテスト",
+  "next.oidc.testing": "テスト中…",
+  "next.oidc.testOk": "プロバイダーは正常に動作しています。",
+  "next.login.withProvider": "{{name}} でサインイン",
+  "next.login.passwordOff": "パスワードでのサインインはオフになっています。",
+  "next.networking.signInProvider": "サインインプロバイダー",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "シングルサインオンはオフになっています。",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "サインインが別のサイトから開始されました。",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "サインインの有効期限が切れました。もう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "サインイン中にプロバイダーの設定が変更されました。もう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "このアカウントではサインインできません。",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "このアカウントは必須グループに入っていません。",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "プロバイダーからこのアカウントのグループが送られてきませんでした。",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "プロバイダーから送られたグループの形式を Weaver が読み取れません。",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "プロバイダーから送られたグループが多すぎます。",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "パスワードを確認してから、もう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "アカウントをリンクする前にセッションが終了しました。",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "試行回数が多すぎます。後でもう一度お試しください。",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver がサインインを完了できませんでした。",
+  "next.oidc.reason.OIDC_NAME_INVALID": "64 文字以内の名前を入力してください。",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "長すぎる設定があります。",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "必須グループか許可するアカウントを入力してください。",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "パスワードをオフにする前に、プロバイダーでサインインしてください。",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "発行者が有効な HTTPS アドレスではありません。",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "クライアント ID が無効です。",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "クライアントシークレットがないか、無効です。",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "コールバックアドレスが無効です。",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "無効なスコープがあります。",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "グループのクレームが無効です。",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA 証明書を読み取れません。",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "プロバイダーに接続できません。",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "プロバイダーが時間内に応答しませんでした。",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "プロバイダーの証明書が信頼されていません。",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "プロバイダーのアドレスは許可されていません。",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "プロバイダーを利用できません。",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "プロバイダーがエラーを返しました。",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "プロバイダーの応答が大きすぎます。",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "プロバイダーの応答を読み取れません。",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "プロバイダーのディスカバリー文書が無効です。",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "プロバイダーが別の発行者を示しています。",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Weaver に必要な機能がプロバイダーにありません。",
+  "next.oidc.reason.OIDC_JWKS_INVALID": "プロバイダーの署名鍵が無効です。",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN": "プロバイダーが不明な鍵で署名しました。",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "プロバイダーからのコールバックが無効です。",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "このサインインはこのブラウザーのものではありません。もう一度お試しください。",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "プロバイダーからのコールバックに発行者が示されていません。",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "コールバックが別の発行者から届きました。",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "プロバイダーがサインインを拒否しました。",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "プロバイダーがクライアントを拒否しました。クライアント ID とシークレットを確認してください。",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "プロバイダーのトークン応答が無効です。",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "プロバイダーのトークンを読み取れません。",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "プロバイダーのトークンに未対応のヘッダーがあります。",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "プロバイダーから誤った種類のトークンが送られました。",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "プロバイダーのトークンが許可されていないアルゴリズムを使用しています。",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "プロバイダーのトークンの署名が無効です。",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "プロバイダーのトークンが別の発行者を示しています。",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "プロバイダーのトークンは別のアプリケーション宛てです。",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "プロバイダーのトークンは別のアプリケーションに発行されたものです。",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "プロバイダーのトークンの有効期限が切れています。両方の時計を確認してください。",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "プロバイダーのトークンはまだ有効ではありません。両方の時計を確認してください。",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "プロバイダーのトークンが古すぎます。両方の時計を確認してください。",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "プロバイダーのトークンに必須のクレームがありません。",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "プロバイダーのトークンに無効なクレームがあります。",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "プロバイダーのトークンは別のサインインのものです。もう一度お試しください。",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "プロバイダーのトークン同士が一致しません。",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "プロバイダーのユーザー情報は別のアカウントのものです。",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "プロバイダーのユーザー情報は未対応の形式です。",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver が安全なサインインを作成できませんでした。",
 };

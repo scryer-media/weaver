@@ -3963,4 +3963,157 @@ export const nextHu: LocaleDictionary = {
   "next.menu.nameCopied": "Név másolva",
   "next.menu.copyFailed": "Nem sikerült a másolás",
   "next.menu.actionsFor": "Műveletek: {{name}}",
+  "next.oidc.reason.unknown": "A bejelentkezés nem sikerült.",
+  "next.oidc.title": "Egyszeri bejelentkezés",
+  "next.oidc.on": "Be",
+  "next.oidc.off": "Ki",
+  "next.oidc.provider": "Szolgáltató",
+  "next.oidc.setUp": "Szolgáltató beállítása",
+  "next.oidc.edit": "Szolgáltató szerkesztése",
+  "next.oidc.remove": "Szolgáltató eltávolítása",
+  "next.oidc.removeBody":
+    "Eltávolítja: {{name}}? Mindenki, aki ezzel jelentkezett be, ki lesz jelentkeztetve.",
+  "next.oidc.account": "Engedélyezett fiók",
+  "next.oidc.useMyAccount": "Saját fiók használata",
+  "next.oidc.callbackAddress": "Visszahívási cím",
+  "next.oidc.logoutAddress": "A szolgáltató kijelentkeztetési címe",
+  "next.oidc.copyAddress": "Cím másolása",
+  "next.oidc.enabled": "Bejelentkezés engedélyezése ezzel a szolgáltatóval",
+  "next.oidc.displayName": "Név",
+  "next.oidc.issuer": "Kibocsátó",
+  "next.oidc.clientId": "Ügyfél-azonosító",
+  "next.oidc.clientSecret": "Ügyféltitok",
+  "next.oidc.saved": "Mentve",
+  "next.oidc.caCertificate": "CA-tanúsítvány",
+  "next.oidc.caRemove": "Mentett tanúsítvány eltávolítása",
+  "next.oidc.extraScopes": "További hatókörök",
+  "next.oidc.access": "Ki jelentkezhet be",
+  "next.oidc.requiredGroup": "Kötelező csoport",
+  "next.oidc.groupsClaim": "Csoportok claimje",
+  "next.oidc.providerOnly": "Jelszavas bejelentkezés kikapcsolása",
+  "next.oidc.test": "Szolgáltató tesztelése",
+  "next.oidc.testing": "Tesztelés…",
+  "next.oidc.testOk": "A szolgáltató működik.",
+  "next.login.withProvider": "Bejelentkezés ezzel: {{name}}",
+  "next.login.passwordOff": "A jelszavas bejelentkezés ki van kapcsolva.",
+  "next.networking.signInProvider": "Bejelentkezési szolgáltató",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Az egyszeri bejelentkezés ki van kapcsolva.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "A bejelentkezést egy másik webhelyről indították.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "A bejelentkezés lejárt. Próbálja újra.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "A szolgáltató beállításai megváltoztak a bejelentkezés közben. Próbálja újra.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Ez a fiók nem jelentkezhet be.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Ez a fiók nincs a kötelező csoportban.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "A szolgáltató nem küldött csoportokat ehhez a fiókhoz.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "A szolgáltató olyan formában küldte a csoportokat, amelyet a Weaver nem tud olvasni.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "A szolgáltató túl sok csoportot küldött.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Erősítse meg a jelszavát, majd próbálja újra.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "A munkamenete véget ért, mielőtt a fiók össze lett volna kapcsolva.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Túl sok próbálkozás. Próbálja újra később.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "A Weaver nem tudta befejezni a bejelentkezést.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Adjon meg egy legfeljebb 64 karakteres nevet.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Az egyik beállítás túl hosszú.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Adjon meg egy kötelező csoportot vagy egy engedélyezett fiókot.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Jelentkezzen be a szolgáltatóval, mielőtt kikapcsolja a jelszót.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID": "A kibocsátó nem érvényes HTTPS-cím.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID":
+    "Az ügyfél-azonosító nem érvényes.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Az ügyféltitok hiányzik vagy nem érvényes.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "A visszahívási cím nem érvényes.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Az egyik hatókör nem érvényes.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "A csoportok claimje nem érvényes.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "A CA-tanúsítvány nem olvasható.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE": "A szolgáltató nem érhető el.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "A szolgáltató nem válaszolt időben.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "A szolgáltató tanúsítványa nem megbízható.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "A szolgáltató címe nem engedélyezett.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "A szolgáltató nem áll rendelkezésre.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "A szolgáltató hibával válaszolt.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "A szolgáltató válasza túl nagy.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "A szolgáltató válasza nem olvasható.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "A szolgáltató discovery dokumentuma nem érvényes.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "A szolgáltató másik kibocsátót közöl.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "A szolgáltatóból hiányzik egy funkció, amelyre a Weavernek szüksége van.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "A szolgáltató aláírókulcsai nem érvényesek.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "A szolgáltató ismeretlen kulccsal írt alá.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "A szolgáltató visszahívása nem érvényes.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "A bejelentkezés nem ehhez a böngészőhöz tartozik. Próbálja újra.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "A szolgáltató visszahívása nem nevezi meg a kibocsátót.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "A visszahívás másik kibocsátótól érkezett.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "A szolgáltató elutasította a bejelentkezést.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "A szolgáltató elutasította az ügyfelet. Ellenőrizze az ügyfél-azonosítót és az ügyféltitkot.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "A szolgáltató tokenválasza nem érvényes.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "A szolgáltató tokenje nem olvasható.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "A szolgáltató tokenjének fejléce nem támogatott.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "A szolgáltató rossz típusú tokent küldött.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "A szolgáltató tokenje nem engedélyezett algoritmust használ.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "A szolgáltató tokenjének aláírása érvénytelen.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "A szolgáltató tokenje másik kibocsátót nevez meg.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "A szolgáltató tokenje másik alkalmazásnak szól.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "A szolgáltató tokenjét másik alkalmazásnak állították ki.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "A szolgáltató tokenje lejárt. Ellenőrizze mindkét órát.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "A szolgáltató tokenje még nem érvényes. Ellenőrizze mindkét órát.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "A szolgáltató tokenje túl régi. Ellenőrizze mindkét órát.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "A szolgáltató tokenjéből hiányzik egy kötelező claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "A szolgáltató tokenjében érvénytelen claim van.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "A szolgáltató tokenje másik bejelentkezéshez tartozik. Próbálja újra.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "A szolgáltató tokenjei nem illenek össze.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "A szolgáltató felhasználói adatai másik fiókhoz tartoznak.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "A szolgáltató felhasználói adatainak formátuma nem támogatott.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "A Weaver nem tudott biztonságos bejelentkezést létrehozni.",
 };

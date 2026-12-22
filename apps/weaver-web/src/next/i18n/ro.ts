@@ -4051,4 +4051,156 @@ export const nextRo: LocaleDictionary = {
   "next.menu.nameCopied": "Numele a fost copiat",
   "next.menu.copyFailed": "Nu s-a putut copia",
   "next.menu.actionsFor": "Acțiuni pentru {{name}}",
+  "next.oidc.reason.unknown": "Conectarea nu a reușit.",
+  "next.oidc.title": "Autentificare unică",
+  "next.oidc.on": "Pornit",
+  "next.oidc.off": "Oprit",
+  "next.oidc.provider": "Furnizor",
+  "next.oidc.setUp": "Configurează furnizorul",
+  "next.oidc.edit": "Editează furnizorul",
+  "next.oidc.remove": "Elimină furnizorul",
+  "next.oidc.removeBody":
+    "Eliminați {{name}}? Toți cei conectați prin acesta vor fi deconectați.",
+  "next.oidc.account": "Cont permis",
+  "next.oidc.useMyAccount": "Folosește contul meu",
+  "next.oidc.callbackAddress": "Adresă de retur",
+  "next.oidc.logoutAddress": "Adresă de deconectare de la furnizor",
+  "next.oidc.copyAddress": "Copiază adresa",
+  "next.oidc.enabled": "Permite conectarea cu acest furnizor",
+  "next.oidc.displayName": "Nume",
+  "next.oidc.issuer": "Emitent",
+  "next.oidc.clientId": "ID client",
+  "next.oidc.clientSecret": "Secret client",
+  "next.oidc.saved": "Salvat",
+  "next.oidc.caCertificate": "Certificat CA",
+  "next.oidc.caRemove": "Elimină certificatul salvat",
+  "next.oidc.extraScopes": "Domenii suplimentare",
+  "next.oidc.access": "Cine se poate conecta",
+  "next.oidc.requiredGroup": "Grup obligatoriu",
+  "next.oidc.groupsClaim": "Claim pentru grupuri",
+  "next.oidc.providerOnly": "Oprește conectarea cu parolă",
+  "next.oidc.test": "Testează furnizorul",
+  "next.oidc.testing": "Se testează…",
+  "next.oidc.testOk": "Furnizorul funcționează.",
+  "next.login.withProvider": "Conectează-te cu {{name}}",
+  "next.login.passwordOff": "Conectarea cu parolă este oprită.",
+  "next.networking.signInProvider": "Furnizor de autentificare",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Autentificarea unică este oprită.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Conectarea a fost pornită de pe alt site.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "Conectarea a expirat. Încercați din nou.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Setările furnizorului s-au schimbat în timpul conectării. Încercați din nou.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Acest cont nu se poate conecta.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Acest cont nu face parte din grupul obligatoriu.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Furnizorul nu a trimis grupuri pentru acest cont.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Furnizorul a trimis grupurile într-o formă pe care Weaver nu o poate citi.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Furnizorul a trimis prea multe grupuri.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Confirmați parola, apoi încercați din nou.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Sesiunea s-a încheiat înainte de asocierea contului.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Prea multe încercări. Încercați din nou mai târziu.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver nu a putut finaliza conectarea.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Introduceți un nume de cel mult 64 de caractere.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "O setare este prea lungă.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Introduceți un grup obligatoriu sau un cont permis.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Conectați-vă cu furnizorul înainte de a opri parola.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Emitentul nu este o adresă HTTPS validă.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "ID-ul clientului nu este valid.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Secretul clientului lipsește sau nu este valid.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Adresa de retur nu este validă.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Un domeniu nu este valid.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Claimul pentru grupuri nu este valid.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Certificatul CA nu poate fi citit.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Furnizorul nu poate fi contactat.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Furnizorul nu a răspuns la timp.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Certificatul furnizorului nu este de încredere.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Adresa furnizorului nu este permisă.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Furnizorul nu este disponibil.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Furnizorul a răspuns cu o eroare.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Răspunsul furnizorului este prea mare.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Răspunsul furnizorului nu poate fi citit.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Documentul discovery al furnizorului nu este valid.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Furnizorul indică alt emitent.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Furnizorului îi lipsește o funcție de care Weaver are nevoie.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Cheile de semnare ale furnizorului nu sunt valide.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Furnizorul a semnat cu o cheie necunoscută.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Returul de la furnizor nu este valid.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Conectarea nu aparține acestui browser. Încercați din nou.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Returul de la furnizor nu indică emitentul.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Returul a venit de la alt emitent.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Furnizorul a refuzat conectarea.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Furnizorul a refuzat clientul. Verificați ID-ul și secretul clientului.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Răspunsul cu token al furnizorului nu este valid.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Tokenul furnizorului nu poate fi citit.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Tokenul furnizorului are un antet neacceptat.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Furnizorul a trimis un token de tip greșit.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Tokenul furnizorului folosește un algoritm nepermis.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Tokenul furnizorului are o semnătură nevalidă.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Tokenul furnizorului indică alt emitent.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Tokenul furnizorului este pentru altă aplicație.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Tokenul furnizorului a fost emis pentru altă aplicație.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Tokenul furnizorului a expirat. Verificați ambele ceasuri.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Tokenul furnizorului nu este încă valid. Verificați ambele ceasuri.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Tokenul furnizorului este prea vechi. Verificați ambele ceasuri.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Din tokenul furnizorului lipsește un claim obligatoriu.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Tokenul furnizorului conține un claim nevalid.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Tokenul furnizorului aparține altei conectări. Încercați din nou.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Tokenurile furnizorului nu se potrivesc între ele.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Datele de utilizator de la furnizor sunt ale altui cont.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Datele de utilizator de la furnizor au un format neacceptat.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver nu a putut crea o conectare sigură.",
 };

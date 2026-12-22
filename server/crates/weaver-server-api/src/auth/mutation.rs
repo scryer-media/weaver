@@ -7,8 +7,11 @@ use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 
+use crate::auth::oidc::{self, OidcProviderInput, OidcProviderTest, OidcSettings};
 use crate::auth::types::{ApiKey, ApiKeyScope, CreateApiKeyResult};
-use crate::auth::{FreshAdminGuard, generate_api_key, graphql_error, hash_api_key, invalid_input};
+use crate::auth::{
+    AdminGuard, FreshAdminGuard, generate_api_key, graphql_error, hash_api_key, invalid_input,
+};
 use crate::observability::{spawn_blocking_with, state_error};
 use weaver_server_core::Database;
 use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, SigningKeys};
@@ -556,5 +559,42 @@ impl AuthMutation {
             .as_secs() as i64;
         spawn_blocking_with(move || db.revoke_all_browser_sessions(now), state_error).await?;
         Ok(true)
+    }
+
+    /// Save the sign-in provider. An enabled provider, and one whose address,
+    /// client or certificates changed, has to answer first; the refusal names
+    /// the failing step in its `code` and `step`.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn save_oidc_provider(
+        &self,
+        ctx: &Context<'_>,
+        input: OidcProviderInput,
+    ) -> Result<OidcSettings> {
+        oidc::save(ctx, input).await
+    }
+
+    /// Ask a sign-in provider for its discovery document and keys without
+    /// saving anything.
+    #[graphql(guard = "AdminGuard")]
+    async fn test_oidc_provider(
+        &self,
+        ctx: &Context<'_>,
+        input: OidcProviderInput,
+    ) -> Result<OidcProviderTest> {
+        oidc::test(ctx, input).await
+    }
+
+    /// Remove the sign-in provider and end every session it signed in. False
+    /// when there was none.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn delete_oidc_provider(&self, ctx: &Context<'_>) -> Result<bool> {
+        oidc::delete(ctx).await
+    }
+
+    /// The path, under the base URL, that signs this browser in with the
+    /// provider and makes that account the only one that may sign in.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn start_oidc_subject_link(&self, ctx: &Context<'_>) -> Result<String> {
+        oidc::start_subject_link(ctx).await
     }
 }

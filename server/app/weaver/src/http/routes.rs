@@ -279,6 +279,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/api/logout", post(super::auth::logout_handler))
         .route("/api/auth/csrf", get(super::auth::csrf_handler))
         .route("/api/auth/status", get(super::auth::auth_status_handler))
+        .merge(super::oidc::routes())
         .route("/", get(super::assets::static_handler))
         .fallback(get(super::assets::static_handler))
         .layer(middleware::from_fn(super::auth::enforce_browser_csrf))
@@ -290,6 +291,11 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
                 .data::<weaver_server_api::settings::appearance::AppearanceStore>()
                 .cloned()
                 .unwrap_or_default(),
+        ))
+        .layer(Extension(
+            schema
+                .data::<weaver_server_core::auth::oidc_sign_in::OidcSignIn>()
+                .cloned(),
         ))
         .layer(Extension(schema))
         .layer(Extension(backup))

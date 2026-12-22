@@ -584,6 +584,9 @@ pub enum Consumer {
     // Default outbound: everything Weaver fetches over HTTP that is not a
     // server, a feed or a speed test. It always exists and has cap 1.
     Outbound,
+    // The sign-in provider: its discovery, keys, token and account requests.
+    // It always exists and has cap 1.
+    SignIn,
     // Torrent peers and trackers.
     Torrent(TorrentScope),
 }
@@ -594,6 +597,7 @@ impl Consumer {
             Self::Post(id) => format!("post:{id}"),
             Self::Rss(id) => format!("rss:{id}"),
             Self::Outbound => "outbound".into(),
+            Self::SignIn => "sign-in".into(),
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
             Self::Torrent(TorrentScope::TrackerRule(id)) => format!("torrent:tracker:{id}"),
@@ -771,6 +775,9 @@ impl Consumer {
         let id = |rest: &str| rest.parse().ok();
         if key == "outbound" {
             return Some(Self::Outbound);
+        }
+        if key == "sign-in" {
+            return Some(Self::SignIn);
         }
         if key == "torrent:default" {
             return Some(Self::Torrent(TorrentScope::Default));

@@ -3846,4 +3846,151 @@ export const nextKo: LocaleDictionary = {
   "next.menu.nameCopied": "이름 복사됨",
   "next.menu.copyFailed": "복사하지 못했습니다",
   "next.menu.actionsFor": "{{name}} 작업",
+  "next.oidc.reason.unknown": "로그인하지 못했습니다.",
+  "next.oidc.title": "싱글 사인온",
+  "next.oidc.on": "켬",
+  "next.oidc.off": "끔",
+  "next.oidc.provider": "공급자",
+  "next.oidc.setUp": "공급자 설정",
+  "next.oidc.edit": "공급자 편집",
+  "next.oidc.remove": "공급자 제거",
+  "next.oidc.removeBody":
+    "{{name}}을(를) 제거할까요? 이 공급자로 로그인한 모든 사용자가 로그아웃됩니다.",
+  "next.oidc.account": "허용된 계정",
+  "next.oidc.useMyAccount": "내 계정 사용",
+  "next.oidc.callbackAddress": "콜백 주소",
+  "next.oidc.logoutAddress": "공급자 로그아웃 주소",
+  "next.oidc.copyAddress": "주소 복사",
+  "next.oidc.enabled": "이 공급자로 로그인 허용",
+  "next.oidc.displayName": "이름",
+  "next.oidc.issuer": "발급자",
+  "next.oidc.clientId": "클라이언트 ID",
+  "next.oidc.clientSecret": "클라이언트 암호",
+  "next.oidc.saved": "저장됨",
+  "next.oidc.caCertificate": "CA 인증서",
+  "next.oidc.caRemove": "저장된 인증서 제거",
+  "next.oidc.extraScopes": "추가 범위",
+  "next.oidc.access": "로그인할 수 있는 사용자",
+  "next.oidc.requiredGroup": "필수 그룹",
+  "next.oidc.groupsClaim": "그룹 클레임",
+  "next.oidc.providerOnly": "비밀번호 로그인 끄기",
+  "next.oidc.test": "공급자 테스트",
+  "next.oidc.testing": "테스트 중…",
+  "next.oidc.testOk": "공급자가 정상 작동합니다.",
+  "next.login.withProvider": "{{name}}(으)로 로그인",
+  "next.login.passwordOff": "비밀번호 로그인이 꺼져 있습니다.",
+  "next.networking.signInProvider": "로그인 공급자",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "싱글 사인온이 꺼져 있습니다.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "다른 사이트에서 로그인이 시작되었습니다.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "로그인이 만료되었습니다. 다시 시도하세요.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "로그인하는 동안 공급자 설정이 변경되었습니다. 다시 시도하세요.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "이 계정은 로그인할 수 없습니다.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "이 계정은 필수 그룹에 속해 있지 않습니다.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "공급자가 이 계정의 그룹을 보내지 않았습니다.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "공급자가 보낸 그룹 형식을 Weaver가 읽을 수 없습니다.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "공급자가 그룹을 너무 많이 보냈습니다.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "비밀번호를 확인한 후 다시 시도하세요.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "계정이 연결되기 전에 세션이 종료되었습니다.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "시도 횟수가 너무 많습니다. 나중에 다시 시도하세요.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver가 로그인을 완료하지 못했습니다.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "64자 이하의 이름을 입력하세요.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "너무 긴 설정이 있습니다.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "필수 그룹 또는 허용된 계정을 입력하세요.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "비밀번호를 끄기 전에 공급자로 로그인하세요.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "발급자가 올바른 HTTPS 주소가 아닙니다.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID":
+    "클라이언트 ID가 올바르지 않습니다.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "클라이언트 암호가 없거나 올바르지 않습니다.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "콜백 주소가 올바르지 않습니다.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "올바르지 않은 범위가 있습니다.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "그룹 클레임이 올바르지 않습니다.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "CA 인증서를 읽을 수 없습니다.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE": "공급자에 연결할 수 없습니다.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "공급자가 제시간에 응답하지 않았습니다.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "공급자의 인증서를 신뢰할 수 없습니다.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "공급자의 주소가 허용되지 않습니다.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE": "공급자를 사용할 수 없습니다.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "공급자가 오류로 응답했습니다.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE": "공급자의 응답이 너무 큽니다.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "공급자의 응답을 읽을 수 없습니다.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "공급자의 디스커버리 문서가 올바르지 않습니다.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "공급자가 다른 발급자를 알려 줍니다.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Weaver에 필요한 기능이 공급자에 없습니다.",
+  "next.oidc.reason.OIDC_JWKS_INVALID": "공급자의 서명 키가 올바르지 않습니다.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN": "공급자가 알 수 없는 키로 서명했습니다.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "공급자의 콜백이 올바르지 않습니다.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "이 브라우저의 로그인이 아닙니다. 다시 시도하세요.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "공급자의 콜백에 발급자가 없습니다.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "다른 발급자가 콜백을 보냈습니다.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "공급자가 로그인을 거부했습니다.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "공급자가 클라이언트를 거부했습니다. 클라이언트 ID와 암호를 확인하세요.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "공급자의 토큰 응답이 올바르지 않습니다.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED": "공급자의 토큰을 읽을 수 없습니다.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "공급자의 토큰에 지원되지 않는 헤더가 있습니다.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "공급자가 잘못된 유형의 토큰을 보냈습니다.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "공급자의 토큰이 허용되지 않는 알고리즘을 사용합니다.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "공급자의 토큰 서명이 올바르지 않습니다.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "공급자의 토큰에 다른 발급자가 적혀 있습니다.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "공급자의 토큰은 다른 애플리케이션용입니다.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "공급자의 토큰은 다른 애플리케이션에 발급된 것입니다.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "공급자의 토큰이 만료되었습니다. 양쪽 시계를 확인하세요.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "공급자의 토큰이 아직 유효하지 않습니다. 양쪽 시계를 확인하세요.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "공급자의 토큰이 너무 오래되었습니다. 양쪽 시계를 확인하세요.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "공급자의 토큰에 필수 클레임이 없습니다.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "공급자의 토큰에 올바르지 않은 클레임이 있습니다.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "공급자의 토큰은 다른 로그인의 것입니다. 다시 시도하세요.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "공급자의 토큰이 서로 일치하지 않습니다.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "공급자의 사용자 정보가 다른 계정의 것입니다.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "공급자의 사용자 정보가 지원되지 않는 형식입니다.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver가 안전한 로그인을 만들지 못했습니다.",
 };

@@ -16,6 +16,7 @@ import {
   closedPath,
   isDown,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
   type DownTarget,
   type Egress,
   type FailingHop,
@@ -305,7 +306,7 @@ const MAX_CELLS = 100;
 const ENDPOINT_HEIGHT = 106;
 const ENDPOINT_GAP = 20;
 // Only a server's card counts its connections. A feed's card is its name over
-// what it is; Default outbound's is its name alone.
+// what it is; Default outbound's and the sign-in provider's are their name alone.
 const FEED_HEIGHT = 56;
 const OUTBOUND_HEIGHT = 38;
 
@@ -335,7 +336,7 @@ function endpointCards(
     const cells = Math.min(cap, MAX_CELLS);
     const rows = Math.max(1, Math.ceil(cells / CELLS_PER_ROW));
     const height =
-      consumer.key === OUTBOUND_CONSUMER
+      consumer.key === OUTBOUND_CONSUMER || consumer.key === SIGN_IN_CONSUMER
         ? OUTBOUND_HEIGHT
         : consumer.key.startsWith("rss:")
           ? FEED_HEIGHT
@@ -3018,8 +3019,10 @@ export const NetworkFlow = memo(function NetworkFlow({
                 188,
               );
               const rss = consumer.key.startsWith("rss:");
-              // Default outbound's name already says what it is.
-              const outbound = consumer.key === OUTBOUND_CONSUMER;
+              // These two's names already say what they are.
+              const outbound =
+                consumer.key === OUTBOUND_CONSUMER ||
+                consumer.key === SIGN_IN_CONSUMER;
               // Only a server's card counts its connections.
               const server = !rss && !outbound;
               const x = endpoints.x + 14;

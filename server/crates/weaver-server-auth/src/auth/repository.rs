@@ -33,6 +33,45 @@ pub struct AuthCredentials {
     pub updated_at: i64,
 }
 
+// How a browser session was signed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInMethod {
+    Password,
+    // By the provider, as the account its `sub` names.
+    Oidc { subject: String },
+}
+
+impl SignInMethod {
+    // What `browser_sessions.sign_in` holds.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Password => PASSWORD_SIGN_IN,
+            Self::Oidc { .. } => OIDC_SIGN_IN,
+        }
+    }
+
+    // What `browser_sessions.sign_in_subject` holds.
+    pub fn subject(&self) -> Option<&str> {
+        match self {
+            Self::Password => None,
+            Self::Oidc { subject } => Some(subject),
+        }
+    }
+
+    // The method a stored row names. `None` for a value this version does not
+    // know, and for a provider session that names no account.
+    pub fn from_stored(sign_in: &str, subject: Option<String>) -> Option<Self> {
+        match sign_in {
+            PASSWORD_SIGN_IN => Some(Self::Password),
+            OIDC_SIGN_IN => subject.map(|subject| Self::Oidc { subject }),
+            _ => None,
+        }
+    }
+}
+
+const PASSWORD_SIGN_IN: &str = "password";
+pub(super) const OIDC_SIGN_IN: &str = "oidc";
+
 // Server-side record for one browser credential. Raw credentials and CSRF
 // values never enter this type: callers pass their one-way verifiers only.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +84,7 @@ pub struct BrowserSession {
     pub created_at: i64,
     pub expires_at: i64,
     pub revoked_at: Option<i64>,
+    pub sign_in: SignInMethod,
 }
 
 pub trait AuthRepositoryQueries {
@@ -106,7 +146,7 @@ impl AuthRepositoryQueries for Database {
                             &[SqlArg::Text(key.to_string()), SqlArg::Text(value.to_string())],
                         ).await?;
                     }
-                    Ok(())
+                    super::oidc::restore_password_login(tx).await
                 })
             }).await
         })
@@ -172,8 +212,8 @@ impl AuthRepositoryQueries for Database {
                     ).await?;
                     let session = setup.browser_session;
                     tx.execute(
-                        "INSERT INTO browser_sessions (token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
-                        &[SqlArg::Text(session.token_hash.clone()), SqlArg::Text(session.csrf_verifier), SqlArg::Text(session.origin), SqlArg::OptText(session.client_ip), SqlArg::Bool(session.remembered), SqlArg::I64(session.created_at), SqlArg::I64(session.expires_at), SqlArg::OptI64(session.revoked_at)],
+                        "INSERT INTO browser_sessions (token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at, sign_in, sign_in_subject) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                        &[SqlArg::Text(session.token_hash.clone()), SqlArg::Text(session.csrf_verifier), SqlArg::Text(session.origin), SqlArg::OptText(session.client_ip), SqlArg::Bool(session.remembered), SqlArg::I64(session.created_at), SqlArg::I64(session.expires_at), SqlArg::OptI64(session.revoked_at), SqlArg::Text(session.sign_in.as_str().to_string()), SqlArg::OptText(session.sign_in.subject().map(str::to_owned))],
                     ).await?;
                     tx.execute(
                         "INSERT INTO browser_session_verifications (token_hash, verified_at) VALUES ({}, {})",
@@ -267,7 +307,8 @@ impl AuthRepositoryQueries for Database {
         })
     }
 
-    // Clear login credentials (disable login).
+    // Clear login credentials (disable login). Password sign-in is on again
+    // with it, so a login reset is never met by a provider that is gone.
     fn clear_auth_credentials(&self) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
@@ -289,7 +330,7 @@ impl AuthRepositoryQueries for Database {
                         &[SqlArg::Text(SETUP_COMPLETED_SETTING_KEY.to_string())],
                     )
                     .await?;
-                    Ok(())
+                    super::oidc::restore_password_login(tx).await
                 })
             })
             .await
@@ -306,8 +347,8 @@ impl AuthRepositoryQueries for Database {
                     let token_hash = session.token_hash.clone();
                     let verified_at = session.created_at;
                     tx.execute(
-                        "INSERT INTO browser_sessions (token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at)
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+                        "INSERT INTO browser_sessions (token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at, sign_in, sign_in_subject)
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &[
                             SqlArg::Text(session.token_hash),
                             SqlArg::Text(session.csrf_verifier),
@@ -317,6 +358,8 @@ impl AuthRepositoryQueries for Database {
                             SqlArg::I64(session.created_at),
                             SqlArg::I64(session.expires_at),
                             SqlArg::OptI64(session.revoked_at),
+                            SqlArg::Text(session.sign_in.as_str().to_string()),
+                            SqlArg::OptText(session.sign_in.subject().map(str::to_owned)),
                         ],
                     )
                     .await?;
@@ -342,7 +385,7 @@ impl AuthRepositoryQueries for Database {
         self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at
+                "SELECT token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at, sign_in, sign_in_subject
                  FROM browser_sessions WHERE token_hash = {} AND revoked_at IS NULL AND expires_at > {}",
                 &[SqlArg::Text(token_hash), SqlArg::I64(now)],
             )
@@ -357,6 +400,9 @@ impl AuthRepositoryQueries for Database {
                     created_at: row.i64("created_at")?,
                     expires_at: row.i64("expires_at")?,
                     revoked_at: row.opt_i64("revoked_at")?,
+                    sign_in: SignInMethod::from_stored(&row.text("sign_in")?, row.opt_text("sign_in_subject")?).ok_or_else(|| {
+                        StateError::Database("a browser session names no known sign-in".into())
+                    })?,
                 })
             })
             .transpose()

@@ -3970,4 +3970,158 @@ export const nextNl: LocaleDictionary = {
   "next.menu.nameCopied": "Naam gekopieerd",
   "next.menu.copyFailed": "Kon niet kopiëren",
   "next.menu.actionsFor": "Acties voor {{name}}",
+  "next.oidc.reason.unknown": "Aanmelden is mislukt.",
+  "next.oidc.title": "Eenmalige aanmelding",
+  "next.oidc.on": "Aan",
+  "next.oidc.off": "Uit",
+  "next.oidc.provider": "Provider",
+  "next.oidc.setUp": "Provider instellen",
+  "next.oidc.edit": "Provider bewerken",
+  "next.oidc.remove": "Provider verwijderen",
+  "next.oidc.removeBody":
+    "{{name}} verwijderen? Iedereen die hiermee is aangemeld, wordt afgemeld.",
+  "next.oidc.account": "Toegestaan account",
+  "next.oidc.useMyAccount": "Mijn account gebruiken",
+  "next.oidc.callbackAddress": "Callback-adres",
+  "next.oidc.logoutAddress": "Adres voor afmelden door de provider",
+  "next.oidc.copyAddress": "Adres kopiëren",
+  "next.oidc.enabled": "Aanmelden met deze provider toestaan",
+  "next.oidc.displayName": "Naam",
+  "next.oidc.issuer": "Uitgever",
+  "next.oidc.clientId": "Client-ID",
+  "next.oidc.clientSecret": "Clientgeheim",
+  "next.oidc.saved": "Opgeslagen",
+  "next.oidc.caCertificate": "CA-certificaat",
+  "next.oidc.caRemove": "Opgeslagen certificaat verwijderen",
+  "next.oidc.extraScopes": "Extra scopes",
+  "next.oidc.access": "Wie zich mag aanmelden",
+  "next.oidc.requiredGroup": "Vereiste groep",
+  "next.oidc.groupsClaim": "Claim met groepen",
+  "next.oidc.providerOnly": "Aanmelden met wachtwoord uitschakelen",
+  "next.oidc.test": "Provider testen",
+  "next.oidc.testing": "Testen…",
+  "next.oidc.testOk": "De provider werkt.",
+  "next.login.withProvider": "Aanmelden met {{name}}",
+  "next.login.passwordOff": "Aanmelden met wachtwoord is uitgeschakeld.",
+  "next.networking.signInProvider": "Aanmeldprovider",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Eenmalige aanmelding is uitgeschakeld.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "De aanmelding is vanaf een andere site gestart.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "De aanmelding is verlopen. Probeer het opnieuw.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "De instellingen van de provider zijn tijdens het aanmelden gewijzigd. Probeer het opnieuw.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Dit account mag zich niet aanmelden.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Dit account zit niet in de vereiste groep.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "De provider heeft geen groepen voor dit account gestuurd.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "De provider heeft de groepen gestuurd in een vorm die Weaver niet kan lezen.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "De provider heeft te veel groepen gestuurd.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Bevestig je wachtwoord en probeer het dan opnieuw.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Je sessie eindigde voordat het account was gekoppeld.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Te veel pogingen. Probeer het later opnieuw.",
+  "next.oidc.reason.SIGN_IN_FAILED": "Weaver kon de aanmelding niet voltooien.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Voer een naam van maximaal 64 tekens in.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Een instelling is te lang.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Voer een vereiste groep of een toegestaan account in.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Meld je aan met de provider voordat je het wachtwoord uitschakelt.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "De uitgever is geen geldig HTTPS-adres.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "De client-ID is niet geldig.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Het clientgeheim ontbreekt of is niet geldig.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Het callback-adres is niet geldig.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Een scope is niet geldig.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "De claim met groepen is niet geldig.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Het CA-certificaat kan niet worden gelezen.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "De provider is niet bereikbaar.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "De provider heeft niet op tijd geantwoord.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Het certificaat van de provider wordt niet vertrouwd.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Het adres van de provider is niet toegestaan.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "De provider is niet beschikbaar.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "De provider heeft met een fout geantwoord.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Het antwoord van de provider is te groot.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Het antwoord van de provider kan niet worden gelezen.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Het discovery-document van de provider is niet geldig.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "De provider geeft een andere uitgever op.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "De provider mist een functie die Weaver nodig heeft.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "De ondertekeningssleutels van de provider zijn niet geldig.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "De provider heeft ondertekend met een onbekende sleutel.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "De callback van de provider is niet geldig.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "De aanmelding hoort niet bij deze browser. Probeer het opnieuw.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "De callback van de provider noemt de uitgever niet.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "De callback kwam van een andere uitgever.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "De provider heeft de aanmelding geweigerd.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "De provider heeft de client geweigerd. Controleer de client-ID en het clientgeheim.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Het tokenantwoord van de provider is niet geldig.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Het token van de provider kan niet worden gelezen.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Het token van de provider heeft een niet-ondersteunde header.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "De provider heeft het verkeerde type token gestuurd.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Het token van de provider gebruikt een algoritme dat niet is toegestaan.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Het token van de provider heeft een ongeldige handtekening.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Het token van de provider noemt een andere uitgever.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Het token van de provider is voor een andere toepassing.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Het token van de provider is uitgegeven aan een andere toepassing.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Het token van de provider is verlopen. Controleer beide klokken.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Het token van de provider is nog niet geldig. Controleer beide klokken.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Het token van de provider is te oud. Controleer beide klokken.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "In het token van de provider ontbreekt een vereiste claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Het token van de provider bevat een ongeldige claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Het token van de provider hoort bij een andere aanmelding. Probeer het opnieuw.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "De tokens van de provider komen niet met elkaar overeen.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "De gebruikersgegevens van de provider zijn van een ander account.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "De gebruikersgegevens van de provider hebben een niet-ondersteunde indeling.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver kon geen veilige aanmelding maken.",
 };

@@ -2649,3 +2649,20 @@ kind = "sql"
 file = "migrations/0170_upload_archive_password/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 171
+description = "OpenID Connect provider and browser session sign-in method"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0171_oidc_provider/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0171_oidc_provider/postgres.sql"
+engine = "postgres"
+scope = "all"

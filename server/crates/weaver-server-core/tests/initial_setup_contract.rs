@@ -28,6 +28,7 @@ fn session(label: &str) -> BrowserSession {
         created_at: 100,
         expires_at: 10_000,
         revoked_at: None,
+        sign_in: weaver_server_core::auth::SignInMethod::Password,
     }
 }
 

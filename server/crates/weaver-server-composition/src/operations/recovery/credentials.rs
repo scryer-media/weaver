@@ -18,6 +18,9 @@ const VPN_ACCOUNT_SESSIONS_SQL: &str =
     "SELECT id, session AS password FROM vpn_provider_accounts WHERE session IS NOT NULL";
 const VPN_ACCOUNT_TUNNELS_SQL: &str = "SELECT id, tunnel AS password FROM vpn_provider_accounts";
 
+// The sign-in provider's client secret: at most one row.
+const OIDC_CLIENT_SECRET_SQL: &str = "SELECT id, client_secret AS password FROM oidc_provider";
+
 // Each column the sealing pass seals: what it holds, whether its table has
 // a row that holds one, and one stored value of it. A seen item does not
 // count: its id is a digest no key is needed for, and a link that does not
@@ -72,6 +75,7 @@ impl StoredCredentialQueries for Database {
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
                 VPN_ACCOUNT_SESSIONS_SQL,
                 VPN_ACCOUNT_TUNNELS_SQL,
+                OIDC_CLIENT_SECRET_SQL,
                 ACTIVE_JOB_PASSWORDS_SQL,
                 ACTIVE_JOB_PASSWORD_CANDIDATES_SQL,
                 "SELECT source_password AS password FROM semantic_duplicate_candidates WHERE source_password IS NOT NULL",
@@ -144,6 +148,7 @@ impl StoredCredentialQueries for Database {
                 ),
                 ("VPN account session", VPN_ACCOUNT_SESSIONS_SQL),
                 ("VPN account tunnel", VPN_ACCOUNT_TUNNELS_SQL),
+                ("sign-in provider", OIDC_CLIENT_SECRET_SQL),
                 (
                     "archive job",
                     ACTIVE_JOB_PASSWORDS_SQL,

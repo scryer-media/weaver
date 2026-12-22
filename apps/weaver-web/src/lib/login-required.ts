@@ -21,6 +21,25 @@ export interface AuthStatus {
   enabled?: boolean;
   authenticated?: boolean;
   setupRequired?: boolean;
+  oidc?: { displayName: string } | null;
+  passwordLogin?: boolean;
+}
+
+/** How this server lets a browser sign in. */
+export interface SignInWays {
+  provider: string | null;
+  password: boolean;
+}
+
+let ways: SignInWays = { provider: null, password: true };
+
+/** The ways in, as the last status answer gave them. */
+export function useSignInWays(): SignInWays {
+  return useSyncExternalStore(
+    subscribe,
+    () => ways,
+    () => ways,
+  );
 }
 
 export function authStatusUrl(): string {
@@ -31,10 +50,24 @@ function loginUrl(): string {
   return new URL("api/login", document.baseURI).href;
 }
 
+function noteSignInWays(next: SignInWays) {
+  if (next.provider === ways.provider && next.password === ways.password) {
+    return;
+  }
+  ways = next;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
 /** Record a status answer; only a login this browser lacks changes anything. */
 export function noteAuthStatus(status: AuthStatus) {
   if (typeof status.enabled === "boolean") {
     noteLoginEnabled(status.enabled);
+    noteSignInWays({
+      provider: status.oidc?.displayName ?? null,
+      password: status.passwordLogin ?? true,
+    });
   }
   if (required || !status.enabled || status.authenticated) {
     return;
@@ -137,8 +170,12 @@ export function useLoginEnabled(): boolean {
   );
 }
 
+/** The answer to a password sign-in while only the provider signs people in. */
+const PASSWORD_LOGIN_DISABLED = "PASSWORD_LOGIN_DISABLED";
+
 type SignInOutcome =
-  { ok: true } | { ok: false; status: number; message: string };
+  | { ok: true }
+  | { ok: false; passwordOff: boolean; status: number; message: string };
 
 /** Post the credentials; rejects only when Weaver cannot be reached at all. */
 async function signIn(
@@ -157,9 +194,16 @@ async function signIn(
   }
   const payload = (await response.json().catch(() => ({}))) as {
     error?: string;
+    code?: string;
   };
+  const passwordOff = payload.code === PASSWORD_LOGIN_DISABLED;
+  if (passwordOff) {
+    // Turned off since this page loaded: the status answer brings the new ways in.
+    void recheckLoginRequired();
+  }
   return {
     ok: false,
+    passwordOff,
     status: response.status,
     message: payload.error ?? `HTTP ${response.status}`,
   };
@@ -198,11 +242,13 @@ export function useSignInForm(t: Translate) {
         setError(
           outcome === null
             ? t("next.login.unreachable")
-            : outcome.status === 401
-              ? t("next.login.invalid")
-              : outcome.status === 429
-                ? t("next.login.tooMany")
-                : t("next.login.failed", { error: outcome.message }),
+            : outcome.passwordOff
+              ? t("next.login.passwordOff")
+              : outcome.status === 401
+                ? t("next.login.invalid")
+                : outcome.status === 429
+                  ? t("next.login.tooMany")
+                  : t("next.login.failed", { error: outcome.message }),
         );
       });
   };

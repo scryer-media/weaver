@@ -460,6 +460,7 @@ async fn mcp_refuses_a_browser_session() {
         created_at: now,
         expires_at: now + 3_600,
         revoked_at: None,
+        sign_in: weaver_server_core::auth::SignInMethod::Password,
     })
     .unwrap();
     let router = router_with(db, security);

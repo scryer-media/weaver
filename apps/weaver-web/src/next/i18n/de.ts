@@ -4019,4 +4019,158 @@ export const nextDe: LocaleDictionary = {
   "next.menu.nameCopied": "Name kopiert",
   "next.menu.copyFailed": "Kopieren fehlgeschlagen",
   "next.menu.actionsFor": "Aktionen für {{name}}",
+  "next.oidc.reason.unknown": "Die Anmeldung ist fehlgeschlagen.",
+  "next.oidc.title": "Single Sign-on",
+  "next.oidc.on": "An",
+  "next.oidc.off": "Aus",
+  "next.oidc.provider": "Anbieter",
+  "next.oidc.setUp": "Anbieter einrichten",
+  "next.oidc.edit": "Anbieter bearbeiten",
+  "next.oidc.remove": "Anbieter entfernen",
+  "next.oidc.removeBody":
+    "{{name}} entfernen? Alle, die darüber angemeldet sind, werden abgemeldet.",
+  "next.oidc.account": "Zugelassenes Konto",
+  "next.oidc.useMyAccount": "Mein Konto verwenden",
+  "next.oidc.callbackAddress": "Callback-Adresse",
+  "next.oidc.logoutAddress": "Adresse für Abmeldungen durch den Anbieter",
+  "next.oidc.copyAddress": "Adresse kopieren",
+  "next.oidc.enabled": "Anmeldung mit diesem Anbieter erlauben",
+  "next.oidc.displayName": "Name",
+  "next.oidc.issuer": "Aussteller",
+  "next.oidc.clientId": "Client-ID",
+  "next.oidc.clientSecret": "Client-Geheimnis",
+  "next.oidc.saved": "Gespeichert",
+  "next.oidc.caCertificate": "CA-Zertifikat",
+  "next.oidc.caRemove": "Gespeichertes Zertifikat entfernen",
+  "next.oidc.extraScopes": "Zusätzliche Scopes",
+  "next.oidc.access": "Wer sich anmelden darf",
+  "next.oidc.requiredGroup": "Erforderliche Gruppe",
+  "next.oidc.groupsClaim": "Claim mit den Gruppen",
+  "next.oidc.providerOnly": "Anmeldung mit Passwort ausschalten",
+  "next.oidc.test": "Anbieter testen",
+  "next.oidc.testing": "Wird getestet…",
+  "next.oidc.testOk": "Der Anbieter funktioniert.",
+  "next.login.withProvider": "Mit {{name}} anmelden",
+  "next.login.passwordOff": "Die Anmeldung mit Passwort ist ausgeschaltet.",
+  "next.networking.signInProvider": "Anmeldeanbieter",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE": "Single Sign-on ist ausgeschaltet.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Die Anmeldung wurde von einer anderen Website gestartet.",
+  "next.oidc.reason.SIGN_IN_EXPIRED":
+    "Die Anmeldung ist abgelaufen. Versuche es erneut.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Die Einstellungen des Anbieters haben sich während der Anmeldung geändert. Versuche es erneut.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Dieses Konto darf sich nicht anmelden.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Dieses Konto ist nicht in der erforderlichen Gruppe.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Der Anbieter hat keine Gruppen für dieses Konto gesendet.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Der Anbieter hat die Gruppen in einer Form gesendet, die Weaver nicht lesen kann.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Der Anbieter hat zu viele Gruppen gesendet.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Bestätige dein Passwort und versuche es dann erneut.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Deine Sitzung endete, bevor das Konto verknüpft war.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Zu viele Versuche. Versuche es später erneut.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Weaver konnte die Anmeldung nicht abschließen.",
+  "next.oidc.reason.OIDC_NAME_INVALID":
+    "Gib einen Namen mit höchstens 64 Zeichen ein.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Eine Einstellung ist zu lang.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Gib eine erforderliche Gruppe oder ein zugelassenes Konto ein.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Melde dich mit dem Anbieter an, bevor du das Passwort ausschaltest.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Der Aussteller ist keine gültige HTTPS-Adresse.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID": "Die Client-ID ist nicht gültig.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Das Client-Geheimnis fehlt oder ist nicht gültig.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Die Callback-Adresse ist nicht gültig.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Ein Scope ist nicht gültig.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Der Claim mit den Gruppen ist nicht gültig.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Das CA-Zertifikat kann nicht gelesen werden.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Der Anbieter ist nicht erreichbar.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT":
+    "Der Anbieter hat nicht rechtzeitig geantwortet.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Dem Zertifikat des Anbieters wird nicht vertraut.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Die Adresse des Anbieters ist nicht erlaubt.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Der Anbieter ist nicht verfügbar.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Der Anbieter hat mit einem Fehler geantwortet.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Die Antwort des Anbieters ist zu groß.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Die Antwort des Anbieters kann nicht gelesen werden.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Das Discovery-Dokument des Anbieters ist nicht gültig.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Der Anbieter meldet einen anderen Aussteller.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Dem Anbieter fehlt eine Funktion, die Weaver benötigt.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Die Signaturschlüssel des Anbieters sind nicht gültig.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN":
+    "Der Anbieter hat mit einem unbekannten Schlüssel signiert.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Der Callback des Anbieters ist nicht gültig.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Die Anmeldung gehört nicht zu diesem Browser. Versuche es erneut.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Der Callback des Anbieters nennt den Aussteller nicht.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Der Callback kam von einem anderen Aussteller.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Der Anbieter hat die Anmeldung abgelehnt.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Der Anbieter hat den Client abgelehnt. Prüfe Client-ID und Client-Geheimnis.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Die Token-Antwort des Anbieters ist nicht gültig.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Das Token des Anbieters kann nicht gelesen werden.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Das Token des Anbieters hat einen nicht unterstützten Header.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Der Anbieter hat ein Token vom falschen Typ gesendet.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Das Token des Anbieters verwendet einen nicht erlaubten Algorithmus.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Das Token des Anbieters hat eine ungültige Signatur.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Das Token des Anbieters nennt einen anderen Aussteller.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Das Token des Anbieters ist für eine andere Anwendung bestimmt.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Das Token des Anbieters wurde für eine andere Anwendung ausgestellt.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Das Token des Anbieters ist abgelaufen. Prüfe beide Uhren.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Das Token des Anbieters ist noch nicht gültig. Prüfe beide Uhren.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Das Token des Anbieters ist zu alt. Prüfe beide Uhren.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Dem Token des Anbieters fehlt ein erforderlicher Claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Das Token des Anbieters enthält einen ungültigen Claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Das Token des Anbieters gehört zu einer anderen Anmeldung. Versuche es erneut.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Die Token des Anbieters passen nicht zueinander.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Die Benutzerdaten des Anbieters gehören zu einem anderen Konto.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Die Benutzerdaten des Anbieters haben ein nicht unterstütztes Format.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Weaver konnte keine sichere Anmeldung erstellen.",
 };
