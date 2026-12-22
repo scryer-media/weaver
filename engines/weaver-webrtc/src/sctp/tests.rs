@@ -1925,6 +1925,8 @@ impl Bulk {
         let (mut a, mut b) = pair(now, true);
         a.grant(2 * MAX_WINDOW, MAX_WINDOW);
         b.grant(2 * MAX_WINDOW, MAX_WINDOW);
+        // Whole flights leave at one instant here. `Line` has the pacer.
+        a.tx.unpaced();
         // Each states its larger window.
         while let Some(mut update) = next_packet(&mut a, now) {
             b.receive(&mut update, now);
@@ -2367,3 +2369,213 @@ fn many_losses_of_one_chunk_do_not_end_an_association_whose_peer_answers() {
     }
 }
 
+/// A path with a one way delay between two associations whose timers step a
+/// millisecond at a time, as the driver's does.
+struct Line {
+    a: Association,
+    b: Association,
+    start: Instant,
+    now: Instant,
+    delay: Duration,
+    forth: VecDeque<(Instant, Vec<u8>)>,
+    back: VecDeque<(Instant, Vec<u8>)>,
+    /// When each DATA packet left.
+    left: Vec<(Duration, Tsn)>,
+}
+
+impl Line {
+    fn new(delay: Duration) -> Self {
+        let bulk = Bulk::new();
+        let (mut a, mut b, now) = (bulk.a, bulk.b, bulk.now);
+        a.path_changed();
+        b.path_changed();
+        a.tx.paced();
+        Self {
+            a,
+            b,
+            start: now,
+            now,
+            delay,
+            forth: VecDeque::new(),
+            back: VecDeque::new(),
+            left: Vec::new(),
+        }
+    }
+
+    /// Everything that can leave now does. The writer is never short of data.
+    fn send(&mut self) {
+        loop {
+            while self.a.tx.write_room() >= MTU - 28 {
+                assert!(self.a.write(Bytes::from(vec![7; MTU - 28])).is_none());
+            }
+            let Some(p) = next_packet(&mut self.a, self.now) else {
+                break;
+            };
+            self.left.push((self.now - self.start, data_tsn(&p)));
+            self.forth.push_back((self.now + self.delay, p));
+        }
+    }
+
+    fn receive(&mut self) {
+        while self.forth.front().is_some_and(|(at, _)| *at <= self.now) {
+            let (_, mut p) = self.forth.pop_front().unwrap();
+            self.b.receive(&mut p, self.now);
+            while self.b.read().is_some() {}
+        }
+        self.b.timeout(self.now);
+        while let Some(p) = next_packet(&mut self.b, self.now) {
+            self.back.push_back((self.now + self.delay, p));
+        }
+    }
+
+    /// The first step of the timer at or after `at`.
+    fn tick(&self, at: Instant) -> Instant {
+        let step = pace::TICK.as_nanos();
+        let steps = at
+            .saturating_duration_since(self.start)
+            .as_nanos()
+            .div_ceil(step);
+        (self.start + Duration::from_nanos((steps * step) as u64)).max(self.now)
+    }
+
+    /// To the next arrival or timer, no later than `end`.
+    fn advance(&mut self, end: Instant) {
+        let arrivals = [self.forth.front(), self.back.front()];
+        let arrivals = arrivals.into_iter().flatten().map(|(at, _)| *at);
+        let timers = [self.a.deadline(), self.b.deadline()];
+        let timers = timers.into_iter().flatten().map(|at| self.tick(at));
+        self.now = arrivals.chain(timers).fold(end, Instant::min);
+    }
+
+    fn run(&mut self, time: Duration) {
+        let end = self.now + time;
+        while self.now < end {
+            self.receive();
+            while self.back.front().is_some_and(|(at, _)| *at <= self.now) {
+                let (_, mut sack) = self.back.pop_front().unwrap();
+                self.a.receive(&mut sack, self.now);
+            }
+            self.a.timeout(self.now);
+            self.send();
+            self.advance(end);
+        }
+    }
+
+    /// One SACK for all that is out, and what leaves in the `time` after it.
+    fn one_sack(&mut self, time: Duration) -> Vec<Duration> {
+        self.now = self.forth.back().unwrap().0;
+        self.receive();
+        let mut sack = self.back.pop_back().unwrap().1;
+        self.back.clear();
+        self.now += self.delay;
+        self.left.clear();
+        let from = self.now;
+        self.a.receive(&mut sack, from);
+        let end = from + time;
+        while self.now < end {
+            self.a.timeout(self.now);
+            self.send();
+            let at = self.a.deadline().map_or(end, |at| self.tick(at));
+            self.now = at.min(end);
+        }
+        let from = from - self.start;
+        self.left.iter().map(|(at, _)| *at - from).collect()
+    }
+}
+
+/// The most packets that left at one instant.
+fn burst(left: &[Duration]) -> usize {
+    left.chunk_by(|a, b| a == b).map(<[_]>::len).max().unwrap()
+}
+
+// RFC 9002 section 7.7. Only the timer wakes the sender here.
+#[test]
+fn a_window_released_by_one_sack_leaves_over_the_round_trip() {
+    let mut line = Line::new(Duration::from_millis(10));
+    line.run(Duration::from_millis(160));
+    let left = line.one_sack(Duration::from_millis(20));
+    let whole = left.len();
+    assert!(whole > 100, "{whole}");
+    // Five quarters of the window in a round trip.
+    let step = whole * 5 / 4 / 20;
+    assert!(
+        burst(&left) <= 10.max(step + 2),
+        "{} of {whole}",
+        burst(&left)
+    );
+    let last = *left.last().unwrap();
+    assert!(
+        (Duration::from_millis(13)..Duration::from_millis(20)).contains(&last),
+        "{whole} packets over {last:?}"
+    );
+}
+
+#[test]
+fn a_round_trip_under_a_timer_step_is_never_held_back() {
+    let sent = |paced: bool| {
+        let mut line = Line::new(Duration::from_micros(200));
+        if !paced {
+            line.a.tx.unpaced();
+        }
+        line.run(Duration::from_millis(8));
+        line.left
+    };
+    let paced = sent(true);
+    assert!(paced.len() > 4000, "{}", paced.len());
+    assert_eq!(paced, sent(false));
+}
+
+// RFC 9002 section 7.8: the pacer's delay is not a want of data.
+#[test]
+fn a_paced_window_grows_as_an_unpaced_one_does() {
+    let sent = |paced: bool| {
+        let mut line = Line::new(Duration::from_millis(10));
+        if !paced {
+            line.a.tx.unpaced();
+        }
+        line.run(Duration::from_millis(200));
+        line.left.len()
+    };
+    let (paced, unpaced) = (sent(true), sent(false));
+    assert!(paced * 10 >= unpaced * 8, "{paced} against {unpaced}");
+}
+
+// RFC 9260 section 7.2.4: the first retransmission is not delayed. The rest
+// are in flight packets as any other, which RFC 9002 section 7.7 paces.
+#[test]
+fn only_the_first_retransmission_does_not_wait_for_the_pacer() {
+    let mut line = Line::new(Duration::from_millis(10));
+    line.run(Duration::from_millis(160));
+    line.now = line.forth.back().unwrap().0;
+    let mut sent: Vec<_> = line.forth.drain(..).map(|(_, p)| p).collect();
+    // One SACK for the first half, and one that shows two chunks missing.
+    let mut rest = sent.split_off(sent.len() / 2);
+    let lost: Vec<_> = rest.drain(..2).map(|p| data_tsn(&p)).collect();
+    let mut sack = |packets: Vec<Vec<u8>>| {
+        for mut p in packets {
+            line.b.receive(&mut p, line.now);
+        }
+        while line.b.read().is_some() {}
+        line.b.rx.acknowledge(line.now);
+        let sacks = std::iter::from_fn(|| next_packet(&mut line.b, line.now));
+        sacks.last().unwrap()
+    };
+    let (mut half, mut gap) = (sack(sent), sack(rest));
+    line.now += line.delay;
+    let now = line.now;
+    line.left.clear();
+    line.a.receive(&mut half, now);
+    line.send();
+    // The bucket is empty.
+    assert!(line.left.len() >= 10 && line.a.tx.wake().unwrap() > now);
+    line.left.clear();
+    line.a.receive(&mut gap, now);
+    line.send();
+    assert_eq!(line.left, [(now - line.start, lost[0])]);
+    line.now = line.a.deadline().unwrap();
+    assert!(line.now > now && line.now < now + pace::TICK);
+    line.a.timeout(line.now);
+    line.send();
+    assert_eq!(line.left.len(), 2, "one packet each time");
+    assert_eq!(line.left[1].1, lost[1]);
+}

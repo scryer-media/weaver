@@ -4,6 +4,7 @@
 //! One destination, one reliable stream. Keep gap-acked chunks until the
 //! cumulative acknowledgement passes them, since the receiver may renege.
 
+use super::pace::{Pacer, Rate};
 use super::{
     DatagramQueue, Duration, Instant, MAX_PIECES, MAX_WINDOW, MIN_GRANT, MTU, PROBE_MTU, Tsn,
     wire::*,
@@ -14,10 +15,10 @@ use std::collections::VecDeque;
 const MAX_PENDING: usize = 64 * 1024;
 const BYTES_PER_SLOT: usize = MAX_WINDOW / MAX_PIECES;
 const DATA_HEADERS: usize = 12 + 16;
-const PAYLOAD: usize = MTU - DATA_HEADERS;
+pub(super) const PAYLOAD: usize = MTU - DATA_HEADERS;
 const RTO_MIN: Duration = Duration::from_millis(200);
 const RTO_MAX: Duration = Duration::from_secs(10);
-const INITIAL_CWND: usize = 10 * PAYLOAD;
+pub(super) const INITIAL_CWND: usize = 10 * PAYLOAD;
 /// RFC 9260 section 6.2 lets a peer hold a SACK this long.
 const PEER_ACK_DELAY: Duration = Duration::from_millis(200);
 /// Below this a timer measures the host's scheduling, not the path.
@@ -418,6 +419,12 @@ pub(super) struct Sender {
     // acknowledge that full window, though each leaves less of it
     // outstanding for the one after.
     filled: Option<Tsn>,
+    pacer: Pacer,
+    // When the packet that the pacer keeps back may leave.
+    paced: Option<Instant>,
+    // The first retransmission of a recovery does not wait for the pacer
+    // (RFC 9260 section 7.2.4, RFC 9002 section 7.3.2).
+    prompt: bool,
     probe: bool,
     // Window probe timeouts in a row with no SACK from the peer.
     unanswered: u8,
@@ -480,16 +487,32 @@ impl Sender {
             acked_prefix: 0,
             flight: 0,
             filled: None,
+            pacer: Pacer::default(),
+            paced: None,
+            prompt: false,
             probe: false,
             unanswered: 0,
             path: Path::new(),
         }
     }
 
+    /// Tests of the window alone let it leave at one instant.
+    #[cfg(test)]
+    pub fn unpaced(&mut self) {
+        self.pacer.off = true;
+    }
+
+    #[cfg(test)]
+    pub fn paced(&mut self) {
+        self.pacer.off = false;
+    }
+
     pub fn new_path(&mut self) {
         self.path = Path::new();
         self.old_path = self.pieces.len();
         self.filled = None;
+        self.pacer.reset();
+        self.paced = None;
         self.reorder = None;
         self.tail = Tail::Idle;
         self.measured = true;
@@ -596,13 +619,19 @@ impl Sender {
         if std::mem::take(&mut self.unjudged) {
             self.judge(now);
         }
+        self.paced = None;
+        // Until a round trip is measured, the initial window is the limit.
+        let rate = self.path.srtt.map(|srtt| Rate::new(self.path.cwnd, srtt));
         if matches!(self.tail, Tail::Due) {
+            let before = self.flight;
             if let Some(n) = self.probe_tail(&mut out[12..MTU.min(limit)], now, queue) {
+                self.pacer.sent(self.flight - before);
                 header.finish_packet(&mut out[..12 + n]);
                 return Some(12 + n);
             }
             self.tail = Tail::Idle;
         }
+        let wait = rate.and_then(|rate| self.pacer.wait(now, rate));
         while let Some(tsn) = self.queued.pop_front() {
             let index = tsn.offset(self.cumulative.next());
             let Some(piece) = self.pieces.get_mut(index) else {
@@ -611,6 +640,13 @@ impl Sender {
             piece.resend = false;
             if self.gaps.contains(index) {
                 continue;
+            }
+            if wait.is_some() && !self.prompt {
+                piece.resend = true;
+                self.queued.push_front(tsn);
+                self.paced = wait;
+                self.stopped(self.would_fill(queue));
+                return None;
             }
             if !piece.in_flight {
                 if self.flight != 0 && self.flight + piece.bytes.len() > self.path.cwnd {
@@ -622,6 +658,8 @@ impl Sender {
                 piece.in_flight = true;
                 self.flight += piece.bytes.len();
             }
+            self.prompt = false;
+            self.pacer.sent(self.pieces[index].bytes.len());
             self.resend(index, now);
             if index == 0 {
                 self.deadline = Some(now + self.path.rto);
@@ -636,7 +674,14 @@ impl Sender {
             return Some(n);
         }
 
+        self.prompt = false;
+        if wait.is_some() && self.next_len(queue, PAYLOAD) != 0 {
+            self.paced = wait;
+            self.stopped(self.would_fill(queue));
+            return None;
+        }
         let bulk = self.unsent >= 4 * MTU;
+        let before = self.flight;
         let Some(n) = self.fresh(&mut out[12..MTU.min(limit)], now, queue) else {
             self.stopped(self.flight >= self.path.cwnd);
             return None;
@@ -652,6 +697,7 @@ impl Sender {
                 self.path.size = PacketSize::Pending(self.last);
             }
         }
+        self.pacer.sent(self.flight - before);
         header.finish_packet(&mut out[..n]);
         Some(n)
     }
@@ -728,7 +774,7 @@ impl Sender {
 
     /// The next time `timeout` has something to do.
     pub fn wake(&self) -> Option<Instant> {
-        [self.deadline, self.reorder, self.tail_at()]
+        [self.deadline, self.reorder, self.tail_at(), self.paced]
             .into_iter()
             .flatten()
             .min()
@@ -738,7 +784,27 @@ impl Sender {
         self.filled = full.then_some(self.last);
     }
 
-    fn fresh(&mut self, out: &mut [u8], now: Instant, queue: DatagramQueue) -> Option<usize> {
+    /// What one more chunk costs the receiver's queue besides its payload.
+    /// Each can travel separately, with up to three padding bytes.
+    fn framing(queue: DatagramQueue) -> usize {
+        queue.overhead + DATA_HEADERS + 3
+    }
+
+    /// Whether the window would be full by now had the pacer not kept data
+    /// back. RFC 9002 section 7.8: that delay is not a want of data.
+    fn would_fill(&self, queue: DatagramQueue) -> bool {
+        let cwnd = self.path.cwnd;
+        let missing = cwnd.saturating_sub(self.flight);
+        let pieces = self.pieces.len() + missing.div_ceil(PAYLOAD);
+        missing <= self.unsent
+            && cwnd <= self.window
+            && pieces <= self.slots()
+            && cwnd + pieces * Self::framing(queue) <= queue.capacity
+    }
+
+    /// The payload of the next new chunk, at most `most`, or zero if none
+    /// may leave.
+    fn next_len(&self, queue: DatagramQueue, most: usize) -> usize {
         // A loss probe may exceed the window by its one packet.
         let over = if matches!(self.tail, Tail::Due) {
             MTU
@@ -746,26 +812,40 @@ impl Sender {
             0
         };
         if self.pieces.len() >= self.slots() || self.flight >= self.path.cwnd + over {
-            return None;
+            return 0;
         }
-        let msg = self.pending.front_mut()?;
-        // A lost window update cannot strand a sender with no outstanding TSN.
-        let probe = self.window == 0 && self.pieces.is_empty();
-        let room = if probe {
+        let Some(msg) = self.pending.front() else {
+            return 0;
+        };
+        let room = if self.probing() {
             1
         } else {
             self.window.saturating_sub(self.flight)
         };
-        let len = msg.bytes.len().min(PAYLOAD).min(room).min(out.len() - 16);
+        let len = msg.bytes.len().min(most).min(room);
         // rwnd and congestion control count payload. Bound a fresh burst
         // separately, without spending the receiver's credit on framing
         // or preventing a retransmission from filling a gap.
-        // Each chunk can travel separately, with up to three padding bytes.
-        let framing = queue.overhead + DATA_HEADERS + 3;
-        if len == 0 || self.flight + len + (self.pieces.len() + 1) * framing > queue.capacity {
+        if len == 0
+            || self.flight + len + (self.pieces.len() + 1) * Self::framing(queue) > queue.capacity
+        {
+            return 0;
+        }
+        len
+    }
+
+    /// A lost window update cannot strand a sender with no outstanding TSN.
+    fn probing(&self) -> bool {
+        self.window == 0 && self.pieces.is_empty()
+    }
+
+    fn fresh(&mut self, out: &mut [u8], now: Instant, queue: DatagramQueue) -> Option<usize> {
+        let len = self.next_len(queue, PAYLOAD.min(out.len() - 16));
+        if len == 0 {
             return None;
         }
-        self.probe = probe;
+        self.probe = self.probing();
+        let msg = self.pending.front_mut().expect("it has a length");
         let mut flags = if msg.begun { 0 } else { BEGIN };
         msg.begun = true;
         let bytes = msg.bytes.split_to(len);
@@ -1020,6 +1100,7 @@ impl Sender {
                 piece.resend = true;
                 self.queued.push_back(tsn);
                 self.tail = Tail::Idle;
+                self.prompt |= self.path.recovery.is_none();
                 self.path.lost(self.last, Loss::Chunk, now);
             }
             index += 1;
@@ -1079,6 +1160,7 @@ impl Sender {
         // T3 declares the outstanding flight lost. Rebuild in TSN order,
         // charging each retransmission only when it actually leaves.
         self.queued.clear();
+        self.prompt = false;
         self.resent.clear();
         self.undecided = self.last.next();
         self.reorder = None;

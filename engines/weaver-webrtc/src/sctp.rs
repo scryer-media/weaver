@@ -6,6 +6,7 @@
 //! DTLS authentication, and the memory grants. No transports live here.
 
 mod channel;
+mod pace;
 mod receive;
 mod send;
 #[cfg(test)]
