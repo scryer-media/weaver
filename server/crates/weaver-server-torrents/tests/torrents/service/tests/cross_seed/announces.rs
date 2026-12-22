@@ -9,6 +9,7 @@
 use weaver_server_torrents::torrents::service::cross_seed::CrossSeedStart;
 
 use super::partial::{lacking, with_one_more};
+use super::reader::Reader;
 use super::*;
 use crate::settings::model::CrossSeedPlacement;
 use crate::settings::repository::SettingsRepositoryQueries;
@@ -524,6 +525,39 @@ async fn announces_of_a_torrent_whose_route_went_down_while_it_downloaded() {
         events(&refused).iter().all(|event| event == "started"),
         "{refused:?}"
     );
+}
+
+// What a torrent moves between its ledger's last reading and its leaving
+// its session as its route goes down is in its kept totals before the pass
+// ends: the outage may outlast the process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_a_route_goes_down_are_kept_through_the_outage() {
+    let seed = Announced::over(bound(|_| {}).await, false, None).await;
+    let service = seed.service().clone();
+    let (db, job_id) = (seed.held.rig.db.clone(), seed.job_id);
+    let [a, b] = content();
+    let hash = hash_of(&renamed(&a, &b, false, None));
+    let addr = session_of(&service, job_id).await.listen_addr().unwrap();
+    // One address, one connection: the peer it seeded to leaves first.
+    seed.peer.stop().await;
+    let mut peer = Reader::of(addr, hash).await;
+
+    let (taken, was_taken) = tokio::sync::oneshot::channel();
+    let (let_go, go) = tokio::sync::oneshot::channel();
+    service.inner.holds.let_go.set(taken, go);
+    seed.held.rig.routes.set_down(Some("tunnel gone"));
+    let pass = tokio::spawn({
+        let service = service.clone();
+        async move { service.follow_routes().await }
+    });
+    was_taken.await.unwrap();
+    assert_eq!(peer.piece(0, PIECE).await.unwrap().len(), PIECE);
+    let_go.send(()).unwrap();
+    pass.await.unwrap();
+
+    let kept = db.get_torrent_counters(job_id).unwrap().unwrap();
+    assert_eq!(kept.uploaded_bytes, seed.sent + PIECE as u64);
+    seed.stop().await;
 }
 
 // A cross-seed removed tells its own tracker as a pause does. The tracker of

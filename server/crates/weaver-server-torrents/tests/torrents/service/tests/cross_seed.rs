@@ -1115,6 +1115,7 @@ mod announces;
 mod feeds;
 mod in_place;
 mod partial;
+mod reader;
 mod shared_files;
 mod sources;
 mod stored;

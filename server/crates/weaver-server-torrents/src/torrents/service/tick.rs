@@ -794,6 +794,7 @@ impl TorrentService {
         if !leaving.is_empty() {
             self.inner.holds.let_go.wait().await;
         }
+        let mut told = Vec::with_capacity(leaving.len());
         for left in leaving {
             left.attached.leave(left.moving).await;
             // Its run went on until here: what it moved since it was read
@@ -803,6 +804,7 @@ impl TorrentService {
                 && torrent.attached.is_none()
             {
                 torrent.count_last(&left.attached, self.inner.clock.unix_ms());
+                told.push(left.job_id);
             }
         }
         self.save_route_pins(pins, i2p).await;
@@ -810,6 +812,7 @@ impl TorrentService {
             self.checkpoint_landed(save).await;
         }
         drop(claims);
+        self.save_last_counts(&told).await;
         // Cancellation is asynchronous. Let each old fetch release its hash
         // outside the live lock before a new fetch uses the same session.
         for mut ended in cancelled_fetches {
@@ -880,6 +883,30 @@ impl TorrentService {
                 // A stop from here on is asked of a torrent in no session.
                 moving: moving.then(|| torrent.identity.leaving()),
             });
+        }
+    }
+
+    // Saves the ledgers of `left`, torrents out of their sessions, with what
+    // each moved after its ledger was taken: one whose route is down may
+    // wait for it until the process ends.
+    async fn save_last_counts(&self, left: &[JobId]) {
+        if left.is_empty() {
+            return;
+        }
+        let saves = {
+            let mut live = self.inner.live.lock().await;
+            let now = self.inner.clock.unix_ms();
+            let taken = left
+                .iter()
+                .filter_map(|job_id| {
+                    let resume = live.get_mut(job_id)?.take_resume(now, false)?;
+                    Some(super::checkpoints::CheckpointTaken::ledger(*job_id, resume))
+                })
+                .collect();
+            self.queue_taken_checkpoints(taken)
+        };
+        for save in saves {
+            self.checkpoint_landed(save).await;
         }
     }
 
