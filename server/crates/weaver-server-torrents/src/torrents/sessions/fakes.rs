@@ -676,19 +676,12 @@ pub fn unbound_leg(routes: &FakeRoutes) {
     );
 }
 
-// Routes on the host's loopback: its sessions listen there and dial out
-// from there.
+// Routes on the host's loopback: its sessions listen there, and dial out
+// on the host's own sockets.
 pub fn listening_on_loopback(routes: &FakeRoutes) {
-    let address = std::net::IpAddr::from([127, 0, 0, 1]);
-    let kind = LegKind::SourceAddress(address);
-    let egress = weaver_tunnel::pipe::Egress::new(
-        4,
-        weaver_tunnel::egress::SocketEgress::SourceAddress(address),
-        // No connect deadline: a test waits on what it checks.
-        std::time::Duration::MAX,
-    );
-    let dialer = Arc::new(weaver_tunnel::pipe::Revocable::new(Arc::new(egress)));
-    let sockets = crate::torrents::net::LegSockets::new(dialer, &kind);
+    let kind = LegKind::SourceAddress(std::net::IpAddr::from([127, 0, 0, 1]));
+    let sockets =
+        crate::torrents::net::LegSockets::new(crate::torrents::net::system_dialer(), &kind);
     routes.set_leg(kind, Arc::new(sockets));
 }
 
