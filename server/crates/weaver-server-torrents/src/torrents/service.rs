@@ -1731,7 +1731,7 @@ impl TorrentService {
     fn intend(&self, torrent: &mut Live, intent: TorrentIntent, now: i64) -> Option<Landing> {
         torrent.settle(now);
         // The operator's word ends a wind-down's hold on it.
-        torrent.record.kept = KeptIntent::Intent(intent);
+        torrent.keep_intent(KeptIntent::Intent(intent));
         if let Some(tee) = torrent.store.as_ref().and_then(|store| store.tee()) {
             tee.hold_own_clock(intent == TorrentIntent::Paused);
         }
@@ -1746,7 +1746,7 @@ impl TorrentService {
     pub async fn stop_torrent(&self, torrent: &mut Live, now: i64) -> Option<Landing> {
         let job_id = torrent.record.job_id;
         torrent.settle(now);
-        torrent.record.kept = KeptIntent::Intent(TorrentIntent::Stopped);
+        torrent.keep_intent(KeptIntent::Intent(TorrentIntent::Stopped));
         if let Err(error) = self
             .db(move |db| db.update_torrent_intent(job_id, TorrentIntent::Stopped))
             .await

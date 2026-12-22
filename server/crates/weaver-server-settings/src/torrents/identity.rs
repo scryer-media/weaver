@@ -111,6 +111,12 @@ impl TorrentIdentity {
             announcing: Announcing::default(),
         }
     }
+
+    /// The torrent's next run is a start to its trackers, not the run that
+    /// left its session going on.
+    pub fn starts_anew(&self) {
+        self.announcing.forget();
+    }
 }
 
 #[cfg(test)]

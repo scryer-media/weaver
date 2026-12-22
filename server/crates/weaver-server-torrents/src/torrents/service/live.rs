@@ -20,8 +20,8 @@ use crate::torrents::sessions::RouteKey;
 use crate::torrents::status::{Engine, Held, Observed};
 use crate::torrents::store::{Kept, TorrentStore};
 use crate::torrents::{
-    FilePriority, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord, TorrentState,
-    TrackerEntry, status,
+    FilePriority, KeptIntent, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord,
+    TorrentState, TrackerEntry, status,
 };
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -885,6 +885,54 @@ impl Live {
             .collect()
     }
 
+    // The ledger with what the session, whose totals are `seen` now, moved
+    // since the last kept reading, and those bytes on the wire, received
+    // and sent: the blocks and every other message around them.
+    fn counted(&self, seen: &TorrentTotals, now: i64) -> (TorrentCounters, (u64, u64)) {
+        let (up, down) = (
+            seen.uploaded_bytes.saturating_sub(self.seen.uploaded_bytes),
+            seen.fetched_bytes.saturating_sub(self.seen.fetched_bytes),
+        );
+        let moved = (
+            down + seen
+                .fetched_protocol_bytes
+                .saturating_sub(self.seen.fetched_protocol_bytes),
+            up + seen
+                .uploaded_protocol_bytes
+                .saturating_sub(self.seen.uploaded_protocol_bytes),
+        );
+        let mut counters = self.counters;
+        counters.uploaded_bytes += up;
+        counters.downloaded_bytes += down;
+        count_waste(&mut counters, &self.seen, seen);
+        if up + down > 0 {
+            counters.last_activity_ms = Some(now);
+        }
+        (counters, moved)
+    }
+
+    // The torrent left the session it had in `left`: what that session
+    // moved after the last kept reading joins the ledger.
+    pub(super) fn count_last(&mut self, left: &Attached, now: i64) {
+        let seen = left.handle.totals();
+        let (counters, (received, sent)) = self.counted(&seen, now);
+        if let Some(leg) = &left.leg {
+            leg.network
+                .record_torrent_bytes(leg.egress_id, received, sent);
+        }
+        self.counters = counters;
+        self.seen = seen;
+    }
+
+    // Keep what is asked of the torrent. One asked to stop starts anew when
+    // it runs again, also while its route is down and no session holds it.
+    pub(super) fn keep_intent(&mut self, kept: KeptIntent) {
+        if kept != KeptIntent::Intent(TorrentIntent::Resumed) {
+            self.identity.starts_anew();
+        }
+        self.record.kept = kept;
+    }
+
     // The session's figures for the torrent now, over what was kept of it,
     // with its durations as last kept.
     fn sampled(&self, now: i64) -> Reading {
@@ -920,26 +968,7 @@ impl Live {
         // The session counts on from what the torrent had moved when it
         // took it, through every pause.
         let seen = attached.handle.totals();
-        let (up, down) = (
-            seen.uploaded_bytes.saturating_sub(self.seen.uploaded_bytes),
-            seen.fetched_bytes.saturating_sub(self.seen.fetched_bytes),
-        );
-        // On the wire: the blocks and every other message around them.
-        let moved = (
-            down + seen
-                .fetched_protocol_bytes
-                .saturating_sub(self.seen.fetched_protocol_bytes),
-            up + seen
-                .uploaded_protocol_bytes
-                .saturating_sub(self.seen.uploaded_protocol_bytes),
-        );
-        let mut counters = self.counters;
-        counters.uploaded_bytes += up;
-        counters.downloaded_bytes += down;
-        count_waste(&mut counters, &self.seen, &seen);
-        if up + down > 0 {
-            counters.last_activity_ms = Some(now);
-        }
+        let (mut counters, moved) = self.counted(&seen, now);
         // The session's sighting of a complete copy, ours or a connected
         // peer's (libtorrent `torrent::status`'s `last_seen_complete`, the
         // `m_swarm_last_seen_complete` of `second_tick`); the latest kept

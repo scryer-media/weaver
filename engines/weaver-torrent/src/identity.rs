@@ -138,12 +138,12 @@ impl std::fmt::Debug for Completion {
     }
 }
 
-/// Where a torrent's announces stood when a route move took it out of one
-/// session to add it to another: a move is not a start, so the new session's
-/// announces go on from there. Its counters go on from the totals its last
-/// start counted from, and a tracker that answered `started` hears no other
-/// one. Kept as [`TrackerIds`] is; the session the torrent is added to takes
-/// it, and a run that is a start forgets it.
+/// Where a torrent's announces stood when a route move, or an outage of its
+/// route, took it out of one session to add it to another: neither is a
+/// start, so the new session's announces go on from there. Its counters go on
+/// from the totals its last start counted from, and a tracker that answered
+/// `started` hears no other one. Kept as [`TrackerIds`] is; the session the
+/// torrent is added to takes it, and a run that is a start forgets it.
 #[derive(Clone, Default)]
 pub struct Announcing(Arc<Mutex<History>>);
 
@@ -151,6 +151,15 @@ pub struct Announcing(Arc<Mutex<History>>);
 struct History {
     handed: Option<Handed>,
     closing: HashMap<(Id20, Url), Arc<SocketExit>>,
+}
+
+impl History {
+    /// What was handed over by the peer `peer_id`, which takes it. What
+    /// another left is no use to it, and is dropped.
+    fn handed_to(&mut self, peer_id: Id20) -> Option<&mut Handed> {
+        self.handed.take_if(|handed| handed.peer_id != peer_id);
+        self.handed.as_mut()
+    }
 }
 
 /// A move waits for its own stop write or, on failure, the old stream's
@@ -170,6 +179,8 @@ pub(crate) type Started = HashMap<(Id20, Url, Leg), (u64, u64)>;
 /// What [`Announcing`] holds between two sessions.
 #[derive(Default)]
 struct Handed {
+    /// Who the announces were from: another client's go on from none.
+    peer_id: Id20,
     /// What the torrent had moved when its announces began counting, in the
     /// totals the new session is added with.
     from: Option<TorrentTotals>,
@@ -206,32 +217,40 @@ impl Announcing {
         }
     }
 
-    /// A route move takes the torrent from its session: its announces
-    /// counted from `from`, and `started` answered `started`.
-    pub(crate) fn hand_over(&self, from: TorrentTotals, started: Started) {
+    /// The torrent `peer_id` leaves its session to go on in another: its
+    /// announces counted from `from`, and `started` answered `started`.
+    pub(crate) fn hand_over(&self, peer_id: Id20, from: TorrentTotals, started: Started) {
         self.0.lock().handed = Some(Handed {
+            peer_id,
             from: Some(from),
             started,
         });
     }
 
     /// The torrent left its session by any other way than a move, or joins
-    /// the next one paused: its next announces are a start.
-    pub(crate) fn forget(&self) {
+    /// the next one paused, or is stopped while in none: its next announces
+    /// are a start.
+    pub fn forget(&self) {
         self.0.lock().handed = None;
     }
 
     /// What the announces of the session taking the torrent count from,
-    /// if a move handed it over.
-    pub(crate) fn take_from(&self) -> Option<TorrentTotals> {
-        self.0.lock().handed.as_mut().and_then(|h| h.from.take())
+    /// if it was handed over by the peer that takes it, `peer_id`.
+    pub(crate) fn take_from(&self, peer_id: Id20) -> Option<TorrentTotals> {
+        let mut state = self.0.lock();
+        state.handed_to(peer_id)?.from.take()
     }
 
-    /// The trackers that answered `started` under `info_hash` before the
-    /// move, over each leg, taken by the announces that go on under it.
-    pub(crate) fn take_started(&self, info_hash: Id20) -> HashMap<(Url, Leg), (u64, u64)> {
-        let mut handed = self.0.lock();
-        let Some(handed) = handed.handed.as_mut() else {
+    /// The trackers that answered `started` to `peer_id` under `info_hash`
+    /// before it left its last session, over each leg, taken by the
+    /// announces that go on under it.
+    pub(crate) fn take_started(
+        &self,
+        peer_id: Id20,
+        info_hash: Id20,
+    ) -> HashMap<(Url, Leg), (u64, u64)> {
+        let mut state = self.0.lock();
+        let Some(handed) = state.handed_to(peer_id) else {
             return HashMap::new();
         };
         let mut taken = HashMap::new();

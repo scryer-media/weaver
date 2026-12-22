@@ -1012,14 +1012,14 @@ impl Session {
             let span = debug_span!(parent: self.rs(), "torrent", id);
             let peer_opts = self.merge_peer_opts(opts.peer_opts);
             let metadata = Arc::new(metadata);
-            // Where the announces of the session a route move took the
-            // torrent from stood: its first run goes on from there. One
+            // Where the announces of the session the torrent was handed over
+            // from stood: its first run goes on from there. One
             // that joins paused starts when it is resumed.
             let handed_from = if opts.paused || opts.list_only {
                 identity.announcing.forget();
                 None
             } else {
-                identity.announcing.take_from()
+                identity.announcing.take_from(identity.peer_id)
             };
             let minfo = Arc::new(ManagedTorrentShared {
                 id,

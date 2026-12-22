@@ -3,6 +3,8 @@
 
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::intake::Resolving;
+use super::live::Live;
+use super::restore::Attached;
 use super::{ActionError, PeerTerms, TICK, TorrentService, ignored_of, load_of, state_error};
 use crate::jobs::JobId;
 use crate::proxies::{ResolvedBy, TorrentScope};
@@ -20,6 +22,14 @@ use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Identity, Session};
+
+// A torrent taken from its session by a pass over the routes: whether it
+// goes on in another, or once its route is back, or stops here.
+struct Leaving {
+    job_id: JobId,
+    attached: Attached,
+    moving: bool,
+}
 
 // The steps of torrents' unpacking ending the settle loop has out, one a
 // torrent at most: each a write queued on its torrent's lane, which a held
@@ -584,7 +594,7 @@ impl TorrentService {
 
     // A torrent whose route changed moves to the new route's session, and
     // one whose peer terms changed goes through its session again; one
-    // whose route went down is held, and comes back when it is up. A
+    // whose route went down is held, and goes on when it is up. A
     // session the settings would now open otherwise, or whose leg was
     // revoked under it, opens again, its torrents with it; one left on a
     // session its route no longer runs moves to the one it does. A magnet
@@ -607,7 +617,9 @@ impl TorrentService {
         let mut plans: HashMap<TorrentScope, RoutePlan> = HashMap::new();
         let mut pins = Vec::new();
         let mut i2p = Vec::new();
-        let mut leaving = Vec::new();
+        let mut leaving: Vec<Leaving> = Vec::new();
+        // The routes of torrents that could not leave this pass.
+        let mut staying = BTreeSet::new();
         let mut checkpoints = Vec::new();
         let mut claims = Vec::new();
         let saves = {
@@ -637,6 +649,11 @@ impl TorrentService {
                 if (busy && torrent.layout.is_some())
                     || matches!(torrent.resolving, Some(Resolving::Adding))
                 {
+                    if torrent.attached.is_some()
+                        && let Some(key) = torrent.route.key()
+                    {
+                        staying.insert(key.clone());
+                    }
                     continue;
                 }
                 let job_id = torrent.record.job_id;
@@ -691,10 +708,29 @@ impl TorrentService {
                     continue;
                 }
                 let terms = PeerTerms::of(&settings, rule);
+                // A new client is a new peer to its trackers: they hear the
+                // old one stop. Any other change is a move, and so is an
+                // outage: the torrent goes on once its route is back.
+                let new_client = torrent
+                    .attached
+                    .as_ref()
+                    .is_some_and(|attached| attached.terms.client != terms.client);
                 if let Some(reason) = &plan.down {
                     down.insert(plan.key.clone(), reason.clone());
+                    if let Some(attached) = torrent.attached.as_ref() {
+                        // Nothing more leaves by the route that is down.
+                        if torrent.route.key() == Some(&plan.key) {
+                            attached.session.withhold_stopped();
+                        }
+                        self.leave_running(
+                            torrent,
+                            now,
+                            !new_client,
+                            &mut checkpoints,
+                            &mut leaving,
+                        );
+                    }
                     torrent.settle(now);
-                    torrent.attached = None;
                     torrent.engine = Engine::Absent;
                     // Its run ended with its leg: so does a wait for room.
                     self.end_disk_room(torrent);
@@ -712,27 +748,7 @@ impl TorrentService {
                                 .is_some_and(|open| Arc::ptr_eq(open, &attached.session))
                     })
                 {
-                    // A new client is a new peer to its trackers: they hear
-                    // the old one stop. Any other change is a move.
-                    let new_client = torrent
-                        .attached
-                        .as_ref()
-                        .is_some_and(|attached| attached.terms.client != terms.client);
-                    if self.inner.signal.take_unsaved_one(job_id)
-                        && let Some(taken) = super::checkpoints::take_checkpoint(torrent, now)
-                    {
-                        checkpoints.push(taken);
-                    }
-                    torrent.settle(now);
-                    if torrent.attached.is_some()
-                        && let Some(resume) = torrent.take_resume(now, true)
-                    {
-                        checkpoints
-                            .push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
-                    }
-                    if let Some(attached) = torrent.attached.take() {
-                        leaving.push((attached, !new_client));
-                    }
+                    self.leave_running(torrent, now, !new_client, &mut checkpoints, &mut leaving);
                     torrent.engine = Engine::Absent;
                     torrent.run_error = None;
                     self.end_disk_room(torrent);
@@ -773,8 +789,16 @@ impl TorrentService {
             }
             self.queue_taken_checkpoints(checkpoints)
         };
-        for (attached, moving) in leaving {
-            attached.leave(moving).await;
+        for left in leaving {
+            left.attached.leave(left.moving).await;
+            // Its run went on until here: what it moved since it was read
+            // is told and kept with the rest.
+            let mut live = self.inner.live.lock().await;
+            if let Some(torrent) = live.get_mut(&left.job_id)
+                && torrent.attached.is_none()
+            {
+                torrent.count_last(&left.attached, self.inner.clock.unix_ms());
+            }
         }
         self.save_route_pins(pins, i2p).await;
         for save in saves {
@@ -792,6 +816,9 @@ impl TorrentService {
         for key in &outdated {
             self.inner.sessions.drop_route(key).await;
         }
+        // A session stops once each of its torrents has handed over: one
+        // still in it leaves it in the next pass.
+        down.retain(|key, _| !staying.contains(key));
         for (key, reason) in down {
             self.inner.sessions.hold(&key, reason).await;
         }
@@ -816,6 +843,37 @@ impl TorrentService {
         }
         for job_id in unresolved {
             self.resolve(job_id).await;
+        }
+    }
+
+    // Take `torrent` from its session, if it is in one, to leave it once the
+    // live list is let go: read, and what it holds and moved kept.
+    fn leave_running(
+        &self,
+        torrent: &mut Live,
+        now: i64,
+        moving: bool,
+        checkpoints: &mut Vec<super::checkpoints::CheckpointTaken>,
+        leaving: &mut Vec<Leaving>,
+    ) {
+        let job_id = torrent.record.job_id;
+        if self.inner.signal.take_unsaved_one(job_id)
+            && let Some(taken) = super::checkpoints::take_checkpoint(torrent, now)
+        {
+            checkpoints.push(taken);
+        }
+        torrent.settle(now);
+        if torrent.attached.is_some()
+            && let Some(resume) = torrent.take_resume(now, true)
+        {
+            checkpoints.push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
+        }
+        if let Some(attached) = torrent.attached.take() {
+            leaving.push(Leaving {
+                job_id,
+                attached,
+                moving,
+            });
         }
     }
 

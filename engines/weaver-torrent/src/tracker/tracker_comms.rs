@@ -2926,7 +2926,9 @@ impl TrackerComms {
             .ids20()
             .map(|info_hash| {
                 // What a route move handed over under this hash goes on here.
-                let started = identity.announcing.take_started(info_hash);
+                let started = identity
+                    .announcing
+                    .take_started(identity.peer_id, info_hash);
                 Arc::new(Self {
                     info_hash,
                     identity: identity.clone(),
@@ -3093,7 +3095,10 @@ impl TrackerComms {
     /// torrent: the same key, identity, counters and peer stream, in the
     /// same task, stopped with it.
     fn grow(&self, info_hash: Id20, tiers: &[Vec<SupportedTracker>]) {
-        let started = self.identity.announcing.take_started(info_hash);
+        let started = self
+            .identity
+            .announcing
+            .take_started(self.identity.peer_id, info_hash);
         let comms = Arc::new(Self {
             info_hash,
             identity: self.identity.clone(),

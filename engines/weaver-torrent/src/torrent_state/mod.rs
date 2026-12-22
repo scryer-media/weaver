@@ -1361,7 +1361,7 @@ impl ManagedTorrent {
                         t.shared.take_unasked();
                     }
                     // The run's announces count from here, unless it is the
-                    // first after a route move handed them over: those go on.
+                    // first after a session handed them over: those go on.
                     if !t
                         .shared
                         .handed_over
@@ -1588,9 +1588,10 @@ impl ManagedTorrent {
         self.locked.read().trackers.clone()
     }
 
-    /// A route move is about to take the torrent out of this session to add
-    /// it to another under its identity. Only WebSocket trackers hear
-    /// `stopped` on the old route. The new session continues with its
+    /// A route move, or an outage of the route, is about to take the torrent
+    /// out of this session, to be added to another under its identity. Only
+    /// WebSocket trackers hear `stopped` on the old route, and none once the
+    /// session withholds it. The new session continues with its
     /// counters running on and no `started` sent again to a tracker that
     /// answered one. A torrent not announcing hands nothing over: its next
     /// run is a start. Call it just before removing the torrent from this
@@ -1604,7 +1605,9 @@ impl ManagedTorrent {
         match started {
             Some(started) => {
                 let from = *self.shared.announced_from.lock();
-                self.shared.announcing.hand_over(from, started);
+                self.shared
+                    .announcing
+                    .hand_over(self.shared.peer_id, from, started);
             }
             None => self.shared.announcing.forget(),
         }

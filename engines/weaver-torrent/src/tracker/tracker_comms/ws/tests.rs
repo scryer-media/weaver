@@ -613,7 +613,8 @@ async fn move_tracker(case: Move) {
         assert!(sent.get("key").is_none() && sent.get("corrupt").is_none());
     }
     let handed = old.status.hand_over().unwrap();
-    id.announcing.hand_over(Default::default(), handed);
+    id.announcing
+        .hand_over(id.peer_id, Default::default(), handed);
     drop(old);
     if case == Move::Withheld {
         first.send(Message::Ping(Default::default())).await.unwrap();
@@ -1729,7 +1730,8 @@ async fn local_reference_tracker_lifecycle() {
     let (mut sibling, sibling_stats) = start(old, 66, &identity());
     assert!(Arc::ptr_eq(&shared, &accepted(&mut sibling).await));
     let handed = moving.status.hand_over().unwrap();
-    id.announcing.hand_over(Default::default(), handed);
+    id.announcing
+        .hand_over(id.peer_id, Default::default(), handed);
     drop(moving);
     let (mut moved, stats) = start(route(), 65, &id);
     let new = accepted(&mut moved).await;

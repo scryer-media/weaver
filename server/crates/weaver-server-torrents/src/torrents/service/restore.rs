@@ -105,7 +105,7 @@ pub struct Attached {
 }
 
 impl Attached {
-    pub(super) async fn leave(self, moving: bool) {
+    pub(super) async fn leave(&self, moving: bool) {
         if moving {
             self.handle.hand_over();
         }
@@ -1191,7 +1191,7 @@ impl TorrentService {
                 tracing::warn!(job_id = job_id.0, error = %error, "could not keep a crashed torrent's pause");
             }
             torrent.settle(self.inner.clock.unix_ms());
-            torrent.record.kept = KeptIntent::Intent(TorrentIntent::Paused);
+            torrent.keep_intent(KeptIntent::Intent(TorrentIntent::Paused));
         }
         torrent.restore_held = Some(why);
         true
@@ -2081,6 +2081,11 @@ impl TorrentService {
     async fn leave_session(&self, torrent: &mut Live, moving: bool) {
         if let Some(attached) = torrent.attached.take() {
             attached.leave(moving).await;
+        }
+        // One out of its session while its route is down is no longer going
+        // on: its next run is a start.
+        if !moving {
+            torrent.identity.starts_anew();
         }
         torrent.engine = Engine::Absent;
         torrent.run_error = None;
