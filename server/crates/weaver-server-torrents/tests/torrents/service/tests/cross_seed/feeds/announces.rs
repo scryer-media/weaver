@@ -122,11 +122,11 @@ async fn an_announced_release_is_fetched_once_and_seeds() {
     let record = fed.held.rig.db.get_torrent(job_id).unwrap().unwrap();
     let origin = record.cross_seed.unwrap().origin;
     assert_eq!(origin, Some(CrossSeedOrigin::Announce));
-    // Apart from the category of the torrent it was made from.
+    // In the category of the torrent it was made from.
     service.tick().await;
     let queued = fed.rss.inner.handle.state().list_jobs();
     let queued = queued.into_iter().find(|job| job.job_id == job_id);
-    assert_eq!(queued.unwrap().category.as_deref(), Some("tv.cross-seed"));
+    assert_eq!(queued.unwrap().category.as_deref(), Some("tv"));
 
     fed.rss = build_service(fed.held.rig.dir.path(), fed.held.rig.db.clone());
     service.publish_to(fed.rss.inner.handle.clone());

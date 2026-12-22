@@ -8,6 +8,7 @@ use super::{
     ActionError, Leaving, MemoryRelease, TorrentService, hashes_of, report, unpacking_dir,
 };
 use crate::StateError;
+use crate::history::attributes;
 use crate::jobs::JobId;
 use crate::jobs::handle::JobInfo;
 use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus, job_status_from_persisted_str};
@@ -17,7 +18,7 @@ use crate::post_processing::events::EventContext;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
 use crate::torrents::model::Adopted;
-use crate::torrents::model::{HistoryEnd, current_name};
+use crate::torrents::model::{CrossSeed, HistoryEnd, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
@@ -303,6 +304,13 @@ impl TorrentService {
             now,
         );
         report.shortfall = error;
+        let set_apart = (torrent.record.cross_seed.as_ref()).is_some_and(CrossSeed::set_apart);
+        // One added again from such a row brings the mark with it.
+        if set_apart || attributes::set_apart(&report.metadata) {
+            let mut metadata = report.metadata.to_vec();
+            attributes::record_set_apart(&mut metadata, set_apart);
+            report.metadata = metadata.into();
+        }
         let row = report.history_row(
             status.as_str(),
             Some(hashes_of(&torrent.record).best().0.to_vec()),

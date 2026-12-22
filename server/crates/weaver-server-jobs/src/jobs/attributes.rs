@@ -39,6 +39,26 @@ pub fn existing_dir(metadata: &[(String, String)]) -> Option<&str> {
         .filter(|value| !value.trim().is_empty())
 }
 
+// Set on the history row of a torrent Weaver made on its own from another's
+// files: the API of another download client reports it apart from its
+// category, as it did while it was seeded.
+pub const SET_APART_ATTRIBUTE_KEY: &str = "__weaver_set_apart";
+
+// Whether a job's metadata says it is reported apart from its category.
+pub fn set_apart(metadata: &[(String, String)]) -> bool {
+    metadata
+        .iter()
+        .any(|(key, value)| key == SET_APART_ATTRIBUTE_KEY && value == "1")
+}
+
+// Says so in `metadata`, or that it is not.
+pub fn record_set_apart(metadata: &mut Vec<(String, String)>, set_apart: bool) {
+    metadata.retain(|(key, _)| key != SET_APART_ATTRIBUTE_KEY);
+    if set_apart {
+        metadata.push((SET_APART_ATTRIBUTE_KEY.to_owned(), "1".to_owned()));
+    }
+}
+
 // Whether a job's metadata says it failed over the profile's ceiling.
 pub fn failed_for_memory(metadata: &[(String, String)]) -> bool {
     metadata

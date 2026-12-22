@@ -215,8 +215,8 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
     };
     let view = seeding_view(&service, &mut changes, job_id).await;
     assert_eq!(view.have_bytes, 100_000);
-    // Its category is as stored, and the queue names it apart from the
-    // category of the torrent it was made from.
+    // In the queue too its category is the one stored: only the API of
+    // another download client names it apart.
     assert_eq!(view.category.as_deref(), Some("tv"));
     service.tick().await;
     let queued: HashMap<JobId, Option<String>> = (fed.rss.inner.handle.state().list_jobs())
@@ -226,7 +226,7 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
     assert_eq!(
         queued,
         HashMap::from([
-            (job_id, Some("tv.cross-seed".to_owned())),
+            (job_id, Some("tv".to_owned())),
             (fed.held.source, Some("tv".to_owned())),
         ])
     );
@@ -274,6 +274,42 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
         .map(|request| said(request, "event").unwrap_or_default().to_owned())
         .collect();
     assert_eq!(events, ["started", "stopped"]);
+}
+
+// In history too an automatic cross-seed is in the category stored, and its
+// row is marked for the clients that are told of it apart. No other row is,
+// one added again from such a row among them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cross_seeds_history_is_marked_and_no_other() {
+    use crate::history::attributes::{SET_APART_ATTRIBUTE_KEY, set_apart};
+    use crate::history::queries::HistoryQueries;
+
+    let fed = Fed::new().await;
+    fed.served.put("/a.torrent", StatusCode::OK, matching(None));
+    fed.lists(&[("/a.torrent", Some(100_000))]);
+    let mut changes = fed.rss.inner.handle.state().subscribe_job_changes();
+    fed.poll().await;
+    let service = &fed.held.rig.service;
+    let made = service.cross_seeds_of(fed.held.source, None, 9).await;
+    let [made] = made.unwrap()[..] else {
+        panic!("one cross-seed");
+    };
+    seeding_view(service, &mut changes, made).await;
+    let again = service
+        .add_opened(AddRequest {
+            category: Some("tv".into()),
+            metadata: vec![(SET_APART_ATTRIBUTE_KEY.to_owned(), "1".to_owned())],
+            ..request(AddSource::Metainfo(plain("again", 1)))
+        })
+        .await
+        .unwrap();
+    for (job_id, marked) in [(made, true), (fed.held.source, false), (again, false)] {
+        service.remove(job_id, false).await.unwrap();
+        let row = fed.held.rig.db.get_job_history(job_id.0).unwrap().unwrap();
+        assert_eq!(row.category.as_deref(), Some("tv"));
+        assert_eq!(set_apart(&row.metadata), marked, "job {}", job_id.0);
+    }
+    service.stop().await;
 }
 
 // A fetch a crash cut short may have been served: it is not made again. One

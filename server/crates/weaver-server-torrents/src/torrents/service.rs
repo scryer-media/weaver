@@ -5,7 +5,6 @@
 //! route, are read back as one state with its reason, and leave as history.
 
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -14,7 +13,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, watch};
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
-use weaver_server_torrent_store::torrents::model::{on_i2p, reported_category, tracker_tiers};
+use weaver_server_torrent_store::torrents::model::{on_i2p, tracker_tiers};
 use weaver_torrent::core::{Id20, Id32, InfoHashes};
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
@@ -2111,8 +2110,7 @@ pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
         downloaded_bytes: view.have_bytes,
         wanted_bytes: view.wanted_bytes,
         remaining_bytes: view.wanted_bytes.saturating_sub(view.wanted_have_bytes),
-        category: reported_category(view.category.map(Cow::Owned), view.cross_seed.as_ref())
-            .map(Cow::into_owned),
+        category: view.category,
         output_dir: view.storage_dir,
         // Words go as they are; a reason the service states without any goes
         // by its key, a code the downloads list puts in words.

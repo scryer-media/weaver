@@ -69,8 +69,8 @@ pub struct TorrentView {
     pub route_reason: Option<TorrentRouteReason>,
     /// Who holds it stopped, while a hold does.
     pub paused_by: Option<HoldOrigin>,
-    /// The category it is stored in; what a client is told is
-    /// `reported_category`.
+    /// The category it is stored in; what a client is told over the API of
+    /// another download client is `reported_category`.
     pub category: Option<String>,
     /// How it was placed from another torrent's files; None for one that
     /// was not.

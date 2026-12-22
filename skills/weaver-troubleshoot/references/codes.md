@@ -231,9 +231,10 @@ from, null once that one is removed. `crossSeedLink`: `CLONED` (own files sharin
 blocks), `HARD_LINKED` (the same files under other names), `COPIED` (hard
 links once, copied since by a move to another disk).
 
-One from a feed, a search or an announce in category `tv` is reported in `tv.cross-seed` by the
-qBittorrent API and in the queue, so an app that watches `tv` does not import
-it. `category` on a torrent here is still `tv`, and its folder, route and
+One from a feed, a search or an announce in category `tv` is reported in
+`tv.cross-seed` by the qBittorrent and NZBGet APIs, so an app that watches `tv`
+through them does not import it. `category` here, on the torrent, in the queue
+and in history, is `tv`, and its folder, route and
 seeding goals are that category's. One in no category is reported in
 `cross-seed`.
 
