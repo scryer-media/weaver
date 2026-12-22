@@ -3069,6 +3069,8 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "En manglende fil deler en del med en linket fil",
   "next.crossSeed.decision.NOT_ADMITTED": "Ikke tilladt",
+  "next.crossSeed.decision.PATH_TAKEN": "To filer deler en sti",
+  "next.crossSeed.decision.EXPIRED": "Ikke afgjort i tide",
   "next.crossSeed.decision.FETCH_FAILED": "Kunne ikke hentes",
   "next.crossSeed.decision.NOT_A_TORRENT": "Ikke en torrentfil",
   "next.crossSeed.decision.TOO_LARGE": "Torrentfilen er for stor",
@@ -3091,6 +3093,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Ingen fil har et match",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Kilden skal kontrolleres igen",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Kilden er ikke komplet",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Kilden er ikke indlæst endnu",
   "next.crossSeed.reason.PIECE_MISMATCH": "En del passer ikke",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Filernes hashes er forskellige",
   "next.crossSeed.reason.CANNOT_PROVE": "Intet at bevise filerne ud fra",

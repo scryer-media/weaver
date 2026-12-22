@@ -3178,6 +3178,8 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Недостающий файл делит часть со связанным",
   "next.crossSeed.decision.NOT_ADMITTED": "Не разрешено",
+  "next.crossSeed.decision.PATH_TAKEN": "У двух файлов один путь",
+  "next.crossSeed.decision.EXPIRED": "Не решено вовремя",
   "next.crossSeed.decision.FETCH_FAILED": "Не удалось загрузить",
   "next.crossSeed.decision.NOT_A_TORRENT": "Не торрент-файл",
   "next.crossSeed.decision.TOO_LARGE": "Торрент-файл слишком большой",
@@ -3201,6 +3203,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Ни для одного файла нет пары",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Источник нужно перепроверить",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Источник не завершён",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Источник ещё не загружен",
   "next.crossSeed.reason.PIECE_MISMATCH": "Часть не совпадает",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Хеши файлов различаются",
   "next.crossSeed.reason.CANNOT_PROVE": "Файлы нечем подтвердить",

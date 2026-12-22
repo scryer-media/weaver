@@ -3117,6 +3117,8 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Датотека која недостаје дели део са повезаном",
   "next.crossSeed.decision.NOT_ADMITTED": "Није дозвољено",
+  "next.crossSeed.decision.PATH_TAKEN": "Две датотеке имају исту путању",
+  "next.crossSeed.decision.EXPIRED": "Није решено на време",
   "next.crossSeed.decision.FETCH_FAILED": "Није могуће преузети",
   "next.crossSeed.decision.NOT_A_TORRENT": "Није торент датотека",
   "next.crossSeed.decision.TOO_LARGE": "Торент датотека је превелика",
@@ -3139,6 +3141,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Ниједна датотека нема пар",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Извор треба поново проверити",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Извор није потпун",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Извор још није учитан",
   "next.crossSeed.reason.PIECE_MISMATCH": "Део се не поклапа",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Хешеви датотека се разликују",
   "next.crossSeed.reason.CANNOT_PROVE": "Нема чиме да се датотеке потврде",

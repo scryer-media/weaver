@@ -3112,6 +3112,8 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Chybějící soubor sdílí část s propojeným",
   "next.crossSeed.decision.NOT_ADMITTED": "Nepovoleno",
+  "next.crossSeed.decision.PATH_TAKEN": "Dva soubory mají stejnou cestu",
+  "next.crossSeed.decision.EXPIRED": "Nerozhodnuto včas",
   "next.crossSeed.decision.FETCH_FAILED": "Nelze stáhnout",
   "next.crossSeed.decision.NOT_A_TORRENT": "Není to soubor torrentu",
   "next.crossSeed.decision.TOO_LARGE": "Soubor torrentu je příliš velký",
@@ -3134,6 +3136,7 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Žádný soubor nemá protějšek",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Zdroj je třeba znovu ověřit",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Zdroj není úplný",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Zdroj ještě není načten",
   "next.crossSeed.reason.PIECE_MISMATCH": "Část se neshoduje",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Hashe souborů se liší",
   "next.crossSeed.reason.CANNOT_PROVE": "Soubory není podle čeho ověřit",

@@ -3231,6 +3231,8 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Brakujący plik dzieli część z plikiem dowiązanym",
   "next.crossSeed.decision.NOT_ADMITTED": "Niedozwolone",
+  "next.crossSeed.decision.PATH_TAKEN": "Dwa pliki mają tę samą ścieżkę",
+  "next.crossSeed.decision.EXPIRED": "Nie rozstrzygnięto na czas",
   "next.crossSeed.decision.FETCH_FAILED": "Nie można pobrać",
   "next.crossSeed.decision.NOT_A_TORRENT": "To nie jest plik torrent",
   "next.crossSeed.decision.TOO_LARGE": "Plik torrent jest za duży",
@@ -3254,6 +3256,8 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "Źródło wymaga ponownego sprawdzenia",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Źródło nie jest kompletne",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED":
+    "Źródło nie jest jeszcze wczytane",
   "next.crossSeed.reason.PIECE_MISMATCH": "Część nie pasuje",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Hashe plików się różnią",
   "next.crossSeed.reason.CANNOT_PROVE": "Brak danych do potwierdzenia plików",

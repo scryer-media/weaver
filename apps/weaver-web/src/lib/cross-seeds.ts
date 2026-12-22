@@ -74,11 +74,13 @@ export type SnatchDecision =
   | "NOT_PROVEN"
   | "NOT_PLACED"
   | "SHARED_PIECE"
+  | "PATH_TAKEN"
   | "NOT_ADMITTED"
   | "FETCH_FAILED"
   | "NOT_A_TORRENT"
   | "TOO_LARGE"
   | "NO_SIZE"
+  | "EXPIRED"
   | "UNKNOWN";
 
 const DECISION_LABELS: Record<SnatchDecision, string> = {
@@ -93,11 +95,13 @@ const DECISION_LABELS: Record<SnatchDecision, string> = {
   NOT_PROVEN: "next.crossSeed.decision.NOT_PROVEN",
   NOT_PLACED: "next.crossSeed.decision.NOT_PLACED",
   SHARED_PIECE: "next.crossSeed.decision.SHARED_PIECE",
+  PATH_TAKEN: "next.crossSeed.decision.PATH_TAKEN",
   NOT_ADMITTED: "next.crossSeed.decision.NOT_ADMITTED",
   FETCH_FAILED: "next.crossSeed.decision.FETCH_FAILED",
   NOT_A_TORRENT: "next.crossSeed.decision.NOT_A_TORRENT",
   TOO_LARGE: "next.crossSeed.decision.TOO_LARGE",
   NO_SIZE: "next.crossSeed.decision.NO_SIZE",
+  EXPIRED: "next.crossSeed.decision.EXPIRED",
   UNKNOWN: "next.networking.state.unknown",
 };
 
@@ -265,6 +269,7 @@ const REASON_LABELS = {
   TOO_MUCH_MISSING: "next.crossSeed.decision.TOO_MUCH_MISSING",
   SOURCE_UNCHECKED: "next.crossSeed.reason.SOURCE_UNCHECKED",
   SOURCE_INCOMPLETE: "next.crossSeed.reason.SOURCE_INCOMPLETE",
+  SOURCE_NOT_RESTORED: "next.crossSeed.reason.SOURCE_NOT_RESTORED",
   PIECE_MISMATCH: "next.crossSeed.reason.PIECE_MISMATCH",
   FILE_HASH_MISMATCH: "next.crossSeed.reason.FILE_HASH_MISMATCH",
   CANNOT_PROVE: "next.crossSeed.reason.CANNOT_PROVE",
@@ -279,6 +284,7 @@ const REASON_LABELS = {
   LINKS_NOT_SUPPORTED: "next.crossSeed.reason.LINKS_NOT_SUPPORTED",
   SOURCE_FILE_CHANGED: "next.crossSeed.reason.SOURCE_FILE_CHANGED",
   PATH_NOT_USABLE: "next.crossSeed.reason.PATH_NOT_USABLE",
+  PATH_TAKEN: "next.crossSeed.decision.PATH_TAKEN",
   FILE_NOT_LINKED: "next.crossSeed.reason.FILE_NOT_LINKED",
   SHARED_PIECE: "next.crossSeed.decision.SHARED_PIECE",
 } as const satisfies Record<string, string | null>;

@@ -3130,6 +3130,8 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Een ontbrekend bestand deelt een deel met een gelinkt bestand",
   "next.crossSeed.decision.NOT_ADMITTED": "Niet toegestaan",
+  "next.crossSeed.decision.PATH_TAKEN": "Twee bestanden hebben hetzelfde pad",
+  "next.crossSeed.decision.EXPIRED": "Niet op tijd beslist",
   "next.crossSeed.decision.FETCH_FAILED": "Kon niet worden opgehaald",
   "next.crossSeed.decision.NOT_A_TORRENT": "Geen torrentbestand",
   "next.crossSeed.decision.TOO_LARGE": "Torrentbestand te groot",
@@ -3156,6 +3158,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "Bron moet opnieuw worden gecontroleerd",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Bron is niet compleet",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Bron is nog niet geladen",
   "next.crossSeed.reason.PIECE_MISMATCH": "Een deel komt niet overeen",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Bestandshashes verschillen",
   "next.crossSeed.reason.CANNOT_PROVE": "Niets om de bestanden mee te bewijzen",

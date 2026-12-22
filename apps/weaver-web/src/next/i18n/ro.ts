@@ -3198,6 +3198,8 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Un fișier lipsă împarte o piesă cu unul legat",
   "next.crossSeed.decision.NOT_ADMITTED": "Nepermis",
+  "next.crossSeed.decision.PATH_TAKEN": "Două fișiere au aceeași cale",
+  "next.crossSeed.decision.EXPIRED": "Nerezolvat la timp",
   "next.crossSeed.decision.FETCH_FAILED": "Nu a putut fi preluat",
   "next.crossSeed.decision.NOT_A_TORRENT": "Nu este un fișier torrent",
   "next.crossSeed.decision.TOO_LARGE": "Fișier torrent prea mare",
@@ -3221,6 +3223,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Niciun fișier nu are corespondent",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Sursa trebuie reverificată",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Sursa nu este completă",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Sursa nu este încă încărcată",
   "next.crossSeed.reason.PIECE_MISMATCH": "O piesă nu se potrivește",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Hash-urile fișierelor diferă",
   "next.crossSeed.reason.CANNOT_PROVE":

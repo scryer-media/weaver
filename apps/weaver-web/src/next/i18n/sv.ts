@@ -3074,6 +3074,8 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "En fil som saknas delar en del med en länkad fil",
   "next.crossSeed.decision.NOT_ADMITTED": "Inte tillåtet",
+  "next.crossSeed.decision.PATH_TAKEN": "Två filer har samma sökväg",
+  "next.crossSeed.decision.EXPIRED": "Inte avgjort i tid",
   "next.crossSeed.decision.FETCH_FAILED": "Kunde inte hämtas",
   "next.crossSeed.decision.NOT_A_TORRENT": "Inte en torrentfil",
   "next.crossSeed.decision.TOO_LARGE": "Torrentfilen är för stor",
@@ -3096,6 +3098,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Ingen fil har någon motsvarighet",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Källan behöver kontrolleras om",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Källan är inte komplett",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Källan är inte inläst än",
   "next.crossSeed.reason.PIECE_MISMATCH": "En del stämmer inte",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Filernas hashar skiljer sig",
   "next.crossSeed.reason.CANNOT_PROVE": "Inget att bevisa filerna med",

@@ -3167,6 +3167,8 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Eine fehlende Datei teilt ein Teil mit einer verlinkten",
   "next.crossSeed.decision.NOT_ADMITTED": "Nicht erlaubt",
+  "next.crossSeed.decision.PATH_TAKEN": "Zwei Dateien haben denselben Pfad",
+  "next.crossSeed.decision.EXPIRED": "Nicht rechtzeitig entschieden",
   "next.crossSeed.decision.FETCH_FAILED": "Konnte nicht abgerufen werden",
   "next.crossSeed.decision.NOT_A_TORRENT": "Keine Torrent-Datei",
   "next.crossSeed.decision.TOO_LARGE": "Torrent-Datei zu groß",
@@ -3192,6 +3194,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Keine Datei hat eine Entsprechung",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Quelle muss neu geprüft werden",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Quelle ist nicht vollständig",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Quelle ist noch nicht geladen",
   "next.crossSeed.reason.PIECE_MISMATCH": "Ein Teil stimmt nicht überein",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Datei-Hashes unterscheiden sich",
   "next.crossSeed.reason.CANNOT_PROVE": "Nichts, was die Dateien belegt",

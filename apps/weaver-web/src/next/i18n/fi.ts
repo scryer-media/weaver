@@ -3126,6 +3126,8 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Puuttuva tiedosto jakaa osan linkitetyn kanssa",
   "next.crossSeed.decision.NOT_ADMITTED": "Ei sallittu",
+  "next.crossSeed.decision.PATH_TAKEN": "Kahdella tiedostolla on sama polku",
+  "next.crossSeed.decision.EXPIRED": "Ei ratkennut ajoissa",
   "next.crossSeed.decision.FETCH_FAILED": "Ei voitu hakea",
   "next.crossSeed.decision.NOT_A_TORRENT": "Ei torrent-tiedosto",
   "next.crossSeed.decision.TOO_LARGE": "Torrent-tiedosto on liian suuri",
@@ -3153,6 +3155,7 @@ export const nextFi: LocaleDictionary = {
     "Millään tiedostolla ei ole vastinetta",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Lähde on tarkistettava uudelleen",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Lähde ei ole valmis",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Lähdettä ei ole vielä ladattu",
   "next.crossSeed.reason.PIECE_MISMATCH": "Osa ei täsmää",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Tiedostojen tiivisteet eroavat",
   "next.crossSeed.reason.CANNOT_PROVE": "Tiedostoja ei voi todistaa millään",

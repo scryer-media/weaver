@@ -3220,6 +3220,8 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Відсутній файл ділить частину зі зв’язаним",
   "next.crossSeed.decision.NOT_ADMITTED": "Не дозволено",
+  "next.crossSeed.decision.PATH_TAKEN": "Два файли мають той самий шлях",
+  "next.crossSeed.decision.EXPIRED": "Не вирішено вчасно",
   "next.crossSeed.decision.FETCH_FAILED": "Не вдалося отримати",
   "next.crossSeed.decision.NOT_A_TORRENT": "Не торент-файл",
   "next.crossSeed.decision.TOO_LARGE": "Торент-файл завеликий",
@@ -3243,6 +3245,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Жоден файл не має пари",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Джерело треба перевірити знову",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Джерело не завершене",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Джерело ще не завантажене",
   "next.crossSeed.reason.PIECE_MISMATCH": "Частина не збігається",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Хеші файлів різняться",
   "next.crossSeed.reason.CANNOT_PROVE": "Файли нічим підтвердити",

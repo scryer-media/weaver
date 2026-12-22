@@ -2,17 +2,35 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   categoryNumbers,
   crossSeedAddedText,
+  crossSeedOriginKey,
   crossSeedRefusalText,
   crossSeedStateKey,
   indexerTestText,
+  snatchDecisionKey,
+  type CrossSeedOrigin,
   type CrossSeedRefusal,
+  type CrossSeedRefusalReason,
+  type SnatchDecision,
 } from "../src/lib/cross-seeds.ts";
 import { formatSize } from "../src/next/data/format.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
+
+const schema = readFileSync(
+  new URL("../../../api/graphql/schema.graphql", import.meta.url),
+  "utf8",
+);
+
+/** The values the served schema gives an enum. */
+function served(name: string): string[] {
+  const body = schema.split(`\nenum ${name} {\n`)[1]?.split("\n}")[0];
+  assert.ok(body, name);
+  return [...body.matchAll(/^\t([A-Z_]+)$/gm)].map((value) => value[1]);
+}
 
 const t = (key: string, values: Record<string, unknown> = {}) =>
   ((nextEn as Record<string, string>)[key] ?? key).replace(
@@ -78,6 +96,28 @@ test("a partial match refused says how much is missing, and of what", () => {
     ),
     "Files could not be linked · A missing file shares a piece with a linked one · #7",
   );
+});
+
+test("every origin, decision and reason the server names has a text", () => {
+  const en = nextEn as Record<string, string>;
+  const origins = served("CrossSeedOrigin");
+  assert.ok(origins.includes("ANNOUNCE"));
+  for (const origin of origins) {
+    const key = crossSeedOriginKey(origin as CrossSeedOrigin);
+    assert.ok(en[key], origin);
+  }
+  for (const decision of served("CrossSeedSnatchDecision")) {
+    const key = snatchDecisionKey(decision as SnatchDecision);
+    assert.ok(en[key], decision);
+  }
+  for (const reason of served("CrossSeedRefusalReason")) {
+    const text = crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ reason: reason as CrossSeedRefusalReason }),
+    );
+    assert.ok(!text.includes("next.") && !text.includes("undefined"), reason);
+  }
 });
 
 test("one added says what is left of it, and whether it waits", () => {

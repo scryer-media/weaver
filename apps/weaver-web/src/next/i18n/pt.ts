@@ -3130,6 +3130,8 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Um ficheiro em falta partilha uma peça com um ligado",
   "next.crossSeed.decision.NOT_ADMITTED": "Não permitido",
+  "next.crossSeed.decision.PATH_TAKEN": "Dois ficheiros têm o mesmo caminho",
+  "next.crossSeed.decision.EXPIRED": "Não resolvido a tempo",
   "next.crossSeed.decision.FETCH_FAILED": "Não foi possível obter",
   "next.crossSeed.decision.NOT_A_TORRENT": "Não é um ficheiro torrent",
   "next.crossSeed.decision.TOO_LARGE": "Ficheiro torrent demasiado grande",
@@ -3157,6 +3159,8 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "A origem precisa de nova verificação",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "A origem não está completa",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED":
+    "A origem ainda não está carregada",
   "next.crossSeed.reason.PIECE_MISMATCH": "Uma peça não corresponde",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Os hashes dos ficheiros diferem",
   "next.crossSeed.reason.CANNOT_PROVE": "Nada para provar os ficheiros",

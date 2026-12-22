@@ -3032,6 +3032,8 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "A missing file shares a piece with a linked one",
   "next.crossSeed.decision.NOT_ADMITTED": "Not allowed",
+  "next.crossSeed.decision.PATH_TAKEN": "Two files share a path",
+  "next.crossSeed.decision.EXPIRED": "Not settled in time",
   "next.crossSeed.decision.FETCH_FAILED": "Could not be fetched",
   "next.crossSeed.decision.NOT_A_TORRENT": "Not a torrent file",
   "next.crossSeed.decision.TOO_LARGE": "Torrent file too large",
@@ -3054,6 +3056,7 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "No file has a match",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Source needs a recheck",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Source is not complete",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Source is not loaded yet",
   "next.crossSeed.reason.PIECE_MISMATCH": "A piece does not match",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "File hashes differ",
   "next.crossSeed.reason.CANNOT_PROVE": "Nothing to prove the files by",

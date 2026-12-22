@@ -3116,6 +3116,8 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Egy hiányzó fájl közös darabon osztozik egy linkelttel",
   "next.crossSeed.decision.NOT_ADMITTED": "Nem engedélyezett",
+  "next.crossSeed.decision.PATH_TAKEN": "Két fájlnak azonos az útvonala",
+  "next.crossSeed.decision.EXPIRED": "Nem dőlt el időben",
   "next.crossSeed.decision.FETCH_FAILED": "Nem sikerült lekérni",
   "next.crossSeed.decision.NOT_A_TORRENT": "Nem torrentfájl",
   "next.crossSeed.decision.TOO_LARGE": "A torrentfájl túl nagy",
@@ -3140,6 +3142,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Egyetlen fájlnak sincs párja",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "A forrást újra kell ellenőrizni",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "A forrás nem teljes",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "A forrás még nincs betöltve",
   "next.crossSeed.reason.PIECE_MISMATCH": "Egy darab nem egyezik",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "A fájlok hashei eltérnek",
   "next.crossSeed.reason.CANNOT_PROVE": "Nincs mivel igazolni a fájlokat",

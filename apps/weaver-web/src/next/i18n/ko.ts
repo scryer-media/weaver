@@ -3026,6 +3026,8 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "누락된 파일이 링크된 파일과 조각을 공유함",
   "next.crossSeed.decision.NOT_ADMITTED": "허용되지 않음",
+  "next.crossSeed.decision.PATH_TAKEN": "두 파일의 경로가 같음",
+  "next.crossSeed.decision.EXPIRED": "제때 결정되지 않음",
   "next.crossSeed.decision.FETCH_FAILED": "가져올 수 없음",
   "next.crossSeed.decision.NOT_A_TORRENT": "토렌트 파일이 아님",
   "next.crossSeed.decision.TOO_LARGE": "토렌트 파일이 너무 큼",
@@ -3048,6 +3050,7 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "일치하는 파일이 하나도 없음",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "원본을 다시 검사해야 함",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "원본이 완료되지 않음",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "원본이 아직 로드되지 않음",
   "next.crossSeed.reason.PIECE_MISMATCH": "조각이 일치하지 않음",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "파일 해시가 다름",
   "next.crossSeed.reason.CANNOT_PROVE": "파일을 증명할 수단 없음",

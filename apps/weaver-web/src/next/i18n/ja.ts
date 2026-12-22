@@ -3100,6 +3100,8 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "不足ファイルがリンク済みファイルとピースを共有しています",
   "next.crossSeed.decision.NOT_ADMITTED": "許可されていません",
+  "next.crossSeed.decision.PATH_TAKEN": "2 つのファイルのパスが同じです",
+  "next.crossSeed.decision.EXPIRED": "期限内に決まりませんでした",
   "next.crossSeed.decision.FETCH_FAILED": "取得できません",
   "next.crossSeed.decision.NOT_A_TORRENT": "トレントファイルではありません",
   "next.crossSeed.decision.TOO_LARGE": "トレントファイルが大きすぎます",
@@ -3125,6 +3127,8 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "元のトレントの再チェックが必要です",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "元のトレントが未完了です",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED":
+    "元のトレントがまだ読み込まれていません",
   "next.crossSeed.reason.PIECE_MISMATCH": "ピースが一致しません",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "ファイルのハッシュが異なります",
   "next.crossSeed.reason.CANNOT_PROVE": "ファイルを証明する手段がありません",

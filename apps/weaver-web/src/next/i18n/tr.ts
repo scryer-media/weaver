@@ -3079,6 +3079,8 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Eksik bir dosya, bağlantılı bir dosyayla parça paylaşıyor",
   "next.crossSeed.decision.NOT_ADMITTED": "İzin verilmiyor",
+  "next.crossSeed.decision.PATH_TAKEN": "İki dosyanın yolu aynı",
+  "next.crossSeed.decision.EXPIRED": "Zamanında sonuçlanmadı",
   "next.crossSeed.decision.FETCH_FAILED": "Alınamadı",
   "next.crossSeed.decision.NOT_A_TORRENT": "Torrent dosyası değil",
   "next.crossSeed.decision.TOO_LARGE": "Torrent dosyası çok büyük",
@@ -3103,6 +3105,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "Kaynağın yeniden denetlenmesi gerekiyor",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Kaynak tamamlanmamış",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Kaynak henüz yüklenmedi",
   "next.crossSeed.reason.PIECE_MISMATCH": "Bir parça eşleşmiyor",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Dosya karmaları farklı",
   "next.crossSeed.reason.CANNOT_PROVE": "Dosyaları kanıtlayacak bir şey yok",

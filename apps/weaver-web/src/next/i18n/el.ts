@@ -3185,6 +3185,8 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.decision.SHARED_PIECE":
     "Ένα αρχείο που λείπει μοιράζεται κομμάτι με συνδεδεμένο αρχείο",
   "next.crossSeed.decision.NOT_ADMITTED": "Δεν επιτρέπεται",
+  "next.crossSeed.decision.PATH_TAKEN": "Δύο αρχεία έχουν την ίδια διαδρομή",
+  "next.crossSeed.decision.EXPIRED": "Δεν κρίθηκε εγκαίρως",
   "next.crossSeed.decision.FETCH_FAILED": "Αδυναμία λήψης",
   "next.crossSeed.decision.NOT_A_TORRENT": "Δεν είναι αρχείο torrent",
   "next.crossSeed.decision.TOO_LARGE": "Πολύ μεγάλο αρχείο torrent",
@@ -3209,6 +3211,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.reason.NOTHING_PAIRED": "Κανένα αρχείο δεν έχει αντίστοιχο",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Η πηγή χρειάζεται επανέλεγχο",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Η πηγή δεν είναι πλήρης",
+  "next.crossSeed.reason.SOURCE_NOT_RESTORED": "Η πηγή δεν έχει φορτωθεί ακόμη",
   "next.crossSeed.reason.PIECE_MISMATCH": "Ένα κομμάτι δεν ταιριάζει",
   "next.crossSeed.reason.FILE_HASH_MISMATCH": "Τα hash των αρχείων διαφέρουν",
   "next.crossSeed.reason.CANNOT_PROVE": "Τίποτα που να αποδεικνύει τα αρχεία",
