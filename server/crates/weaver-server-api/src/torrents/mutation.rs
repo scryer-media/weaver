@@ -14,6 +14,7 @@ use weaver_server_core::torrents::service::{
     ActionError, AddError, AddRequest, AddSource, TorrentSetting,
 };
 
+use super::cross_seed::{SubmitCrossSeedInputGql, SubmitCrossSeedResultGql};
 use super::types::{
     SubmitTorrentInputGql, SubmitTorrentResultGql, SubmitTorrentStatusGql,
     TorrentFilePriorityInputGql, TorrentGql, TorrentSourceInput, TorrentTrackerInput,
@@ -169,6 +170,20 @@ impl TorrentsMutation {
             torrent,
             client_request_id,
         })
+    }
+
+    /// Add a torrent as a cross-seed: seeded from links to the files of a
+    /// torrent already here, once they are proven to be its own, in that
+    /// torrent's category. One that cannot be is answered as a refusal with
+    /// its code and reason, and nothing of it is kept. An uploaded metainfo
+    /// file is bounded as `submit` bounds one.
+    #[graphql(guard = "ControlGuard")]
+    async fn submit_cross_seed(
+        &self,
+        ctx: &Context<'_>,
+        input: SubmitCrossSeedInputGql,
+    ) -> Result<SubmitCrossSeedResultGql> {
+        super::cross_seed::submit(ctx, input).await
     }
 
     /// Remove the torrent, and its files when `deleteFiles`; return its id.
@@ -692,7 +707,7 @@ async fn same_request(
 }
 
 // A refused add's GraphQL error, under the one mapping of refusals to codes.
-fn add_error(error: AddError) -> async_graphql::Error {
+pub(super) fn add_error(error: AddError) -> async_graphql::Error {
     crate::jobs::mutation::add_refusal_error(
         weaver_server_core::jobs::Protocol::Torrent,
         AddRefusal::from(error),

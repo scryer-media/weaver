@@ -1,0 +1,906 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Cross-seeds: torrents seeded from links to another torrent's files. What
+// was made from what, what was asked for, and the operator's own add.
+
+use async_graphql::{
+    Context, Enum, InputObject, Object, OneofObject, Result, SimpleObject, Upload,
+};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
+use weaver_server_core::jobs::class::CrossSeedAsker;
+use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::settings::model::CrossSeedMatch;
+use weaver_server_core::torrents::model::{CrossSeedOrigin, LinkKind};
+use weaver_server_core::torrents::service::cross_seed::{
+    CrossSeedRefusal, CrossSeeded, ListedSnatch, MatchRefusal, PlaceRefusal, Proof, ProofRefusal,
+    ReadCause, SnatchDecision, SnatchPlace, SnatchState,
+};
+use weaver_server_core::torrents::service::listing::Shown;
+use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource};
+
+use super::mutation::{add_error, torrent_source};
+use super::query::{DEFAULT_TORRENT_PAGE, MAX_TORRENT_PAGE};
+use super::types::{TorrentGql, TorrentSourceInput};
+use super::{MagnetShare, refuse_detail_only, service, shown_of};
+use crate::auth::{graphql_error, invalid_input};
+use crate::jobs::types::ms_to_datetime;
+use crate::observability::state_error;
+use crate::settings::types::TorrentCrossSeedMatchGql;
+
+/// What asked for a torrent to be made from another's files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedOrigin")]
+pub enum CrossSeedOriginGql {
+    /// The operator, or an app that added it.
+    Operator,
+    /// An RSS feed, by a rule with the `MATCH` action.
+    Feed,
+}
+
+impl From<CrossSeedOrigin> for CrossSeedOriginGql {
+    fn from(origin: CrossSeedOrigin) -> Self {
+        match origin {
+            CrossSeedOrigin::Operator => Self::Operator,
+            CrossSeedOrigin::Feed => Self::Feed,
+        }
+    }
+}
+
+/// How a cross-seed's files were made from another torrent's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedLink")]
+pub enum CrossSeedLinkGql {
+    /// Files of their own that share blocks until one is written.
+    Cloned,
+    /// The other torrent's very files under other names.
+    HardLinked,
+    /// Hard links once, copied since by a move to another disk.
+    Copied,
+}
+
+impl From<LinkKind> for CrossSeedLinkGql {
+    fn from(link: LinkKind) -> Self {
+        match link {
+            LinkKind::Cloned => Self::Cloned,
+            LinkKind::HardLinked => Self::HardLinked,
+            LinkKind::Copied => Self::Copied,
+        }
+    }
+}
+
+fn bad_cursor() -> async_graphql::Error {
+    graphql_error("CURSOR_INVALID", "the cursor is not one of this list's")
+}
+
+// The parts of a cursor of the list `kind`, as written by `cursor`.
+fn cursor_parts<const N: usize>(cursor: &str, kind: &str) -> Result<[u64; N]> {
+    let decoded = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| bad_cursor())?;
+    let decoded = String::from_utf8(decoded).map_err(|_| bad_cursor())?;
+    let mut parts = decoded.split(':');
+    if parts.next() != Some(kind) {
+        return Err(bad_cursor());
+    }
+    parts
+        .map(|part| part.parse().ok())
+        .collect::<Option<Vec<u64>>>()
+        .and_then(|parts| parts.try_into().ok())
+        .ok_or_else(bad_cursor)
+}
+
+const MADE_CURSOR: &str = "cross";
+const SNATCH_CURSOR: &str = "snatch";
+
+fn page_limit(first: Option<u32>) -> usize {
+    first
+        .map_or(DEFAULT_TORRENT_PAGE, |first| first as usize)
+        .min(MAX_TORRENT_PAGE)
+}
+
+struct Made {
+    items: Vec<TorrentGql>,
+    next_cursor: Option<String>,
+}
+
+/// One page of the cross-seeds made from a torrent's files.
+pub struct CrossSeedPageGql {
+    source: JobId,
+    after: Option<JobId>,
+    limit: usize,
+    shown: Shown,
+    // Shared by the items and the next cursor.
+    made: tokio::sync::OnceCell<Made>,
+}
+
+impl CrossSeedPageGql {
+    pub(super) fn of(
+        ctx: &Context<'_>,
+        source: u64,
+        first: Option<u32>,
+        after: Option<&str>,
+    ) -> Result<Self> {
+        let field = ctx.look_ahead().field("items");
+        refuse_detail_only(&field, "crossSeeds")?;
+        let after = after
+            .map(|cursor| cursor_parts::<1>(cursor, MADE_CURSOR))
+            .transpose()?
+            .map(|[job_id]| JobId(job_id));
+        Ok(Self {
+            source: JobId(source),
+            after,
+            limit: page_limit(first),
+            shown: shown_of(&field),
+            made: tokio::sync::OnceCell::new(),
+        })
+    }
+
+    // One torrent past the page is read to know whether there is a next.
+    async fn made(&self, ctx: &Context<'_>) -> Result<&Made> {
+        self.made
+            .get_or_try_init(|| async {
+                let service = service(ctx)?;
+                if self.limit == 0 {
+                    return Ok(Made {
+                        items: Vec::new(),
+                        next_cursor: None,
+                    });
+                }
+                let mut ids = service
+                    .cross_seeds_of(self.source, self.after, self.limit + 1)
+                    .await
+                    .map_err(state_error)?;
+                let more = ids.len() > self.limit;
+                ids.truncate(self.limit);
+                let next_cursor = ids
+                    .last()
+                    .filter(|_| more)
+                    .map(|last| URL_SAFE_NO_PAD.encode(format!("{MADE_CURSOR}:{}", last.0)));
+                let items = service
+                    .views_of(ids, self.shown)
+                    .await
+                    .into_iter()
+                    .map(|(view, one_file)| TorrentGql::of(view, one_file))
+                    .collect();
+                Ok(Made { items, next_cursor })
+            })
+            .await
+    }
+}
+
+/// One page of the cross-seeds made from a torrent's files.
+#[Object(name = "CrossSeedPage")]
+impl CrossSeedPageGql {
+    /// The page's torrents, by job id.
+    async fn items(&self, ctx: &Context<'_>) -> Result<Vec<TorrentGql>> {
+        let mut items = self.made(ctx).await?.items.clone();
+        MagnetShare::share(&mut items, &ctx.look_ahead());
+        Ok(items)
+    }
+
+    /// The `after` of the next page; null on the last.
+    async fn next_cursor(&self, ctx: &Context<'_>) -> Result<Option<&str>> {
+        Ok(self.made(ctx).await?.next_cursor.as_deref())
+    }
+
+    /// How many there are in all: counted only when selected.
+    async fn total_count(&self, ctx: &Context<'_>) -> Result<u64> {
+        service(ctx)?
+            .count_cross_seeds_of(self.source)
+            .await
+            .map_err(state_error)
+    }
+}
+
+/// How far the fetch of an item's .torrent is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedSnatchState")]
+pub enum CrossSeedSnatchStateGql {
+    /// Asked for, or about to be.
+    Fetching,
+    /// It came, and is never asked for again.
+    Fetched,
+    /// It did not come, and is asked for again after a wait.
+    Failed,
+    /// It did not come in three requests, and is not asked for again.
+    GaveUp,
+    /// Never asked for: `decision` says why.
+    Skipped,
+    /// One this version does not know.
+    Unknown,
+}
+
+impl From<SnatchState> for CrossSeedSnatchStateGql {
+    fn from(state: SnatchState) -> Self {
+        match state {
+            SnatchState::Fetching => Self::Fetching,
+            SnatchState::Fetched => Self::Fetched,
+            SnatchState::Failed => Self::Failed,
+            SnatchState::GaveUp => Self::GaveUp,
+            SnatchState::Skipped => Self::Skipped,
+            SnatchState::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// What came of an item a cross-seed was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedSnatchDecision")]
+pub enum CrossSeedSnatchDecisionGql {
+    /// It was added as a cross-seed.
+    Added,
+    /// The torrent is here already.
+    AlreadyHeld,
+    /// No complete torrent here is of about the size the item says.
+    NoSizeAlike,
+    /// No torrent here has a file like its largest.
+    NothingAlike,
+    /// No torrent here has all its files.
+    NoMatch,
+    /// Files were paired with its own, and not proven to be them.
+    NotProven,
+    /// Its files could not be linked.
+    NotPlaced,
+    /// Refused as an ordinary add of it would be.
+    NotAdmitted,
+    /// Its .torrent could not be fetched.
+    FetchFailed,
+    /// What it links to is no .torrent.
+    NotATorrent,
+    /// Its .torrent is larger than one may be.
+    TooLarge,
+    /// The item says no size.
+    NoSize,
+    /// One this version does not know.
+    Unknown,
+}
+
+impl From<SnatchDecision> for CrossSeedSnatchDecisionGql {
+    fn from(decision: SnatchDecision) -> Self {
+        match decision {
+            SnatchDecision::Added => Self::Added,
+            SnatchDecision::AlreadyHeld => Self::AlreadyHeld,
+            SnatchDecision::NoSizeAlike => Self::NoSizeAlike,
+            SnatchDecision::NothingAlike => Self::NothingAlike,
+            SnatchDecision::NoMatch => Self::NoMatch,
+            SnatchDecision::NotProven => Self::NotProven,
+            SnatchDecision::NotPlaced => Self::NotPlaced,
+            SnatchDecision::NotAdmitted => Self::NotAdmitted,
+            SnatchDecision::FetchFailed => Self::FetchFailed,
+            SnatchDecision::NotATorrent => Self::NotATorrent,
+            SnatchDecision::TooLarge => Self::TooLarge,
+            SnatchDecision::NoSize => Self::NoSize,
+            SnatchDecision::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// One item a cross-seed was asked for.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "CrossSeedSnatch")]
+pub struct CrossSeedSnatchGql {
+    /// How far the fetch of its .torrent is.
+    pub state: CrossSeedSnatchStateGql,
+    /// What came of it; null until that is known.
+    pub decision: Option<CrossSeedSnatchDecisionGql>,
+    /// When it last moved.
+    pub at: DateTime<Utc>,
+    /// What asked for it.
+    pub origin: Option<CrossSeedOriginGql>,
+    /// The RSS feed that asked for it; null for one no feed did.
+    pub feed_id: Option<u32>,
+    /// How many times its .torrent was asked for.
+    pub attempts: u32,
+}
+
+impl From<&ListedSnatch> for CrossSeedSnatchGql {
+    fn from(listed: &ListedSnatch) -> Self {
+        Self {
+            state: listed.snatch.state.into(),
+            decision: listed.snatch.decision.map(Into::into),
+            at: ms_to_datetime(listed.snatch.at.saturating_mul(1_000)),
+            origin: listed.origin.map(Into::into),
+            feed_id: match listed.origin {
+                Some(CrossSeedOrigin::Feed) => Some(listed.origin_id),
+                Some(CrossSeedOrigin::Operator) | None => None,
+            },
+            attempts: listed.snatch.attempts,
+        }
+    }
+}
+
+/// One page of the items cross-seeds were asked for.
+#[derive(Clone, Debug, SimpleObject)]
+#[graphql(name = "CrossSeedSnatchPage")]
+pub struct CrossSeedSnatchPageGql {
+    /// The page's items, the one that moved last first.
+    pub items: Vec<CrossSeedSnatchGql>,
+    /// The `after` of the next page; null on the last.
+    pub next_cursor: Option<String>,
+}
+
+pub(super) async fn snatch_page(
+    ctx: &Context<'_>,
+    first: Option<u32>,
+    after: Option<&str>,
+) -> Result<CrossSeedSnatchPageGql> {
+    let limit = page_limit(first);
+    let after = after
+        .map(|cursor| {
+            let [at, passed] = cursor_parts::<2>(cursor, SNATCH_CURSOR)?;
+            Ok::<_, async_graphql::Error>(SnatchPlace {
+                at: i64::try_from(at).map_err(|_| bad_cursor())?,
+                passed: usize::try_from(passed).map_err(|_| bad_cursor())?,
+            })
+        })
+        .transpose()?;
+    if limit == 0 {
+        return Ok(CrossSeedSnatchPageGql {
+            items: Vec::new(),
+            next_cursor: None,
+        });
+    }
+    let mut rows = service(ctx)?
+        .cross_seed_snatches(after, limit + 1)
+        .await
+        .map_err(state_error)?;
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let next_cursor = rows.last().filter(|_| more).map(|last| {
+        let at = last.snatch.at;
+        let here = rows.iter().filter(|row| row.snatch.at == at).count();
+        let before = after.filter(|after| after.at == at);
+        let passed = here + before.map_or(0, |before| before.passed);
+        URL_SAFE_NO_PAD.encode(format!("{SNATCH_CURSOR}:{at}:{passed}"))
+    });
+    Ok(CrossSeedSnatchPageGql {
+        items: rows.iter().map(Into::into).collect(),
+        next_cursor,
+    })
+}
+
+/// A cross-seed's metainfo: exactly one of base64 or an upload.
+#[derive(Debug, OneofObject)]
+#[graphql(name = "CrossSeedSourceInput")]
+pub enum CrossSeedSourceInput {
+    /// Its metainfo file, base64.
+    MetainfoBase64(String),
+    /// Its metainfo file, uploaded.
+    MetainfoUpload(Upload),
+}
+
+/// A torrent to add as a cross-seed.
+#[derive(InputObject)]
+#[graphql(name = "SubmitCrossSeedInput")]
+pub struct SubmitCrossSeedInputGql {
+    /// Where it comes from.
+    pub source: CrossSeedSourceInput,
+    /// How its files are matched to those of a torrent here; absent is as
+    /// `TorrentSettings.crossSeedMatch` says.
+    pub match_mode: Option<TorrentCrossSeedMatchGql>,
+}
+
+/// How a cross-seed's files were proven to be its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedProof")]
+pub enum CrossSeedProofGql {
+    /// Both torrents give each file the same hash.
+    ByRoot,
+    /// Both torrents give every piece the same hash.
+    ByPieceHashes,
+    /// Pieces of each file were read and checked.
+    ByReading,
+}
+
+impl From<Proof> for CrossSeedProofGql {
+    fn from(proof: Proof) -> Self {
+        match proof {
+            Proof::ByRoot => Self::ByRoot,
+            Proof::ByPieceHashes => Self::ByPieceHashes,
+            Proof::ByReading { .. } => Self::ByReading,
+        }
+    }
+}
+
+/// A cross-seed that was added.
+#[derive(Clone, Copy, Debug, SimpleObject)]
+#[graphql(name = "CrossSeedAdded")]
+pub struct CrossSeedAddedGql {
+    /// Its job id.
+    pub id: u64,
+    /// The job id of the torrent whose files it seeds.
+    pub source_id: u64,
+    /// How its files were proven to be its own.
+    pub proof: CrossSeedProofGql,
+    /// How they were made from the other torrent's.
+    pub link: CrossSeedLinkGql,
+}
+
+impl From<CrossSeeded> for CrossSeedAddedGql {
+    fn from(added: CrossSeeded) -> Self {
+        Self {
+            id: added.job_id.0,
+            source_id: added.source.0,
+            proof: added.proof.into(),
+            link: added.link.into(),
+        }
+    }
+}
+
+/// What a cross-seed was refused for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedRefusalCode")]
+pub enum CrossSeedRefusalCodeGql {
+    /// The torrent is here already.
+    AlreadyHeld,
+    /// Torrents are turned off.
+    TorrentsOff,
+    /// It is no torrent file that can be read.
+    Invalid,
+    /// An ordinary add of the torrent would be refused.
+    NotAdmitted,
+    /// No torrent here has a file of its largest file's length.
+    NothingAlike,
+    /// No torrent here has all its files.
+    NoMatch,
+    /// A torrent here has files like its own, and they were not proven to
+    /// be them.
+    NotProven,
+    /// Its files could not be made from the other torrent's.
+    NotPlaced,
+}
+
+/// Why, under its `CrossSeedRefusalCode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedRefusalReason")]
+pub enum CrossSeedRefusalReasonGql {
+    /// `ALREADY_HELD`: `torrentId` is the same torrent.
+    AlreadyHeld,
+    /// `TORRENTS_OFF`: torrents are turned off in the settings.
+    TorrentsOff,
+    /// `INVALID`: the file could not be read as a torrent.
+    NotATorrent,
+    /// `NOT_ADMITTED`: it holds a file of a kind that is refused.
+    ExecutableFile,
+    /// `NOT_ADMITTED`: the torrent has no name.
+    Unnamed,
+    /// `NOT_ADMITTED`: the same torrent is still being removed, as
+    /// `torrentId`.
+    BeingRemoved,
+    /// `NOT_ADMITTED`: the same torrent, by its other hash, is `torrentId`.
+    HeldByOtherHash,
+    /// `NOT_ADMITTED`: it has no network route it can run on.
+    NoNetwork,
+    /// `NOT_ADMITTED`: it may not be saved where it would go.
+    FolderNotAllowed,
+    /// `NOTHING_ALIKE`: no file here is as long as its largest.
+    NoFileAlike,
+    /// `NO_MATCH`: `torrentId` has no file for `file`.
+    FileUnmatched,
+    /// `NO_MATCH`: `torrentId` is the same torrent.
+    SameTorrent,
+    /// `NO_MATCH`: it has no file to match.
+    NoFiles,
+    /// `NOT_PROVEN`: `torrentId` was added as complete and has not been
+    /// checked since. Rechecking it may let this one be added.
+    SourceUnchecked,
+    /// `NOT_PROVEN`: `torrentId` is not complete.
+    SourceIncomplete,
+    /// `NOT_PROVEN`: piece `piece` does not match its hash.
+    PieceMismatch,
+    /// `NOT_PROVEN`: the two torrents give `file` different hashes.
+    FileHashMismatch,
+    /// `NOT_PROVEN`: nothing in either torrent can prove the files alike.
+    CannotProve,
+    /// `NOT_PROVEN` or `NOT_PLACED`: the file of `torrentId` matched to
+    /// `file` is not on the disk.
+    SourceFileMissing,
+    /// `NOT_PROVEN`: the file matched to `file` is shorter than it should
+    /// be.
+    SourceFileTruncated,
+    /// `NOT_PROVEN` or `NOT_PLACED`: the file matched to `file` leads
+    /// outside its torrent's folder.
+    SourceFileOutside,
+    /// `NOT_PROVEN` or `NOT_PLACED`: `torrentId` keeps its files closed for
+    /// now, as while they are moved.
+    SourceFilesClosed,
+    /// `NOT_PROVEN`: Weaver was stopping.
+    ReadStopped,
+    /// `NOT_PROVEN`: the file matched to `file` could not be read.
+    ReadFailed,
+    /// `NOT_PLACED`: the folder it would go in is there already.
+    DestinationExists,
+    /// `NOT_PLACED`: the folder it would go in could not be made.
+    FolderNotMade,
+    /// `NOT_PLACED`: the disk can make no link from where the files are to
+    /// where they would go.
+    LinksNotSupported,
+    /// `NOT_PLACED`: the file matched to `file` changed since it was
+    /// matched.
+    SourceFileChanged,
+    /// `NOT_PLACED`: `file` has no path of its own inside the folder.
+    PathNotUsable,
+    /// `NOT_PLACED`: `file` could not be linked.
+    FileNotLinked,
+}
+
+/// A cross-seed that was refused. Nothing of it is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "CrossSeedRefusal")]
+pub struct CrossSeedRefusalGql {
+    /// What it was refused for.
+    pub code: CrossSeedRefusalCodeGql,
+    /// Why, under that code.
+    pub reason: CrossSeedRefusalReasonGql,
+    /// The torrent here the reason is about: the first one that was looked
+    /// at, where several were.
+    pub torrent_id: Option<u64>,
+    /// The file the reason is about, by its index in the torrent refused.
+    pub file: Option<u32>,
+    /// The piece the reason is about, by its index in the torrent refused.
+    pub piece: Option<u32>,
+    /// Whether torrents here were left unlooked at, past the most one add
+    /// looks at.
+    pub more: bool,
+}
+
+impl CrossSeedRefusalGql {
+    fn new(code: CrossSeedRefusalCodeGql, why: Why) -> Self {
+        Self {
+            code,
+            reason: why.reason,
+            torrent_id: None,
+            file: why.file,
+            piece: why.piece,
+            more: false,
+        }
+    }
+
+    fn about(self, torrent: JobId) -> Self {
+        Self {
+            torrent_id: Some(torrent.0),
+            ..self
+        }
+    }
+
+    // The refusal as it is answered; one of the state it runs on is an
+    // error, as it is for any add.
+    fn of(refusal: CrossSeedRefusal) -> Result<Self> {
+        use CrossSeedRefusalCodeGql as Code;
+        use CrossSeedRefusalReasonGql as Reason;
+        let admitted = |reason| Self::new(Code::NotAdmitted, Why::of(reason));
+        Ok(match refusal {
+            CrossSeedRefusal::AlreadyHeld(held)
+            | CrossSeedRefusal::Add(AddError::Duplicate(held)) => {
+                Self::new(Code::AlreadyHeld, Why::of(Reason::AlreadyHeld)).about(held)
+            }
+            CrossSeedRefusal::Add(AddError::Off) => {
+                Self::new(Code::TorrentsOff, Why::of(Reason::TorrentsOff))
+            }
+            CrossSeedRefusal::Add(AddError::Invalid(_)) => {
+                Self::new(Code::Invalid, Why::of(Reason::NotATorrent))
+            }
+            CrossSeedRefusal::Add(AddError::Refused(AddRefused::Executable(_))) => {
+                admitted(Reason::ExecutableFile)
+            }
+            CrossSeedRefusal::Add(AddError::Refused(AddRefused::Unnamed)) => {
+                admitted(Reason::Unnamed)
+            }
+            CrossSeedRefusal::Add(AddError::Refused(AddRefused::Removing(held))) => {
+                admitted(Reason::BeingRemoved).about(held)
+            }
+            CrossSeedRefusal::Add(AddError::EndedFor(held)) => {
+                admitted(Reason::HeldByOtherHash).about(held)
+            }
+            CrossSeedRefusal::Add(AddError::NoNetwork(_)) => admitted(Reason::NoNetwork),
+            CrossSeedRefusal::Add(AddError::Forbidden(_)) => admitted(Reason::FolderNotAllowed),
+            CrossSeedRefusal::Add(error @ AddError::State(_)) => return Err(add_error(error)),
+            CrossSeedRefusal::NothingAlike { more } => Self {
+                more,
+                ..Self::new(Code::NothingAlike, Why::of(Reason::NoFileAlike))
+            },
+            CrossSeedRefusal::NoMatch {
+                source_job,
+                refusal,
+                more,
+            } => Self {
+                more,
+                ..Self::new(Code::NoMatch, refusal.into()).about(source_job)
+            },
+            CrossSeedRefusal::NotProven {
+                source_job,
+                refusal,
+                more,
+            } => Self {
+                more,
+                ..Self::new(Code::NotProven, refusal.into()).about(source_job)
+            },
+            CrossSeedRefusal::NotPlaced {
+                source_job,
+                refusal,
+            } => Self::new(Code::NotPlaced, refusal.into()).about(source_job),
+        })
+    }
+}
+
+// A reason, with what it is about.
+struct Why {
+    reason: CrossSeedRefusalReasonGql,
+    file: Option<u32>,
+    piece: Option<u32>,
+}
+
+impl Why {
+    fn of(reason: CrossSeedRefusalReasonGql) -> Self {
+        Self {
+            reason,
+            file: None,
+            piece: None,
+        }
+    }
+
+    fn file(reason: CrossSeedRefusalReasonGql, file: u32) -> Self {
+        Self {
+            file: Some(file),
+            ..Self::of(reason)
+        }
+    }
+}
+
+impl From<MatchRefusal> for Why {
+    fn from(refusal: MatchRefusal) -> Self {
+        use CrossSeedRefusalReasonGql as Reason;
+        match refusal {
+            MatchRefusal::NoPartner { file } => Self::file(Reason::FileUnmatched, file),
+            MatchRefusal::SameInfoHash => Self::of(Reason::SameTorrent),
+            MatchRefusal::NoFiles => Self::of(Reason::NoFiles),
+        }
+    }
+}
+
+impl From<ProofRefusal> for Why {
+    fn from(refusal: ProofRefusal) -> Self {
+        use CrossSeedRefusalReasonGql as Reason;
+        match refusal {
+            ProofRefusal::SeedModeUnchecked => Self::of(Reason::SourceUnchecked),
+            ProofRefusal::Incomplete => Self::of(Reason::SourceIncomplete),
+            ProofRefusal::Mismatch { piece } => Self {
+                piece: Some(piece),
+                ..Self::of(Reason::PieceMismatch)
+            },
+            ProofRefusal::RootsDiffer { file } => Self::file(Reason::FileHashMismatch, file),
+            ProofRefusal::Unproven => Self::of(Reason::CannotProve),
+            ProofRefusal::FileMissing { file } => Self::file(Reason::SourceFileMissing, file),
+            ProofRefusal::Read { file, cause } => {
+                let reason = match cause {
+                    ReadCause::Missing => Reason::SourceFileMissing,
+                    ReadCause::Truncated => Reason::SourceFileTruncated,
+                    ReadCause::Outside => Reason::SourceFileOutside,
+                    ReadCause::Shut => Reason::SourceFilesClosed,
+                    ReadCause::Stopped => Reason::ReadStopped,
+                    ReadCause::Io(_) => Reason::ReadFailed,
+                };
+                Self::file(reason, file)
+            }
+        }
+    }
+}
+
+impl From<PlaceRefusal> for Why {
+    fn from(refusal: PlaceRefusal) -> Self {
+        use CrossSeedRefusalReasonGql as Reason;
+        match refusal {
+            PlaceRefusal::DestinationExists => Self::of(Reason::DestinationExists),
+            PlaceRefusal::Folder(_) => Self::of(Reason::FolderNotMade),
+            PlaceRefusal::NoLink => Self::of(Reason::LinksNotSupported),
+            PlaceRefusal::SourceClosed => Self::of(Reason::SourceFilesClosed),
+            PlaceRefusal::SourceMissing { file } => Self::file(Reason::SourceFileMissing, file),
+            PlaceRefusal::SourceOutside { file } => Self::file(Reason::SourceFileOutside, file),
+            PlaceRefusal::SourceChanged { file } => Self::file(Reason::SourceFileChanged, file),
+            PlaceRefusal::Path { file } => Self::file(Reason::PathNotUsable, file),
+            PlaceRefusal::File { file, .. } => Self::file(Reason::FileNotLinked, file),
+        }
+    }
+}
+
+/// What an add of a cross-seed answers: exactly one of the two.
+#[derive(Clone, Copy, Debug, SimpleObject)]
+#[graphql(name = "SubmitCrossSeedResult")]
+pub struct SubmitCrossSeedResultGql {
+    /// The cross-seed, when it was added.
+    pub added: Option<CrossSeedAddedGql>,
+    /// Why it was not, when it was refused.
+    pub refusal: Option<CrossSeedRefusalGql>,
+}
+
+pub(super) async fn submit(
+    ctx: &Context<'_>,
+    input: SubmitCrossSeedInputGql,
+) -> Result<SubmitCrossSeedResultGql> {
+    let service = service(ctx)?;
+    let source = match input.source {
+        CrossSeedSourceInput::MetainfoBase64(encoded) => {
+            TorrentSourceInput::MetainfoBase64(encoded)
+        }
+        CrossSeedSourceInput::MetainfoUpload(upload) => TorrentSourceInput::MetainfoUpload(upload),
+    };
+    let AddSource::Metainfo(metainfo) = torrent_source(ctx, source).await? else {
+        return Err(invalid_input("a cross-seed is added from a torrent file"));
+    };
+    let matched = input.match_mode.map(CrossSeedMatch::from);
+    let (_, added) = service
+        .cross_seed_asked(metainfo, matched, CrossSeedAsker::OPERATOR)
+        .await;
+    Ok(match added {
+        Ok(added) => SubmitCrossSeedResultGql {
+            added: Some(added.into()),
+            refusal: None,
+        },
+        Err(refusal) => SubmitCrossSeedResultGql {
+            added: None,
+            refusal: Some(CrossSeedRefusalGql::of(refusal)?),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use CrossSeedRefusalCodeGql as Code;
+    use CrossSeedRefusalReasonGql as Reason;
+
+    fn refused(refusal: CrossSeedRefusal) -> CrossSeedRefusalGql {
+        CrossSeedRefusalGql::of(refusal).expect("a refusal, not an error")
+    }
+
+    #[test]
+    fn each_family_of_refusals_has_a_code_of_its_own() {
+        let source_job = JobId(7);
+        let families = [
+            (CrossSeedRefusal::AlreadyHeld(source_job), Code::AlreadyHeld),
+            (CrossSeedRefusal::Add(AddError::Off), Code::TorrentsOff),
+            (
+                CrossSeedRefusal::Add(AddError::Invalid("cut short".into())),
+                Code::Invalid,
+            ),
+            (
+                CrossSeedRefusal::Add(AddError::NoNetwork("no route".into())),
+                Code::NotAdmitted,
+            ),
+            (
+                CrossSeedRefusal::NothingAlike { more: false },
+                Code::NothingAlike,
+            ),
+            (
+                CrossSeedRefusal::NoMatch {
+                    source_job,
+                    refusal: MatchRefusal::NoFiles,
+                    more: false,
+                },
+                Code::NoMatch,
+            ),
+            (
+                CrossSeedRefusal::NotProven {
+                    source_job,
+                    refusal: ProofRefusal::Unproven,
+                    more: false,
+                },
+                Code::NotProven,
+            ),
+            (
+                CrossSeedRefusal::NotPlaced {
+                    source_job,
+                    refusal: PlaceRefusal::NoLink,
+                },
+                Code::NotPlaced,
+            ),
+        ];
+        let mut codes = Vec::new();
+        for (refusal, code) in families {
+            assert_eq!(refused(refusal).code, code);
+            assert!(!codes.contains(&code), "{code:?} names two families");
+            codes.push(code);
+        }
+    }
+
+    // What an ordinary add is refused for is told apart by reason.
+    #[test]
+    fn an_add_refused_says_which_of_the_rules_refused_it() {
+        let held = JobId(9);
+        let reasons = [
+            (
+                AddError::Refused(AddRefused::Executable("setup.exe".into())),
+                Reason::ExecutableFile,
+                None,
+            ),
+            (
+                AddError::Refused(AddRefused::Unnamed),
+                Reason::Unnamed,
+                None,
+            ),
+            (
+                AddError::Refused(AddRefused::Removing(held)),
+                Reason::BeingRemoved,
+                Some(9),
+            ),
+            (AddError::EndedFor(held), Reason::HeldByOtherHash, Some(9)),
+            (AddError::NoNetwork(String::new()), Reason::NoNetwork, None),
+            (
+                AddError::Forbidden(String::new()),
+                Reason::FolderNotAllowed,
+                None,
+            ),
+        ];
+        for (error, reason, torrent_id) in reasons {
+            let refusal = refused(CrossSeedRefusal::Add(error));
+            assert_eq!(
+                (refusal.code, refusal.reason, refusal.torrent_id),
+                (Code::NotAdmitted, reason, torrent_id)
+            );
+        }
+        assert!(
+            CrossSeedRefusalGql::of(CrossSeedRefusal::Add(AddError::State("locked".into())))
+                .is_err(),
+            "a failure of the state is an error, as for any add"
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_the_file_and_the_piece_it_is_about() {
+        let source_job = JobId(7);
+        let read = |cause| {
+            refused(CrossSeedRefusal::NotProven {
+                source_job,
+                refusal: ProofRefusal::Read { file: 3, cause },
+                more: true,
+            })
+        };
+        let missing = read(ReadCause::Missing);
+        assert_eq!(missing.reason, Reason::SourceFileMissing);
+        assert_eq!(
+            (missing.file, missing.piece, missing.more),
+            (Some(3), None, true)
+        );
+        assert_eq!(
+            read(ReadCause::Truncated).reason,
+            Reason::SourceFileTruncated
+        );
+        assert_eq!(
+            read(ReadCause::Io(std::io::ErrorKind::Other)).reason,
+            Reason::ReadFailed
+        );
+        let mismatch = refused(CrossSeedRefusal::NotProven {
+            source_job,
+            refusal: ProofRefusal::Mismatch { piece: 12 },
+            more: false,
+        });
+        assert_eq!(
+            (mismatch.reason, mismatch.file, mismatch.piece),
+            (Reason::PieceMismatch, None, Some(12))
+        );
+        assert_eq!(mismatch.torrent_id, Some(7));
+        let unpaired = refused(CrossSeedRefusal::NoMatch {
+            source_job,
+            refusal: MatchRefusal::NoPartner { file: 1 },
+            more: false,
+        });
+        assert_eq!(
+            (unpaired.reason, unpaired.file),
+            (Reason::FileUnmatched, Some(1))
+        );
+    }
+
+    #[test]
+    fn a_cursor_of_another_list_is_refused() {
+        let cursor = URL_SAFE_NO_PAD.encode("snatch:5:1");
+        assert_eq!(cursor_parts::<2>(&cursor, SNATCH_CURSOR).unwrap(), [5, 1]);
+        for refused in [
+            cursor_parts::<1>(&cursor, MADE_CURSOR).is_err(),
+            cursor_parts::<1>(&cursor, SNATCH_CURSOR).is_err(),
+            cursor_parts::<2>("%%", SNATCH_CURSOR).is_err(),
+        ] {
+            assert!(refused);
+        }
+    }
+}

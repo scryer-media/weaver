@@ -3684,6 +3684,50 @@ mod tests {
         pool.close().await;
     }
 
+    // The cross-seeds of a torrent and the list of what they were asked for
+    // are ranges of an index in order, and each count is one.
+    #[tokio::test]
+    async fn cross_seeds_are_listed_and_counted_in_an_index() {
+        use crate::torrents::cross_seed::{COUNT_MADE_FROM_SQL, MADE_FROM_SQL};
+        use crate::torrents::snatches::SNATCH_LIST_SQL;
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("listed.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index, sorts) in [
+            (MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
+            (COUNT_MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
+            // Only the rows of one second are put in order.
+            (SNATCH_LIST_SQL, "idx_cross_seed_snatches_at", true),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter().any(|step| step.contains(index))
+                    && plan.iter().all(|step| !step.contains("SCAN")),
+                "{query}: {plan:?}"
+            );
+            let sorted: Vec<_> = plan
+                .iter()
+                .filter(|step| step.contains("TEMP B-TREE"))
+                .collect();
+            assert!(
+                if sorts {
+                    sorted
+                        .iter()
+                        .all(|step| step.contains("LAST") && step.contains("TERM"))
+                } else {
+                    sorted.is_empty()
+                },
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
     async fn explain(pool: &sqlx::SqlitePool, query: &str) -> Vec<String> {
         use sqlx::Row;
         sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {query}")))

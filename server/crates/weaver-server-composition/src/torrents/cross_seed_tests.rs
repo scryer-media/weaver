@@ -11,7 +11,7 @@ use weaver_server_torrent_store::torrents::model::{
 use weaver_server_torrent_store::torrents::relocate::Carried;
 use weaver_torrent::TorrentFormat;
 
-use super::cross_seed::StoredTorrents;
+use super::cross_seed::{CrossSeedQueries, StoredTorrents};
 use super::file_index_tests::{add, execute, made};
 use super::persistence::{
     FilesMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
@@ -391,4 +391,90 @@ fn a_snatch_code_this_build_does_not_know_is_unknown() {
     for decision in SnatchDecision::ALL {
         assert_eq!(SnatchDecision::of_code(decision.code()), decision);
     }
+}
+
+#[test]
+fn what_was_made_from_what_is_read_by_page_and_counted() {
+    let db = Database::open_in_memory().unwrap();
+    for job_id in [1, 2] {
+        db.insert_torrent(&torrent(job_id, Some([job_id as u8; 20]), None), &[])
+            .unwrap();
+    }
+    for job_id in 3..=9 {
+        let source = if job_id == 5 { 2 } else { 1 };
+        db.insert_torrent(&placed_from(job_id, Some(source), LinkKind::Cloned), &[])
+            .unwrap();
+    }
+    // One on its way out is made from nothing, and nothing from it.
+    execute(
+        &db,
+        "UPDATE torrents SET retiring = 1 WHERE job_id = 8",
+        vec![],
+    );
+    let ids = |after: Option<u64>, limit| -> Vec<u64> {
+        db.cross_seeds_of(JobId(1), after.map(JobId), limit)
+            .unwrap()
+            .iter()
+            .map(|job_id| job_id.0)
+            .collect()
+    };
+    assert_eq!(ids(None, 3), [3, 4, 6]);
+    assert_eq!(ids(Some(6), 3), [7, 9]);
+    assert_eq!(ids(Some(9), 3), [0; 0]);
+    assert_eq!(db.count_cross_seeds_of(JobId(1)).unwrap(), 5);
+    assert_eq!(db.count_cross_seeds_of(JobId(2)).unwrap(), 1);
+    assert_eq!(db.count_cross_seeds_of(JobId(9)).unwrap(), 0);
+
+    // More ids than one statement binds.
+    let asked: Vec<JobId> = (1..=40_000).map(JobId).collect();
+    let sources = db.cross_seed_sources(&asked).unwrap();
+    assert_eq!(sources.len(), 7);
+    assert_eq!(sources[&JobId(5)], JobId(2));
+    execute(
+        &db,
+        "UPDATE torrents SET retiring = 1 WHERE job_id = 2",
+        vec![],
+    );
+    assert_eq!(db.cross_seed_sources(&[JobId(5)]).unwrap().len(), 0);
+}
+
+// Pages of the list hold every row once, the newest first, where a page ends
+// among rows of one second too, and where newer rows come between the pages.
+#[test]
+fn the_list_of_snatches_pages_without_a_row_lost_or_twice() {
+    use super::snatches::SnatchPlace;
+    let db = Database::open_in_memory().unwrap();
+    let skip = |feed: u32, at: i64| {
+        let key = snatch_key(feed, 0);
+        db.skip_snatch(key, SnatchDecision::NoSize, at).unwrap();
+    };
+    for feed in 0..20 {
+        // Seven rows to a second.
+        skip(feed, 100 + i64::from(feed / 7));
+    }
+    let every: Vec<_> = db
+        .list_snatches(None, 100)
+        .unwrap()
+        .iter()
+        .map(|row| (row.snatch.at, row.origin_id))
+        .collect();
+    assert_eq!(every.len(), 20);
+    assert!(every.is_sorted_by(|a, b| a.0 >= b.0));
+
+    let mut after: Option<SnatchPlace> = None;
+    let mut paged = Vec::new();
+    loop {
+        let page = db.list_snatches(after, 3).unwrap();
+        let Some(last) = page.last() else { break };
+        let at = last.snatch.at;
+        let here = page.iter().filter(|row| row.snatch.at == at).count();
+        let before = after.filter(|after| after.at == at);
+        after = Some(SnatchPlace {
+            at,
+            passed: here + before.map_or(0, |before| before.passed),
+        });
+        paged.extend(page.iter().map(|row| (row.snatch.at, row.origin_id)));
+        skip(100 + paged.len() as u32, 1_000);
+    }
+    assert_eq!(paged, every);
 }

@@ -5,6 +5,7 @@
 // through the file index, matched against their stored metainfo, and read
 // through their own `Files`, a read turn of their volume at a time.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use weaver_server_cross_seed::prover::{
 };
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::sql_runtime::SqlArg;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
 use weaver_server_disk::operations::disk::beneath::BeneathError;
 use weaver_server_disk::operations::disk::reader::TurnStop;
 use weaver_torrent::core::Id32;
@@ -25,13 +26,104 @@ use weaver_torrent::storage::FilesShut;
 use super::file_index::{IndexedFile, TorrentFileIndexQueries};
 use super::files::Files;
 use super::persistence::stored;
-use super::queries::{TorrentDatabase, metainfo_among};
+use super::queries::{TorrentDatabase, binds, count, metainfo_among};
 use super::writes::TorrentDisk;
 
 // The most one read takes: a run of blocks on a solid-state volume, and a
 // whole piece where every read is a seek, up to a bound on what is held.
 const READ_BYTES: usize = 1 << 20;
 const SPINNING_READ_BYTES: usize = 16 << 20;
+
+/// The torrents made from `source`'s files, after `after`, in the order of
+/// their job ids: the binds are both, then the most to read.
+pub const MADE_FROM_SQL: &str = "SELECT placed.job_id FROM torrent_cross_seeds placed \
+       JOIN torrents ON torrents.job_id = placed.job_id \
+      WHERE placed.source_job_id = {} AND placed.job_id > {} AND torrents.retiring IS NULL \
+      ORDER BY placed.job_id LIMIT {}";
+pub const COUNT_MADE_FROM_SQL: &str = "SELECT COUNT(*) AS made FROM torrent_cross_seeds placed \
+       JOIN torrents ON torrents.job_id = placed.job_id \
+      WHERE placed.source_job_id = {} AND torrents.retiring IS NULL";
+
+/// Which torrents were made from which. One being removed is neither.
+pub trait CrossSeedQueries {
+    /// The torrent each of `job_ids` was made from, for those whose source
+    /// is still here.
+    fn cross_seed_sources(&self, job_ids: &[JobId]) -> Result<HashMap<JobId, JobId>, StateError>;
+    /// At most `limit` of the torrents made from `source`, by job id, those
+    /// after `after`.
+    fn cross_seeds_of(
+        &self,
+        source: JobId,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<JobId>, StateError>;
+    fn count_cross_seeds_of(&self, source: JobId) -> Result<u64, StateError>;
+}
+
+impl<T: TorrentDatabase> CrossSeedQueries for T {
+    fn cross_seed_sources(&self, job_ids: &[JobId]) -> Result<HashMap<JobId, JobId>, StateError> {
+        let ids = job_ids
+            .iter()
+            .map(|job_id| stored(job_id.0).map(SqlArg::I64))
+            .collect::<Result<Vec<_>, _>>()?;
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let mut sources = HashMap::new();
+            for ids in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT placed.job_id, placed.source_job_id \
+                           FROM torrent_cross_seeds placed \
+                           JOIN torrents ON torrents.job_id = placed.source_job_id \
+                          WHERE placed.job_id IN ({}) AND torrents.retiring IS NULL",
+                        binds(ids.len())
+                    ),
+                    ids,
+                )
+                .await?;
+                for row in &rows {
+                    sources.insert(
+                        JobId(count(row, "job_id")?),
+                        JobId(count(row, "source_job_id")?),
+                    );
+                }
+            }
+            Ok(sources)
+        })
+    }
+
+    fn cross_seeds_of(
+        &self,
+        source: JobId,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<JobId>, StateError> {
+        let args = [
+            SqlArg::I64(stored(source.0)?),
+            SqlArg::I64(after.map_or(Ok(-1), |after| stored(after.0))?),
+            SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), MADE_FROM_SQL, &args)
+                .await?
+                .iter()
+                .map(|row| count(row, "job_id").map(JobId))
+                .collect()
+        })
+    }
+
+    fn count_cross_seeds_of(&self, source: JobId) -> Result<u64, StateError> {
+        let args = [SqlArg::I64(stored(source.0)?)];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(datastore.read_exec(), COUNT_MADE_FROM_SQL, &args)
+                .await?
+                .map_or(Ok(0), |row| count(&row, "made"))
+        })
+    }
+}
 
 // The torrents of a database, by job.
 pub struct StoredTorrents<'a, T>(pub &'a T);

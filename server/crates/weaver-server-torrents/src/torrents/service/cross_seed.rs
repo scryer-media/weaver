@@ -6,31 +6,47 @@
 // it is a torrent at all, so nothing of one that comes to nothing reaches a
 // tracker or a peer.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use weaver_server_cross_seed::lookup::find;
 use weaver_server_cross_seed::matcher::{self, Decision, Mode, Pairing};
-use weaver_server_cross_seed::prover::{self, Proof, SearcheeState};
+use weaver_server_cross_seed::prover::{self, SearcheeState};
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_settings::categories::model::completion_parent;
 use weaver_server_torrent_store::torrents::cross_place::{
     self, Links, OnMount, Placement, ToPlace, tracker_dir,
 };
-use weaver_server_torrent_store::torrents::cross_seed::{StoredTorrents, ToProve};
+use weaver_server_torrent_store::torrents::cross_seed::{
+    CrossSeedQueries, StoredTorrents, ToProve,
+};
 use weaver_server_torrent_store::torrents::files::Files;
+use weaver_server_torrent_store::torrents::snatches::CrossSeedSnatches;
 use weaver_torrent::ResumePeers;
 use weaver_torrent::core::hash_id::InfoHashes;
 
 use super::TorrentService;
 use super::intake::{AddError, AddRequest, AddSource, Parsed, parse_off};
+use super::listing::Shown;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
+use super::views::TorrentView;
+use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::class::CrossSeedAsker;
+use crate::persistence::Database;
+use crate::settings::model::CrossSeedMatch;
 use crate::torrents::model::{Adopted, CrossSeed, LinkKind};
 use crate::torrents::{TorrentRecord, TorrentSource};
+
+pub use weaver_server_cross_seed::matcher::Refusal as MatchRefusal;
+pub use weaver_server_cross_seed::prover::{Proof, ReadCause, Refusal as ProofRefusal};
+pub use weaver_server_torrent_store::torrents::cross_place::Refusal as PlaceRefusal;
+pub use weaver_server_torrent_store::torrents::snatches::{
+    ListedSnatch, SnatchDecision, SnatchPlace, SnatchState,
+};
 
 /// A cross-seed added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +189,22 @@ impl TorrentService {
         self.cross_seed_for(metainfo, mode, CrossSeedAsker::OPERATOR, links)
             .await
             .1
+    }
+
+    /// [`Self::cross_seed_for`] with links made on the disk, matched as
+    /// `matched` says or else as the settings do.
+    pub async fn cross_seed_asked(
+        &self,
+        metainfo: Vec<u8>,
+        matched: Option<CrossSeedMatch>,
+        asker: CrossSeedAsker,
+    ) -> (Option<InfoHashes>, Result<CrossSeeded, CrossSeedRefusal>) {
+        let mode = match matched.unwrap_or_else(|| self.settings().torrent.cross_seed_match) {
+            CrossSeedMatch::Strict => Mode::Strict,
+            CrossSeedMatch::Flexible => Mode::Flexible,
+        };
+        self.cross_seed_for(metainfo, mode, asker, Arc::new(OnMount))
+            .await
     }
 
     /// [`Self::cross_seed_by`] as `asker` asks for it, with the torrent's
@@ -429,6 +461,80 @@ impl TorrentService {
             proof: proven.proof,
             link,
         })
+    }
+}
+
+/// What was made from what, read from the table.
+impl TorrentService {
+    async fn read_cross_seeds<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&Database) -> Result<T, StateError> + Send + 'static,
+    ) -> Result<T, StateError> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner
+            .cross_seed_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.db(read).await
+    }
+
+    /// The torrent each of `job_ids` was made from, for those whose source
+    /// is still here.
+    pub async fn cross_seed_sources(
+        &self,
+        job_ids: &[JobId],
+    ) -> Result<HashMap<JobId, JobId>, StateError> {
+        let job_ids = job_ids.to_vec();
+        self.read_cross_seeds(move |db| db.cross_seed_sources(&job_ids))
+            .await
+    }
+
+    /// The ids of at most `limit` of the torrents made from `source`, by
+    /// job id, those after `after`.
+    pub async fn cross_seeds_of(
+        &self,
+        source: JobId,
+        after: Option<JobId>,
+        limit: usize,
+    ) -> Result<Vec<JobId>, StateError> {
+        self.read_cross_seeds(move |db| db.cross_seeds_of(source, after, limit))
+            .await
+    }
+
+    /// The torrents `job_ids` name, in that order, without those gone since:
+    /// each with what `shown` asks for and whether it is one file with no
+    /// folder.
+    pub async fn views_of(&self, job_ids: Vec<JobId>, shown: Shown) -> Vec<(TorrentView, bool)> {
+        self.ensure(&job_ids).await;
+        self.listed_by(shown, false, true, self.now_ms(), |_, _| job_ids)
+            .await
+            .into_iter()
+            .map(|(view, _, totals)| (view, totals.is_some_and(|totals| totals.one_file)))
+            .collect()
+    }
+
+    /// How many torrents were made from `source`.
+    pub async fn count_cross_seeds_of(&self, source: JobId) -> Result<u64, StateError> {
+        self.read_cross_seeds(move |db| db.count_cross_seeds_of(source))
+            .await
+    }
+
+    /// At most `limit` of the items cross-seeds were asked for, after
+    /// `after`, the newest first.
+    pub async fn cross_seed_snatches(
+        &self,
+        after: Option<SnatchPlace>,
+        limit: usize,
+    ) -> Result<Vec<ListedSnatch>, StateError> {
+        self.read_cross_seeds(move |db| db.list_snatches(after, limit))
+            .await
+    }
+
+    /// How many reads of the cross-seed tables the four above made.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cross_seed_reads(&self) -> usize {
+        self.inner
+            .cross_seed_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

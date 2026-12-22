@@ -84,6 +84,7 @@ mod tick;
 pub mod trackers;
 pub mod updates;
 pub mod views;
+pub use crate::torrents::admission::Refusal as AddRefused;
 pub use batch::TorrentSetting;
 use checkpoints::Landing;
 pub use disk_room::disk_warning;
@@ -1052,6 +1053,8 @@ pub struct Inner {
     // How many times magnet links were loaded.
     #[cfg(any(test, feature = "test-support"))]
     magnet_loads: std::sync::atomic::AtomicUsize,
+    #[cfg(any(test, feature = "test-support"))]
+    cross_seed_reads: std::sync::atomic::AtomicUsize,
     // Held by a test that counts what its own calls build: the tick's loop
     // takes it for each tick, so none runs while it is held.
     #[cfg(any(test, feature = "test-support"))]
@@ -1187,6 +1190,8 @@ impl TorrentService {
                 views_built: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 magnet_loads: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(any(test, feature = "test-support"))]
+                cross_seed_reads: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 tick_hold: Arc::default(),
                 disk_waits: Mutex::default(),

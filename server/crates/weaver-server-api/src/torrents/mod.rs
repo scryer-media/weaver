@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+pub mod cross_seed;
 mod mutation;
 mod query;
 mod subscription;
@@ -20,6 +21,7 @@ use weaver_server_core::torrents::service::snapshot::TorrentRow;
 use weaver_server_core::torrents::service::{ListError, NotReady, TorrentService, TorrentSettings};
 
 use crate::auth::{graphql_error, invalid_input, not_found};
+use crate::observability::state_error;
 use types::TorrentGql;
 
 // The torrent client. It starts with the server; the settings turn it on
@@ -63,10 +65,10 @@ struct SharedRows {
     magnets: MagnetShare,
 }
 
-/// The magnet links and web seeds a list of torrents shares: each read in
-/// one load for every torrent of the list, and only when one of them asks
-/// for its `magnetLink` or its `webSeeds`. A torrent read alone has none,
-/// and loads its own.
+/// The magnet links, web seeds and cross-seed sources a list of torrents
+/// shares: each read in one load for every torrent of the list, and only
+/// when one of them asks for its `magnetLink`, its `webSeeds` or its
+/// `crossSeedOf`. A torrent read alone has none, and loads its own.
 #[derive(Clone, Default)]
 pub struct MagnetShare(Option<Arc<SharedMagnets>>);
 
@@ -74,6 +76,7 @@ struct SharedMagnets {
     ids: Vec<JobId>,
     links: tokio::sync::OnceCell<HashMap<JobId, String>>,
     web_seeds: tokio::sync::OnceCell<HashMap<JobId, Vec<String>>>,
+    sources: tokio::sync::OnceCell<HashMap<JobId, JobId>>,
 }
 
 impl std::fmt::Debug for MagnetShare {
@@ -89,11 +92,19 @@ impl MagnetShare {
             ids,
             links: tokio::sync::OnceCell::new(),
             web_seeds: tokio::sync::OnceCell::new(),
+            sources: tokio::sync::OnceCell::new(),
         })))
     }
 
-    /// `items`, each holding one share of the links of them all.
-    fn share(items: &mut [TorrentGql]) {
+    /// `items`, each holding one share of the links of them all, when
+    /// `field`, the selection of one of them, asks for what is shared.
+    fn share(items: &mut [TorrentGql], field: &Lookahead<'_>) {
+        if !["magnetLink", "webSeeds", "crossSeedOf"]
+            .iter()
+            .any(|name| field.field(name).exists())
+        {
+            return;
+        }
         let shared = Self::of(items.iter().map(|item| JobId(item.id)).collect());
         for item in items {
             item.magnets = shared.clone();
@@ -134,6 +145,26 @@ impl MagnetShare {
             None => service.web_seeds_of(&[job_id]).await.remove(&job_id),
         };
         found.ok_or_else(|| not_found(format!("torrent {id} left before its web seeds were read")))
+    }
+
+    /// The torrent the torrent `id` was made from, while that one is here:
+    /// from the share's one load when there is a share, else from a load of
+    /// its own.
+    pub(crate) async fn source(&self, ctx: &Context<'_>, id: u64) -> Result<Option<u64>> {
+        let service = service(ctx)?;
+        let job_id = JobId(id);
+        let source = match &self.0 {
+            Some(shared) => shared
+                .sources
+                .get_or_try_init(|| service.cross_seed_sources(&shared.ids))
+                .await
+                .map(|sources| sources.get(&job_id).copied()),
+            None => service
+                .cross_seed_sources(&[job_id])
+                .await
+                .map(|mut sources| sources.remove(&job_id)),
+        };
+        Ok(source.map_err(state_error)?.map(|source| source.0))
     }
 }
 
@@ -225,6 +256,7 @@ fn refuse_detail_only(field: &Lookahead<'_>, under: &str) -> Result<()> {
         &[
             ("files", field.field("files").exists()),
             ("peerConnections", field.field("peerConnections").exists()),
+            ("crossSeeds", field.field("crossSeeds").exists()),
             (
                 "unpacking.files",
                 field.field("unpacking").field("files").exists(),

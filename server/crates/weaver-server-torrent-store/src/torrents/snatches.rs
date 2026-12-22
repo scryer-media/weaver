@@ -208,6 +208,31 @@ fn attempts(row: &SqlRow) -> Result<u32, StateError> {
     u32::try_from(attempts).map_err(|_| corrupt("attempts", attempts))
 }
 
+/// The rows written at or before the first bind, the newest first; then the
+/// most to read and how many to pass over.
+pub const SNATCH_LIST_SQL: &str = "SELECT origin, origin_id, state, decision, info_hash_v1, \
+            info_hash_v2, at, attempts, next_attempt_at \
+      FROM cross_seed_snatches \
+     WHERE at <= {} \
+     ORDER BY at DESC, origin, origin_id, guid_hash LIMIT {} OFFSET {}";
+
+/// Where a page of the list ends: `passed` rows of those written at `at`
+/// were in it or before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnatchPlace {
+    pub at: i64,
+    pub passed: usize,
+}
+
+/// A row as the list shows it: whose item it is, but not which.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedSnatch {
+    /// None for a code this build does not know.
+    pub origin: Option<CrossSeedOrigin>,
+    pub origin_id: u32,
+    pub snatch: Snatch,
+}
+
 const AT_KEY: &str = "origin = {} AND origin_id = {} AND guid_hash = {}";
 const SNATCH_SQL: &str = "SELECT state, decision, info_hash_v1, info_hash_v2, at, \
             attempts, next_attempt_at \
@@ -308,6 +333,12 @@ pub trait CrossSeedSnatches {
         hashes: Option<InfoHashes>,
     ) -> Result<(), StateError>;
     fn snatch(&self, key: SnatchKey) -> Result<Option<Snatch>, StateError>;
+    /// At most `limit` rows after `after`, the newest first.
+    fn list_snatches(
+        &self,
+        after: Option<SnatchPlace>,
+        limit: usize,
+    ) -> Result<Vec<ListedSnatch>, StateError>;
     /// The .torrent kept for `key`; None once it is pruned, and for one the
     /// instance key does not open.
     fn snatch_metainfo(&self, key: SnatchKey) -> Result<Option<Vec<u8>>, StateError>;
@@ -465,6 +496,35 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                 .as_ref()
                 .map(snatch_from_row)
                 .transpose()
+        })
+    }
+
+    fn list_snatches(
+        &self,
+        after: Option<SnatchPlace>,
+        limit: usize,
+    ) -> Result<Vec<ListedSnatch>, StateError> {
+        let bound = |n: usize| SqlArg::I64(i64::try_from(n).unwrap_or(i64::MAX));
+        let args = [
+            SqlArg::I64(after.map_or(i64::MAX, |after| after.at)),
+            bound(limit),
+            bound(after.map_or(0, |after| after.passed)),
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(datastore.read_exec(), SNATCH_LIST_SQL, &args)
+                .await?
+                .iter()
+                .map(|row| {
+                    let origin_id = row.i64("origin_id")?;
+                    Ok(ListedSnatch {
+                        origin: CrossSeedOrigin::of_code(&row.text("origin")?),
+                        origin_id: u32::try_from(origin_id)
+                            .map_err(|_| corrupt("origin_id", origin_id))?,
+                        snatch: snatch_from_row(row)?,
+                    })
+                })
+                .collect()
         })
     }
 

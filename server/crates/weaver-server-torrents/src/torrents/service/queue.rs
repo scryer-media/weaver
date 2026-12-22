@@ -21,8 +21,6 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError, Weak};
-use weaver_server_cross_seed::matcher::Mode;
-use weaver_server_torrent_store::torrents::cross_place::OnMount;
 use weaver_server_torrent_store::torrents::snatches::SnatchDecision;
 
 // A snapshot of the download queue's end from the last pass, extended by
@@ -519,9 +517,7 @@ impl ClassIntake for TorrentClass {
         let service = self
             .service()
             .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
-        let (hashes, added) = service
-            .cross_seed_for(metainfo, Mode::default(), asker, Arc::new(OnMount))
-            .await;
+        let (hashes, added) = service.cross_seed_asked(metainfo, None, asker).await;
         let added = match added {
             Ok(added) => Ok(added.job_id),
             Err(refused) => Err(CrossSeedRefused {
