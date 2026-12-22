@@ -34,6 +34,7 @@ import { SecondaryButton, Select } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RoutingState } from "../../../components/RoutingState";
 import { Cell } from "../../../components/rows";
+import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
 import { WV } from "../../../data/palette";
 import { aroundSlot, countLabel } from "../../../i18n/labels";
@@ -59,7 +60,7 @@ interface MetadataEntry {
   value: string;
 }
 
-type RuleAction = "ACCEPT" | "REJECT";
+type RuleAction = "ACCEPT" | "REJECT" | "MATCH";
 
 interface RssRule {
   id: number;
@@ -193,10 +194,13 @@ const NEW_RULE: Omit<RuleForm, "feedId"> = {
 };
 
 /** Labels are translation keys, resolved when the panel renders. */
-const ACTIONS = [
-  { value: "ACCEPT", label: "next.rss.accept" },
-  { value: "REJECT", label: "next.rss.reject" },
-];
+const ACTION_LABELS: Record<RuleAction, string> = {
+  ACCEPT: "next.rss.accept",
+  REJECT: "next.rss.reject",
+  MATCH: "next.rss.match",
+};
+
+const ACTIONS: readonly RuleAction[] = ["ACCEPT", "REJECT", "MATCH"];
 
 const DECISIONS = new Set([
   "submitted",
@@ -336,6 +340,7 @@ function reportLine(t: Translate, report: SyncReport): ReactNode {
 
 export function RssPanel() {
   const t = useTranslate();
+  const torrents = useTorrentsShown();
   const [{ data, fetching }, reexecute] = useQuery<RssData>({
     query: RSS_SETTINGS_QUERY,
   });
@@ -702,9 +707,7 @@ export function RssPanel() {
                 }
                 data-testid={settingsIds.rssRuleAction(rule.action)}
               >
-                {rule.action === "REJECT"
-                  ? t("next.rss.reject")
-                  : t("next.rss.accept")}
+                {t(ACTION_LABELS[rule.action])}
               </span>
               {` · ${feed.name}`}
             </RecordStatus>
@@ -740,9 +743,7 @@ export function RssPanel() {
             }
             testId={settingsIds.rssRuleAction(rule.action)}
           >
-            {rule.action === "REJECT"
-              ? t("next.rss.reject")
-              : t("next.rss.accept")}
+            {t(ACTION_LABELS[rule.action])}
           </Cell>,
           <Cell key="order" mono className="text-wv-muted">
             {rule.sortOrder}
@@ -1117,10 +1118,11 @@ export function RssPanel() {
       control: {
         kind: "segmented",
         value: ruleForm.action,
-        options: ACTIONS.map((option) => ({
-          ...option,
-          label: t(option.label),
-        })),
+        // Match is of torrents alone; a rule that has it keeps it.
+        options: ACTIONS.filter(
+          (action) =>
+            action !== "MATCH" || torrents || ruleForm.action === "MATCH",
+        ).map((action) => ({ value: action, label: t(ACTION_LABELS[action]) })),
         onChange: (next) => patchRule({ action: next as RuleAction }),
       },
     },
