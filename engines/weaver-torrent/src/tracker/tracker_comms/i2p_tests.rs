@@ -32,7 +32,7 @@ use crate::i2p::fake::{FakeEndpoint, FakeI2p};
 use crate::network::{DestHash, I2pLeg};
 use crate::peer_book::{Endpoint, PEER_BOOK_LIMIT, PeerBook};
 use crate::peer_handle::PeerHandle;
-use crate::tracker::tracker_comms_http::I2pPeers;
+use crate::tracker::tracker_comms_http::{I2pPeers, TrackerRequestEvent};
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
 
 /// The id of the torrent whose tracker task the tests start: whom its
@@ -520,14 +520,11 @@ async fn an_i2p_tracker_on_a_route_with_no_i2p_says_so_and_sends_nothing() {
     token.cancel();
 }
 
-// While the session has no destination, nothing is sent to an I2P tracker,
-// and the announce fails as libtorrent 2.0.15 fails it: a failure counted,
-// tried again after the longer of 5 s and the backoff
-// (src/http_tracker_connection.cpp:175-179, src/announce_entry.cpp:
-// 238-254). The destination that comes later is told at that next try,
-// read afresh for it.
+// While the session has no destination, nothing is sent to an I2P tracker
+// and nothing is held against it: no failure, no retry time, no request
+// counted. Its `started` goes once there is a destination, with it.
 #[tokio::test]
-async fn an_i2p_tracker_without_our_destination_fails_and_is_tried_again() {
+async fn an_i2p_tracker_is_announced_to_once_we_have_a_destination() {
     let listener = listener().await;
     let route = Arc::new(I2pRoute::at(listener.local_addr().unwrap()));
     let net = FakeI2p::default();
@@ -549,18 +546,17 @@ async fn an_i2p_tracker_without_our_destination_fails_and_is_tried_again() {
     )
     .await;
     let mut table = status.subscribe();
-    let failed: TrackerAnnounce = table
-        .wait_for(|rows| rows.iter().any(|r| r.fails > 0))
+    let waiting: TrackerAnnounce = table
+        .wait_for(|rows| rows.iter().any(|r| r.last.is_some()))
         .await
         .unwrap()[0]
         .clone();
-    assert_eq!(failed.fails, 1);
-    assert!(failed.next_announce.is_some());
-    let error = failed.last.unwrap().result.unwrap_err();
+    assert_eq!((waiting.fails, waiting.next_announce), (0, None));
+    let error = waiting.last.unwrap().result.unwrap_err();
     assert_eq!(
         (error.kind, error.message.as_str()),
         (
-            AnnounceErrorKind::Failed,
+            AnnounceErrorKind::AwaitsDestination,
             "waiting for an I2P destination to announce"
         )
     );
@@ -577,25 +573,85 @@ async fn an_i2p_tracker_without_our_destination_fails_and_is_tried_again() {
     token.cancel();
 }
 
+// Until there is a destination, an I2P tracker stands for no tier: the next
+// tracker of its tier is asked.
+#[tokio::test]
+async fn the_next_tracker_of_the_tier_is_asked_while_we_have_no_destination() {
+    let listener = listener().await;
+    let clearnet: Url = format!("http://{}/announce", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let endpoint = FakeI2p::default().endpoint(7);
+    endpoint.close();
+    let i2p = transport(&endpoint);
+    let stats = manual();
+    let stopped = StoppedAnnounces::default();
+    let token = CancellationToken::new();
+    let (peers, _status) = start_tiers(
+        vec![vec![
+            "http://tracker.i2p/announce".parse().unwrap(),
+            clearnet,
+        ]],
+        crate::test_support::loopback(),
+        Some(&i2p),
+        Arc::new(Counting::default()),
+        &stats,
+        &stopped,
+        &token,
+    )
+    .await;
+    let (conn, q) = read_announce(&listener).await;
+    assert_eq!(query_param(&q, "event"), Some("started"));
+    assert!(query_param(&q, "ip").is_none(), "{q}");
+    respond(conn, compact(&[], 0)).await;
+    peers.stop().await;
+    token.cancel();
+}
+
 /// An I2P tracker that answers from a script, and the time of each
-/// announce it was asked: no socket, so the clock can be paused.
+/// announce it was asked: no socket, so the clock can be paused. One given
+/// a carrier answers only while that endpoint has a destination.
 struct Scripted {
     failures: Mutex<usize>,
-    asked: tokio::sync::watch::Sender<Vec<Instant>>,
+    asked: tokio::sync::watch::Sender<Vec<(Instant, bool)>>,
+    carrier: Option<Arc<FakeEndpoint>>,
+    uncarried: tokio::sync::watch::Sender<usize>,
 }
 
 impl Scripted {
     fn new(failures: usize) -> Arc<Self> {
+        Self::over(None, failures)
+    }
+
+    fn carried_by(endpoint: &Arc<FakeEndpoint>) -> Arc<Self> {
+        Self::over(Some(Arc::clone(endpoint)), 0)
+    }
+
+    fn over(carrier: Option<Arc<FakeEndpoint>>, failures: usize) -> Arc<Self> {
         Arc::new(Self {
             failures: Mutex::new(failures),
             asked: tokio::sync::watch::channel(Vec::new()).0,
+            carrier,
+            uncarried: tokio::sync::watch::channel(0).0,
         })
     }
 
     /// The times of the first `n` announces, once there are `n`.
     async fn asked(&self, n: usize) -> Vec<Instant> {
         let mut rx = self.asked.subscribe();
-        rx.wait_for(|asked| asked.len() >= n).await.unwrap()[..n].to_vec()
+        let asked = rx.wait_for(|asked| asked.len() >= n).await.unwrap();
+        asked[..n].iter().map(|&(at, _)| at).collect()
+    }
+
+    /// Whether each announce it was asked carried `started`.
+    fn started(&self) -> Vec<bool> {
+        self.asked.borrow().iter().map(|&(_, s)| s).collect()
+    }
+
+    /// Returns once `n` announces found no destination.
+    async fn uncarried(&self, n: usize) {
+        let mut rx = self.uncarried.subscribe();
+        rx.wait_for(|got| *got >= n).await.unwrap();
     }
 }
 
@@ -608,7 +664,16 @@ impl TrackerProtocol for Scripted {
         &'a self,
         ask: AnnounceAsk<'a>,
     ) -> futures::future::BoxFuture<'a, anyhow::Result<Announced>> {
-        self.asked.send_modify(|asked| asked.push(Instant::now()));
+        if self.carrier.as_ref().is_some_and(|c| c.hash().is_none()) {
+            self.uncarried.send_modify(|n| *n += 1);
+            return futures::future::ready(Err(super::Uncarried.into())).boxed();
+        }
+        let started = matches!(
+            ask.events.over(super::Leg::Unbound),
+            Some(Some(TrackerRequestEvent::Started))
+        );
+        self.asked
+            .send_modify(|asked| asked.push((Instant::now(), started)));
         let failing = {
             let mut failures = self.failures.lock();
             let failing = *failures > 0;
@@ -673,13 +738,60 @@ async fn new_destinations(endpoint: &FakeEndpoint, first: u64, n: u64) {
     }
 }
 
-// A new destination brings no announce forward: libtorrent 2.0.15
-// announces nothing when its SAM session opens (`session_impl::
-// on_i2p_open`, src/session_impl.cpp), and its trackers hear the new
-// destination at their next announce. A failing tracker waits out its
-// backoff (17 s after one failure), however often the destination changes.
+// The first announce goes as the destination comes, an hour on here, and
+// not at a timer's: the wait left no backoff. One `started`, and the next
+// announce at the tracker's interval, however often the destination changes.
 #[tokio::test(start_paused = true)]
-async fn a_new_destination_waits_out_a_failure_backoff() {
+async fn a_first_announce_goes_as_the_destination_comes() {
+    let endpoint = FakeI2p::default().endpoint(7);
+    endpoint.close();
+    let script = Scripted::carried_by(&endpoint);
+    let run = scripted(&script, &endpoint);
+    script.uncarried(1).await;
+    // The paused clock steps from timer to timer: a retry due within the
+    // hour is made.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    let opened = Instant::now();
+    endpoint.open(2);
+    assert_eq!(script.asked(1).await, [opened]);
+    new_destinations(&endpoint, 3, 3).await;
+    let asked = script.asked(2).await;
+    assert_eq!(asked[1] - opened, Duration::from_secs(1800));
+    assert_eq!(script.started(), [true, false]);
+    assert_eq!(*script.uncarried.borrow(), 1);
+    run.stop().await;
+}
+
+// A destination lost and back within the tracker's interval brings no
+// announce. One away as an announce comes due holds it, and it goes as the
+// destination returns, with no second `started`.
+#[tokio::test(start_paused = true)]
+async fn a_destination_away_as_an_announce_comes_due_holds_it_until_it_returns() {
+    let endpoint = FakeI2p::default().endpoint(7);
+    let script = Scripted::carried_by(&endpoint);
+    let run = scripted(&script, &endpoint);
+    let first = script.asked(1).await[0];
+    endpoint.close();
+    tokio::time::advance(Duration::from_secs(700)).await;
+    endpoint.open(2);
+    let second = script.asked(2).await[1];
+    assert_eq!(second - first, Duration::from_secs(1800));
+    endpoint.close();
+    script.uncarried(1).await;
+    assert_eq!(Instant::now() - second, Duration::from_secs(1800));
+    tokio::time::sleep(Duration::from_secs(50)).await;
+    let opened = Instant::now();
+    endpoint.open(3);
+    assert_eq!(script.asked(3).await[2], opened);
+    assert_eq!(script.started(), [true, false, false]);
+    run.stop().await;
+}
+
+// A tracker that failed waits out its backoff (17 s after one failure),
+// however often the destination changes: only the want of a destination is
+// ended by one coming.
+#[tokio::test(start_paused = true)]
+async fn a_new_destination_waits_out_a_trackers_own_failure() {
     let net = FakeI2p::default();
     let endpoint = net.endpoint(7);
     let script = Scripted::new(1);

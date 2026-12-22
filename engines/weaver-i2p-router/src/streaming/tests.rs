@@ -3109,6 +3109,45 @@ async fn a_second_address_shrinks_room_for_new_streams_and_closes_none() {
 }
 
 #[tokio::test]
+async fn paced_data_waits_for_a_session_being_opened_without_a_lookup() {
+    let via = [crate::tunnels::TunnelId::fixture(1)];
+    let grants = [(via[0], 8192)];
+    let leases = [weaver_i2p_proto::lease::Lease {
+        gateway: crate::RouterHash::new([3; 32]),
+        tunnel: 9,
+        expires: 600,
+    }];
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let peer = pair.a.flows.values().next().unwrap().peer;
+    left.write_all(&[1; MTU]).await.unwrap();
+    assert!(
+        pair.a
+            .output_on(
+                &pair.env,
+                |_| panic!(),
+                &via,
+                &grants,
+                1,
+                |_| Remote::Opening
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(pair.a.take_lookup().is_none());
+    // The session is open: the packet goes at once.
+    pair.a.leases_changed(peer);
+    let (_, token) = pair
+        .a
+        .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+        .await
+        .unwrap()
+        .unwrap();
+    token.unwrap().sent(pair.env.now());
+}
+
+#[tokio::test]
 async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
     use crate::events::{PathChange, SendLimit};
     let via = [crate::tunnels::TunnelId::fixture(1)];

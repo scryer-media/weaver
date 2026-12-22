@@ -48,6 +48,7 @@ use flow::{Kind, Prepared};
 pub(crate) use pacing::{LEASE_LEAD, Path};
 use pipe::{Mail, Ready};
 pub use pipe::{Opened, ReadMark};
+pub(crate) use scheduler::Remote;
 use window::{Receive, Reserve, SendWindow};
 
 const ACK_DELAY: Duration = Duration::from_millis(50);

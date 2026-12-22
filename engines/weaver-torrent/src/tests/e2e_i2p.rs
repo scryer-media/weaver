@@ -8,15 +8,20 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::e2e_tracker_announces::{read_announce_query, respond_bytes};
+use super::e2e_tracker_announces::{magnet_of, named, read_announce_query, respond, respond_bytes};
 use super::embedder_util::{MemoryStorageFactory, TestTorrent};
 use crate::core::net::{ClientShape, HttpClients, HttpTarget};
-use crate::i2p::fake::{FakeEndpoint, FakeI2p};
+use crate::i2p::dht::codec::{self, Answer, Ask, Body, Query, Tid};
+use crate::i2p::dht::id::CompactNode;
+use crate::i2p::dht::testing::{answer, enter, query, remote};
+use crate::i2p::dht::wire::Carry;
+use crate::i2p::fake::{FakeDht, FakeEndpoint, FakeI2p, SentDht};
 use crate::network::{
     BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, DestHash, I2pLeg,
     SocketFactory, StreamListener,
@@ -614,4 +619,144 @@ async fn each_torrent_opens_its_i2p_streams_under_a_caller_of_its_own() {
 
     leecher.stop().await;
     tracker_task.abort();
+}
+
+/// Whether `sent` is a get_peers for `info_hash`. An explore or a ping is
+/// answered as `from` answers it.
+fn asks_for(
+    far: &FakeDht,
+    from: &CompactNode,
+    sent: &SentDht,
+    info_hash: crate::core::hash_id::Id20,
+) -> bool {
+    match query(sent) {
+        Query::Ping => answer(far, from, sent, &Answer::Pong),
+        Query::FindNode { .. } => {
+            let none = Answer::Nodes {
+                token: None,
+                nodes: &[],
+            };
+            answer(far, from, sent, &none);
+        }
+        Query::GetPeers {
+            info_hash: asked, ..
+        } => return asked == info_hash,
+        Query::AnnouncePeer { .. } => {}
+    }
+    false
+}
+
+/// Whether our node sent `from` a get_peers for `info_hash` before it
+/// answered a ping `from` sends it now.
+async fn asked_by_now(
+    far: &mut FakeDht,
+    from: &CompactNode,
+    info_hash: crate::core::hash_id::Id20,
+) -> bool {
+    let ping = Tid([9; 8]);
+    let sent = codec::query(&ping, &from.id, &Ask::Ping);
+    far.deliver(from.hash, from.port.get(), Carry::Repliable, &sent);
+    let mut asked = false;
+    loop {
+        let sent = far.next().await;
+        let message = codec::decode(&sent.payload).unwrap();
+        if matches!(message.body, Body::Response(_)) {
+            assert_eq!(message.tid, ping.0);
+            return asked;
+        }
+        asked |= asks_for(far, from, &sent, info_hash);
+    }
+}
+
+// A magnet on I2P asks its tracker first: while the session has no
+// destination the tracker has not been asked, so the fetch goes on to no
+// other source, and the I2P DHT is not asked for its peers as the
+// destination comes. It is asked once the tracker answered with a failure.
+#[tokio::test]
+async fn a_magnet_on_i2p_asks_the_dht_nothing_before_its_tracker_was_asked() {
+    let endpoint = FakeI2p::default().endpoint(1);
+    let mut far = endpoint.dht();
+    endpoint.close();
+    let route = Arc::new(I2pRoute {
+        endpoint: Arc::clone(&endpoint),
+        connect_tcp: AtomicUsize::new(0),
+    });
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let clients = Arc::new(ToTracker::at(listener.local_addr().unwrap()));
+    let dir = TempDir::new().unwrap();
+    let session = session(&dir, &route, &clients).await;
+    let torrent = TestTorrent::new("e2e_i2p_magnet", 16 * 1024, 1024)
+        .await
+        .unwrap();
+    let info_hash = crate::core::torrent_metainfo::torrent_from_bytes(&torrent.torrent)
+        .unwrap()
+        .info_hashes
+        .v1
+        .unwrap();
+
+    let (fetch_tx, fetch_rx) = tokio::sync::oneshot::channel();
+    let fetch = tokio::spawn({
+        let session = Arc::clone(&session);
+        let magnet = magnet_of(&torrent.torrent).unwrap();
+        async move {
+            let options = AddTorrentOptions {
+                list_only: true,
+                tracker_tiers: Some(named(vec![vec![TRACKER]])),
+                metadata_fetch: Some(fetch_tx),
+                ..Default::default()
+            };
+            session
+                .add_torrent(AddTorrent::from_url(magnet), Some(options))
+                .await
+        }
+    });
+    let mut view = fetch_rx.await.unwrap();
+    let mut table = view.trackers.clone().unwrap().subscribe();
+    table
+        .wait_for(|rows| rows.iter().any(|r| r.last.is_some()))
+        .await
+        .unwrap();
+
+    // A lookup that found no node is made again 100 to 140 s later. The
+    // destination comes before that, and the clock then passes it with the
+    // tracker asked and yet to answer, within the bound of its GET.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(99)).await;
+    tokio::time::resume();
+    endpoint.open(2);
+    let (conn, _) = read_announce_query(&listener).await.unwrap();
+    // A lookup of another hash keeps our node running, with a node to ask.
+    let dht = Arc::clone(session.connector.i2p().unwrap().dht());
+    let mut other = dht.peers(crate::core::hash_id::Id20::new([0x5a; 20]), false, None);
+    let other =
+        tokio::spawn(async move { while futures::StreamExt::next(&mut other).await.is_some() {} });
+    let node = loop {
+        if let Some(node) = dht.running() {
+            break node;
+        }
+        tokio::task::yield_now().await;
+    };
+    let from = remote(1);
+    enter(&mut far, &from, node.port()).await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(42)).await;
+    tokio::time::resume();
+    assert!(!asked_by_now(&mut far, &from, info_hash).await);
+    assert_eq!(*view.phase.borrow(), crate::FetchPhase::Trackers);
+
+    respond(conn, "d14:failure reason7:refusede").await.unwrap();
+    view.phase
+        .wait_for(|phase| *phase == crate::FetchPhase::Discovery)
+        .await
+        .unwrap();
+    loop {
+        let sent = far.next().await;
+        if asks_for(&far, &from, &sent, info_hash) {
+            break;
+        }
+    }
+    fetch.abort();
+    other.abort();
+    session.stop().await;
 }
