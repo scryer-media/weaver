@@ -29,7 +29,6 @@ use weaver_torrent::torrent_from_bytes;
 
 use super::persistence::{stored, update_column_tx};
 use super::queries::{TorrentDatabase, corrupt, count, metainfo_among};
-use super::title_key::title_arg;
 
 // The files a lookup returns when its caller names no limit, and the most
 // it returns whatever the caller names.
@@ -545,9 +544,9 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
                         insert_tx(tx, &rows).await?;
                         let titles: Vec<_> = rows
                             .iter()
-                            .map(|(id, rows)| (*id, title_arg(&there[id], rows.only())))
+                            .map(|(id, rows)| (*id, there[id].as_str(), rows.only()))
                             .collect();
-                        update_column_tx(tx, "title_key", &titles).await?;
+                        super::title_key::write_tx(tx, &titles).await?;
                         if let Some(place) = place {
                             save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
                         }

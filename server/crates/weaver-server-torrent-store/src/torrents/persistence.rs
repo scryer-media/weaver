@@ -1801,6 +1801,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         let adopted = adopted_text(adopted)?;
         let key = self.borrow().encryption_key().cloned();
         let files = Arc::new(FileRows::of_stored(job_id, metainfo));
+        let [title, bare] = super::title_key::title_args(name, files.only());
         let head = vec![
             SqlArg::OptBytes(infohash_v1.map(|hash| hash.to_vec())),
             SqlArg::OptBytes(infohash_v2.map(|hash| hash.to_vec())),
@@ -1810,7 +1811,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::OptText(files_dir.map(str::to_owned)),
             SqlArg::Bool(true),
             SqlArg::OptText(adopted),
-            super::title_key::title_arg(name, files.only()),
+            title,
+            bare,
             SqlArg::I64(id),
         ];
         let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
@@ -1845,7 +1847,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                         .execute(
                             "UPDATE torrents SET infohash_v1 = {}, infohash_v2 = {}, name = {},
                                      private = {}, storage_dir = {}, files_dir = {}, held_set = {}, adopted = {},
-                                     title_key = {}
+                                     title_key = {}, title_key_bare = {}
                               WHERE job_id = {}",
                             &head,
                         )
@@ -2604,7 +2606,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     FileRows::of_stored(job_id, metainfo)
                 }),
         );
-        let title = super::title_key::title_arg(&torrent.name, files.only());
+        let name = torrent.name.clone();
         let base = torrent
             .files_dir
             .as_deref()
@@ -2645,7 +2647,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let attributes = attributes.clone();
                 let infohashes = infohashes.clone();
                 let torrent_args = torrent_args.clone();
-                let title = title.clone();
+                let name = name.clone();
                 let trackers = trackers.clone();
                 let adopted = adopted.clone();
                 let held = held.clone();
@@ -2672,7 +2674,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         &torrent_args,
                     )
                     .await?;
-                    update_column_tx(tx, "title_key", &[(id, title)]).await?;
+                    super::title_key::write_tx(tx, &[(id, &name, files.only())]).await?;
                     weaver_server_jobs::jobs::attribute_store::insert(tx, id, &attributes).await?;
                     if let Some(metainfo) = metainfo {
                         tx.execute(

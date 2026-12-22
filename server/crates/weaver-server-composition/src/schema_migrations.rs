@@ -2214,6 +2214,7 @@ mod tests {
                 "idx_torrents_private_added",
                 "idx_torrents_retiring",
                 "idx_torrents_title_key",
+                "idx_torrents_title_key_bare",
                 "idx_torrents_total_length"
             ]
         );
@@ -3624,7 +3625,7 @@ mod tests {
         use crate::torrents::file_index::{
             BACKFILL_PAGE_SQL, BY_LENGTH_SQL, BY_ROOT_SQL, OF_TOTAL_SQL,
         };
-        use crate::torrents::title_key::{BY_TITLE_AND_TOTAL_SQL, BY_TITLE_SQL};
+        use crate::torrents::title_key::by_title_sql;
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("files.db")).await;
         let catalog = embedded_catalog().unwrap();
@@ -3632,6 +3633,7 @@ mod tests {
         replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
             .await
             .unwrap();
+        let titled = |sized| by_title_sql(sized).replace("= {}", "= x'00'");
         for (query, index) in [
             (BY_LENGTH_SQL, Some("idx_torrent_file_lengths_length")),
             (
@@ -3640,14 +3642,10 @@ mod tests {
             ),
             (OF_TOTAL_SQL, Some("idx_torrents_total_length")),
             (BACKFILL_PAGE_SQL, None),
-            (
-                BY_TITLE_SQL.replacen("{}", "x'00'", 1).as_str(),
-                Some("idx_torrents_title_key"),
-            ),
-            (
-                BY_TITLE_AND_TOTAL_SQL.replacen("{}", "x'00'", 1).as_str(),
-                Some("idx_torrents_title_key"),
-            ),
+            (&titled(false), Some("idx_torrents_title_key (")),
+            (&titled(false), Some("idx_torrents_title_key_bare (")),
+            (&titled(true), Some("idx_torrents_title_key (")),
+            (&titled(true), Some("idx_torrents_title_key_bare (")),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;

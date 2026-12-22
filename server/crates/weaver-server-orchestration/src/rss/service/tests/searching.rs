@@ -40,7 +40,7 @@ use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
-use crate::torrents::title_key::title_arg;
+use crate::torrents::title_key::title_args;
 
 const SIZE: u64 = 100_000;
 const KEY: &str = "an1ndexerkey";
@@ -390,18 +390,20 @@ impl Searched {
     fn holds_of(&self, id: u64, name: &str, only: Option<&str>) {
         let mut hash = vec![0; 12];
         hash.extend(id.to_be_bytes());
+        let [whole, bare] = title_args(name, only);
         execute(
             &self.db,
             "INSERT INTO torrents \
                     (job_id, infohash_v1, name, source, added_at_ms, state, total_length, completed_at_ms, \
-                     title_key) \
-             VALUES ({}, {}, {}, 'metainfo', 1, 'seeding', {}, 1, {})",
+                     title_key, title_key_bare) \
+             VALUES ({}, {}, {}, 'metainfo', 1, 'seeding', {}, 1, {}, {})",
             vec![
                 SqlArg::I64(id as i64),
                 SqlArg::Bytes(hash),
                 SqlArg::Text(name.to_owned()),
                 SqlArg::I64(SIZE as i64),
-                title_arg(name, only),
+                whole,
+                bare,
             ],
         );
     }

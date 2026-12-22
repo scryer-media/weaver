@@ -38,18 +38,23 @@ fn titled(db: &Database, name: &str, size: Option<u64>) -> Vec<u64> {
     found.into_iter().map(|job_id| job_id.0).collect()
 }
 
-// Each torrent's key, in key order.
-fn keys(db: &Database) -> Vec<(i64, Option<Vec<u8>>)> {
+type Key = Option<Vec<u8>>;
+
+// Each torrent's two keys, in order of torrent.
+fn keys(db: &Database) -> Vec<(i64, Key, Key)> {
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
         SqlRuntime::fetch_all(
             datastore.read_exec(),
-            "SELECT job_id, title_key FROM torrents ORDER BY job_id",
+            "SELECT job_id, title_key, title_key_bare FROM torrents ORDER BY job_id",
             &[],
         )
         .await?
         .iter()
-        .map(|row| Ok((row.i64("job_id")?, row.opt_bytes("title_key")?)))
+        .map(|row| {
+            let [whole, bare] = ["title_key", "title_key_bare"].map(|key| row.opt_bytes(key));
+            Ok((row.i64("job_id")?, whole?, bare?))
+        })
         .collect::<Result<_, crate::StateError>>()
     })
     .unwrap()
@@ -76,7 +81,7 @@ async fn a_complete_torrent_is_found_by_the_letters_and_digits_of_its_name() {
         assert_eq!(titled(db, "The.Show.S01E02", None), [0; 0]);
         assert_eq!(titled(db, "The Show S01E02 720p WEB DL GRP", None), [3]);
         // A name with no letter or digit is like none, its own kind included.
-        assert_eq!(keys(db)[3], (4, None));
+        assert_eq!(keys(db)[3], (4, None, None));
         assert_eq!(titled(db, "...", None), [0; 0]);
 
         // With a size, those of about it; one of a total not known is of none.
@@ -130,26 +135,39 @@ async fn a_magnet_is_keyed_by_the_name_its_metainfo_gives() {
     .await;
 }
 
-// What the name of a torrent of one file ends in as the file's does is no part
-// of it. Any other name is whole, and an announced one may be either.
+// The name of a torrent of one file may be announced without what it ends in
+// as the file's does. Any other is only whole, and an announced one may end
+// in what a held one does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_name_ends_as_its_one_file_does_or_is_whole() {
+async fn a_name_is_found_with_and_without_its_one_files_ending() {
     on_each_engine("title_key_ending", |db| {
         add_of(db, 1, "Some.Tool.Live", &["a.iso", "b.iso"]);
         add_of(db, 2, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
         add_of(db, 3, "Some.Tool.Live", &["some-tool.iso"]);
         add_of(db, 4, "Some.Tool.Live.iso", &["a.iso", "b.iso"]);
         add_of(db, 5, "Some.Tool", &["a.iso", "b.iso"]);
+        add_of(db, 6, "Some.Tool.Live", &["Some.Tool.Live"]);
+        add_of(db, 7, "tool.7z", &["tool.7z"]);
+        add_of(db, 8, "tool-1.2.tar.xz", &["tool-1.2.tar.xz"]);
         complete(db);
-        assert_eq!(titled(db, "Some Tool Live", None), [1, 2, 3]);
-        assert_eq!(titled(db, "Some Tool", None), [5]);
+        assert_eq!(titled(db, "Some Tool Live", None), [1, 2, 3, 6]);
+        for name in ["Some Tool", "Some.Tool"] {
+            assert_eq!(titled(db, name, None), [5, 6], "{name}");
+        }
+        for name in ["tool", "tool.7z", "Tool.7Z.Torrent"] {
+            assert_eq!(titled(db, name, None), [7], "{name}");
+        }
+        for name in ["tool-1.2.tar", "tool-1.2.tar.xz"] {
+            assert_eq!(titled(db, name, None), [8], "{name}");
+        }
+        assert_eq!(titled(db, "tool-1.2", None), [0; 0]);
         // A name that ends as a file's may is looked up with it and without,
         // the torrents found in order, no more of them than asked for.
         for name in ["Some.Tool.Live.iso", "Some.Tool.Live.iso.torrent"] {
-            assert_eq!(titled(db, name, None), [1, 2, 3, 4], "{name}");
+            assert_eq!(titled(db, name, None), [1, 2, 3, 4, 6], "{name}");
         }
-        assert_eq!(titled(db, "Some.Tool.Live", None), [1, 2, 3, 5]);
-        assert_eq!(titled(db, "Some.Tool.Live", Some(700)), [2, 3]);
+        assert_eq!(titled(db, "Some.Tool.Live", None), [1, 2, 3, 5, 6]);
+        assert_eq!(titled(db, "Some.Tool.Live", Some(700)), [2, 3, 6]);
         assert_eq!(
             db.torrents_titled("Some.Tool.Live.iso", None, 3).unwrap(),
             [1, 2, 3].map(JobId)
@@ -160,7 +178,7 @@ async fn a_name_ends_as_its_one_file_does_or_is_whole() {
 
 // A magnet turned out to be of one file is keyed as any torrent of one is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_magnet_of_one_file_is_keyed_without_its_ending() {
+async fn a_magnet_of_one_file_is_keyed_with_and_without_its_ending() {
     on_each_engine("title_key_magnet_file", |db| {
         add(db, 1, "what the link says");
         complete(db);
@@ -183,13 +201,15 @@ async fn a_magnet_of_one_file_is_keyed_without_its_ending() {
             named.unwrap(),
             crate::torrents::file_paths::PathsWritten::Written
         );
-        assert_eq!(titled(db, "Some Tool Live", None), [1]);
+        for name in ["Some Tool Live", "Some Tool Live iso"] {
+            assert_eq!(titled(db, name, None), [1], "{name}");
+        }
     })
     .await;
 }
 
 // As a database upgraded to the column has them: the pass that indexes the
-// files of torrents stored before gives each the key an add does.
+// files of torrents stored before gives each the keys an add does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pass_over_stored_files_keys_the_names() {
     on_each_engine("title_key_backfill", |db| {
@@ -197,12 +217,14 @@ async fn the_pass_over_stored_files_keys_the_names() {
         add_of(db, 2, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
         add_of(db, 3, "...", &["a.iso"]);
         let added = keys(db);
-        assert_eq!(added.iter().filter(|(_, key)| key.is_none()).count(), 1);
+        assert_eq!(added[2], (3, None, None));
         assert_ne!(added[0].1, None);
-        assert_eq!(added[0].1, added[1].1);
+        assert_eq!(added[0].1, added[1].2);
+        assert_ne!(added[0].1, added[1].1);
+        assert_eq!(added[0].2, None);
         execute(
             db,
-            "UPDATE torrents SET title_key = NULL, total_length = NULL",
+            "UPDATE torrents SET title_key = NULL, title_key_bare = NULL, total_length = NULL",
             vec![],
         );
         let mut pass = db.file_index_backfill().unwrap().unwrap();

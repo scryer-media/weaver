@@ -28,34 +28,46 @@ fn bounded(name: &str) -> &str {
 /// All of `name` but what makes it the name of a torrent file.
 pub fn whole(name: &str) -> &str {
     let name = name.trim_end();
-    name.strip_suffix(".torrent").unwrap_or(name)
+    match name.rsplit_once('.') {
+        Some((of, last)) if last.eq_ignore_ascii_case("torrent") => of,
+        Some(_) | None => name,
+    }
 }
 
-// `name` in two, when it ends as a file's may: in a dot, then three or four
-// letters, or those and one digit. A word of a name may look like that too:
-// what tells is the name of the file.
-fn parted(name: &str) -> Option<(&str, &str)> {
+// The most letters and digits a file's name ends in.
+const MAX_ENDING: usize = 8;
+
+// `name` in two at its last dot, when what follows may be what a file's name
+// ends in: a few letters and digits.
+fn ended(name: &str) -> Option<(&str, &str)> {
     name.rsplit_once('.').filter(|(_, last)| {
-        (3..=4).contains(&last.len())
+        (1..=MAX_ENDING).contains(&last.len())
             && last.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            && last.bytes().filter(u8::is_ascii_digit).count() <= 1
     })
 }
 
-/// `name` as if it were a file's, without what it ends in.
+/// `name` as if it were a file's, without what it ends in: a dot, then three
+/// or four letters, or those and one digit. A word of a name may look like
+/// that too, and no file is there to tell.
 pub fn stem(name: &str) -> &str {
     let name = whole(name);
-    parted(name).map_or(name, |(stem, _)| stem)
+    match ended(name) {
+        Some((stem, last))
+            if (3..=4).contains(&last.len())
+                && last.bytes().filter(u8::is_ascii_digit).count() <= 1 =>
+        {
+            stem
+        }
+        Some(_) | None => name,
+    }
 }
 
-/// What a torrent held is called: `name`, and without its ending when that is
-/// the ending of `only`, the name of the one file it is of.
-pub fn held_name<'a>(name: &'a str, only: Option<&str>) -> &'a str {
-    let name = whole(name);
-    match (parted(name), only.and_then(parted)) {
-        (Some((stem, last)), Some((_, of_file))) if last.eq_ignore_ascii_case(of_file) => stem,
-        _ => name,
-    }
+/// `name`, that of a torrent of the one file `only`, without what it ends in
+/// as the file's does; None when it ends otherwise.
+pub fn bare<'a>(name: &'a str, only: &str) -> Option<&'a str> {
+    let (stem, last) = ended(whole(name))?;
+    let (_, of_file) = ended(only)?;
+    last.eq_ignore_ascii_case(of_file).then_some(stem)
 }
 
 // `ch` in lower case, a Latin letter without its accent.
@@ -134,38 +146,47 @@ mod tests {
         }
     }
 
-    // Only the one file of a torrent says that what its name ends in is no
-    // part of it.
+    // What its one file's name ends in too is what a torrent's ends in,
+    // whatever it looks like.
     #[test]
-    fn a_held_name_loses_an_ending_only_to_its_one_file() {
+    fn a_held_name_ends_as_its_one_file_does() {
         for (name, only, held) in [
-            ("Some.Tool.Live", None, "Some.Tool.Live"),
-            ("Some.Tool.Live", Some("some-tool.iso"), "Some.Tool.Live"),
-            ("Some.Tool.Live", Some("tool"), "Some.Tool.Live"),
-            ("Some.Tool.Live.iso", None, "Some.Tool.Live.iso"),
+            ("Some.Tool.Live", "Some.Tool.Live", Some("Some.Tool")),
+            ("Some.Tool.Live", "some-tool.iso", None),
+            ("Some.Tool.Live", "tool", None),
+            ("Some.Tool.Live.ISO", "tool.iso", Some("Some.Tool.Live")),
             (
-                "Some.Tool.Live.iso",
-                Some("Some.Tool.Live.iso"),
-                "Some.Tool.Live",
+                "Some.Tool.Live.iso.Torrent",
+                "tool.iso",
+                Some("Some.Tool.Live"),
             ),
-            ("Some.Tool.Live.ISO", Some("tool.iso"), "Some.Tool.Live"),
-            (
-                "Some.Tool.Live.iso.torrent",
-                Some("tool.iso"),
-                "Some.Tool.Live",
-            ),
-            ("Some.Tool.torrent", Some("tool.iso"), "Some.Tool"),
-            ("tool-1.2.64", Some("tool-1.2.64"), "tool-1.2.64"),
+            ("Some.Tool.torrent", "tool.iso", None),
+            ("tool.7z", "tool.7z", Some("tool")),
+            ("tool.c", "tool.c", Some("tool")),
+            ("tool-1.2.tar.xz", "tool-1.2.tar.xz", Some("tool-1.2.tar")),
+            ("tool.flatpak1", "tool.flatpak1", Some("tool")),
+            ("tool.flatpak12", "tool.flatpak12", None),
+            ("tool.a-b", "tool.a-b", None),
+            ("tool.", "tool.", None),
         ] {
-            assert_eq!(held_name(name, only), held, "{name} of {only:?}");
+            assert_eq!(bare(name, only), held, "{name} of {only}");
+        }
+        for name in ["a.torrent", "a.TORRENT", "a.Torrent "] {
+            assert_eq!(whole(name), "a");
         }
     }
 
     // However it is announced, one of the names asked for is that held.
     #[test]
     fn a_name_is_asked_for_with_and_without_an_ending() {
-        let of_file = |name| title_key(held_name(name, Some(name)));
-        let of_folder = |name| title_key(held_name(name, None));
+        let of_file = |name| [title_key(whole(name)), bare(name, name).and_then(title_key)];
+        let of_folder = |name| [title_key(whole(name)), None];
+        let finds = |announced, held: [Option<String>; 2]| {
+            let asked = asked(announced);
+            held.iter()
+                .flatten()
+                .any(|key| asked.contains(&Some(key.clone())))
+        };
         for announced in [
             "Some.Tool.Live",
             "Some Tool Live",
@@ -173,15 +194,22 @@ mod tests {
             "Some.Tool.Live.iso",
             "Some.Tool.Live.iso.torrent",
         ] {
-            let asked = asked(announced);
-            assert!(asked.contains(&of_folder("Some.Tool.Live")), "{announced}");
+            assert!(finds(announced, of_folder("Some.Tool.Live")), "{announced}");
+            assert!(finds(announced, of_file("Some.Tool.Live")), "{announced}");
             assert!(
-                asked.contains(&of_file("Some.Tool.Live.iso")),
+                finds(announced, of_file("Some.Tool.Live.iso")),
                 "{announced}"
             );
         }
-        assert!(asked("Some.Tool.Live").contains(&of_file("Some.Tool.Live")));
-        assert!(!asked("Some.Tool").contains(&of_folder("Some.Tool.Live")));
+        assert!(finds("Some.Tool", of_file("Some.Tool.Live")));
+        assert!(!finds("Some.Tool", of_folder("Some.Tool.Live")));
+        for (announced, held) in [
+            ("tool", "tool.7z"),
+            ("tool.7z", "tool.7z"),
+            ("tool-1.2.tar", "tool-1.2.tar.xz"),
+        ] {
+            assert!(finds(announced, of_file(held)), "{announced} of {held}");
+        }
     }
 
     // Whatever the letters and digits mean: no part of a name is left out or
