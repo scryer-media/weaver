@@ -14,6 +14,7 @@ import {
   snatchDecisionKey,
   type CrossSeedOrigin,
   type CrossSeedRefusal,
+  type CrossSeedRefusalCode,
   type CrossSeedRefusalReason,
   type SnatchDecision,
 } from "../src/lib/cross-seeds.ts";
@@ -117,6 +118,14 @@ test("every origin, decision and reason the server names has a text", () => {
       refusal({ reason: reason as CrossSeedRefusalReason }),
     );
     assert.ok(!text.includes("next.") && !text.includes("undefined"), reason);
+  }
+  for (const code of served("CrossSeedRefusalCode")) {
+    const text = crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ code: code as CrossSeedRefusalCode }),
+    );
+    assert.ok(!text.includes("next.") && !text.includes("undefined"), code);
   }
 });
 

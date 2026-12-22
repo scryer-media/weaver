@@ -3153,6 +3153,13 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.waits": "{{size}} rimanenti, riprendilo per scaricare",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker aggiunto a #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} tracker aggiunti a #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Tracker di un’altra rete esclusi da #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen":
+    "Non tutti i torrent sono stati ancora esaminati",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "I file sono ancora in fase di indicizzazione",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Impossibile leggere un torrent",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Contiene un tipo di file rifiutato",
   "next.crossSeed.reason.UNNAMED": "Non ha un nome",
   "next.crossSeed.reason.BEING_REMOVED": "Rimozione ancora in corso",
@@ -3179,6 +3186,8 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.reason.READ_FAILED": "Impossibile leggere il file di origine",
   "next.crossSeed.reason.DESTINATION_EXISTS":
     "La cartella di destinazione esiste",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Impossibile leggere di chi è la cartella di destinazione",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Impossibile creare la cartella",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "Il disco non può collegare file",

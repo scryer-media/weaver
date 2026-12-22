@@ -3129,6 +3129,11 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.waits": "Преостало {{size}}, наставите за преузимање",
   "next.crossSeed.trackersAdded.one": "{{count}} трекер додат у #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} трекера додато у #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Трекери друге мреже изостављени за #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Још нису прегледани сви торенти",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Датотеке се још индексирају",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Није могуће прочитати торент",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Садржи одбијену врсту датотеке",
   "next.crossSeed.reason.UNNAMED": "Нема име",
   "next.crossSeed.reason.BEING_REMOVED": "Још се уклања",
@@ -3155,6 +3160,8 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver се заустављао",
   "next.crossSeed.reason.READ_FAILED": "Није могуће прочитати изворну датотеку",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Одредишна фасцикла већ постоји",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Није могуће прочитати чија је одредишна фасцикла",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Није могуће направити фасциклу",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "Диск не може да повезује датотеке",

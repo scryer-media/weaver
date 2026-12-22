@@ -3243,6 +3243,11 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.waits": "Pozostało {{size}}, wznów, aby pobrać",
   "next.crossSeed.trackersAdded.one": "Dodano {{count}} tracker do #{{id}}",
   "next.crossSeed.trackersAdded.other": "Dodano {{count}} trackerów do #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Pominięte trackery innej sieci dla #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Nie sprawdzono jeszcze wszystkich torrentów",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Pliki są jeszcze indeksowane",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Nie można odczytać torrenta",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Zawiera odrzucany typ pliku",
   "next.crossSeed.reason.UNNAMED": "Nie ma nazwy",
   "next.crossSeed.reason.BEING_REMOVED": "Nadal jest usuwany",
@@ -3270,6 +3275,8 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver był zatrzymywany",
   "next.crossSeed.reason.READ_FAILED": "Nie można odczytać pliku źródłowego",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Folder docelowy już istnieje",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Nie można odczytać, czyj jest folder docelowy",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Nie można utworzyć folderu",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "Dysk nie obsługuje dowiązań plików",

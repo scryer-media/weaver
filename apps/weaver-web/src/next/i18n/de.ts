@@ -3181,6 +3181,12 @@ export const nextDe: LocaleDictionary = {
     "{{count}} Tracker zu #{{id}} hinzugefügt",
   "next.crossSeed.trackersAdded.other":
     "{{count}} Tracker zu #{{id}} hinzugefügt",
+  "next.crossSeed.trackersLeftOut":
+    "Tracker eines anderen Netzes bei #{{id}} ausgelassen: {{count}}",
+  "next.crossSeed.notAllSeen": "Noch nicht alle Torrents geprüft",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Dateien werden noch indiziert",
+  "next.crossSeed.reason.TORRENT_UNREAD":
+    "Ein Torrent konnte nicht gelesen werden",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Enthält einen abgelehnten Dateityp",
   "next.crossSeed.reason.UNNAMED": "Er hat keinen Namen",
   "next.crossSeed.reason.BEING_REMOVED": "Wird noch entfernt",
@@ -3207,6 +3213,8 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver wurde beendet",
   "next.crossSeed.reason.READ_FAILED": "Quelldatei konnte nicht gelesen werden",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Zielordner existiert bereits",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Wem der Zielordner gehört, ist nicht lesbar",
   "next.crossSeed.reason.FOLDER_NOT_MADE":
     "Ordner konnte nicht angelegt werden",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":

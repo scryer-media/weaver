@@ -3038,6 +3038,11 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.waits": "{{size}} 남음, 재개하면 다운로드",
   "next.crossSeed.trackersAdded.one": "#{{id}}에 트래커 {{count}}개 추가됨",
   "next.crossSeed.trackersAdded.other": "#{{id}}에 트래커 {{count}}개 추가됨",
+  "next.crossSeed.trackersLeftOut":
+    "#{{id}}에서 제외된 다른 네트워크의 트래커: {{count}}",
+  "next.crossSeed.notAllSeen": "아직 모든 토렌트를 확인하지 않음",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "파일 색인을 만드는 중",
+  "next.crossSeed.reason.TORRENT_UNREAD": "읽을 수 없는 토렌트가 있음",
   "next.crossSeed.reason.EXECUTABLE_FILE": "거부된 파일 형식 포함",
   "next.crossSeed.reason.UNNAMED": "이름이 없음",
   "next.crossSeed.reason.BEING_REMOVED": "아직 제거 중",
@@ -3061,6 +3066,8 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver가 종료 중이었음",
   "next.crossSeed.reason.READ_FAILED": "원본 파일을 읽을 수 없음",
   "next.crossSeed.reason.DESTINATION_EXISTS": "대상 폴더가 이미 있음",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "대상 폴더의 소유 토렌트를 읽을 수 없음",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "폴더를 만들 수 없음",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "디스크가 파일 링크를 지원하지 않음",

@@ -3044,6 +3044,11 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.waits": "{{size}} left, resume it to download",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker added to #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} trackers added to #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackers of another network left out of #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Not all torrents were looked at yet",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Files are still being indexed",
+  "next.crossSeed.reason.TORRENT_UNREAD": "A torrent could not be read",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Holds a refused file type",
   "next.crossSeed.reason.UNNAMED": "It has no name",
   "next.crossSeed.reason.BEING_REMOVED": "Still being removed",
@@ -3068,6 +3073,8 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver was stopping",
   "next.crossSeed.reason.READ_FAILED": "Source file could not be read",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Destination folder exists",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Owner of the destination folder could not be read",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Folder could not be made",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "The disk cannot link files",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Source file changed",

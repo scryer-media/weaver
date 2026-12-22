@@ -2906,6 +2906,11 @@ export const nextZhTw: LocaleDictionary = {
   "next.crossSeed.trackersAdded.one": "已向 #{{id}} 新增 {{count}} 個 Tracker",
   "next.crossSeed.trackersAdded.other":
     "已向 #{{id}} 新增 {{count}} 個 Tracker",
+  "next.crossSeed.trackersLeftOut":
+    "未新增到 #{{id}} 的其他網路 Tracker：{{count}}",
+  "next.crossSeed.notAllSeen": "尚未檢查所有種子",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "檔案仍在建立索引",
+  "next.crossSeed.reason.TORRENT_UNREAD": "有種子無法讀取",
   "next.crossSeed.reason.EXECUTABLE_FILE": "包含被拒絕的檔案類型",
   "next.crossSeed.reason.UNNAMED": "沒有名稱",
   "next.crossSeed.reason.BEING_REMOVED": "仍在移除中",
@@ -2929,6 +2934,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver 正在停止",
   "next.crossSeed.reason.READ_FAILED": "無法讀取來源檔案",
   "next.crossSeed.reason.DESTINATION_EXISTS": "目標資料夾已存在",
+  "next.crossSeed.reason.DESTINATION_UNREAD": "無法讀取目標資料夾的所屬種子",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "無法建立資料夾",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "磁碟不支援連結檔案",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "來源檔案已變更",

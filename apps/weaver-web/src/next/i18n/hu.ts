@@ -3130,6 +3130,11 @@ export const nextHu: LocaleDictionary = {
     "{{count}} tracker hozzáadva ehhez: #{{id}}",
   "next.crossSeed.trackersAdded.other":
     "{{count}} tracker hozzáadva ehhez: #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Más hálózat trackerei kihagyva (#{{id}}): {{count}}",
+  "next.crossSeed.notAllSeen": "Még nem minden torrent lett átnézve",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "A fájlok indexelése még tart",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Egy torrent nem olvasható",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Elutasított fájltípust tartalmaz",
   "next.crossSeed.reason.UNNAMED": "Nincs neve",
   "next.crossSeed.reason.BEING_REMOVED": "Eltávolítása még tart",
@@ -3155,6 +3160,8 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "A Weaver leállóban volt",
   "next.crossSeed.reason.READ_FAILED": "A forrásfájl nem olvasható",
   "next.crossSeed.reason.DESTINATION_EXISTS": "A célmappa már létezik",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "A célmappa tulajdonosa nem olvasható",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "A mappa nem hozható létre",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "A lemez nem tud fájlokat összekapcsolni",

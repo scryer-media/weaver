@@ -3124,6 +3124,11 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.waits": "Zbývá {{size}}, stáhne se po obnovení",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker přidán k #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} trackerů přidáno k #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackery jiné sítě vynechané u #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Zatím neprohlédnuty všechny torrenty",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Soubory se ještě indexují",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Některý torrent nelze přečíst",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Obsahuje odmítaný typ souboru",
   "next.crossSeed.reason.UNNAMED": "Nemá název",
   "next.crossSeed.reason.BEING_REMOVED": "Stále se odebírá",
@@ -3150,6 +3155,8 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver se ukončoval",
   "next.crossSeed.reason.READ_FAILED": "Zdrojový soubor nelze přečíst",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Cílová složka už existuje",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Nelze zjistit, čí je cílová složka",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Složku nelze vytvořit",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Disk neumí propojit soubory",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Zdrojový soubor se změnil",

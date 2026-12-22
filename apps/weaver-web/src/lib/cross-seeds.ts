@@ -235,6 +235,7 @@ export type CrossSeedRefusalCode =
   | "INVALID"
   | "NOT_ADMITTED"
   | "NOTHING_ALIKE"
+  | "NOT_ALL_SEEN"
   | "NO_MATCH"
   | "NOT_PROVEN"
   | "NOT_PLACED";
@@ -245,6 +246,7 @@ const CODE_LABELS: Record<CrossSeedRefusalCode, string> = {
   INVALID: "next.crossSeed.decision.NOT_A_TORRENT",
   NOT_ADMITTED: "next.crossSeed.decision.NOT_ADMITTED",
   NOTHING_ALIKE: "next.crossSeed.decision.NOTHING_ALIKE",
+  NOT_ALL_SEEN: "next.crossSeed.notAllSeen",
   NO_MATCH: "next.crossSeed.decision.NO_MATCH",
   NOT_PROVEN: "next.crossSeed.decision.NOT_PROVEN",
   NOT_PLACED: "next.crossSeed.decision.NOT_PLACED",
@@ -256,6 +258,8 @@ const REASON_LABELS = {
   TORRENTS_OFF: null,
   NOT_A_TORRENT: null,
   NO_FILE_ALIKE: null,
+  FILES_BEING_INDEXED: "next.crossSeed.reason.FILES_BEING_INDEXED",
+  TORRENT_UNREAD: "next.crossSeed.reason.TORRENT_UNREAD",
   EXECUTABLE_FILE: "next.crossSeed.reason.EXECUTABLE_FILE",
   UNNAMED: "next.crossSeed.reason.UNNAMED",
   BEING_REMOVED: "next.crossSeed.reason.BEING_REMOVED",
@@ -280,6 +284,7 @@ const REASON_LABELS = {
   READ_STOPPED: "next.crossSeed.reason.READ_STOPPED",
   READ_FAILED: "next.crossSeed.reason.READ_FAILED",
   DESTINATION_EXISTS: "next.crossSeed.reason.DESTINATION_EXISTS",
+  DESTINATION_UNREAD: "next.crossSeed.reason.DESTINATION_UNREAD",
   FOLDER_NOT_MADE: "next.crossSeed.reason.FOLDER_NOT_MADE",
   LINKS_NOT_SUPPORTED: "next.crossSeed.reason.LINKS_NOT_SUPPORTED",
   SOURCE_FILE_CHANGED: "next.crossSeed.reason.SOURCE_FILE_CHANGED",
@@ -348,9 +353,10 @@ export function crossSeedAddedText(
     : `${text} · ${t(start, { size: formatSize(added.bytesLeft) })}`;
 }
 
-/** What `submitCrossSeed` answers: one of the three is set. */
+/** What `submitCrossSeed` answers: one of the four is set. */
 export interface CrossSeedAnswer {
   added: CrossSeedAdded | null;
   trackersAdded: { id: number; count: number } | null;
+  trackersLeftOut: { id: number; leftOut: number } | null;
   refusal: CrossSeedRefusal | null;
 }

@@ -3092,6 +3092,11 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.trackersAdded.one": "#{{id}} için {{count}} izleyici eklendi",
   "next.crossSeed.trackersAdded.other":
     "#{{id}} için {{count}} izleyici eklendi",
+  "next.crossSeed.trackersLeftOut":
+    "#{{id}} için dışarıda bırakılan başka ağ izleyicileri: {{count}}",
+  "next.crossSeed.notAllSeen": "Henüz tüm torrentlere bakılmadı",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Dosyalar hâlâ dizine ekleniyor",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Bir torrent okunamadı",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Reddedilen bir dosya türü içeriyor",
   "next.crossSeed.reason.UNNAMED": "Adı yok",
   "next.crossSeed.reason.BEING_REMOVED": "Hâlâ kaldırılıyor",
@@ -3117,6 +3122,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver durduruluyordu",
   "next.crossSeed.reason.READ_FAILED": "Kaynak dosya okunamadı",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Hedef klasör zaten var",
+  "next.crossSeed.reason.DESTINATION_UNREAD": "Hedef klasörün sahibi okunamadı",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Klasör oluşturulamadı",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Disk dosyaları bağlayamıyor",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Kaynak dosya değişti",

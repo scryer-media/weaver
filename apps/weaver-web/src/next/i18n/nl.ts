@@ -3144,6 +3144,12 @@ export const nextNl: LocaleDictionary = {
     "{{count}} tracker toegevoegd aan #{{id}}",
   "next.crossSeed.trackersAdded.other":
     "{{count}} trackers toegevoegd aan #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackers van een ander netwerk weggelaten bij #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Nog niet alle torrents bekeken",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "Bestanden worden nog geïndexeerd",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Een torrent kon niet worden gelezen",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Bevat een geweigerd bestandstype",
   "next.crossSeed.reason.UNNAMED": "Heeft geen naam",
   "next.crossSeed.reason.BEING_REMOVED": "Wordt nog verwijderd",
@@ -3169,6 +3175,8 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver was aan het stoppen",
   "next.crossSeed.reason.READ_FAILED": "Bronbestand kon niet worden gelezen",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Doelmap bestaat al",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Eigenaar van de doelmap kon niet worden gelezen",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Map kon niet worden gemaakt",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "De schijf kan geen bestanden koppelen",

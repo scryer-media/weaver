@@ -3199,6 +3199,12 @@ export const nextEl: LocaleDictionary = {
     "{{count}} tracker προστέθηκε στο #{{id}}",
   "next.crossSeed.trackersAdded.other":
     "{{count}} tracker προστέθηκαν στο #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Tracker άλλου δικτύου που παραλείφθηκαν στο #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Δεν ελέγχθηκαν ακόμη όλα τα torrent",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "Τα αρχεία ευρετηριάζονται ακόμη",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Αδυναμία ανάγνωσης ενός torrent",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Περιέχει μη αποδεκτό τύπο αρχείου",
   "next.crossSeed.reason.UNNAMED": "Δεν έχει όνομα",
   "next.crossSeed.reason.BEING_REMOVED": "Αφαιρείται ακόμη",
@@ -3224,6 +3230,8 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Το Weaver τερματιζόταν",
   "next.crossSeed.reason.READ_FAILED": "Αδυναμία ανάγνωσης αρχείου πηγής",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Ο φάκελος προορισμού υπάρχει",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Άγνωστο σε ποιο torrent ανήκει ο φάκελος προορισμού",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Αδυναμία δημιουργίας φακέλου",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Ο δίσκος δεν συνδέει αρχεία",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Το αρχείο πηγής άλλαξε",

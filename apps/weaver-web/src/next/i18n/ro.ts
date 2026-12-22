@@ -3211,6 +3211,11 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.trackersAdded.one": "{{count}} tracker adăugat la #{{id}}",
   "next.crossSeed.trackersAdded.other":
     "{{count}} de trackere adăugate la #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackere din altă rețea omise la #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Nu au fost verificate încă toate torrentele",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Fișierele sunt încă indexate",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Un torrent nu a putut fi citit",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Conține un tip de fișier refuzat",
   "next.crossSeed.reason.UNNAMED": "Nu are nume",
   "next.crossSeed.reason.BEING_REMOVED": "Încă se elimină",
@@ -3237,6 +3242,8 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver se oprea",
   "next.crossSeed.reason.READ_FAILED": "Fișierul sursă nu a putut fi citit",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Dosarul destinație există",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Nu s-a putut citi al cui este dosarul destinație",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Dosarul nu a putut fi creat",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Discul nu poate lega fișiere",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Fișierul sursă s-a modificat",

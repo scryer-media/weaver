@@ -3081,6 +3081,11 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.waits": "{{size}} mangler, genoptag for at hente",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker føjet til #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} trackere føjet til #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackere fra et andet netværk udeladt fra #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Ikke alle torrents er set igennem endnu",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Filerne indekseres stadig",
+  "next.crossSeed.reason.TORRENT_UNREAD": "En torrent kunne ikke læses",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Indeholder en afvist filtype",
   "next.crossSeed.reason.UNNAMED": "Den har intet navn",
   "next.crossSeed.reason.BEING_REMOVED": "Er stadig ved at blive fjernet",
@@ -3105,6 +3110,8 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver var ved at stoppe",
   "next.crossSeed.reason.READ_FAILED": "Kildefilen kunne ikke læses",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Destinationsmappen findes",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Destinationsmappens ejer kunne ikke læses",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Mappen kunne ikke oprettes",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Disken kan ikke linke filer",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Kildefilen er ændret",

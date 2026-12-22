@@ -3114,6 +3114,12 @@ export const nextJa: LocaleDictionary = {
     "#{{id}} に {{count}} 件のトラッカーを追加しました",
   "next.crossSeed.trackersAdded.other":
     "#{{id}} に {{count}} 件のトラッカーを追加しました",
+  "next.crossSeed.trackersLeftOut":
+    "#{{id}} に追加しなかった別ネットワークのトラッカー: {{count}}",
+  "next.crossSeed.notAllSeen": "まだすべてのトレントを確認していません",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "ファイルをまだ索引付けしています",
+  "next.crossSeed.reason.TORRENT_UNREAD": "読み取れないトレントがあります",
   "next.crossSeed.reason.EXECUTABLE_FILE": "拒否対象のファイル形式を含みます",
   "next.crossSeed.reason.UNNAMED": "名前がありません",
   "next.crossSeed.reason.BEING_REMOVED": "まだ削除中です",
@@ -3142,6 +3148,8 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.reason.READ_FAILED": "元のファイルを読み取れません",
   "next.crossSeed.reason.DESTINATION_EXISTS":
     "保存先フォルダーがすでにあります",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "保存先フォルダーの所有元を読み取れません",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "フォルダーを作成できません",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "このディスクではリンクできません",

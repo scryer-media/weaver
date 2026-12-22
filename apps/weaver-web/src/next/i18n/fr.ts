@@ -3175,6 +3175,12 @@ export const nextFr: LocaleDictionary = {
   "next.crossSeed.waits": "{{size}} restants, à reprendre pour télécharger",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker ajouté à #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} trackers ajoutés à #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackers d’un autre réseau écartés de #{{id}} : {{count}}",
+  "next.crossSeed.notAllSeen":
+    "Tous les torrents n’ont pas encore été examinés",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Fichiers en cours d’indexation",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Un torrent est illisible",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Contient un type de fichier refusé",
   "next.crossSeed.reason.UNNAMED": "Il n’a pas de nom",
   "next.crossSeed.reason.BEING_REMOVED": "Encore en cours de suppression",
@@ -3203,6 +3209,8 @@ export const nextFr: LocaleDictionary = {
   "next.crossSeed.reason.READ_FAILED": "Fichier source illisible",
   "next.crossSeed.reason.DESTINATION_EXISTS":
     "Le dossier de destination existe",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Propriétaire du dossier de destination illisible",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Le dossier n’a pas pu être créé",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "Le disque ne peut pas lier de fichiers",

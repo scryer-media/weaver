@@ -102,6 +102,10 @@ const SUBMIT_CROSS_SEED_OPERATION = `
         id
         count
       }
+      trackersLeftOut {
+        id
+        leftOut
+      }
       refusal {
         code
         reason
@@ -438,6 +442,10 @@ async function submitCrossSeed(
     return {
       outcome: countLabel(t, "next.crossSeed.trackersAdded", count, { id }),
     };
+  }
+  if (answer?.trackersLeftOut) {
+    const { id, leftOut: count } = answer.trackersLeftOut;
+    return { outcome: t("next.crossSeed.trackersLeftOut", { id, count }) };
   }
   return {
     refusal: answer?.refusal

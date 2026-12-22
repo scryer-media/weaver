@@ -3233,6 +3233,11 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.waits": "Залишилося {{size}}, відновіть для завантаження",
   "next.crossSeed.trackersAdded.one": "{{count}} трекер додано до #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} трекерів додано до #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Трекери іншої мережі, не додані до #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Переглянуто ще не всі торенти",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Файли ще індексуються",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Не вдалося прочитати торент",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Містить відхилюваний тип файлу",
   "next.crossSeed.reason.UNNAMED": "Він не має назви",
   "next.crossSeed.reason.BEING_REMOVED": "Ще видаляється",
@@ -3256,6 +3261,8 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver зупинявся",
   "next.crossSeed.reason.READ_FAILED": "Не вдалося прочитати вихідний файл",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Тека призначення вже є",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Не вдалося дізнатися, чия тека призначення",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Не вдалося створити теку",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "Диск не підтримує посилань на файли",

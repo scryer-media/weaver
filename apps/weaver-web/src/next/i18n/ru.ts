@@ -3191,6 +3191,11 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.trackersAdded.one": "{{count}} трекер добавлен к #{{id}}",
   "next.crossSeed.trackersAdded.other":
     "{{count}} трекеров добавлено к #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Трекеры другой сети, не добавленные к #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Просмотрены ещё не все торренты",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Файлы ещё индексируются",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Не удалось прочитать торрент",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Содержит отклоняемый тип файла",
   "next.crossSeed.reason.UNNAMED": "У него нет имени",
   "next.crossSeed.reason.BEING_REMOVED": "Ещё удаляется",
@@ -3215,6 +3220,8 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver останавливался",
   "next.crossSeed.reason.READ_FAILED": "Не удалось прочитать исходный файл",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Папка назначения уже есть",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Не удалось узнать, чья папка назначения",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Не удалось создать папку",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "Диск не поддерживает ссылки на файлы",

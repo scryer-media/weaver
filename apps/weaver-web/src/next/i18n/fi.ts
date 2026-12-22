@@ -3141,6 +3141,11 @@ export const nextFi: LocaleDictionary = {
     "{{count}} seurantapalvelin lisätty torrentiin #{{id}}",
   "next.crossSeed.trackersAdded.other":
     "{{count}} seurantapalvelinta lisätty torrentiin #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Toisen verkon seurantapalvelimia jätetty pois torrentista #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Kaikkia torrentteja ei ole vielä käyty läpi",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Tiedostoja indeksoidaan vielä",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Yhtä torrentia ei voitu lukea",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Sisältää hylätyn tiedostotyypin",
   "next.crossSeed.reason.UNNAMED": "Sillä ei ole nimeä",
   "next.crossSeed.reason.BEING_REMOVED": "Poisto on vielä kesken",
@@ -3168,6 +3173,8 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver oli sammumassa",
   "next.crossSeed.reason.READ_FAILED": "Lähdetiedostoa ei voitu lukea",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Kohdekansio on jo olemassa",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Kohdekansion omistajaa ei voitu lukea",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Kansiota ei voitu luoda",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "Levy ei voi linkittää tiedostoja",

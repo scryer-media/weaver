@@ -3086,6 +3086,11 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.waits": "{{size}} kvar, återuppta för att ladda ner",
   "next.crossSeed.trackersAdded.one": "{{count}} spårare tillagd i #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} spårare tillagda i #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Spårare från ett annat nätverk utelämnade för #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Alla torrenter är inte genomgångna än",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "Filerna indexeras fortfarande",
+  "next.crossSeed.reason.TORRENT_UNREAD": "En torrent kunde inte läsas",
   "next.crossSeed.reason.EXECUTABLE_FILE": "Innehåller en nekad filtyp",
   "next.crossSeed.reason.UNNAMED": "Den saknar namn",
   "next.crossSeed.reason.BEING_REMOVED": "Tas fortfarande bort",
@@ -3110,6 +3115,8 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver höll på att stoppas",
   "next.crossSeed.reason.READ_FAILED": "Källfilen kunde inte läsas",
   "next.crossSeed.reason.DESTINATION_EXISTS": "Målmappen finns redan",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Målmappens ägare kunde inte läsas",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Mappen kunde inte skapas",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "Disken kan inte länka filer",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "Källfilen har ändrats",

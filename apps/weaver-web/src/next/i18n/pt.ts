@@ -3145,6 +3145,12 @@ export const nextPt: LocaleDictionary = {
     "{{count}} rastreador adicionado a #{{id}}",
   "next.crossSeed.trackersAdded.other":
     "{{count}} rastreadores adicionados a #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Rastreadores de outra rede omitidos em #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Ainda não foram vistos todos os torrents",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "Os ficheiros ainda estão a ser indexados",
+  "next.crossSeed.reason.TORRENT_UNREAD": "Não foi possível ler um torrent",
   "next.crossSeed.reason.EXECUTABLE_FILE":
     "Contém um tipo de ficheiro recusado",
   "next.crossSeed.reason.UNNAMED": "Não tem nome",
@@ -3175,6 +3181,8 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.reason.READ_FAILED":
     "Não foi possível ler o ficheiro de origem",
   "next.crossSeed.reason.DESTINATION_EXISTS": "A pasta de destino já existe",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "Não foi possível ler de quem é a pasta de destino",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "Não foi possível criar a pasta",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "O disco não consegue ligar ficheiros",

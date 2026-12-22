@@ -2867,6 +2867,11 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.trackersAdded.one": "已向 #{{id}} 添加 {{count}} 个 Tracker",
   "next.crossSeed.trackersAdded.other":
     "已向 #{{id}} 添加 {{count}} 个 Tracker",
+  "next.crossSeed.trackersLeftOut":
+    "未添加到 #{{id}} 的其他网络 Tracker：{{count}}",
+  "next.crossSeed.notAllSeen": "尚未检查所有种子",
+  "next.crossSeed.reason.FILES_BEING_INDEXED": "文件仍在建立索引",
+  "next.crossSeed.reason.TORRENT_UNREAD": "有种子无法读取",
   "next.crossSeed.reason.EXECUTABLE_FILE": "包含被拒绝的文件类型",
   "next.crossSeed.reason.UNNAMED": "没有名称",
   "next.crossSeed.reason.BEING_REMOVED": "仍在移除中",
@@ -2890,6 +2895,7 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver 正在停止",
   "next.crossSeed.reason.READ_FAILED": "无法读取来源文件",
   "next.crossSeed.reason.DESTINATION_EXISTS": "目标文件夹已存在",
+  "next.crossSeed.reason.DESTINATION_UNREAD": "无法读取目标文件夹的所属种子",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "无法创建文件夹",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED": "磁盘不支持链接文件",
   "next.crossSeed.reason.SOURCE_FILE_CHANGED": "来源文件已更改",

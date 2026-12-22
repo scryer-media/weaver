@@ -3152,6 +3152,12 @@ export const nextEs: LocaleDictionary = {
   "next.crossSeed.waits": "Faltan {{size}}, reanúdalo para descargar",
   "next.crossSeed.trackersAdded.one": "{{count}} tracker añadido a #{{id}}",
   "next.crossSeed.trackersAdded.other": "{{count}} trackers añadidos a #{{id}}",
+  "next.crossSeed.trackersLeftOut":
+    "Trackers de otra red omitidos en #{{id}}: {{count}}",
+  "next.crossSeed.notAllSeen": "Aún no se han revisado todos los torrents",
+  "next.crossSeed.reason.FILES_BEING_INDEXED":
+    "Los archivos aún se están indexando",
+  "next.crossSeed.reason.TORRENT_UNREAD": "No se pudo leer un torrent",
   "next.crossSeed.reason.EXECUTABLE_FILE":
     "Contiene un tipo de archivo rechazado",
   "next.crossSeed.reason.UNNAMED": "No tiene nombre",
@@ -3181,6 +3187,8 @@ export const nextEs: LocaleDictionary = {
   "next.crossSeed.reason.READ_STOPPED": "Weaver se estaba deteniendo",
   "next.crossSeed.reason.READ_FAILED": "No se pudo leer el archivo de origen",
   "next.crossSeed.reason.DESTINATION_EXISTS": "La carpeta de destino ya existe",
+  "next.crossSeed.reason.DESTINATION_UNREAD":
+    "No se pudo leer de quién es la carpeta de destino",
   "next.crossSeed.reason.FOLDER_NOT_MADE": "No se pudo crear la carpeta",
   "next.crossSeed.reason.LINKS_NOT_SUPPORTED":
     "El disco no puede enlazar archivos",
