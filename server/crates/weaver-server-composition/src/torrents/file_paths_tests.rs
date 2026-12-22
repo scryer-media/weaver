@@ -15,6 +15,7 @@ use super::file_paths::{PathsWritten, TorrentFilePathsQueries, hold_paths_tx, pa
 use super::model::Adopted;
 use super::persistence::{
     TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
+    TorrentsPersistenceLiveHeldPathsInternalQueries,
     TorrentsPersistenceMarkTorrentRetiringInternalQueries,
 };
 use super::queries::TorrentsInternalQueries;
@@ -364,28 +365,43 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
     .await;
 }
 
-// Of the files a placement cut short left, those a torrent lists, and
-// nothing is told while one's rows are yet to be written. One on its way out
-// lists nothing.
+// Of the files placements cut short left, whether a torrent lists any of
+// each one's, and nothing is told while one's rows are yet to be written. One
+// on its way out lists nothing, though its folder is still its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_left_behind_is_asked_after_by_its_files() {
     on_each_engine("file_paths_left_behind", |db| {
         let metainfo = v1(&[("a.bin", 700, false), ("b.bin", 900, false)]);
         magnet(db, 1);
         arrives(db, 1, "/data/set", &metainfo);
+        db.set_torrent_held(JobId(1), vec!["/data/set".to_owned()])
+            .unwrap();
         let listed = |files: &[&str]| {
             let files: Vec<_> = files.iter().map(PathBuf::from).collect();
-            StoredTorrents(db).listed(JobId(9), Path::new("/data/set"), &files)
+            let more = [PathBuf::from("/data/more/b.bin")];
+            let of: [(&Path, &[PathBuf]); 3] = [
+                (Path::new("/data/more"), &more),
+                (Path::new("/data/set"), &files),
+                (Path::new("/data/more"), &more),
+            ];
+            StoredTorrents(db).listed(&of)
         };
-        assert!(!listed(&["/data/set/c.bin"]).unwrap());
-        assert!(listed(&["/data/set/c.bin", "/data/set/b.bin"]).unwrap());
+        let held = || {
+            let dirs = ["/data/more", "/data/set", "/data"].map(Path::new);
+            StoredTorrents(db).held(&dirs).unwrap()
+        };
+        assert_eq!(listed(&["/data/set/c.bin"]).unwrap(), [false; 3]);
+        let two = ["/data/set/c.bin", "/data/set/b.bin"];
+        assert_eq!(listed(&two).unwrap(), [false, true, false]);
+        assert_eq!(held(), [false, true, true]);
         forget_rows(db);
         let unread = listed(&["/data/set/c.bin"]);
         assert!(matches!(unread, Err(Doubt::NotIndexed(JobId(1)))));
         let mut pass = db.file_paths_backfill().unwrap().unwrap();
         while db.index_stored_paths(&mut pass).unwrap() {}
         db.mark_torrent_retiring(JobId(1), true).unwrap();
-        assert!(!listed(&["/data/set/b.bin"]).unwrap());
+        assert_eq!(listed(&["/data/set/b.bin"]).unwrap(), [false; 3]);
+        assert_eq!(held(), [false, true, true]);
     })
     .await;
 }
