@@ -5,9 +5,10 @@ use crate::proxies::ProxiesPersistenceQueries;
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 
+use tokio::io::{AsyncRead, AsyncWrite};
 use weaver_torrent::StreamListener;
 use weaver_torrent::network::{BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket};
 
@@ -683,6 +684,24 @@ pub fn listening_on_loopback(routes: &FakeRoutes) {
     let sockets =
         crate::torrents::net::LegSockets::new(crate::torrents::net::system_dialer(), &kind);
     routes.set_leg(kind, Arc::new(sockets));
+}
+
+// What test peers dial through. A leg that goes takes its connections with it.
+static PEERS_LEG: LazyLock<Arc<dyn weaver_tunnel::pipe::Dialer>> =
+    LazyLock::new(crate::torrents::net::system_dialer);
+
+// A connection from the host's own sockets to its loopback `port`: a test
+// peer's to the session that listens there.
+pub async fn dialed(port: u16) -> impl AsyncRead + AsyncWrite + Unpin + Send + use<> {
+    let to = std::net::IpAddr::from([127, 0, 0, 1]);
+    let target = weaver_tunnel::pipe::Target {
+        host: to.to_string(),
+        port,
+        purpose: weaver_tunnel::pipe::Purpose::Torrent,
+        addresses: vec![to],
+    };
+    let dialed = PEERS_LEG.dial(&target).await;
+    dialed.unwrap().into_observed_stream()
 }
 
 // A leg's naming that names every torrent as the session does.

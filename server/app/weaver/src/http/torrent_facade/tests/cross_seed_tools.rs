@@ -6,8 +6,8 @@
 //! disk, on what a peer is served, and on what each tracker hears.
 
 use sha1::{Digest, Sha1};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use weaver_server_core::torrents::sessions::fakes;
 
@@ -203,9 +203,13 @@ async fn never_completed(tracker: &Tracker) {
     }
 }
 
+trait Peer: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Peer for T {}
+
 // A connection to Weaver's port about `torrent`, past the handshake.
-async fn dialed(port: u16, torrent: &Made) -> TcpStream {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+async fn dialed(port: u16, torrent: &Made) -> impl Peer + use<> {
+    let mut stream = fakes::dialed(port).await;
     let mut hello = b"\x13BitTorrent protocol\0\0\0\0\0\0\0\0".to_vec();
     hello.extend_from_slice(&torrent.hash);
     hello.extend_from_slice(b"-XX0001-facadetester");
@@ -216,7 +220,7 @@ async fn dialed(port: u16, torrent: &Made) -> TcpStream {
     stream
 }
 
-async fn say(stream: &mut TcpStream, id: u8, payload: &[u8]) -> std::io::Result<()> {
+async fn say(stream: &mut impl Peer, id: u8, payload: &[u8]) -> std::io::Result<()> {
     let mut message = (1 + payload.len() as u32).to_be_bytes().to_vec();
     message.push(id);
     message.extend_from_slice(payload);
@@ -224,7 +228,7 @@ async fn say(stream: &mut TcpStream, id: u8, payload: &[u8]) -> std::io::Result<
 }
 
 // The next message with an id, keepalives passed over.
-async fn hear(stream: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
+async fn hear(stream: &mut impl Peer) -> std::io::Result<(u8, Vec<u8>)> {
     loop {
         let length = stream.read_u32().await? as usize;
         if length == 0 {
@@ -253,7 +257,7 @@ async fn seed_to(port: u16, torrent: &Made) {
 
 // Every block asked for, answered, until the connection ends.
 async fn served(
-    mut stream: TcpStream,
+    mut stream: impl Peer,
     have: Vec<u8>,
     data: Vec<u8>,
 ) -> std::io::Result<std::convert::Infallible> {
