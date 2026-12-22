@@ -529,13 +529,13 @@ impl ClassIntake for TorrentClass {
                 decision: match refused {
                     CrossSeedRefusal::AlreadyHeld(_) => SnatchDecision::AlreadyHeld,
                     CrossSeedRefusal::Add(error) => match error {
-                        AddError::Off => return Err(refusal(AddError::Off)),
+                        // Nothing was decided of it.
+                        AddError::Off | AddError::State(_) => return Err(refusal(error)),
                         AddError::Invalid(_) => SnatchDecision::NotATorrent,
                         AddError::Refused(_)
                         | AddError::Duplicate(_)
                         | AddError::EndedFor(_)
                         | AddError::NoNetwork(_)
-                        | AddError::State(_)
                         | AddError::Forbidden(_) => SnatchDecision::NotAdmitted,
                     },
                     CrossSeedRefusal::NothingAlike { .. } => SnatchDecision::NothingAlike,

@@ -123,7 +123,16 @@ fn standing(torrent: &Live) -> Option<Standing> {
             // Out of it: a check of every piece is what ends it.
             Some(_) if had => pieces as usize,
             Some(_) => 0,
-            None => torrent.seed_verified,
+            // Those it had checked when it was last saved, until a session
+            // takes it.
+            None => match &torrent.verified_at_boot {
+                Some(kept) => kept
+                    .iter()
+                    .flatten()
+                    .map(|byte| byte.count_ones())
+                    .sum::<u32>() as usize,
+                None => torrent.seed_verified,
+            },
         };
         if !torrent.files_missing && checked >= pieces as usize {
             SearcheeState::Complete
@@ -238,14 +247,24 @@ impl TorrentService {
                     continue;
                 }
             };
-            self.ensure(&[source_job]).await;
-            let standing = self
-                .inner
-                .live
-                .lock()
-                .await
-                .get(&source_job)
-                .and_then(standing);
+            // Early in a start its files may not be looked at yet.
+            if self.restore_job(source_job).await {
+                self.attach(source_job).await;
+            }
+            let (standing, waits) = {
+                let live = self.inner.live.lock().await;
+                let source = live.get(&source_job);
+                (
+                    source.and_then(standing),
+                    source.is_some_and(Live::awaits_restore),
+                )
+            };
+            if waits {
+                // Nothing can be said of it: that decides nothing.
+                return Err(state(format!(
+                    "the files of torrent {source_job} could not be looked at yet"
+                )));
+            }
             let Some(standing) = standing else {
                 unproven.get_or_insert((source_job, prover::Refusal::Incomplete));
                 continue;

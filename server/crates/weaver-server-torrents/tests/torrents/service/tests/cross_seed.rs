@@ -637,4 +637,26 @@ async fn a_cross_seed_not_stored_is_undone() {
     held.rig.service.stop().await;
 }
 
+// Asked for early in a start, while the stored torrents load: the torrent it
+// is of is brought back for it, and it is added.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_still_to_be_restored_is_restored_for_it() {
+    let held = Held::new().await;
+    held.rig.service.stop().await;
+    let rig = &held.rig;
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    again.hold_load(true);
+    again.start_loading().await.unwrap();
+    assert!(again.loading());
+    let [a, b] = content();
+    let added = again
+        .cross_seed(renamed(&a, &b, false, None), Mode::default())
+        .await
+        .unwrap();
+    assert_eq!(added.source, held.source);
+    again.hold_load(false);
+    again.loaded().await;
+    again.stop().await;
+}
+
 mod feeds;
