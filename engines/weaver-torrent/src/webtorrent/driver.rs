@@ -15,7 +15,7 @@ use crate::{
     listen::Accept,
     network::SocketFactory,
     peer_handle::{Candidate, TrackerPeerId},
-    rtc::{Offer, RtcEndpoint, Unavailable},
+    rtc::{Offer, OfferedBy, RtcEndpoint, Unavailable},
     stream_connect::{ConnectionKind, Link},
     tracker::ListenPort,
 };
@@ -531,7 +531,12 @@ impl Endpoint {
         Ok(())
     }
 
-    fn work(&self, hash: Id20, peer: Id20) -> Option<(Arc<Run>, Arc<Torrent>, Slots)> {
+    fn work(
+        &self,
+        hash: Id20,
+        peer: Id20,
+        offered_by: OfferedBy,
+    ) -> Option<(Arc<Run>, Arc<Torrent>, Slots)> {
         let active = self.active.lock();
         let torrent = active.torrents.get(&hash)?.clone();
         let run = active.run.clone()?;
@@ -566,10 +571,10 @@ impl Endpoint {
             refusals.accept_limit.fetch_add(1, Relaxed);
             return None;
         };
-        let Some(reservation) = run
-            .session
-            .upgrade()?
-            .reserve_rtc(hash, TrackerPeerId(peer))
+        let Some(reservation) =
+            run.session
+                .upgrade()?
+                .reserve_rtc(hash, TrackerPeerId(peer), offered_by)
         else {
             refusals.peer_limit.fetch_add(1, Relaxed);
             return None;
@@ -708,7 +713,7 @@ impl RtcEndpoint for Endpoint {
     ) -> BoxFuture<'a, Option<Description>> {
         Box::pin(async move {
             self.metrics.events.offers_received.fetch_add(1, Relaxed);
-            let (run, torrent, slots) = self.work(hash, offer.peer)?;
+            let (run, torrent, slots) = self.work(hash, offer.peer, OfferedBy::Peer)?;
             let (tx, rx) = oneshot::channel();
             let handle = run.handle.clone();
             handle.spawn(run.connect(hash, torrent, slots, offer, Handshake::Answer(tx)));
@@ -720,7 +725,7 @@ impl RtcEndpoint for Endpoint {
             self.metrics.events.answers_unmatched.fetch_add(1, Relaxed);
             return false;
         };
-        let Some((run, torrent, slots)) = self.work(hash, answer.peer) else {
+        let Some((run, torrent, slots)) = self.work(hash, answer.peer, OfferedBy::Us) else {
             return false;
         };
         self.metrics.answered.fetch_add(1, Relaxed);

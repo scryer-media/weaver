@@ -23,7 +23,7 @@ use tokio::{
 
 /// Each session has only this accept queue. The test pairs two endpoints
 /// directly, taking the place of the tracker and the ICE and DTLS exchanges.
-struct FakeRtc {
+pub(crate) struct FakeRtc {
     session: std::sync::OnceLock<std::sync::Weak<Session>>,
     signalling: Signalling,
     mappings: std::sync::OnceLock<crate::tracker::ListenPort>,
@@ -141,7 +141,7 @@ async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
 }
 
 impl FakeRtc {
-    fn push(
+    pub(crate) fn push(
         &self,
         stream: DuplexStream,
         addr: SocketAddr,
@@ -159,7 +159,10 @@ impl FakeRtc {
         );
         let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let session = self.session.get().unwrap().upgrade().unwrap();
-        let Some(reservation) = session.reserve_rtc(hash, TrackerPeerId(Id20::new([0; 20]))) else {
+        let offered_by = if ours { OfferedBy::Us } else { OfferedBy::Peer };
+        let Some(reservation) =
+            session.reserve_rtc(hash, TrackerPeerId(Id20::new([0; 20])), offered_by)
+        else {
             return checked;
         };
         link.rtc = Some(Offer {
@@ -179,7 +182,7 @@ impl FakeRtc {
     }
 }
 
-async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
+pub(crate) async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
     let (tx, rx) = mpsc::channel(8);
     let rtc = Arc::new(FakeRtc {
         session: Default::default(),
@@ -592,10 +595,17 @@ async fn rtc_rejects_blocked_hosts_privileged_ports_crossed_hashes_and_i2p() {
     assert!(second.peers().is_empty());
 
     // The channel still waiting for the remote greeting occupies the
-    // torrent's only place. The I2P mark cancels it at once.
+    // torrent's only place, so an answer to our offer starts nothing. The
+    // I2P mark cancels it at once.
     let mut pending = rtc.probe(addr, second.info_hash());
     pending.read_exact(&mut buf).await.unwrap();
-    let mut full = rtc.probe("192.0.2.2:5000".parse().unwrap(), second.info_hash());
+    let (ours, mut full) = tokio::io::duplex(1 << 16);
+    rtc.push(
+        ours,
+        "192.0.2.2:5000".parse().unwrap(),
+        second.info_hash(),
+        true,
+    );
     assert_eq!(full.read(&mut [0]).await.unwrap(), 0);
     second.mark_i2p();
     assert_eq!(pending.read(&mut [0]).await.unwrap(), 0);
