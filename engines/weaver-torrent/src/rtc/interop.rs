@@ -78,6 +78,7 @@ struct Wire {
     filtered: Mutex<HashSet<(SocketAddr, SocketAddr)>>,
     tcp_seed: Option<SocketAddr>,
     noise: Option<acceptance::Noise>,
+    echo: Option<acceptance::Echo>,
     // Hold encrypted application data for the first pair of ports until
     // the second answer is issued. ICE and DTLS still run independently.
     hold: std::sync::OnceLock<SocketAddr>,
@@ -214,6 +215,11 @@ impl Socket {
         if let Some(noise) = &self.wire.noise {
             noise.insert(&peer.tx, self.outside, to, buf);
         }
+        if let Some(echo) = &self.wire.echo
+            && let Some(sender) = ports.get(&self.outside)
+        {
+            echo.answer(&sender.tx, self.outside, to, buf);
+        }
         // A receiver can already be closed while its peer is stopping.
         if let Err(mpsc::error::TrySendError::Full(_)) =
             peer.tx.try_send((buf.to_vec(), self.outside))
@@ -284,6 +290,28 @@ impl DatagramSocket for Socket {
         to: SocketAddr,
     ) -> Poll<io::Result<usize>> {
         Poll::Ready(self.send(buf, to))
+    }
+
+    // A kernel socket takes sixteen datagrams in one call.
+    fn send_many_most(&self) -> usize {
+        if self.wire.echo.is_some() { 16 } else { 1 }
+    }
+
+    fn poll_send_many(
+        &self,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+        parts: &[(usize, SocketAddr)],
+    ) -> Poll<io::Result<usize>> {
+        let mut rest = bytes;
+        for (sent, &(len, to)) in parts.iter().enumerate() {
+            let (datagram, after) = rest.split_at(len);
+            rest = after;
+            if let Err(error) = self.send(datagram, to) {
+                return Poll::Ready(if sent == 0 { Err(error) } else { Ok(sent) });
+            }
+        }
+        Poll::Ready(Ok(parts.len()))
     }
 }
 
@@ -382,9 +410,11 @@ struct Transfer {
 
 impl Transfer {
     async fn new(name: &str, from: &Arc<Session>, to: &Arc<Session>) -> Self {
-        let torrent = TestTorrent::new(name, 128 * 1024 + 119, 16 * 1024)
-            .await
-            .unwrap();
+        Self::sized(name, 128 * 1024 + 119, from, to).await
+    }
+
+    async fn sized(name: &str, len: usize, from: &Arc<Session>, to: &Arc<Session>) -> Self {
+        let torrent = TestTorrent::new(name, len, 16 * 1024).await.unwrap();
         let held = MemoryStorageFactory::holding(vec![torrent.content.clone()]);
         let seed = add(from, &torrent, &held).await;
         seed.wait_until_completed().await.unwrap();
@@ -526,6 +556,7 @@ impl Wire {
             filtered: Default::default(),
             tcp_seed: None,
             noise: None,
+            echo: None,
             hold: hold.map(Into::into).unwrap_or_default(),
             held: Notify::new(),
             release: tokio::sync::Semaphore::new(0),

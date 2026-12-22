@@ -319,6 +319,71 @@ async fn shared_listener_receives_seven_concurrent_torrents() {
     receiver.stop().await;
 }
 
+/// Answers each large application datagram of one sender with several
+/// small ones from the peer it was sent to, as a receiver that acknowledges
+/// often does. They fail authentication, so only their arrival counts.
+pub(super) struct Echo {
+    sender: IpAddr,
+    answered: AtomicUsize,
+}
+
+impl Echo {
+    const EACH: usize = 4;
+
+    pub(super) fn answer(
+        &self,
+        tx: &mpsc::Sender<Packet>,
+        from: SocketAddr,
+        to: SocketAddr,
+        data: &[u8],
+    ) {
+        // Only an open channel carries application datagrams this large.
+        if from.ip() != self.sender || data.first() != Some(&23) || data.len() < 900 {
+            return;
+        }
+        for _ in 0..Self::EACH {
+            // The socket's own queue may be full. That loss is upstream of
+            // the queue under test and has no counter here.
+            if tx.try_send((vec![23; 64], to)).is_ok() {
+                self.answered.fetch_add(1, Relaxed);
+            }
+        }
+    }
+}
+
+// A sender with a full window has more to send after every batch. What the
+// other side returns meanwhile must reach the core and not overflow the
+// peer's own queue.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_sender_takes_every_packet_that_arrives_between_its_batches() {
+    use crate::session_stats::webrtc::WebRtcFamily;
+
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mut wire = Wire::new(None);
+    Arc::get_mut(&mut wire).unwrap().echo = Some(Echo {
+        sender: IpAddr::from([11, 0, 0, 1]),
+        answered: Default::default(),
+    });
+    let a = session(&left, &wire, 1, Mode::Dedicated).await;
+    let b = session(&right, &wire, 2, Mode::Dedicated).await;
+    let transfer = Transfer::sized("busy_sender", 8 << 20, &a, &b).await;
+    exchange(&a, &b, transfer.seed.info_hash(), false, None)
+        .await
+        .unwrap();
+    transfer.verify().await;
+    let answered = wire.echo.as_ref().unwrap().answered.load(Relaxed);
+    let dropped: Vec<_> = a
+        .webrtc_snapshot()
+        .into_iter()
+        .filter(|(metric, _)| metric.descriptor().1 == WebRtcFamily::PacketDrop("peer_queue"))
+        .map(|(_, n)| n)
+        .collect();
+    assert!(answered > 64, "{answered}");
+    assert_eq!(dropped, [0], "of {answered} packets");
+    a.stop().await;
+    b.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn download_survives_unmatched_packets_on_the_shared_listener() {
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());

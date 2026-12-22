@@ -629,7 +629,13 @@ async fn enqueue(tx: &mpsc::Sender<Packet>, packet: Packet) -> bool {
     // The dispatcher and the peer share a driver thread. One dispatch
     // turn can fill the peer's entire queue before the peer runs. Give it
     // one turn, but never await capacity on behalf of a stalled peer.
-    if tx.capacity() == 0 {
+    // The runtime wakes yielded tasks newest first. A peer that yielded
+    // after its last batch is still behind this task when the first yield
+    // returns, and has run when the second one does.
+    for _ in 0..2 {
+        if tx.capacity() != 0 {
+            break;
+        }
         tokio::task::yield_now().await;
     }
     tx.try_send(packet).is_ok()
@@ -708,9 +714,39 @@ mod tests {
         let blocked = enqueue(&tx, packet(3));
         tokio::pin!(blocked);
         assert!(futures::poll!(&mut blocked).is_pending());
+        assert!(futures::poll!(&mut blocked).is_pending());
         assert_eq!(futures::poll!(&mut blocked), Poll::Ready(false));
         assert_eq!(rx.try_recv().unwrap().bytes[1], 2);
         assert!(rx.is_empty());
+    }
+
+    // A sending peer yields after each batch. The dispatcher that then
+    // fills its queue in the same round must still let it run.
+    #[tokio::test]
+    async fn a_peer_that_yields_between_batches_loses_no_packet() {
+        let from = SocketAddr::from(([11, 0, 1, 1], 5001));
+        let (gate, mut input) = known_ingress(from);
+        let (tx, mut rx) = mpsc::channel::<Packet>(4);
+        let peer = tokio::spawn(async move {
+            let mut taken: Vec<u8> = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(packet) => taken.push(packet.bytes[1]),
+                    Err(mpsc::error::TryRecvError::Empty) => tokio::task::yield_now().await,
+                    Err(mpsc::error::TryRecvError::Disconnected) => return taken,
+                }
+            }
+        });
+        let dispatcher = tokio::spawn(async move {
+            let mut batches = Batches::default();
+            for i in 0..64 {
+                gate.take(&mut batches, &[23, i], &[], from);
+                let packet = input.try_recv().unwrap();
+                assert!(enqueue(&tx, packet).await, "packet {i}");
+            }
+        });
+        dispatcher.await.unwrap();
+        assert_eq!(peer.await.unwrap(), (0..64).collect::<Vec<_>>());
     }
 
     #[test]
