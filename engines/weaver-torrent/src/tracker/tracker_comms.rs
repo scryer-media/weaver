@@ -626,6 +626,10 @@ struct Entry {
     /// The legs over which it answered `started`.
     start_sent: Legs,
     complete_sent: bool,
+    /// The torrent became a seed while an announce to it was out, and that
+    /// tracker has accepted none since: once it does it is due at once, for
+    /// the `completed` it is owed (see [`TrackerList::on_success`]).
+    completed_meanwhile: bool,
 }
 
 impl Entry {
@@ -643,6 +647,7 @@ impl Entry {
             port: ToldPorts::default(),
             start_sent: Legs::default(),
             complete_sent: false,
+            completed_meanwhile: false,
         }
     }
 
@@ -1048,6 +1053,14 @@ impl TrackerList {
     /// (libtorrent `torrent::tracker_response`, torrent.cpp:3605-3619,
     /// v2.0.15: `started` marks the endpoint that sent it, `completed` the
     /// whole torrent).
+    ///
+    /// Departs from libtorrent 2.1.2 where the torrent became a seed while
+    /// this announce was out: `tracker_list::completed` (tracker_list.cpp:181)
+    /// makes the tracker due at once, but `torrent::tracker_response`
+    /// (torrent.cpp:3892) then writes the answer's interval over that, so the
+    /// tracker hears `completed` an interval late, or never if the torrent is
+    /// removed first. Here a tracker still owed `completed` is due straight
+    /// after the answer, once.
     fn on_success(
         &mut self,
         tracker: &SupportedTracker,
@@ -1065,6 +1078,11 @@ impl TrackerList {
         if accepted.completed {
             entry.complete_sent = true;
             self.completion.sent();
+        }
+        let completed_meanwhile = std::mem::take(&mut entry.completed_meanwhile);
+        if completed_meanwhile && !self.completion.is_sent() {
+            entry.next_announce = now;
+            entry.min_announce = now;
         }
         self.changed(i);
         Some(i)
@@ -1112,11 +1130,13 @@ impl TrackerList {
     }
 
     /// The torrent became a seed: every tracker not yet told is due at once
-    /// (libtorrent `tracker_list::completed`).
+    /// (libtorrent `tracker_list::completed`), one waiting for an answer once
+    /// it is answered (see [`Self::on_success`]).
     fn completed(&mut self, now: Instant) {
         for entry in self.entries.iter_mut().filter(|e| !e.complete_sent) {
             entry.next_announce = now;
             entry.min_announce = now;
+            entry.completed_meanwhile = entry.updating;
         }
         self.schedule
             .rebuild(&self.entries, schedule::Context::default());
