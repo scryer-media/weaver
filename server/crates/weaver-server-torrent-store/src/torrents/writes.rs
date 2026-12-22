@@ -611,9 +611,21 @@ impl Writes {
     }
 
     // The writes given up for a torrent gone, awaited until nothing of them
-    // can touch the disk again.
+    // can touch the disk again, a copy of one of its files under way among
+    // them.
     pub async fn forget(&self) {
-        let Some(barrier) = self.retire() else {
+        let barrier = self.retire();
+        if self.current.copies.try_lock().is_err() {
+            let current = Arc::clone(&self.current);
+            let (told, ended) = tokio::sync::oneshot::channel();
+            // It ends at its next look, off the runtime.
+            self.aside(move || {
+                drop(lock(&current.copies));
+                let _ = told.send(());
+            });
+            let _ = ended.await;
+        }
+        let Some(barrier) = barrier else {
             return;
         };
         let (told, passed) = tokio::sync::oneshot::channel();
@@ -672,10 +684,13 @@ impl Writes {
         &self,
         file: usize,
         place: &Place,
-        go_on: impl FnMut() -> io::Result<()>,
+        mut go_on: impl FnMut() -> io::Result<()>,
         let_go: impl FnOnce(),
     ) -> io::Result<bool> {
         let copies = lock(&self.current.copies);
+        // Asked while no other copy is made: `forget` waits for the one that
+        // is, and none begins after it.
+        go_on()?;
         let name = beneath_name(&place.path, &place.within)?;
         let found = match beneath::open(&place.within, name, Access::Read) {
             Ok(found) => found,
