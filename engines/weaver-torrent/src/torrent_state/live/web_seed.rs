@@ -1794,7 +1794,7 @@ impl<'a> WebSeedConnection<'a> {
                         .map_err(reqwest::Error::without_url)?,
                 ),
                 Via::I2p(leg) => Reply::I2p(
-                    crate::i2p::http::get(&**leg, url, headers, false, None, self.caller).await?,
+                    crate::i2p::reply::get(&**leg, url, headers, false, None, self.caller).await?,
                 ),
             })
         };

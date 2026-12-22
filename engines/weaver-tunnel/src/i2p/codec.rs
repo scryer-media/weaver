@@ -183,6 +183,16 @@ pub fn hash_of_b32_host(host: &str) -> Option<DestHash> {
     base32_decode_hash(label).map(DestHash::new)
 }
 
+/// Whether `host` is a name only I2P resolves: `i2p`, or a name under it.
+/// Case is ignored, and so is one trailing dot; libtorrent's `is_i2p_url`
+/// (src/string_util.cpp:446-454 at v2.0.15) takes a host that ends `.i2p`.
+pub fn is_i2p_name(host: &str) -> bool {
+    let host = host.trim_suffix('.');
+    host.rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.eq_ignore_ascii_case("i2p"))
+}
+
 pub(crate) fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
     let split = text.len().checked_sub(suffix.len())?;
     let (head, tail) = (text.get(..split)?, text.get(split..)?);

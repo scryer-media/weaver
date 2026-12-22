@@ -9,9 +9,10 @@ use std::net::SocketAddr;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode, header};
 use url::Url;
+use weaver_tunnel::i2p::http::{HttpFault, Redirected};
 
 use crate::core::net::{ClientShape, HttpClients, NoI2p, is_i2p_name};
-use crate::i2p::http::{HttpFault, I2pReply, Redirected};
+use crate::i2p::reply::I2pReply;
 
 /// The most redirects a fetch follows, as the route's client does.
 const MAX_REDIRECTS: usize = 10;
@@ -99,7 +100,7 @@ pub(crate) async fn fetch(clients: &dyn HttpClients, url: &Url) -> anyhow::Resul
     };
     let mut url = url.clone();
     for _ in 0..=MAX_REDIRECTS {
-        let reply = crate::i2p::http::get(
+        let reply = crate::i2p::reply::get(
             &*leg,
             &url,
             HeaderMap::new(),

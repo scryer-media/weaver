@@ -257,7 +257,8 @@ const CLIENT_CRATES: &[(&str, &[&str])] = &[
             "hyper-rustls",
             "hyper-util",
             "reqwest",
-            // DNS over HTTPS, on the TLS stream the hop's own dialer opened:
+            // DNS over HTTPS, on the TLS stream the hop's own dialer opened, and
+            // HTTP/1.1 to I2P hosts, on the stream the route's I2P leg opened:
             // no pooled client, no connector, no resolver.
             "weaver-tunnel",
         ],

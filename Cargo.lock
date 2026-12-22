@@ -7761,8 +7761,6 @@ dependencies = [
  "hex",
  "http",
  "httparse",
- "hyper",
- "hyper-util",
  "indexmap",
  "memchr",
  "mime_guess",

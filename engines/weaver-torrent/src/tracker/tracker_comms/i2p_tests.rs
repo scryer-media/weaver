@@ -45,7 +45,7 @@ const TORRENT: usize = 41;
 fn a_tracker_off_i2p_on_an_i2p_route_is_skipped() {
     for error in [
         anyhow::Error::new(crate::core::net::OffI2p),
-        anyhow::Error::new(crate::i2p::http::HttpFault::OffI2p),
+        anyhow::Error::new(weaver_tunnel::i2p::http::HttpFault::OffI2p),
     ] {
         let failure = super::AnnounceError::from(&error.context("http://tracker.example/a"));
         assert_eq!(failure.kind, AnnounceErrorKind::Skipped);
@@ -58,13 +58,13 @@ fn a_tracker_off_i2p_on_an_i2p_route_is_skipped() {
 /// asked for a client.
 struct I2pRoute {
     tracker: SocketAddr,
-    asked: crate::i2p::http::tests::Asked,
-    leg: Arc<crate::i2p::http::tests::Hosted>,
+    asked: weaver_tunnel::i2p::http::hosted::Asked,
+    leg: Arc<weaver_tunnel::i2p::http::hosted::Hosted>,
 }
 
 impl I2pRoute {
     fn at(tracker: SocketAddr) -> Self {
-        let leg = Arc::new(crate::i2p::http::tests::Hosted::at(tracker));
+        let leg = Arc::new(weaver_tunnel::i2p::http::hosted::Hosted::at(tracker));
         Self {
             tracker,
             asked: Arc::clone(&leg.asked),
@@ -1589,9 +1589,9 @@ async fn a_silent_i2p_tracker_is_given_up_at_the_header_timeout() {
     assert!(error.message.contains("did not answer"), "{error}");
     assert_eq!(
         error.kind,
-        AnnounceErrorKind::I2pGet(crate::i2p::http::I2pGetEnd {
-            phase: crate::i2p::http::I2pPhase::Head,
-            cause: crate::i2p::http::I2pEndCause::RanOut,
+        AnnounceErrorKind::I2pGet(weaver_tunnel::i2p::http::I2pGetEnd {
+            phase: weaver_tunnel::i2p::http::I2pPhase::Head,
+            cause: weaver_tunnel::i2p::http::I2pEndCause::RanOut,
         })
     );
     peers.stop().await;
@@ -1808,9 +1808,9 @@ async fn an_i2p_trackers_open_is_timed_as_its_connect() {
             assert!(error.message.contains("did not answer"), "{error}");
             assert_eq!(
                 error.kind,
-                AnnounceErrorKind::I2pGet(crate::i2p::http::I2pGetEnd {
-                    phase: crate::i2p::http::I2pPhase::Opening,
-                    cause: crate::i2p::http::I2pEndCause::RanOut,
+                AnnounceErrorKind::I2pGet(weaver_tunnel::i2p::http::I2pGetEnd {
+                    phase: weaver_tunnel::i2p::http::I2pPhase::Opening,
+                    cause: weaver_tunnel::i2p::http::I2pEndCause::RanOut,
                 })
             );
         }
@@ -1892,8 +1892,8 @@ async fn get_on_fake(
 }
 
 /// The end a GET on I2P that ended short of its answer was given.
-fn end_of(e: &anyhow::Error) -> crate::i2p::http::I2pGetEnd {
-    *e.downcast_ref::<crate::i2p::http::I2pGetEnd>()
+fn end_of(e: &anyhow::Error) -> weaver_tunnel::i2p::http::I2pGetEnd {
+    *e.downcast_ref::<weaver_tunnel::i2p::http::I2pGetEnd>()
         .unwrap_or_else(|| panic!("no end: {e:#}"))
 }
 
@@ -1904,8 +1904,8 @@ fn end_of(e: &anyhow::Error) -> crate::i2p::http::I2pGetEnd {
 // a stream closed before its head.
 #[tokio::test(start_paused = true)]
 async fn an_i2p_get_that_ends_short_is_told_by_the_part_it_ended_in() {
-    use crate::i2p::http::{Answer, Framed, Framing, I2pEndCause, I2pGetEnd, I2pPhase};
     use crate::tracker::tracker_comms_http::{I2P_HEADER_TIMEOUT, I2P_INACTIVITY_TIMEOUT};
+    use weaver_tunnel::i2p::http::{Answer, Framed, Framing, I2pEndCause, I2pGetEnd, I2pPhase};
     let net = FakeI2p::default();
     let (ours, theirs) = (net.endpoint(7), net.endpoint(9));
     let tracker: Url = format!("http://{}/announce", theirs.hash().unwrap().b32_host())
@@ -2012,8 +2012,8 @@ async fn an_i2p_get_that_ends_short_is_told_by_the_part_it_ended_in() {
 // header bound runs out: its end is told as the request's write.
 #[tokio::test(start_paused = true)]
 async fn an_i2p_get_whose_request_is_never_read_runs_out_in_its_write() {
-    use crate::i2p::http::{I2pEndCause, I2pGetEnd, I2pPhase};
     use crate::tracker::tracker_comms_http::I2P_HEADER_TIMEOUT;
+    use weaver_tunnel::i2p::http::{I2pEndCause, I2pGetEnd, I2pPhase};
     let net = FakeI2p::default();
     let (ours, theirs) = (net.endpoint(7), net.endpoint(9));
     let tracker: Url = format!("http://{}/announce", theirs.hash().unwrap().b32_host())
