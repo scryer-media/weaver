@@ -273,10 +273,12 @@ pub enum CrossSeedCame {
     /// It is no cross-seed, whenever it is asked for.
     Refused(SnatchDecision),
     /// Nothing is decided of it yet, for `cause`: another look may be, once
-    /// one of the torrents `on` changes.
+    /// one of the torrents `on` changes or, with `on_index`, once the files
+    /// of every torrent stored before there was an index are in it.
     Waits {
         cause: CrossSeedWait,
         on: Vec<JobId>,
+        on_index: bool,
     },
 }
 
@@ -301,8 +303,6 @@ pub enum CrossSeedWait {
     NotPlaced,
     #[error("the files of the torrents stored before are still being indexed")]
     Indexing,
-    #[error("a torrent that may have its files could not be read")]
-    TorrentUnread,
     #[error("the database could not be read or written")]
     Store,
     #[error("it was stopped")]

@@ -37,8 +37,9 @@ enum Says {
     NothingAlike,
     Refused(RefusalReason),
     // That nothing is decided yet: for the cause, of these torrents; and the
-    // torrents it was refused of, for good, on the way.
-    Waits(CrossSeedWait, Vec<u64>, Vec<u64>),
+    // torrents it was refused of, for good, on the way; and whether the index
+    // may bring one.
+    Waits(CrossSeedWait, Vec<u64>, Vec<u64>, bool),
 }
 
 // Torrents that take new ones, how often one was handed to them, and those
@@ -70,7 +71,8 @@ impl Torrents {
     }
 
     fn waits(&self, cause: CrossSeedWait, on: &[u64], refused: &[u64]) {
-        let says = Says::Waits(cause, on.to_vec(), refused.to_vec());
+        let index = cause == CrossSeedWait::Indexing;
+        let says = Says::Waits(cause, on.to_vec(), refused.to_vec(), index);
         self.says.send_replace(says);
     }
 }
@@ -134,13 +136,14 @@ impl ClassIntake for Torrents {
             Says::Nothing | Says::NothingAlike => {
                 CrossSeedCame::Refused(SnatchDecision::NothingAlike)
             }
-            Says::Waits(cause, on, refused) => {
+            Says::Waits(cause, on, refused, on_index) => {
                 for source in refused {
                     reached.keep(JobId(source), SourceRefusal::Unproven(Refusal::Unproven));
                 }
                 CrossSeedCame::Waits {
                     cause,
                     on: on.into_iter().map(JobId).collect(),
+                    on_index,
                 }
             }
         };
@@ -564,7 +567,6 @@ async fn what_passes_decides_nothing() {
         CrossSeedWait::SourceUnread,
         CrossSeedWait::NotPlaced,
         CrossSeedWait::Indexing,
-        CrossSeedWait::TorrentUnread,
         CrossSeedWait::Store,
         CrossSeedWait::Stopped,
     ] {
@@ -587,7 +589,7 @@ async fn what_passes_decides_nothing() {
 
 // A torrent that changes has only those looked at that wait for it, or were
 // refused of it; and only that refusal is forgotten. With changes missed all
-// are looked at, and no refusal is.
+// are looked at, and every refusal is: each may be of one that changed.
 #[tokio::test]
 async fn an_item_is_looked_at_when_what_it_waits_for_changes() {
     let fed = Fed::new().await;
@@ -603,7 +605,7 @@ async fn an_item_is_looked_at_when_what_it_waits_for_changes() {
     }
     assert_eq!(
         *fed.torrents.refused.lock().unwrap(),
-        [vec![], vec![8, 9], vec![9], vec![9, 8]]
+        [vec![], vec![8, 9], vec![9], vec![]]
     );
     assert_eq!(fed.decided(), None);
 }
@@ -647,6 +649,27 @@ async fn what_many_wait_for_wakes_them() {
         came[1] = fed.torrents.handed();
         assert_eq!(came, handed, "{cause:?}");
     }
+}
+
+// One that waits for a torrent while the index is not whole is looked at with
+// either.
+#[tokio::test]
+async fn an_item_that_waits_for_a_torrent_and_the_index_is_woken_by_both() {
+    let fed = Fed::new().await;
+    fed.kept();
+    let incomplete = CrossSeedWait::SourceIncomplete;
+    let says = Says::Waits(incomplete, vec![7], vec![], true);
+    fed.torrents.says.send_replace(says);
+    fed.service.decide_matched().await;
+    fed.service.routes_changed();
+    fed.service.decide_matched().await;
+    assert_eq!(fed.torrents.handed(), 1);
+    fed.service.files_indexed();
+    fed.service.decide_matched().await;
+    assert_eq!(fed.torrents.handed(), 2);
+    fed.service.sources_changed(Some(&[JobId(7)].into()));
+    fed.service.decide_matched().await;
+    assert_eq!(fed.torrents.handed(), 3);
 }
 
 // What an item waits for may come while it is looked at.

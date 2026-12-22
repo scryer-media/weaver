@@ -100,7 +100,8 @@ async fn a_source_that_cannot_be_read_now_is_passed_over() {
 }
 
 // With the files of the torrents here not all indexed, or one that has a file
-// of the length not to be read, that none is alike is not said.
+// of the length not to be read, that none is alike is not said. Only the first
+// passes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_alike_is_said_once_all_were_seen() {
     let held = Held::new().await;
@@ -112,6 +113,17 @@ async fn nothing_alike_is_said_once_all_were_seen() {
         let refused = refused.unwrap_err();
         (refused.wait(), refused)
     };
+    // One that waits for a torrent waits for the index as well.
+    let asked = async || {
+        let asker = CrossSeedAsker::feed(1);
+        let asked = service.cross_seed_asked(candidate(), None, asker, Reached::default());
+        let asked = asked.await;
+        (asked.waits_on, asked.waits_on_index)
+    };
+    execute(db, "UPDATE torrents SET total_length = NULL");
+    *service.inner.holds.seams.proof_unread.lock().unwrap() = Some(held.source);
+    assert_eq!(asked().await, (vec![held.source], true));
+    *service.inner.holds.seams.proof_unread.lock().unwrap() = None;
     // As stored before there was an index.
     execute(db, "DELETE FROM torrent_file_lengths");
     execute(db, "UPDATE torrents SET total_length = NULL");
@@ -135,6 +147,7 @@ async fn nothing_alike_is_said_once_all_were_seen() {
     let refused = service.cross_seed(candidate(), Mode::default()).await;
     let refused = refused.unwrap_err();
     assert_eq!(refused, CrossSeedRefusal::NotAllSeen(Unseen::Unread));
-    assert_eq!(refused.wait(), Some(CrossSeedWait::TorrentUnread));
+    // It never will: nothing is to wait for it.
+    assert_eq!(refused.wait(), None);
     service.stop().await;
 }

@@ -16,7 +16,6 @@ use tracing::{debug, error, info, warn};
 
 use crate::{heartbeat, http, restart, shutdown, usage, wiring};
 use weaver_server_core::events::model::PipelineEvent;
-use weaver_server_core::operations::recovery::FileIndexPass;
 use weaver_server_core::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
@@ -752,7 +751,7 @@ pub(crate) async fn run(
         tokio::spawn(async move {
             // A cross-seed that found nothing alike waits for the files of
             // every torrent here to be indexed.
-            if let Ok(FileIndexPass::Ended) = housekeeping.await {
+            if housekeeping.await.is_ok() {
                 if let Some(torrents) = &torrents {
                     torrents.files_indexed();
                 }

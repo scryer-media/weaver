@@ -568,10 +568,12 @@ impl ClassIntake for TorrentClass {
                     (_, Err(cause)) => CrossSeedCame::Waits {
                         cause,
                         on: Vec::new(),
+                        on_index: false,
                     },
                     (Some(cause), Ok(None)) => CrossSeedCame::Waits {
                         cause,
                         on: asked.waits_on,
+                        on_index: asked.waits_on_index,
                     },
                     (None, Ok(None)) => CrossSeedCame::Refused(decision_of(&refused)),
                 }
@@ -624,7 +626,10 @@ fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
             | AddError::State(_)
             | AddError::Forbidden(_) => SnatchDecision::NotAdmitted,
         },
-        CrossSeedRefusal::NothingAlike { .. } => SnatchDecision::NothingAlike,
+        // Of those that could be looked at.
+        CrossSeedRefusal::NothingAlike { .. } | CrossSeedRefusal::NotAllSeen(_) => {
+            SnatchDecision::NothingAlike
+        }
         CrossSeedRefusal::NoMatch { refusal, .. } => match refusal {
             MatchRefusal::TooMuchMissing { .. } => SnatchDecision::TooMuchMissing,
             MatchRefusal::NoPartner { .. }
@@ -650,7 +655,6 @@ fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
             | PlaceRefusal::Path { .. }
             | PlaceRefusal::File { .. } => SnatchDecision::NotPlaced,
         },
-        CrossSeedRefusal::NotAllSeen(_) => SnatchDecision::NoMatch,
         CrossSeedRefusal::Failed(_) => SnatchDecision::NotPlaced,
     }
 }

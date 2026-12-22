@@ -47,6 +47,8 @@ pub(super) const WAITS_SECS: [i64; 4] = [15 * 60, HOUR_SECS, 6 * HOUR_SECS, DAY_
 /// looked at again together.
 pub(super) const MOST_HELD: usize = 4096;
 const OVER_WAIT_SECS: i64 = 6 * HOUR_SECS;
+// The least time between two looks at those, whatever comes.
+const OVER_EVERY_SECS: i64 = 15 * 60;
 
 /// The wait after `tries` that came to nothing.
 pub(super) fn wait_after(tries: u32) -> i64 {
@@ -73,6 +75,8 @@ struct Waiting {
     // The time of the oldest row that is not held for want of room, and when
     // they are gone through again.
     over: Option<(i64, Instant)>,
+    // When they last were.
+    over_at: Option<Instant>,
     // How often something shared came: one looked at meanwhile may have
     // missed it.
     came: u64,
@@ -85,7 +89,7 @@ struct Held {
     due: Instant,
     // The torrents that have to change before anything can.
     on: Vec<JobId>,
-    on_shared: Option<Shared>,
+    on_shared: SharedOnes,
     reached: Reached,
 }
 
@@ -97,6 +101,26 @@ enum Shared {
     Index,
 }
 
+// Which of those an item waits for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SharedOnes {
+    route: bool,
+    index: bool,
+}
+
+impl SharedOnes {
+    const fn any(self) -> bool {
+        self.route || self.index
+    }
+
+    const fn has(self, one: Shared) -> bool {
+        match one {
+            Shared::Route => self.route,
+            Shared::Index => self.index,
+        }
+    }
+}
+
 impl Matched {
     // An earlier run may have left items of any age.
     pub(super) fn new() -> Self {
@@ -105,6 +129,7 @@ impl Matched {
                 since: Some(i64::MIN),
                 held: HashMap::new(),
                 over: None,
+                over_at: None,
                 came: 0,
             }),
             rung: tokio::sync::Notify::new(),
@@ -133,6 +158,7 @@ impl Waiting {
     // Those to look at again at `now`, the oldest first.
     fn take_due(&mut self, now: Instant) -> Vec<(i64, SnatchKey)> {
         if let Some((since, _)) = self.over.take_if(|(_, due)| *due <= now) {
+            self.over_at = Some(now);
             self.add(since);
         }
         let mut due: Vec<_> = self
@@ -147,14 +173,18 @@ impl Waiting {
 
     // Nothing came of `key` yet, which waits for `on`.
     fn put_off(&mut self, key: SnatchKey, at: i64, now: Instant, why: Later) {
+        let missed = why.seen != self.came;
         let was = self.held.get(&key).map(|held| held.tries);
         if was.is_none() && self.held.len() >= MOST_HELD {
             let (since, due) = self.over.unwrap_or((at, now + secs(OVER_WAIT_SECS)));
             self.over = Some((since.min(at), due));
+            if missed {
+                self.over_due(now);
+            }
             return;
         }
         let tries = was.unwrap_or(0);
-        let missed = why.on_shared.is_some() && why.seen != self.came;
+        let missed = missed && why.on_shared.any();
         let held = Held {
             at,
             tries: tries.saturating_add(1),
@@ -171,10 +201,12 @@ impl Waiting {
     }
 
     // What those not held wait for is not known: anything that comes may be
-    // it.
+    // it. They may be any number, so whatever comes has them gone through
+    // only so often.
     fn over_due(&mut self, now: Instant) {
+        let next = self.over_at.map(|at| at + secs(OVER_EVERY_SECS));
         if let Some((_, due)) = &mut self.over {
-            *due = now;
+            *due = (*due).min(next.map_or(now, |next| next.max(now)));
         }
     }
 
@@ -183,19 +215,20 @@ impl Waiting {
         self.came = self.came.wrapping_add(1);
         self.over_due(now);
         let held = self.held.values_mut();
-        for held in held.filter(|held| held.on_shared == Some(shared)) {
+        for held in held.filter(|held| held.on_shared.has(shared)) {
             held.due = now;
         }
     }
 
     // `sources` changed: whoever waits for one, or was refused of one, is
-    // looked at now. None when which did is not known: all are looked at,
-    // and what each was refused of for good stands.
+    // looked at now. None when which did is not known: all are looked at, and
+    // nothing any was refused of stands, as each may be of one that changed.
     fn changed(&mut self, sources: Option<&HashSet<JobId>>, now: Instant) {
         self.over_due(now);
         for held in self.held.values_mut() {
             let Some(sources) = sources else {
                 held.due = now;
+                held.reached = Reached::default();
                 continue;
             };
             let refused: Vec<_> = held
@@ -217,26 +250,26 @@ impl Waiting {
 #[derive(Default)]
 struct Later {
     on: Vec<JobId>,
-    on_shared: Option<Shared>,
+    on_shared: SharedOnes,
     // How often something shared had come when it was looked at.
     seen: u64,
     reached: Reached,
 }
 
-const fn shared_of(cause: CrossSeedWait) -> Option<Shared> {
+// Whether `cause` is a route that is down.
+const fn waits_for_route(cause: CrossSeedWait) -> bool {
     match cause {
-        CrossSeedWait::NoNetwork => Some(Shared::Route),
-        CrossSeedWait::Indexing => Some(Shared::Index),
-        CrossSeedWait::Removing
+        CrossSeedWait::NoNetwork => true,
+        CrossSeedWait::Indexing
+        | CrossSeedWait::Removing
         | CrossSeedWait::SourceNotRestored
         | CrossSeedWait::SourceHeld
         | CrossSeedWait::SourceIncomplete
         | CrossSeedWait::SourceUnchecked
         | CrossSeedWait::SourceUnread
         | CrossSeedWait::NotPlaced
-        | CrossSeedWait::TorrentUnread
         | CrossSeedWait::Store
-        | CrossSeedWait::Stopped => None,
+        | CrossSeedWait::Stopped => false,
     }
 }
 
@@ -706,8 +739,10 @@ impl RssService {
                 match why {
                     Undecided::NotYet(_, later) => later,
                     Undecided::Refused(refusal) => Later {
-                        on_shared: (refusal.reason == RefusalReason::NoNetwork)
-                            .then_some(Shared::Route),
+                        on_shared: SharedOnes {
+                            route: refusal.reason == RefusalReason::NoNetwork,
+                            index: false,
+                        },
                         ..Later::default()
                     },
                     Undecided::Off | Undecided::Store(_) => Later::default(),
@@ -750,10 +785,17 @@ impl RssService {
             // Written with the torrent.
             CrossSeedCame::Made(_) => return Ok(()),
             CrossSeedCame::Refused(decision) => decision,
-            CrossSeedCame::Waits { cause, on } => {
+            CrossSeedCame::Waits {
+                cause,
+                on,
+                on_index,
+            } => {
                 let later = Later {
                     on,
-                    on_shared: shared_of(cause),
+                    on_shared: SharedOnes {
+                        route: waits_for_route(cause),
+                        index: on_index,
+                    },
                     reached: answer.reached,
                     ..Later::default()
                 };
@@ -923,7 +965,7 @@ mod tests {
     }
 
     // What those past the most held wait for is not known, so whatever comes
-    // has them looked at.
+    // has them looked at, but only so often.
     #[tokio::test]
     async fn those_not_held_are_looked_at_with_whatever_comes() {
         let other = HashSet::from([JobId(1)]);
@@ -947,6 +989,17 @@ mod tests {
             assert_eq!(waiting.since, None);
             comes(&mut waiting, now);
             waiting.take_due(now);
+            assert_eq!(waiting.since.take(), Some(5));
+            // Looked at, and put off once more.
+            let again = now + secs(60);
+            waiting.put_off(key(MOST_HELD), 5, again, Later::default());
+            comes(&mut waiting, again);
+            waiting.take_due(again);
+            assert_eq!(waiting.since, None);
+            comes(&mut waiting, again);
+            waiting.take_due(now + secs(OVER_EVERY_SECS - 1));
+            assert_eq!(waiting.since, None);
+            waiting.take_due(now + secs(OVER_EVERY_SECS));
             assert_eq!(waiting.since, Some(5));
         }
     }

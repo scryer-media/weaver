@@ -54,7 +54,8 @@ pub struct AfterBoot {
 }
 
 impl AfterBoot {
-    pub fn spawn(self) -> tokio::task::JoinHandle<FileIndexPass> {
+    /// Ended once the files of every torrent stored before are indexed.
+    pub fn spawn(self) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let db = self.db.clone();
             if let Err(error) = tokio::task::spawn_blocking(move || self.run()).await {
@@ -64,7 +65,7 @@ impl AfterBoot {
             // file.
             index_torrent_paths(db.clone()).await;
             key_torrent_titles(db.clone()).await;
-            index_torrent_files(db).await
+            index_torrent_files(db).await;
         })
     }
 
@@ -191,24 +192,21 @@ pub(crate) async fn key_torrent_titles(db: Database) {
     }
 }
 
-/// How the pass that fills in the file index of torrents stored before it
-/// ended in this run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileIndexPass {
-    /// Every torrent whose metainfo opens and reads has its files in it.
-    Ended,
-    /// The next start goes on with it.
-    CutShort,
-}
+// How long the pass of the file index waits to go on after a batch failed, by
+// how often one did: the last of them each time after.
+const FILE_INDEX_WAITS_SECS: [u64; 4] = [15 * 60, 60 * 60, 6 * 60 * 60, 24 * 60 * 60];
 
 // Fills in the file index of the torrents stored before it, one batch at a
 // time on a blocking thread: a shutdown waits for one batch at most, and the
-// next start goes on from what the last one committed. A start after the
-// index is whole makes one read and ends.
-pub(crate) async fn index_torrent_files(db: Database) -> FileIndexPass {
+// next start goes on from what the last one committed. It ends once every
+// torrent whose metainfo opens and reads has its files in it: a batch that
+// fails is made again, for a cross-seed that finds nothing alike waits for
+// that. A start after the index is whole makes one read and ends.
+pub(crate) async fn index_torrent_files(db: Database) {
     use crate::torrents::file_index::{FileIndexBackfill, TorrentFileIndexQueries};
     let started = std::time::Instant::now();
     let mut pass: Option<FileIndexBackfill> = None;
+    let mut waits = FILE_INDEX_WAITS_SECS.into_iter();
     loop {
         let db = db.clone();
         let batch = tokio::task::spawn_blocking(move || {
@@ -224,7 +222,10 @@ pub(crate) async fn index_torrent_files(db: Database) -> FileIndexPass {
         })
         .await;
         match batch {
-            Ok(Ok(Some((next, true)))) => pass = Some(next),
+            Ok(Ok(Some((next, true)))) => {
+                pass = Some(next);
+                continue;
+            }
             Ok(Ok(Some((ended, false)))) => {
                 if ended.indexed + ended.unreadable + ended.sealed > 0 {
                     info!(
@@ -235,18 +236,21 @@ pub(crate) async fn index_torrent_files(db: Database) -> FileIndexPass {
                         "indexed the files of torrents stored before"
                     );
                 }
-                return FileIndexPass::Ended;
+                return;
             }
-            Ok(Ok(None)) => return FileIndexPass::Ended,
+            Ok(Ok(None)) => return,
             Ok(Err(error)) => {
-                warn!(%error, "could not index stored torrents' files; the next start goes on with it");
-                return FileIndexPass::CutShort;
+                warn!(%error, "could not index stored torrents' files yet");
             }
             Err(error) => {
-                warn!(%error, "indexing stored torrents' files ended early; the next start goes on with it");
-                return FileIndexPass::CutShort;
+                warn!(%error, "a batch of stored torrents' files was not indexed to its end");
             }
         }
+        // From where the last batch that was kept got to.
+        pass = None;
+        let [.., longest] = FILE_INDEX_WAITS_SECS;
+        let wait = waits.next().unwrap_or(longest);
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     }
 }
 

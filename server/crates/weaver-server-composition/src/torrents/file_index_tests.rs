@@ -455,8 +455,7 @@ async fn a_start_with_every_torrent_indexed_writes_nothing() {
     let on = db.clone();
     let filled = tokio::task::spawn_blocking(move || on.file_index_filled().unwrap());
     assert!(!filled.await.unwrap());
-    let ended = crate::operations::recovery::index_torrent_files(db.clone()).await;
-    assert_eq!(ended, crate::operations::recovery::FileIndexPass::Ended);
+    crate::operations::recovery::index_torrent_files(db.clone()).await;
     let on = db.clone();
     tokio::task::spawn_blocking(move || {
         assert!(on.file_index_filled().unwrap());
@@ -469,14 +468,51 @@ async fn a_start_with_every_torrent_indexed_writes_nothing() {
     .await
     .unwrap();
 
-    let ended = crate::operations::recovery::index_torrent_files(db.clone()).await;
-    assert_eq!(ended, crate::operations::recovery::FileIndexPass::Ended);
+    crate::operations::recovery::index_torrent_files(db.clone()).await;
     tokio::task::spawn_blocking(move || {
         assert_eq!(rows(&db), (vec![], vec![]));
         assert!(db.file_index_backfill().unwrap().is_none());
     })
     .await
     .unwrap();
+}
+
+// A batch that fails is made again in the same run, the longer after the more
+// often one did, until the pass ends.
+#[tokio::test(start_paused = true)]
+async fn a_pass_whose_batch_fails_goes_on_in_the_same_run() {
+    let db = Database::open_in_memory().unwrap();
+    let ask = |ask: fn(&Database) -> bool| {
+        let on = db.clone();
+        async move { tokio::task::spawn_blocking(move || ask(&on)).await.unwrap() }
+    };
+    let filled = || ask(|db| db.file_index_filled().unwrap());
+    ask(|db| {
+        add(db, 1, &v1(&[("a.bin", 700, false)]));
+        forget_rows(db);
+        refuse_writes(db);
+        true
+    })
+    .await;
+    let minutes = |minutes: u64| std::time::Duration::from_secs(minutes * 60);
+    let began = tokio::time::Instant::now();
+    let pass = crate::operations::recovery::index_torrent_files(db.clone());
+    tokio::join!(pass, async {
+        // It failed at once and after 15 minutes: next an hour from then.
+        tokio::time::sleep(minutes(30)).await;
+        assert!(!filled().await);
+        ask(|db| {
+            allow_writes(db);
+            true
+        })
+        .await;
+        tokio::time::sleep(minutes(44)).await;
+        assert!(!filled().await);
+    });
+    // The clock stands still but for what is waited for.
+    let took = began.elapsed().as_secs();
+    assert_eq!(took / 60, 75, "{took}");
+    assert!(filled().await);
 }
 
 // A metainfo sealed under another key holds the pass's place before it, so

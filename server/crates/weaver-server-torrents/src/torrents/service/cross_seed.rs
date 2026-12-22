@@ -176,7 +176,8 @@ pub enum Unseen {
     /// The files of those stored before there was an index are being indexed.
     #[error("the files of the torrents here are still being indexed")]
     Indexing,
-    /// What is stored of one that may have them does not read.
+    /// What is stored of one that may have them does not read, and never
+    /// will.
     #[error("a torrent here that may have its files could not be read")]
     Unread,
 }
@@ -214,7 +215,10 @@ impl CrossSeedRefusal {
     /// same at any time.
     pub fn wait(&self) -> Option<CrossSeedWait> {
         match self {
-            Self::AlreadyHeld(_) | Self::NothingAlike { .. } | Self::NoMatch { .. } => None,
+            Self::AlreadyHeld(_)
+            | Self::NothingAlike { .. }
+            | Self::NoMatch { .. }
+            | Self::NotAllSeen(Unseen::Unread) => None,
             Self::Add(error) => match error {
                 AddError::NoNetwork(_) => Some(CrossSeedWait::NoNetwork),
                 AddError::Refused(
@@ -250,7 +254,6 @@ impl CrossSeedRefusal {
             Self::NotRestored { held: true, .. } => Some(CrossSeedWait::SourceHeld),
             Self::NotRestored { held: false, .. } => Some(CrossSeedWait::SourceNotRestored),
             Self::NotAllSeen(Unseen::Indexing) => Some(CrossSeedWait::Indexing),
-            Self::NotAllSeen(Unseen::Unread) => Some(CrossSeedWait::TorrentUnread),
             Self::Failed(failure) => Some(match failure {
                 CrossSeedFailure::Store | CrossSeedFailure::Unsure | CrossSeedFailure::Trackers => {
                     CrossSeedWait::Store
@@ -287,6 +290,8 @@ pub struct CrossSeedAsked {
     pub came: Result<CrossSeedOutcome, CrossSeedRefusal>,
     /// The torrents that may have its files once they change.
     pub waits_on: Vec<JobId>,
+    /// Whether one not in the index yet may.
+    pub waits_on_index: bool,
     pub reached: Reached,
 }
 
@@ -295,6 +300,7 @@ pub struct CrossSeedAsked {
 struct Looked {
     reached: Reached,
     waits_on: Vec<JobId>,
+    waits_on_index: bool,
 }
 
 impl From<AddError> for CrossSeedRefusal {
@@ -370,8 +376,8 @@ impl CameToNothing {
             }
             return waiting;
         }
-        if let Some(unseen) = unseen {
-            return CrossSeedRefusal::NotAllSeen(unseen);
+        if unseen == Some(Unseen::Indexing) {
+            return CrossSeedRefusal::NotAllSeen(Unseen::Indexing);
         }
         if let Some((source_job, refusal)) = self.unplaced {
             return CrossSeedRefusal::NotPlaced {
@@ -391,7 +397,10 @@ impl CameToNothing {
                 refusal,
                 more,
             },
-            (None, None) => CrossSeedRefusal::NothingAlike { more },
+            (None, None) => match unseen {
+                Some(unseen) => CrossSeedRefusal::NotAllSeen(unseen),
+                None => CrossSeedRefusal::NothingAlike { more },
+            },
         }
     }
 }
@@ -540,7 +549,7 @@ impl TorrentService {
     ) -> CrossSeedAsked {
         let mut looked = Looked {
             reached,
-            waits_on: Vec::new(),
+            ..Looked::default()
         };
         let mode = match matched.unwrap_or_else(|| self.settings().torrent.cross_seed_match) {
             CrossSeedMatch::Strict => Mode::Strict,
@@ -554,6 +563,7 @@ impl TorrentService {
                     hashes: None,
                     came: Err(refusal),
                     waits_on: looked.waits_on,
+                    waits_on_index: looked.waits_on_index,
                     reached: looked.reached,
                 };
             }
@@ -582,6 +592,7 @@ impl TorrentService {
             hashes: Some(hashes),
             came,
             waits_on: looked.waits_on,
+            waits_on_index: looked.waits_on_index,
             reached: looked.reached,
         }
     }
@@ -648,19 +659,17 @@ impl TorrentService {
             .map_err(|error| AddError::Invalid(error.to_string()))?;
         let candidate = Arc::new(candidate);
         // Asked before the lookup: one indexed between the two is found.
-        let indexed = self.files_are_indexed().await?;
+        looked.waits_on_index = !self.files_are_indexed().await?;
         let alike = Arc::clone(&candidate);
         let found = self
             .db(move |db| find(&StoredTorrents(db), &alike, mode, None))
             .await
             .map_err(CrossSeedFailure::store)?;
         let more = found.more;
-        let unseen = if !indexed {
+        let unseen = if looked.waits_on_index {
             Some(Unseen::Indexing)
-        } else if found.unread > 0 {
-            Some(Unseen::Unread)
         } else {
-            None
+            (found.unread > 0).then_some(Unseen::Unread)
         };
         let mut nothing = CameToNothing::default();
         let mut matched = Vec::new();
