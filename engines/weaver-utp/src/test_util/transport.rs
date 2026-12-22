@@ -103,6 +103,10 @@ pub struct MockUtpTransport {
     many_unsupported: bool,
 }
 
+/// A datagram for another protocol on the socket, which a call for several
+/// reads and does not keep.
+pub const ANOTHERS: &[u8] = b"another's";
+
 impl MockUtpTransport {
     pub fn new(
         bind_addr: SocketAddr,
@@ -225,18 +229,22 @@ impl Transport for MockUtpTransport {
         cx: &mut std::task::Context<'_>,
         into: &mut [crate::Received],
         spill: &mut [u8],
-    ) -> Poll<std::io::Result<usize>> {
+    ) -> Poll<std::io::Result<crate::ReceivedMany>> {
         if self.many_unsupported {
             return Poll::Ready(Err(std::io::ErrorKind::Unsupported.into()));
         }
         let mut locked = self.inner.locked.lock();
-        let mut count = 0;
+        let (mut count, mut read) = (0, 0);
         let mut long = None;
-        while count < into.len() {
+        while read < into.len() {
             let Poll::Ready(next) = locked.rx.poll_recv(cx) else {
                 break;
             };
             let (from, data) = next.unwrap();
+            read += 1;
+            if data == ANOTHERS {
+                continue;
+            }
             let first = data.len().min(into[count].head.len());
             if data.len() > first {
                 // The rest of a long one is written over the rest of the
@@ -252,11 +260,11 @@ impl Transport for MockUtpTransport {
             entry.from = from;
             count += 1;
         }
-        if count == 0 {
+        if read == 0 {
             return Poll::Pending;
         }
-        self.inner.interface.many_receives.lock().push(count);
-        Poll::Ready(Ok(count))
+        self.inner.interface.many_receives.lock().push(read);
+        Poll::Ready(Ok(crate::ReceivedMany { kept: count, read }))
     }
 
     async fn recv_from<'a>(&'a self, buf: &'a mut [u8]) -> std::io::Result<(usize, SocketAddr)> {

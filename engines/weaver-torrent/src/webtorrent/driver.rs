@@ -254,6 +254,13 @@ impl Active {
         }
     }
 }
+
+/// The kernel buffer behind the receive windows a socket's peers are given,
+/// so a burst inside those windows waits there and is not dropped.
+fn receive_buffer(session: &Session) -> usize {
+    crate::udp_options::receive_buffer_for(session.connection_slots.limit())
+}
+
 type BindRetry = SharedFuture<BoxFuture<'static, ()>>;
 
 pub(crate) struct Endpoint {
@@ -402,7 +409,7 @@ impl Endpoint {
             Some(s) => s.socket.clone(),
             None => self
                 .factory
-                .bind_udp(bind)
+                .bind_buffered_udp(bind, receive_buffer(&session))
                 .await
                 .map_err(|_| Unavailable::NoUdp)?,
         };
@@ -942,9 +949,10 @@ impl Run {
                 return None;
             }
         }
+        let ask = receive_buffer(self.session.upgrade()?.as_ref());
         let socket = self
             .factory
-            .bind_udp(SocketAddr::new(self.bind.ip(), 0))
+            .bind_buffered_udp(SocketAddr::new(self.bind.ip(), 0), ask)
             .await
             .ok()?;
         let sources = RouteAddresses::new(

@@ -445,13 +445,7 @@ impl Port {
         let port = Arc::new(Self {
             socket: socket.clone(),
             batch: Mutex::default(),
-            // A shared socket's single poll_send_ready waker belongs to
-            // its uTP/DHT owner. Use independent send futures there.
-            batch_size: if shared.is_some() {
-                1
-            } else {
-                socket.send_many_most().clamp(1, 16)
-            },
+            batch_size: socket.send_many_most().clamp(1, 16),
             sources: sources.clone(),
             routes: Mutex::default(),
             gate: gate.clone(),
@@ -553,16 +547,17 @@ impl Port {
 
     // Consent, data and early replies use the same routed socket and
     // traffic class. Treat backpressure as datagram loss, so neither a
-    // peer timer nor the entire dispatch loop waits for writability.
+    // peer timer nor the entire dispatch loop waits for writability. On a
+    // socket shared with uTP that also leaves alone the waker of its sends.
     pub fn send(&self, bytes: &[u8], addr: SocketAddr) -> io::Result<()> {
         let metrics = &self.gate.metrics;
-        match try_send(self.socket.send_to(bytes, addr)) {
-            Some(Ok(n)) if n == bytes.len() => metrics.sent(1, n, 0),
-            Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => {
+        match self.socket.try_send_many(bytes, &[(bytes.len(), addr)]) {
+            Ok(_) => metrics.sent(1, bytes.len(), 0),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => metrics.sent(0, 0, 1),
+            Err(e) => {
                 metrics.events.send_errors.fetch_add(1, Relaxed);
                 return Err(e);
             }
-            _ => metrics.sent(0, 0, 1),
         }
         Ok(())
     }
@@ -629,31 +624,77 @@ async fn enqueue(tx: &mpsc::Sender<Packet>, packet: Packet) -> bool {
     // The dispatcher and the peer share a driver thread. One dispatch
     // turn can fill the peer's entire queue before the peer runs. Give it
     // one turn, but never await capacity on behalf of a stalled peer.
-    if tx.capacity() == 0 {
+    // The runtime wakes yielded tasks newest first. A peer that yielded
+    // after its last batch is still behind this task when the first yield
+    // returns, and has run when the second one does.
+    for _ in 0..2 {
+        if tx.capacity() != 0 {
+            break;
+        }
         tokio::task::yield_now().await;
     }
     tx.try_send(packet).is_ok()
 }
 
-// Each datagram has already spent a driver packet permit. Poll once
-// without Tokio's additional cooperative yield, which a nonblocking
-// sender would mistake for socket backpressure and discard the packet.
-fn try_send<F: Future>(send: F) -> Option<F::Output> {
-    use futures::FutureExt;
-    tokio::task::unconstrained(send).now_or_never()
+// How many of `parts` from the first one call for a run can send: all to
+// one address, each as long as the first but the last, which may be shorter.
+fn run(parts: &[(usize, SocketAddr)], most: usize) -> usize {
+    let (segment, to) = parts[0];
+    let mut count = 1;
+    for &(len, addr) in parts.iter().take(most).skip(1) {
+        if addr != to || len > segment {
+            break;
+        }
+        count += 1;
+        if len < segment {
+            break;
+        }
+    }
+    count
 }
 
 fn unsent(
     socket: &dyn DatagramSocket,
-    bytes: &[u8],
-    parts: &[(usize, SocketAddr)],
+    mut bytes: &[u8],
+    mut parts: &[(usize, SocketAddr)],
 ) -> io::Result<usize> {
-    let send = std::future::poll_fn(|cx| socket.poll_send_many(cx, bytes, parts));
-    match try_send(send) {
-        Some(Ok(n)) => Ok(parts.len().saturating_sub(n)),
-        Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
-        _ => Ok(parts.len()),
+    let whole = parts.len();
+    let most = socket.send_run_most();
+    let length = |parts: &[(usize, SocketAddr)]| parts.iter().map(|(len, _)| *len).sum::<usize>();
+    while !parts.is_empty() {
+        let mut count = run(parts, most);
+        if count > 1 {
+            let (segment, to) = parts[0];
+            let datagrams = &bytes[..length(&parts[..count])];
+            match socket.try_send_run(datagrams, segment, to) {
+                Ok(n) if n > 0 => {
+                    bytes = &bytes[length(&parts[..n])..];
+                    parts = &parts[n..];
+                    continue;
+                }
+                // It failed as a whole. One by one, the first names why.
+                Err(e) if e.kind() != io::ErrorKind::WouldBlock => {}
+                _ => break,
+            }
+        } else {
+            while count < parts.len() && run(&parts[count..], most) == 1 {
+                count += 1;
+            }
+        }
+        // Fewer than asked may be all one call takes, or all there is room
+        // for: the next call tells.
+        match socket.try_send_many(bytes, &parts[..count]) {
+            Ok(n) if n > 0 => {
+                bytes = &bytes[length(&parts[..n])..];
+                parts = &parts[n..];
+            }
+            Err(e) if e.kind() != io::ErrorKind::WouldBlock && parts.len() == whole => {
+                return Err(e);
+            }
+            _ => break,
+        }
     }
+    Ok(parts.len())
 }
 
 #[cfg(test)]
@@ -672,13 +713,13 @@ mod tests {
             while tokio::task::coop::has_budget_remaining() {
                 tokio::task::consume_budget().await;
             }
-            let single = try_send(socket.send_to(&[2], addr));
+            let single = socket.try_send_many(&[2], &[(1, addr)]);
             let batch = unsent(&*socket, &[2, 3], &[(2, addr)]).unwrap();
             (single, batch)
         })
         .await
         .unwrap();
-        assert!(matches!(single, Some(Ok(1))));
+        assert!(matches!(single, Ok(1)));
         assert_eq!(unsent_count, 0);
         let mut received = Vec::new();
         for _ in 0..2 {
@@ -708,13 +749,43 @@ mod tests {
         let blocked = enqueue(&tx, packet(3));
         tokio::pin!(blocked);
         assert!(futures::poll!(&mut blocked).is_pending());
+        assert!(futures::poll!(&mut blocked).is_pending());
         assert_eq!(futures::poll!(&mut blocked), Poll::Ready(false));
         assert_eq!(rx.try_recv().unwrap().bytes[1], 2);
         assert!(rx.is_empty());
     }
 
+    // A sending peer yields after each batch. The dispatcher that then
+    // fills its queue in the same round must still let it run.
+    #[tokio::test]
+    async fn a_peer_that_yields_between_batches_loses_no_packet() {
+        let from = SocketAddr::from(([11, 0, 1, 1], 5001));
+        let (gate, mut input) = known_ingress(from);
+        let (tx, mut rx) = mpsc::channel::<Packet>(4);
+        let peer = tokio::spawn(async move {
+            let mut taken: Vec<u8> = Vec::new();
+            loop {
+                match rx.try_recv() {
+                    Ok(packet) => taken.push(packet.bytes[1]),
+                    Err(mpsc::error::TryRecvError::Empty) => tokio::task::yield_now().await,
+                    Err(mpsc::error::TryRecvError::Disconnected) => return taken,
+                }
+            }
+        });
+        let dispatcher = tokio::spawn(async move {
+            let mut batches = Batches::default();
+            for i in 0..64 {
+                gate.take(&mut batches, &[23, i], &[], from);
+                let packet = input.try_recv().unwrap();
+                assert!(enqueue(&tx, packet).await, "packet {i}");
+            }
+        });
+        dispatcher.await.unwrap();
+        assert_eq!(peer.await.unwrap(), (0..64).collect::<Vec<_>>());
+    }
+
     #[test]
-    fn partial_batch_and_pending_socket_count_only_unsent_datagrams() {
+    fn partial_batch_and_full_socket_count_only_unsent_datagrams() {
         struct Socket(AtomicUsize);
         impl DatagramSocket for Socket {
             fn bind_addr(&self) -> SocketAddr {
@@ -741,25 +812,137 @@ mod tests {
             ) -> Poll<io::Result<usize>> {
                 unreachable!()
             }
-            fn poll_send_many(
+            fn try_send_many(
                 &self,
-                _: &mut Context<'_>,
                 bytes: &[u8],
                 parts: &[(usize, SocketAddr)],
-            ) -> Poll<io::Result<usize>> {
-                assert_eq!(bytes, [1, 2, 3]);
-                assert_eq!(parts, [(2, self.bind_addr()), (1, self.bind_addr())]);
+            ) -> io::Result<usize> {
+                let all = [(2, self.bind_addr()), (1, self.bind_addr())];
                 match self.0.fetch_add(1, Relaxed) {
-                    0 => Poll::Ready(Ok(1)),
-                    1 => Poll::Pending,
+                    0 => assert_eq!((bytes, parts), (&[1, 2, 3][..], &all[..])),
+                    // What the first call left, and no more of it.
+                    1 => {
+                        assert_eq!((bytes, parts), (&[3][..], &all[1..]));
+                        return Err(io::ErrorKind::WouldBlock.into());
+                    }
+                    2 => return Err(io::ErrorKind::WouldBlock.into()),
                     _ => panic!("retried a datagram"),
                 }
+                Ok(1)
             }
         }
         let socket = Socket(AtomicUsize::new(0));
         let parts = [(2, socket.bind_addr()), (1, socket.bind_addr())];
         assert_eq!(unsent(&socket, &[1, 2, 3], &parts).unwrap(), 1);
         assert_eq!(unsent(&socket, &[1, 2, 3], &parts).unwrap(), 2);
+    }
+
+    // What one call to a socket was given: a run's segment, or none, and
+    // the datagrams it took.
+    type Call = (Option<usize>, Vec<Vec<u8>>);
+
+    struct Calls {
+        runs: io::Result<usize>,
+        made: Mutex<Vec<Call>>,
+    }
+
+    impl DatagramSocket for Calls {
+        fn bind_addr(&self) -> SocketAddr {
+            ([127, 0, 0, 1], 1).into()
+        }
+        fn recv_from<'a>(
+            &'a self,
+            _: &'a mut [u8],
+        ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+            unreachable!()
+        }
+        fn send_to<'a>(&'a self, _: &'a [u8], _: SocketAddr) -> BoxFuture<'a, io::Result<usize>> {
+            unreachable!()
+        }
+        fn poll_send_to(
+            &self,
+            _: &mut Context<'_>,
+            _: &[u8],
+            _: SocketAddr,
+        ) -> Poll<io::Result<usize>> {
+            unreachable!()
+        }
+        fn send_run_most(&self) -> usize {
+            64
+        }
+        fn try_send_run(&self, bytes: &[u8], segment: usize, _: SocketAddr) -> io::Result<usize> {
+            let all: Vec<_> = bytes.chunks(segment).map(<[u8]>::to_vec).collect();
+            match &self.runs {
+                Ok(most) => {
+                    let taken = all.len().min(*most);
+                    self.made
+                        .lock()
+                        .push((Some(segment), all[..taken].to_vec()));
+                    Ok(taken)
+                }
+                Err(error) => Err(error.kind().into()),
+            }
+        }
+        fn try_send_many(
+            &self,
+            mut bytes: &[u8],
+            parts: &[(usize, SocketAddr)],
+        ) -> io::Result<usize> {
+            let mut all = Vec::new();
+            for &(len, _) in parts {
+                let (datagram, rest) = bytes.split_at(len);
+                all.push(datagram.to_vec());
+                bytes = rest;
+            }
+            self.made.lock().push((None, all));
+            Ok(parts.len())
+        }
+    }
+
+    #[test]
+    fn datagrams_of_one_length_to_one_address_leave_as_a_run() {
+        let [one, two] = [1, 2].map(|port| SocketAddr::from(([11, 0, 1, 1], port)));
+        // Two runs, the second ended by a longer datagram, and singles.
+        let parts = [
+            (3, one),
+            (3, one),
+            (3, one),
+            (2, one),
+            (4, one),
+            (4, one),
+            (5, one),
+            (4, two),
+            (1, one),
+            (5, two),
+        ];
+        let datagrams: Vec<_> = (0u8..)
+            .zip(parts)
+            .map(|(i, (len, _))| vec![i; len])
+            .collect();
+        let bytes = datagrams.concat();
+        let sent = |runs, lengths: &[(Option<usize>, usize)]| {
+            let socket = Calls {
+                runs,
+                made: Mutex::default(),
+            };
+            assert_eq!(unsent(&socket, &bytes, &parts).unwrap(), 0);
+            let made = socket.made.into_inner();
+            let calls: Vec<_> = made.iter().map(|(run, sent)| (*run, sent.len())).collect();
+            assert_eq!(calls, lengths);
+            let all: Vec<_> = made.into_iter().flat_map(|(_, sent)| sent).collect();
+            assert_eq!(all, datagrams);
+        };
+        sent(Ok(64), &[(Some(3), 4), (Some(4), 2), (None, 4)]);
+        // A socket may take fewer in one call than it was given.
+        sent(
+            Ok(2),
+            &[(Some(3), 2), (Some(3), 2), (Some(4), 2), (None, 4)],
+        );
+        // A device that takes no run still sends every datagram.
+        sent(
+            Err(io::ErrorKind::InvalidInput.into()),
+            &[(None, 4), (None, 2), (None, 4)],
+        );
     }
 
     #[test]

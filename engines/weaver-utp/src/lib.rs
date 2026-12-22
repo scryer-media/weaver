@@ -50,7 +50,7 @@ pub use stream_rx::UtpStreamReadHalf;
 pub use stream_tx::UtpStreamWriteHalf;
 pub use traits::{
     DatagramSend, DefaultUtpEnvironment, Departure, DepartureSlot, Fragmenting, PollSendToVectored,
-    Received, RecordsDeparture, Transport, UtpEnvironment,
+    Received, ReceivedMany, RecordsDeparture, Transport, UtpEnvironment,
 };
 pub use udp_error::{is_message_size_error, message_size_error};
 
