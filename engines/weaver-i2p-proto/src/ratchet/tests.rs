@@ -617,6 +617,82 @@ fn held_growth_reads_every_in_order_message_across_key_steps_and_resumes() {
     assert_eq!(b.tag_count(), chain::AHEAD);
 }
 
+// Lost messages under held growth cost their own tags and no more: the
+// window gives them up as later messages need the room, in the memory it
+// held, and looks its full span ahead again once growth is allowed.
+#[test]
+fn a_held_window_slides_past_lost_messages_and_grows_again() {
+    for before in [1, 10, 200] {
+        for lost in [1, 2, 8] {
+            let (mut a, mut b) = pair();
+            b.set_growth(Growth::Held);
+            carry(&mut a, &mut b, before);
+            let (held, tags) = (b.held_bytes(), b.tag_count());
+            for _ in 0..lost {
+                a.seal(&[]).unwrap();
+            }
+            for _ in 0..400 {
+                b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+                b.changes().for_each(drop);
+                assert!(b.held_bytes() <= held && b.tag_count() <= tags);
+            }
+            a.seal(&[]).unwrap();
+            b.set_growth(Growth::Allowed);
+            for _ in 0..2 * chain::AHEAD {
+                b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+                b.changes().for_each(drop);
+            }
+            assert_eq!(b.tag_count(), chain::AHEAD);
+        }
+    }
+}
+
+// A held window of 24 keeps the 11 positions behind the newest message
+// read, and gives up older ones only as it needs their room.
+#[test]
+fn a_held_window_reads_a_late_message_in_the_half_it_keeps() {
+    let half = chain::MIN_AHEAD / 2;
+    for (later, read) in [(1, true), (half - 1, true), (half, false)] {
+        let (mut a, mut b) = pair();
+        b.set_growth(Growth::Held);
+        carry(&mut a, &mut b, 50);
+        let late = a.seal(&[]).unwrap();
+        for _ in 0..later {
+            b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+            b.changes().for_each(drop);
+        }
+        assert_eq!(b.open(&late, NOW).is_ok(), read, "{later}");
+        b.changes().for_each(drop);
+        b.open(&a.seal(&[]).unwrap(), NOW).unwrap();
+    }
+}
+
+// With growth allowed a window holds every tag not read from its
+// look-ahead behind the newest message to its look-ahead past it, whatever
+// was lost: each comes once, and goes once.
+#[test]
+fn a_growing_window_holds_both_sides_of_the_newest_message() {
+    const SPAN: usize = 40;
+    let chain = || chain::Chain::new(&[7; 32], b"s", 0).unwrap();
+    let mut numbers = chain();
+    let tags: Vec<Tag> = (0..700).map(|_| numbers.next_tag().unwrap()).collect();
+    let mut window = chain::Window::new(chain(), Growth::Allowed, SPAN).unwrap();
+    let mut holds: BTreeSet<Tag> = window.tags().collect();
+    // One message in ten is lost, and one run of thirty.
+    let read = |n: usize| n % 10 != 3 && !(300..330).contains(&n);
+    for n in (0..600).filter(|&n| read(n)) {
+        window
+            .consume(n as u16, SPAN, |change| match change {
+                TagChange::Add(tag) => assert!(holds.insert(tag)),
+                TagChange::Remove(tag) => assert!(holds.remove(&tag)),
+            })
+            .unwrap();
+        let due = (n.saturating_sub(SPAN)..=n + SPAN).filter(|&k| k > n || !read(k));
+        assert_eq!(holds, due.map(|k| tags[k]).collect());
+        assert_eq!(window.len(), holds.len());
+    }
+}
+
 #[test]
 fn a_loss_run_past_the_held_span_ends_that_tagset() {
     let (mut a, mut held) = pair();
