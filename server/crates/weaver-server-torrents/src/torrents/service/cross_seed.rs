@@ -33,7 +33,7 @@ use super::intake::{
 };
 use super::listing::Shown;
 use super::live::Live;
-use super::restore::Left;
+use super::restore::{Asks, Left};
 use super::retire::{held_at, held_tops};
 use super::trackers::Merged;
 use super::views::TorrentView;
@@ -1014,7 +1014,7 @@ impl TorrentService {
             // folder keeps the mark by which it is taken when no row is.
             Err(NotInserted::Unsure(error)) => {
                 tracing::warn!(job_id = job_id.0, dir = %placement.dir.display(), %error, "whether a cross-seed was added is not known, so its files stay");
-                self.unsure(job_id, Left::Placed(to_place));
+                self.unsure(job_id, Left::Placed(to_place), Asks::default());
                 return Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
             }
         };
@@ -1214,7 +1214,7 @@ impl TorrentService {
             Some(Err(NotInserted::Unsure(error))) => {
                 tracing::warn!(job_id = job_id.0, %error, "whether a cross-seed was added is not known");
                 let left = Left::Folders(own.into_iter().collect());
-                self.unsure(job_id, left);
+                self.unsure(job_id, left, Asks::default());
                 Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure))
             }
             Some(Err(NotInserted::Refused(error))) => {

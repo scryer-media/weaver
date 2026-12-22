@@ -7,7 +7,11 @@
 use super::*;
 use crate::jobs::class::{ClassIntake, CrossSeedCame, CrossSeedMade, CrossSeedWait};
 use crate::jobs::working_dir::{UNFINISHED_DIR_MARK, is_unfinished_output_dir};
+use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+use crate::post_processing::model::QueueEvent;
+use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
+use crate::tags::TagsQueries;
 use crate::torrents::snatches::{CrossSeedSnatches, SnatchDecision, SnatchKey, SnatchState};
 use weaver_server_torrents::torrents::service::cross_seed::CrossSeedFailure;
 
@@ -349,6 +353,148 @@ async fn a_torrents_folder_goes_only_when_it_is_known_not_to_be_stored() {
     service.settled_unsure().unwrap().await;
     assert!(settled(service));
     assert_eq!(folder(last), None);
+    service.stop().await;
+}
+
+// How many jobs the queue said were created, each of `of`.
+fn creations(
+    events: &mut tokio::sync::broadcast::Receiver<weaver_server_base::events::model::PipelineEvent>,
+    of: &[JobId],
+) -> usize {
+    use weaver_server_base::events::model::PipelineEvent;
+    let mut created = 0;
+    while let Ok(event) = events.try_recv() {
+        if let PipelineEvent::JobCreated { job_id, .. } = event {
+            assert!(of.contains(&job_id));
+            created += 1;
+        }
+    }
+    created
+}
+
+// Found stored, each is as its add would have left it: with its tags, and
+// without the files left out, said to be added, once, however many a look
+// finds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_found_stored_are_as_their_adds_would_have_left_them() {
+    let rig = rig(set_clock());
+    let service = &rig.service;
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    service.open().await.unwrap();
+    rig.db
+        .save_post_processing_settings(&PostProcessingSettings {
+            execution_enabled: true,
+            unacceptable_extensions: vec!["nfo".into()],
+            ..PostProcessingSettings::default()
+        })
+        .unwrap();
+    let queue = queue();
+    service.publish_to(queue.clone());
+    let seams = &service.inner.holds.seams;
+    let next = || JobId(rig.db.reserve_next_job_id().unwrap().0 + 1);
+    let unsure = async |stored: bool, source| {
+        let job_id = next();
+        seams.insert_undone.store(!stored, Ordering::SeqCst);
+        seams.insert_ack_lost.store(true, Ordering::SeqCst);
+        seams.insert_unread.store(true, Ordering::SeqCst);
+        let request = AddRequest {
+            tags: vec!["kept".to_owned()],
+            ..request(source)
+        };
+        assert!(matches!(
+            service.add(request).await,
+            Err(AddError::State(_))
+        ));
+        assert!(rig.db.job_tags(job_id).unwrap().is_empty());
+        job_id
+    };
+    let files: [(&str, &[u8]); 2] = [("a.bin", &[1; 128]), ("b.nfo", &[2; 64])];
+    let of = |name: &str| AddSource::Metainfo(metainfo(name, &files, 64, false));
+    let magnet = format!(
+        "magnet:?xt=urn:btih:{}&tr=http://127.0.0.1:9/announce",
+        "ab".repeat(20)
+    );
+    let found = [
+        unsure(true, of("one")).await,
+        unsure(true, of("two")).await,
+        unsure(true, of("three")).await,
+        unsure(true, AddSource::Magnet(magnet)).await,
+    ];
+    let never = [
+        unsure(false, of("four")).await,
+        unsure(false, of("five")).await,
+    ];
+    let added = |job_id: JobId| {
+        let events = rig.db.queued_script_events(QueueEvent::TorrentAdded);
+        events
+            .iter()
+            .filter(|event| event.job_id == Some(job_id.0))
+            .count()
+    };
+    let counted = || service.inner.counters.count(TorrentEvent::Added);
+    assert_eq!(counted(), 0);
+
+    let mut events = queue.subscribe_events();
+    service.settled_unsure().unwrap().await;
+    assert!(settled(service));
+    assert_eq!(creations(&mut events, &found), found.len());
+
+    rig.db.admitted_so_far().await;
+    assert_eq!(counted(), found.len() as u64);
+    for job_id in found {
+        assert_eq!(added(job_id), 1);
+        assert_eq!(rig.db.job_tags(job_id).unwrap(), ["kept"]);
+        assert_eq!(service.torrent(job_id).await.unwrap().tags, ["kept"]);
+        assert!(queue.get_job(job_id).is_ok());
+    }
+    for job_id in &found[..3] {
+        let levels = [FilePriority::Normal, FilePriority::Ignored];
+        assert_eq!(rig.db.torrent_file_priorities(*job_id).unwrap(), levels);
+        assert_eq!(service.torrent(*job_id).await.unwrap().wanted_bytes, 128);
+    }
+    for job_id in never {
+        assert_eq!(added(job_id), 0);
+        assert!(service.torrent(job_id).await.is_none());
+        assert!(rig.db.job_tags(job_id).unwrap().is_empty());
+    }
+
+    // Asked for again, or looked for, none is said to be added again.
+    let again = service.add(request(of("one"))).await;
+    assert!(matches!(again, Err(AddError::Duplicate(job_id)) if job_id == found[0]));
+    service.tick().await;
+    rig.db.admitted_so_far().await;
+    assert_eq!((added(found[0]), counted()), (1, found.len() as u64));
+    service.stop().await;
+}
+
+// A cross-seed, the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cross_seed_found_stored_is_said_to_be_added_once() {
+    let held = Held::new().await;
+    let (service, db) = (&held.rig.service, &held.rig.db);
+    db.enable_queue_scripts_for_test(held.rig.dir.path());
+    let seams = &service.inner.holds.seams;
+    seams.insert_ack_lost.store(true, Ordering::SeqCst);
+    seams.insert_unread.store(true, Ordering::SeqCst);
+    let refused = held.refused(candidate(), HARD_LINKS).await;
+    assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
+    let counted = service.inner.counters.count(TorrentEvent::Added);
+    let queue = queue();
+    let mut events = queue.subscribe_events();
+    service.publish_to(queue);
+    let CrossSeedRefusal::AlreadyHeld(job_id) = held.refused(candidate(), HARD_LINKS).await else {
+        panic!("it was stored");
+    };
+    held.refused(candidate(), HARD_LINKS).await;
+    db.admitted_so_far().await;
+    let added = db.queued_script_events(QueueEvent::TorrentAdded);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].job_id, Some(job_id.0));
+    assert_eq!(
+        service.inner.counters.count(TorrentEvent::Added),
+        counted + 1
+    );
+    assert_eq!(creations(&mut events, &[job_id]), 1);
     service.stop().await;
 }
 

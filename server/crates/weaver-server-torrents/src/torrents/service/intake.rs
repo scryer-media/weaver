@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::live::Live;
-use super::restore::Left;
+use super::restore::{Asks, Left};
 use super::retire::{held_at, held_tops};
 use super::settings::TorrentSettings;
 use super::{
@@ -771,7 +771,12 @@ impl TorrentService {
                     Ok(torrent) => torrent,
                     Err(NotInserted::Unsure(error)) => {
                         let left = std::iter::once(dir).chain(download_dir).collect();
-                        self.unsure(job_id, Left::Folders(left));
+                        let asks = Asks {
+                            tags: request.tags,
+                            left_out: (!left_out.is_empty())
+                                .then(|| (Arc::clone(&parsed.layout), left_out)),
+                        };
+                        self.unsure(job_id, Left::Folders(left), asks);
                         return Err(AddError::State(state_error(error)));
                     }
                     Err(NotInserted::Refused(error)) => {
@@ -896,7 +901,11 @@ impl TorrentService {
                     Ok(torrent) => torrent,
                     Err(NotInserted::Unsure(error)) => {
                         let left = download_dir.into_iter().collect();
-                        self.unsure(job_id, Left::Folders(left));
+                        let asks = Asks {
+                            tags: request.tags,
+                            left_out: None,
+                        };
+                        self.unsure(job_id, Left::Folders(left), asks);
                         return Err(AddError::State(state_error(error)));
                     }
                     Err(NotInserted::Refused(error)) => {
@@ -917,11 +926,10 @@ impl TorrentService {
                 torrent
                     .route
                     .set(Some(plan.key.clone()), &self.inner.route_loads);
-                self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+                self.say_added(&torrent);
                 self.enqueue(torrent).await;
                 self.resolve_link(job_id, Some(MagnetLink { listed, uri, tiers }))
                     .await;
-                self.inner.counters.event(TorrentEvent::Added);
                 self.publish_added(job_id).await;
                 Ok(job_id)
             }
@@ -941,9 +949,7 @@ impl TorrentService {
         let job_id = torrent.record.job_id;
         self.tag_added(job_id, tags).await;
         let made = self.give_metainfo(&mut torrent, parsed, left_out).await;
-        // Raised for an add, never for a restore (qBittorrent emits
-        // `torrentAdded` from `addTorrent_impl` alone).
-        self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+        self.say_added(&torrent);
         self.enqueue(torrent).await;
         // Answered without waiting on its route: it reads as opening
         // until its route's session is open, then goes on by itself.
@@ -956,14 +962,20 @@ impl TorrentService {
             }
             Err(error) => self.fail(job_id, error).await,
         }
-        self.inner.counters.event(TorrentEvent::Added);
         self.publish_added(job_id).await;
+    }
+
+    // `torrent` was added: raised for an add, never for a restore
+    // (qBittorrent emits `torrentAdded` from `addTorrent_impl` alone).
+    pub(super) fn say_added(&self, torrent: &Live) {
+        self.raise_script_event(torrent, QueueEvent::TorrentAdded, &[]);
+        self.inner.counters.event(TorrentEvent::Added);
     }
 
     // A torrent just added takes the tags it was added with. It is in the
     // store already, so a tag that cannot be written leaves it untagged
     // rather than undoing the add.
-    async fn tag_added(&self, job_id: JobId, tags: &[String]) {
+    pub(super) async fn tag_added(&self, job_id: JobId, tags: &[String]) {
         let tags = tags.to_vec();
         if let Err(error) = self
             .db(move |db| db.tag_new_job(job_id, tags.iter().map(String::as_str)))

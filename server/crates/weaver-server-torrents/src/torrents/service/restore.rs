@@ -68,6 +68,7 @@ use weaver_torrent::{
 // A torrent whose add ended without its being known whether it is stored.
 pub(super) struct Unsure {
     left: Left,
+    asks: Asks,
     // Held by the one that settles it.
     turn: Arc<tokio::sync::Mutex<()>>,
     // Whether it was said that it is stored and could not be read.
@@ -80,6 +81,15 @@ pub(super) enum Left {
     Folders(Vec<String>),
     // The folder its files were placed in.
     Placed(Arc<ToPlace>),
+}
+
+// What an add asks of its torrent that is written once its row is there.
+#[derive(Default)]
+pub(super) struct Asks {
+    pub(super) tags: Vec<String>,
+    // The files of its metainfo's listing that admission leaves out, by
+    // their index among the manifest's paths.
+    pub(super) left_out: Option<(Arc<PieceLayout>, Vec<usize>)>,
 }
 
 // The torrents whose add ended so, by job.
@@ -95,7 +105,7 @@ pub(super) struct UnsureAdds {
 const MOST_UNSURE: usize = 4096;
 
 impl UnsureAdds {
-    fn keep(&mut self, job_id: JobId, left: Left) {
+    fn keep(&mut self, job_id: JobId, left: Left, asks: Asks) {
         if self.adds.len() >= MOST_UNSURE {
             if !std::mem::replace(&mut self.full, true) {
                 tracing::warn!(
@@ -109,6 +119,7 @@ impl UnsureAdds {
         self.full = false;
         let unsure = Unsure {
             left,
+            asks,
             turn: Arc::default(),
             told: std::sync::atomic::AtomicBool::new(false),
         };
@@ -778,29 +789,18 @@ impl TorrentService {
                 Vec::new()
             });
         if !left_out.is_empty() {
-            let left_out: HashSet<usize> = left_out.iter().copied().collect();
-            stored.resize(parsed.layout.file_count(), FilePriority::Normal);
-            let listed = parsed
-                .layout
-                .files()
-                .enumerate()
-                .filter(|(_, file)| !file.padding)
-                .map(|(index, _)| index);
-            for (path, index) in listed.enumerate() {
-                if left_out.contains(&path) {
-                    stored[index] = FilePriority::Ignored;
-                }
-            }
-            let levels = stored.clone();
-            if let Err(error) = self
-                .db(move |db| db.set_torrent_file_priorities(job_id, &levels))
+            stored = match self
+                .leave_out(job_id, &parsed.layout, stored, left_out)
                 .await
             {
-                return MetainfoMade {
-                    described: None,
-                    store: Err(state_error(error)),
-                };
-            }
+                Ok(levels) => levels,
+                Err(error) => {
+                    return MetainfoMade {
+                        described: None,
+                        store: Err(state_error(error)),
+                    };
+                }
+            };
         }
         let described = self.described(record, rule_id, parsed, stored);
         if let Some(unpack) = described.fixed
@@ -831,6 +831,35 @@ impl TorrentService {
             described: Some(described),
             store,
         }
+    }
+
+    // The levels of the files of `layout`, `levels` but for the files
+    // `left_out`, by their index among the manifest's paths, which are not
+    // downloaded: written to the row of `job_id`.
+    async fn leave_out(
+        &self,
+        job_id: JobId,
+        layout: &PieceLayout,
+        mut levels: Vec<FilePriority>,
+        left_out: &[usize],
+    ) -> Result<Vec<FilePriority>, crate::StateError> {
+        let left_out: HashSet<usize> = left_out.iter().copied().collect();
+        levels.resize(layout.file_count(), FilePriority::Normal);
+        let listed = layout
+            .files()
+            .enumerate()
+            .filter(|(_, file)| !file.padding)
+            .map(|(index, _)| index);
+        for (path, index) in listed.enumerate() {
+            if left_out.contains(&path) {
+                levels[index] = FilePriority::Ignored;
+            }
+        }
+        self.db(move |db| {
+            db.set_torrent_file_priorities(job_id, &levels)
+                .map(|_| levels)
+        })
+        .await
     }
 
     // The torrent of `give_metainfo` given what `metainfo_made` made of
@@ -2546,8 +2575,8 @@ impl TorrentService {
 
     // `job_id` as the add of it leaves it that could not tell whether it is
     // stored.
-    pub(super) fn unsure(&self, job_id: JobId, left: Left) {
-        locked(&self.inner.unsure).keep(job_id, left);
+    pub(super) fn unsure(&self, job_id: JobId, left: Left, asks: Asks) {
+        locked(&self.inner.unsure).keep(job_id, left, asks);
     }
 
     // Those of `job_ids` not known to be stored, by job id, each this one's
@@ -2683,10 +2712,11 @@ impl TorrentService {
     }
 
     // The torrents `job_ids`, stored by adds that ended without knowing it,
-    // now that they were found, brought to join the live ones as a start
-    // brings them. Nothing is done for any other: one its add is still about
-    // to hand in is not brought by another. Their jobs come back in the pass
-    // a tick makes for those a start brought.
+    // now that they were found: each given what its add asked of it and
+    // brought to join the live ones as a start brings it, then said to be
+    // added as its add would have. Nothing is done for any other: one its
+    // add is still about to hand in is not brought by another. Their jobs
+    // come back in the pass a tick makes for those a start brought.
     //
     // Named, as `ensure` is: what a torrent brought goes on to do adds
     // torrents in turn.
@@ -2709,7 +2739,7 @@ impl TorrentService {
                 return;
             }
             let found: Vec<JobId> = settling.iter().map(|one| one.job_id).collect();
-            let sized = match self.db(move |db| db.torrent_sizes_of(&found)).await {
+            let mut sized = match self.db(move |db| db.torrent_sizes_of(&found)).await {
                 Ok(sized) => sized,
                 Err(error) => return unread(&settling, &state_error(error)),
             };
@@ -2718,6 +2748,22 @@ impl TorrentService {
             let there: BTreeSet<JobId> = sized.iter().map(|(job_id, _)| *job_id).collect();
             let gone = settling.extract_if(.., |one| !there.contains(&one.job_id));
             self.drop_unsure(gone.map(|one| one.job_id));
+            // One of whom that is not written stays for the next look, and
+            // keeps no other from being brought.
+            for one in std::mem::take(&mut settling) {
+                let Asks { tags, left_out } = &one.unsure.asks;
+                self.tag_added(one.job_id, tags).await;
+                if let Some((layout, left_out)) = left_out
+                    && let Err(error) = self
+                        .leave_out(one.job_id, layout, Vec::new(), left_out)
+                        .await
+                {
+                    sized.retain(|(job_id, _)| *job_id != one.job_id);
+                    unread(&[one], &state_error(error));
+                    continue;
+                }
+                settling.push(one);
+            }
             let brought = self.bring(sized).await;
             let mut here = Vec::with_capacity(settling.len());
             let not_here: Vec<Settling> = {
@@ -2725,6 +2771,7 @@ impl TorrentService {
                 settling
                     .extract_if(.., |one| match live.get(&one.job_id) {
                         Some(torrent) => {
+                            self.say_added(torrent);
                             here.push((one.job_id, torrent.record.storage_dir.clone()));
                             false
                         }
@@ -2741,7 +2788,7 @@ impl TorrentService {
                 return;
             }
             self.drop_unsure(here.iter().map(|(job_id, _)| *job_id));
-            let _ = tokio::task::spawn_blocking(move || {
+            let here = tokio::task::spawn_blocking(move || {
                 for (job_id, dir) in &here {
                     if let Some(dir) = dir
                         && let Err(error) =
@@ -2754,11 +2801,21 @@ impl TorrentService {
                         "a torrent stored by an add that did not know it is here"
                     );
                 }
+                here
             })
-            .await;
+            .await
+            .unwrap_or_default();
             self.apply_queue().await;
             self.start_restores();
             self.publish().await;
+            if let Some(queue) = self.queue() {
+                for job in here
+                    .iter()
+                    .filter_map(|(job_id, _)| queue.get_job(*job_id).ok())
+                {
+                    queue.created_owned_job(&job);
+                }
+            }
         })
     }
 
@@ -3482,7 +3539,7 @@ mod tests {
         let mut unsure = UnsureAdds::default();
         let most = MOST_UNSURE as u64;
         let keep = |unsure: &mut UnsureAdds, job| {
-            unsure.keep(JobId(job), Left::Folders(Vec::new()));
+            unsure.keep(JobId(job), Left::Folders(Vec::new()), Asks::default());
         };
         for job in 1..=most {
             keep(&mut unsure, job);
