@@ -3027,6 +3027,8 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Katı",
   "next.crossSeed.match.FLEXIBLE": "Esnek",
   "next.crossSeed.match.PARTIAL": "Kısmi",
+  "next.crossSeed.placement": "Cross-seed dosyaları",
+  "next.crossSeed.placement.LINK": "Bağlantı",
   "next.crossSeed.addAs": "Cross-seed olarak ekle",
   "next.crossSeed.source": "Cross-seed kaynağı",
   "next.crossSeed.origin": "Köken",

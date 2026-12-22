@@ -3064,6 +3064,8 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Szigorú",
   "next.crossSeed.match.FLEXIBLE": "Rugalmas",
   "next.crossSeed.match.PARTIAL": "Részleges",
+  "next.crossSeed.placement": "Cross-seed fájlok",
+  "next.crossSeed.placement.LINK": "Hivatkozás",
   "next.crossSeed.addAs": "Hozzáadás cross-seedként",
   "next.crossSeed.source": "Cross-seed forrása",
   "next.crossSeed.origin": "Eredet",

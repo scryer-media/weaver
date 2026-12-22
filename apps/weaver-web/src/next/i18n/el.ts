@@ -3133,6 +3133,8 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Αυστηρή",
   "next.crossSeed.match.FLEXIBLE": "Ευέλικτη",
   "next.crossSeed.match.PARTIAL": "Μερική",
+  "next.crossSeed.placement": "Αρχεία cross-seed",
+  "next.crossSeed.placement.LINK": "Σύνδεσμος",
   "next.crossSeed.addAs": "Προσθήκη ως cross-seed",
   "next.crossSeed.source": "Cross-seed από",
   "next.crossSeed.origin": "Προέλευση",

@@ -3168,6 +3168,8 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Суворе",
   "next.crossSeed.match.FLEXIBLE": "Гнучке",
   "next.crossSeed.match.PARTIAL": "Часткове",
+  "next.crossSeed.placement": "Файли крос-сидів",
+  "next.crossSeed.placement.LINK": "Посилання",
   "next.crossSeed.addAs": "Додати як крос-сид",
   "next.crossSeed.source": "Крос-сид від",
   "next.crossSeed.origin": "Походження",

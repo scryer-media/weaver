@@ -2803,6 +2803,8 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "严格",
   "next.crossSeed.match.FLEXIBLE": "灵活",
   "next.crossSeed.match.PARTIAL": "部分",
+  "next.crossSeed.placement": "辅种文件",
+  "next.crossSeed.placement.LINK": "链接",
   "next.crossSeed.addAs": "作为辅种添加",
   "next.crossSeed.source": "辅种来源",
   "next.crossSeed.origin": "发起方",

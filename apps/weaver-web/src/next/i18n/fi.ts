@@ -3073,6 +3073,8 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Tiukka",
   "next.crossSeed.match.FLEXIBLE": "Joustava",
   "next.crossSeed.match.PARTIAL": "Osittainen",
+  "next.crossSeed.placement": "Cross-seed-tiedostot",
+  "next.crossSeed.placement.LINK": "Linkki",
   "next.crossSeed.addAs": "Lisää cross-seedinä",
   "next.crossSeed.source": "Cross-seedin lähde",
   "next.crossSeed.origin": "Alkuperä",

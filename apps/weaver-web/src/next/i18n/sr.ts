@@ -3065,6 +3065,8 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Строго",
   "next.crossSeed.match.FLEXIBLE": "Флексибилно",
   "next.crossSeed.match.PARTIAL": "Делимично",
+  "next.crossSeed.placement": "Датотеке крос-сидова",
+  "next.crossSeed.placement.LINK": "Веза",
   "next.crossSeed.addAs": "Додај као крос-сид",
   "next.crossSeed.source": "Крос-сид од",
   "next.crossSeed.origin": "Порекло",

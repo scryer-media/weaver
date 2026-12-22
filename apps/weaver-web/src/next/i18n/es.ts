@@ -3086,6 +3086,8 @@ export const nextEs: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Estricta",
   "next.crossSeed.match.FLEXIBLE": "Flexible",
   "next.crossSeed.match.PARTIAL": "Parcial",
+  "next.crossSeed.placement": "Archivos de cross-seed",
+  "next.crossSeed.placement.LINK": "Enlace",
   "next.crossSeed.addAs": "Añadir como cross-seed",
   "next.crossSeed.source": "Cross-seed de",
   "next.crossSeed.origin": "Origen",

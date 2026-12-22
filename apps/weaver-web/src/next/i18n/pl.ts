@@ -3178,6 +3178,8 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Ścisłe",
   "next.crossSeed.match.FLEXIBLE": "Elastyczne",
   "next.crossSeed.match.PARTIAL": "Częściowe",
+  "next.crossSeed.placement": "Pliki cross-seedów",
+  "next.crossSeed.placement.LINK": "Dowiązanie",
   "next.crossSeed.addAs": "Dodaj jako cross-seed",
   "next.crossSeed.source": "Cross-seed z",
   "next.crossSeed.origin": "Pochodzenie",

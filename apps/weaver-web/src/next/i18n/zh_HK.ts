@@ -2817,6 +2817,8 @@ export const nextZhHk: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "嚴格",
   "next.crossSeed.match.FLEXIBLE": "靈活",
   "next.crossSeed.match.PARTIAL": "部分",
+  "next.crossSeed.placement": "輔種檔案",
+  "next.crossSeed.placement.LINK": "連結",
   "next.crossSeed.addAs": "以輔種加入",
   "next.crossSeed.source": "輔種來源",
   "next.crossSeed.origin": "發起方",

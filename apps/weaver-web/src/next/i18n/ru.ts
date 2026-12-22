@@ -3126,6 +3126,8 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Строгое",
   "next.crossSeed.match.FLEXIBLE": "Гибкое",
   "next.crossSeed.match.PARTIAL": "Частичное",
+  "next.crossSeed.placement": "Файлы кросс-сидов",
+  "next.crossSeed.placement.LINK": "Ссылка",
   "next.crossSeed.addAs": "Добавить как кросс-сид",
   "next.crossSeed.source": "Кросс-сид от",
   "next.crossSeed.origin": "Источник запроса",

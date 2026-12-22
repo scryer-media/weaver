@@ -3077,6 +3077,8 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Strikt",
   "next.crossSeed.match.FLEXIBLE": "Flexibel",
   "next.crossSeed.match.PARTIAL": "Gedeeltelijk",
+  "next.crossSeed.placement": "Cross-seedbestanden",
+  "next.crossSeed.placement.LINK": "Koppeling",
   "next.crossSeed.addAs": "Toevoegen als cross-seed",
   "next.crossSeed.source": "Cross-seed van",
   "next.crossSeed.origin": "Herkomst",

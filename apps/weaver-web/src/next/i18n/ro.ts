@@ -3144,6 +3144,8 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Strictă",
   "next.crossSeed.match.FLEXIBLE": "Flexibilă",
   "next.crossSeed.match.PARTIAL": "Parțială",
+  "next.crossSeed.placement": "Fișiere cross-seed",
+  "next.crossSeed.placement.LINK": "Legătură",
   "next.crossSeed.addAs": "Adaugă ca cross-seed",
   "next.crossSeed.source": "Cross-seed din",
   "next.crossSeed.origin": "Origine",

@@ -3113,6 +3113,8 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Streng",
   "next.crossSeed.match.FLEXIBLE": "Flexibel",
   "next.crossSeed.match.PARTIAL": "Teilweise",
+  "next.crossSeed.placement": "Cross-Seed-Dateien",
+  "next.crossSeed.placement.LINK": "Verknüpfen",
   "next.crossSeed.addAs": "Als Cross-Seed hinzufügen",
   "next.crossSeed.source": "Cross-Seed von",
   "next.crossSeed.origin": "Herkunft",
