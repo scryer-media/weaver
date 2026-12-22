@@ -171,6 +171,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         api_key_cache: api_key_cache.clone(),
         session_token: session_token.clone(),
         security: Arc::clone(&request_security),
+        oauth: Default::default(),
     };
     let torrent_facade = super::torrent_facade::TorrentFacadeContext::new(
         db.clone(),
@@ -280,6 +281,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/api/auth/csrf", get(super::auth::csrf_handler))
         .route("/api/auth/status", get(super::auth::auth_status_handler))
         .merge(super::oidc::routes())
+        .merge(super::oauth::routes())
         .route("/", get(super::assets::static_handler))
         .fallback(get(super::assets::static_handler))
         .layer(middleware::from_fn(super::auth::enforce_browser_csrf))

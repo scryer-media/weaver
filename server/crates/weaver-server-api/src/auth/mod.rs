@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod guards;
+pub mod oauth;
 pub mod oidc;
 pub mod types;
 

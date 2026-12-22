@@ -21,6 +21,7 @@ fn upload_nzb_router(db: Database) -> Router {
         api_key_cache,
         session_token: SessionToken(Arc::new("browser-session-token".to_string())),
         security: Arc::new(weaver_server_core::security::RuntimeSecurityConfig::default()),
+        oauth: Default::default(),
     };
     Router::new()
         .route(

@@ -98,6 +98,13 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
+          path: "oauth/authorize",
+          ...lazyRoute(
+            () => import("./pages/OauthConsentPage"),
+            "OauthConsentPage",
+          ),
+        },
+        {
           path: "tools/nzb-analyzer",
           element: <Navigate to="/tools/analyzer" replace />,
         },

@@ -89,6 +89,13 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // Restoring configuration must never resurrect browser authority.
     table!("browser_session_verifications", ResetOnRestore, Replace),
     table!("browser_sessions", ResetOnRestore, Replace),
+    // Nor a linked app's: its tokens rotate, so an older copy would bring
+    // back a used one or an ended link. The apps link again.
+    table!("oauth_clients", ResetOnRestore, Replace),
+    table!("oauth_client_redirect_uris", ResetOnRestore, Replace),
+    table!("oauth_grants", ResetOnRestore, Replace),
+    table!("oauth_codes", ResetOnRestore, Replace),
+    table!("oauth_tokens", ResetOnRestore, Replace),
     table!("bandwidth_usage_minute_buckets", Export, RequireEmpty),
     table!("rss_feeds", Export, RequireEmpty),
     table!("rss_rules", Export, RequireEmpty),

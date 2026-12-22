@@ -117,6 +117,7 @@ impl Server {
                 api_key_cache: ApiKeyCache::default(),
                 session_token: session_token.clone(),
                 security: Arc::new(security.clone()),
+                oauth: Default::default(),
             }))
             .layer(Extension(db.clone()))
             .layer(Extension(security))
@@ -433,6 +434,25 @@ async fn a_return_path_stays_inside_the_app() {
         let back = server.come_back(&begun, SUBJECT).await;
         assert_eq!(back.location, "/weaver", "{asked}");
     }
+}
+
+#[tokio::test]
+async fn another_apps_question_survives_the_sign_in() {
+    let server = Server::start(|_| {}).await;
+    let address = "a".repeat(2000);
+    let page = format!(
+        "/oauth/authorize?response_type=code&redirect_uri=https%3A%2F%2Fapp.example.test%2F{address}&scope=read"
+    );
+    let encoded = page
+        .replace('%', "%25")
+        .replace('&', "%26")
+        .replace('=', "%3D")
+        .replace('?', "%3F");
+    let begun = server
+        .begin(&format!("/auth/oidc/start?returnTo={encoded}"), "")
+        .await;
+    let back = server.come_back(&begun, SUBJECT).await;
+    assert_eq!(back.location, format!("{BASE}{page}"));
 }
 
 #[tokio::test]

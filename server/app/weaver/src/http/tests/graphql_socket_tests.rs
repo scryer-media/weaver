@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
+use weaver_server_core::auth::OauthQueries;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::security::RuntimeSecurityConfig;
@@ -82,6 +83,7 @@ impl SocketServer {
                 api_key_cache: api_key_cache.clone(),
                 session_token: SessionToken(Arc::new(SESSION_TOKEN.to_string())),
                 security: Arc::clone(&security),
+                oauth: Default::default(),
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -275,6 +277,27 @@ async fn deleting_an_api_key_closes_only_the_sockets_that_key_opened() {
     assert_closed_forbidden(&mut deleted_by_init).await;
     assert_closed_forbidden(&mut deleted_by_header).await;
     assert_answers(&mut kept_by_init, "after-delete").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_linked_app_closes_the_sockets_its_access_token_opened() {
+    let server = SocketServer::start(
+        Database::open_in_memory().unwrap(),
+        LoginAuthCache::default(),
+    )
+    .await;
+    let (grant_id, access_token) = super::oauth_linking::linked_app(&server.db).await;
+    let mut by_init = server
+        .admitted(
+            &[],
+            serde_json::json!({ "authorization": format!("Bearer {access_token}") }),
+        )
+        .await;
+
+    // What `revokeOauthApp` does.
+    assert!(server.db.delete_oauth_grant(grant_id).unwrap());
+
+    assert_closed_forbidden(&mut by_init).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

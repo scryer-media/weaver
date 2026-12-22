@@ -768,6 +768,109 @@ mod tests {
         assert_eq!(stored, 7);
     }
 
+    // Every lookup of the OAuth tables goes through an index, and what belongs
+    // to an app or a link goes with it.
+    #[tokio::test]
+    async fn the_oauth_migration_indexes_its_lookups_and_cascades() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("OAuth clients"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for statement in [
+            "INSERT INTO oauth_clients (client_id, name, created_at) VALUES ('c', 'n', 1), ('d', 'n', 1)",
+            "INSERT INTO oauth_client_redirect_uris VALUES ('c', 'https://c/'), ('d', 'https://d/')",
+            "INSERT INTO oauth_grants (id, client_id, redirect_uri, scope, created_at, last_used_at)
+             VALUES (1, 'c', 'https://c/', 'read', 1, 1), (2, 'd', 'https://d/', 'read', 1, 1)",
+            "INSERT INTO oauth_codes VALUES (x'01', 'c', 'https://c/', 'read', 'x', 9, 2, 1),
+                                            (x'02', 'c', 'https://c/', 'read', 'x', 9, NULL, NULL)",
+            "INSERT INTO oauth_tokens
+                (grant_id, refresh_hash, access_hash, access_expires_at, refresh_expires_at, created_at)
+             VALUES (1, x'01', x'01', 9, 9, 1), (2, x'02', x'02', 9, 9, 1)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        for (statement, index) in [
+            (
+                "SELECT grant_id FROM oauth_tokens WHERE access_hash = x'01'",
+                "idx_oauth_tokens_access",
+            ),
+            (
+                "SELECT grant_id FROM oauth_tokens WHERE refresh_hash = x'01'",
+                "idx_oauth_tokens_refresh",
+            ),
+            (
+                "DELETE FROM oauth_tokens WHERE grant_id = 1 AND refresh_expires_at <= 1",
+                "idx_oauth_tokens_grant",
+            ),
+            (
+                "DELETE FROM oauth_codes WHERE expires_at <= 1",
+                "idx_oauth_codes_expiry",
+            ),
+            (
+                "DELETE FROM oauth_clients WHERE created_at < 1 AND NOT EXISTS
+                    (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.client_id)",
+                "idx_oauth_grants_client",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {statement}"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(
+                plan.iter().any(|(.., step)| step.contains(index)),
+                "{statement}: {plan:?}"
+            );
+        }
+
+        let counts = "SELECT (SELECT COUNT(*) FROM oauth_client_redirect_uris),
+                             (SELECT COUNT(*) FROM oauth_grants),
+                             (SELECT COUNT(*) FROM oauth_codes),
+                             (SELECT COUNT(*) FROM oauth_tokens)";
+        for (statement, left) in [
+            ("DELETE FROM oauth_grants WHERE id = 1", (2, 1, 1, 1)),
+            (
+                "DELETE FROM oauth_clients WHERE client_id = 'c'",
+                (1, 1, 0, 1),
+            ),
+            (
+                "DELETE FROM oauth_clients WHERE client_id = 'd'",
+                (0, 0, 0, 0),
+            ),
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+            let kept: (i64, i64, i64, i64) = sqlx::query_as(counts).fetch_one(&pool).await.unwrap();
+            assert_eq!(kept, left, "{statement}");
+        }
+    }
+
     // Sessions kept before the sign-in provider were signed in with the
     // password, and there is at most one provider.
     #[tokio::test]
@@ -1709,7 +1812,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 171);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 172);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
