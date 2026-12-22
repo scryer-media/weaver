@@ -234,6 +234,7 @@ impl Socket {
             && let Some(sender) = ports.get(&self.outside)
         {
             echo.answer(&sender.tx, self.outside, to, buf);
+            echo.count(self.outside);
         }
         // A receiver can already be closed while its peer is stopping.
         if let Err(mpsc::error::TrySendError::Full(_)) =
@@ -244,6 +245,17 @@ impl Socket {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(buf.len())
+    }
+}
+
+impl Socket {
+    // Whether the socket has no room for `buf`: once, for the first check.
+    fn blocks(&self, buf: &[u8]) -> bool {
+        buf.starts_with(&[0, 1])
+            && self
+                .wire
+                .block_first_check
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -287,12 +299,7 @@ impl DatagramSocket for Socket {
     }
 
     fn send_to<'a>(&'a self, buf: &'a [u8], to: SocketAddr) -> BoxFuture<'a, io::Result<usize>> {
-        if buf.starts_with(&[0, 1])
-            && self
-                .wire
-                .block_first_check
-                .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
+        if self.blocks(buf) {
             return Box::pin(std::future::pending());
         }
         Box::pin(async move { self.send(buf, to) })
@@ -312,21 +319,22 @@ impl DatagramSocket for Socket {
         if self.wire.echo.is_some() { 16 } else { 1 }
     }
 
-    fn poll_send_many(
-        &self,
-        _: &mut Context<'_>,
-        bytes: &[u8],
-        parts: &[(usize, SocketAddr)],
-    ) -> Poll<io::Result<usize>> {
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        if self.blocks(bytes) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(echo) = &self.wire.echo {
+            echo.withdraw(self.outside, bytes, parts);
+        }
         let mut rest = bytes;
         for (sent, &(len, to)) in parts.iter().enumerate() {
             let (datagram, after) = rest.split_at(len);
             rest = after;
             if let Err(error) = self.send(datagram, to) {
-                return Poll::Ready(if sent == 0 { Err(error) } else { Ok(sent) });
+                return if sent == 0 { Err(error) } else { Ok(sent) };
             }
         }
-        Poll::Ready(Ok(parts.len()))
+        Ok(parts.len())
     }
 }
 

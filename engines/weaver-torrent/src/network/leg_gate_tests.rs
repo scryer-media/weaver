@@ -87,6 +87,14 @@ fn stopped(socket: &Arc<dyn DatagramSocket>, peer: &KernelUdp) {
         "poll_send_many",
         once(|cx| socket.poll_send_many(cx, &bytes, &[(4, to), (4, to)])),
     );
+    assert_revoked(
+        "try_send_run",
+        Poll::Ready(socket.try_send_run(&bytes, 4, to)),
+    );
+    assert_revoked(
+        "try_send_many",
+        Poll::Ready(socket.try_send_many(&bytes, &[(4, to), (4, to)])),
+    );
     let mut buf = [0u8; 16];
     assert_eq!(
         peer.try_recv_from(&mut buf).unwrap_err().kind(),

@@ -150,6 +150,20 @@ mod sys {
             }
         }
 
+        /// `give` now, or `WouldBlock`: waits for nothing and leaves no
+        /// waker, so it may run alongside the sends that wait. Behind one
+        /// that does, the kernel is asked again only once it has had room.
+        pub(crate) fn try_send<R>(&self, mut give: impl FnMut() -> io::Result<R>) -> io::Result<R> {
+            let Some(room) = self.room.lock().clone() else {
+                return give();
+            };
+            let given = room.try_io(Interest::WRITABLE, |_| give());
+            if !matches!(&given, Err(error) if error.kind() == io::ErrorKind::WouldBlock) {
+                self.end_wait(&room);
+            }
+            given
+        }
+
         // The wait under way, or one begun now: the reactor reports a
         // socket already writable as it is registered, so room that came
         // since the refusal is not missed.
@@ -270,6 +284,12 @@ mod sys {
         /// other tasks.
         pub(crate) async fn send<R>(&self, give: impl FnMut() -> io::Result<R>) -> io::Result<R> {
             self.0.async_io(Interest::WRITABLE, give).await
+        }
+
+        /// `give` now, or `WouldBlock`: waits for nothing and leaves no
+        /// waker, so it may run alongside the sends that wait.
+        pub(crate) fn try_send<R>(&self, give: impl FnMut() -> io::Result<R>) -> io::Result<R> {
+            self.0.try_io(Interest::WRITABLE, give)
         }
     }
 

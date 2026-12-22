@@ -78,11 +78,12 @@ mod room {
 
     // What the process's reactors watch `socket` for, on its descriptor
     // and on any other of the same kernel socket: the events of each
-    // registration, from the kernel's own list of them.
+    // registration, from the kernel's own list of them. A reactor holds its
+    // list on several descriptors, so each registration is taken once.
     fn watched(socket: &impl AsRawFd) -> Vec<u32> {
         let name = |fd: RawFd| std::fs::read_link(format!("/proc/self/fd/{fd}")).ok();
         let ours = name(socket.as_raw_fd()).unwrap();
-        let mut events = Vec::new();
+        let mut events = std::collections::BTreeMap::new();
         for entry in std::fs::read_dir("/proc/self/fd").unwrap() {
             let fd: RawFd = entry
                 .unwrap()
@@ -100,15 +101,15 @@ mod room {
             };
             for line in list.lines() {
                 let fields: Vec<&str> = line.split_whitespace().collect();
-                if let ["tfd:", target, "events:", mask, ..] = fields[..]
+                if let ["tfd:", target, "events:", mask, "data:", data, ..] = fields[..]
                     && name(target.parse().unwrap()).as_ref() == Some(&ours)
                 {
-                    events.push(u32::from_str_radix(mask, 16).unwrap());
+                    let mask = u32::from_str_radix(mask, 16).unwrap();
+                    events.insert((target.to_owned(), data.to_owned()), mask);
                 }
             }
         }
-        events.sort_unstable();
-        events
+        events.into_values().collect()
     }
 
     fn is_for(events: u32, wanted: libc::c_int) -> bool {
@@ -137,7 +138,8 @@ mod room {
     // The same for a plain socket bound through a leg.
     #[tokio::test]
     async fn a_plain_socket_a_leg_bound_is_never_watched_for_room() {
-        let bound = crate::network::leg_gate_tests::bound(&crate::network::leg_gate_tests::leg());
+        let leg = crate::network::leg_gate_tests::leg();
+        let bound = crate::network::leg_gate_tests::bound(&leg);
         let ours = bound.socket.try_clone().unwrap();
         let sender = crate::network::leg_datagrams(bound).unwrap();
         let receiver = crate::test_support::loopback_kernel_udp();
@@ -267,9 +269,10 @@ mod room {
     // the kernel refuses many of them.
     #[tokio::test]
     async fn sends_refused_again_and_again_all_arrive_in_order() {
-        const MORE: u32 = 500;
+        const MORE: u32 = 2000;
         let full = full();
         let first = full.held;
+        let done = Cell::new(false);
         let sends = async {
             for number in first..first + MORE {
                 let bytes = number.to_be_bytes();
@@ -282,13 +285,21 @@ mod room {
                 };
                 assert_eq!(sent.unwrap(), 4);
             }
+            done.set(true);
         };
+        // Nothing is read until a send is refused.
         let receives = async {
             let mut got = Vec::new();
-            while got.len() < usize::try_from(first + MORE).unwrap() {
-                got.extend(full.drain());
+            let mut refused = 0;
+            while !done.get() {
+                let waits = full.sender.waits.load(Relaxed);
+                if waits > refused {
+                    refused = waits;
+                    got.extend(full.drain());
+                }
                 tokio::task::yield_now().await;
             }
+            got.extend(full.drain());
             got
         };
         let ((), got) = tokio::join!(sends, receives);
@@ -319,5 +330,113 @@ mod room {
         assert_eq!((first.unwrap(), second.unwrap()), (4, 4));
         assert_eq!(full.drain(), [full.held, full.held]);
         assert_eq!(watched(&full.sender).len(), 1);
+    }
+
+    // A send that waits for nothing begins no wait, and neither joins nor
+    // disturbs the wait of one that does.
+    #[tokio::test]
+    async fn a_send_that_waits_for_nothing_leaves_the_wait_of_another_alone() {
+        let full = full();
+        let [waited, tried] = [1, 2].map(|n| (full.held + n).to_be_bytes());
+        let calls = Cell::new(0);
+        let attempt = || {
+            full.sender.try_send(|| {
+                calls.set(calls.get() + 1);
+                nix::unistd::write(&full.sender, &tried).map_err(io::Error::from)
+            })
+        };
+        assert_eq!(attempt().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(full.sender.waits.load(Relaxed), 0);
+        assert_eq!(watched(&full.sender).len(), 1);
+
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+        let send = |cx: &mut Context<'_>| {
+            full.sender.poll_send(cx, || {
+                nix::unistd::write(&full.sender, &waited).map_err(io::Error::from)
+            })
+        };
+        assert!(send(&mut cx).is_pending());
+        // The kernel is not asked again while another waits for room.
+        assert_eq!(attempt().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(full.sender.waits.load(Relaxed), 1);
+
+        full.drain();
+        wakes.woken.notified().await;
+        assert_eq!(attempt().unwrap(), 4);
+        assert!(matches!(send(&mut cx), Poll::Ready(Ok(4))));
+        assert_eq!(full.drain(), [full.held + 2, full.held + 1]);
+        assert_eq!(wakes.count.load(Relaxed), 1);
+        assert_eq!(watched(&full.sender).len(), 1);
+    }
+
+    // One thread waits for room and one does not, on one socket: every
+    // datagram of the first arrives, those of the second arrive or were
+    // refused, and each thread's keep their order.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_threads_on_one_socket_each_keep_their_order() {
+        const EACH: u32 = 20_000;
+        const TRIED: u32 = 1 << 31;
+        const LAST: u32 = u32::MAX;
+        let Full {
+            sender, receiver, ..
+        } = full();
+        let write = |sender: &Polled<UnixDatagram>, number: u32| {
+            nix::unistd::write(sender, &number.to_be_bytes()).map_err(io::Error::from)
+        };
+        let sender = Arc::new(sender);
+        let waits = tokio::spawn({
+            let sender = sender.clone();
+            async move {
+                for number in 0..EACH {
+                    std::future::poll_fn(|cx| sender.poll_send(cx, || write(&sender, number)))
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let trying = sender.clone();
+        let tries = std::thread::spawn(move || {
+            let sender = trying;
+            let mut went = Vec::new();
+            for number in TRIED..TRIED + EACH {
+                match sender.try_send(|| write(&sender, number)) {
+                    Ok(_) => went.push(number),
+                    Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+                }
+            }
+            went
+        });
+        // Reads until the last, sent once both have ended.
+        receiver.set_nonblocking(false).unwrap();
+        let reads = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 8];
+            loop {
+                assert_eq!(receiver.recv(&mut buf).unwrap(), 4);
+                match u32::from_be_bytes(buf[..4].try_into().unwrap()) {
+                    LAST => return got,
+                    number => got.push(number),
+                }
+            }
+        });
+        waits.await.unwrap();
+        let went = tries.join().unwrap();
+        sender.send(|| write(&sender, LAST)).await.unwrap();
+        let mut got = reads.join().unwrap();
+        // The first are what filled the socket.
+        got.drain(
+            ..got
+                .iter()
+                .skip(1)
+                .position(|&n| n == 0 || n >= TRIED)
+                .unwrap()
+                + 1,
+        );
+        let (tried, waited): (Vec<u32>, Vec<u32>) = got.into_iter().partition(|&n| n >= TRIED);
+        assert_eq!(waited, (0..EACH).collect::<Vec<_>>());
+        assert_eq!(tried, went);
     }
 }

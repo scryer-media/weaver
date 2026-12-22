@@ -1001,6 +1001,20 @@ impl PairedUdp {
             SocketAddr::V4(_) => (&self.v4, target),
         }
     }
+
+    // The socket for the first of `parts`, and those from it on that go out
+    // on it.
+    fn same_family<'a>(
+        &self,
+        parts: &'a [(usize, SocketAddr)],
+    ) -> (&KernelUdp, &'a [(usize, SocketAddr)]) {
+        let (socket, _) = self.toward(parts[0].1);
+        let same = parts
+            .iter()
+            .take_while(|(_, target)| std::ptr::eq(self.toward(*target).0, socket))
+            .count();
+        (socket, &parts[..same])
+    }
 }
 
 impl DatagramSocket for PairedUdp {
@@ -1130,12 +1144,22 @@ impl DatagramSocket for PairedUdp {
         bytes: &[u8],
         parts: &[(usize, SocketAddr)],
     ) -> Poll<io::Result<usize>> {
-        let (socket, _) = self.toward(parts[0].1);
-        let same = parts
-            .iter()
-            .take_while(|(_, target)| std::ptr::eq(self.toward(*target).0, socket))
-            .count();
-        socket.send_many(cx, bytes, &parts[..same])
+        let (socket, same) = self.same_family(parts);
+        socket.send_many(cx, bytes, same)
+    }
+
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        let (socket, target) = self.toward(target);
+        if socket.run_most() == 1 {
+            let first = &bytes[..segment.min(bytes.len())];
+            return socket.try_send_many(first, &[(first.len(), target)]);
+        }
+        socket.try_send_run(bytes, segment, target)
+    }
+
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        let (socket, same) = self.same_family(parts);
+        socket.try_send_many(bytes, same)
     }
 
     fn recv_many_most(&self) -> usize {
@@ -1306,15 +1330,31 @@ impl KernelUdp {
         segment: usize,
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
-        use std::sync::atomic::Ordering::Relaxed;
+        let (count, mut run) = self.run(bytes, segment, target)?;
+        let sent = std::task::ready!(self.io()?.poll_send(cx, &mut run));
+        Poll::Ready(self.ran(sent, count))
+    }
 
+    // [`Self::send_run`], of what the socket takes now.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        let (count, run) = self.run(bytes, segment, target)?;
+        self.ran(self.io()?.try_send(run), count)
+    }
+
+    // How many datagrams of a run one call carries, and that call.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn run<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        segment: usize,
+        target: SocketAddr,
+    ) -> io::Result<(usize, impl FnMut() -> io::Result<usize> + 'a)> {
         use crate::udp_options::{SEND_RUN_BYTES, SEND_RUN_DATAGRAMS};
 
-        let Ok(size) = u16::try_from(segment) else {
-            return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
-        };
+        let size = u16::try_from(segment).map_err(|_| io::ErrorKind::InvalidInput)?;
         if size == 0 {
-            return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         let count = bytes
             .len()
@@ -1324,20 +1364,28 @@ impl KernelUdp {
         let run = &bytes[..bytes.len().min(count * segment)];
         let target: socket2::SockAddr = self.toward(target).into();
         let socket = self.io()?;
-        let sent = std::task::ready!(socket.poll_send(cx, || {
+        Ok((count, move || {
             crate::udp_options::send_run(socket, run, size, &target)
-        }));
+        }))
+    }
+
+    // What became of a run of `count`, and what it says of the device.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn ran(&self, sent: io::Result<usize>, count: usize) -> io::Result<usize> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let failures = self.run_failures.load(Relaxed);
         match sent {
+            // No room, which says nothing of the device.
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(error),
             Err(error) => {
-                let failures = self.run_failures.load(Relaxed);
                 self.run_failures.store(failures.saturating_add(1), Relaxed);
-                Poll::Ready(Err(error))
+                Err(error)
             }
             Ok(_) => {
-                if self.run_failures.load(Relaxed) != 0 {
+                if failures != 0 {
                     self.run_failures.store(0, Relaxed);
                 }
-                Poll::Ready(Ok(count))
+                Ok(count)
             }
         }
     }
@@ -1353,6 +1401,12 @@ impl KernelUdp {
     ) -> Poll<io::Result<usize>> {
         let first = &bytes[..segment.min(bytes.len())];
         self.send_one(cx, first, target).map_ok(|_| 1)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        let first = &bytes[..segment.min(bytes.len())];
+        self.try_send_many(first, &[(first.len(), target)])
     }
 
     // `most` where the host has calls for several datagrams, else 1.
@@ -1374,20 +1428,35 @@ impl KernelUdp {
         bytes: &[u8],
         parts: &[(usize, SocketAddr)],
     ) -> Poll<io::Result<usize>> {
+        let mut many = self.many(bytes, parts)?;
+        self.io()?.poll_send(cx, &mut many)
+    }
+
+    // [`Self::send_many`], of what the socket takes now.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        self.io()?.try_send(self.many(bytes, parts)?)
+    }
+
+    // The call for as many datagrams, from the first, as one call carries.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn many<'a>(
+        &'a self,
+        bytes: &'a [u8],
+        parts: &[(usize, SocketAddr)],
+    ) -> io::Result<impl FnMut() -> io::Result<usize> + 'a> {
         use crate::udp_options::SEND_MANY_DATAGRAMS;
 
         let count = parts.len().min(SEND_MANY_DATAGRAMS);
         if count == 0 {
-            return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
+            return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut named = [(0, self.local); SEND_MANY_DATAGRAMS];
         for (to, (len, target)) in named.iter_mut().zip(&parts[..count]) {
             *to = (*len, self.toward(*target));
         }
         let socket = self.io()?;
-        socket.poll_send(cx, || {
-            crate::udp_options::send_many(socket, bytes, &named[..count])
-        })
+        Ok(move || crate::udp_options::send_many(socket, bytes, &named[..count]))
     }
 
     // A host with no call for several datagrams sends the first alone.
@@ -1402,6 +1471,17 @@ impl KernelUdp {
             return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
         };
         self.send_one(cx, &bytes[..*len], *target).map_ok(|_| 1)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        let Some(&(len, target)) = parts.first() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let target = self.toward(target).into();
+        let socket = self.io()?;
+        socket.try_send(|| socket2::SockRef::from(socket).send_to(&bytes[..len], &target))?;
+        Ok(1)
     }
 
     // The datagrams that wait, read in one system call into `into`'s
@@ -1774,6 +1854,14 @@ impl DatagramSocket for KernelUdp {
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
         self.send_run(cx, bytes, segment, target)
+    }
+
+    fn try_send_run(&self, bytes: &[u8], segment: usize, target: SocketAddr) -> io::Result<usize> {
+        self.try_send_run(bytes, segment, target)
+    }
+
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        self.try_send_many(bytes, parts)
     }
 
     // One datagram from every slice, as the vectored send above, under the

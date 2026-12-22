@@ -1253,6 +1253,13 @@ impl Session {
         }
     }
 
+    /// The filter changed as its writer leaves it, before any torrent has
+    /// looked at its peers again.
+    #[cfg(test)]
+    pub(crate) fn hold_ip_filter(&self, filter: IpFilter) {
+        *self.filter.held.write() = filter;
+    }
+
     /// Whether the session refuses a peer on `port`.
     pub(crate) fn refuses_port(&self, port: u16) -> bool {
         self.filter.held.read().refuses_port(port)

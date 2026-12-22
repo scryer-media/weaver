@@ -325,10 +325,55 @@ async fn shared_listener_receives_seven_concurrent_torrents() {
 pub(super) struct Echo {
     sender: IpAddr,
     answered: AtomicUsize,
+    // The session that takes back its permit for the peer while the first
+    // batch of several application datagrams is on its way out.
+    withdraws: std::sync::OnceLock<std::sync::Weak<Session>>,
+    // That batch's length, and what left from its first datagram on.
+    batch: AtomicUsize,
+    left: AtomicUsize,
 }
 
 impl Echo {
     const EACH: usize = 4;
+    // Only an open channel carries application datagrams this large.
+    const DATA: usize = 900;
+
+    fn new() -> Self {
+        Self {
+            sender: IpAddr::from([11, 0, 0, 1]),
+            answered: Default::default(),
+            withdraws: Default::default(),
+            batch: Default::default(),
+            left: Default::default(),
+        }
+    }
+
+    pub(super) fn withdraw(&self, from: SocketAddr, bytes: &[u8], parts: &[(usize, SocketAddr)]) {
+        if from.ip() == self.sender
+            && bytes.first() == Some(&23)
+            && matches!(parts, [(first, _), _, ..] if *first >= Self::DATA)
+            && let Some(session) = self.withdraws.get().and_then(std::sync::Weak::upgrade)
+            && self
+                .batch
+                .compare_exchange(0, parts.len(), Relaxed, Relaxed)
+                .is_ok()
+        {
+            session.hold_ip_filter(crate::IpFilter {
+                blocked: Arc::new(crate::IpRanges::new(
+                    std::iter::once(Ipv4Addr::new(11, 0, 0, 2)..Ipv4Addr::new(11, 0, 0, 3)),
+                    [],
+                )),
+                no_privileged_ports: false,
+                trackers: true,
+            });
+        }
+    }
+
+    pub(super) fn count(&self, from: SocketAddr) {
+        if from.ip() == self.sender && self.batch.load(Relaxed) != 0 {
+            self.left.fetch_add(1, Relaxed);
+        }
+    }
 
     pub(super) fn answer(
         &self,
@@ -337,8 +382,7 @@ impl Echo {
         to: SocketAddr,
         data: &[u8],
     ) {
-        // Only an open channel carries application datagrams this large.
-        if from.ip() != self.sender || data.first() != Some(&23) || data.len() < 900 {
+        if from.ip() != self.sender || data.first() != Some(&23) || data.len() < Self::DATA {
             return;
         }
         for _ in 0..Self::EACH {
@@ -360,10 +404,7 @@ async fn a_busy_sender_takes_every_packet_that_arrives_between_its_batches() {
 
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let mut wire = Wire::new(None);
-    Arc::get_mut(&mut wire).unwrap().echo = Some(Echo {
-        sender: IpAddr::from([11, 0, 0, 1]),
-        answered: Default::default(),
-    });
+    Arc::get_mut(&mut wire).unwrap().echo = Some(Echo::new());
     let a = session(&left, &wire, 1, Mode::Dedicated).await;
     let b = session(&right, &wire, 2, Mode::Dedicated).await;
     let transfer = Transfer::sized("busy_sender", 8 << 20, &a, &b).await;
@@ -382,6 +423,36 @@ async fn a_busy_sender_takes_every_packet_that_arrives_between_its_batches() {
     assert_eq!(dropped, [0], "of {answered} packets");
     a.stop().await;
     b.stop().await;
+}
+
+// The batch on its way out is the last thing the peer gets, on a socket
+// shared with uTP as on one of WebRTC's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permit_taken_back_during_a_batch_holds_every_later_packet() {
+    permit_taken_back(|| Mode::Dedicated).await;
+    permit_taken_back(|| Mode::Shared).await;
+}
+
+async fn permit_taken_back(mode: impl Fn() -> Mode) {
+    let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mut wire = Wire::new(None);
+    Arc::get_mut(&mut wire).unwrap().echo = Some(Echo::new());
+    let a = session(&left, &wire, 1, mode()).await;
+    let b = session(&right, &wire, 2, mode()).await;
+    let echo = wire.echo.as_ref().unwrap();
+    assert!(echo.withdraws.set(Arc::downgrade(&a)).is_ok());
+    let transfer = Transfer::sized("withdrawn", 8 << 20, &a, &b).await;
+    exchange(&a, &b, transfer.seed.info_hash(), false, None)
+        .await
+        .unwrap();
+    while !a.webrtc_metrics().contains(&("ended_refused", 1)) {
+        tokio::task::yield_now().await;
+    }
+    a.stop().await;
+    b.stop().await;
+    let (batch, left) = (echo.batch.load(Relaxed), echo.left.load(Relaxed));
+    assert!((2..=16).contains(&batch), "{batch}");
+    assert_eq!(left, batch);
 }
 
 #[tokio::test(flavor = "multi_thread")]
