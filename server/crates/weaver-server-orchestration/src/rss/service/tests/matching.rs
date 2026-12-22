@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use axum::response::AppendHeaders;
 use tokio::sync::{broadcast, watch};
 use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 
@@ -213,6 +214,8 @@ struct Fed {
     torrents: Arc<Torrents>,
     asked: Arc<AtomicUsize>,
     answer: Arc<StdMutex<(StatusCode, &'static [u8])>>,
+    // What a refusal says in its `Retry-After`.
+    after: Arc<StdMutex<Option<i64>>>,
 }
 
 impl Fed {
@@ -234,13 +237,18 @@ impl Fed {
             b"".as_slice(),
         )));
         let (counted, given) = (Arc::clone(&asked), Arc::clone(&answer));
+        let after = Arc::<StdMutex<Option<i64>>>::default();
+        let said = Arc::clone(&after);
         let app = Router::new()
             .route("/feed", get(move || async move { feed }))
             .route(
                 "/a.torrent",
                 get(move || async move {
                     counted.fetch_add(1, Ordering::SeqCst);
-                    *given.lock().unwrap()
+                    let said = said.lock().unwrap().map(|secs| secs.to_string());
+                    let headers = said.map(|secs| AppendHeaders([("retry-after", secs)]));
+                    let (status, body) = *given.lock().unwrap();
+                    (status, headers, body).into_response()
                 }),
             );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -275,6 +283,7 @@ impl Fed {
             guid,
             asked,
             answer,
+            after,
         };
         fed.holds(SIZE, true);
         fed
@@ -398,6 +407,32 @@ async fn a_fetch_that_fails_is_made_three_times() {
     fed.db.clear_rss_seen_items(Some(1)).unwrap();
     fed.poll().await;
     assert_eq!(fed.snatch(), None);
+}
+
+// A tracker that asks to be left alone is asked for no .torrent until then,
+// however soon its item would be: nothing is counted, written or said of
+// those not asked for, whether a rule matches them or accepts them.
+#[tokio::test]
+async fn a_host_that_asks_to_be_left_alone_is() {
+    let wait = FETCH_WAITS_SECS[0] * 3;
+    for accepts in [false, true] {
+        let fed = Fed::new().await;
+        *fed.after.lock().unwrap() = Some(wait);
+        let report = fed.poll().await;
+        assert_eq!((fed.asked(), report.errors.len()), (1, 1), "{report:?}");
+        assert!(fed.service.inner.searching.busy_for("127.0.0.1").is_some());
+        let failed = fed.snatch();
+        if accepts {
+            execute(&fed.db, "UPDATE rss_rules SET action = 'accept'", vec![]);
+        }
+        pass(wait - 60).await;
+        let report = fed.poll().await;
+        assert_eq!((fed.asked(), report.errors.len()), (1, 0), "{report:?}");
+        assert_eq!((fed.snatch(), fed.seen()), (failed, vec![]));
+        pass(60 + 1).await;
+        fed.poll().await;
+        assert_eq!(fed.asked(), 2, "accepts: {accepts}");
+    }
 }
 
 // The count and the wait are the row's, so a restart changes neither; and a

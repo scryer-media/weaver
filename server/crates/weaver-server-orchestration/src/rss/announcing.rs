@@ -137,6 +137,8 @@ enum Again {
     Unsent,
     // It failed: its row says when the next may be.
     Failed,
+    // Its host asked to be left alone until then: it was not asked for.
+    Busy,
     // Its row could not be read or written, or what came of its fetch not be
     // kept.
     Store,
@@ -405,6 +407,17 @@ impl RssService {
     }
 
     async fn fetch_waiting(&self, mut next: Waiting) -> Result<(), Unmatched> {
+        // Not asked for, it counts as no request.
+        if let Some(wait) = self.link_busy_for(&next.link) {
+            let (key, next_at) = (next.held.key, self.now() + wait);
+            let put_off = self.ask(move |db| db.unsent_snatch(key, next_at)).await;
+            let (wait, why) = match &put_off {
+                Ok(()) => (wait, Again::Busy),
+                Err(_) => (STORE_WAIT_SECS, Again::Store),
+            };
+            self.park(next, wait, why);
+            return Ok(put_off?);
+        }
         let fetched = self
             .announced_torrent(&next.link, next.cookie.as_deref())
             .await;
@@ -421,7 +434,9 @@ impl RssService {
                         self.park(next, wait, Again::Unsent);
                     }
                     Unmatched::Unfetched { next_at, .. } => {
-                        self.park(next, until(next_at, self.now()), Again::Failed);
+                        let wait = until(next_at, self.now());
+                        let busy = self.link_busy_for(&next.link).unwrap_or(0);
+                        self.park(next, wait.max(busy), Again::Failed);
                     }
                     // Its row says it is being fetched still. It is asked
                     // for again as if it had been cut short: that counts.
@@ -465,11 +480,16 @@ impl RssService {
         match intake.fetch(&proxies, link, cookie).await {
             Ok(Ok(body)) => Ok(body),
             Ok(Err(TorrentFetchError::TooLarge(error))) => Err(BodyFailure::TooLarge(error)),
+            Ok(Err(TorrentFetchError::Status { status, busy })) => {
+                if let Some(busy) = busy {
+                    self.host_is_busy(busy);
+                }
+                Err(FetchFault::Status(status).into())
+            }
             Ok(Err(
                 error @ (TorrentFetchError::RouteDown(_)
                 | TorrentFetchError::Scheme
                 | TorrentFetchError::Fetch(_)
-                | TorrentFetchError::Status(_)
                 | TorrentFetchError::Broken(_)
                 | TorrentFetchError::Empty),
             )) => Err(FetchFault::Torrent(error).into()),

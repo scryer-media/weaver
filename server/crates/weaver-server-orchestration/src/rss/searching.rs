@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use super::matching::{BodyFailure, FetchFault, fetchable, turn_of_seen};
 use super::service::RssService;
 
+use crate::ingest::busy_host::{BusyHost, MAX_SNOOZE_SECS, SNOOZE_SECS, asked_to_wait};
 use crate::jobs::JobId;
 use crate::jobs::class::{ClassIntake, FinishedTorrent, Route};
 use crate::jobs::model::Protocol;
@@ -54,14 +55,7 @@ pub(super) const SWEEP_EVERY_SECS: i64 = DAY_SECS;
 pub(super) const SEARCH_AGAIN_SECS: i64 = 3 * DAY_SECS;
 /// How long after its first search a torrent is searched for.
 pub(super) const SEARCHED_FOR_SECS: i64 = 14 * DAY_SECS;
-/// How long an indexer that says it was asked too much, and not for how long,
-/// is not asked anything.
-pub(super) const SNOOZE_SECS: i64 = 60 * 60;
-/// The longest it is not, whatever it says.
-pub(super) const MAX_SNOOZE_SECS: i64 = 30 * DAY_SECS;
-/// The longest another host that says so is asked for no result.
-pub(super) const MAX_BUSY_SECS: i64 = DAY_SECS;
-/// The most such hosts remembered: past it the one that ends first goes.
+/// The most hosts asked too much remembered: past it the one that ends first goes.
 pub(super) const MOST_BUSY: usize = 256;
 /// How long what an indexer says it answers is gone by.
 pub(super) const CAPS_KEPT_SECS: i64 = 7 * DAY_SECS;
@@ -304,9 +298,9 @@ pub(super) struct Searching {
     lanes: std::sync::Mutex<BTreeMap<u32, Lane>>,
     // When each indexer may next be asked anything, for one asked lately.
     gates: std::sync::Mutex<BTreeMap<u32, i64>>,
-    // The hosts other than an indexer's own that said too much was asked of
-    // them, and until when none asks them for a result. Time that only goes
-    // on: a clock set back holds none longer.
+    // The hosts that said too much was asked of them, and until when nobody
+    // asks them for a .torrent: no search, feed or announce. Time that only
+    // goes on: a clock set back holds none longer.
     busy: std::sync::Mutex<HashMap<String, Instant>>,
     // Held while an indexer is tried out: one at a time.
     testing: tokio::sync::Mutex<()>,
@@ -362,7 +356,7 @@ impl Searching {
         }
     }
 
-    // `host` is asked for no result before `until`.
+    // `host` is asked for no .torrent before `until`.
     pub(super) fn note_busy(&self, host: String, until: Instant) {
         let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
@@ -380,9 +374,13 @@ impl Searching {
         busy.insert(host, until);
     }
 
-    pub(super) fn is_busy(&self, host: &str) -> bool {
+    // For how many seconds more `host` is asked for no .torrent; None when
+    // it may be asked.
+    pub(super) fn busy_for(&self, host: &str) -> Option<i64> {
         let busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        busy.get(host).is_some_and(|until| *until > Instant::now())
+        let left = busy.get(host)?.checked_duration_since(Instant::now())?;
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        i64::try_from(secs).ok().filter(|secs| *secs > 0)
     }
 
     fn lanes(&self) -> std::sync::MutexGuard<'_, BTreeMap<u32, Lane>> {
@@ -526,25 +524,6 @@ const fn again(now: i64) -> SearchAgain {
         last_by: now - SEARCH_AGAIN_SECS,
         first_from: now - SEARCHED_FOR_SECS,
     }
-}
-
-// How long an answer asks not to be asked again: its `Retry-After`, in
-// seconds or as a date.
-fn retry_after(response: &reqwest::Response, now: i64) -> Option<i64> {
-    let value = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-    let secs = match value.parse::<u64>() {
-        Ok(secs) => i64::try_from(secs).unwrap_or(i64::MAX),
-        Err(_) => chrono::DateTime::parse_from_rfc2822(value)
-            .ok()?
-            .timestamp()
-            .saturating_sub(now),
-    };
-    Some(secs.clamp(1, MAX_SNOOZE_SECS))
 }
 
 impl RssService {
@@ -756,12 +735,18 @@ impl RssService {
             .map_or(now, |at| at + SWEEP_EVERY_SECS);
         let searching = &self.inner.searching;
         let closed_until = turn.as_ref().err().copied();
+        let own = host_of(indexer);
+        let busy_until = own.and_then(|host| searching.busy_for(&host));
+        let busy_until = busy_until.map(|wait| now + wait);
         let ready = searching.lane(id, |lane| {
             if let Some((_, until)) = &mut lane.stalled {
                 *until = (*until).min(now + NO_ROUTE_WAIT_SECS);
             }
             let stalled = lane.stalled.map(|(_, until)| until);
-            let ready = [closed_until, stalled, snoozed_until];
+            // What is to be fetched from its own host waits while that is
+            // to be left alone, whoever was told so.
+            let busy_until = busy_until.filter(|_| lane.under.is_some());
+            let ready = [closed_until, stalled, snoozed_until, busy_until];
             let ready = ready.into_iter().flatten().max().unwrap_or(now);
             let waits = !lane.finished.is_empty() || lane.sweep.is_some() || lane.under.is_some();
             (ready, waits)
@@ -1122,8 +1107,7 @@ impl RssService {
         turn: &mut Turn<'_>,
     ) -> Result<(), IndexerFault> {
         // Nothing is noted of it: a later sweep finds it again.
-        let searching = &self.inner.searching;
-        if url.host_str().is_some_and(|host| searching.is_busy(host)) {
+        if self.link_busy_for(&url).is_some() {
             return Ok(());
         }
         let asked = indexer.asked();
@@ -1315,15 +1299,13 @@ impl RssService {
         let status = response.status();
         if !status.is_success() {
             let now = self.now();
-            let asked = retry_after(&response, now);
-            if status == StatusCode::TOO_MANY_REQUESTS || asked.is_some() {
-                let wait = asked.unwrap_or(SNOOZE_SECS);
-                match elsewhere {
-                    None => {
-                        self.snooze(indexer, now + wait).await?;
-                        return Err(IndexerFault::RateLimited.into());
-                    }
-                    Some(host) => self.other_is_busy(host, wait),
+            if let Some(wait) = asked_to_wait(&response, now) {
+                if let Some(busy) = BusyHost::of(&response, now) {
+                    self.host_is_busy(busy);
+                }
+                if elsewhere.is_none() {
+                    self.snooze(indexer, now + wait).await?;
+                    return Err(IndexerFault::RateLimited.into());
                 }
             }
             return Err(failed(match status {
@@ -1338,10 +1320,15 @@ impl RssService {
         }
     }
 
-    // No lane asks `host` for a result for `wait` seconds.
-    fn other_is_busy(&self, host: String, wait: i64) {
-        let until = Instant::now() + secs(wait.min(MAX_BUSY_SECS));
+    // Nobody asks the host for a .torrent for as long as it said.
+    pub(super) fn host_is_busy(&self, BusyHost { host, secs: wait }: BusyHost) {
+        let until = Instant::now() + secs(wait);
         self.inner.searching.note_busy(host, until);
+    }
+
+    // For how many seconds more the host of `link` is asked for no .torrent.
+    pub(super) fn link_busy_for(&self, link: &Url) -> Option<i64> {
+        self.inner.searching.busy_for(link.host_str()?)
     }
 
     // What an answer's text came to: one that says too much was asked holds
@@ -1354,12 +1341,15 @@ impl RssService {
     ) -> Result<T, IndexerFault> {
         match (read, elsewhere) {
             (Err(AnswerFault::RateLimited), None) => {
+                if let Some(host) = host_of(indexer) {
+                    self.host_is_busy(BusyHost::new(host, SNOOZE_SECS));
+                }
                 self.snooze(indexer, self.now() + SNOOZE_SECS).await?;
                 Err(IndexerFault::RateLimited)
             }
             // Not the indexer's to say: its searches are not held for it.
             (Err(AnswerFault::RateLimited), Some(host)) => {
-                self.other_is_busy(host.to_owned(), SNOOZE_SECS);
+                self.host_is_busy(BusyHost::new(host.to_owned(), SNOOZE_SECS));
                 Err(IndexerFault::Refused)
             }
             (read, _) => Ok(read?),

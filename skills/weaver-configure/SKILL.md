@@ -188,7 +188,9 @@ An indexer is asked for one thing every 30 seconds, be it a search, a test or
 a .torrent from its own host, and for at most 400 searches a pass. A
 torrent is searched for again on one after 3 days, and no more 2 weeks after
 the first time. An indexer that answers with a rate limit is left alone for as
-long as it says, or 1 hour (`snoozedUntil`).
+long as it says, or 1 hour (`snoozedUntil`). A host that answers so when asked
+for a .torrent is asked for none until then, be it for a search, a feed or an
+announce.
 
 1. The searches have a route of their own, **Cross-seed search** under
    **Settings → Networking → Routes** in the web UI. It is closed until the
@@ -242,8 +244,8 @@ asked for again by itself 1 hour after the first request and 6 hours after the
 second, and no more after the third. One Weaver stopped before it had, or
 before it asked again, is asked for again at the next announce once that wait
 is over, three times at most in all. A
-request that never left, as with no route, does not count, and is made once
-there is a route.
+request that never left does not count: with no route it is made once there is
+one, and with a host that asked to be left alone once that wait is over.
 
 The operator sets the other program up; this skill does not post to it.
 

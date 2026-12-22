@@ -13,6 +13,7 @@ use super::matching::{count_writes, pass, writes};
 use super::*;
 use crate::SchedulerError;
 use crate::ingest::TorrentFetchError;
+use crate::ingest::busy_host::BusyHost;
 use crate::jobs::JobId;
 use crate::jobs::class::{CrossSeedAnswer, CrossSeedAsker, CrossSeedCame, JobClass, RefusalReason};
 use crate::jobs::handle::QueueAction;
@@ -40,6 +41,15 @@ enum Comes {
     Body,
     // Its route is down.
     NeverLeaves,
+    // Its host asks to be left alone for so many seconds.
+    Busy(i64),
+}
+
+fn refused(busy: Option<BusyHost>) -> TorrentFetchError {
+    TorrentFetchError::Status {
+        status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        busy,
+    }
 }
 
 // Torrents that find nothing alike in any, and what each .torrent was asked
@@ -95,9 +105,11 @@ impl ClassIntake for Torrents {
         self.asked.lock().unwrap().push(asked);
         Ok(match *self.comes.lock().unwrap() {
             Comes::Body => Ok(b"d4:infodee".to_vec()),
-            Comes::Fails => Err(TorrentFetchError::Status(
-                reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            )),
+            Comes::Fails => Err(refused(None)),
+            Comes::Busy(secs) => Err(refused(Some(BusyHost {
+                host: link.host_str().unwrap().to_owned(),
+                secs,
+            }))),
             Comes::NeverLeaves => Err(TorrentFetchError::RouteDown(RouteFailure {
                 reason: TorrentRouteReason::LegDown,
                 detail: None,
@@ -444,6 +456,61 @@ async fn a_release_whose_fetch_never_left_waits_for_its_route() {
         told.service.fetch_announced().await;
         let came = told.snatch("a").unwrap();
         assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 1));
+    }
+}
+
+// A host that asks to be left alone is asked for none of its releases until
+// then, whatever becomes of the routes, and those not asked for count no
+// request; another host's are fetched meanwhile.
+#[tokio::test]
+async fn the_releases_of_a_busy_host_wait_until_it_may_be_asked() {
+    let told = Told::new();
+    let wait = FETCH_WAITS_SECS[0] * 3;
+    told.comes(Comes::Busy(wait));
+    for guid in ["a", "b"] {
+        assert_eq!(told.told(release_of(0, guid)).await, Announced::Taken);
+        told.service.fetch_announced().await;
+    }
+    assert_eq!(told.asked(), 1);
+    let attempts = |guid| told.snatch(guid).unwrap().attempts;
+    assert_eq!((attempts("a"), attempts("b")), (1, 0));
+    // By any lane: a feed or a search told so says the same of its host.
+    assert!(
+        told.service
+            .inner
+            .searching
+            .busy_for("tracker-0.test")
+            .is_some()
+    );
+    let searching = &told.service.inner.searching;
+    let until = tokio::time::Instant::now() + Duration::from_secs(wait as u64);
+    searching.note_busy("tracker-2.test".to_owned(), until);
+    told.comes(Comes::Body);
+    for host in [1, 2] {
+        let next = release_of(host, &host.to_string());
+        assert_eq!(told.told(next).await, Announced::Taken);
+        told.service.fetch_announced().await;
+    }
+    assert_eq!(told.asked(), 2);
+    assert_eq!(told.snatch("1").unwrap().state, SnatchState::Fetched);
+    let held = ["a", "b", "2"];
+    let failed = held.map(|guid| told.snatch(guid).unwrap());
+    for state in &failed {
+        assert_eq!(state.state, SnatchState::Failed);
+    }
+    // The wait of the one asked for is over before its host's is.
+    pass(wait - 60).await;
+    told.service.routes_changed();
+    told.service.unpark().await;
+    assert_eq!(held.map(|guid| told.snatch(guid).unwrap()), failed);
+    pass(60 + 1).await;
+    told.service.unpark().await;
+    for _ in held {
+        told.service.fetch_announced().await;
+    }
+    assert_eq!(told.asked(), 5);
+    for guid in held {
+        assert_eq!(told.snatch(guid).unwrap().state, SnatchState::Fetched);
     }
 }
 

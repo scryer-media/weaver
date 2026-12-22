@@ -17,6 +17,7 @@ use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRun
 use super::*;
 use crate::SchedulerError;
 use crate::ingest::TorrentFetchError;
+use crate::ingest::busy_host::{MAX_BUSY_SECS, MAX_SNOOZE_SECS, SNOOZE_SECS};
 use crate::jobs::JobId;
 use crate::jobs::class::{
     CrossSeedAnswer, CrossSeedAsker, CrossSeedCame, FinishedTorrent, JobClass,
@@ -27,9 +28,8 @@ use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{Consumer, ProxyKind, ProxyRuntime, RoutingPolicy};
 use crate::rss::persistence::guid_hash;
 use crate::rss::searching::{
-    CAPS_KEPT_SECS, IndexerFault, MAX_BUSY_SECS, MAX_FETCHES, MAX_SNOOZE_SECS, MOST_BUSY,
-    SEARCH_AGAIN_SECS, SEARCH_SPACING_SECS, SEARCHED_FOR_SECS, SNOOZE_SECS, SWEEP_EVERY_SECS,
-    SWEEP_SEARCHEES, Step, Turn,
+    CAPS_KEPT_SECS, IndexerFault, MAX_FETCHES, MOST_BUSY, SEARCH_AGAIN_SECS, SEARCH_SPACING_SECS,
+    SEARCHED_FOR_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, Step, Turn,
 };
 use crate::rss::torznab::parse_caps;
 use crate::torrents::cross_seed::Reached;
@@ -780,9 +780,35 @@ async fn the_hosts_asked_too_much_are_bounded() {
         searching.note_busy(host(at), until);
         searching.note_busy(host(at), now + Duration::from_secs(60));
     }
-    let busy = (0..=MOST_BUSY).filter(|at| searching.is_busy(&host(*at)));
+    let busy = (0..=MOST_BUSY).filter(|at| searching.busy_for(&host(*at)).is_some());
     assert_eq!(busy.count(), MOST_BUSY);
-    assert!(!searching.is_busy(&host(0)));
+    assert!(!searching.busy_for(&host(0)).is_some());
+}
+
+// What was found at the indexer's own host waits while that asked to be left
+// alone, told to whichever lane: it is not let go.
+#[tokio::test]
+async fn a_result_of_a_busy_host_waits_for_it() {
+    let searched = Searched::known().await;
+    searched.holds(7, NAME);
+    let one = results(&searched.item("a", SIZE));
+    searched.served.set_search(Answer::ok(one));
+    assert_eq!(searched.step().await, Step::Asked);
+    let until = tokio::time::Instant::now() + Duration::from_secs(7_200);
+    searched
+        .service
+        .inner
+        .searching
+        .note_busy("127.0.0.1".to_owned(), until);
+    pass(SEARCH_SPACING_SECS).await;
+    let Step::Wait(Some(at)) = searched.step().await else {
+        panic!("it is not to be asked");
+    };
+    assert_eq!(searched.served.fetched(), 0);
+    pass(at - searched.service.now()).await;
+    assert_eq!(searched.step().await, Step::Asked);
+    assert_eq!(searched.served.fetched(), 1);
+    assert_eq!(searched.snatch("a").unwrap().state, SnatchState::Fetched);
 }
 
 // What another host says of a request sent on to it is of that host: the
@@ -801,8 +827,22 @@ async fn a_host_that_sends_on_is_not_the_one_asked_too_much() {
     searched.run(3 * SEARCH_SPACING_SECS).await;
     assert_eq!(searched.served.fetched(), 2);
     assert_eq!(searched.state().snoozed_until, None);
-    assert!(searched.service.inner.searching.is_busy("localhost"));
-    assert!(!searched.service.inner.searching.is_busy("127.0.0.1"));
+    assert!(
+        searched
+            .service
+            .inner
+            .searching
+            .busy_for("localhost")
+            .is_some()
+    );
+    assert!(
+        !searched
+            .service
+            .inner
+            .searching
+            .busy_for("127.0.0.1")
+            .is_some()
+    );
 }
 
 // A search sent on to another host that has no answer to it says nothing of
@@ -825,7 +865,7 @@ async fn a_search_another_host_refuses_does_not_count() {
         assert_eq!((searched.served.searches(), searched.last()), (1, None));
         assert_eq!(searched.state().snoozed_until, None);
         let searching = &searched.service.inner.searching;
-        assert_eq!(searching.is_busy("localhost"), busy);
+        assert_eq!(searching.busy_for("localhost").is_some(), busy);
         searched.served.set_search(Answer::ok(results("")));
         searched.service.search_for(JobId(7));
         pass(SEARCH_SPACING_SECS).await;
@@ -1011,6 +1051,15 @@ async fn an_indexer_asked_too_much_is_left_alone() {
         );
         assert_eq!(searched.state().snoozed_until, Some(until));
         assert_eq!((searched.served.searches(), searched.last()), (1, None));
+        // No feed or announce asks its host for a .torrent either.
+        assert!(
+            searched
+                .service
+                .inner
+                .searching
+                .busy_for("127.0.0.1")
+                .is_some()
+        );
 
         searched.served.set_search(Answer::ok(results("")));
         searched.restart().await;
