@@ -14,6 +14,7 @@ use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRun
 
 use super::*;
 use crate::SchedulerError;
+use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
     CrossSeedAnswer, CrossSeedAsker, CrossSeedRefused, FinishedTorrent, JobClass,
@@ -21,7 +22,7 @@ use crate::jobs::class::{
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
 use crate::proxies::ProxiesPersistenceQueries;
-use crate::proxies::{Consumer, ProxyKind, RoutingPolicy};
+use crate::proxies::{Consumer, ProxyKind, ProxyRuntime, RoutingPolicy};
 use crate::rss::persistence::guid_hash;
 use crate::rss::searching::{
     CAPS_KEPT_SECS, IndexerFault, MAX_FETCHES, SEARCH_AGAIN_SECS, SEARCH_SPACING_SECS,
@@ -88,6 +89,15 @@ impl ClassIntake for Torrents {
 
     async fn add(&self, _: Submission) -> Result<JobId, AddRefusal> {
         unreachable!("a result is only ever a cross-seed")
+    }
+
+    async fn fetch(
+        &self,
+        _: &ProxyRuntime,
+        _: &reqwest::Url,
+        _: Option<&str>,
+    ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal> {
+        unreachable!("only an announced release is fetched by the class")
     }
 
     async fn cross_seed(

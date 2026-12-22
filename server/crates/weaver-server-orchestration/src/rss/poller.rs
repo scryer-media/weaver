@@ -98,7 +98,8 @@ impl RssService {
             tokio::join!(
                 service.poll_when_due(),
                 service.run_matched_worker(),
-                service.run_searches()
+                service.run_searches(),
+                service.run_announced()
             );
         })
     }

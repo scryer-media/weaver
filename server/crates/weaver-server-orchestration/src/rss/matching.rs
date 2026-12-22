@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// An item a `Match` rule takes, or an indexer gives for a torrent held here:
-// its .torrent is fetched once and handed to the torrents to be a cross-seed
-// of one held here, or nothing. No text here carries the item's link or guid:
+// An item a `Match` rule takes, or an indexer gives for a torrent held here,
+// or another program announces: its .torrent is fetched once and handed to
+// the torrents to be a cross-seed of one held here, or nothing. No text here carries the item's link or guid:
 // either may hold a passkey.
 
 use super::service::{NotAdded, RssService};
@@ -334,6 +334,7 @@ impl RssService {
         let asker = match key.origin {
             CrossSeedOrigin::Feed => CrossSeedAsker::feed(key.origin_id),
             CrossSeedOrigin::Indexer => CrossSeedAsker::indexer(key.origin_id),
+            CrossSeedOrigin::Announce => CrossSeedAsker::ANNOUNCE,
             // What the operator hands over is not fetched, and has no row.
             CrossSeedOrigin::Operator => CrossSeedAsker::OPERATOR,
         };

@@ -12,6 +12,8 @@ use axum::http::{StatusCode, Uri};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Metadata, Subscriber, span};
 
+mod announces;
+
 use super::*;
 use crate::proxies::{Consumer, ProxiesPersistenceQueries, RoutingPolicy};
 use crate::rss::persistence::guid_hash;

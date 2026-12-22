@@ -10,12 +10,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
-use crate::ingest::Kind;
+use crate::ingest::{Kind, TorrentFetchError};
 use crate::jobs::error::SchedulerError;
 use crate::jobs::handle::JobInfo;
 use crate::jobs::handle::{CancellationOrigin, QueueAction};
 use crate::jobs::model::Protocol;
 use crate::pipeline::queue::Queue;
+use crate::proxies::ProxyRuntime;
 use crate::settings::SeedingPolicy;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::SnatchDecision;
@@ -209,6 +210,11 @@ impl CrossSeedAsker {
         id: None,
     };
 
+    pub const ANNOUNCE: Self = Self {
+        origin: CrossSeedOrigin::Announce,
+        id: None,
+    };
+
     pub const fn feed(id: u32) -> Self {
         Self {
             origin: CrossSeedOrigin::Feed,
@@ -262,6 +268,15 @@ pub trait ClassIntake: Send + Sync {
     fn takes_new(&self) -> Result<(), AddRefusal>;
     /// Add the job `submission` asks for.
     async fn add(&self, submission: Submission) -> Result<JobId, AddRefusal>;
+    /// The .torrent at `url`, asked for with `cookie`, on the route a torrent
+    /// added by that URL takes. The outer error is for a class that fetches
+    /// none now.
+    async fn fetch(
+        &self,
+        proxies: &ProxyRuntime,
+        url: &reqwest::Url,
+        cookie: Option<&str>,
+    ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal>;
     /// Add the torrent whose .torrent `metainfo` is as a cross-seed of one
     /// held here, or not at all. The error is for one the class did not
     /// look at, and may later.

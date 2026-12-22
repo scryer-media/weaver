@@ -224,13 +224,14 @@ held here instead of downloaded. One added by a `PARTIAL` match lacks a
 little of its content: it is checked whole while `PAUSED`, then downloads the
 rest by itself, or stays paused until resumed when over 50 MiB is left.
 `crossSeedOrigin` is `OPERATOR` (added by
-the operator or an app), `FEED` (an RSS rule with the `MATCH` action) or
-`INDEXER` (a search of an indexer); null on any other torrent. `crossSeedOf` is the torrent it was linked from, null
-once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
+the operator or an app), `FEED` (an RSS rule with the `MATCH` action),
+`INDEXER` (a search of an indexer) or `ANNOUNCE` (another program announced
+it); null on any other torrent. `crossSeedOf` is the torrent it was linked
+from, null once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
 blocks), `HARD_LINKED` (the same files under other names), `COPIED` (hard
 links once, copied since by a move to another disk).
 
-One from a feed or a search in category `tv` is reported in `tv.cross-seed` by the
+One from a feed, a search or an announce in category `tv` is reported in `tv.cross-seed` by the
 qBittorrent API and in the queue, so an app that watches `tv` does not import
 it. `category` on a torrent here is still `tv`, and its folder, route and
 seeding goals are that category's. One in no category is reported in
@@ -242,6 +243,12 @@ it as a cross-seed if its files match and are proven.
 
 A search of the indexers (`weaver-configure`) treats each result as such an
 item, against the torrent it searched for alone.
+
+A release announced to `POST /api/announce` (`weaver-configure`) is asked for
+only when its name says the same title, and the same season and episode, day
+or year, as a complete torrent held here; from there it goes the same way.
+One nothing here is like leaves no row. One accepted and not yet asked for
+when Weaver stopped stays `FETCHING` and is not asked for.
 
 `crossSeedSnatches` lists what came of each item, by `origin`. `state`:
 

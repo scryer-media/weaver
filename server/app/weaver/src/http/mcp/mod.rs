@@ -190,7 +190,7 @@ pub(super) async fn mcp_handler(
     response
 }
 
-enum BodyRefusal {
+pub(super) enum BodyRefusal {
     TooLarge,
     Unreadable,
 }
@@ -198,7 +198,7 @@ enum BodyRefusal {
 // Reads at most `limit` bytes of `body`. A declared length past the limit
 // is refused before any read, and a stream stops at the first frame that
 // passes it, so an oversized body is never buffered whole.
-async fn read_body(
+pub(super) async fn read_body(
     headers: &HeaderMap,
     body: Body,
     limit: usize,

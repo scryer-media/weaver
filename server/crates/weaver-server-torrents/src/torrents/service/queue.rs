@@ -10,6 +10,7 @@ use super::intake::{AddError, AddRequest};
 use super::live::Live;
 use super::{ActionError, Asked, Inner, TorrentService, locked, state_error};
 use crate::SchedulerError;
+use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
     AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker, CrossSeedMade,
@@ -18,6 +19,7 @@ use crate::jobs::class::{
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::Protocol;
 use crate::jobs::model::{FieldUpdate, JobUpdate, PRIORITY_ATTRIBUTE_KEY};
+use crate::proxies::ProxyRuntime;
 use crate::torrents::admission::Refusal;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
@@ -518,6 +520,18 @@ impl ClassIntake for TorrentClass {
             .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
         let request = AddRequest::of(submission).map_err(refusal)?;
         service.add(request).await.map_err(refusal)
+    }
+
+    async fn fetch(
+        &self,
+        proxies: &ProxyRuntime,
+        url: &reqwest::Url,
+        cookie: Option<&str>,
+    ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal> {
+        let service = self
+            .service()
+            .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
+        Ok(service.fetch_url(proxies, None, url, cookie).await)
     }
 
     async fn cross_seed(

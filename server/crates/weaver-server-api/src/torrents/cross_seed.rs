@@ -40,6 +40,8 @@ pub enum CrossSeedOriginGql {
     Feed,
     /// An indexer, by a search of it.
     Indexer,
+    /// A program that announced a release to `POST /api/announce`.
+    Announce,
 }
 
 impl From<CrossSeedOrigin> for CrossSeedOriginGql {
@@ -48,6 +50,7 @@ impl From<CrossSeedOrigin> for CrossSeedOriginGql {
             CrossSeedOrigin::Operator => Self::Operator,
             CrossSeedOrigin::Feed => Self::Feed,
             CrossSeedOrigin::Indexer => Self::Indexer,
+            CrossSeedOrigin::Announce => Self::Announce,
         }
     }
 }
@@ -321,11 +324,19 @@ impl From<&ListedSnatch> for CrossSeedSnatchGql {
             origin: listed.origin.map(Into::into),
             feed_id: match listed.origin {
                 Some(CrossSeedOrigin::Feed) => Some(listed.origin_id),
-                Some(CrossSeedOrigin::Operator | CrossSeedOrigin::Indexer) | None => None,
+                Some(
+                    CrossSeedOrigin::Operator
+                    | CrossSeedOrigin::Indexer
+                    | CrossSeedOrigin::Announce,
+                )
+                | None => None,
             },
             indexer_id: match listed.origin {
                 Some(CrossSeedOrigin::Indexer) => Some(listed.origin_id),
-                Some(CrossSeedOrigin::Operator | CrossSeedOrigin::Feed) | None => None,
+                Some(
+                    CrossSeedOrigin::Operator | CrossSeedOrigin::Feed | CrossSeedOrigin::Announce,
+                )
+                | None => None,
             },
             attempts: listed.snatch.attempts,
         }

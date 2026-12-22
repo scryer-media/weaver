@@ -181,11 +181,52 @@ long as it says, or 1 hour (`snoozedUntil`).
 
 What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
 
+## Announce releases from another program
+
+A program that hears of new releases can post each to `POST /api/announce`,
+with a CONTROL key in the `X-Api-Key` header (never in the URL). The body is
+a JSON object of at most 64 KiB:
+
+| Field | Value |
+|---|---|
+| `name` | The release's name. Required |
+| `link` | The `http` or `https` URL of its .torrent. Required |
+| `tracker` | What the program calls the tracker. Required |
+| `guid` | Which release of that tracker's it is. The link when left out |
+| `cookie` | Sent with the request for the link, to its host only |
+| `size` | Its size in bytes |
+
+Any other field is refused. The link is asked for only when a complete
+torrent held here has the same title, and the same season and episode, day or
+year, in its name, and is of about `size` when that is given. It is asked for
+on the route a torrent added by that URL takes, and is added as a cross-seed
+only if its files match and are proven. The answer waits for none of that:
+
+| Status | Meaning |
+|---|---|
+| 200 | The release is a torrent here |
+| 202 | It is to be asked for, or is not settled yet |
+| 204 | Nothing here is like it, or nothing came of it |
+| 400 `INVALID_INPUT` | The body is no announce; `error` says why |
+| 401, 403 | The key is missing, unknown or a READ key |
+| 413 `UPLOAD_TOO_LARGE` | The body is over 64 KiB |
+| 503 `TORRENTS_DISABLED` | Torrents take no new ones now |
+| 503 `ANNOUNCES_FULL` | 64 releases wait to be asked for; announce it again later |
+
+The same `tracker` and `guid` announced again is answered from what came of it
+and not asked for again, but for one whose .torrent did not come: that is
+asked for at an announce 1 hour or more after the first request and 6 hours or
+more after the second, and no more after the third.
+
+The operator sets the other program up; this skill does not post to it.
+
+## Match the items of a feed
+
 RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; nothing is downloaded, but for what a
-`PARTIAL` match lacks). A cross-seed made by a `MATCH` rule or by a search in category `tv` is reported in `tv.cross-seed` by the
+`PARTIAL` match lacks). A cross-seed made by a `MATCH` rule, a search or an announce in category `tv` is reported in `tv.cross-seed` by the
 qBittorrent API and in the queue, and one made in no category in
 `cross-seed`; one added with `SubmitCrossSeed` stays in `tv`.
 

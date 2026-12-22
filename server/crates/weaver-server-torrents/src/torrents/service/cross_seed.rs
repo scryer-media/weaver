@@ -262,9 +262,10 @@ impl TorrentService {
         // An automatic one adds no tracker to a torrent here.
         let offered = match asker.origin {
             CrossSeedOrigin::Operator if !parsed.private => parsed.trackers.clone(),
-            CrossSeedOrigin::Operator | CrossSeedOrigin::Feed | CrossSeedOrigin::Indexer => {
-                Vec::new()
-            }
+            CrossSeedOrigin::Operator
+            | CrossSeedOrigin::Feed
+            | CrossSeedOrigin::Indexer
+            | CrossSeedOrigin::Announce => Vec::new(),
         };
         let links = Arc::new(OnMount);
         let asked = match self

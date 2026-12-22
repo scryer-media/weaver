@@ -10,12 +10,14 @@ use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRun
 
 use super::*;
 use crate::SchedulerError;
+use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
     CrossSeedAnswer, CrossSeedAsker, CrossSeedRefused, JobClass, RefusalReason,
 };
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
+use crate::proxies::ProxyRuntime;
 use crate::rss::matching::UNDECIDED_WAIT_SECS;
 use crate::rss::model::RSS_SEEN_RETENTION_SECS;
 use crate::rss::persistence::guid_hash;
@@ -85,6 +87,15 @@ impl ClassIntake for Torrents {
 
     async fn add(&self, _: Submission) -> Result<JobId, AddRefusal> {
         unreachable!("a matched item is only ever a cross-seed")
+    }
+
+    async fn fetch(
+        &self,
+        _: &ProxyRuntime,
+        _: &reqwest::Url,
+        _: Option<&str>,
+    ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal> {
+        unreachable!("only an announced release is fetched by the class")
     }
 
     async fn cross_seed(
@@ -297,7 +308,7 @@ impl Fed {
 }
 
 // Moves the service's clock on, with nothing in flight to be timed out.
-async fn pass(secs: i64) {
+pub(super) async fn pass(secs: i64) {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(secs as u64)).await;
     tokio::time::resume();

@@ -858,6 +858,10 @@ enum CrossSeedOrigin {
 	An indexer, by a search of it.
 	"""
 	INDEXER
+	"""
+	A program that announced a release to `POST /api/announce`.
+	"""
+	ANNOUNCE
 }
 
 """

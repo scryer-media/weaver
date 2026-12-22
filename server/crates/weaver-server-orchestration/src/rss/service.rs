@@ -120,6 +120,7 @@ pub struct RssServiceInner {
     pub(super) scheduled_paused: tokio::sync::watch::Sender<bool>,
     pub(super) matched: super::matching::Matched,
     pub(super) searching: super::searching::Searching,
+    pub(super) announcing: super::announcing::Announcing,
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
     #[cfg(test)]
@@ -199,6 +200,7 @@ impl RssService {
                 scheduled_paused: tokio::sync::watch::channel(false).0,
                 matched: super::matching::Matched::new(),
                 searching: super::searching::Searching::new(),
+                announcing: super::announcing::Announcing::new(),
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
                 #[cfg(test)]

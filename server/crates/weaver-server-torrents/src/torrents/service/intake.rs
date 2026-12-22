@@ -9,6 +9,7 @@ use super::{
     in_table_order, locked, once_a_tier, queued, state_error, take_turn, tidy_trackers,
     tracker_tiers,
 };
+use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
 use crate::persistence::Database;
 use crate::pipeline::claim_complete_destination_path;
@@ -2241,16 +2242,16 @@ impl TorrentService {
         category: Option<&str>,
         url: &reqwest::Url,
         cookie: Option<&str>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, TorrentFetchError> {
         let rules = self.rules();
         let rule = rules.rule_for([url.as_str()]);
         let scope = self.scope_of(category, rule);
         let plan = self.inner.sessions.routes().plan(scope);
         if let Some(reason) = plan.down {
-            return Err(SessionError::RouteDown(reason).to_string());
+            return Err(TorrentFetchError::RouteDown(reason));
         }
         let client = client_of(rule);
-        crate::ingest::fetch_torrent_url(proxies, scope, url, cookie, client).await
+        fetch_torrent_url(proxies, scope, url, cookie, client).await
     }
 }
 
