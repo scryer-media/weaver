@@ -301,6 +301,17 @@ pub(super) struct Begins {
     pub(super) renamed: Renamed,
 }
 
+// What an add does when the write of its torrent is answered with an error,
+// which may be of the answer alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OnError {
+    // Read whether it is there, once its write has ended.
+    ReadSettled,
+    // Nothing: that read may wait, and the caller holds what others need.
+    // The tick's look says what became of it.
+    LeaveUnsure,
+}
+
 // Why a torrent is not known to be in the database.
 pub(super) enum NotInserted {
     // It is not there, and will not be.
@@ -310,8 +321,8 @@ pub(super) enum NotInserted {
     // caller holds none.
     Duplicate(JobId),
     // Its write was answered with this error, and whether it is there could
-    // not be read either. What was made for it stays, and is handed to
-    // `unsure`.
+    // not be read either, or was not asked (`OnError`). What was made for it
+    // stays, and is handed to `unsure`.
     Unsure(crate::StateError),
 }
 
@@ -753,6 +764,7 @@ impl TorrentService {
                         &adopted,
                         Some(held),
                         Begins::default(),
+                        OnError::ReadSettled,
                     )
                     .await
                 {
@@ -871,7 +883,14 @@ impl TorrentService {
                     renamed: Renamed::new(),
                 };
                 let mut torrent = match self
-                    .insert(record, &trackers, &Adopted::default(), None, begins)
+                    .insert(
+                        record,
+                        &trackers,
+                        &Adopted::default(),
+                        None,
+                        begins,
+                        OnError::ReadSettled,
+                    )
                     .await
                 {
                     Ok(torrent) => torrent,
@@ -1484,6 +1503,7 @@ impl TorrentService {
         // its whole folder until its metainfo arrives.
         held: Option<Vec<String>>,
         begins: Begins,
+        on_error: OnError,
     ) -> Result<Live, NotInserted> {
         let Begins {
             peers,
@@ -1529,16 +1549,19 @@ impl TorrentService {
                 // An error may be of the answer alone: whether its row is
                 // there, once its write has ended, says what became of the
                 // add.
-                let read = |error: crate::StateError| match committed() {
-                    Ok(stored) if stored.contains(&job_id) => {
-                        tracing::warn!(job_id = job_id.0, %error, "a torrent was stored though its write was answered with an error");
-                        Ok(TorrentInsert::Inserted)
-                    }
-                    Ok(_) => Err(AddError::State(state_error(error)).into()),
-                    Err(unread) => {
-                        tracing::warn!(job_id = job_id.0, %error, %unread, "whether a torrent was stored could not be read");
-                        Err(NotInserted::Unsure(error))
-                    }
+                let read = |error: crate::StateError| match on_error {
+                    OnError::LeaveUnsure => Err(NotInserted::Unsure(error)),
+                    OnError::ReadSettled => match committed() {
+                        Ok(stored) if stored.contains(&job_id) => {
+                            tracing::warn!(job_id = job_id.0, %error, "a torrent was stored though its write was answered with an error");
+                            Ok(TorrentInsert::Inserted)
+                        }
+                        Ok(_) => Err(AddError::State(state_error(error)).into()),
+                        Err(unread) => {
+                            tracing::warn!(job_id = job_id.0, %error, %unread, "whether a torrent was stored could not be read");
+                            Err(NotInserted::Unsure(error))
+                        }
+                    },
                 };
                 let inserted = match insert() {
                     Ok(Commit::Confirmed(inserted)) => Ok(inserted),

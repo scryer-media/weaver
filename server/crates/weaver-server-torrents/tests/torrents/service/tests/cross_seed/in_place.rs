@@ -501,7 +501,6 @@ async fn an_add_in_place_that_meets_one_not_known_to_be_stored_ends() {
     let same = renamed(&a, &b, false, None);
     let seams = &service.inner.holds.seams;
     seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    seams.insert_unread.store(true, Ordering::SeqCst);
     let refused = held.refused(same.clone(), HARD_LINKS).await;
     assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
 
@@ -515,5 +514,34 @@ async fn an_add_in_place_that_meets_one_not_known_to_be_stored_ends() {
     service.pause(held.source).await.unwrap();
     held.remove(job_id).await;
     held.assert_held_whole();
+    service.stop().await;
+}
+
+// One whose write was answered with an error is not looked for by its add,
+// which holds the torrents and would wait on that write: the tick's look
+// tells, and brings it or takes away what was made for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_add_in_place_does_not_ask_what_became_of_its_write() {
+    let held = Held::asking_in_place().await;
+    let service = &held.rig.service;
+    let [a, b] = content();
+    let before = tree(&held.dir);
+    let seams = &service.inner.holds.seams;
+    for stored in [false, true] {
+        seams.insert_undone.store(!stored, Ordering::SeqCst);
+        seams.insert_ack_lost.store(true, Ordering::SeqCst);
+        // Taken by a read of what became of it, were there one.
+        seams.insert_unread.store(true, Ordering::SeqCst);
+        let refused = held.refused(renamed(&a, &b, false, None), HARD_LINKS).await;
+        assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
+        assert!(seams.insert_unread.swap(false, Ordering::SeqCst));
+        assert_eq!(service.torrents(None).await.len(), 1);
+
+        service.settled_unsure().unwrap().await;
+        assert!(service.settled_unsure().is_none());
+        assert_eq!(service.torrents(None).await.len(), 1 + usize::from(stored));
+        assert_eq!(tree(&held.dir), before);
+        held.assert_held_whole();
+    }
     service.stop().await;
 }

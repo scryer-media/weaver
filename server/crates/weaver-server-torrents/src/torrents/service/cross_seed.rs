@@ -28,7 +28,9 @@ use weaver_server_torrent_store::torrents::files::Files;
 use weaver_server_torrent_store::torrents::snatches::{CrossSeedSnatches, SnatchMade};
 use weaver_torrent::core::hash_id::InfoHashes;
 
-use super::intake::{AddError, AddRequest, AddSource, Begins, NotInserted, Parsed, parse_off};
+use super::intake::{
+    AddError, AddRequest, AddSource, Begins, NotInserted, OnError, Parsed, parse_off,
+};
 use super::listing::Shown;
 use super::live::Live;
 use super::restore::Left;
@@ -995,6 +997,7 @@ impl TorrentService {
                 &Adopted::default(),
                 Some(held),
                 adding.begins(Renamed::new()),
+                OnError::ReadSettled,
             )
             .await;
         let torrent = match inserted {
@@ -1184,16 +1187,22 @@ impl TorrentService {
         let inserted = {
             // No move, rename or removal of the source begins before the row
             // is there for it to find: each is marked under this lock first.
+            // Nothing that may wait on another write is asked under it.
             let live = self.inner.live.lock().await;
             let source = live.get(&proven.source);
             if source.is_some_and(|source| {
                 stays(source, proven, &there) && source.record.files_dir.is_some() == shared
             }) {
-                let begins = adding.begins(there.renamed);
-                let trackers = &parsed.trackers;
                 Some(
-                    self.insert(record, trackers, &adopted, Some(held), begins)
-                        .await,
+                    self.insert(
+                        record,
+                        &parsed.trackers,
+                        &adopted,
+                        Some(held),
+                        adding.begins(there.renamed),
+                        OnError::LeaveUnsure,
+                    )
+                    .await,
                 )
             } else {
                 None
@@ -1204,7 +1213,8 @@ impl TorrentService {
             // Its row may be there, and then its folder is its own.
             Some(Err(NotInserted::Unsure(error))) => {
                 tracing::warn!(job_id = job_id.0, %error, "whether a cross-seed was added is not known");
-                self.unsure(job_id, Left::Folders(own.into_iter().collect()));
+                let left = Left::Folders(own.into_iter().collect());
+                self.unsure(job_id, left);
                 Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure))
             }
             Some(Err(NotInserted::Refused(error))) => {
