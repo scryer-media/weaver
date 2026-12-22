@@ -5,12 +5,19 @@
 // one-way delay sits under the target and shrinks above it, so a uTP
 // stream yields to other traffic on the same link before it fills the
 // queues. The window is kept in bytes with sixteen fractional bits.
+//
+// Slow start ends where libtorrent ends it: at the target delay
+// (v2.1.2 utp_stream.cpp:3238-3246), on a loss (2105-2108) and at the
+// threshold an earlier end left (3263-3273). A departure from libtorrent: the
+// first slow start also ends when the round trip rises from round to round
+// (HyStart++), for which libtorrent has no counterpart. A queue that holds
+// less than the target delay overflows before the target ends anything.
 
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::DelaySample;
+use super::{DelaySample, hystart::HyStart};
 use crate::{
     seq_nr::SeqNr,
     stats::{Counter, UtpStats},
@@ -52,6 +59,9 @@ pub struct Ledbat {
     // Bytes; 0 is none yet.
     ssthresh: usize,
     slow_start: bool,
+    // Asked only until there is a threshold: a later slow start ends there
+    // (RFC 9406 section 4.3).
+    hystart: HyStart,
     mss: usize,
     rwnd: usize,
     // A loss cuts the window only for a packet sent after this one, the
@@ -91,6 +101,7 @@ impl Ledbat {
             cwnd: INITIAL_WINDOW << FRAC,
             ssthresh: 0,
             slow_start: true,
+            hystart: HyStart::new(),
             mss,
             rwnd: usize::MAX,
             loss_gate: None,
@@ -170,7 +181,12 @@ impl Ledbat {
 
         let saturated = (sample.in_flight_after + sample.acked_bytes + sample.segment.max(self.mss))
             as i64
-            > self.cwnd >> FRAC;
+            > self.cwnd >> FRAC
+            // libtorrent leaves an unused window alone, whatever the delay
+            // (v2.1.2 utp_stream.cpp:3258-3291), and there only a sender with
+            // too little to send leaves it unused. One held by its own flight
+            // bound still yields over the target.
+            || (sample.flight_bound_held && delay >= target);
         let window_factor = (acked << FRAC) / sample.in_flight_before as i64;
         let delay_factor = ((target - delay) << FRAC) / target;
 
@@ -188,6 +204,11 @@ impl Ledbat {
                 self.slow_start = false;
                 linear
             } else {
+                let exponential = if self.ssthresh == 0 {
+                    self.hystart.growth(exponential)
+                } else {
+                    exponential
+                };
                 exponential.max(linear)
             }
         } else {
@@ -231,6 +252,25 @@ impl Ledbat {
         self.cut();
     }
 
+    /// An ACK measured this round trip.
+    pub fn on_round_trip(&mut self, rtt: Duration) {
+        if self.slow_start && self.ssthresh == 0 {
+            self.hystart.on_round_trip(rtt);
+        }
+    }
+
+    /// All up to `acknowledged` arrived and `next_seq_nr` is sent next: a
+    /// round of the first slow start may have ended, and slow start with it.
+    pub fn on_acknowledged(&mut self, acknowledged: SeqNr, next_seq_nr: SeqNr) {
+        if self.slow_start
+            && self.ssthresh == 0
+            && self.hystart.on_acknowledged(acknowledged, next_seq_nr)
+        {
+            self.ssthresh = self.cwnd_bytes();
+            self.slow_start = false;
+        }
+    }
+
     pub fn advance_loss_gate(&mut self, acknowledged: SeqNr) {
         if self
             .regrow_until
@@ -252,7 +292,7 @@ impl Ledbat {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::hystart::N_RTT_SAMPLE, *};
 
     const MSS: usize = 1000;
 
@@ -269,6 +309,7 @@ mod tests {
             in_flight_before: before,
             in_flight_after: before - acked,
             segment: MSS,
+            flight_bound_held: false,
         }
     }
 
@@ -341,6 +382,25 @@ mod tests {
         assert_eq!(l.window(), before);
     }
 
+    // The sender's own flight bound keeps the flight under the window: over
+    // the target the window falls all the same, under it nothing grows.
+    #[test]
+    fn a_window_the_flight_bound_leaves_unused_only_yields() {
+        let mut l = ledbat();
+        l.set_window(100 * MSS);
+        let held = |delay_ms| DelaySample {
+            flight_bound_held: true,
+            ..sample(delay_ms, 10 * MSS, 20 * MSS)
+        };
+        l.on_delay_sample(held(10), &UtpStats::default());
+        assert_eq!(l.window(), 100 * MSS);
+        l.on_delay_sample(held(100), &UtpStats::default());
+        assert_eq!(l.window(), 100 * MSS);
+        // Half the flight at twice the target: half the gain.
+        l.on_delay_sample(held(200), &UtpStats::default());
+        assert_eq!(l.window(), 100 * MSS - 1500);
+    }
+
     #[test]
     fn the_window_never_falls_under_one_segment() {
         let mut l = ledbat();
@@ -400,6 +460,99 @@ mod tests {
             l.on_idle_timeout();
         }
         assert_eq!(l.window(), MSS);
+    }
+
+    // A round trip of slow start from `start`: a window acknowledged in eight
+    // ACKs, each of which measured `rtt_ms`. The window after each of them.
+    fn rounds(l: &mut Ledbat, start: u16, rtts_ms: &[u64]) -> Vec<usize> {
+        (start..)
+            .zip(rtts_ms)
+            .map(|(round, rtt_ms)| {
+                let window = l.window();
+                for ack in 0..N_RTT_SAMPLE {
+                    l.on_round_trip(Duration::from_millis(*rtt_ms));
+                    let piece = window * (ack + 1) / N_RTT_SAMPLE - window * ack / N_RTT_SAMPLE;
+                    let in_flight = l.window();
+                    l.on_delay_sample(sample(10, piece, in_flight), &UtpStats::default());
+                }
+                l.on_acknowledged(round.into(), round.into());
+                l.window() / MSS
+            })
+            .collect()
+    }
+
+    fn opened(segments: usize) -> Ledbat {
+        let mut l = ledbat();
+        l.set_window(segments * MSS);
+        l.slow_start = true;
+        l
+    }
+
+    #[test]
+    fn the_window_doubles_each_round_while_the_round_trip_stays() {
+        let mut l = opened(16);
+        assert_eq!(rounds(&mut l, 1, &[80, 89, 90]), [32, 64, 128]);
+        assert!(l.is_slow_start());
+    }
+
+    // The round trip rises by an eighth: five rounds, that one the first, grow
+    // the window by a quarter of what they acknowledge, and slow start ends
+    // there.
+    #[test]
+    fn a_rising_round_trip_ends_the_first_slow_start() {
+        let mut l = opened(128);
+        let windows = rounds(&mut l, 1, &[80, 90, 90, 90, 90]);
+        assert!(l.is_slow_start(), "{windows:?}");
+        for pair in windows.windows(2).skip(1) {
+            assert!(pair[1].abs_diff(pair[0] * 5 / 4) <= 1, "{windows:?}");
+        }
+        rounds(&mut l, 6, &[90]);
+        assert!(!l.is_slow_start());
+        assert_eq!(l.ssthresh, l.cwnd_bytes());
+    }
+
+    #[test]
+    fn a_spike_that_subsides_resumes_slow_start() {
+        let mut l = opened(128);
+        let windows = rounds(&mut l, 1, &[80, 120, 120]);
+        let doubled = rounds(&mut l, 4, &[80, 80]);
+        assert!(
+            doubled[1].abs_diff(2 * doubled[0]) <= 1,
+            "{windows:?} {doubled:?}"
+        );
+        assert!(l.is_slow_start());
+    }
+
+    // The rise that counts is four milliseconds at least and sixteen at most,
+    // and it takes eight samples to tell.
+    #[test]
+    fn the_rise_that_ends_slow_start_is_bounded() {
+        for (last, rises, stays) in [(1, 5, 4), (400, 416, 415)] {
+            for (now, doubles) in [(rises, false), (stays, true)] {
+                let mut l = opened(128);
+                rounds(&mut l, 1, &[last]);
+                for sample in 1..=N_RTT_SAMPLE {
+                    assert_eq!(l.hystart.growth(100), 100, "sample {sample}");
+                    l.on_round_trip(Duration::from_millis(now));
+                }
+                assert_eq!(l.hystart.growth(100) == 100, doubles, "{last} then {now}");
+            }
+        }
+    }
+
+    // A slow start with a threshold ends there, whatever the round trip.
+    #[test]
+    fn a_later_slow_start_does_not_ask_the_round_trip() {
+        let [steady, risen] = [[80; 4], [80, 200, 200, 200]].map(|rtts_ms| {
+            let mut l = opened(128);
+            l.on_enter_recovery(Instant::now(), 10.into(), 20.into());
+            l.on_retransmission_timeout(Instant::now(), 20.into());
+            l.advance_loss_gate(20.into());
+            let windows = rounds(&mut l, 21, &rtts_ms);
+            assert!(l.is_slow_start());
+            windows
+        });
+        assert_eq!(risen, steady);
     }
 
     fn grown() -> Ledbat {
@@ -466,6 +619,7 @@ mod tests {
             in_flight_before: MSS,
             in_flight_after: 0,
             segment: MSS,
+            flight_bound_held: false,
         };
         l.on_delay_sample(stretched, &UtpStats::default());
         assert_eq!(l.window(), 2 * MSS);
@@ -519,6 +673,7 @@ mod tests {
             in_flight_before: before,
             in_flight_after: 0,
             segment: MSS,
+            flight_bound_held: false,
         };
         l.on_delay_sample(wide, &UtpStats::default());
         assert_eq!(l.window(), 2 * before);

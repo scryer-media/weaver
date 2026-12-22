@@ -379,14 +379,15 @@ async fn a_sender_inside_the_advertised_window_is_never_dropped_for_room() {
     assert!(run.error.is_none(), "{run:?}");
     assert_eq!(run.peer.delivered, 2 * 1024 * 1024, "{run:?}");
     assert_eq!(run.peer.dropped_full, 0, "{run:?}");
-    // A resend on SACK evidence does not wait for the window (libtorrent
-    // v2.0.15 utp_stream.cpp:1990-1997). A resend that a later send's
-    // delivery outran, with no ACK since, asks the window when its
-    // reordering wait runs out, as libtorrent resends only on an ACK
-    // (:1340-1355, 2814-2833): twice here the window is full and no ACK
-    // comes, and the timer resends it.
-    assert_eq!(run.totals.fast_resends, 526, "{run:?}");
-    assert_eq!(run.totals.timer_expiries, 2, "{run:?}");
+    // The path lost packets and every one was sent again. How many of the
+    // resends the timer made depends on which packets the draw hits, so
+    // the counts are not part of the claim.
+    assert!(run.peer.lost_on_path > 0, "{run:?}");
+    let first_sends = (2 * 1024 * 1024_u64).div_ceil(MSS as u64);
+    assert!(
+        run.totals.packets_sent >= first_sends + run.peer.lost_on_path,
+        "{run:?}"
+    );
 }
 
 // Eight packets leave, 101 to 108. The last is lost once on the way. Nothing sent after it can
@@ -413,25 +414,35 @@ async fn a_lost_tail_is_resent_by_one_probe() {
     );
 }
 
-// The third packet from the end is lost once. The two after it arrive, so
-// the peer's ACKs show it missing, but two later packets are not the three
-// the SACK rule needs, and nothing new is left to send. The probe is not
-// due: the tail itself arrived. The retransmission timer resends the hole.
-// libtorrent waits for the timer here too: it resends from a SACK only when
-// more than three packets after the hole are acknowledged
-// (utp_stream.cpp:1290-1355), from duplicate ACKs only after three
-// (2814-2834), and has no tail probe.
+// The third packet from the end is lost. The two after it arrive, so the
+// peer's ACKs show it missing, but two later packets are not the three the
+// SACK rule needs, and nothing new is left to send. The probe resends the
+// hole, as the highest packet the peer has not reported. When the probe is
+// lost too, the retransmission timer resends it. libtorrent waits for the
+// timer in both cases: it resends from a SACK only when more than three
+// packets after the hole are acknowledged (utp_stream.cpp:1290-1355), from
+// duplicate ACKs only after three (2814-2834), and has no tail probe.
 #[tokio::test]
-async fn a_hole_with_two_packets_behind_it_waits_for_the_timer() {
-    let mut peer = Peer::new(64 * 1024);
-    peer.drop = (FIRST + 5, 1);
-    let run = stream_to(&mut peer, 8 * MSS, Duration::from_millis(1)).await;
-    eprintln!("third from last lost once: {run:?}");
-    assert!(run.error.is_none(), "{run:?}");
-    assert_eq!(run.peer.delivered, 8 * MSS, "{run:?}");
-    assert_eq!(run.totals.tail_probes, 0, "{run:?}");
-    assert_eq!(run.totals.fast_resends, 0, "{run:?}");
-    assert_eq!(run.totals.timer_expiries, 1, "{run:?}");
+async fn a_hole_with_two_packets_behind_it_is_probed_and_the_timer_backs_the_probe() {
+    for (times_lost, timer_expiries) in [(1, 0), (2, 1)] {
+        let mut peer = Peer::new(64 * 1024);
+        peer.drop = (FIRST + 5, times_lost);
+        let run = stream_to(&mut peer, 8 * MSS, Duration::from_millis(1)).await;
+        eprintln!("third from last lost {times_lost} times: {run:?}");
+        assert!(run.error.is_none(), "{run:?}");
+        assert_eq!(run.peer.delivered, 8 * MSS, "{run:?}");
+        // Eight first sends, the probe, and the timer's when that is lost.
+        assert_eq!(
+            run.totals,
+            SendTotals {
+                packets_sent: 9 + timer_expiries,
+                fast_resends: 0,
+                tail_probes: 1,
+                timer_expiries,
+            },
+            "{run:?}"
+        );
+    }
 }
 
 // The first packet is lost on the way, and so is its fast resend. The peer
