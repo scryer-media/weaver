@@ -1228,6 +1228,7 @@ fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
             graphql_error("CONFLICT", format!("job {job_id} already exists"))
         }
         SchedulerError::Conflict(message) => graphql_error("CONFLICT", message),
+        SchedulerError::FilesUnsettled(why) => graphql_error("CONFLICT", why.to_string()),
         SchedulerError::SemanticSuperseded => graphql_error(
             "PARKED",
             "semantic candidate was superseded before materialization",

@@ -561,6 +561,52 @@ async fn live_held<D: DeleteFilesDatabase>(
     }
 }
 
+// The jobs of `listed` of whose files it is not known which another torrent
+// has too, each with why.
+async fn unsettled_files<D: DeleteFilesDatabase>(
+    db: &D,
+    rows: &BTreeMap<JobId, Option<String>>,
+    listed: &BTreeMap<JobId, Vec<HistoryFile>>,
+) -> Result<
+    BTreeMap<JobId, weaver_server_jobs::jobs::error::FilesUnsettled>,
+    weaver_server_jobs::jobs::error::SchedulerError,
+> {
+    use crate::torrents::shared::Doubt;
+    use weaver_server_jobs::jobs::error::FilesUnsettled;
+    let asked: Vec<(JobId, PathBuf, Vec<HistoryFile>)> = listed
+        .iter()
+        .filter(|(_, files)| !files.is_empty())
+        .filter_map(|(job_id, files)| {
+            let dir = rows.get(job_id)?.as_deref()?;
+            Some((*job_id, PathBuf::from(dir), files.clone()))
+        })
+        .collect();
+    if asked.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut unsettled = BTreeMap::new();
+        for (job_id, dir, files) in asked {
+            if let Err(doubt) = crate::torrents::shared::unshared(&db, job_id, &dir, files) {
+                warn!(job_id = job_id.0, %doubt, "a removed torrent's entry stays: another torrent may list its files");
+                let why = match doubt {
+                    Doubt::NotIndexed(_) => FilesUnsettled::Indexing,
+                    Doubt::LookupFailed(_) | Doubt::TooMany => FilesUnsettled::Unread,
+                };
+                unsettled.insert(job_id, why);
+            }
+        }
+        unsettled
+    })
+    .await
+    .map_err(|error| {
+        weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
+            "failed to join shared files lookup task: {error}"
+        ))
+    })
+}
+
 // Removes the files a torrent's job listed under `dir`, the folder its row
 // records, while its marker names the job, leaving what a live torrent
 // holds (`remove_history_files`) or lists (`shared::unshared`). While it is
@@ -669,10 +715,23 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
         BTreeMap::new()
     };
     let mut listed_dirs = BTreeMap::new();
+    // Read before any row goes: an entry is all that says its files are
+    // Weaver's to remove.
+    let mut unsettled = match unsettled_files(db, &rows, &listed).await {
+        Ok(unsettled) => unsettled,
+        Err(error) => return (BTreeSet::new(), Err(error)),
+    };
 
     let mut cleanup = BTreeMap::new();
     let mut delete_ids = Vec::with_capacity(job_ids.len());
     for job_id in job_ids {
+        if let Some(why) = unsettled.remove(&job_id) {
+            refused.insert(
+                job_id,
+                weaver_server_jobs::jobs::error::SchedulerError::FilesUnsettled(why),
+            );
+            continue;
+        }
         let recorded = rows
             .get(&job_id)
             .cloned()

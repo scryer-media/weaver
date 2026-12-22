@@ -5,15 +5,21 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_torrent_store::torrents::cross_place::Owners;
 
+use super::TorrentInsert;
+use super::cross_seed::StoredTorrents;
 use super::file_index_tests::{execute, on_each_engine, v1};
-use super::file_paths::{TorrentFilePathsQueries, path_hash};
+use super::file_paths::{PathsWritten, TorrentFilePathsQueries, path_hash};
 use super::model::Adopted;
-use super::persistence::TorrentsPersistenceInsertTorrentQueries;
+use super::persistence::{
+    TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
+    TorrentsPersistenceMarkTorrentRetiringInternalQueries,
+};
 use super::shared::{Doubt, shared_paths};
 use super::test_fixture::torrent;
 use crate::persistence::Database;
-use crate::persistence::sql_runtime::SqlRuntime;
+use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
 // Every row, in key order.
 fn rows(db: &Database) -> Vec<(i64, i64, Vec<u8>)> {
@@ -60,7 +66,7 @@ fn arrives(db: &Database, job_id: u64, dir: &str, metainfo: &Bytes) {
         None,
         &[],
     );
-    assert!(took.unwrap());
+    assert_eq!(took.unwrap(), PathsWritten::Written);
 }
 
 fn magnet(db: &Database, job_id: u64) {
@@ -220,6 +226,164 @@ async fn a_path_is_another_torrents_while_one_lists_it() {
         let mut pass = db.file_paths_backfill().unwrap().unwrap();
         while db.index_stored_paths(&mut pass).unwrap() {}
         assert!(ask().unwrap().is_empty());
+    })
+    .await;
+}
+
+// A torrent whose stored metainfo does not read lists whatever is under its
+// own folder, once the pass has ended, and nothing elsewhere: files there
+// may be its, and no others are held back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_that_does_not_read_lists_only_its_folder() {
+    on_each_engine("file_paths_unreadable", |db| {
+        let one = v1(&[("a.bin", 700, false)]);
+        for (job_id, dir) in [(1, "/data/set"), (2, "/data/set"), (3, "/data/other")] {
+            magnet(db, job_id);
+            arrives(db, job_id, dir, &one);
+        }
+        execute(
+            db,
+            "UPDATE torrent_metainfo SET metainfo = {} WHERE job_id = 2",
+            vec![SqlArg::Bytes(b"not a metainfo".to_vec())],
+        );
+        forget_rows(db);
+        let ask = |job_id, dir: &str| {
+            let paths = [Path::new(dir).join("a.bin")];
+            shared_paths(db, JobId(job_id), Path::new(dir), &paths)
+        };
+        assert!(matches!(ask(3, "/data/other"), Err(Doubt::NotIndexed(_))));
+
+        let mut pass = db.file_paths_backfill().unwrap().unwrap();
+        while db.index_stored_paths(&mut pass).unwrap() {}
+        assert_eq!((pass.indexed, pass.unreadable), (3, 1));
+        assert!(db.file_paths_backfill().unwrap().is_none());
+        assert!(ask(3, "/data/other").unwrap().is_empty());
+        let shared = ask(1, "/data/set").unwrap();
+        assert!(shared.holds(0));
+        assert!(!shared.confirmed(0));
+        // Deeper under its folder too, and not beside it.
+        assert!(ask(1, "/data/set/deeper").unwrap().holds(0));
+        assert!(ask(1, "/data/settled").unwrap().is_empty());
+    })
+    .await;
+}
+
+// Whether torrents 1 and 2 come to one file is settled by which wrote
+// first. The mark of a removal with files first: no write puts a torrent on
+// its files, or on what unpacking placed for it, until it is gone. The rows
+// first: the removal, which looks after its mark, finds them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leaving_torrents_files_take_no_new_torrent() {
+    on_each_engine("file_paths_leaving", |db| {
+        let one = v1(&[("a.bin", 700, false)]);
+        let lands = |job_id: u64, dir: &str, metainfo: &Bytes| {
+            db.set_torrent_metainfo(
+                JobId(job_id),
+                Some([job_id as u8; 20]),
+                None,
+                "arrived",
+                metainfo,
+                false,
+                dir,
+                None,
+                &[],
+                &[],
+                &Adopted::default(),
+                None,
+                &[],
+            )
+            .unwrap()
+        };
+        for job_id in 1..=4 {
+            magnet(db, job_id);
+        }
+        arrives(db, 1, "/data/set", &one);
+        db.set_torrent_made(
+            JobId(1),
+            &["out/film.mkv".to_owned()],
+            Some(&Adopted::default()),
+            false,
+        )
+        .unwrap();
+        let ask = || {
+            let paths = [PathBuf::from("/data/set/a.bin")];
+            shared_paths(db, JobId(1), Path::new("/data/set"), &paths).unwrap()
+        };
+
+        // The rows first.
+        arrives(db, 2, "/data/set", &one);
+        db.mark_torrent_retiring(JobId(1), true).unwrap();
+        assert!(ask().confirmed(0));
+
+        // The mark first: refused, with nothing written.
+        let before = rows(db);
+        assert_eq!(lands(3, "/data/set", &one), PathsWritten::Leaving(JobId(1)));
+        let unpacked = v1(&[("film.mkv", 700, false)]);
+        assert_eq!(
+            lands(3, "/data/set/out", &unpacked),
+            PathsWritten::Leaving(JobId(1))
+        );
+        assert_eq!(rows(db), before);
+        let mut added = torrent(5, Some([5; 20]), None);
+        added.metainfo = Some(one.clone());
+        added.storage_dir = Some("/data/set".to_owned());
+        assert_eq!(
+            db.insert_torrent(&added, &[]).unwrap(),
+            TorrentInsert::FilesLeaving(JobId(1))
+        );
+        // Another name there is free, as is the name elsewhere.
+        assert_eq!(
+            lands(3, "/data/set", &v1(&[("b.bin", 700, false)])),
+            PathsWritten::Written
+        );
+        assert_eq!(lands(4, "/data/else", &one), PathsWritten::Written);
+        // Nor does a rename or a new folder put one on them.
+        assert_eq!(
+            db.record_torrent_rename(JobId(3), &[(0, Some("a.bin".to_owned()))], None, &[])
+                .unwrap(),
+            PathsWritten::Leaving(JobId(1))
+        );
+        assert_eq!(
+            db.take_up_torrent_dir(JobId(4), "/data/set", None).unwrap(),
+            PathsWritten::Leaving(JobId(1))
+        );
+
+        // Marked again, as a removal tried anew does, and then gone.
+        db.mark_torrent_retiring(JobId(1), true).unwrap();
+        assert_eq!(rows(db).iter().filter(|row| row.0 == 1).count(), 2);
+        assert!(db.delete_torrent(JobId(1)).unwrap());
+        assert_eq!(lands(3, "/data/set", &one), PathsWritten::Written);
+
+        // One removed without its files gives them up to anyone.
+        db.mark_torrent_retiring(JobId(4), false).unwrap();
+        magnet(db, 5);
+        arrives(db, 5, "/data/else", &one);
+    })
+    .await;
+}
+
+// Of the files a placement cut short left, those a torrent lists, and
+// nothing is told while one's rows are yet to be written. One on its way out
+// lists nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_left_behind_is_asked_after_by_its_files() {
+    on_each_engine("file_paths_left_behind", |db| {
+        let metainfo = v1(&[("a.bin", 700, false), ("b.bin", 900, false)]);
+        magnet(db, 1);
+        arrives(db, 1, "/data/set", &metainfo);
+        let listed = |files: &[&str]| {
+            let files: Vec<_> = files.iter().map(PathBuf::from).collect();
+            StoredTorrents(db).listed(JobId(9), Path::new("/data/set"), &files)
+        };
+        assert!(!listed(&["/data/set/c.bin"]).unwrap());
+        assert!(listed(&["/data/set/c.bin", "/data/set/b.bin"]).unwrap());
+        forget_rows(db);
+        let unread = listed(&["/data/set/c.bin"]);
+        assert!(matches!(unread, Err(Doubt::NotIndexed(JobId(1)))));
+        let mut pass = db.file_paths_backfill().unwrap().unwrap();
+        while db.index_stored_paths(&mut pass).unwrap() {}
+        db.mark_torrent_retiring(JobId(1), true).unwrap();
+        assert!(!listed(&["/data/set/b.bin"]).unwrap());
     })
     .await;
 }
