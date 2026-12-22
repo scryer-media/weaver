@@ -1127,6 +1127,105 @@ fn a_torn_recovery_volume_is_set_aside_for_the_next_and_judged_again_after_a_res
     }
 }
 
+// The first recovery volume's footer was torn before it was posted and counts
+// five data volumes too many. It says nothing of the set: the others do.
+#[test]
+fn a_torn_footer_that_counts_too_many_volumes_does_not_describe_the_set() {
+    let [one, two] = footed_revs(&rar4_volumes());
+    let mut torn = one.clone();
+    let footer = torn.len() - RAR3_FOOTER;
+    torn[footer] += 5;
+    for (revs, lost) in [
+        (&[&torn[..], &two][..], &[1][..]),
+        (&[&torn, &one, &two], &[0, 2]),
+    ] {
+        let (mut job, gone) = footed_job(revs, lost);
+        let outcome = repair(&mut job);
+        let slices = lost.len() as u64;
+        assert_eq!(
+            outcome,
+            RepairOutcome::Repaired { slices },
+            "{} bytes of the recovery volumes read",
+            job.store.volume_read_bytes
+        );
+        for (at, member) in lost.iter().zip(&gone) {
+            assert!(job.store.members[member] == rar4_volumes()[*at]);
+        }
+    }
+}
+
+// Footers that agree describe the set as they are: nothing of a recovery
+// volume is read before the set is ruled short, and none is judged.
+#[test]
+fn footers_that_agree_are_not_read_to_count_the_set() {
+    let [one, two] = footed_revs(&rar4_volumes());
+    let (mut job, _) = footed_job(&[&one, &two], &[0, 1, 2]);
+    assert_eq!(
+        repair(&mut job),
+        RepairOutcome::Impossible {
+            damaged: 3,
+            reachable: 2
+        }
+    );
+    assert_eq!(job.store.volume_read_bytes, 0);
+}
+
+// Footers that disagree have each volume in hand judged once, though the set
+// is ruled again on the same bytes.
+#[test]
+fn footers_that_disagree_are_judged_once() {
+    let [one, two] = footed_revs(&rar4_volumes());
+    let mut torn = one.clone();
+    let footer = torn.len() - RAR3_FOOTER;
+    torn[footer] += 5;
+    let (mut job, _) = footed_job(&[&torn, &one, &two], &[0, 1, 2]);
+    let short = RepairOutcome::Impossible {
+        damaged: 3,
+        reachable: 2,
+    };
+    assert_eq!(repair(&mut job), short);
+    let read = job.store.volume_read_bytes;
+    assert!(read > 0 && read <= (torn.len() + one.len() + two.len()) as u64);
+    assert_eq!(repair(&mut job), short);
+    assert_eq!(job.store.volume_read_bytes, read);
+}
+
+// While another recovery volume has yet to state the set, no volume that one
+// footer alone counts is named; once every footer agrees, the missing one is.
+#[test]
+fn a_volume_one_footer_counts_is_named_only_once_the_others_are_read() {
+    let [one, two] = footed_revs(&rar4_volumes());
+    let mut job = job();
+    rev(&mut job, "lantern.part1.rev", &one).expect("of the set");
+    let front = &two[..64.min(two.len())];
+    let [other] = job.object.claim("lantern.part2.rev", front.into(), None)[..] else {
+        panic!("of the set");
+    };
+    job.object.bound(other, "lantern.part2.rev", front, None);
+    for at in [0, 2] {
+        volume(&mut job, &rar4_name(at), &rar4_volumes()[at]);
+    }
+    bind(&mut job);
+    let named = |job: &Job<RarRecovery>| {
+        let mut out = Vec::new();
+        job.object.absent(&mut out);
+        out.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&job), Vec::<String>::new());
+    job.object.sized(other, two.len() as u64, &mut Vec::new());
+    job.object.deliver(
+        Delivery {
+            volume: other,
+            offset: 0,
+            bytes: &weaver_graph::Evidenced::from(two.clone()),
+            provenance: Provenance::Fresh,
+        },
+        &mut |_, _| false,
+        &mut Vec::new(),
+    );
+    assert_eq!(named(&job), [rar4_name(1)]);
+}
+
 // Every copy is torn. In hand together or coming one after another, each is
 // read for at most one restore and one judgment, and the set is impossible.
 // Asked again it reads none of them.

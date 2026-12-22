@@ -10,8 +10,8 @@ use super::archive_scenario_fixtures::rar_rev::{
     MEMBER, crc, posted, rar5_set, rar30_revs, records_and_recovery_volumes_rebuild,
 };
 pub(super) use super::archive_scenario_fixtures::rar_rev::{assert_lz_four_rebuilt, rar3_rev};
-use super::harness::run_holding;
 use super::harness::{ARTICLE, Outcome, Post, Scenario, payload, run};
+use super::harness::{run_holding, run_holding_where};
 use super::rar::{delivered, posts};
 pub(super) use super::rar_fixtures::{body, lz_four, rar5_revs};
 use crate::jobs::model::JobStatus;
@@ -208,6 +208,60 @@ async fn rar_rev_rebuilds_from_the_next_recovery_volume_when_the_first_is_bad() 
                 );
                 assert_rebuilt(&outcome, &body, 1);
             }
+        }
+    }
+}
+
+// The first recovery volume's footer was torn before it was posted, every
+// article clean, and counts five data volumes too many: the set is the one
+// the other footers state, and is rebuilt.
+#[tokio::test]
+async fn rar_rev_is_not_described_by_a_torn_footer_that_counts_too_many_volumes() {
+    let body = body();
+    let (volumes, mut revs) = rar3_volumes(&body);
+    let good = copy_of(&revs[0], "silver.horizon3.rev");
+    let footer = revs[0].bytes.len() - 7;
+    revs[0].bytes[footer] += 5;
+    revs.push(good);
+    for absent in [&[1][..], &[0, 2]] {
+        let outcome = run(&Scenario::new(posted(
+            volumes.clone(),
+            absent,
+            revs.clone(),
+        )))
+        .await;
+        assert_rebuilt(&outcome, &body, absent.len() as u64);
+    }
+}
+
+// The same, the torn footer being all the set knows of itself while the
+// other recovery volumes, or the articles their footers are in, are still
+// out: no volume it alone counts is taken for one of the set's.
+#[tokio::test]
+async fn rar_rev_names_no_volume_a_torn_footer_alone_counts_while_others_are_out() {
+    let body = body();
+    let (volumes, mut revs) = rar3_volumes(&body);
+    let good = copy_of(&revs[0], "silver.horizon3.rev");
+    let footer = revs[0].bytes.len() - 7;
+    revs[0].bytes[footer] += 5;
+    revs.push(good);
+    let last = revs[0].articles(ARTICLE).count() as u32 - 1;
+    for absent in [&[1][..], &[0, 2]] {
+        let torn = (volumes.len() - absent.len()) as u32;
+        for from in [0, last] {
+            let scenario = Scenario::new(posted(volumes.clone(), absent, revs.clone()));
+            let held = run_holding_where(
+                &scenario,
+                |(file, ordinal)| file > torn && ordinal >= from,
+                |_| {},
+            )
+            .await;
+            assert_eq!(
+                (held.status, held.files.keys().cloned().collect::<Vec<_>>()),
+                (Some(JobStatus::Complete), vec![delivered(MEMBER)]),
+                "{absent:?} absent, the others held from article {from}"
+            );
+            assert!(held.files[&delivered(MEMBER)] == body, "member bytes");
         }
     }
 }

@@ -437,8 +437,9 @@ impl RarRecovery {
 
     // What the set's recovery volumes say of it: the first header with a
     // table of sizes, which is signed; else the first width a name or a
-    // footer gives, one a repair found unsound or whose footer arrived
-    // damaged only where no other gives any; else any.
+    // footer gives, of a volume found sound before the others, and of one
+    // found unsound or whose footer arrived damaged only where no other
+    // gives any; else any.
     fn header(&self) -> Option<Header> {
         let stem = self.bound_stem();
         let mut found: Option<(u8, Header)> = None;
@@ -448,15 +449,53 @@ impl RarRecovery {
             };
             let rank = match (header.sizes.is_empty(), header.last_described) {
                 (false, true) => return Some(header),
-                (false, false) if rev.standing != Standing::Unsound && rev.footer_damaged == 0 => 0,
-                (false, false) => 1,
-                (true, _) => 2,
+                (false, false) => match rev.standing {
+                    Standing::Sound => 0,
+                    Standing::Unjudged | Standing::Doubted if rev.footer_damaged == 0 => 1,
+                    Standing::Unjudged | Standing::Doubted | Standing::Unsound => 2,
+                },
+                (true, _) => 3,
             };
             if found.as_ref().is_none_or(|(held, _)| rank < *held) {
                 found = Some((rank, header));
             }
         }
         found.map(|(_, header)| header)
+    }
+
+    // Whether what the set is rests on footers alone, which sign nothing,
+    // with none of their volumes found sound: the ones read state sets of
+    // different shapes, or one still to come states nothing yet and a
+    // volume counted by the others has no member. A RAR5 header is signed, and
+    // settles it.
+    fn unsettled(&self) -> bool {
+        let stem = self.bound_stem();
+        let mut shape: Option<Stated> = None;
+        let mut differ = false;
+        let mut unread = false;
+        for rev in &self.revs {
+            if rev.standing == Standing::Unsound {
+                continue;
+            }
+            let Some(stated) = rev.stated(stem.as_deref()) else {
+                unread |= !rev.closed;
+                continue;
+            };
+            match stated.by {
+                StatedBy::Header => return false,
+                StatedBy::Name | StatedBy::Footer if rev.standing == Standing::Sound => {
+                    return false;
+                }
+                StatedBy::Name | StatedBy::Footer => {}
+            }
+            differ |= !shape.get_or_insert(stated).same_set(&stated);
+        }
+        differ || (unread && shape.is_some() && self.unbound())
+    }
+
+    // Whether a data volume the set counts has no member.
+    fn unbound(&self) -> bool {
+        (0..self.slots()).any(|at| !self.bound.contains_key(&at))
     }
 
     // Each data volume's size as the set's header describes it, by index: a
@@ -826,10 +865,11 @@ impl RarRecovery {
         }
     }
 
-    // After a restore that came to nothing: each recovery volume in hand not
-    // judged yet is, by its own checksum, and one that fails it or states no
-    // place in the set counts for nothing from now on. Whether any did: with
-    // none, another restore would come to the same.
+    // Before a ruling on a set whose shape is not settled, and after a
+    // restore that came to nothing: each recovery volume in hand not judged
+    // yet is, by its own checksum, and one that fails it or states no place
+    // in the set counts for nothing from now on. Whether any did: with none,
+    // another restore would come to the same.
     fn discount(&mut self, access: &mut dyn MemberAccess, budget: &Budget) -> bool {
         let stem = self.bound_stem();
         let mut found = false;
@@ -1029,6 +1069,8 @@ impl RarRecovery {
     // rules on nothing rather than short.
     // A set that covers no data volume rules on nothing: no member is whole
     // or short by it, whatever its recovery volumes say of a set.
+    // A set whose shape its footers leave unsettled has the volumes in hand
+    // judged before anything is counted by one.
     // Last, whether this ruling proved the set an unnamed recovery volume's
     // by a volume it rebuilt (`rebuild`).
     fn rule(
@@ -1039,6 +1081,10 @@ impl RarRecovery {
         if self.bound.is_empty() {
             return (RepairOutcome::Unread, BTreeMap::new(), false);
         }
+        let settled = self.unsettled() && {
+            self.discount(access, budget);
+            !self.unsettled() && self.usable() > 0
+        };
         let header = self.header();
         let mut judged = self
             .last
@@ -1074,11 +1120,14 @@ impl RarRecovery {
             if !self.proved(&judged) {
                 return (RepairOutcome::Unread, judged, false);
             }
-            if !self.proved(self.judged())
-                && (0..self.slots()).any(|at| !self.bound.contains_key(&at))
-            {
+            if !self.proved(self.judged()) && self.unbound() {
                 return (RepairOutcome::Waiting, judged, false);
             }
+        }
+        // The volumes no member carries are named only once the shape is
+        // settled (`absent`): the set rules again once they are in.
+        if settled && self.unbound() {
+            return (RepairOutcome::Waiting, judged, false);
         }
         let at = (unjudged, &mut buffer);
         let (outcome, proved) = self.rebuild(access, budget, &mut judged, at);
@@ -1531,12 +1580,13 @@ impl Recovery for RarRecovery {
     // The data volumes the header counts that no member carries, named in
     // the set's own numbering, at the size the header gives.
     // A set bound by its table names none until it is proved: they would
-    // be announced in another set's numbering.
+    // be announced in another set's numbering. Nor does one whose shape
+    // is not settled yet (`unsettled`).
     fn absent(&self, out: &mut Vec<(String, u64)>) {
         let (Some(header), Some(reference)) = (self.header(), self.reference.as_deref()) else {
             return;
         };
-        if !self.proved(self.judged()) {
+        if !self.proved(self.judged()) || self.unsettled() {
             return;
         }
         for (index, size) in header.sizes.iter().enumerate() {
