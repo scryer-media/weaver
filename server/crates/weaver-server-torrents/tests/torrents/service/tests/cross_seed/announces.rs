@@ -123,6 +123,15 @@ impl Announced {
         other: Option<(&str, &mut watch::Receiver<Vec<String>>)>,
     ) -> Self {
         let held = Held::with(|settings| settings.torrent.cross_seed_placement = placement).await;
+        Self::over(held, private, other).await
+    }
+
+    // The same, over the torrent `held` has.
+    async fn over(
+        held: Held,
+        private: bool,
+        other: Option<(&str, &mut watch::Receiver<Vec<String>>)>,
+    ) -> Self {
         let service = &held.rig.service;
         let [a, b] = content();
         let peer_dir = tempfile::tempdir().unwrap();
@@ -138,7 +147,7 @@ impl Announced {
             .unwrap();
         assert_eq!(
             added.link == LinkKind::InPlace,
-            placement == CrossSeedPlacement::InPlace
+            service.settings().torrent.cross_seed_placement == CrossSeedPlacement::InPlace
         );
         let job_id = added.job_id;
         if let Some((other, others)) = other {
@@ -226,7 +235,8 @@ async fn paused_and_resumed(placement: CrossSeedPlacement) {
 }
 
 // A move to another route is no start: no `stopped`, no second `started`,
-// and the counters go on under the same peer id and key.
+// the counters go on under the same peer id and key, and the tracker is asked
+// no sooner than it would have been.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announces_of_a_cross_seed_moved_to_another_route() {
     let mut seed = Announced::new(false).await;
@@ -236,7 +246,9 @@ async fn announces_of_a_cross_seed_moved_to_another_route() {
     seed.service().follow_routes().await;
     let now = session_of(seed.service(), seed.job_id).await;
     assert!(!Arc::ptr_eq(&now, &before));
+    assert_eq!(events(&seed.heard), ["started"]);
 
+    seed.service().reannounce(seed.job_id).await.unwrap();
     let next = seed.after(1).await;
     assert_eq!(told(&next), as_seed("", seed.sent), "{next}");
     assert_eq!(from(&next), from(&seed.started));
@@ -264,7 +276,8 @@ async fn route_up(rig: &Rig) {
 }
 
 // A route that goes down carries no `stopped`, and its return is no start:
-// the cross-seed announces on, its counters, peer id and key as they were.
+// the cross-seed announces on, its counters, peer id and key as they were,
+// and its tracker is asked no sooner than it would have been.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announces_of_a_cross_seed_whose_route_went_down() {
     let mut seed = Announced::new(false).await;
@@ -272,6 +285,8 @@ async fn announces_of_a_cross_seed_whose_route_went_down() {
     assert_eq!(events(&seed.heard), ["started"]);
 
     route_up(&seed.held.rig).await;
+    assert_eq!(events(&seed.heard), ["started"]);
+    seed.service().reannounce(seed.job_id).await.unwrap();
     let next = seed.after(1).await;
     assert_eq!(told(&next), as_seed("", seed.sent), "{next}");
     assert_eq!(from(&next), from(&seed.started));
@@ -488,6 +503,10 @@ async fn announces_of_a_torrent_whose_route_went_down_while_it_downloaded() {
 
     *answer.lock().unwrap() = naming(&second);
     route_up(&rig).await;
+    // Neither tracker is asked before it would have been.
+    assert_eq!(events(&heard), ["started"]);
+    assert_eq!(refused.borrow().len(), refused_before);
+    service.reannounce(job_id).await.unwrap();
     let next = heard_past(&mut heard, 1).await;
     let (had, lacks) = (a.len() as u64, b.len() as u64);
     assert_eq!(told(&next), (String::new(), 0, had, lacks), "{next}");
@@ -677,4 +696,125 @@ async fn announces_of_a_private_partial_cross_seed_that_waits() {
     service.stop().await;
     assert_eq!(events(&heard), ["started", "stopped"]);
     held.assert_held_whole();
+}
+
+// A WebSocket tracker on loopback that accepts every announce, with each as
+// it came. It says nothing of its own but its answers.
+async fn websocket_tracker() -> (String, watch::Receiver<Vec<serde_json::Value>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/announce", listener.local_addr().unwrap());
+    let (tell, heard) = watch::channel(Vec::new());
+    tokio::spawn(async move {
+        loop {
+            let (stream, request) = heard_request(&listener).await;
+            tokio::spawn(answer_websocket(stream, request, tell.clone()));
+        }
+    });
+    (url, heard)
+}
+
+// Answers the announces of one socket until it ends.
+async fn answer_websocket(
+    mut stream: tokio::net::TcpStream,
+    request: String,
+    tell: watch::Sender<Vec<serde_json::Value>>,
+) -> std::io::Result<()> {
+    use base64::Engine;
+    use sha1::{Digest, Sha1};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let key = request
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-key"))
+        .unwrap()
+        .1;
+    let accept = base64::engine::general_purpose::STANDARD.encode(Sha1::digest(format!(
+        "{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+        key.trim()
+    )));
+    let head = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await?;
+    loop {
+        // One frame: a client's are whole messages, each under a mask.
+        let first = stream.read_u8().await?;
+        let len = match stream.read_u8().await? & 0x7f {
+            126 => u64::from(stream.read_u16().await?),
+            127 => stream.read_u64().await?,
+            len => u64::from(len),
+        };
+        let mask = stream.read_u32().await?.to_be_bytes();
+        let mut text = vec![0; usize::try_from(len).unwrap()];
+        stream.read_exact(&mut text).await?;
+        for (at, byte) in text.iter_mut().enumerate() {
+            *byte ^= mask[at % 4];
+        }
+        // Text; a ping or a close wants nothing of the test.
+        if first & 0x0f != 1 {
+            continue;
+        }
+        let said: serde_json::Value = serde_json::from_slice(&text).unwrap();
+        let answer = serde_json::json!({
+            "action": "announce", "info_hash": said["info_hash"], "interval": 1800,
+        })
+        .to_string();
+        tell.send_modify(|heard| heard.push(said));
+        let mut frame = vec![0x81, 126];
+        frame.extend_from_slice(&u16::try_from(answer.len()).unwrap().to_be_bytes());
+        frame.extend_from_slice(answer.as_bytes());
+        stream.write_all(&frame).await?;
+    }
+}
+
+// A WebSocket tracker whose socket the outage ended hears no `stopped`, and
+// over the new socket the same peer going on: no second `started`, and its
+// counters as they were. It hears `stopped` once the service stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_websocket_tracker_hears_a_torrent_go_on_after_an_outage() {
+    // WebRTC wants a leg that carries datagrams.
+    let held = bound(|settings| {
+        settings.torrent.webrtc = true;
+        settings.torrent.stun_server.clear();
+    })
+    .await;
+    let mut seed = Announced::over(held, false, None).await;
+    let service = seed.service().clone();
+    let (url, mut heard) = websocket_tracker().await;
+    service
+        .add_trackers(seed.job_id, vec![vec![url.clone()]])
+        .await
+        .unwrap();
+    let said = |heard: &serde_json::Value| {
+        let count = |name: &str| heard[name].as_u64().unwrap();
+        (
+            heard["event"].as_str().unwrap_or_default().to_owned(),
+            count("uploaded"),
+            count("downloaded"),
+            count("left"),
+        )
+    };
+    let started = heard.wait_for(|heard| !heard.is_empty()).await.unwrap()[0].clone();
+    assert_eq!(said(&started).0, "started", "{started}");
+    announces_answered(&service, seed.job_id).await;
+
+    route_down(&seed.held.rig, seed.job_id).await;
+    route_up(&seed.held.rig).await;
+    assert_eq!(heard.borrow().len(), 1);
+    service.reannounce_tracker(seed.job_id, &url).await.unwrap();
+    let next = heard.wait_for(|heard| heard.len() > 1).await.unwrap()[1].clone();
+    assert_eq!(said(&next), as_seed("", seed.sent), "{next}");
+    assert_eq!(next["peer_id"], started["peer_id"]);
+    announces_answered(&service, seed.job_id).await;
+    let sent = seed.sent;
+    seed.heard.borrow_and_update();
+    seed.stop().await;
+    let events: Vec<_> = heard.borrow().iter().map(|heard| said(heard).0).collect();
+    assert_eq!(events, ["started", "", "stopped"]);
+    assert_eq!(
+        said(heard.borrow().last().unwrap()),
+        as_seed("stopped", sent)
+    );
 }

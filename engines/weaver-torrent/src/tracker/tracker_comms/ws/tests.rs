@@ -657,6 +657,9 @@ async fn move_tracker(case: Move) {
         manual(next_stats),
         StoppedAnnounces::default(),
     );
+    // Asked for: it would wait for the tracker's `min interval`.
+    assert!(futures::poll!(new.peers.next()).is_pending());
+    new.status.reannounce(Duration::ZERO, None, true);
     // Let the new run choose its event before the old reply is available.
     assert!(futures::poll!(new.peers.next()).is_pending());
     if matches!(
@@ -1741,6 +1744,7 @@ async fn local_reference_tracker_lifecycle() {
     );
     drop(moving);
     let (mut moved, stats) = start(route(), 65, &id);
+    moved.status.reannounce(Duration::ZERO, None, true);
     let new = accepted(&mut moved).await;
     assert!(!Arc::ptr_eq(&shared, &new));
     assert!(!shared.closed.is_cancelled());

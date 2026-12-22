@@ -1542,10 +1542,36 @@ impl ManagedTorrent {
                 .flatten()
                 .any(|u| &u.url == t)
         });
-        if known && let Some(status) = self.tracker_status() {
-            status.reannounce(after, tracker, ignore_min_interval);
+        if known {
+            let ask = |announcing: &crate::Announcing| announcing.ask_now(tracker);
+            if let Some(status) = self.announcing_now(ignore_min_interval, ask) {
+                status.reannounce(after, tracker, ignore_min_interval);
+            }
         }
         known
+    }
+
+    // The announces of the running run, or of the task the torrent holds
+    // while it checks. One whose announces are yet to begin has none: `ask`
+    // has its trackers asked as they do, whatever they were left to wait,
+    // if `at_once`.
+    fn announcing_now(
+        &self,
+        at_once: bool,
+        ask: impl FnOnce(&crate::Announcing),
+    ) -> Option<crate::tracker::TrackerStatus> {
+        // A run takes the held task, and what it goes on from, under this.
+        let locked = self.locked.read();
+        if let Some(status) = &locked.trackers {
+            return Some(status.clone());
+        }
+        if let Some(held) = self.shared.held_trackers.lock().as_ref() {
+            return Some(held.status.clone());
+        }
+        if at_once {
+            ask(&self.shared.announcing);
+        }
+        None
     }
 
     /// [`Self::force_reannounce`] to each of `trackers` alone, in their
@@ -1568,9 +1594,15 @@ impl ManagedTorrent {
                 .cloned()
                 .collect()
         };
-        if !known.is_empty()
-            && let Some(status) = self.tracker_status()
-        {
+        if known.is_empty() {
+            return;
+        }
+        let ask = |announcing: &crate::Announcing| {
+            for tracker in &known {
+                announcing.ask_now(Some(tracker));
+            }
+        };
+        if let Some(status) = self.announcing_now(ignore_min_interval, ask) {
             status.reannounce_each(after, &known, ignore_min_interval);
         }
     }

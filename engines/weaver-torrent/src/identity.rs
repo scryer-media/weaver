@@ -141,9 +141,10 @@ impl std::fmt::Debug for Completion {
 /// Where a torrent's announces stood when a route move, or an outage of its
 /// route, took it out of one session to add it to another: neither is a
 /// start, so the new session's announces go on from there. Its counters go on
-/// from the totals its last start counted from, and a tracker that answered
-/// `started` hears no other one. Kept as [`TrackerIds`] is; the session the
-/// torrent is added to takes it, and a run that is a start forgets it.
+/// from the totals its last start counted from, a tracker that answered
+/// `started` hears no other one, and none is asked before it may be. Kept as
+/// [`TrackerIds`] is; the session the torrent is added to takes it, and a run
+/// that is a start forgets it.
 #[derive(Clone, Default)]
 pub struct Announcing(Arc<Mutex<History>>);
 
@@ -183,6 +184,38 @@ pub(crate) struct SocketExit {
 /// sent `started` after the move.
 pub(crate) type Started = HashMap<(Id20, Url, Leg), (u64, u64)>;
 
+/// What announcing to one tracker has come to, which the run that goes on
+/// keeps to: libtorrent keeps it in the tracker's `announce_infohash`, which
+/// no change of the route resets (announce_entry.cpp:240-262, v2.1).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Waits {
+    /// Failures in a row since it last accepted an announce.
+    pub fails: u8,
+    /// No regular announce goes to it before this.
+    pub next_announce: tokio::time::Instant,
+    /// No announce goes to it before this but one owed `completed`.
+    pub min_announce: tokio::time::Instant,
+    /// The listen ports it was last told.
+    pub told: crate::tracker::ToldPorts,
+}
+
+/// What the announces under every hash leave to the run that goes on.
+#[derive(Default)]
+pub(crate) struct Going {
+    /// The trackers that answered `started`, under each hash.
+    pub started: Started,
+    /// When each tracker may be asked again, under each hash, whether it
+    /// ever answered or not.
+    pub waits: HashMap<(Id20, Url), Waits>,
+}
+
+/// What the announces under one hash go on from.
+#[derive(Default)]
+pub(crate) struct GoingOn {
+    pub started: HashMap<(Url, Leg), (u64, u64)>,
+    pub waits: HashMap<Url, Waits>,
+}
+
 /// What [`Announcing`] holds between two sessions.
 #[derive(Default)]
 struct Handed {
@@ -191,8 +224,7 @@ struct Handed {
     /// What the torrent had moved when its announces began counting, in the
     /// totals the new session is added with.
     from: Option<TorrentTotals>,
-    /// The trackers that answered `started`, under each hash.
-    started: Started,
+    going: Going,
 }
 
 impl Announcing {
@@ -233,7 +265,7 @@ impl Announcing {
 
     /// The torrent `peer_id` leaves its session to go on in another: its
     /// announces counted from `from`, and `take` ends them there and gives
-    /// the trackers that answered `started`, or none when none announces.
+    /// what they leave, or none when none announces.
     /// Nothing is taken when the torrent was stopped since `leave`: its run
     /// then ends as any stopped one does. The look and the store are one, so
     /// a stop comes before both or after both. False when nothing is handed
@@ -243,16 +275,16 @@ impl Announcing {
         leave: Leave,
         peer_id: Id20,
         from: TorrentTotals,
-        take: impl FnOnce() -> Option<Started>,
+        take: impl FnOnce() -> Option<Going>,
     ) -> bool {
         let mut state = self.0.lock();
         if state.starts != leave.0 {
             return false;
         }
-        state.handed = take().map(|started| Handed {
+        state.handed = take().map(|going| Handed {
             peer_id,
             from: Some(from),
-            started,
+            going,
         });
         state.handed.is_some()
     }
@@ -266,6 +298,17 @@ impl Announcing {
         state.starts += 1;
     }
 
+    /// `tracker`, or every tracker, is asked as the torrent's announces go
+    /// on, whatever its last session left it to wait.
+    pub(crate) fn ask_now(&self, tracker: Option<&Url>) {
+        if let Some(handed) = &mut self.0.lock().handed {
+            handed
+                .going
+                .waits
+                .retain(|(_, url), _| tracker.is_some_and(|asked| asked != url));
+        }
+    }
+
     /// What the announces of the session taking the torrent count from,
     /// if it was handed over by the peer that takes it, `peer_id`.
     pub(crate) fn take_from(&self, peer_id: Id20) -> Option<TorrentTotals> {
@@ -273,26 +316,28 @@ impl Announcing {
         state.handed_to(peer_id)?.from.take()
     }
 
-    /// The trackers that answered `started` to `peer_id` under `info_hash`
-    /// before it left its last session, over each leg, taken by the
-    /// announces that go on under it.
-    pub(crate) fn take_started(
-        &self,
-        peer_id: Id20,
-        info_hash: Id20,
-    ) -> HashMap<(Url, Leg), (u64, u64)> {
+    /// What the announces of `peer_id` under `info_hash` left as it left its
+    /// last session, taken by the announces that go on under it.
+    pub(crate) fn take_going(&self, peer_id: Id20, info_hash: Id20) -> GoingOn {
         let mut state = self.0.lock();
+        let mut taken = GoingOn::default();
         let Some(handed) = state.handed_to(peer_id) else {
-            return HashMap::new();
+            return taken;
         };
-        let mut taken = HashMap::new();
-        handed.started.retain(|(hash, url, leg), at| {
-            let ours = *hash == info_hash;
-            if ours {
-                taken.insert((url.clone(), *leg), *at);
-            }
-            !ours
-        });
+        for ((_, url, leg), at) in handed
+            .going
+            .started
+            .extract_if(|(hash, ..), _| *hash == info_hash)
+        {
+            taken.started.insert((url, leg), at);
+        }
+        for ((_, url), waits) in handed
+            .going
+            .waits
+            .extract_if(|(hash, _), _| *hash == info_hash)
+        {
+            taken.waits.insert(url, waits);
+        }
         taken
     }
 }
@@ -308,7 +353,7 @@ impl Eq for Announcing {}
 impl std::fmt::Debug for Announcing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Announcing")
-            .field(&self.0.lock().handed.as_ref().map(|h| h.started.len()))
+            .field(&self.0.lock().handed.as_ref().map(|h| h.going.waits.len()))
             .finish()
     }
 }

@@ -5030,6 +5030,8 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
         .await?
         .into_handle()
         .context("expected a handle")?;
+    // The tracker's interval goes on too, so what comes first is asked for.
+    moved.force_reannounce(Duration::ZERO, None, true);
     let (conn, query) = read_announce_query(&tracker).await?;
     assert_eq!(param(&query, "event"), None);
     assert_eq!(param(&query, "downloaded"), Some(file.as_str()));
@@ -5252,6 +5254,7 @@ async fn test_a_family_whose_started_was_refused_is_sent_started_again_and_no_st
         .await?
         .into_handle()
         .context("expected a handle")?;
+    moved.force_reannounce(Duration::ZERO, None, true);
     assert_eq!(next_event(&mut heard4).await?, None);
     assert_eq!(next_event(&mut heard6).await?.as_deref(), Some("started"));
     announce_ended(&moved, |l| l.result.is_ok()).await?;

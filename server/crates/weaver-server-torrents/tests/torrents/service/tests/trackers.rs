@@ -1372,7 +1372,9 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
 }
 
 // The next announce heard that carries an event.
-pub(super) async fn next_event(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Heard {
+pub(super) async fn next_event(
+    announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>,
+) -> Heard {
     loop {
         let heard = announces.recv().await.unwrap();
         if heard.event.is_some() {
@@ -1999,6 +2001,7 @@ async fn a_session_replacement_preserves_the_run_during_a_resume_write() {
     go_on.send(()).unwrap();
     assert!(matches!(resume.await.unwrap().get(&job), Some(Ok(()))));
     rig.service.follow_routes().await;
+    rig.service.reannounce(job).await.unwrap();
     let next = announces.recv().await.unwrap();
     assert_eq!(next.event, None);
     assert_eq!(next.identity(), started.identity());
@@ -2051,7 +2054,10 @@ async fn a_torrent_moved_to_a_new_route_keeps_its_identity_and_counters() {
 
     // A move is not a start: the old session sends no `stopped`, and the
     // new one, its tracker having answered `started`, goes on with a plain
-    // announce counted on from the same start.
+    // announce counted on from the same start. The tracker's interval goes on
+    // too, so nothing is sent before it but what is asked for.
+    assert!(announces.try_recv().is_err());
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());
@@ -2150,6 +2156,8 @@ async fn a_torrent_moved_to_its_ladders_next_exit_keeps_its_identity_and_counter
         &first
     ));
 
+    assert!(announces.try_recv().is_err());
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());
@@ -2199,6 +2207,7 @@ async fn a_torrent_moved_off_a_spent_leg_sends_no_stopped_over_it() {
     rig.routes.spend(0);
     rig.routes.route(TorrentScope::Default, 2);
     rig.service.follow_routes().await;
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());
@@ -2246,6 +2255,7 @@ async fn a_torrent_moved_off_a_revoked_leg_sends_no_stopped_over_it() {
 
     save_again(&db, &network).await;
     rig.service.follow_routes().await;
+    rig.service.reannounce(job_id).await.unwrap();
     let again = announces.recv().await.unwrap();
     assert_eq!(again.event, None);
     assert_eq!(again.identity(), started.identity());

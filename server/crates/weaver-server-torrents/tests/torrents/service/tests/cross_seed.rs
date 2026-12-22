@@ -84,6 +84,20 @@ struct Held {
     dir: PathBuf,
 }
 
+// The content held on a leg bound to loopback: its session takes connections
+// and datagrams, and looks for no peer of its own.
+async fn bound(set: impl FnOnce(&mut TorrentSettings)) -> Held {
+    let leg = LegKind::SourceAddress(std::net::Ipv4Addr::LOCALHOST.into());
+    Held::on(leg, |settings| {
+        settings.torrent.base_port = 0;
+        settings.torrent.upnp = false;
+        settings.torrent.dht = false;
+        settings.torrent.lsd = false;
+        set(settings);
+    })
+    .await
+}
+
 // The torrent held.
 fn held_metainfo() -> Vec<u8> {
     let [a, b] = content();
