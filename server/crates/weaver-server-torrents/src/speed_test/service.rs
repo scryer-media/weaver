@@ -414,9 +414,11 @@ impl SpeedTestService {
                         SpeedTestError::Invalid(format!("server {id} does not exist"))
                     })?,
             ),
-            Consumer::Post(_) | Consumer::Rss(_) | Consumer::Outbound | Consumer::Torrent(_) => {
-                None
-            }
+            Consumer::Post(_)
+            | Consumer::Rss(_)
+            | Consumer::Outbound
+            | Consumer::CrossSeedSearch
+            | Consumer::Torrent(_) => None,
         };
         let consumer_name = runtime
             .network
@@ -430,6 +432,7 @@ impl SpeedTestService {
                 Consumer::Post(id) => format!("server {id} posting"),
                 Consumer::Rss(id) => format!("feed {id}"),
                 Consumer::Outbound => "Default outbound".into(),
+                Consumer::CrossSeedSearch => "Cross-seed search".into(),
                 Consumer::Torrent(TorrentScope::Default) => "Default torrent".into(),
                 Consumer::Torrent(TorrentScope::Category(id)) => format!("torrent category {id}"),
                 Consumer::Torrent(TorrentScope::TrackerRule(id)) => {
@@ -694,11 +697,19 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
     match (&request.kind, request.consumer) {
         (
             SpeedTestKind::Usenet { .. },
-            Consumer::Post(_) | Consumer::Rss(_) | Consumer::Outbound | Consumer::Torrent(_),
+            Consumer::Post(_)
+            | Consumer::Rss(_)
+            | Consumer::Outbound
+            | Consumer::CrossSeedSearch
+            | Consumer::Torrent(_),
         ) => Err(NetworkRefusal::SpeedTestUsenetNeedsServer.into()),
         (
             SpeedTestKind::Torrent { .. },
-            Consumer::Server(_) | Consumer::Post(_) | Consumer::Rss(_) | Consumer::Outbound,
+            Consumer::Server(_)
+            | Consumer::Post(_)
+            | Consumer::Rss(_)
+            | Consumer::Outbound
+            | Consumer::CrossSeedSearch,
         ) => Err(NetworkRefusal::SpeedTestTorrentNeedsTorrentRoute.into()),
         (SpeedTestKind::Torrent { max_duration, .. }, Consumer::Torrent(_)) => {
             if max_duration.is_zero() || *max_duration > MAX_DURATION {

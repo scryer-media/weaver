@@ -805,6 +805,7 @@ impl std::fmt::Display for RouteHolder {
             Consumer::Post(id) => write!(f, "the posting route of server {id}"),
             Consumer::Rss(id) => write!(f, "RSS feed {id}"),
             Consumer::Outbound => f.write_str("the default outbound route"),
+            Consumer::CrossSeedSearch => f.write_str("the cross-seed search route"),
             Consumer::Torrent(TorrentScope::Default) => f.write_str("the default torrent route"),
             Consumer::Torrent(TorrentScope::Category(id)) => {
                 write!(f, "the torrent route of category {id}")
