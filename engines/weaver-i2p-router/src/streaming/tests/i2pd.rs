@@ -989,10 +989,7 @@ pub(super) async fn serve(table: &[Path], gap: Duration, turn: Turn) -> Outcome 
         if request_at.is_some_and(|at| at <= now) {
             request_at = None;
             requested += 1;
-            assert!(matches!(
-                once(left.write_all(&REQUEST)),
-                Poll::Ready(Ok(()))
-            ));
+            left.write_all(&REQUEST).await.unwrap();
         }
         pair.a.ready.push(id);
         while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
