@@ -131,7 +131,7 @@ function moveFocus(from: HTMLElement, direction: Direction): boolean {
     ? from
     : (from.parentElement?.closest<HTMLElement>(AREA) ?? null);
   for (;;) {
-    if (scope !== null && limit !== null && !limit.contains(scope))
+    if (limit !== null && (scope === null || !limit.contains(scope)))
       scope = limit;
     const next = nextIn(scope ?? document, from, direction);
     if (next !== null) {
