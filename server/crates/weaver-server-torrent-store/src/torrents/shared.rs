@@ -404,30 +404,64 @@ pub fn spare_shared<D: TorrentDatabase>(db: &D, job_id: JobId, deletion: &mut De
     deletion.made.retain(&mut keep);
 }
 
-// What history may remove of `files`, those a torrent that is gone lists
-// under `dir`: all but the ones a torrent still stored lists. For a thread
-// that may block.
-pub fn unshared<D: TorrentDatabase>(
+// Whether it is known which of `files`, those a torrent that is gone lists
+// under `dir`, a torrent still stored lists. For a thread that may block.
+pub fn settled<D: TorrentDatabase>(
+    db: &D,
+    job_id: JobId,
+    dir: &Path,
+    files: &[HistoryFile],
+) -> Result<(), Doubt> {
+    shared_paths(db, job_id, dir, &listed_paths(files)).map(drop)
+}
+
+fn listed_paths(files: &[HistoryFile]) -> Vec<PathBuf> {
+    files.iter().map(|file| PathBuf::from(&file.path)).collect()
+}
+
+// Has `remove` take what history may of `files`, those a torrent that is
+// gone lists under `dir`: all but the ones a torrent still stored lists.
+// Those are then passed on to it, as the removal of the torrent with its
+// files would have (`spare_shared`), while the folder's marker names the
+// job: without it they were not history's to remove. After, not before, as
+// the marker `remove` goes by moves with them. For a thread that may block.
+pub fn remove_unshared<D: TorrentDatabase, R>(
     db: &D,
     job_id: JobId,
     dir: &Path,
     files: Vec<HistoryFile>,
-) -> Result<Vec<HistoryFile>, Doubt> {
-    let paths: Vec<PathBuf> = files.iter().map(|file| PathBuf::from(&file.path)).collect();
+    remove: impl FnOnce(&[HistoryFile]) -> R,
+) -> Result<R, Doubt> {
+    let paths = listed_paths(&files);
     let shared = shared_paths(db, job_id, dir, &paths)?;
-    if !shared.is_empty() {
-        tracing::info!(
-            job_id = job_id.0,
-            files = shared.files.len(),
-            "files history lists for a removed torrent stay: another torrent lists them"
-        );
+    if shared.is_empty() {
+        return Ok(remove(&files));
     }
-    Ok(files
+    tracing::info!(
+        job_id = job_id.0,
+        files = shared.files.len(),
+        "files history lists for a removed torrent stay: another torrent lists them"
+    );
+    let its: Vec<HistoryFile> = files
         .into_iter()
         .enumerate()
         .filter(|(at, _)| !shared.holds(*at))
         .map(|(_, file)| file)
-        .collect())
+        .collect();
+    let removed = remove(&its);
+    if output_dir_owner(dir) == Some(OutputDirOwner::Job(job_id)) {
+        let left = Deletion {
+            owner: Some(job_id),
+            paths: paths.clone(),
+            dir: dir.to_path_buf(),
+            own: true,
+            ..Deletion::default()
+        };
+        if let Err(error) = hand_over(db, job_id, &left, &paths, &shared) {
+            tracing::warn!(job_id = job_id.0, %error, "the files history leaves to another torrent could not be recorded as that one's; its own removal will leave them on disk");
+        }
+    }
+    Ok(removed)
 }
 
 // Whether a torrent may have files in `dir`, a folder about to go whole that

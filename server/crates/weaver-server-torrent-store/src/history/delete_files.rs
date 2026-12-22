@@ -588,7 +588,7 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
     tokio::task::spawn_blocking(move || {
         let mut unsettled = BTreeMap::new();
         for (job_id, dir, files) in asked {
-            if let Err(doubt) = crate::torrents::shared::unshared(&db, job_id, &dir, files) {
+            if let Err(doubt) = crate::torrents::shared::settled(&db, job_id, &dir, &files) {
                 warn!(job_id = job_id.0, %doubt, "a removed torrent's entry stays: another torrent may list its files");
                 let why = match doubt {
                     Doubt::NotIndexed(_) => FilesUnsettled::Indexing,
@@ -609,8 +609,9 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
 
 // Removes the files a torrent's job listed under `dir`, the folder its row
 // records, while its marker names the job, leaving what a live torrent
-// holds (`remove_history_files`) or lists (`shared::unshared`). While it is
-// not known what others list, everything stays, not managed.
+// holds (`remove_history_files`) or lists, which is that one's from then on
+// (`shared::remove_unshared`). While it is not known what others list, everything
+// stays, not managed.
 async fn remove_listed_files<D: DeleteFilesDatabase>(
     db: &D,
     job_id: JobId,
@@ -622,17 +623,16 @@ async fn remove_listed_files<D: DeleteFilesDatabase>(
     let intermediate = intermediate_dir.to_path_buf();
     let db = db.clone();
     tokio::task::spawn_blocking(move || {
-        let files = match crate::torrents::shared::unshared(&db, job_id, &dir, files) {
-            Ok(files) => files,
-            Err(doubt) => {
-                warn!(job_id = job_id.0, %doubt, "a removed torrent's listed files stay: another torrent may list them");
-                return crate::torrents::service::ListedRemoval {
-                    removed: 0,
-                    not_managed: vec![dir],
-                };
+        crate::torrents::shared::remove_unshared(&db, job_id, &dir, files, |files| {
+            crate::torrents::service::remove_history_files(job_id, &intermediate, &dir, files, &held)
+        })
+        .unwrap_or_else(|doubt| {
+            warn!(job_id = job_id.0, %doubt, "a removed torrent's listed files stay: another torrent may list them");
+            crate::torrents::service::ListedRemoval {
+                removed: 0,
+                not_managed: vec![dir],
             }
-        };
-        crate::torrents::service::remove_history_files(job_id, &intermediate, &dir, &files, &held)
+        })
     })
     .await
     .map_err(std::io::Error::other)
