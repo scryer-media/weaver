@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
 use weaver_server_settings::categories::model::resolve_category_config;
+use weaver_server_torrent_store::torrents::listed::ListersUnknown;
 use weaver_torrent::{Identity, Leave, Session};
 
 // A torrent taken from its session by a pass over the routes: whether it
@@ -571,6 +572,7 @@ impl TorrentService {
         // The jobs still to restore are restored off the tick, which goes on
         // at once: a torrent reads as kept until its job is back.
         self.start_restores();
+        self.ask_listers().await;
         self.follow_routes().await;
         // Taken after the routes are followed, whose readings take their
         // own: no reading in the tick runs from before one already kept.
@@ -591,6 +593,48 @@ impl TorrentService {
             self.keep(tokio::spawn(async move { service.end_wind_down().await }));
         }
         self.inner.ticks.send_modify(|ticks| *ticks += 1);
+    }
+
+    // The torrents whose writes wait to know who else lists their files ask
+    // again, a few at a tick. One that knows fetches again, unless its disk
+    // holds it too, whose own wake lets it go; what it now knows stops it
+    // at its next write, or lets that one through.
+    async fn ask_listers(&self) {
+        for job_id in self.inner.signal.unsure(ASKED_AT_A_TICK) {
+            let store = self
+                .with_torrent(job_id, |torrent| Ok(torrent.store.clone()))
+                .await
+                .ok()
+                .flatten();
+            let Some(store) = store else {
+                self.inner.signal.sure(job_id);
+                continue;
+            };
+            let asked = Arc::clone(&store);
+            let known = tokio::task::spawn_blocking(move || asked.look_again())
+                .await
+                .unwrap_or(false);
+            if !known {
+                continue;
+            }
+            let _ = self
+                .with_torrent(job_id, |torrent| {
+                    let run = torrent
+                        .attached
+                        .as_ref()
+                        .and_then(|attached| attached.handle.live());
+                    match run {
+                        // The write that was refused has yet to reach the
+                        // session: looked at again at the next tick.
+                        Some(run) if !run.upload_mode() => return Ok(()),
+                        Some(run) if torrent.disk_held.is_none() => run.leave_upload_mode(),
+                        Some(_) | None => {}
+                    }
+                    self.inner.signal.sure(job_id);
+                    Ok(())
+                })
+                .await;
+        }
     }
 
     // A torrent whose route changed moves to the new route's session, and
@@ -1118,7 +1162,21 @@ impl TorrentService {
                 .collect();
             let ignored = ignored_of(&held);
             self.place_for_copy(job_id).await;
-            let copied = relevel_off(Arc::clone(&store), ignored).await;
+            let copied = loop {
+                let mut ticks = self.ticks();
+                ticks.mark_unchanged();
+                let copied = relevel_off(Arc::clone(&store), ignored.clone()).await;
+                // Not known yet who else lists the files: the copy waits for
+                // that, as a write does. The torrent's end ends this wait.
+                if !matches!(&copied, Err(error) if ListersUnknown::is_io(error)) {
+                    break copied;
+                }
+                if ticks.changed().await.is_err() {
+                    break copied;
+                }
+                let asked = Arc::clone(&store);
+                let _ = tokio::task::spawn_blocking(move || asked.look_again()).await;
+            };
             let now = self.inner.clock.unix_ms();
             let next = 'next: {
                 self.ensure(&[job_id]).await;
@@ -1564,6 +1622,9 @@ impl TorrentService {
         self.inner.sweeps_held.subscribe()
     }
 }
+
+// The most torrents one tick asks again who else lists their files.
+const ASKED_AT_A_TICK: usize = 16;
 
 // `TorrentStore::relevel` off the runtime: it waits on the torrent's reads
 // and writes under way, and copies bytes when there are some to copy.

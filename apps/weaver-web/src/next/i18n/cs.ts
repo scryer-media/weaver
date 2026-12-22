@@ -2824,6 +2824,10 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Od trackerů žádní peeři",
   "next.torrents.stated.LINKED_FILES":
     "Zastaveno: soubory sdílí s jiným torrentem",
+  "next.torrents.stated.LISTED_FILES":
+    "Zastaveno: jiný torrent má stejný soubor",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Čeká: zjišťuje se, kdo další má soubory",
   "next.torrents.routesEmpty": "Žádné trasy.",
   "next.seeding.ratioGoal": "Cílový poměr",
   "next.seeding.seedTimeGoal": "Cílová doba seedování",

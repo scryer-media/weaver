@@ -2830,6 +2830,10 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Нема учесника од трекера",
   "next.torrents.stated.LINKED_FILES":
     "Заустављен: дели датотеке са другим торентом",
+  "next.torrents.stated.LISTED_FILES":
+    "Заустављен: други торент има исту датотеку",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Чека: провера да ли други торент има датотеке",
   "next.torrents.routesEmpty": "Нема рута.",
   "next.seeding.ratioGoal": "Циљни однос",
   "next.seeding.seedTimeGoal": "Циљно време донирања",

@@ -12,6 +12,7 @@ pub mod history_persistence;
 pub mod indexers;
 pub mod intake;
 pub mod layout;
+pub mod listed;
 pub mod live;
 pub mod metainfo;
 pub mod metrics;

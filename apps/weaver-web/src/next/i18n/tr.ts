@@ -2793,6 +2793,10 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "İzleyicilerden eş gelmedi",
   "next.torrents.stated.LINKED_FILES":
     "Durduruldu: dosyaları başka bir torrentle ortak",
+  "next.torrents.stated.LISTED_FILES":
+    "Durduruldu: aynı dosya başka bir torrentte var",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Bekliyor: dosyaların başka torrentte olup olmadığı denetleniyor",
   "next.torrents.routesEmpty": "Rota yok.",
   "next.seeding.ratioGoal": "Oran hedefi",
   "next.seeding.seedTimeGoal": "Gönderim süresi hedefi",

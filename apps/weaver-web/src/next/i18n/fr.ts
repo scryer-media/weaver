@@ -2873,6 +2873,10 @@ export const nextFr: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Aucun pair des trackers",
   "next.torrents.stated.LINKED_FILES":
     "Arrêté : fichiers partagés avec un autre torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Arrêté : un autre torrent a le même fichier",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "En attente : vérifie si un autre torrent a les fichiers",
   "next.torrents.routesEmpty": "Aucune route.",
   "next.seeding.ratioGoal": "Objectif de ratio",
   "next.seeding.seedTimeGoal": "Objectif de durée",

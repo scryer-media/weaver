@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use weaver_graph::holds::{HoldsAccountant, HoldsNamespace};
 
+use crate::torrents::listed::ListersUnknown;
 use crate::torrents::model::LinkedFault;
 use crate::torrents::storage::Pieces;
 use crate::torrents::writes::{Done, GivenUp, Paid, VolumeRoom, carried};
@@ -446,6 +447,9 @@ pub enum Heard {
     // The store stopped for files it may not write: the torrent stops in
     // its session and stays, its data another torrent's too.
     Linked(LinkedFault),
+    // A write waits to know who else lists the torrent's files: the torrent
+    // waits in upload mode until that is known.
+    Unsure,
     // A piece's write found the disk full, and what it wanted: the
     // torrent waits in upload mode for a reading that shows room made.
     NoRoom(Wants),
@@ -489,6 +493,10 @@ impl Intake {
             return error;
         }
         if GivenUp::of(&error).is_some() {
+            return error;
+        }
+        if ListersUnknown::is_in(&error) {
+            (self.hear)(Heard::Unsure);
             return error;
         }
         let fault = StoreFault(Arc::new(error));

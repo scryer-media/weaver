@@ -2790,6 +2790,10 @@ export const nextNb: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Ingen likemenn fra sporerne",
   "next.torrents.stated.LINKED_FILES":
     "Stoppet: deler filer med en annen torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Stoppet: en annen torrent har samme fil",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Venter: sjekker om en annen torrent har filene",
   "next.torrents.routesEmpty": "Ingen ruter.",
   "next.seeding.ratioGoal": "Mål for delingsforhold",
   "next.seeding.seedTimeGoal": "Mål for delingstid",

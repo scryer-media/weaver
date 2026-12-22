@@ -19,7 +19,7 @@ use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{
     Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
 };
-use crate::torrents::model::{CrossSeed, current_name};
+use crate::torrents::model::{CrossSeed, LinkedFault, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::sessions::{RouteKey, RoutePlan, TorrentRouteReason};
 use crate::torrents::status::Engine;
@@ -961,6 +961,21 @@ impl TorrentService {
             stated,
             route_reason,
         } = status::Why::split(why);
+        // The other torrent goes by its name where a person reads it.
+        let detail = match stated {
+            Some(status::Stated::Linked(LinkedFault::ListedByAnother { other })) => self
+                .inner
+                .snapshot
+                .row(other)
+                .map(|row| {
+                    format!(
+                        "the torrent \"{}\" has one of the files to be written, and nothing is written to it",
+                        row.view.name
+                    )
+                })
+                .or(detail),
+            _ => detail,
+        };
         let (wanted, wanted_have) = wanted(
             torrent.layout.as_deref(),
             &torrent.levels,

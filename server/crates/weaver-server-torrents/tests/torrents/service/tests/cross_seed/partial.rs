@@ -89,7 +89,7 @@ impl Held {
     }
 }
 
-async fn store_of(service: &TorrentService, job_id: JobId) -> Arc<TorrentStore> {
+pub(super) async fn store_of(service: &TorrentService, job_id: JobId) -> Arc<TorrentStore> {
     let live = service.inner.live.lock().await;
     live[&job_id].store.clone().unwrap()
 }

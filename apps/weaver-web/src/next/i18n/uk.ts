@@ -2929,6 +2929,9 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Немає пірів від трекерів",
   "next.torrents.stated.LINKED_FILES":
     "Зупинено: файли спільні з іншим торентом",
+  "next.torrents.stated.LISTED_FILES": "Зупинено: цей файл є в іншого торента",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Очікування: перевірка, чи є файли в іншого торента",
   "next.torrents.routesEmpty": "Маршрутів немає.",
   "next.seeding.ratioGoal": "Цільовий коефіцієнт",
   "next.seeding.seedTimeGoal": "Цільовий час роздачі",

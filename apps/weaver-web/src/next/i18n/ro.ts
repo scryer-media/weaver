@@ -2906,6 +2906,9 @@ export const nextRo: LocaleDictionary = {
     "Se cer parteneri de la trackere, DHT și LSD",
   "next.torrents.stated.FETCH_WAITING": "Niciun partener de la trackere",
   "next.torrents.stated.LINKED_FILES": "Oprit: fișiere comune cu alt torrent",
+  "next.torrents.stated.LISTED_FILES": "Oprit: alt torrent are același fișier",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "În așteptare: se verifică dacă alt torrent are fișierele",
   "next.torrents.routesEmpty": "Nicio rută.",
   "next.seeding.ratioGoal": "Obiectiv de raport",
   "next.seeding.seedTimeGoal": "Obiectiv de timp de partajare",

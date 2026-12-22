@@ -17,6 +17,7 @@ use weaver_server_core::torrents::service::{
 use weaver_server_core::torrents::sessions::TorrentRouteReason;
 use weaver_server_core::torrents::sessions::{PortMapped, PortmapProtocol, PortmapTransport};
 use weaver_server_core::torrents::status::{self, Stated};
+use weaver_server_core::torrents::store::LinkedFault;
 use weaver_server_core::torrents::{
     ConnectionKind, Encryption, FetchPhase, FilePriority, NamedBy, PeerInfo, PeerSourceFlag,
     TorrentState, TorrentTracker, TorrentVersion, TrackerI2pCause, TrackerStatus, UnpackCause,
@@ -585,6 +586,13 @@ pub enum TorrentStateReasonGql {
     /// writes: one no longer matches it, or a piece would have to be
     /// written. `stateDetail` says which.
     LinkedFiles,
+    /// Stopped, as another torrent has a file this one has to write, with
+    /// what may be other content: nothing is written to it. `stateDetail`
+    /// names the other torrent.
+    ListedFiles,
+    /// Writing nothing until it is known whether another torrent has its
+    /// files: it fetches nothing and keeps seeding.
+    ListersUnknown,
 }
 
 impl From<Stated> for TorrentStateReasonGql {
@@ -601,7 +609,9 @@ impl From<Stated> for TorrentStateReasonGql {
             Stated::Fetching(FetchPhase::Trackers) => Self::FetchTrackers,
             Stated::Fetching(FetchPhase::Discovery) => Self::FetchDiscovery,
             Stated::Fetching(FetchPhase::Waiting) => Self::FetchWaiting,
-            Stated::Linked(_) => Self::LinkedFiles,
+            Stated::Linked(LinkedFault::ListedByAnother { .. }) => Self::ListedFiles,
+            Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => Self::LinkedFiles,
+            Stated::ListersUnknown => Self::ListersUnknown,
         }
     }
 }
@@ -2025,7 +2035,9 @@ mod tests {
                 "FETCH_TRACKERS",
                 "FETCH_DISCOVERY",
                 "FETCH_WAITING",
+                "LISTERS_UNKNOWN",
                 "LINKED_FILES",
+                "LISTED_FILES",
             ]
         );
     }

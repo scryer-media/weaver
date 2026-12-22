@@ -2841,6 +2841,10 @@ export const nextPt: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Nenhum par dos rastreadores",
   "next.torrents.stated.LINKED_FILES":
     "Parado: partilha ficheiros com outro torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Parado: outro torrent tem o mesmo ficheiro",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Em espera: a verificar se outro torrent tem os ficheiros",
   "next.torrents.routesEmpty": "Nenhuma rota.",
   "next.seeding.ratioGoal": "Meta de proporção",
   "next.seeding.seedTimeGoal": "Meta de tempo",

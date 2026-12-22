@@ -2597,6 +2597,9 @@ export const nextZhHk: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY": "正在向追蹤器、DHT 及 LSD 尋找同路人",
   "next.torrents.stated.FETCH_WAITING": "追蹤器未提供任何同路人",
   "next.torrents.stated.LINKED_FILES": "已停止：與其他種子共用檔案",
+  "next.torrents.stated.LISTED_FILES": "已停止：其他種子有相同的檔案",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "等待中：正在檢查其他種子是否有這些檔案",
   "next.torrents.routesEmpty": "沒有路由。",
   "next.seeding.ratioGoal": "分享率目標",
   "next.seeding.seedTimeGoal": "做種時間目標",

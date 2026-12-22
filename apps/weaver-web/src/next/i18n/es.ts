@@ -2850,6 +2850,10 @@ export const nextEs: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Sin pares de los trackers",
   "next.torrents.stated.LINKED_FILES":
     "Detenido: comparte archivos con otro torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Detenido: otro torrent tiene el mismo archivo",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "En espera: comprobando si otro torrent tiene los archivos",
   "next.torrents.routesEmpty": "No hay rutas.",
   "next.seeding.ratioGoal": "Objetivo de ratio",
   "next.seeding.seedTimeGoal": "Objetivo de tiempo",

@@ -964,6 +964,12 @@ impl TorrentService {
                         self.db(move |db| db.record_torrent_dir_move(job_id, &to, carried))
                             .await
                     };
+                    // Asked again of the row as it is now: an answer from
+                    // before it was written missed who came to its new place
+                    // meanwhile.
+                    if let Some(store) = &torrent.store {
+                        store.listers_anew();
+                    }
                     if files {
                         torrent.record.files_dir = Some(to.clone());
                         torrent.record.save_path = Some(to.clone());

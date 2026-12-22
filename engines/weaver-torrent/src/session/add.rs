@@ -1062,7 +1062,8 @@ impl Session {
                         )
                     } else {
                         SeedMode::default()
-                    },
+                    }
+                    .beside(opts.rewritten.clone()),
                 },
                 connector: self.connector.clone(),
                 session: Arc::downgrade(self),

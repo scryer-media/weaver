@@ -172,7 +172,10 @@ was over the memory profile's ceiling.
 `stateReason` (`TorrentStateReason`): `DISK_SPACE`, `DISK_TOO_SMALL`,
 `DISK_FULL` (a write found no room; fetches nothing, keeps seeding),
 `LINKED_FILES` (a cross-seed's files are no longer as they were linked;
-`stateDetail` says how), `GOAL_MET`, `HELD_MANUAL`, `HELD_SCHEDULED`, `HELD_SPEED_TEST`,
+`stateDetail` says how), `LISTED_FILES` (another torrent has a file this one
+has to write, so it stopped and wrote nothing; `stateDetail` names the other),
+`LISTERS_UNKNOWN` (writes wait until it is known whether another torrent has
+the files; clears by itself), `GOAL_MET`, `HELD_MANUAL`, `HELD_SCHEDULED`, `HELD_SPEED_TEST`,
 `HELD_WIFI`, `FETCH_TRACKERS` (metadata from trackers only), `FETCH_DISCOVERY` (trackers,
 DHT and local discovery), `FETCH_WAITING` (no peer named that may serve it).
 

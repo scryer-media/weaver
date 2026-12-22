@@ -9,6 +9,7 @@ pub mod i2p_mark;
 pub mod initializing;
 pub mod live;
 pub mod paused;
+pub mod rewritten;
 pub(crate) mod seed_mode;
 pub mod stats;
 mod streaming;
@@ -1857,6 +1858,7 @@ impl ManagedTorrent {
                 Ask::Refused => return Some(Ok(false)),
                 Ask::Unchecked => {}
             }
+            let rewritten = seed.rewritten(piece);
             let ops = crate::file_ops::FileOps::new(
                 &paused.metadata,
                 &*paused.files,
@@ -1869,8 +1871,15 @@ impl ManagedTorrent {
             );
             if matches!(verdict, Ok(crate::file_ops::Verdict::Passed)) {
                 let checked = paused.files.on_piece_checked(piece);
+                if let Some(turn) = rewritten {
+                    seed.checked_again(piece, turn, true);
+                }
                 seed.checked(piece);
-                return Some(checked.map(|()| seed.ask(piece) != Ask::Refused));
+                return Some(checked.map(|()| seed.ask(piece) == Ask::Served));
+            }
+            if let Some(turn) = rewritten {
+                seed.checked_again(piece, turn, false);
+                return Some(Ok(false));
             }
             break seed.fail();
         };

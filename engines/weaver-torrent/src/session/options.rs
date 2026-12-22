@@ -234,6 +234,11 @@ pub struct AddTorrentOptions {
     /// in resume data). Not read without seed mode.
     #[serde(skip)]
     pub seed_verified: Option<BF>,
+    /// The pieces another writer of the torrent's files writes over while
+    /// it runs, told by that writer: each is checked again before it is
+    /// served, in seed mode or out of it.
+    #[serde(skip)]
+    pub rewritten: Option<std::sync::Arc<crate::torrent_state::rewritten::Rewritten>>,
     /// A refused write puts the torrent in upload mode until its owner
     /// calls the live run's `leave_upload_mode`, with no timed retry: the
     /// owner hears every write its storage refuses, watches the disk for
@@ -399,6 +404,7 @@ impl Default for AddTorrentOptions {
             i2p: false,
             seed_mode: false,
             seed_verified: None,
+            rewritten: None,
             owner_wakes_full_disk: false,
             ssl_identity: None,
             metadata_fetch: None,

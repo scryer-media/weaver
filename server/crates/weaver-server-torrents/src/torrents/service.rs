@@ -623,6 +623,9 @@ pub struct Signal {
     // The torrents a piece landed for since a wake promised them room
     // beside the other waiters'.
     landed: Mutex<BTreeSet<JobId>>,
+    // The torrents whose writes wait to know who else lists their files, and
+    // the last of them asked for: a tick asks for the ones after it.
+    unsure: Mutex<(BTreeSet<JobId>, Option<JobId>)>,
     // How many files pieces made whole since the last settle.
     whole: Mutex<BTreeMap<JobId, usize>>,
     // A slot or a rank moved where no pass runs: the next settle runs one.
@@ -685,6 +688,10 @@ impl Signal {
             // It stays, stopped, and its next start checks every piece:
             // saved now.
             IntakeHeard::Linked(_) => self.due(job_id),
+            IntakeHeard::Unsure => {
+                locked(&self.unsure).0.insert(job_id);
+                self.look(job_id);
+            }
             IntakeHeard::FileWhole => {
                 *locked(&self.whole).entry(job_id).or_default() += 1;
                 self.mark(job_id);
@@ -722,6 +729,28 @@ impl Signal {
         no_room.remove(&job_id)
     }
 
+    // At most `most` of the torrents whose writes wait to know who else
+    // lists their files, each asked for in its turn.
+    fn unsure(&self, most: usize) -> Vec<JobId> {
+        let mut unsure = locked(&self.unsure);
+        let (jobs, last) = &*unsure;
+        let last = last.unwrap_or(JobId(0));
+        let next: Vec<JobId> = jobs
+            .range((std::ops::Bound::Excluded(last), std::ops::Bound::Unbounded))
+            .chain(jobs.range(..=last))
+            .take(most)
+            .copied()
+            .collect();
+        if let Some(last) = next.last() {
+            unsure.1 = Some(*last);
+        }
+        next
+    }
+
+    fn sure(&self, job_id: JobId) {
+        locked(&self.unsure).0.remove(&job_id);
+    }
+
     fn take_landed(&self, job_id: JobId) -> bool {
         let mut landed = locked(&self.landed);
         !landed.is_empty() && landed.remove(&job_id)
@@ -732,6 +761,7 @@ impl Signal {
     fn forget_writes(&self, job_id: JobId) {
         self.take_no_room(job_id);
         self.take_landed(job_id);
+        self.sure(job_id);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -972,6 +1002,8 @@ pub struct Inner {
     // kept paused, its job not restored, until a resume takes its marker.
     crash_marks: Mutex<weaver_server_base::runtime::panic_trap::CrashMarks>,
     pub signal: Arc<Signal>,
+    // The torrents made in place of another one's files.
+    neighbours: Arc<crate::torrents::neighbours::Neighbours>,
     ticks: watch::Sender<u64>,
     // The clock as the last tick read it: a tick that reads an earlier one
     // has found it stepped back.
@@ -1160,6 +1192,7 @@ impl TorrentService {
                 load_seam: LoadSeam::default(),
                 crash_marks: Mutex::default(),
                 signal: Arc::new(Signal::default()),
+                neighbours: Arc::default(),
                 ticks: watch::channel(0).0,
                 tick_at_ms: AtomicI64::new(i64::MIN),
                 attaches: watch::channel(0).0,
@@ -2054,6 +2087,8 @@ pub type Tiers = Vec<Vec<String>>;
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct Seams {
+    // How often a torrent's store asked who else lists its files.
+    pub listers_asked: Arc<std::sync::atomic::AtomicUsize>,
     // Lose the acknowledgement of the next committed tracker transaction.
     pub tracker_ack_lost: std::sync::atomic::AtomicBool,
     // How many placements of a cross-seed waited for another to end.

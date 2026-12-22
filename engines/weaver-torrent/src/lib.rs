@@ -146,6 +146,7 @@ pub use torrent_state::{
     live::UploadWatch,
     live::peer::info::{PeerAddress, PeerFlags, PeerInfo},
     live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
+    rewritten::{Rewriting, Rewritten},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
 pub use url::Url;

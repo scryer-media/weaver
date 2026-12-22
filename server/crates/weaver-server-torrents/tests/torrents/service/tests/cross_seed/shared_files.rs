@@ -54,7 +54,7 @@ impl Held {
         self.placed(metainfo, true).await
     }
 
-    async fn placed(&self, metainfo: Vec<u8>, seed_mode: bool) -> JobId {
+    pub(super) async fn placed(&self, metainfo: Vec<u8>, seed_mode: bool) -> JobId {
         self.laid(metainfo, seed_mode, ContentLayout::Original)
             .await
     }
@@ -756,7 +756,7 @@ async fn a_torrent_not_indexed_yet_keeps_every_file() {
     held.rig.service.stop().await;
 }
 
-async fn forget_paths(db: &Database, job_id: JobId) {
+pub(super) async fn forget_paths(db: &Database, job_id: JobId) {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     let datastore = db.datastore();
     SqlRuntime::execute(

@@ -2838,6 +2838,10 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Ei vertaisia seurantapalvelimilta",
   "next.torrents.stated.LINKED_FILES":
     "Pysäytetty: jakaa tiedostoja toisen torrentin kanssa",
+  "next.torrents.stated.LISTED_FILES":
+    "Pysäytetty: toisella torrentilla on sama tiedosto",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Odottaa: tarkistetaan, onko tiedostot toisella torrentilla",
   "next.torrents.routesEmpty": "Ei reittejä.",
   "next.seeding.ratioGoal": "Jakosuhdetavoite",
   "next.seeding.seedTimeGoal": "Jakoaikatavoite",

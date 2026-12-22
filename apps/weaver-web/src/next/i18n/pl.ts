@@ -2938,6 +2938,10 @@ export const nextPl: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Brak peerów z trackerów",
   "next.torrents.stated.LINKED_FILES":
     "Zatrzymano: pliki wspólne z innym torrentem",
+  "next.torrents.stated.LISTED_FILES":
+    "Zatrzymano: inny torrent ma ten sam plik",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Oczekuje: sprawdzanie, czy inny torrent ma te pliki",
   "next.torrents.routesEmpty": "Brak tras.",
   "next.seeding.ratioGoal": "Docelowy współczynnik udziału",
   "next.seeding.seedTimeGoal": "Docelowy czas seedowania",

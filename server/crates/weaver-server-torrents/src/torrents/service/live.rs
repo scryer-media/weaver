@@ -1026,7 +1026,9 @@ impl Live {
         };
         // Stopped in its session for files it may not write: the store
         // knows which, where the session has words alone.
-        let fault = matches!(engine, Engine::Error(_))
+        // A copy out of the side store that was refused for them stops it
+        // too.
+        let fault = (matches!(engine, Engine::Error(_)) || self.copy_error.is_some())
             .then(|| self.store.as_ref()?.linked_fault())
             .flatten();
         let engine = match fault {
@@ -1064,6 +1066,10 @@ impl Live {
             restore_held: self.restore_held.clone(),
             files_missing: self.files_missing,
             disk_space,
+            listers_unknown: self
+                .store
+                .as_ref()
+                .is_some_and(|store| store.listers_unknown()),
             // Its start was refused by a disk that never holds it.
             disk_too_small: disk_space
                 && self

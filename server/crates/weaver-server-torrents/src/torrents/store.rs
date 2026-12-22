@@ -26,6 +26,7 @@ use bytes::Bytes;
 use super::files::{Files, Placed, Stamping};
 use super::intake::{Booked, Room};
 use super::layout::PieceLayout;
+use super::neighbours::{Neighbours, Partner};
 use super::protected::Protected;
 use super::shared::{Doubt, Shared};
 use super::side::Side;
@@ -33,9 +34,12 @@ use super::storage::Pieces;
 use super::tee::{ReadsBack, Tee};
 use super::writes::{Done, GivenUp, Names, Paid, Paying, Place, VolumeRoom, Writes};
 use tokio::sync::Notify;
+use weaver_server_base::jobs::ids::JobId;
+use weaver_server_torrent_store::torrents::listed::{Listed, ListersUnknown};
 use weaver_torrent::Checkpoint;
 use weaver_torrent::core::lengths::Lengths;
 use weaver_torrent::storage::HeldRoom;
+use weaver_torrent::{Rewriting, Rewritten};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -70,6 +74,24 @@ pub(crate) struct Replayed {
     pub(crate) unread: Option<io::Error>,
 }
 
+/// Which of a torrent's files, each with its path under the folder given,
+/// other torrents list. It may block.
+pub type AskListers =
+    Box<dyn Fn(&Path, &[(usize, PathBuf)]) -> Result<Listed, ListersUnknown> + Send + Sync>;
+
+// What is known of who else lists the store's files, for the writes of this
+// run: asked once before the first, and again after the files moved or were
+// renamed, or a check of every piece began.
+#[derive(Default)]
+struct Listers {
+    // Raised as what is known is let go, so an answer asked for before that
+    // is not taken after.
+    turn: u64,
+    // An answer that could not be had stands too, until it is asked again
+    // (`look_again`): the writes meanwhile ask nothing.
+    known: Option<Result<Arc<Listed>, ListersUnknown>>,
+}
+
 pub struct TorrentStore {
     layout: Arc<PieceLayout>,
     // Shared with a proof that reads them for another torrent.
@@ -98,6 +120,17 @@ pub struct TorrentStore {
     side: Arc<Mutex<Side>>,
     // Its writes, through the writer of the volume its files are on.
     writes: Writes,
+    // Who else lists its files, and how that is asked: none for a store no
+    // torrent stands beside.
+    ask_listers: Option<AskListers>,
+    listers: Mutex<Listers>,
+    // Held while they are asked, so the writes that meet no answer ask once.
+    asking: Mutex<()>,
+    // The torrents made in place of others' files, told what is written to
+    // a file one shares with this one; and what this one is told, when it
+    // was made so.
+    neighbours: Arc<Neighbours>,
+    partner: Option<Arc<Partner>>,
     // Whether its files are held, by a move or while one with another name
     // is copied, and the pieces handed over meanwhile: the thread that hands
     // a piece over never waits for either.
@@ -200,6 +233,11 @@ impl TorrentStore {
             aside: RwLock::new(Arc::new(Vec::new())),
             side: Arc::new(Mutex::new(Side::none())),
             writes,
+            ask_listers: None,
+            listers: Mutex::default(),
+            asking: Mutex::default(),
+            neighbours: Arc::default(),
+            partner: None,
             moves: Mutex::default(),
             stamps: Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -213,6 +251,124 @@ impl TorrentStore {
     pub fn under(self, policy: WritePolicy) -> Self {
         self.set_policy(policy);
         self
+    }
+
+    // The store of torrent `job_id` among `neighbours`, which asks `ask` who
+    // else lists its files before it writes any. One made in place of
+    // another's files is told what that one writes.
+    pub(crate) fn among(
+        mut self,
+        job_id: JobId,
+        neighbours: &Arc<Neighbours>,
+        in_place: bool,
+        ask: AskListers,
+    ) -> Self {
+        self.ask_listers = Some(ask);
+        self.neighbours = Arc::clone(neighbours);
+        self.partner = in_place
+            .then(|| neighbours.enter(job_id, Arc::clone(&self.layout), Arc::clone(&self.files)));
+        self
+    }
+
+    // The pieces another torrent wrote over in its files, for its session.
+    pub(crate) fn rewritten(&self) -> Option<Arc<Rewritten>> {
+        self.partner
+            .as_ref()
+            .map(|partner| Arc::clone(&partner.rewritten))
+    }
+
+    // Who else lists its files, once that was asked.
+    fn listers(&self) -> Option<Result<Arc<Listed>, ListersUnknown>> {
+        if self.ask_listers.is_none() {
+            return Some(Ok(Arc::default()));
+        }
+        lock(&self.listers).known.clone()
+    }
+
+    // The same, asked now when it was not. For a thread that may block, and
+    // holds none of the store's locks.
+    fn look(&self) -> Result<Arc<Listed>, ListersUnknown> {
+        let Some(ask) = &self.ask_listers else {
+            return Ok(Arc::default());
+        };
+        let _asking = lock(&self.asking);
+        loop {
+            let turn = {
+                let listers = lock(&self.listers);
+                if let Some(known) = &listers.known {
+                    return known.clone();
+                }
+                listers.turn
+            };
+            let dir = self.files.dir();
+            // Padding is on no disk.
+            let files: Vec<(usize, PathBuf)> = self
+                .files
+                .names()
+                .iter()
+                .enumerate()
+                .filter_map(|(file, name)| Some((file, dir.join(name.as_ref()?))))
+                .collect();
+            let found = ask(&dir, &files).map(Arc::new);
+            let mut listers = lock(&self.listers);
+            if listers.turn == turn {
+                listers.known = Some(found.clone());
+                return found;
+            }
+        }
+    }
+
+    // Asks again who else lists its files where that could not be known.
+    // True once it is.
+    pub(crate) fn look_again(&self) -> bool {
+        {
+            let mut listers = lock(&self.listers);
+            if matches!(listers.known, Some(Err(_))) {
+                listers.known = None;
+            }
+        }
+        self.look().is_ok()
+    }
+
+    // Whether its writes wait for it to be known who else lists its files.
+    pub(crate) fn listers_unknown(&self) -> bool {
+        matches!(self.listers(), Some(Err(_)))
+    }
+
+    // Who else lists its files is asked again before the next write.
+    pub(crate) fn listers_anew(&self) {
+        let mut listers = lock(&self.listers);
+        listers.turn += 1;
+        listers.known = None;
+    }
+
+    // Another torrent that lists a file the piece would be written to, with
+    // the files of `aside` set aside, which none is.
+    fn piece_listed(&self, listed: &Listed, piece: u32, aside: &[bool]) -> Option<JobId> {
+        if listed.by.is_empty() {
+            return None;
+        }
+        // One it may not write whoever lists it has its own refusal.
+        let policy = self.policy();
+        self.layout
+            .spans(piece)
+            .iter()
+            .filter(|span| {
+                !aside.get(span.file).copied().unwrap_or(false) && !policy.links(span.file)
+            })
+            .find_map(|span| listed.by.get(&span.file).copied())
+    }
+
+    // `bytes` of the file about to be written, told to the torrents made in
+    // place of it: held until they are written or given up.
+    fn writing_over(&self, file: usize, bytes: std::ops::Range<u64>) -> Vec<Rewriting> {
+        match self.listers() {
+            Some(Ok(listed)) => match listed.partners.get(&file) {
+                Some(partners) => self.neighbours.writing(partners, &bytes),
+                None => Vec::new(),
+            },
+            Some(Err(_)) | None => Vec::new(),
+        }
     }
 
     pub(crate) fn set_policy(&self, policy: WritePolicy) {
@@ -370,15 +526,44 @@ impl TorrentStore {
         }
         let checking = self.have().unchecked.any();
         // The files the copies out are written to are its own first.
-        let copied_to: Vec<usize> = opened
-            .pieces()
-            .into_iter()
-            .filter(|piece| checking || self.has(*piece))
-            .flat_map(|piece| self.layout.spans(piece))
-            .map(|span| span.file)
-            .filter(|file| opened.recorded(*file) && !aside[*file])
-            .collect();
-        self.own_files(copied_to)?;
+        let copied_to = |opened: &Side| -> Vec<usize> {
+            opened
+                .pieces()
+                .into_iter()
+                .filter(|piece| checking || self.has(*piece))
+                .flat_map(|piece| self.layout.spans(piece))
+                .map(|span| span.file)
+                .filter(|file| opened.recorded(*file) && !aside[*file])
+                .collect()
+        };
+        let mut written = copied_to(&opened);
+        if !written.is_empty() {
+            let listed = self.look()?;
+            // A share of a file another torrent lists is not copied to it:
+            // its piece is had no longer, and the torrent stops as it is
+            // fetched or checked again.
+            let refused: Vec<u32> = opened
+                .pieces()
+                .into_iter()
+                .filter(|piece| {
+                    self.layout.spans(*piece).iter().any(|span| {
+                        opened.recorded(span.file)
+                            && !aside[span.file]
+                            && listed.by.contains_key(&span.file)
+                    })
+                })
+                .collect();
+            for piece in &refused {
+                self.have().set(&self.layout, *piece, false);
+                opened.drop_piece(*piece)?;
+            }
+            if !refused.is_empty() {
+                written = copied_to(&opened);
+            }
+        }
+        self.own_files(written)?;
+        // Told of what is written over until all of it is.
+        let mut over = Vec::new();
         // Dropped once the copies out of them are written.
         let mut copied = Vec::new();
         // The files written: their times are taken again.
@@ -400,6 +585,9 @@ impl TorrentStore {
                             self.may_write(span.file).map_err(io::Error::other)?;
                             let mut buffer = vec![0; span.range.len() as usize];
                             opened.read(piece, span.at, &mut buffer)?;
+                            over.extend(
+                                self.writing_over(span.file, span.range.start..span.range.end),
+                            );
                             let place = placed.place(span.file)?;
                             batch.write(span.file, span.range.start, Bytes::from(buffer), || place);
                             wrote.push(span.file);
@@ -419,6 +607,7 @@ impl TorrentStore {
                 return Err(GivenUp::Side.into());
             }
         }
+        drop(over);
         self.have().wrote(wrote);
         for piece in copied {
             opened.drop_piece(piece)?;
@@ -498,6 +687,14 @@ impl TorrentStore {
     // v2.0.15). A copy that fails changes nothing: the bytes stay in the
     // side store, and the files set aside are as they were.
     pub(crate) fn relevel(&self, ignored: &[bool]) -> io::Result<()> {
+        // Begun again when what was known of who else lists the files was
+        // let go between the look at it and the copy.
+        while !self.releveled(ignored)? {}
+        Ok(())
+    }
+
+    // `relevel`, or false with nothing changed.
+    fn releveled(&self, ignored: &[bool]) -> io::Result<bool> {
         #[cfg(any(test, feature = "test-support"))]
         if self
             .relevel_fails
@@ -535,7 +732,14 @@ impl TorrentStore {
         // look and the write: one may have moved, been renamed or been made
         // since.
         let policy = self.policy();
-        for file in self.side_shares(turned_on) {
+        let shares = self.side_shares(turned_on);
+        if !shares.is_empty() {
+            let Some(listed) = self.listers().transpose()? else {
+                return Ok(false);
+            };
+            self.none_listed(&listed, &shares)?;
+        }
+        for file in shares {
             if !policy.links(file) {
                 self.own_file(&placed, file, given_up)?;
             }
@@ -552,6 +756,7 @@ impl TorrentStore {
             })
             .collect();
         if !touched.is_empty() {
+            let mut over = Vec::new();
             let barrier = self.writes.queue(|batch| {
                 for piece in &touched {
                     for span in self.layout.spans(*piece) {
@@ -561,6 +766,7 @@ impl TorrentStore {
                         self.may_write(span.file).map_err(io::Error::other)?;
                         let mut buffer = vec![0; span.range.len() as usize];
                         side.read(*piece, span.at, &mut buffer)?;
+                        over.extend(self.writing_over(span.file, span.range.start..span.range.end));
                         let place = placed.place(span.file)?;
                         batch.write(span.file, span.range.start, Bytes::from(buffer), || place);
                     }
@@ -574,6 +780,7 @@ impl TorrentStore {
             if barrier.unwritten() {
                 return Err(GivenUp::Side.into());
             }
+            drop(over);
             // The files written: their times are taken again.
             self.have().wrote(
                 touched
@@ -599,7 +806,7 @@ impl TorrentStore {
                 let _ = side.drop_piece(piece);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     // The files for which `of` holds that the side store has a share of,
@@ -1146,6 +1353,7 @@ impl TorrentStore {
                         own.store(false, Ordering::Release);
                     }
                 }
+                self.listers_anew();
             },
             record,
         );
@@ -1238,7 +1446,8 @@ impl TorrentStore {
     }
 
     // The files set aside, and the files where they are, once each the piece
-    // or block is written to is the torrent's own.
+    // or block is written to is the torrent's own, and no other torrent's
+    // too.
     fn ready(
         &self,
         parked: &Parked,
@@ -1248,8 +1457,19 @@ impl TorrentStore {
         // and the next one looks at what is there then.
         let mut absent: Vec<(usize, PathBuf)> = Vec::new();
         loop {
+            // Asked with nothing held: the answer may take the database.
+            let listed = self.look()?;
             let aside = self.aside();
+            if let Some(other) = self.piece_listed(&listed, parked.piece, &aside) {
+                return Err(io::Error::other(
+                    self.faulted(LinkedFault::ListedByAnother { other }),
+                ));
+            }
             let placed = self.files.placed();
+            // Let go meanwhile: asked again, of where the files are now.
+            if self.listers().is_none() {
+                continue;
+            }
             absent.retain(|(file, at)| placed.path(*file).is_ok_and(|now| now == *at));
             let made = |file: usize| absent.iter().any(|(absent, _)| *absent == file);
             let Some(file) = self.not_own(parked, &aside, made) else {
@@ -1316,6 +1536,11 @@ impl TorrentStore {
             Names::One => {}
             Names::Copied => {
                 placed.renew(file);
+                if let Some(Ok(listed)) = self.listers()
+                    && let Some(partners) = listed.partners.get(&file)
+                {
+                    self.neighbours.renew(partners);
+                }
                 // Another file, with a time of its own.
                 self.have().wrote([file]);
             }
@@ -1338,31 +1563,61 @@ impl TorrentStore {
         let _ = self.room.set(Arc::downgrade(room));
     }
 
-    // `own_file` for each of `files` it may write, the pieces handed over
-    // meanwhile kept and queued after.
+    // `own_file` for each of `files` it may write, none of which another
+    // torrent lists, the pieces handed over meanwhile kept and queued after.
     fn own_files(&self, files: Vec<usize>) -> io::Result<()> {
-        if files
-            .iter()
-            .all(|file| self.own[*file].load(Ordering::Acquire))
-        {
+        if files.is_empty() {
             return Ok(());
         }
-        self.begin_move();
-        let given_up = lock(&self.moves).given_up;
-        let policy = self.policy();
-        let owned = {
-            let placed = self.files.placed();
-            files
-                .into_iter()
-                .filter(|file| !policy.links(*file))
-                .try_for_each(|file| self.own_file(&placed, file, given_up).map(drop))
-        };
-        self.end_move();
-        owned
+        loop {
+            let listed = self.look()?;
+            self.none_listed(&listed, &files)?;
+            if files
+                .iter()
+                .all(|file| self.own[*file].load(Ordering::Acquire))
+            {
+                return Ok(());
+            }
+            self.begin_move();
+            let given_up = lock(&self.moves).given_up;
+            let policy = self.policy();
+            let owned = {
+                let placed = self.files.placed();
+                // Let go meanwhile: asked again, of where they are now.
+                self.listers().is_some().then(|| {
+                    files
+                        .iter()
+                        .filter(|file| !policy.links(**file))
+                        .try_for_each(|file| self.own_file(&placed, *file, given_up).map(drop))
+                })
+            };
+            self.end_move();
+            if let Some(owned) = owned {
+                return owned;
+            }
+        }
     }
 
-    // Every file is looked at again before it is next written.
+    // The refusal of a write to `files`, when another torrent lists one the
+    // torrent may write otherwise.
+    fn none_listed(&self, listed: &Listed, files: &[usize]) -> io::Result<()> {
+        let policy = self.policy();
+        let other = files
+            .iter()
+            .filter(|file| !policy.links(**file))
+            .find_map(|file| listed.by.get(file).copied());
+        match other {
+            Some(other) => Err(io::Error::other(
+                self.faulted(LinkedFault::ListedByAnother { other }),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    // Every file is looked at again before it is next written, and who else
+    // lists it asked again.
     fn own_none(&self) {
+        self.listers_anew();
         for own in &self.own {
             own.store(false, Ordering::Release);
         }
@@ -1405,6 +1660,21 @@ impl TorrentStore {
         }
         // Taken before the files, as a change of them takes the two.
         let aside = self.aside();
+        let listed = self.listers();
+        let refused = match &listed {
+            Some(Ok(listed)) => self
+                .piece_listed(listed, parked.piece, &aside)
+                .map(|other| {
+                    io::Error::other(self.faulted(LinkedFault::ListedByAnother { other }))
+                }),
+            Some(Err(unknown)) => Some((*unknown).into()),
+            None => None,
+        };
+        if let Some(refused) = refused {
+            drop(aside);
+            (parked.done)(Err(refused.into()));
+            return Handed::Taken;
+        }
         let mut moves = lock(&self.moves);
         // A torrent gone writes nothing, and keeps nothing to queue.
         if self.writes.retired() {
@@ -1414,7 +1684,8 @@ impl TorrentStore {
             moves.parked.push_back(parked);
             return Handed::Taken;
         }
-        if self.not_own(&parked, &aside, |_| false).is_some() {
+        // Read again: a move may have ended since, its files elsewhere.
+        if self.listers().is_none() || self.not_own(&parked, &aside, |_| false).is_some() {
             moves.holds += 1;
             moves.parked.push_back(parked);
             return Handed::Held;
@@ -1477,6 +1748,8 @@ impl TorrentStore {
             };
             return self.queue_block(placed, paying, arrived, aside);
         }
+        // The torrents made in place of these files hear of each write.
+        let mut over = Vec::new();
         self.writes.queue_paying(paying, move |batch| {
             let mut kept: Option<Arc<Vec<bool>>> = None;
             for span in self.layout.spans(piece) {
@@ -1492,6 +1765,7 @@ impl TorrentStore {
                 let at = span.at as usize;
                 let len = span.range.len() as usize;
                 placed.count_write(span.file, span.range.start, len);
+                over.extend(self.writing_over(span.file, span.range.start..span.range.end));
                 batch.write(
                     span.file,
                     span.range.start,
@@ -1510,6 +1784,7 @@ impl TorrentStore {
             let tee = Arc::clone(&self.tee);
             let writes = self.writes.clone();
             batch.then(done, move |done| {
+                drop(over);
                 if let Some(aside) = kept
                     && let Err(error) = lock(&side).keep(piece, &held, &aside)
                 {
@@ -1560,8 +1835,11 @@ impl TorrentStore {
         } = arrived;
         let set_aside = aside.get(block.file).copied().unwrap_or(false);
         let aside = Arc::clone(aside);
+        let mut over = Vec::new();
         self.writes.queue_paying(paying, move |batch| {
             if !set_aside {
+                over =
+                    self.writing_over(block.file, block.offset..block.offset + held.len() as u64);
                 placed.count_write(block.file, block.offset, held.len());
                 batch.write(block.file, block.offset, held.clone(), || {
                     placed.place(block.file).unwrap_or_else(|_| Place {
@@ -1572,6 +1850,7 @@ impl TorrentStore {
             }
             let side = Arc::clone(&self.side);
             batch.then(done, move |done| {
+                drop(over);
                 if set_aside {
                     let kept = lock(&side).keep_block(piece, block.at, &held, &aside);
                     return done(kept.map_err(anyhow::Error::from));
@@ -1741,6 +2020,15 @@ impl Pieces for TorrentStore {
             self.unvouch();
             return Err(self.faulted(LinkedFault::Changed { piece }).into());
         }
+        // It would be fetched and written: with bytes of a file another
+        // torrent lists it stops the torrent here, the same way. Pieces are
+        // hashed where the question may wait.
+        if let Ok(listed) = self.look()
+            && let Some(other) = self.piece_listed(&listed, piece, &self.aside())
+        {
+            self.unvouch();
+            return Err(self.faulted(LinkedFault::ListedByAnother { other }).into());
+        }
         self.side().drop_piece(piece)?;
         let mut have = self.have();
         if let Some(mut bit) = have.unchecked.get_mut(piece as usize) {
@@ -1863,7 +2151,9 @@ impl Pieces for TorrentStore {
             self.own_files(vec![file])?;
         }
         let place = self.files.placed().place(file)?;
+        let over = self.writing_over(file, 0..length);
         let grown = self.writes.grow(place, length);
+        drop(over);
         if grown.is_ok() {
             // Made its length: its time is taken again.
             self.have().wrote([file]);

@@ -26,7 +26,8 @@ impl Reader {
 
     async fn taken(addr: SocketAddr, hash: [u8; 20]) -> Option<Self> {
         let mut stream = TcpStream::connect(addr).await.ok()?;
-        let mut hello = b"\x13BitTorrent protocol\0\0\0\0\0\0\0\0".to_vec();
+        // It speaks the Fast Extension: a block it is refused is said to be.
+        let mut hello = b"\x13BitTorrent protocol\0\0\0\0\0\0\0\x04".to_vec();
         hello.extend_from_slice(&hash);
         hello.extend_from_slice(b"-XX0001-readingpeer0");
         // After the handshake, that it is interested.
@@ -39,7 +40,8 @@ impl Reader {
         Some(reader)
     }
 
-    // The piece as it was sent, or None when the torrent hung up instead.
+    // The piece as it was sent, or None when the torrent refused it or hung
+    // up instead.
     pub(super) async fn piece(&mut self, piece: u32, len: usize) -> Option<Vec<u8>> {
         let mut ask = vec![0, 0, 0, 13, 6];
         for part in [piece, 0, len as u32] {
@@ -48,8 +50,10 @@ impl Reader {
         self.0.write_all(&ask).await.ok()?;
         loop {
             let message = self.message().await?;
-            if message.first() == Some(&7) {
-                return Some(message[9..].to_vec());
+            match message.first() {
+                Some(&7) => return Some(message[9..].to_vec()),
+                Some(&16) => return None,
+                _ => {}
             }
         }
     }

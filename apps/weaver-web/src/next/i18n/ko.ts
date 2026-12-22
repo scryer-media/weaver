@@ -2744,6 +2744,9 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.stated.FETCH_DISCOVERY": "트래커, DHT, LSD에 피어 요청 중",
   "next.torrents.stated.FETCH_WAITING": "트래커에서 피어 없음",
   "next.torrents.stated.LINKED_FILES": "중지됨: 다른 토렌트와 파일 공유",
+  "next.torrents.stated.LISTED_FILES": "중지됨: 다른 토렌트에 같은 파일이 있음",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "대기 중: 다른 토렌트에 파일이 있는지 확인 중",
   "next.torrents.routesEmpty": "경로가 없습니다.",
   "next.seeding.ratioGoal": "비율 목표",
   "next.seeding.seedTimeGoal": "시딩 시간 목표",

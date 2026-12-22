@@ -60,7 +60,7 @@ pub fn tracker_entry(
     }))
 }
 
-fn opt_u64(row: &SqlRow, column: &str) -> Result<Option<u64>, StateError> {
+pub(super) fn opt_u64(row: &SqlRow, column: &str) -> Result<Option<u64>, StateError> {
     row.opt_i64(column)?
         .map(|value| u64::try_from(value).map_err(|_| corrupt(column, value)))
         .transpose()

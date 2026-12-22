@@ -35,7 +35,7 @@ use crate::settings::model::{TrackerCertificate, TrackerRule};
 use crate::torrents::files::Files;
 use crate::torrents::intake::{Holds, Intake, Room};
 use crate::torrents::layout::PieceLayout;
-use crate::torrents::model::WritePolicy;
+use crate::torrents::model::{CrossSeed, LinkKind, WritePolicy};
 use crate::torrents::naming::TorrentNames;
 use crate::torrents::queries::RestoredTorrent;
 use crate::torrents::saved_peers::PeersSaved;
@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_torrent_store::torrents::listed::{ListersUnknown, listed_by_others};
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
@@ -361,6 +362,7 @@ impl TorrentService {
             stamps: boot_stamps,
             renamed,
             policy,
+            in_place,
         } = made;
         // One policy for both of a restore's database reads, the pieces it
         // kept and the tee's checkpoint: one the database fails to give
@@ -426,12 +428,36 @@ impl TorrentService {
             }
             None => None,
         };
-        let store = TorrentStore::new(layout, files, kept.as_ref(), tee, writes)
+        let db = self.inner.db.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let asked = Arc::clone(&self.inner.holds.seams.listers_asked);
+        let store = match TorrentStore::new(layout, files, kept.as_ref(), tee, writes)
             .under(policy)
+            .among(
+                job_id,
+                &self.inner.neighbours,
+                in_place,
+                Box::new(move |dir, files| {
+                    #[cfg(any(test, feature = "test-support"))]
+                    asked.fetch_add(1, Ordering::AcqRel);
+                    listed_by_others(&db, job_id, dir, files)
+                }),
+            )
             .with_side(side, &ignored)
-            .map_err(|error| {
-                Unmade::Fails(format!("could not open the torrent's side store: {error}"))
-            })?;
+        {
+            Ok(store) => store,
+            // Not known yet who else lists the files a copy out of the side
+            // store goes to: the restore waits for that.
+            Err(error) if ListersUnknown::is_io(&error) => match hold(error.to_string()) {
+                Ok(wait) => return Err(Unmade::Waits(wait)),
+                Err(error) => return Err(Unmade::Fails(error)),
+            },
+            Err(error) => {
+                return Err(Unmade::Fails(format!(
+                    "could not open the torrent's side store: {error}"
+                )));
+            }
+        };
         store.set_stamps(stamps);
         if let Some(reason) = store.side_reset() {
             tracing::warn!(
@@ -591,6 +617,7 @@ impl TorrentService {
             stamps: None,
             renamed: Arc::clone(renamed),
             policy: WritePolicy::of(record.cross_seed.as_ref()),
+            in_place: placed_in_place(record.cross_seed.as_ref()).is_some(),
         })
     }
 
@@ -1417,6 +1444,13 @@ impl TorrentService {
             operator_web_seeds,
         ) = {
             let mut live = self.inner.live.lock().await;
+            // The torrent this one was made in place of asks again who has
+            // its files, and so tells this one what it writes to them.
+            if let Some(source) = in_place_of(live.get(&job_id)?)
+                && let Some(store) = live.get(&source).and_then(|source| source.store.as_ref())
+            {
+                store.listers_anew();
+            }
             let torrent = live.get_mut(&job_id)?;
             // One whose files are missing joins no session: it would claim
             // pieces it cannot read and write where its files are not.
@@ -1635,6 +1669,7 @@ impl TorrentService {
         let (have, seed_mode, store) = have;
         apply_initial_have(&mut options, have);
         options.seed_mode = seed_mode;
+        options.rewritten = store.rewritten();
         // The pieces that passed their check in seed mode before are passed
         // again (libtorrent restores `verified_pieces` on a seed-mode add).
         // Lost, they are checked again as a peer asks for them.
@@ -3202,6 +3237,18 @@ struct Making {
     renamed: Arc<crate::torrents::model::Renamed>,
     // Whether its files may be written.
     policy: WritePolicy,
+    // Made in place of another torrent's files, which that one may write.
+    in_place: bool,
+}
+
+// The record of a torrent made in place of another one's files.
+fn placed_in_place(placed: Option<&CrossSeed>) -> Option<&CrossSeed> {
+    placed.filter(|placed| placed.link == Some(LinkKind::InPlace))
+}
+
+// The torrent whose files `torrent` was made in place of.
+fn in_place_of(torrent: &Live) -> Option<JobId> {
+    placed_in_place(torrent.record.cross_seed.as_ref())?.source
 }
 
 // What a torrent's metainfo says of it, for `give` to set on it at once.
