@@ -365,12 +365,38 @@ impl Failed for weaver_utp::Error {
             weaver_utp::Error::StResetReceived => Failure::Refused,
             weaver_utp::Error::ConnectTimedOut | weaver_utp::Error::TimedOut => Failure::TimedOut,
             // The SYN found no route out.
-            weaver_utp::Error::ErrorSendingSyn(error) | weaver_utp::Error::Send(error)
-                if is_unreachable(error) =>
-            {
-                Failure::Unreachable
+            weaver_utp::Error::ErrorSendingSyn(error) | weaver_utp::Error::Send(error) => {
+                if is_unreachable(error) {
+                    Failure::Unreachable
+                } else {
+                    Failure::Other
+                }
             }
-            _ => Failure::Other,
+            weaver_utp::Error::ConnectionIdsExhausted
+            | weaver_utp::Error::TaskCancelled
+            | weaver_utp::Error::Recv(_)
+            | weaver_utp::Error::RemoteInactiveForTooLong
+            | weaver_utp::Error::BugTooSmallBuffer { .. }
+            | weaver_utp::Error::BugInBufferComputations { .. }
+            | weaver_utp::Error::BugTruncateFront { .. }
+            | weaver_utp::Error::BugAssemblerMissingSlot(_)
+            | weaver_utp::Error::BugCantEnqueue
+            | weaver_utp::Error::BugRecvInClosed
+            | weaver_utp::Error::BugUnexpectedPacketInSynReceived
+            | weaver_utp::Error::BugUnreachable
+            | weaver_utp::Error::BugInvalidMessageExpectedStDataOrFin
+            | weaver_utp::Error::BugOffsetBeyondBufferBounds
+            | weaver_utp::Error::BugRequestedLengthExceedsBufferBounds
+            | weaver_utp::Error::ZeroPayloadStData
+            | weaver_utp::Error::SerializeTooSmallBuffer
+            | weaver_utp::Error::ValidateLinkMtuExceedsU16
+            | weaver_utp::Error::ValidateMtuTooLow { .. }
+            | weaver_utp::Error::MaxRetransmissionsReached
+            | weaver_utp::Error::MaxSynAckRetransmissionsReached
+            | weaver_utp::Error::FinUnacknowledged
+            | weaver_utp::Error::ConnectRefused
+            | weaver_utp::Error::DispatcherDead
+            | weaver_utp::Error::Register(_) => Failure::Other,
         }
     }
 }
