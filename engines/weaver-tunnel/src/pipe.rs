@@ -126,6 +126,9 @@ pub enum Purpose {
     Outbound,
     // A torrent session's peers over TCP.
     Torrent,
+    // The built-in I2P router's transport links to other routers over TCP:
+    // each carries many tunnels' traffic, so none is a torrent peer's.
+    I2pRouterLink,
     // A torrent session's trackers and metainfo downloads over HTTP.
     TorrentHttp,
     // A torrent session's web seed transfers over HTTP: long-lived, as a
