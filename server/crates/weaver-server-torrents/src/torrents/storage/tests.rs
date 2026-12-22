@@ -319,8 +319,8 @@ fn a_kept_store_gives_the_session_the_pieces_it_has() {
 }
 
 // A torrent whose files are another's too, as a hard link places them: no
-// write reaches them, a piece that fails its check is not let go of to be
-// fetched, and pieces its files lost are checked before anything starts.
+// write reaches them, a piece that fails its check is an error and not one
+// to fetch, and after one failed or lost the next start checks them all.
 #[test]
 fn files_linked_from_another_torrent_are_never_written() {
     use crate::torrents::model::WritePolicy;
@@ -389,14 +389,20 @@ fn files_linked_from_another_torrent_are_never_written() {
         fault(store.failed(2).unwrap_err()),
         LinkedFault::Changed { piece: 2 }
     );
-    assert!(store.has(2));
     assert_eq!(
         store.linked_fault(),
         Some(LinkedFault::Changed { piece: 2 })
     );
+    assert!(store.has(2));
+    let after = store.kept();
     // A check of every piece says anew.
     store.checking().unwrap();
     assert_eq!(store.linked_fault(), None);
+    store.forget_now();
+    // Nor does the next start take the rest as they were.
+    let store = linked(Some(&after));
+    assert_eq!(store.drop_unbacked(), Some(0));
+    assert!(store.initial_have(false).is_none());
     store.forget_now();
 
     assert_eq!(

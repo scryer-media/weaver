@@ -48,19 +48,10 @@ fn unwritten() -> io::Error {
     io::Error::other("the copy out of the side store was not written to the torrent's files")
 }
 
+pub use weaver_server_torrent_store::torrents::model::LinkedFault;
 use weaver_server_torrent_store::torrents::model::WritePolicy;
 use weaver_server_torrent_store::torrents::pieces::Have;
 pub use weaver_server_torrent_store::torrents::pieces::{Kept, has_files};
-
-// Why a torrent whose files are another torrent's too stops: they are never
-// written, so nothing the files lack can be fetched into them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum LinkedFault {
-    #[error("the files are linked from another torrent, and nothing is written to them")]
-    Write,
-    #[error("a linked file no longer matches the torrent: piece {piece} failed its check")]
-    Changed { piece: u32 },
-}
 
 // A move of a torrent's placed files is under way until this is dropped
 // (`TorrentStore::mid_move`).
@@ -1428,10 +1419,11 @@ impl Pieces for TorrentStore {
     }
 
     // A piece the side store keeps is dropped from it with the piece. One
-    // of files it may not write cannot be fetched again: it is not let go
-    // of, and the error stops the torrent.
+    // of files it may not write cannot be fetched again: the error stops the
+    // torrent, and the next start checks every piece again.
     fn failed(&self, piece: u32) -> anyhow::Result<bool> {
         if self.linked() {
+            self.unvouch();
             return Err(self.faulted(LinkedFault::Changed { piece }).into());
         }
         self.side().drop_piece(piece)?;

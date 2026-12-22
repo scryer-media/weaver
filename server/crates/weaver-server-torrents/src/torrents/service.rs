@@ -674,6 +674,9 @@ impl Signal {
                 locked(&self.refused).entry(job_id).or_insert(error);
                 self.mark(job_id);
             }
+            // It stays, stopped, and its next start checks every piece:
+            // saved now.
+            IntakeHeard::Linked(_) => self.due(job_id),
             IntakeHeard::FileWhole => {
                 *locked(&self.whole).entry(job_id).or_default() += 1;
                 self.mark(job_id);

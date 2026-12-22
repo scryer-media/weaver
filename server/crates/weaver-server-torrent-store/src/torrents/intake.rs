@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use weaver_graph::holds::{HoldsAccountant, HoldsNamespace};
 
+use crate::torrents::model::LinkedFault;
 use crate::torrents::storage::Pieces;
 use crate::torrents::writes::{Done, Paid, VolumeRoom};
 use tokio::sync::Notify;
@@ -384,6 +385,9 @@ pub enum Heard {
     // The store could not take a piece, and why: the torrent's failure. A
     // write that found no room is not one.
     Refused(String),
+    // The store stopped for files it may not write: the torrent stops in
+    // its session and stays, its data another torrent's too.
+    Linked(LinkedFault),
     // A piece's write found the disk full, and what it wanted: the
     // torrent waits in upload mode for a reading that shows room made.
     NoRoom(Wants),
@@ -416,8 +420,17 @@ impl Intake {
         &self.room
     }
 
+    // What an error of the store's comes to: the torrent's failure, unless
+    // it is for files it may not write, which stop the torrent and leave it.
+    fn refused(&self, error: &anyhow::Error) {
+        (self.hear)(match LinkedFault::of(error) {
+            Some(fault) => Heard::Linked(fault),
+            None => Heard::Refused(format!("{error:#}")),
+        });
+    }
+
     // What the store said of a piece it was told of: a change is heard, and
-    // one it could not make fails the torrent.
+    // one it could not make is its refusal.
     fn heard(&self, changed: anyhow::Result<bool>) -> anyhow::Result<bool> {
         match changed {
             Ok(changed) => {
@@ -427,7 +440,7 @@ impl Intake {
                 Ok(changed)
             }
             Err(error) => {
-                (self.hear)(Heard::Refused(format!("{error:#}")));
+                self.refused(&error);
                 Err(error)
             }
         }
@@ -486,7 +499,7 @@ impl Intake {
                 needs: None,
             }));
         } else {
-            (self.hear)(Heard::Refused(format!("{error:#}")));
+            self.refused(&error);
         }
         Err(error)
     }
@@ -747,6 +760,22 @@ mod tests {
         });
         assert_eq!(said[..3], [Heard::Changed, no_room, Heard::Changed]);
         assert!(matches!(&said[3..], [Heard::Refused(why)] if why.contains("broken")));
+    }
+
+    // A refusal for files the torrent may not write is heard as that, said
+    // plainly or through an i/o error, and is not the torrent's failure.
+    #[test]
+    fn a_refusal_for_linked_files_is_not_a_failure() {
+        let (said, hear) = heard();
+        let disk = Arc::new(Disk::default());
+        let intake = Intake::new(disk, room(CapacityReader::unknown()), hear);
+        let changed = LinkedFault::Changed { piece: 2 };
+        intake.refused(&changed.into());
+        intake.refused(&anyhow::Error::from(io::Error::other(LinkedFault::Write)).context("a"));
+        assert_eq!(
+            *said.lock().unwrap(),
+            [Heard::Linked(changed), Heard::Linked(LinkedFault::Write)]
+        );
     }
 
     // A piece that failed its hash goes to the store, and its pieces

@@ -449,6 +449,32 @@ impl WritePolicy {
     }
 }
 
+/// Why a torrent whose files are another torrent's too stops: they are never
+/// written, so nothing the files lack can be fetched into them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LinkedFault {
+    #[error("the files are linked from another torrent, and nothing is written to them")]
+    Write,
+    #[error("a linked file no longer matches the torrent: piece {piece} failed its check")]
+    Changed { piece: u32 },
+}
+
+impl LinkedFault {
+    /// The fault `error` carries, itself or as what an i/o error was made
+    /// from.
+    pub fn of(error: &anyhow::Error) -> Option<Self> {
+        error.chain().find_map(|cause| {
+            let made_from = cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref);
+            cause
+                .downcast_ref::<Self>()
+                .or_else(|| made_from?.downcast_ref())
+                .copied()
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TorrentRecord {
     pub job_id: JobId,
