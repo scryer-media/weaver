@@ -19,7 +19,6 @@
 // given up (a pause, a removal, a move), in which case `Done` is dropped.
 
 use std::collections::{HashMap, VecDeque};
-use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
@@ -34,6 +33,7 @@ use weaver_server_disk::operations::disk::volume::{Reservation, Volume};
 use weaver_server_disk::operations::disk::writer::{
     Barrier, Create, DiskOwner, Failure, OpenSteps, Opened, Owner, Submitter, VolumeWriters,
 };
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
 
 // What a piece handed to be written came to, told once on whatever thread
 // it ended on. Dropped untold when the writes were given up.
@@ -797,8 +797,12 @@ impl<L: FnOnce(Done)> Drop for Landing<L> {
 // system will not take fails the torrent: it is no refusal of one file. One
 // that leads outside its save folder through a link is refused, and fails
 // the torrent with why.
-fn open_piece_file(path: &Path, _length: Option<u64>, within: Option<&Path>) -> io::Result<Opened> {
-    let file = open_for_write(path, within).map_err(|error| {
+fn open_piece_file(
+    at: &Location,
+    _length: Option<u64>,
+    within: Option<&Path>,
+) -> io::Result<Opened> {
+    let file = open_for_write(at, within).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidFilename {
             io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
         } else {
@@ -814,8 +818,11 @@ fn open_piece_file(path: &Path, _length: Option<u64>, within: Option<&Path>) -> 
 
 // Opened inside `within`, when given, through the canonical owner of opens
 // beneath a folder; by path when not, for files no torrent names.
-fn open_for_write(path: &Path, within: Option<&Path>) -> io::Result<File> {
+fn open_for_write(at: &Location, within: Option<&Path>) -> io::Result<DiskFile> {
     if let Some(within) = within {
+        let path = at
+            .local_path()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
         let name = path.strip_prefix(within).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -826,24 +833,17 @@ fn open_for_write(path: &Path, within: Option<&Path>) -> io::Result<File> {
                 ),
             )
         })?;
-        return beneath::open(within, name, Access::Write);
+        return beneath::open_file(within, name, Access::Write);
     }
-    let open = || {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-    };
-    match open() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+    let disk = Disk::local();
+    match disk.open_blocking(at, OpenMode::ReadWrite) {
+        Err(error) if error.cause() == Cause::NotFound => {
+            if let Some(parent) = at.parent() {
+                disk.create_dir_all_blocking(&parent)?;
             }
-            open()
+            Ok(disk.open_blocking(at, OpenMode::ReadWrite)?)
         }
-        opened => opened,
+        opened => Ok(opened?),
     }
 }
 
@@ -851,8 +851,8 @@ fn open_for_write(path: &Path, within: Option<&Path>) -> io::Result<File> {
 // are all had is there whole, an empty one among them. A longer one stays
 // as it is.
 fn grow_file(place: &Place, length: u64) -> io::Result<()> {
-    let file = open_for_write(&place.path, Some(&place.within))?;
-    if file.metadata()?.len() < length {
+    let file = open_for_write(&Location::local(&place.path), Some(&place.within))?;
+    if file.len()? < length {
         file.set_len(length)?;
     }
     Ok(())

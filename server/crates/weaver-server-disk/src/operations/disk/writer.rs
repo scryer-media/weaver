@@ -28,7 +28,6 @@
 // behind (`write_out_due`): flow, not durability.
 
 use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
-use std::fs::File;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -39,6 +38,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 use crate::clock::{Clock, SystemClock};
+use crate::store::{Disk, DiskFile, Location};
 
 use super::volume::{LoopSite, LoopWait, OWNERS, Reservation, Volume, WriterCounts};
 use super::volume_rate::RateSignal;
@@ -49,14 +49,14 @@ pub use credit::{Credit, Paying, Stand};
 // How a file that is not open is opened, made when it is not there, at the
 // length it is declared to reach when one is given, and under the folder it
 // must not leave when one is given (`Create::within`).
-pub(crate) type OpenFn = fn(&Path, Option<u64>, Option<&Path>) -> io::Result<Opened>;
+pub(crate) type OpenFn = fn(&Location, Option<u64>, Option<&Path>) -> io::Result<Opened>;
 
 // A file an `OpenFn` opened, and the length it left the file at when the
 // opener knows it without another call to the file system; `None` when it
 // does not. The writer keeps that length as it writes, and a close at the
 // length the file already has sets nothing.
 pub struct Opened {
-    pub file: File,
+    pub file: DiskFile,
     pub length: Option<u64>,
     pub steps: OpenSteps,
 }
@@ -2037,7 +2037,7 @@ impl Op {
 }
 
 struct Open {
-    file: File,
+    file: DiskFile,
     // Where it was opened, to name a failure.
     path: PathBuf,
     // Where the last write to it ended; `None` before its first.
@@ -2140,7 +2140,11 @@ impl Held {
             // Timed, failed or not: an open on some systems stands behind
             // what the file system is writing out.
             let began = now();
-            let opened = (create.open)(&create.path, create.length, create.within.as_deref());
+            let opened = (create.open)(
+                &Location::local(&create.path),
+                create.length,
+                create.within.as_deref(),
+            );
             let took = nanos_since(began);
             counts.opened(took);
             break_span();
@@ -2197,7 +2201,7 @@ impl Held {
 // writing out of the file.
 fn set_length(open: &mut Open, length: u64, counts: &WriterCounts) -> io::Result<()> {
     let began = now();
-    let set = open.file.set_len(length);
+    let set = open.file.set_len(length).map_err(io::Error::from);
     counts.length_set(nanos_since(began));
     break_span();
     open.length = set.is_ok().then_some(length);
@@ -2239,28 +2243,11 @@ fn write_out_due(volume: &Volume, open: &mut Open, wrote: u64) {
 
 // Start the write-out of every page of `file` written and not yet sent,
 // after waiting for the write-out already under way for it: one
-// `sync_file_range` over the whole file with `WAIT_BEFORE | WRITE`. It
-// waits for no write-out it starts, and no metadata is written: it is no
-// sync, and no byte is on disk because it returned.
-#[cfg(target_os = "linux")]
-pub(super) fn start_write_out(_: &Path, file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: the descriptor is open for as long as `file` is borrowed; an
-    // offset and length of zero name the whole file.
-    let started = unsafe {
-        libc::sync_file_range(
-            file.as_raw_fd(),
-            0,
-            0,
-            libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE,
-        )
-    };
-    if started == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+// call over the whole file. It waits for no write-out it starts, and no
+// metadata is written: it is no sync, and no byte is on disk because it
+// returned.
+pub(super) fn start_write_out(_: &Path, file: &DiskFile) -> io::Result<()> {
+    Ok(file.start_write_out()?)
 }
 
 // What a batch has come to so far.
@@ -3015,7 +3002,10 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
                     // that since (`break_span`) restarts it here.
                     let broken = SPAN_BROKEN.replace(false);
                     let started = since.filter(|_| was_open && !broken).unwrap_or_else(now);
-                    let wrote = write_all_at(&open.file, offset, &bytes);
+                    let wrote = open
+                        .file
+                        .write_all_at(offset, &bytes)
+                        .map_err(io::Error::from);
                     let returned = now();
                     if wrote.is_err() {
                         failed_at.clone_from(&open.path);
@@ -3066,7 +3056,7 @@ fn perform(state: &LaneState, key: &Key, op: Op, forced: Option<io::Error>, ran:
         }
         Op::Truncate { file, create } => {
             failed_at.clone_from(&create.path);
-            if !held.open.contains_key(&file) && !create.path.try_exists().unwrap_or(true) {
+            if !held.open.contains_key(&file) && !exists(&create.path) {
                 Ok(())
             } else {
                 let counts = &state.volume.writer;
@@ -3167,53 +3157,19 @@ fn tell(failures: Vec<(Owner, Failure)>) {
     }
 }
 
-#[cfg(test)]
-fn read_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let mut bytes = vec![0; len];
-    let mut filled = 0;
-    while filled < len {
-        #[cfg(unix)]
-        let read = std::os::unix::fs::FileExt::read_at(
-            &file,
-            &mut bytes[filled..],
-            offset + filled as u64,
-        )?;
-        #[cfg(windows)]
-        let read = std::os::windows::fs::FileExt::seek_read(
-            &file,
-            &mut bytes[filled..],
-            offset + filled as u64,
-        )?;
-        if read == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        filled += read;
-    }
-    Ok(bytes)
+// Whether something is at `path`, or may be.
+fn exists(path: &Path) -> bool {
+    Disk::local()
+        .exists_blocking(&Location::local(path))
+        .unwrap_or(true)
 }
 
-fn write_all_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::FileExt::write_all_at(file, bytes, offset)
-    }
-    #[cfg(windows)]
-    {
-        let mut written = 0;
-        while written < bytes.len() {
-            let wrote = std::os::windows::fs::FileExt::seek_write(
-                file,
-                &bytes[written..],
-                offset + written as u64,
-            )?;
-            if wrote == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            written += wrote;
-        }
-        Ok(())
-    }
+#[cfg(test)]
+fn read_at(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let file = Disk::local().open_blocking(&Location::local(path), crate::store::OpenMode::Read)?;
+    let mut bytes = vec![0; len];
+    file.read_exact_at(offset, &mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(any(test, feature = "test-support"))]

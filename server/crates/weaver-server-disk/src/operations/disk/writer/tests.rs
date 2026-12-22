@@ -5,23 +5,19 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::clock::ManualClock;
+use crate::store::OpenMode;
 
 // Opens the file with nothing said of its length: every close sets it.
-fn open(path: &Path, _length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open(at: &Location, _length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
     Ok(Opened {
-        file: open_file(path)?,
+        file: open_file(at)?,
         length: None,
         steps: OpenSteps::default(),
     })
 }
 
-fn open_file(path: &Path) -> io::Result<File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
+fn open_file(at: &Location) -> io::Result<DiskFile> {
+    Ok(Disk::local().open_blocking(at, OpenMode::ReadWrite)?)
 }
 
 fn create(path: &Path) -> Option<Create> {
@@ -105,9 +101,9 @@ fn a_written_buffer_is_let_go_on_the_writer() {
 }
 
 // Opens a file a second after the writer's clock, as a slow open would.
-fn open_slowly(path: &Path, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_slowly(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
     step_clock(Duration::from_secs(1));
-    open(path, length, None)
+    open(at, length, None)
 }
 
 // A volume's write time is the time inside its write calls: an open between
@@ -1755,7 +1751,7 @@ fn an_operation_its_caller_makes_itself_is_no_failure_on_a_volume_with_no_thread
 // A refusal still to be heard is not a failure of the key.
 #[test]
 fn a_refused_name_is_not_a_failed_barrier() {
-    fn refuse(_: &Path, _: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+    fn refuse(_: &Location, _: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
         Err(io::ErrorKind::InvalidFilename.into())
     }
     let dir = tempfile::tempdir().unwrap();
@@ -2254,8 +2250,8 @@ fn a_write_given_up_at_the_stops_end_leaves_nothing_counted() {
 
 // Opens a new file sized to its declared length, as a file system that makes
 // holes is given it, and says so.
-fn open_sized(path: &Path, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
-    let file = open_file(path)?;
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+    let file = open_file(at)?;
     let length = length.unwrap_or(0);
     file.set_len(length)?;
     Ok(Opened {
@@ -2266,9 +2262,9 @@ fn open_sized(path: &Path, length: Option<u64>, _: Option<&Path>) -> io::Result<
 }
 
 // Opens a new file that grows as it is written, and says it is empty.
-fn open_grown(path: &Path, _length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_grown(at: &Location, _length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
     Ok(Opened {
-        file: open_file(path)?,
+        file: open_file(at)?,
         length: Some(0),
         steps: OpenSteps::default(),
     })
@@ -2357,9 +2353,9 @@ fn a_file_grown_by_its_writes_is_set_at_close_only_when_short() {
     assert_eq!((skipped, sets), (1, 1));
 }
 
-fn graphs_opener(path: &Path, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn graphs_opener(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
     use crate::pipeline::graph::sparse::{PlatformMarker, create_sized_known};
-    create_sized_known(path, &PlatformMarker, length)
+    create_sized_known(at, &PlatformMarker, length)
 }
 
 // Two files declared at eight bytes: one written whole and closed at eight,
@@ -2840,7 +2836,7 @@ fn share(label: &str, answer: fn() -> io::Result<()>) -> (Arc<Volume>, WriteOuts
     let seen = WriteOuts::default();
     let record = Arc::clone(&seen);
     volume.write_out_for_test(move |path, file| {
-        let length = file.metadata()?.len();
+        let length = file.len()?;
         record.lock().unwrap().push((path.to_path_buf(), length));
         answer()
     });
@@ -3501,4 +3497,67 @@ fn counted_then_buffered_read_across_one_retirement_differ_by_that_write() {
     hold.open();
     writers.settle();
     assert_eq!(volume.unwritten_bytes(), 0);
+}
+
+// Each write is one call to the file its opener gave, and one the disk has no
+// room for fails the file as out of space, with the bytes before it standing.
+#[test]
+fn a_write_the_disk_has_no_room_for_fails_as_out_of_space() {
+    use crate::store::recording::{self, Op, Script};
+
+    static FULL: OnceLock<Disk> = OnceLock::new();
+    fn open_on_full(at: &Location, _: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+        let disk = FULL.get().expect("the test's disk");
+        Ok(Opened {
+            file: disk.open_blocking(at, OpenMode::ReadWrite)?,
+            length: None,
+            steps: OpenSteps::default(),
+        })
+    }
+
+    let (disk, record) = recording::disk(Script {
+        room: Some(7),
+        ..Script::default()
+    });
+    assert!(FULL.set(disk).is_ok());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    let (writers, reports) = writers();
+    let volume = volume("full");
+    let job = writers.test_submitter(&volume, 7);
+    let write = |at: u64, bytes: &'static [u8]| {
+        let create = (at == 0).then(|| Create {
+            path: path.clone(),
+            length: None,
+            open: open_on_full,
+            within: None,
+        });
+        job.write(
+            LoopSite::LeafWrite,
+            1,
+            at,
+            Bytes::from_static(bytes),
+            create,
+        );
+        job.barrier().wait(LoopSite::LeafWrite);
+    };
+    write(0, b"lan");
+    write(3, b"tern");
+    write(7, b"s");
+    let report = reports.recv().unwrap();
+    assert_eq!(report.failures.len(), 1);
+    assert!(crate::operations::is_out_of_space(
+        &report.failures[0].error
+    ));
+    assert_eq!(report.failures[0].path, path);
+    assert_eq!(std::fs::read(&path).unwrap(), b"lantern");
+    assert_eq!(
+        record.ops(),
+        [
+            Op::Open("a".to_owned(), OpenMode::ReadWrite),
+            Op::Write { offset: 0, len: 3 },
+            Op::Write { offset: 3, len: 4 },
+            Op::Write { offset: 7, len: 1 },
+        ]
+    );
 }

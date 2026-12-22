@@ -7,33 +7,30 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::runtime::file_cache;
-
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
-#[cfg(windows)]
-use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-#[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
-};
+use crate::store::Owner;
+use crate::store::{Cause, Disk, DiskError, FileId, LinkTo, Location};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryFingerprint {
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(windows)]
-    volume_serial_number: u32,
-    #[cfg(windows)]
-    file_index: u64,
+    id: FileId,
+}
+
+// The folder `at` lies in; a bare root lies in the current one.
+fn parent_of(at: &Location) -> Location {
+    at.parent().unwrap_or_else(|| Location::local("."))
 }
 
 // Moves a directory or a file and never replaces an existing target. Atomic
-// wherever the mount takes the exclusive rename; see `rename_exclusive_with`
+// wherever the mount takes the exclusive rename; see `rename_down_the_ladder`
 // for the mounts that refuse it.
 pub fn rename_path_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
-    rename_path_exclusive_or(src, dst, Unlinkable::Copied)
+    rename_exclusive_on(
+        Disk::local(),
+        &Location::local(src),
+        &Location::local(dst),
+        Unlinkable::Copied,
+    )
 }
 
 // `rename_path_exclusive` that never copies: a move of names alone, however
@@ -54,7 +51,12 @@ pub fn rename_path_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
 // An entry made at the target between that look and that rename is
 // replaced by a file: no move left there refuses it.
 pub fn rename_path_exclusive_in_place(src: &Path, dst: &Path) -> io::Result<()> {
-    rename_path_exclusive_or(src, dst, Unlinkable::Renamed)
+    rename_exclusive_on(
+        Disk::local(),
+        &Location::local(src),
+        &Location::local(dst),
+        Unlinkable::Renamed,
+    )
 }
 
 // What becomes of a file on a mount with neither an exclusive rename nor
@@ -67,61 +69,24 @@ enum Unlinkable {
     Renamed,
 }
 
-fn rename_path_exclusive_or(src: &Path, dst: &Path, unlinkable: Unlinkable) -> io::Result<()> {
+fn rename_exclusive_on(
+    disk: &Disk,
+    src: &Location,
+    dst: &Location,
+    unlinkable: Unlinkable,
+) -> io::Result<()> {
     if src == dst {
         return Ok(());
     }
-    // `MoveFileExW` below, without `MOVEFILE_COPY_ALLOWED` or
-    // `MOVEFILE_REPLACE_EXISTING`, never copies and never replaces.
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    let _ = unlinkable;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     {
-        rename_exclusive_with_link(src, dst, exclusive_rename_native, unlinkable, |src, dst| {
-            std::fs::hard_link(src, dst)
-        })
+        rename_down_the_ladder(disk, src, dst, unlinkable)
     }
-    #[cfg(windows)]
+    // Elsewhere the exclusive rename is the whole move.
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     {
-        use std::os::windows::ffi::OsStrExt;
-        let path = |path: &Path| -> io::Result<Vec<u16>> {
-            let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-            if wide.contains(&0) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "path contains NUL",
-                ));
-            }
-            wide.push(0);
-            Ok(wide)
-        };
-        let src = path(src)?;
-        let dst = path(dst)?;
-        // No REPLACE_EXISTING or COPY_ALLOWED: the destination stays exclusive.
-        let result = unsafe {
-            windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                src.as_ptr(),
-                dst.as_ptr(),
-                windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if result != 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-    #[cfg(not(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        windows
-    )))]
-    {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "atomic exclusive file moves are unsupported on this platform",
-        ))
+        let _ = unlinkable;
+        Ok(disk.rename_no_replace_blocking(src, dst)?)
     }
 }
 
@@ -160,12 +125,16 @@ pub fn move_copy_name(job: u64, n: u32) -> String {
 // regular file under one of that job's own names, never another job's and
 // never a folder or a link.
 pub fn sweep_move_copies(job: u64, folder: &Path) {
+    let disk = Disk::local();
+    let folder = Location::local(folder);
     for n in 0..MOVE_COPY_TRIES {
         let copy = folder.join(move_copy_name(job, n));
-        if std::fs::symlink_metadata(&copy).is_ok_and(|found| found.file_type().is_file())
-            && let Err(error) = std::fs::remove_file(&copy)
+        if disk
+            .stat_entry_blocking(&copy)
+            .is_ok_and(|found| found.is_file())
+            && let Err(error) = disk.remove_file_blocking(&copy)
         {
-            tracing::warn!(path = %copy.display(), error = %error, "a left copy of a moved file could not be removed");
+            tracing::warn!(path = %copy, error = %error, "a left copy of a moved file could not be removed");
         }
     }
 }
@@ -189,6 +158,8 @@ impl JobMoves {
         dst: &Path,
         rename: impl Fn(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
+        let disk = Disk::local();
+        let there = |path: &Path| disk.stat_entry_blocking(&Location::local(path)).is_ok();
         let folder = dst.parent().unwrap_or_else(|| Path::new("."));
         if self.swept.borrow_mut().insert(folder.to_path_buf()) {
             sweep_move_copies(self.job, folder);
@@ -198,7 +169,7 @@ impl JobMoves {
             moved => return moved,
         }
         // No copy is made for a name that is taken already.
-        if std::fs::symlink_metadata(dst).is_ok() {
+        if there(dst) {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
         let mut made = None;
@@ -216,7 +187,7 @@ impl JobMoves {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                     made = Some(Err(error));
                 }
-                Err(_) if std::fs::symlink_metadata(&copy).is_ok() => {
+                Err(_) if there(&copy) => {
                     made = Some(Err(io::Error::from(io::ErrorKind::AlreadyExists)));
                 }
                 Err(error) => return Err(error),
@@ -226,13 +197,13 @@ impl JobMoves {
         // holds its name): the last answer, never another try.
         let copy = made.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::AlreadyExists)))?;
         if let Err(error) = rename(&copy, dst) {
-            let _ = std::fs::remove_file(&copy);
+            let _ = disk.remove_file_blocking(&Location::local(&copy));
             return Err(error);
         }
         // The file is at `dst`, whole: a source that will not go is only
         // left behind.
-        if let Err(error) = std::fs::remove_file(src)
-            && error.kind() != io::ErrorKind::NotFound
+        if let Err(error) = disk.remove_file_blocking(&Location::local(src))
+            && error.cause() != Cause::NotFound
         {
             tracing::warn!(path = %src.display(), error = %error, "a moved file was copied but could not be removed from where it was");
         }
@@ -240,149 +211,93 @@ impl JobMoves {
     }
 }
 
-// The one call that both moves and refuses an existing target, atomically.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-type ExclusiveRename = fn(&std::ffi::CStr, &std::ffi::CStr) -> io::Result<()>;
-
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn exclusive_rename_native(src: &std::ffi::CStr, dst: &std::ffi::CStr) -> io::Result<()> {
-    // Below the Android release that allows the call it is never made: the
-    // answer "not supported" sends the move down the ladder.
-    #[cfg(target_os = "android")]
-    if !weaver_server_base::runtime::android_api::renameat2_allowed() {
-        return Err(io::Error::from_raw_os_error(libc::ENOSYS));
-    }
-    // The raw syscall rather than the libc wrapper: musl's static libc has
-    // no renameat2 symbol, so the portable release binary cannot link it.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            src.as_ptr(),
-            libc::AT_FDCWD,
-            dst.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(src.as_ptr(), dst.as_ptr(), libc::RENAME_EXCL) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-// A mount that cannot refuse an existing target in the rename itself (NFS,
-// CIFS, 9p, virtiofs, FUSE without the flag) answers the flag with one of
-// these, as systemd's rename_noreplace() reads them (src/basic/fs-util.c).
-// Files fall back to link/unlink, then an exclusively created copy when
+// The exclusive rename, and what is done on a mount that cannot refuse an
+// existing target in the rename itself (`Cause::Unsupported`). Files fall
+// back to link/unlink, then an exclusively created copy when
 // links are unavailable. A check followed by plain rename could overwrite
 // a file created between the two. Directories retain their inode for the
 // working-directory ownership journal; plain rename cannot replace a file
 // or a nonempty directory with a directory.
-#[cfg(all(
-    test,
-    any(target_os = "linux", target_os = "android", target_os = "macos")
-))]
-fn rename_exclusive_with(src: &Path, dst: &Path, exclusive: ExclusiveRename) -> io::Result<()> {
-    rename_exclusive_with_link(src, dst, exclusive, Unlinkable::Copied, |src, dst| {
-        std::fs::hard_link(src, dst)
-    })
-}
-
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn rename_exclusive_with_link(
-    src: &Path,
-    dst: &Path,
-    exclusive: ExclusiveRename,
+fn rename_down_the_ladder(
+    disk: &Disk,
+    src: &Location,
+    dst: &Location,
     unlinkable: Unlinkable,
-    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = |path: &Path| {
-        std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
-    };
     // Whether an answer of the first two rungs passes to the next one. In
     // place, only "the target exists" and "another device" end the move
-    // there: network and FUSE mounts answer these calls with many codes
-    // where a plain rename still works, and the last rung's rename says
-    // what is wrong when nothing works. A move that copies when no name
-    // move goes passes on "not supported" alone, so a refusal never turns
-    // into a copy on the same device.
-    let passes = |error: &io::Error, also: &[i32]| match unlinkable {
-        Unlinkable::Renamed => !matches!(error.raw_os_error(), Some(libc::EEXIST | libc::EXDEV)),
-        Unlinkable::Copied => refused(error, also),
+    // there, and a name that is none at all: network and FUSE mounts answer
+    // these calls with many codes where a plain rename still works, and the
+    // last rung's rename says what is wrong when nothing works. A move that
+    // copies when no name move goes passes on "not supported" alone, so a
+    // refusal never turns into a copy on the same device.
+    let exclusive_passes = |error: &DiskError| match unlinkable {
+        Unlinkable::Renamed => !matches!(
+            error.cause(),
+            Cause::Exists | Cause::CrossDevice | Cause::Other(io::ErrorKind::InvalidInput)
+        ),
+        Unlinkable::Copied => error.cause() == Cause::Unsupported,
     };
-    match exclusive(&path(src)?, &path(dst)?) {
-        Err(error) if passes(&error, &[]) => {}
-        moved => return moved,
+    match disk.rename_no_replace_blocking(src, dst) {
+        Err(error) if exclusive_passes(&error) => {}
+        moved => return Ok(moved?),
     }
     // A directory has no hard links: link(2) answers it EPERM.
-    match link(src, dst) {
+    match disk.hard_link_blocking(src, dst) {
         Ok(()) => {
-            return std::fs::remove_file(src).inspect_err(|_| {
-                let _ = std::fs::remove_file(dst);
-            });
+            return Ok(disk.remove_file_blocking(src).inspect_err(|_| {
+                let _ = disk.remove_file_blocking(dst);
+            })?);
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return finish_or_refuse(src, dst);
-        }
-        // Another device: no move of names goes there, and the caller that
-        // never copies in place is told so.
-        Err(error)
-            if matches!(unlinkable, Unlinkable::Renamed)
-                && error.kind() == io::ErrorKind::CrossesDevices =>
-        {
-            return Err(error);
-        }
-        Err(error) if passes(&error, link_refusals(cfg!(target_os = "android"))) => {}
-        Err(error) => return Err(error),
+        Err(error) => match (error.cause(), unlinkable) {
+            (Cause::Exists, _) => return finish_or_refuse(disk, src, dst),
+            // Another device: no move of names goes there, and the caller
+            // that never copies in place is told so.
+            (Cause::CrossDevice, Unlinkable::Renamed) => return Err(error.into()),
+            (Cause::CrossDevice | Cause::Unsupported, Unlinkable::Copied)
+            | (_, Unlinkable::Renamed) => {}
+            (_, Unlinkable::Copied) => return Err(error.into()),
+        },
     }
-    let source = std::fs::symlink_metadata(src)?;
-    if let Some(settled) = settled_before_copy(src, dst) {
+    let source = disk.stat_entry_blocking(src)?;
+    if let Some(settled) = settled_before_copy(disk, src, dst) {
         return settled;
     }
     // A symbolic link is made again at the target, which never replaces:
     // neither a copy nor a rename that cannot refuse.
-    if source.file_type().is_symlink() {
-        return move_symlink_no_overwrite(src, dst);
+    if source.is_link() {
+        return move_symlink_no_overwrite(disk, src, dst);
     }
     if matches!(unlinkable, Unlinkable::Renamed) {
         // The limit `rename_path_exclusive_in_place` names: the look
         // above, then a rename that cannot refuse.
-        return std::fs::rename(src, dst);
+        return Ok(disk.rename_blocking(src, dst)?);
     }
     if source.is_file() {
-        return copy_file_no_overwrite_then_remove_source(src, dst);
+        return copy_file_no_overwrite_then_remove_source(disk, src, dst);
     }
-    if !source.is_dir() {
+    if !source.is_folder() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unsupported move source",
         ));
     }
-    std::fs::rename(src, dst)
+    Ok(disk.rename_blocking(src, dst)?)
 }
 
 // The target exists. A file whose target is its own inode is a link and
 // unlink cut off between the two: the move finishes by unlinking the
 // source. Any other target is refused.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn finish_or_refuse(src: &Path, dst: &Path) -> io::Result<()> {
-    let source = std::fs::symlink_metadata(src)?;
-    let target = std::fs::symlink_metadata(dst)?;
-    if !source.is_dir()
-        && source.ino() != 0
-        && (source.dev(), source.ino()) == (target.dev(), target.ino())
-    {
-        let src_parent = src.parent().unwrap_or_else(|| Path::new("."));
-        let dst_parent = dst.parent().unwrap_or_else(|| Path::new("."));
-        let from = std::fs::metadata(src_parent)?;
-        let to = std::fs::metadata(dst_parent)?;
-        if (from.dev(), from.ino()) == (to.dev(), to.ino()) {
+fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
+    let source = disk.stat_entry_blocking(src)?;
+    let target = disk.stat_entry_blocking(dst)?;
+    if !source.is_folder() && source.id.is_some_and(|id| id.file != 0) && source.id == target.id {
+        let src_parent = parent_of(src);
+        let from = disk.stat_blocking(&src_parent)?;
+        let to = disk.stat_blocking(&parent_of(dst))?;
+        if from.id == to.id {
             if src.file_name() == dst.file_name() {
                 return Ok(());
             }
@@ -391,13 +306,13 @@ fn finish_or_refuse(src: &Path, dst: &Path) -> io::Result<()> {
             let mut links = 0;
             let mut source_named = false;
             let mut target_named = false;
-            for entry in std::fs::read_dir(src_parent)? {
+            for entry in disk.list_blocking(&src_parent)? {
                 let entry = entry?;
-                let metadata = std::fs::symlink_metadata(entry.path())?;
-                if (metadata.dev(), metadata.ino()) == (source.dev(), source.ino()) {
+                let found = disk.stat_entry_blocking(&entry.at)?;
+                if found.id == source.id {
                     links += 1;
-                    source_named |= Some(entry.file_name().as_os_str()) == src.file_name();
-                    target_named |= Some(entry.file_name().as_os_str()) == dst.file_name();
+                    source_named |= Some(entry.name.as_os_str()) == src.file_name();
+                    target_named |= Some(entry.name.as_os_str()) == dst.file_name();
                 }
             }
             if links == 1 {
@@ -407,36 +322,9 @@ fn finish_or_refuse(src: &Path, dst: &Path) -> io::Result<()> {
                 return Err(io::Error::from_raw_os_error(libc::EEXIST));
             }
         }
-        return std::fs::remove_file(src);
+        return Ok(disk.remove_file_blocking(src)?);
     }
     Err(io::Error::from_raw_os_error(libc::EEXIST))
-}
-
-// What a refused link answers, beyond "not supported": EPERM for a
-// directory or a filesystem without links, EXDEV across devices, and on
-// Android EACCES too, the SELinux policy's answer to an app's link(2).
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn link_refusals(android: bool) -> &'static [i32] {
-    if android {
-        &[libc::EPERM, libc::EXDEV, libc::EACCES]
-    } else {
-        &[libc::EPERM, libc::EXDEV]
-    }
-}
-
-// The call is not supported here, as opposed to failed.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn refused(error: &io::Error, also: &[i32]) -> bool {
-    const UNSUPPORTED: [i32; 5] = [
-        libc::EINVAL,
-        libc::ENOSYS,
-        libc::ENOTTY,
-        libc::EOPNOTSUPP,
-        libc::ENOTSUP,
-    ];
-    error
-        .raw_os_error()
-        .is_some_and(|code| UNSUPPORTED.contains(&code) || also.contains(&code))
 }
 
 pub fn paths_equivalent_for_placement(left: &Path, right: &Path) -> bool {
@@ -460,16 +348,28 @@ pub enum Placement {
 // mount cannot move it by name. A caller that must not spend a copy's time
 // where it stands uses `place_no_overwrite` and copies elsewhere.
 pub fn rename_no_overwrite(src: &Path, dst: &Path) -> io::Result<()> {
-    match place_no_overwrite(src, dst)? {
+    rename_no_overwrite_on(Disk::local(), src, dst)
+}
+
+fn rename_no_overwrite_on(disk: &Disk, src: &Path, dst: &Path) -> io::Result<()> {
+    match place_on(disk, src, dst, link_on)? {
         Placement::Placed => Ok(()),
-        Placement::Copy(_) => copy_file_no_overwrite_then_remove_source(src, dst),
+        Placement::Copy(_) => copy_file_no_overwrite_then_remove_source(
+            disk,
+            &Location::local(src),
+            &Location::local(dst),
+        ),
     }
+}
+
+fn link_on(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
+    Ok(disk.hard_link_blocking(src, dst)?)
 }
 
 // `rename_no_overwrite` up to the copy: only metadata changes, a link and
 // an unlink, a rename of the same entry or a symlink made again.
 pub fn place_no_overwrite(src: &Path, dst: &Path) -> io::Result<Placement> {
-    place_no_overwrite_with_link(src, dst, |src, dst| std::fs::hard_link(src, dst))
+    place_on(Disk::local(), src, dst, link_on)
 }
 
 pub fn place_no_overwrite_with_link(
@@ -477,55 +377,65 @@ pub fn place_no_overwrite_with_link(
     dst: &Path,
     link: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<Placement> {
+    place_on(Disk::local(), src, dst, |_, _, _| link(src, dst))
+}
+
+fn place_on(
+    disk: &Disk,
+    src: &Path,
+    dst: &Path,
+    link: impl FnOnce(&Disk, &Location, &Location) -> io::Result<()>,
+) -> io::Result<Placement> {
+    let taken = || {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("destination already exists: {}", dst.display()),
+        )
+    };
     if paths_equivalent_for_placement(src, dst) {
         if src == dst {
             return Ok(Placement::Placed);
         }
-        return rename_equivalent_path(src, dst).map(|()| Placement::Placed);
+        return rename_equivalent_path(disk, src, dst).map(|()| Placement::Placed);
     }
 
-    let metadata = std::fs::symlink_metadata(src)?;
-    if metadata.file_type().is_symlink() {
-        return move_symlink_no_overwrite(src, dst).map(|()| Placement::Placed);
+    let (src, dst) = (&Location::local(src), &Location::local(dst));
+    let source = disk.stat_entry_blocking(src)?;
+    if source.is_link() {
+        return move_symlink_no_overwrite(disk, src, dst).map(|()| Placement::Placed);
     }
 
-    if metadata.is_dir() {
+    if source.is_folder() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "directory moves require copy fallback for no-overwrite placement",
         ));
     }
 
-    if !metadata.is_file() {
+    if !source.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("source is not a regular file: {}", src.display()),
+            format!("source is not a regular file: {src}"),
         ));
     }
 
     // Android refuses an app's link(2), so a file there is first moved by
     // the rename that refuses an existing target.
     #[cfg(target_os = "android")]
-    if let Some(placed) = place_by_exclusive_rename(src, dst, exclusive_rename_native) {
+    if let Some(placed) = place_by_exclusive_rename_on(disk, src, dst) {
         return placed;
     }
 
-    match link(src, dst) {
+    match link(disk, src, dst) {
         Ok(()) => {
-            std::fs::remove_file(src)?;
+            disk.remove_file_blocking(src)?;
             Ok(Placement::Placed)
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("destination already exists: {}", dst.display()),
-        )),
-        Err(error) => match settled_before_copy(src, dst) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(taken()),
+        Err(error) => match settled_before_copy(disk, src, dst) {
             Some(settled) => settled.map(|()| Placement::Placed).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
-                    io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        format!("destination already exists: {}", dst.display()),
-                    )
+                    taken()
                 } else {
                     error
                 }
@@ -541,19 +451,16 @@ pub fn place_no_overwrite_with_link(
 // steps to go on as they would without it.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn place_by_exclusive_rename(
-    src: &Path,
-    dst: &Path,
-    exclusive: ExclusiveRename,
+fn place_by_exclusive_rename_on(
+    disk: &Disk,
+    src: &Location,
+    dst: &Location,
 ) -> Option<io::Result<Placement>> {
-    use std::os::unix::ffi::OsStrExt;
-    let src_c = std::ffi::CString::new(src.as_os_str().as_bytes()).ok()?;
-    let dst_c = std::ffi::CString::new(dst.as_os_str().as_bytes()).ok()?;
-    match exclusive(&src_c, &dst_c) {
+    match disk.rename_no_replace_blocking(src, dst) {
         Ok(()) => Some(Ok(Placement::Placed)),
-        Err(error) if error.raw_os_error() == Some(libc::EEXIST) => Some(Err(io::Error::new(
+        Err(error) if error.cause() == Cause::Exists => Some(Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("destination already exists: {}", dst.display()),
+            format!("destination already exists: {dst}"),
         ))),
         Err(_) => None,
     }
@@ -565,15 +472,15 @@ fn place_by_exclusive_rename(
 // its only name, or another entry, which refuses it. None when the target
 // is free. The copy itself still creates exclusively against a later
 // collision.
-fn settled_before_copy(src: &Path, dst: &Path) -> Option<io::Result<()>> {
-    match std::fs::symlink_metadata(dst) {
+fn settled_before_copy(disk: &Disk, src: &Location, dst: &Location) -> Option<io::Result<()>> {
+    match disk.stat_entry_blocking(dst) {
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(Err(error)),
+        Err(error) if error.cause() == Cause::NotFound => return None,
+        Err(error) => return Some(Err(error.into())),
     }
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     {
-        Some(finish_or_refuse(src, dst))
+        Some(finish_or_refuse(disk, src, dst))
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     {
@@ -582,81 +489,54 @@ fn settled_before_copy(src: &Path, dst: &Path) -> Option<io::Result<()>> {
     }
 }
 
-fn copy_file_no_overwrite_then_remove_source(src: &Path, dst: &Path) -> io::Result<()> {
-    let parent_fingerprint = prepare_destination_parent(dst)?;
-    file_cache::copy_large_file(src, dst)?;
-    if !destination_parent_matches(dst, &parent_fingerprint)? {
+fn copy_file_no_overwrite_then_remove_source(
+    disk: &Disk,
+    src: &Location,
+    dst: &Location,
+) -> io::Result<()> {
+    let parent = parent_of(dst);
+    disk.create_dir_all_blocking(&parent)?;
+    let made_in = directory_fingerprint(disk, &parent)?;
+    file_cache::copy_on(disk, src, dst, |_| Ok(()))?;
+    if directory_fingerprint(disk, &parent)? != made_in {
         return Err(io::Error::other(format!(
-            "destination parent changed during copy: {}",
-            dst.display()
+            "destination parent changed during copy: {dst}"
         )));
     }
-    std::fs::remove_file(src)
+    Ok(disk.remove_file_blocking(src)?)
 }
 
-fn move_symlink_no_overwrite(src: &Path, dst: &Path) -> io::Result<()> {
+fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)?;
+        disk.create_dir_all_blocking(&parent)?;
     }
-    let target = std::fs::read_link(src)?;
-    create_symlink_no_overwrite(src, &target, dst)?;
-    std::fs::remove_file(src)
-}
-
-#[cfg(unix)]
-fn create_symlink_no_overwrite(_src: &Path, target: &Path, dst: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, dst).map_err(|error| {
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("destination already exists: {}", dst.display()),
-            )
-        } else {
-            error
-        }
-    })
-}
-
-#[cfg(windows)]
-fn create_symlink_no_overwrite(src: &Path, target: &Path, dst: &Path) -> io::Result<()> {
-    let target_is_dir = std::fs::metadata(src)
-        .map(|metadata| metadata.is_dir())
-        .unwrap_or(false);
-    let result = if target_is_dir {
-        std::os::windows::fs::symlink_dir(target, dst)
-    } else {
-        std::os::windows::fs::symlink_file(target, dst)
+    let target = disk.read_link_blocking(src)?;
+    // Only Windows makes a link to a folder another way than one to a file.
+    let to = match cfg!(windows) && disk.stat_blocking(src).is_ok_and(|found| found.is_folder()) {
+        true => LinkTo::Folder,
+        false => LinkTo::File,
     };
-    result.map_err(|error| {
-        if error.kind() == io::ErrorKind::AlreadyExists {
-            io::Error::new(
+    disk.symlink_blocking(&target, dst, to)
+        .map_err(|error| match error.cause() {
+            Cause::Exists => io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("destination already exists: {}", dst.display()),
-            )
-        } else {
-            error
-        }
-    })
-}
-
-#[cfg(not(any(unix, windows)))]
-fn create_symlink_no_overwrite(_src: &Path, _target: &Path, dst: &Path) -> io::Result<()> {
-    let _ = dst;
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "symlink placement is unsupported on this platform",
-    ))
+                format!("destination already exists: {dst}"),
+            ),
+            _ => error.into(),
+        })?;
+    Ok(disk.remove_file_blocking(src)?)
 }
 
 pub fn prepare_destination_parent(dst: &Path) -> io::Result<DirectoryFingerprint> {
-    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    directory_fingerprint_from_path(parent)
+    let disk = Disk::local();
+    let parent = parent_of(&Location::local(dst));
+    disk.create_dir_all_blocking(&parent)?;
+    directory_fingerprint(disk, &parent)
 }
 
 pub fn destination_parent_matches(dst: &Path, expected: &DirectoryFingerprint) -> io::Result<bool> {
-    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
-    directory_fingerprint_from_path(parent).map(|actual| &actual == expected)
+    let parent = parent_of(&Location::local(dst));
+    directory_fingerprint(Disk::local(), &parent).map(|actual| &actual == expected)
 }
 
 fn path_equivalence_key(path: &Path) -> String {
@@ -691,20 +571,21 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn rename_equivalent_path(src: &Path, dst: &Path) -> io::Result<()> {
-    let parent = src.parent().unwrap_or_else(|| Path::new("."));
+fn rename_equivalent_path(disk: &Disk, src: &Path, dst: &Path) -> io::Result<()> {
+    let (src, dst) = (&Location::local(src), &Location::local(dst));
+    let parent = parent_of(src);
     let pid = std::process::id();
     for attempt in 0..100u32 {
         let tmp = parent.join(format!(".weaver-rename-{pid}-{attempt}.tmp"));
-        if tmp.try_exists()? {
+        if disk.exists_blocking(&tmp)? {
             continue;
         }
-        std::fs::rename(src, &tmp)?;
-        match std::fs::rename(&tmp, dst) {
+        disk.rename_blocking(src, &tmp)?;
+        match disk.rename_blocking(&tmp, dst) {
             Ok(()) => return Ok(()),
             Err(error) => {
-                let _ = std::fs::rename(&tmp, src);
-                return Err(error);
+                let _ = disk.rename_blocking(&tmp, src);
+                return Err(error.into());
             }
         }
     }
@@ -715,7 +596,7 @@ fn rename_equivalent_path(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn rename_equivalent_path(_src: &Path, _dst: &Path) -> io::Result<()> {
+fn rename_equivalent_path(_disk: &Disk, _src: &Path, _dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -825,46 +706,21 @@ pub mod test_devices {
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::operations::disk::same_device_now as same_device;
 
-fn directory_fingerprint_from_path(path: &Path) -> io::Result<DirectoryFingerprint> {
-    let metadata = std::fs::metadata(path)?;
-    if !metadata.is_dir() {
+fn directory_fingerprint(disk: &Disk, at: &Location) -> io::Result<DirectoryFingerprint> {
+    let found = disk.stat_blocking(at)?;
+    if !found.is_folder() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("destination parent is not a directory: {}", path.display()),
+            format!("destination parent is not a directory: {at}"),
         ));
     }
-
-    #[cfg(unix)]
-    {
-        Ok(DirectoryFingerprint {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-        })
-    }
-    #[cfg(windows)]
-    {
-        let directory = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)?;
-        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
-        let result =
-            unsafe { GetFileInformationByHandle(directory.as_raw_handle(), info.as_mut_ptr()) };
-        if result == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let info = unsafe { info.assume_init() };
-        let file_index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
-        Ok(DirectoryFingerprint {
-            volume_serial_number: info.dwVolumeSerialNumber,
-            file_index,
-        })
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = metadata;
-        Ok(DirectoryFingerprint {})
-    }
+    // Through a link, as the look was; where a look names no file, the
+    // folder is opened for it.
+    let id = match found.id {
+        Some(id) => id,
+        None => disk.identity_blocking(at)?,
+    };
+    Ok(DirectoryFingerprint { id })
 }
 
 // Give a delivered tree to the user Weaver runs as: every entry under
@@ -874,149 +730,126 @@ fn directory_fingerprint_from_path(path: &Path) -> io::Result<DirectoryFingerpri
 // to. Links are owned over but never followed or given a mode. Unix only;
 // elsewhere nothing.
 pub fn normalize_extracted_tree(path: &Path) -> io::Result<()> {
-    normalize_extracted_path(path, true)
-}
-
-fn normalize_extracted_path(path: &Path, recursive: bool) -> io::Result<()> {
-    if let Err(error) = std::fs::symlink_metadata(path) {
-        if error.kind() == io::ErrorKind::NotFound {
-            return Ok(());
-        }
-        return Err(error);
+    let disk = Disk::local();
+    let at = Location::local(path);
+    match disk.stat_entry_blocking(&at) {
+        Ok(_) => {}
+        Err(error) if error.cause() == Cause::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
     }
 
     #[cfg(unix)]
     {
-        normalize_extracted_tree_unix(path, recursive)
+        // SAFETY: neither call has preconditions.
+        let owner = unsafe {
+            Owner {
+                user: libc::geteuid(),
+                group: libc::getegid(),
+            }
+        };
+        normalize_entry(disk, &at, owner, current_umask())
     }
 
     #[cfg(not(unix))]
     {
-        let _ = (path, recursive);
         Ok(())
     }
 }
 
 #[cfg(unix)]
-fn normalize_extracted_tree_unix(path: &Path, recursive: bool) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
+fn normalize_entry(disk: &Disk, at: &Location, owner: Owner, umask: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    fn normalize_one(
-        path: &Path,
-        uid: libc::uid_t,
-        gid: libc::gid_t,
-        umask: u32,
-        recursive: bool,
-    ) -> io::Result<()> {
-        let metadata = match std::fs::symlink_metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let path_c = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("path contains NUL byte: {}", path.display()),
-            )
-        })?;
+    let found = match disk.stat_entry_blocking(at) {
+        Ok(found) => found,
+        Err(error) if error.cause() == Cause::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
 
-        if metadata.uid() != uid || metadata.gid() != gid {
-            let chown_result = unsafe { libc::lchown(path_c.as_ptr(), uid, gid) };
-            if chown_result != 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::NotFound {
-                    return Ok(());
-                }
-                apply_metadata_change(path, "ownership", Err(error))?;
-            }
-        }
-
-        if metadata.file_type().is_symlink() {
+    if found.owner != Some(owner)
+        && let Err(error) = disk.set_owner_blocking(at, owner)
+    {
+        if error.cause() == Cause::NotFound {
             return Ok(());
         }
-
-        // Only an entry that withholds access is given a mode, and it keeps
-        // the bits it has. Setting a mode on a share that manages access
-        // itself (a Synology ACL share) drops the rules the entry inherited
-        // from its folder, so an entry that already grants enough is left.
-        let wanted = (if metadata.is_dir() { 0o777 } else { 0o666 }) & !umask;
-        let current = metadata.permissions().mode();
-        if current & wanted != wanted {
-            let mut permissions = metadata.permissions();
-            permissions.set_mode((current & 0o7777) | wanted);
-            if let Err(error) = std::fs::set_permissions(path, permissions) {
-                if error.kind() == io::ErrorKind::NotFound {
-                    return Ok(());
-                }
-                apply_metadata_change(path, "mode", Err(error))?;
-            }
-        }
-
-        if recursive && metadata.is_dir() {
-            let entries = match std::fs::read_dir(path) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error),
-            };
-            for entry in entries {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
-                normalize_one(&entry.path(), uid, gid, umask, true)?;
-            }
-        }
-
-        Ok(())
+        apply_metadata_change(at, "ownership", Err(error))?;
     }
 
-    normalize_one(
-        path,
-        unsafe { libc::geteuid() },
-        unsafe { libc::getegid() },
-        current_umask(),
-        recursive,
-    )
+    if found.is_link() {
+        return Ok(());
+    }
+
+    // Only an entry that withholds access is given a mode, and it keeps
+    // the bits it has. Setting a mode on a share that manages access
+    // itself (a Synology ACL share) drops the rules the entry inherited
+    // from its folder, so an entry that already grants enough is left.
+    let wanted = (if found.is_folder() { 0o777 } else { 0o666 }) & !umask;
+    let current = found.permissions.mode();
+    if current & wanted != wanted {
+        let mut permissions = found.permissions.clone();
+        permissions.set_mode((current & 0o7777) | wanted);
+        if let Err(error) = disk.set_permissions_blocking(at, permissions) {
+            if error.cause() == Cause::NotFound {
+                return Ok(());
+            }
+            apply_metadata_change(at, "mode", Err(error))?;
+        }
+    }
+
+    if found.is_folder() {
+        let entries = match disk.list_blocking(at) {
+            Ok(entries) => entries,
+            Err(error) if error.cause() == Cause::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if error.cause() == Cause::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            normalize_entry(disk, &entry.at, owner, umask)?;
+        }
+    }
+
+    Ok(())
 }
 
 // Remote and non-POSIX mounts may fix ownership and modes by mount policy.
 // Those optional attributes must not turn successfully written data into a
 // failed delivery. Other errors still fail, including missing files and I/O.
 pub(super) fn apply_metadata_change(
-    path: &Path,
+    at: &Location,
     operation: &str,
-    result: io::Result<()>,
+    result: crate::store::Result<()>,
 ) -> io::Result<()> {
     match result {
         Err(error) if metadata_is_mount_managed(&error) => {
-            tracing::warn!(path = %path.display(), operation, %error, "filesystem retains its own file metadata");
+            tracing::warn!(path = %at, operation, %error, "filesystem retains its own file metadata");
             Ok(())
         }
-        result => result,
+        result => Ok(result?),
     }
 }
 
-fn metadata_is_mount_managed(error: &io::Error) -> bool {
-    if matches!(
-        error.kind(),
-        io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
-    ) {
+fn metadata_is_mount_managed(error: &DiskError) -> bool {
+    if matches!(error.cause(), Cause::Unsupported | Cause::Permission) {
         return true;
     }
+    let code = error.io().raw_os_error();
     #[cfg(unix)]
-    if error.raw_os_error().is_some_and(|code| {
+    if code.is_some_and(|code| {
         [libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP, libc::EROFS].contains(&code)
     }) {
         return true;
     }
     #[cfg(windows)]
-    if matches!(error.raw_os_error(), Some(1 | 50)) {
+    if matches!(code, Some(1 | 50)) {
         // ERROR_INVALID_FUNCTION / ERROR_NOT_SUPPORTED.
         return true;
     }
+    #[cfg(not(any(unix, windows)))]
+    let _ = code;
     false
 }
 
@@ -1060,6 +893,167 @@ mod tests {
     }
 
     use super::*;
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    use crate::store::{
+        OpenMode,
+        recording::{self, Op, Script},
+    };
+
+    // How a mount answers the exclusive rename: with an error, or as the
+    // filesystem that holds the test does.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    type ExclusiveRename = fn() -> Option<i32>;
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn exclusive_rename_native() -> Option<i32> {
+        None
+    }
+
+    // A move on a mount that answers the exclusive rename as `exclusive`
+    // says and a link as `link` does, and what the disk was asked.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn moved_on_a_mount(
+        src: &Path,
+        dst: &Path,
+        exclusive: ExclusiveRename,
+        unlinkable: Unlinkable,
+        link: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+    ) -> (io::Result<()>, Vec<Op>) {
+        let (disk, record) = recording::disk(Script {
+            exclusive_errno: exclusive(),
+            link: Some(Box::new(link)),
+            ..Script::default()
+        });
+        let moved = rename_exclusive_on(
+            &disk,
+            &Location::local(src),
+            &Location::local(dst),
+            unlinkable,
+        );
+        (moved, record.ops())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn rename_exclusive_with_link(
+        src: &Path,
+        dst: &Path,
+        exclusive: ExclusiveRename,
+        unlinkable: Unlinkable,
+        link: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+    ) -> io::Result<()> {
+        moved_on_a_mount(src, dst, exclusive, unlinkable, link).0
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn named(name: &str) -> String {
+        name.to_owned()
+    }
+
+    // Each rung is asked once and in order, and the copy that ends the move
+    // is made new before the source goes.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_refused_exclusive_rename_asks_for_a_link_and_then_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("a.bin"), dir.path().join("b.bin"));
+        std::fs::write(&src, b"payload").unwrap();
+        let (moved, ops) = moved_on_a_mount(
+            &src,
+            &dst,
+            refuse::<{ libc::EINVAL }>,
+            Unlinkable::Copied,
+            || Err(io::Error::from_raw_os_error(libc::EPERM)),
+        );
+        moved.unwrap();
+        let folder = dir.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            ops,
+            [
+                Op::RenameNoReplace(named("a.bin"), named("b.bin")),
+                Op::HardLink(named("a.bin"), named("b.bin")),
+                Op::CreateFolders(named(folder)),
+                Op::Open(named("a.bin"), OpenMode::Read),
+                Op::CreateFolders(named(folder)),
+                Op::Open(named("b.bin"), OpenMode::CreateNew),
+                Op::Write { offset: 0, len: 7 },
+                Op::Remove(named("a.bin")),
+            ]
+        );
+        assert_eq!(std::fs::read(&dst).unwrap(), b"payload");
+        assert!(!src.exists());
+    }
+
+    // A placement links first. A link refused with the target free leaves
+    // the file to a copy, which is never made over a file.
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn a_placement_links_and_then_copies_never_over_a_file() {
+        let across = || Script {
+            link: Some(Box::new(|| {
+                Err(io::Error::from(io::ErrorKind::CrossesDevices))
+            })),
+            ..Script::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dst) = (dir.path().join("a.bin"), dir.path().join("b.bin"));
+        std::fs::write(&src, b"payload").unwrap();
+
+        let (disk, record) = recording::disk(Script::default());
+        rename_no_overwrite_on(&disk, &src, &dst).unwrap();
+        assert_eq!(
+            record.ops(),
+            [
+                Op::HardLink(named("a.bin"), named("b.bin")),
+                Op::Remove(named("a.bin")),
+            ]
+        );
+
+        let (disk, record) = recording::disk(across());
+        let copied = dir.path().join("c.bin");
+        rename_no_overwrite_on(&disk, &dst, &copied).unwrap();
+        let ops = record.ops();
+        assert_eq!(ops[0], Op::HardLink(named("b.bin"), named("c.bin")));
+        assert!(ops.contains(&Op::Open(named("c.bin"), OpenMode::CreateNew)));
+        assert_eq!(ops.last(), Some(&Op::Remove(named("b.bin"))));
+        assert_eq!(std::fs::read(&copied).unwrap(), b"payload");
+
+        // A taken name is refused before any copy, and both files stay.
+        std::fs::write(&src, b"second").unwrap();
+        let (disk, record) = recording::disk(across());
+        let error = rename_no_overwrite_on(&disk, &src, &copied).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(record.ops(), [Op::HardLink(named("a.bin"), named("c.bin"))]);
+        assert_eq!(std::fs::read(&src).unwrap(), b"second");
+        assert_eq!(std::fs::read(&copied).unwrap(), b"payload");
+    }
+
+    // The same with the links of the filesystem that holds the test.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn rename_exclusive_with(src: &Path, dst: &Path, exclusive: ExclusiveRename) -> io::Result<()> {
+        let (disk, _) = recording::disk(Script {
+            exclusive_errno: exclusive(),
+            ..Script::default()
+        });
+        rename_exclusive_on(
+            &disk,
+            &Location::local(src),
+            &Location::local(dst),
+            Unlinkable::Copied,
+        )
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn place_by_exclusive_rename(
+        src: &Path,
+        dst: &Path,
+        exclusive: ExclusiveRename,
+    ) -> Option<io::Result<Placement>> {
+        let (disk, _) = recording::disk(Script {
+            exclusive_errno: exclusive(),
+            ..Script::default()
+        });
+        place_by_exclusive_rename_on(&disk, &Location::local(src), &Location::local(dst))
+    }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
@@ -1068,7 +1062,7 @@ mod tests {
         let src = dir.path().join("source.bin");
         let dst = dir.path().join("destination.bin");
         std::fs::write(&src, b"source").unwrap();
-        let no_links = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+        let no_links = || Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
         rename_exclusive_with_link(
             &src,
             &dst,
@@ -1103,7 +1097,7 @@ mod tests {
             dst,
             refuse::<{ libc::EINVAL }>,
             Unlinkable::Renamed,
-            |_, _| Err(io::Error::from_raw_os_error(refuses)),
+            move || Err(io::Error::from_raw_os_error(refuses)),
         )
     }
 
@@ -1176,13 +1170,20 @@ mod tests {
         let dst = dir.path().join("destination.bin");
         std::fs::write(&src, b"source").unwrap();
         let inode = std::fs::metadata(&src).unwrap().ino();
-        let asked = std::cell::Cell::new(0);
-        rename_exclusive_with_link(&src, &dst, exclusive, Unlinkable::Renamed, |_, _| {
-            asked.set(asked.get() + 1);
-            Err(io::Error::from_raw_os_error(link))
-        })
-        .unwrap();
-        assert_eq!(asked.get(), 1);
+        let (moved, ops) =
+            moved_on_a_mount(&src, &dst, exclusive, Unlinkable::Renamed, move || {
+                Err(io::Error::from_raw_os_error(link))
+            });
+        moved.unwrap();
+        let (from, to) = ("source.bin".to_owned(), "destination.bin".to_owned());
+        assert_eq!(
+            ops,
+            [
+                Op::RenameNoReplace(from.clone(), to.clone()),
+                Op::HardLink(from.clone(), to.clone()),
+                Op::Rename(from, to),
+            ]
+        );
         assert_eq!(std::fs::metadata(&dst).unwrap().ino(), inode);
         assert_eq!(std::fs::read(&dst).unwrap(), b"source");
         assert!(!src.exists());
@@ -1191,13 +1192,15 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn only_android_takes_an_eacces_link_as_refused() {
-        let denied = io::Error::from_raw_os_error(libc::EACCES);
-        assert!(refused(&denied, link_refusals(true)));
-        assert!(!refused(&denied, link_refusals(false)));
+        let passes = |code: i32, android: bool| {
+            let error = crate::store::link_refusal(io::Error::from_raw_os_error(code), android);
+            matches!(error.cause(), Cause::Unsupported | Cause::CrossDevice)
+        };
+        assert!(passes(libc::EACCES, true));
+        assert!(!passes(libc::EACCES, false));
         for code in [libc::EPERM, libc::EXDEV, libc::EOPNOTSUPP] {
-            let error = io::Error::from_raw_os_error(code);
-            assert!(refused(&error, link_refusals(true)));
-            assert!(refused(&error, link_refusals(false)));
+            assert!(passes(code, true));
+            assert!(passes(code, false));
         }
     }
 
@@ -1237,7 +1240,7 @@ mod tests {
                 _ => refuse::<{ libc::EEXIST }>,
             };
             let error =
-                rename_exclusive_with_link(&src, &dst, exclusive, Unlinkable::Renamed, |_, _| {
+                rename_exclusive_with_link(&src, &dst, exclusive, Unlinkable::Renamed, move || {
                     panic!("no link is asked after {errno}")
                 })
                 .unwrap_err();
@@ -1256,7 +1259,7 @@ mod tests {
         let src = dir.path().join("source.bin");
         let dst = parent.join("../source.bin");
         std::fs::write(&src, b"source").unwrap();
-        let no_links = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
+        let no_links = || Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP));
         rename_exclusive_with_link(
             &src,
             &dst,
@@ -1274,7 +1277,14 @@ mod tests {
         let src = dir.path().join("missing.bin");
         let dst = dir.path().join("destination.bin");
         std::fs::write(&dst, b"another owner").unwrap();
-        assert!(copy_file_no_overwrite_then_remove_source(&src, &dst).is_err());
+        assert!(
+            copy_file_no_overwrite_then_remove_source(
+                Disk::local(),
+                &Location::local(&src),
+                &Location::local(&dst)
+            )
+            .is_err()
+        );
         assert_eq!(std::fs::read(&dst).unwrap(), b"another owner");
     }
 
@@ -1432,9 +1442,9 @@ mod tests {
 
     #[test]
     fn metadata_fallback_accepts_mount_policy_but_not_data_errors() {
-        let path = Path::new("payload.bin");
+        let path = &Location::local("payload.bin");
         for kind in [io::ErrorKind::Unsupported, io::ErrorKind::PermissionDenied] {
-            apply_metadata_change(path, "mode", Err(io::Error::from(kind))).unwrap();
+            apply_metadata_change(path, "mode", Err(io::Error::from(kind).into())).unwrap();
         }
         for kind in [
             io::ErrorKind::NotFound,
@@ -1442,7 +1452,7 @@ mod tests {
             io::ErrorKind::InvalidData,
         ] {
             let error =
-                apply_metadata_change(path, "mode", Err(io::Error::from(kind))).unwrap_err();
+                apply_metadata_change(path, "mode", Err(io::Error::from(kind).into())).unwrap_err();
             assert_eq!(error.kind(), kind);
         }
     }
@@ -1458,16 +1468,16 @@ mod tests {
             libc::EROFS,
         ] {
             apply_metadata_change(
-                Path::new("payload.bin"),
+                &Location::local("payload.bin"),
                 "ownership",
-                Err(io::Error::from_raw_os_error(errno)),
+                Err(io::Error::from_raw_os_error(errno).into()),
             )
             .unwrap();
         }
         let error = apply_metadata_change(
-            Path::new("payload.bin"),
+            &Location::local("payload.bin"),
             "ownership",
-            Err(io::Error::from_raw_os_error(libc::EIO)),
+            Err(io::Error::from_raw_os_error(libc::EIO).into()),
         )
         .unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EIO));
@@ -1559,8 +1569,8 @@ mod tests {
 
     // The exclusive call as a mount that refuses it answers.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    fn refuse<const ERRNO: i32>(_: &std::ffi::CStr, _: &std::ffi::CStr) -> io::Result<()> {
-        Err(io::Error::from_raw_os_error(ERRNO))
+    fn refuse<const ERRNO: i32>() -> Option<i32> {
+        Some(ERRNO)
     }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]

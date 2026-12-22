@@ -20,6 +20,10 @@
 // per device once it answered, so each disk is asked once; a disk that did
 // not answer is asked again next time. A disk is never asked twice at
 // once: while one ask is out, every other asker waits for its answer.
+//
+// disk-guard: asks the kernel what a mounted disk is (`/sys`,
+// device numbers). Host inspection of this machine, not work on a stored
+// file.
 
 use std::collections::BTreeMap;
 use std::path::Path;

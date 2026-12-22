@@ -31,6 +31,7 @@ use weaver_server_disk::operations::disk::writer::{Barrier, Create, Opened, Subm
 use weaver_server_disk::pipeline::graph::sparse::{
     PlatformMarker, create_sized, create_sized_known, create_sparse,
 };
+use weaver_server_disk::store::{Disk, Location};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LeafError {
@@ -323,13 +324,13 @@ fn owned(bytes: &[u8]) -> Bytes {
 
 // Open the file at `path` for a volume's writer, as a leaf opens its own,
 // with the length it was left at when that is known.
-fn open_sized(path: &Path, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
     let began = std::time::Instant::now();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Some(parent) = at.parent() {
+        Disk::local().create_dir_all_blocking(&parent)?;
     }
     let folders = began.elapsed();
-    let mut opened = create_sized_known(path, &PlatformMarker, length)?;
+    let mut opened = create_sized_known(at, &PlatformMarker, length)?;
     opened.steps.create = opened.steps.create.map(|create| create + folders);
     Ok(opened)
 }

@@ -6,6 +6,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::range::Range;
 
+use crate::store::{Disk, Location, OpenMode};
+
 // Presents multiple files as a single contiguous `Read + Seek` stream.
 //
 // Used for split archives (e.g., `.7z.001`, `.7z.002`) where the archive
@@ -44,8 +46,10 @@ impl SplitFileReader {
         let mut offset = 0u64;
 
         for (index, path) in paths.iter().enumerate() {
-            let file = File::open(path.as_ref())?;
-            let physical_size = file.metadata()?.len();
+            let file =
+                Disk::local().open_blocking(&Location::local(path.as_ref()), OpenMode::Read)?;
+            let physical_size = file.len()?;
+            let file = file.into_local()?;
             let size = lengths.map_or(physical_size, |lengths| lengths[index]);
             if lengths.is_some() && (size == 0 || size > physical_size) {
                 return Err(io::Error::new(

@@ -22,13 +22,14 @@ use std::time::Instant;
 
 use crate::operations::disk::holes;
 use crate::operations::disk::writer::{OpenSteps, Opened};
+use crate::store::{Disk, DiskFile, Location, OpenMode, Stat};
 
 // Marks a freshly created file sparse.
 //
 // Implementors must be callable on a handle that has had nothing written to
 // it and no length set — see the module note on ordering.
 pub trait SparseMarker {
-    fn mark_sparse(&self, file: &File) -> io::Result<()>;
+    fn mark_sparse(&self, file: &DiskFile) -> io::Result<()>;
 }
 
 // The platform's own marker.
@@ -36,8 +37,8 @@ pub trait SparseMarker {
 pub struct PlatformMarker;
 
 impl SparseMarker for PlatformMarker {
-    fn mark_sparse(&self, file: &File) -> io::Result<()> {
-        mark_sparse_native(file)
+    fn mark_sparse(&self, file: &DiskFile) -> io::Result<()> {
+        Ok(file.mark_sparse()?)
     }
 }
 
@@ -64,13 +65,17 @@ pub fn create_sparse<M: SparseMarker>(path: &Path, marker: &M) -> io::Result<Fil
 // held. What a test on a real directory expects of it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn sizes_files_in(dir: &Path) -> bool {
-    let probe = dir.join(".sizes-files-probe");
-    let file = std::fs::File::create(&probe).expect("a probe file");
+    let disk = Disk::local();
+    let probe = Location::local(dir).join(".sizes-files-probe");
+    let file = disk
+        .open_blocking(&probe, OpenMode::ReadWrite)
+        .expect("a probe file");
     let sizes = SIZES_FILES
         && PlatformMarker.mark_sparse(&file).is_ok()
-        && holes::filesystem_makes_holes(&file) == Some(true);
+        && file.makes_holes() == Some(true);
     drop(file);
-    std::fs::remove_file(&probe).expect("the probe removed");
+    disk.remove_file_blocking(&probe)
+        .expect("the probe removed");
     sizes
 }
 
@@ -98,7 +103,8 @@ pub fn create_sized<M: SparseMarker>(
     marker: &M,
     length: Option<u64>,
 ) -> io::Result<File> {
-    create_sized_known(path, marker, length).map(|opened| opened.file)
+    let opened = create_sized_known(&Location::local(path), marker, length)?;
+    Ok(opened.file.into_local()?)
 }
 
 // `create_sized`, with the length the file was left at when it is known
@@ -106,16 +112,16 @@ pub fn create_sized<M: SparseMarker>(
 // before sizing read. `None` for a file that was not looked at: one with no
 // declared length, or whose mark was refused. The steps it ran are timed.
 pub fn create_sized_known<M: SparseMarker>(
-    path: &Path,
+    at: &Location,
     marker: &M,
     length: Option<u64>,
 ) -> io::Result<Opened> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(sized) = sizing::said() {
-        return create_sized_known_with(path, marker, length, |_, _| sized);
+        return create_sized_known_with(at, marker, length, |_, _| sized);
     }
-    create_sized_known_with(path, marker, length, |file, metadata| {
-        SIZES_FILES && holes::makes_holes(file, metadata)
+    create_sized_known_with(at, marker, length, |file, stat| {
+        SIZES_FILES && holes::makes_holes(file, stat)
     })
 }
 
@@ -171,25 +177,21 @@ fn create_sized_with<M: SparseMarker>(
     path: &Path,
     marker: &M,
     length: Option<u64>,
-    makes_holes: impl FnOnce(&File, &std::fs::Metadata) -> bool,
+    makes_holes: impl FnOnce(&DiskFile, &Stat) -> bool,
 ) -> io::Result<File> {
-    create_sized_known_with(path, marker, length, makes_holes).map(|opened| opened.file)
+    let opened = create_sized_known_with(&Location::local(path), marker, length, makes_holes)?;
+    Ok(opened.file.into_local()?)
 }
 
 fn create_sized_known_with<M: SparseMarker>(
-    path: &Path,
+    at: &Location,
     marker: &M,
     length: Option<u64>,
-    makes_holes: impl FnOnce(&File, &std::fs::Metadata) -> bool,
+    makes_holes: impl FnOnce(&DiskFile, &Stat) -> bool,
 ) -> io::Result<Opened> {
     let mut steps = OpenSteps::default();
     let began = Instant::now();
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?;
+    let file = Disk::local().open_blocking(at, OpenMode::ReadWrite)?;
     let marking = Instant::now();
     steps.create = Some(marking - began);
     let marked = marker.mark_sparse(&file).is_ok();
@@ -208,8 +210,8 @@ fn create_sized_known_with<M: SparseMarker>(
     // usable and grows by its writes. The filesystem is asked about last,
     // and only for a file that would be sized.
     let sizing = Instant::now();
-    let sized = file.metadata().and_then(|metadata| match metadata.len() {
-        0 if makes_holes(&file, &metadata) => file.set_len(length).map(|()| length),
+    let sized = file.stat().and_then(|stat| match stat.len {
+        0 if makes_holes(&file, &stat) => file.set_len(length).map(|()| length),
         held => Ok(held),
     });
     steps.size = Some(sizing.elapsed());
@@ -223,40 +225,6 @@ fn create_sized_known_with<M: SparseMarker>(
     })
 }
 
-// `FSCTL_SET_SPARSE` with no input buffer, which is the "make it sparse" form
-// (the optional `FILE_SET_SPARSE_BUFFER` only exists to turn it back off).
-#[cfg(windows)]
-fn mark_sparse_native(file: &File) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
-
-    let mut returned: u32 = 0;
-    let ok = unsafe {
-        DeviceIoControl(
-            file.as_raw_handle() as _,
-            FSCTL_SET_SPARSE,
-            std::ptr::null(),
-            0,
-            std::ptr::null_mut(),
-            0,
-            &mut returned,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-// Unix files are sparse by writing past a hole, so there is nothing to ask
-// for.
-#[cfg(not(windows))]
-fn mark_sparse_native(_file: &File) -> io::Result<()> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Seek, SeekFrom, Write};
@@ -267,7 +235,7 @@ mod tests {
     struct Refusing;
 
     impl SparseMarker for Refusing {
-        fn mark_sparse(&self, _file: &File) -> io::Result<()> {
+        fn mark_sparse(&self, _file: &DiskFile) -> io::Result<()> {
             Err(io::Error::other("sparse marking refused"))
         }
     }
@@ -312,7 +280,7 @@ mod tests {
     struct Taking;
 
     impl SparseMarker for Taking {
-        fn mark_sparse(&self, _file: &File) -> io::Result<()> {
+        fn mark_sparse(&self, _file: &DiskFile) -> io::Result<()> {
             Ok(())
         }
     }
@@ -379,7 +347,7 @@ mod tests {
                 std::fs::write(&path, held).unwrap();
             }
             let asked = std::cell::Cell::new(false);
-            let makes_holes = |_: &File, _: &std::fs::Metadata| {
+            let makes_holes = |_: &DiskFile, _: &Stat| {
                 asked.set(true);
                 true
             };
@@ -439,10 +407,10 @@ mod tests {
         let asked = std::cell::Cell::new(0);
         for index in 0..FILES {
             let path = temp.path().join(format!("ember-{index}.bin"));
-            let file = create_sized_with(&path, &PlatformMarker, Some(4096), |file, metadata| {
-                answers.answer(holes::device_of(metadata), || {
+            let file = create_sized_with(&path, &PlatformMarker, Some(4096), |file, stat| {
+                answers.answer(holes::device_of(stat), || {
                     asked.set(asked.get() + 1);
-                    holes::filesystem_makes_holes(file)
+                    file.makes_holes()
                 })
             })
             .unwrap();
@@ -457,7 +425,9 @@ mod tests {
             .write(true)
             .open(temp.path().join("ember-0.bin"))
             .unwrap();
-        let marked = PlatformMarker.mark_sparse(&first).is_ok();
+        let marked = PlatformMarker
+            .mark_sparse(&Disk::local().adopt(first))
+            .is_ok();
         let asks = match (marked, cfg!(unix)) {
             (false, _) => 0,
             (true, true) => 1,

@@ -34,6 +34,6 @@ fn cache_advice_noops_on_unsupported_platforms() {
     let temp = tempfile::NamedTempFile::new().unwrap();
     let file = File::open(temp.path()).unwrap();
 
-    assert!(raw_cache_advice(&file, 0, 0, CacheAdvice::Sequential).is_ok());
-    assert!(raw_cache_advice(&file, 0, 0, CacheAdvice::DontNeed).is_ok());
+    assert!(file.hint(CacheHint::Sequential, 0, 0).is_ok());
+    assert!(file.hint(CacheHint::DontNeed, 0, 0).is_ok());
 }

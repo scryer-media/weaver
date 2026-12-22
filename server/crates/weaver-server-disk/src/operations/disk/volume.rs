@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -10,24 +9,18 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use super::StorageKind;
 use super::host_share::HostShare;
 use super::reader::VolumeReads;
+use crate::store::DiskFile;
 
 // How a volume's writer starts the write-out of what it wrote to an open
 // file and waits for the write-out it started before
 // (`Volume::write_out`), given the file's path and handle.
-pub(crate) type WriteOut = Arc<dyn Fn(&Path, &File) -> io::Result<()> + Send + Sync>;
+pub(crate) type WriteOut = Arc<dyn Fn(&Path, &DiskFile) -> io::Result<()> + Send + Sync>;
 
-// The write-out of a volume whose first opened file is `file`: on Linux,
-// one for a share over the network (`writer::start_write_out`).
-#[cfg(target_os = "linux")]
-fn default_write_out(file: &File) -> Option<WriteOut> {
-    super::storage_kind::file_on_network(file)
+// The write-out of a volume whose first opened file is `file`: one where
+// the storage piles up unwritten pages.
+fn default_write_out(file: &DiskFile) -> Option<WriteOut> {
+    file.wants_write_out()
         .then(|| Arc::new(super::writer::start_write_out) as WriteOut)
-}
-
-// Elsewhere none: a share there was not seen to pile up unwritten pages.
-#[cfg(not(target_os = "linux"))]
-fn default_write_out(_: &File) -> Option<WriteOut> {
-    None
 }
 
 // The most of a volume's hard limit one write counts at once
@@ -480,7 +473,7 @@ impl Volume {
     // behind for minutes. Nothing elsewhere, nor on a local disk, nor once
     // a write-out failed (`Volume::write_out_failed`). Called on the
     // writer's thread only.
-    pub(crate) fn write_out(&self, file: &File) -> Option<&WriteOut> {
+    pub(crate) fn write_out(&self, file: &DiskFile) -> Option<&WriteOut> {
         if self.write_out_off.load(Ordering::Relaxed) {
             return None;
         }
@@ -508,7 +501,7 @@ impl Volume {
     #[cfg(test)]
     pub(crate) fn write_out_for_test(
         &self,
-        write_out: impl Fn(&Path, &File) -> io::Result<()> + Send + Sync + 'static,
+        write_out: impl Fn(&Path, &DiskFile) -> io::Result<()> + Send + Sync + 'static,
     ) {
         let set = self.write_out.set(Some(Arc::new(write_out)));
         assert!(set.is_ok(), "a volume's write-out is set once");

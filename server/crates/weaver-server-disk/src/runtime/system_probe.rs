@@ -6,6 +6,9 @@
 // Runs once at startup to build a [`SystemProfile`] describing the host
 // machine. All subprocess calls use [`std::process::Command`] (blocking)
 // since this only executes once during initialization.
+//
+// disk-guard: reads `/proc` and `/sys` and times raw file calls to
+// profile this machine. Host inspection, not work on a stored file.
 
 #[cfg(any(target_os = "linux", all(test, unix)))]
 use std::path::Component;

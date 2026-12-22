@@ -9,8 +9,9 @@
 // reads the held answer and makes no filesystem call. A call that fails is
 // not an answer and is never held; the next file asks again.
 
-use std::fs::{File, Metadata};
 use std::sync::Mutex;
+
+use crate::store::{DiskFile, Stat};
 
 // The most devices an answer is held for. A host has a handful; past this
 // the oldest answers are dropped and asked again.
@@ -64,74 +65,16 @@ impl HoleAnswers {
 static ANSWERS: HoleAnswers = HoleAnswers::new();
 
 // Whether the filesystem the open `file` is on makes holes, from the answer
-// held for its device. `metadata` is the file's own, which the caller has
+// held for its device. `stat` is the file's own, which the caller has
 // already read.
-pub(crate) fn makes_holes(file: &File, metadata: &Metadata) -> bool {
-    ANSWERS.answer(device_of(metadata), || filesystem_makes_holes(file))
+pub(crate) fn makes_holes(file: &DiskFile, stat: &Stat) -> bool {
+    ANSWERS.answer(device_of(stat), || file.makes_holes())
 }
 
-// The device a file's metadata names; none where the platform's metadata
-// carries none.
-#[cfg(unix)]
-pub(crate) fn device_of(metadata: &Metadata) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Some(metadata.dev())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn device_of(_metadata: &Metadata) -> Option<u64> {
-    None
-}
-
-// The filesystem asked directly, with nothing held: `None` when the call
-// failed. On Windows a file that took the sparse mark makes holes, only such
-// a file is asked about, and no call is made.
-#[cfg(windows)]
-pub(crate) fn filesystem_makes_holes(_file: &File) -> Option<bool> {
-    Some(true)
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn filesystem_makes_holes(file: &File) -> Option<bool> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: `fstatfs` fills a zeroed `libc::statfs` for an open
-    // descriptor; the return code is checked before any field is read.
-    let magic = unsafe {
-        let mut stat: libc::statfs = std::mem::zeroed();
-        if libc::fstatfs(file.as_raw_fd(), &mut stat) != 0 {
-            return None;
-        }
-        (stat.f_type as u64) & 0xFFFF_FFFF
-    };
-    Some(linux_makes_holes(magic))
-}
-
-#[cfg(target_vendor = "apple")]
-pub(crate) fn filesystem_makes_holes(file: &File) -> Option<bool> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: as above; `f_fstypename` is a NUL-terminated array.
-    let name = unsafe {
-        let mut stat: libc::statfs = std::mem::zeroed();
-        if libc::fstatfs(file.as_raw_fd(), &mut stat) != 0 {
-            return None;
-        }
-        std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr())
-            .to_string_lossy()
-            .into_owned()
-    };
-    Some(apple_makes_holes(&name))
-}
-
-#[cfg(not(any(
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple"
-)))]
-pub(crate) fn filesystem_makes_holes(_file: &File) -> Option<bool> {
-    Some(false)
+// The device a look at a file names; none where the platform's look carries
+// none.
+pub(crate) fn device_of(stat: &Stat) -> Option<u64> {
+    stat.id.map(|id| id.volume)
 }
 
 // The filesystem magic numbers `fstatfs` reports for the local Linux
@@ -150,14 +93,14 @@ const HOLE_MAGIC: [u64; 7] = [
 ];
 
 #[cfg(any(test, target_os = "linux", target_os = "android"))]
-fn linux_makes_holes(magic: u64) -> bool {
+pub(crate) fn linux_makes_holes(magic: u64) -> bool {
     HOLE_MAGIC.contains(&magic)
 }
 
 // On macOS only APFS keeps an unwritten length as a hole; HFS+ fills it with
 // zeroes, and a share is not known.
 #[cfg(any(test, target_vendor = "apple"))]
-fn apple_makes_holes(filesystem: &str) -> bool {
+pub(crate) fn apple_makes_holes(filesystem: &str) -> bool {
     filesystem == "apfs"
 }
 

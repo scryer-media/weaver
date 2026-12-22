@@ -24,6 +24,9 @@
 // the mount and its Mac disk once for each directory a device is read at,
 // and again only when that directory reads another device. Never read for
 // a write.
+//
+// disk-guard: reads the kernel's mount records and where a path
+// really lies. Host inspection of this machine, not work on a stored file.
 
 use std::path::{Path, PathBuf};
 

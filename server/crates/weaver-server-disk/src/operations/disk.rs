@@ -13,6 +13,7 @@ use tracing::{debug, info, warn};
 use crate::operations::instrumentation::DiskSpaceSnapshot;
 use crate::runtime::StartupDiskGate;
 use crate::runtime::system_profile::{FilesystemType, StorageClass};
+use crate::store::Stat;
 
 pub mod beneath;
 mod disk_id;
@@ -31,6 +32,8 @@ pub mod writer;
 
 pub use disk_id::{DiskId, MacDisk, Place};
 pub use host_share::HostShare;
+#[cfg(target_os = "linux")]
+pub(crate) use storage_kind::file_on_network;
 #[cfg(target_vendor = "apple")]
 pub(crate) use storage_kind::filesystem_name;
 pub use storage_kind::{StorageKind, storage_kind};
@@ -319,7 +322,7 @@ fn nearest_device(path: &Path) -> Option<Place> {
     }
     let existing = path
         .ancestors()
-        .find(|at| std::fs::metadata(at).is_ok_and(|meta| meta.is_dir()))?;
+        .find(|at| look(at).is_some_and(|found| found.is_folder()))?;
     let device = directory_device(existing)?;
     Some(place_of(existing, device))
 }
@@ -352,11 +355,18 @@ fn read_classification(path: &Path) -> Classification {
     crate::runtime::system_probe::classify_storage(path)
 }
 
+fn look(path: &Path) -> Option<Stat> {
+    crate::store::Disk::local()
+        .stat_blocking(&crate::store::Location::local(path))
+        .ok()
+}
+
 #[cfg(unix)]
 fn directory_device(path: &Path) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = std::fs::metadata(path).ok()?;
-    metadata.is_dir().then(|| metadata.dev())
+    look(path)
+        .filter(Stat::is_folder)
+        .and_then(|found| found.id)
+        .map(|id| id.volume)
 }
 
 // The volume a directory lies on is told by the volume's GUID path, the name
@@ -368,7 +378,7 @@ fn directory_device(path: &Path) -> Option<u64> {
 fn directory_device(path: &Path) -> Option<u64> {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
 
-    if !std::fs::metadata(path).ok()?.is_dir() {
+    if !look(path)?.is_folder() {
         return None;
     }
     let root = storage_kind::volume_root(path)?;

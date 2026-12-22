@@ -6,6 +6,9 @@
 //
 // Read once, when a volume is first seen, through the same mount reads the
 // kind of storage uses ([`super::storage_kind`]). Never read for a write.
+//
+// disk-guard: walks the mounts of this machine by device number.
+// Host inspection, not work on a stored file.
 
 use std::path::Path;
 

@@ -508,17 +508,13 @@ mod tests {
         let submitter = writers.test_submitter(&volume, 1);
         let reads = VolumeReads::of(StorageKind::Rotational);
         fn open(
-            path: &std::path::Path,
+            at: &crate::store::Location,
             _length: Option<u64>,
             _: Option<&std::path::Path>,
         ) -> std::io::Result<Opened> {
             Ok(Opened {
-                file: std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(path)?,
+                file: crate::store::Disk::local()
+                    .open_blocking(at, crate::store::OpenMode::ReadWrite)?,
                 length: None,
                 steps: OpenSteps::default(),
             })

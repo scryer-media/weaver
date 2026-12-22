@@ -20,10 +20,9 @@
 use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
 
-use cap_std::ambient_authority;
-use cap_std::fs::{Dir, OpenOptions};
+pub use crate::store::Look;
+use crate::store::{Cause, Disk, DiskFile, Folder, Handle, Location, OpenMode, Walk};
 
 // How a file is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,34 +33,23 @@ pub enum Access {
     Write,
 }
 
-// What a look at a file found, through the links that stay inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Look {
-    pub is_file: bool,
-    pub len: u64,
-    // None where the file system keeps no time for it.
-    pub modified: Option<SystemTime>,
-}
-
 // The file `name`, a relative path, under `root`.
 pub fn open(root: &Path, name: &Path, access: Access) -> io::Result<File> {
+    Ok(open_file(root, name, access)?.into_local()?)
+}
+
+// `open`, for a caller that keeps the file as the disk's own.
+pub fn open_file(root: &Path, name: &Path, access: Access) -> io::Result<DiskFile> {
     let dir = folder(root, access)?;
-    beneath(root, name, |name| open_in(&dir, name, access))
+    let file = beneath(root, name, |name| open_in(&*dir, name, access))?;
+    Ok(file.into())
 }
 
 // The file `name` under `root` looked at, following the links that stay
 // inside: not there is `NotFound`.
 pub fn look(root: &Path, name: &Path) -> io::Result<Look> {
     let dir = folder(root, Access::Read)?;
-    let found = beneath(root, name, |name| dir.metadata(name))?;
-    Ok(Look {
-        is_file: found.is_file(),
-        len: found.len(),
-        modified: found
-            .modified()
-            .ok()
-            .map(cap_std::time::SystemTime::into_std),
-    })
+    beneath(root, name, |name| dir.look(name))
 }
 
 // Whether `path`, a path under `root` by name, resolves inside `root` as far
@@ -73,7 +61,10 @@ pub fn resolves_inside(root: &Path, path: &Path) -> io::Result<bool> {
         return Ok(false);
     };
     // A folder not there yet holds no link.
-    if std::fs::symlink_metadata(root).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+    if Disk::local()
+        .stat_entry_blocking(&Location::local(root))
+        .is_err_and(|error| error.cause() == Cause::NotFound)
+    {
         return Ok(true);
     }
     Ok(resolved(root, name)?.is_some())
@@ -81,40 +72,45 @@ pub fn resolves_inside(root: &Path, path: &Path) -> io::Result<bool> {
 
 // Whether `error` is the refusal of a name that leads outside its folder.
 pub fn is_outside(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::InvalidInput
-        && error
-            .get_ref()
-            .is_some_and(|inner| inner.to_string().contains(OUTSIDE))
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<LeadsOutside>())
 }
 
-const OUTSIDE: &str = "through a link, so it is not opened";
-
 // Why a name was refused.
+#[derive(Debug, thiserror::Error)]
+#[error("{} leads outside {} through a link, so it is not opened", name.display(), root.display())]
+struct LeadsOutside {
+    name: PathBuf,
+    root: PathBuf,
+}
+
 fn outside(root: &Path, name: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!(
-            "{} leads outside {} {OUTSIDE}",
-            name.display(),
-            root.display()
-        ),
+        LeadsOutside {
+            name: name.to_path_buf(),
+            root: root.to_path_buf(),
+        },
     )
 }
 
 // The folder, made first for a write when it is not there.
-fn folder(root: &Path, access: Access) -> io::Result<Dir> {
-    match Dir::open_ambient_dir(root, ambient_authority()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && access == Access::Write => {
-            std::fs::create_dir_all(root)?;
-            Dir::open_ambient_dir(root, ambient_authority())
+fn folder(root: &Path, access: Access) -> io::Result<Box<dyn Folder>> {
+    let disk = Disk::local();
+    let root = Location::local(root);
+    match disk.open_folder_blocking(&root) {
+        Err(error) if error.cause() == Cause::NotFound && access == Access::Write => {
+            disk.create_dir_all_blocking(&root)?;
+            Ok(disk.open_folder_blocking(&root)?)
         }
-        opened => opened,
+        opened => Ok(opened?),
     }
 }
 
 // `run` on `name` from the folder's handle; on a refusal to leave it, again
 // on the path `name` resolves to, when that is inside.
-fn beneath<T>(root: &Path, name: &Path, run: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
+fn beneath<T>(root: &Path, name: &Path, run: impl Fn(&Path) -> Result<T, Walk>) -> io::Result<T> {
     if !name
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
@@ -122,57 +118,47 @@ fn beneath<T>(root: &Path, name: &Path, run: impl Fn(&Path) -> io::Result<T>) ->
         return Err(outside(root, name));
     }
     match run(name) {
-        Err(error) if refused(&error) => {
+        Ok(done) => Ok(done),
+        Err(Walk::Failed(error)) if error.cause() != Cause::Permission => Err(error.into()),
+        // The walk's refusal to leave the folder, or a permission error,
+        // which may be one on the way out.
+        Err(Walk::Outside | Walk::Failed(_)) => {
             let Some(inside) = resolved(root, name)? else {
                 return Err(outside(root, name));
             };
-            run(&inside).map_err(|error| {
-                if escaped(&error) {
-                    outside(root, name)
-                } else {
-                    error
-                }
+            run(&inside).map_err(|walk| match walk {
+                Walk::Outside => outside(root, name),
+                Walk::Failed(error) => error.into(),
             })
         }
-        done => done,
     }
-}
-
-// An error that may be the walk's refusal to leave the folder.
-fn refused(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::CrossesDevices
-    )
-}
-
-// The walk's refusal to leave the folder, and no other permission error.
-fn escaped(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::CrossesDevices
-        || (error.kind() == io::ErrorKind::PermissionDenied
-            && error.to_string().contains("outside of the filesystem"))
 }
 
 // `name` under `root` resolved by path as far as it is there, the rest as
 // given, relative to `root` resolved; None when it is not inside.
 fn resolved(root: &Path, name: &Path) -> io::Result<Option<PathBuf>> {
-    let base = std::fs::canonicalize(root)?;
+    let disk = Disk::local();
+    let canonical = |path: &Path| disk.canonicalize_blocking(&Location::local(path));
+    let base = canonical(root)?;
     let mut rest = Vec::new();
     let mut at = root.join(name);
     let found = loop {
-        match std::fs::canonicalize(&at) {
+        match canonical(&at) {
             Ok(found) => break found,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if error.cause() == Cause::NotFound => {
                 let (Some(part), Some(parent)) = (at.file_name(), at.parent()) else {
-                    return Err(error);
+                    return Err(error.into());
                 };
                 rest.push(part.to_owned());
                 at = parent.to_path_buf();
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     };
-    let Ok(inside) = found.strip_prefix(&base) else {
+    let (Some(found), Some(base)) = (found.local_path(), base.local_path()) else {
+        return Ok(None);
+    };
+    let Ok(inside) = found.strip_prefix(base) else {
         return Ok(None);
     };
     let mut inside = inside.to_path_buf();
@@ -180,26 +166,21 @@ fn resolved(root: &Path, name: &Path) -> io::Result<Option<PathBuf>> {
     Ok((!inside.is_empty()).then_some(inside))
 }
 
-fn open_in(dir: &Dir, name: &Path, access: Access) -> io::Result<File> {
-    let opened = match access {
-        Access::Read => dir.open(name),
-        Access::Write => {
-            let mut options = OpenOptions::new();
-            options.read(true).write(true).create(true).truncate(false);
-            match dir.open_with(name, &options) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if let Some(parent) = name.parent()
-                        && !parent.is_empty()
-                    {
-                        dir.create_dir_all(parent)?;
-                    }
-                    dir.open_with(name, &options)
+fn open_in(dir: &dyn Folder, name: &Path, access: Access) -> Result<Box<dyn Handle>, Walk> {
+    match access {
+        Access::Read => dir.open(name, OpenMode::Read),
+        Access::Write => match dir.open(name, OpenMode::ReadWrite) {
+            Err(walk) if walk.is_not_found() => {
+                if let Some(parent) = name.parent()
+                    && !parent.is_empty()
+                {
+                    dir.create_dir_all(parent)?;
                 }
-                opened => opened,
+                dir.open(name, OpenMode::ReadWrite)
             }
-        }
-    };
-    opened.map(cap_std::fs::File::into_std)
+            opened => opened,
+        },
+    }
 }
 
 #[cfg(all(test, unix))]

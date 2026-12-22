@@ -1,0 +1,693 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// This machine's own filesystems, through the standard library and the
+// platform's calls.
+//
+// disk-guard: the one module that calls the filesystem for the rest.
+
+use std::fs::{self, File, Metadata, OpenOptions, Permissions};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
+
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+};
+
+use super::backend::{
+    Backend, CacheHint, EntryKind, FileId, Folder, Handle, HintAnswer, LinkTo, Listed, ListedEntry,
+    Listing, Look, OpenMode, Owner, Stat, Walk,
+};
+use super::error::{self, Result};
+use super::location::Location;
+use super::mapping::Mapping;
+
+pub(crate) struct LocalBackend;
+
+// The path of `at`: every location there is lies on this machine.
+fn path(at: &Location) -> Result<&Path> {
+    at.local_path()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported).into())
+}
+
+pub(super) fn kind_of(kind: fs::FileType) -> EntryKind {
+    if kind.is_file() {
+        EntryKind::File
+    } else if kind.is_dir() {
+        EntryKind::Folder
+    } else if kind.is_symlink() {
+        EntryKind::Link
+    } else {
+        EntryKind::Other
+    }
+}
+
+fn stat_of(metadata: &Metadata) -> Stat {
+    #[cfg(unix)]
+    let (id, owner, allocated) = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            Some(FileId {
+                volume: metadata.dev(),
+                file: metadata.ino(),
+            }),
+            Some(Owner {
+                user: metadata.uid(),
+                group: metadata.gid(),
+            }),
+            // Counted in units of 512 bytes whatever the block size.
+            Some(metadata.blocks().saturating_mul(512)),
+        )
+    };
+    #[cfg(not(unix))]
+    let (id, owner, allocated) = (None, None, None);
+    Stat {
+        kind: kind_of(metadata.file_type()),
+        len: metadata.len(),
+        permissions: metadata.permissions(),
+        id,
+        owner,
+        allocated,
+    }
+}
+
+impl Backend for LocalBackend {
+    fn stat(&self, at: &Location) -> Result<Stat> {
+        Ok(stat_of(&fs::metadata(path(at)?)?))
+    }
+
+    fn stat_entry(&self, at: &Location) -> Result<Stat> {
+        Ok(stat_of(&fs::symlink_metadata(path(at)?)?))
+    }
+
+    fn exists(&self, at: &Location) -> Result<bool> {
+        Ok(fs::exists(path(at)?)?)
+    }
+
+    #[cfg(unix)]
+    fn identity(&self, at: &Location) -> Result<FileId> {
+        self.stat_entry(at)?
+            .id
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+
+    // A look carries no id here: the entry is opened, a folder too.
+    #[cfg(windows)]
+    fn identity(&self, at: &Location) -> Result<FileId> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path(at)?)?;
+        file.identity()
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn identity(&self, _at: &Location) -> Result<FileId> {
+        Ok(FileId { volume: 0, file: 0 })
+    }
+
+    fn list(&self, at: &Location) -> Result<Listing> {
+        let entries = fs::read_dir(path(at)?)?;
+        Ok(Box::new(entries.map(|entry| {
+            let entry = entry?;
+            Ok(Listed {
+                at: Location::local(entry.path()),
+                name: entry.file_name(),
+                entry: ListedEntry::Local(entry),
+            })
+        })))
+    }
+
+    fn create_dir_all(&self, at: &Location) -> Result<()> {
+        Ok(fs::create_dir_all(path(at)?)?)
+    }
+
+    fn remove_file(&self, at: &Location) -> Result<()> {
+        Ok(fs::remove_file(path(at)?)?)
+    }
+
+    fn rename(&self, from: &Location, to: &Location) -> Result<()> {
+        Ok(fs::rename(path(from)?, path(to)?)?)
+    }
+
+    fn rename_no_replace(&self, from: &Location, to: &Location) -> Result<()> {
+        rename_no_replace(path(from)?, path(to)?)
+    }
+
+    fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
+        fs::hard_link(path(from)?, path(to)?)
+            .map_err(|source| error::hard_link(source, cfg!(target_os = "android")))
+    }
+
+    #[cfg(unix)]
+    fn symlink(&self, target: &Path, at: &Location, _to: LinkTo) -> Result<()> {
+        Ok(std::os::unix::fs::symlink(target, path(at)?)?)
+    }
+
+    #[cfg(windows)]
+    fn symlink(&self, target: &Path, at: &Location, to: LinkTo) -> Result<()> {
+        Ok(match to {
+            LinkTo::Folder => std::os::windows::fs::symlink_dir(target, path(at)?),
+            LinkTo::File => std::os::windows::fs::symlink_file(target, path(at)?),
+        }?)
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn symlink(&self, _target: &Path, _at: &Location, _to: LinkTo) -> Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "symlink placement is unsupported on this platform",
+        )
+        .into())
+    }
+
+    fn read_link(&self, at: &Location) -> Result<PathBuf> {
+        Ok(fs::read_link(path(at)?)?)
+    }
+
+    fn canonicalize(&self, at: &Location) -> Result<Location> {
+        Ok(Location::local(fs::canonicalize(path(at)?)?))
+    }
+
+    fn set_permissions(&self, at: &Location, permissions: Permissions) -> Result<()> {
+        Ok(fs::set_permissions(path(at)?, permissions)?)
+    }
+
+    #[cfg(unix)]
+    fn set_owner(&self, at: &Location, owner: Owner) -> Result<()> {
+        Ok(std::os::unix::fs::lchown(
+            path(at)?,
+            Some(owner.user),
+            Some(owner.group),
+        )?)
+    }
+
+    #[cfg(not(unix))]
+    fn set_owner(&self, _at: &Location, _owner: Owner) -> Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+
+    fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>> {
+        let mut options = OpenOptions::new();
+        match mode {
+            OpenMode::Read => options.read(true),
+            OpenMode::CreateNew => options.write(true).create_new(true),
+            OpenMode::CreateNewPrivate => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options
+                        .mode(0o600)
+                        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+                }
+                options.read(true).write(true).create_new(true)
+            }
+            OpenMode::ReadWrite => options.read(true).write(true).create(true).truncate(false),
+        };
+        Ok(Box::new(options.open(path(at)?)?))
+    }
+
+    fn open_folder(&self, at: &Location) -> Result<Box<dyn Folder>> {
+        let dir = Dir::open_ambient_dir(path(at)?, ambient_authority())?;
+        Ok(Box::new(LocalFolder(dir)))
+    }
+
+    fn adopt(&self, file: File) -> Box<dyn Handle> {
+        Box::new(file)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    // Below the Android release that allows the call it is never made: the
+    // answer is that it is not offered.
+    #[cfg(target_os = "android")]
+    if !weaver_server_base::runtime::android_api::renameat2_allowed() {
+        return Err(error::exclusive_rename(io::Error::from_raw_os_error(
+            libc::ENOSYS,
+        )));
+    }
+    let path = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
+    };
+    let (from, to) = (path(from)?, path(to)?);
+    // The raw syscall rather than the libc wrapper: musl's static libc has
+    // no renameat2 symbol, so the portable release binary cannot link it.
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(error::exclusive_rename(io::Error::last_os_error()))
+    }
+}
+
+// `MoveFileExW` without `MOVEFILE_COPY_ALLOWED` or
+// `MOVEFILE_REPLACE_EXISTING`: it never copies and never replaces.
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+    let path = |path: &Path| -> io::Result<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path contains NUL",
+            ));
+        }
+        wide.push(0);
+        Ok(wide)
+    };
+    let (from, to) = (path(from)?, path(to)?);
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error().into())
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
+fn rename_no_replace(_from: &Path, _to: &Path) -> Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic exclusive file moves are unsupported on this platform",
+    )
+    .into())
+}
+
+impl Handle for File {
+    #[cfg(unix)]
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize> {
+        Ok(std::os::unix::fs::FileExt::read_at(self, out, offset)?)
+    }
+
+    #[cfg(windows)]
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize> {
+        Ok(std::os::windows::fs::FileExt::seek_read(self, out, offset)?)
+    }
+
+    #[cfg(unix)]
+    fn write_all_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
+        Ok(std::os::unix::fs::FileExt::write_all_at(
+            self, bytes, offset,
+        )?)
+    }
+
+    #[cfg(windows)]
+    fn write_all_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
+        let mut written = 0;
+        while written < bytes.len() {
+            let wrote = std::os::windows::fs::FileExt::seek_write(
+                self,
+                &bytes[written..],
+                offset + written as u64,
+            )?;
+            if wrote == 0 {
+                return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+            }
+            written += wrote;
+        }
+        Ok(())
+    }
+
+    fn set_len(&self, len: u64) -> Result<()> {
+        Ok(File::set_len(self, len)?)
+    }
+
+    fn stat(&self) -> Result<Stat> {
+        Ok(stat_of(&self.metadata()?))
+    }
+
+    #[cfg(unix)]
+    fn identity(&self) -> Result<FileId> {
+        Handle::stat(self)?
+            .id
+            .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+
+    #[cfg(windows)]
+    fn identity(&self) -> Result<FileId> {
+        use std::os::windows::io::AsRawHandle;
+        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+        // SAFETY: the handle is open for as long as `self` is borrowed, and
+        // `info` is as large as the call writes.
+        if unsafe { GetFileInformationByHandle(self.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        // SAFETY: zeroed is a valid value, and the call filled it.
+        let info = unsafe { info.assume_init() };
+        Ok(FileId {
+            volume: u64::from(info.dwVolumeSerialNumber),
+            file: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn identity(&self) -> Result<FileId> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "file identity unavailable").into())
+    }
+
+    fn set_permissions(&self, permissions: Permissions) -> Result<()> {
+        Ok(File::set_permissions(self, permissions)?)
+    }
+
+    // `FSCTL_SET_SPARSE` with no input buffer, which is the "make it sparse"
+    // form (the optional `FILE_SET_SPARSE_BUFFER` only exists to turn it back
+    // off).
+    #[cfg(windows)]
+    fn mark_sparse(&self) -> Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+
+        let mut returned: u32 = 0;
+        // SAFETY: the handle is open for as long as `self` is borrowed, and
+        // the call takes no buffer.
+        let ok = unsafe {
+            DeviceIoControl(
+                self.as_raw_handle() as _,
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+
+    // Unix files are sparse by writing past a hole, so there is nothing to
+    // ask for.
+    #[cfg(not(windows))]
+    fn mark_sparse(&self) -> Result<()> {
+        Ok(())
+    }
+
+    // A file that took the sparse mark makes holes, only such a file is
+    // asked about, and no call is made.
+    #[cfg(windows)]
+    fn makes_holes(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn makes_holes(&self) -> Option<bool> {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: `fstatfs` fills a zeroed `libc::statfs` for an open
+        // descriptor; the return code is checked before any field is read.
+        let magic = unsafe {
+            let mut stat: libc::statfs = std::mem::zeroed();
+            if libc::fstatfs(self.as_raw_fd(), &mut stat) != 0 {
+                return None;
+            }
+            (stat.f_type as u64) & 0xFFFF_FFFF
+        };
+        Some(crate::operations::disk::holes::linux_makes_holes(magic))
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn makes_holes(&self) -> Option<bool> {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: as above; `f_fstypename` is a NUL-terminated array.
+        let name = unsafe {
+            let mut stat: libc::statfs = std::mem::zeroed();
+            if libc::fstatfs(self.as_raw_fd(), &mut stat) != 0 {
+                return None;
+            }
+            std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr())
+                .to_string_lossy()
+                .into_owned()
+        };
+        Some(crate::operations::disk::holes::apple_makes_holes(&name))
+    }
+
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple"
+    )))]
+    fn makes_holes(&self) -> Option<bool> {
+        Some(false)
+    }
+
+    fn hint(&self, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer> {
+        cache_hint(self, hint, offset, len)
+    }
+
+    // The native reservation: blocks the filesystem allocates now, never a
+    // zero-filling fallback that some filesystems do not count as allocated.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn reserve(&self, len: u64) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let len = off(len)?;
+        loop {
+            // SAFETY: a valid open descriptor; mode 0 allocates and extends
+            // the file to `len`.
+            #[cfg(target_os = "android")]
+            let done = unsafe { libc::fallocate64(self.as_raw_fd(), 0, 0, len) } == 0;
+            #[cfg(not(target_os = "android"))]
+            let done = unsafe { libc::fallocate(self.as_raw_fd(), 0, 0, len) } == 0;
+            if done {
+                return Ok(());
+            }
+            let source = io::Error::last_os_error();
+            if source.kind() != io::ErrorKind::Interrupted {
+                return Err(error::reserve_or_map(source));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn reserve(&self, len: u64) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut store = libc::fstore_t {
+            fst_flags: libc::F_ALLOCATEALL,
+            fst_posmode: libc::F_PEOFPOSMODE,
+            fst_offset: 0,
+            fst_length: off(len)?,
+            fst_bytesalloc: 0,
+        };
+        // SAFETY: a valid open descriptor and a live fstore_t.
+        if unsafe { libc::fcntl(self.as_raw_fd(), libc::F_PREALLOCATE, &mut store) } == -1 {
+            return Err(error::reserve_or_map(io::Error::last_os_error()));
+        }
+        File::set_len(self, len).map_err(error::reserve_or_map)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    fn reserve(&self, _len: u64) -> Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+
+    fn map(&self, len: usize) -> Result<Mapping> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+        {
+            Mapping::of(self, len).map_err(error::reserve_or_map)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            Ok(Mapping::of(self, len)?)
+        }
+    }
+
+    // A share over the network, on Linux: nowhere else was one seen to pile
+    // up unwritten pages.
+    #[cfg(target_os = "linux")]
+    fn wants_write_out(&self) -> bool {
+        crate::operations::disk::file_on_network(self)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn wants_write_out(&self) -> bool {
+        false
+    }
+
+    // One `sync_file_range` over the whole file with `WAIT_BEFORE | WRITE`.
+    // It waits for no write-out it starts, and no metadata is written: no
+    // byte is on disk because it returned.
+    #[cfg(target_os = "linux")]
+    fn start_write_out(&self) -> Result<()> {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: the descriptor is open for as long as `self` is borrowed;
+        // an offset and length of zero name the whole file.
+        let started = unsafe {
+            libc::sync_file_range(
+                self.as_raw_fd(),
+                0,
+                0,
+                libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE,
+            )
+        };
+        if started == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error().into())
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn start_write_out(&self) -> Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+
+    fn into_local(self: Box<Self>) -> Option<File> {
+        Some(*self)
+    }
+}
+
+// Android's `off_t` is 32 bits on 32-bit targets; its 64-bit calls are used
+// there so a window past 2 GiB is not refused for the type alone.
+#[cfg(target_os = "android")]
+type Off = libc::off64_t;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type Off = libc::off_t;
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn off(len: u64) -> io::Result<Off> {
+    Off::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "window too large"))
+}
+
+// The advice call with offsets of 64 bits, as above: a file past 2 GiB must
+// still be advised.
+#[cfg(target_os = "linux")]
+use libc::posix_fadvise;
+#[cfg(target_os = "android")]
+use libc::posix_fadvise64 as posix_fadvise;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn cache_hint(file: &File, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer> {
+    use std::os::fd::AsRawFd;
+
+    let offset = Off::try_from(offset)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cache advice offset overflow"))?;
+    let len = Off::try_from(len)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cache advice length overflow"))?;
+    let advice = match hint {
+        CacheHint::Sequential => libc::POSIX_FADV_SEQUENTIAL,
+        CacheHint::WillNeed => libc::POSIX_FADV_WILLNEED,
+        CacheHint::DontNeed => libc::POSIX_FADV_DONTNEED,
+    };
+    // SAFETY: the descriptor is open for as long as `file` is borrowed, and
+    // the call reads no memory of ours.
+    let rc = unsafe { posix_fadvise(file.as_raw_fd(), offset, len, advice) };
+    if rc == 0 {
+        Ok(HintAnswer::Taken)
+    } else {
+        Err(io::Error::from_raw_os_error(rc).into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn cache_hint(file: &File, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer> {
+    use std::os::fd::AsRawFd;
+
+    match hint {
+        CacheHint::Sequential | CacheHint::DontNeed => Ok(HintAnswer::NotOffered),
+        CacheHint::WillNeed => {
+            let overflow = |_| io::Error::from(io::ErrorKind::InvalidInput);
+            let advice = libc::radvisory {
+                ra_offset: libc::off_t::try_from(offset).map_err(overflow)?,
+                ra_count: libc::c_int::try_from(len.min(libc::c_int::MAX as u64))
+                    .map_err(overflow)?,
+            };
+            // SAFETY: the descriptor is open for as long as `file` is
+            // borrowed, and `advice` outlives the call, which only reads it.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDADVISE, &advice) } == -1 {
+                return Err(io::Error::last_os_error().into());
+            }
+            Ok(HintAnswer::Taken)
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn cache_hint(_file: &File, _hint: CacheHint, _offset: u64, _len: u64) -> Result<HintAnswer> {
+    Ok(HintAnswer::NotOffered)
+}
+
+// A handle on a folder that resolves names one part at a time
+// (`operations::disk::beneath`).
+struct LocalFolder(Dir);
+
+impl Folder for LocalFolder {
+    fn open(&self, name: &Path, mode: OpenMode) -> std::result::Result<Box<dyn Handle>, Walk> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        match mode {
+            OpenMode::Read => options.read(true),
+            OpenMode::ReadWrite => options.read(true).write(true).create(true).truncate(false),
+            // Asked by no one under a folder's handle.
+            OpenMode::CreateNew | OpenMode::CreateNewPrivate => {
+                return Err(walk(io::ErrorKind::Unsupported.into()));
+            }
+        };
+        let file = self.0.open_with(name, &options).map_err(walk)?;
+        Ok(Box::new(file.into_std()))
+    }
+
+    fn look(&self, name: &Path) -> std::result::Result<Look, Walk> {
+        let found = self.0.metadata(name).map_err(walk)?;
+        Ok(Look {
+            is_file: found.is_file(),
+            len: found.len(),
+            modified: found
+                .modified()
+                .ok()
+                .map(cap_std::time::SystemTime::into_std),
+        })
+    }
+
+    fn create_dir_all(&self, name: &Path) -> std::result::Result<(), Walk> {
+        self.0.create_dir_all(name).map_err(walk)
+    }
+}
+
+// The walk's refusal to leave the folder is told by the system as another
+// device, and by the walk itself as a permission error known only by its
+// text. That text is read here and nowhere else.
+fn walk(source: io::Error) -> Walk {
+    let left = match source.kind() {
+        io::ErrorKind::CrossesDevices => true,
+        io::ErrorKind::PermissionDenied => source.to_string().contains("outside of the filesystem"),
+        _ => false,
+    };
+    match left {
+        true => Walk::Outside,
+        false => Walk::Failed(source.into()),
+    }
+}

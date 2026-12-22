@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// What a kind of storage must be able to do. Each method is one operation a
+// caller makes; a backend answers with the cause of a failure, never with
+// text to be read.
+//
+// Every call blocks until the storage has answered.
+
+use std::ffi::OsString;
+use std::fs::{File, Permissions};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use super::error::{Cause, DiskError, Result};
+use super::location::Location;
+use super::mapping::Mapping;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Folder,
+    Link,
+    // A device, a socket, a pipe.
+    Other,
+}
+
+// Which file it is, whatever its names: two names with one id are one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileId {
+    pub volume: u64,
+    pub file: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub user: u32,
+    pub group: u32,
+}
+
+// What one look at an entry found.
+#[derive(Clone, Debug)]
+pub struct Stat {
+    pub kind: EntryKind,
+    pub len: u64,
+    pub permissions: Permissions,
+    // None where a look does not say (`Disk::identity_blocking`).
+    pub id: Option<FileId>,
+    pub owner: Option<Owner>,
+    // The bytes the filesystem holds for it; none where it does not say.
+    pub allocated: Option<u64>,
+}
+
+impl Stat {
+    pub fn is_file(&self) -> bool {
+        self.kind == EntryKind::File
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.kind == EntryKind::Folder
+    }
+
+    pub fn is_link(&self) -> bool {
+        self.kind == EntryKind::Link
+    }
+}
+
+// What a look at a file by its name under a folder found, through the links
+// that stay inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    pub is_file: bool,
+    pub len: u64,
+    // None where the file system keeps no time for it.
+    pub modified: Option<SystemTime>,
+}
+
+// How a file is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMode {
+    Read,
+    // To write, made here: an entry already there refuses it.
+    CreateNew,
+    // To read and write, made here, for the user Weaver runs as alone, and
+    // never through a link.
+    CreateNewPrivate,
+    // To read and write, made when it is not there; never cut.
+    ReadWrite,
+}
+
+// What a symbolic link points at, which some platforms must be told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkTo {
+    File,
+    Folder,
+}
+
+// How a file's bytes are about to be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheHint {
+    // Read front to back.
+    Sequential,
+    // Read soon.
+    WillNeed,
+    // Not needed again.
+    DontNeed,
+}
+
+// What became of a hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HintAnswer {
+    Taken,
+    // The platform has no such hint.
+    NotOffered,
+}
+
+// One entry of a folder being listed.
+pub struct Listed {
+    pub at: Location,
+    pub name: OsString,
+    pub(crate) entry: ListedEntry,
+}
+
+// What the listing itself holds of an entry, its kind read only when asked.
+pub(crate) enum ListedEntry {
+    Local(std::fs::DirEntry),
+}
+
+impl Listed {
+    // What the entry is, a link not followed.
+    pub fn kind_blocking(&self) -> Result<EntryKind> {
+        match &self.entry {
+            ListedEntry::Local(entry) => Ok(super::local::kind_of(entry.file_type()?)),
+        }
+    }
+}
+
+pub type Listing = Box<dyn Iterator<Item = Result<Listed>> + Send>;
+
+pub(crate) trait Backend: Send + Sync + 'static {
+    // A look at what the location leads to, through links.
+    fn stat(&self, at: &Location) -> Result<Stat>;
+    // A look at the entry itself.
+    fn stat_entry(&self, at: &Location) -> Result<Stat>;
+    fn exists(&self, at: &Location) -> Result<bool>;
+    // Which file the entry is.
+    fn identity(&self, at: &Location) -> Result<FileId>;
+    fn list(&self, at: &Location) -> Result<Listing>;
+    fn create_dir_all(&self, at: &Location) -> Result<()>;
+    fn remove_file(&self, at: &Location) -> Result<()>;
+    // Replaces a file at `to`.
+    fn rename(&self, from: &Location, to: &Location) -> Result<()>;
+    // Never replaces: `Cause::Unsupported` where the filesystem cannot
+    // refuse an existing target in the call itself.
+    fn rename_no_replace(&self, from: &Location, to: &Location) -> Result<()>;
+    fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
+    fn symlink(&self, target: &Path, at: &Location, to: LinkTo) -> Result<()>;
+    fn read_link(&self, at: &Location) -> Result<PathBuf>;
+    fn canonicalize(&self, at: &Location) -> Result<Location>;
+    fn set_permissions(&self, at: &Location, permissions: Permissions) -> Result<()>;
+    // Of the entry itself, never what a link leads to.
+    fn set_owner(&self, at: &Location, owner: Owner) -> Result<()>;
+    fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>>;
+    fn open_folder(&self, at: &Location) -> Result<Box<dyn Folder>>;
+    // A file opened by code that does not open through a backend yet.
+    fn adopt(&self, file: File) -> Box<dyn Handle>;
+}
+
+// An open file. Reads and writes name their offset, and none moves another's.
+pub(crate) trait Handle: Send + Sync {
+    // One read; fewer bytes than asked for is no error, and none is the end.
+    fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize>;
+    // All of `bytes`, in one call to the backend however many the system
+    // takes.
+    fn write_all_at(&self, offset: u64, bytes: &[u8]) -> Result<()>;
+    fn set_len(&self, len: u64) -> Result<()>;
+    fn stat(&self) -> Result<Stat>;
+    fn identity(&self) -> Result<FileId>;
+    fn set_permissions(&self, permissions: Permissions) -> Result<()>;
+    // A region never written takes no space from here on.
+    fn mark_sparse(&self) -> Result<()>;
+    // Whether the filesystem keeps an unwritten length as a hole; none when
+    // it could not be told.
+    fn makes_holes(&self) -> Option<bool>;
+    fn hint(&self, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer>;
+    // Disk space for `len` bytes from the start, the file that long after.
+    fn reserve(&self, len: u64) -> Result<()>;
+    // The first `len` bytes as memory.
+    fn map(&self, len: usize) -> Result<Mapping>;
+    // Whether the file must be told to send its written pages on
+    // (`start_write_out`) or the system piles them up.
+    fn wants_write_out(&self) -> bool;
+    // Start sending every page written and not yet sent, after waiting for
+    // the ones already on their way. It is no sync.
+    fn start_write_out(&self) -> Result<()>;
+    // The file as this machine opened it, where it did.
+    fn into_local(self: Box<Self>) -> Option<File>;
+}
+
+// An open folder, which a name under it cannot lead out of.
+pub(crate) trait Folder {
+    fn open(&self, name: &Path, mode: OpenMode) -> std::result::Result<Box<dyn Handle>, Walk>;
+    fn look(&self, name: &Path) -> std::result::Result<Look, Walk>;
+    fn create_dir_all(&self, name: &Path) -> std::result::Result<(), Walk>;
+}
+
+// Why a name under a folder was not reached.
+#[derive(Debug)]
+pub(crate) enum Walk {
+    // It leads out of the folder.
+    Outside,
+    Failed(DiskError),
+}
+
+impl Walk {
+    pub(crate) fn is_not_found(&self) -> bool {
+        matches!(self, Self::Failed(error) if error.cause() == Cause::NotFound)
+    }
+}

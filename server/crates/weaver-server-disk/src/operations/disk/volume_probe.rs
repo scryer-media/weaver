@@ -17,6 +17,10 @@
 // with `dir` a directory on the volume that is not a job's folder, and may
 // call `ProbeStore::apply_stored` wherever a volume is first seen,
 // which reads memory only.
+//
+// disk-guard: measures this machine's disk with a scratch file it
+// opens past the cache, syncs and removes, and keeps the figures. The
+// measurement is of the call itself.
 
 use std::collections::BTreeMap;
 use std::io;
