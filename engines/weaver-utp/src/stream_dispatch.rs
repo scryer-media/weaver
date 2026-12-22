@@ -224,7 +224,7 @@ struct VirtualSocket<T, Env> {
     // utp_stream.cpp m_fast_resend_seq_nr: 1235, 1355, 2815-2827 and
     // 3550-3551). The
     // timer path alone may send a packet again after that, and gives up
-    // once a packet went out `num_resends` times.
+    // once `num_resends` sends of it count (`counted_sends`).
     fast_resend_seq_nr: SeqNr,
     // Resends on loss evidence the packets received last allow:
     // `FAST_RESENDS_PER_ACK` for each, or for a reordering wait that ran
