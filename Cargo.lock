@@ -7072,6 +7072,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-server-cross-seed"
+version = "0.18.2"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "weaver-torrent",
+]
+
+[[package]]
 name = "weaver-server-db"
 version = "0.18.2"
 dependencies = [

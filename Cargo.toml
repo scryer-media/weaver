@@ -27,6 +27,7 @@ members = [
     "server/crates/weaver-server-posting-store",
     "server/crates/weaver-server-posting",
     "server/crates/weaver-server-torrent-create",
+    "server/crates/weaver-server-cross-seed",
     "server/crates/weaver-server-api",
     "engines/weaver-nntp",
     "engines/weaver-tunnel",
