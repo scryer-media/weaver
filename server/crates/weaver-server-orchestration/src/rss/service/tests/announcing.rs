@@ -13,7 +13,7 @@ use super::matching::{count_writes, pass, writes};
 use super::*;
 use crate::SchedulerError;
 use crate::ingest::TorrentFetchError;
-use crate::ingest::busy_host::BusyHost;
+use crate::ingest::busy_host::{BusyHost, Host};
 use crate::jobs::JobId;
 use crate::jobs::class::{CrossSeedAnswer, CrossSeedAsker, CrossSeedCame, JobClass, RefusalReason};
 use crate::jobs::handle::QueueAction;
@@ -109,7 +109,7 @@ impl ClassIntake for Torrents {
             Comes::Body => Ok(b"d4:infodee".to_vec()),
             Comes::Fails => Err(refused(None)),
             Comes::Busy(secs) => Err(refused(Some(BusyHost {
-                host: link.host_str().unwrap().to_owned(),
+                host: Host::of(link).unwrap(),
                 secs,
             }))),
             Comes::NeverLeaves => Err(TorrentFetchError::RouteDown(RouteFailure {
@@ -481,16 +481,11 @@ async fn the_releases_of_a_busy_host_wait_until_it_may_be_asked() {
     let attempts = |guid| told.snatch(guid).unwrap().attempts;
     assert_eq!((attempts("a"), attempts("b")), (1, 0));
     // By any lane: a feed or a search told so says the same of its host.
-    assert!(
-        told.service
-            .inner
-            .searching
-            .busy_for("tracker-0.test")
-            .is_some()
-    );
     let searching = &told.service.inner.searching;
+    let host = |at| Host::of(&release_of(at, "").link).unwrap();
+    assert!(searching.busy_for(&host(0)).is_some());
     let until = tokio::time::Instant::now() + Duration::from_secs(wait as u64);
-    searching.note_busy("tracker-2.test".to_owned(), until);
+    searching.note_busy(host(2), until);
     told.comes(Comes::Body);
     for host in [1, 2] {
         let next = release_of(host, &host.to_string());

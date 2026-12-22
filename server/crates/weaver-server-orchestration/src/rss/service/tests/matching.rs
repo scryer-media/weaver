@@ -420,7 +420,8 @@ async fn a_host_that_asks_to_be_left_alone_is() {
         *fed.after.lock().unwrap() = Some(wait);
         let report = fed.poll().await;
         assert_eq!((fed.asked(), report.errors.len()), (1, 1), "{report:?}");
-        assert!(fed.service.inner.searching.busy_for("127.0.0.1").is_some());
+        let link = reqwest::Url::parse(&fed.guid).unwrap();
+        assert!(fed.service.link_busy_for(&link).is_some());
         let failed = fed.snatch();
         if accepts {
             execute(&fed.db, "UPDATE rss_rules SET action = 'accept'", vec![]);

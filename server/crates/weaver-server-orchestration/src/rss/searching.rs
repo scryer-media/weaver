@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use super::matching::{BodyFailure, FetchFault, fetchable, turn_of_seen};
 use super::service::RssService;
 
-use crate::ingest::busy_host::{BusyHost, MAX_SNOOZE_SECS, SNOOZE_SECS, asked_to_wait};
+use crate::ingest::busy_host::{BusyHost, Host, MAX_SNOOZE_SECS, SNOOZE_SECS, asked_to_wait};
 use crate::jobs::JobId;
 use crate::jobs::class::{ClassIntake, FinishedTorrent, Route};
 use crate::jobs::model::Protocol;
@@ -268,11 +268,48 @@ impl From<Unanswered> for IndexerFault {
     }
 }
 
-// What a request was answered, and the host that did when it was sent on to
-// one that is not the indexer's.
+// What a request was answered, and whether it was sent on to a host that is
+// not the indexer's.
 struct Told {
     body: Vec<u8>,
-    elsewhere: Option<String>,
+    elsewhere: bool,
+}
+
+// What a request to an indexer is for.
+#[derive(Clone, Copy)]
+enum For {
+    Caps,
+    Search,
+    Torrent,
+}
+
+impl For {
+    const fn timeout(self) -> Duration {
+        match self {
+            Self::Search => SEARCH_TIMEOUT,
+            Self::Caps | Self::Torrent => FETCH_TIMEOUT,
+        }
+    }
+
+    // The most bytes of an answer.
+    const fn most(self) -> u64 {
+        match self {
+            Self::Caps => MAX_CAPS_BYTES,
+            Self::Search => MAX_SEARCH_BYTES,
+            Self::Torrent => MAX_TORRENT_FILE_BYTES as u64,
+        }
+    }
+
+    // Whether `url` is `indexer`'s own to answer. A .torrent is one's at its
+    // port too: another there is asked, and held, apart from it.
+    fn is_own(self, indexer: &Indexer, url: &Url) -> bool {
+        match self {
+            Self::Caps | Self::Search => url.host_str() == host_of(indexer).as_deref(),
+            Self::Torrent => {
+                Url::parse(&indexer.url).is_ok_and(|own| Host::of(&own) == Host::of(url))
+            }
+        }
+    }
 }
 
 // How a search ended that found nothing out: `answered` when the search
@@ -298,10 +335,12 @@ pub(super) struct Searching {
     lanes: std::sync::Mutex<BTreeMap<u32, Lane>>,
     // When each indexer may next be asked anything, for one asked lately.
     gates: std::sync::Mutex<BTreeMap<u32, i64>>,
-    // The hosts that said too much was asked of them, and until when nobody
-    // asks them for a .torrent: no search, feed or announce. Time that only
-    // goes on: a clock set back holds none longer.
-    busy: std::sync::Mutex<HashMap<String, Instant>>,
+    // The hosts that said, asked for a .torrent, that too much was asked of
+    // them, and until when nobody asks them for one: no search, feed or
+    // announce. An indexer's own, asked for its results, is not among them:
+    // its snooze says as much of it alone. Time that only goes on: a clock
+    // set back holds none longer.
+    busy: std::sync::Mutex<HashMap<Host, Instant>>,
     // Held while an indexer is tried out: one at a time.
     testing: tokio::sync::Mutex<()>,
 }
@@ -357,7 +396,7 @@ impl Searching {
     }
 
     // `host` is asked for no .torrent before `until`.
-    pub(super) fn note_busy(&self, host: String, until: Instant) {
+    pub(super) fn note_busy(&self, host: Host, until: Instant) {
         let mut busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         busy.retain(|_, until| *until > now);
@@ -376,7 +415,7 @@ impl Searching {
 
     // For how many seconds more `host` is asked for no .torrent; None when
     // it may be asked.
-    pub(super) fn busy_for(&self, host: &str) -> Option<i64> {
+    pub(super) fn busy_for(&self, host: &Host) -> Option<i64> {
         let busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
         let left = busy.get(host)?.checked_duration_since(Instant::now())?;
         let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
@@ -735,18 +774,12 @@ impl RssService {
             .map_or(now, |at| at + SWEEP_EVERY_SECS);
         let searching = &self.inner.searching;
         let closed_until = turn.as_ref().err().copied();
-        let own = host_of(indexer);
-        let busy_until = own.and_then(|host| searching.busy_for(&host));
-        let busy_until = busy_until.map(|wait| now + wait);
         let ready = searching.lane(id, |lane| {
             if let Some((_, until)) = &mut lane.stalled {
                 *until = (*until).min(now + NO_ROUTE_WAIT_SECS);
             }
             let stalled = lane.stalled.map(|(_, until)| until);
-            // What is to be fetched from its own host waits while that is
-            // to be left alone, whoever was told so.
-            let busy_until = busy_until.filter(|_| lane.under.is_some());
-            let ready = [closed_until, stalled, snoozed_until, busy_until];
+            let ready = [closed_until, stalled, snoozed_until];
             let ready = ready.into_iter().flatten().max().unwrap_or(now);
             let waits = !lane.finished.is_empty() || lane.sweep.is_some() || lane.under.is_some();
             (ready, waits)
@@ -1056,7 +1089,7 @@ impl RssService {
         let url = search_request(&indexer.url, key_of(indexer)?, &indexer.categories, &words)
             .ok_or(IndexerFault::Url)?;
         let Told { body, elsewhere } = self
-            .answer(indexer, &url, SEARCH_TIMEOUT, MAX_SEARCH_BYTES, turn)
+            .answer(indexer, &url, For::Search, turn)
             .await
             .map_err(|unanswered| Failed {
                 fault: unanswered.fault,
@@ -1065,13 +1098,13 @@ impl RssService {
         // A fault of another host's answer says nothing of the indexer.
         let answered = |fault| Failed {
             fault,
-            answered: elsewhere.is_none(),
+            answered: !elsewhere,
         };
         let results = blocking(move || parse_results(&body))
             .await
             .map_err(answered)?;
         let results = self
-            .told(indexer, elsewhere.as_deref(), results)
+            .told(indexer, elsewhere, results)
             .await
             .map_err(answered)?;
         let found = results.len();
@@ -1107,7 +1140,7 @@ impl RssService {
         turn: &mut Turn<'_>,
     ) -> Result<(), IndexerFault> {
         // Nothing is noted of it: a later sweep finds it again.
-        if self.link_busy_for(&url).is_some() {
+        if !For::Torrent.is_own(indexer, &url) && self.link_busy_for(&url).is_some() {
             return Ok(());
         }
         let asked = indexer.asked();
@@ -1126,13 +1159,7 @@ impl RssService {
             guid_hash,
         };
         let fetched = self
-            .answer(
-                indexer,
-                &url,
-                FETCH_TIMEOUT,
-                MAX_TORRENT_FILE_BYTES as u64,
-                turn,
-            )
+            .answer(indexer, &url, For::Torrent, turn)
             .await
             .map(|told| told.body);
         let fault = fetched.as_ref().err().map(|unanswered| unanswered.fault);
@@ -1229,11 +1256,9 @@ impl RssService {
         turn: &mut Turn<'_>,
     ) -> Result<IndexerCaps, Unanswered> {
         let url = caps_request(&indexer.url, key_of(indexer)?).ok_or(IndexerFault::Url)?;
-        let Told { body, elsewhere } = self
-            .answer(indexer, &url, FETCH_TIMEOUT, MAX_CAPS_BYTES, turn)
-            .await?;
+        let Told { body, elsewhere } = self.answer(indexer, &url, For::Caps, turn).await?;
         let caps = blocking(move || parse_caps(&body)).await?;
-        let caps = self.told(indexer, elsewhere.as_deref(), caps).await?;
+        let caps = self.told(indexer, elsewhere, caps).await?;
         let (asked, now) = (indexer.asked(), self.now());
         self.ask(move |db| db.keep_cross_seed_caps(asked, caps, now))
             .await?;
@@ -1247,8 +1272,7 @@ impl RssService {
         &self,
         indexer: &Indexer,
         url: &Url,
-        timeout: Duration,
-        most: u64,
+        asked: For,
         turn: &mut Turn<'_>,
     ) -> Result<Told, Unanswered> {
         let unsent = |fault| Unanswered {
@@ -1260,7 +1284,7 @@ impl RssService {
         let runtime = runtime.ok_or_else(|| unsent(IndexerFault::NoRoute))?;
         let options = FetchOptions {
             label: "cross-seed search",
-            timeout,
+            timeout: asked.timeout(),
             redirects: super::service::MAX_RSS_REDIRECTS,
             user_agent: "weaver-rss/0.1",
             https_only: false,
@@ -1285,27 +1309,27 @@ impl RssService {
             }
             Err(failure) => return Err(IndexerFault::from(failure.kind).into()),
         };
-        let elsewhere = response
-            .url()
-            .host_str()
-            .filter(|host| Some(*host) != host_of(indexer).as_deref())
-            .map(str::to_owned);
-        let sent_on = elsewhere.is_some();
+        let elsewhere = !asked.is_own(indexer, response.url());
         let failed = |fault| Unanswered {
             fault,
             left: true,
-            elsewhere: sent_on,
+            elsewhere,
         };
         let status = response.status();
         if !status.is_success() {
             let now = self.now();
             if let Some(wait) = asked_to_wait(&response, now) {
-                if let Some(busy) = BusyHost::of(&response, now) {
-                    self.host_is_busy(busy);
-                }
-                if elsewhere.is_none() {
+                if !elsewhere {
                     self.snooze(indexer, now + wait).await?;
                     return Err(IndexerFault::RateLimited.into());
+                }
+                match asked {
+                    For::Torrent => {
+                        if let Some(busy) = BusyHost::of(&response, now) {
+                            self.host_is_busy(busy);
+                        }
+                    }
+                    For::Caps | For::Search => {}
                 }
             }
             return Err(failed(match status {
@@ -1313,7 +1337,7 @@ impl RssService {
                 status => IndexerFault::Status(status.as_u16()),
             }));
         }
-        match read_bounded_body(response, most).await {
+        match read_bounded_body(response, asked.most()).await {
             Ok(body) => Ok(Told { body, elsewhere }),
             Err(BodyError::TooLarge { .. }) => Err(failed(IndexerFault::TooLarge)),
             Err(BodyError::Broken) => Err(failed(IndexerFault::Connection)),
@@ -1328,30 +1352,24 @@ impl RssService {
 
     // For how many seconds more the host of `link` is asked for no .torrent.
     pub(super) fn link_busy_for(&self, link: &Url) -> Option<i64> {
-        self.inner.searching.busy_for(link.host_str()?)
+        self.inner.searching.busy_for(&Host::of(link)?)
     }
 
     // What an answer's text came to: one that says too much was asked holds
-    // off who said it, as its HTTP status would.
+    // off the indexer, as its HTTP status would, when it is the indexer's.
     async fn told<T>(
         &self,
         indexer: &Indexer,
-        elsewhere: Option<&str>,
+        elsewhere: bool,
         read: Result<T, AnswerFault>,
     ) -> Result<T, IndexerFault> {
         match (read, elsewhere) {
-            (Err(AnswerFault::RateLimited), None) => {
-                if let Some(host) = host_of(indexer) {
-                    self.host_is_busy(BusyHost::new(host, SNOOZE_SECS));
-                }
+            (Err(AnswerFault::RateLimited), false) => {
                 self.snooze(indexer, self.now() + SNOOZE_SECS).await?;
                 Err(IndexerFault::RateLimited)
             }
             // Not the indexer's to say: its searches are not held for it.
-            (Err(AnswerFault::RateLimited), Some(host)) => {
-                self.host_is_busy(BusyHost::new(host.to_owned(), SNOOZE_SECS));
-                Err(IndexerFault::Refused)
-            }
+            (Err(AnswerFault::RateLimited), true) => Err(IndexerFault::Refused),
             (read, _) => Ok(read?),
         }
     }

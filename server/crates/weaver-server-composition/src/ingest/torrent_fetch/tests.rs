@@ -4,7 +4,7 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
-use crate::ingest::busy_host::BusyHost;
+use crate::ingest::busy_host::{BusyHost, Host};
 use crate::torrents::identity::IDENTITY;
 
 async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
@@ -199,7 +199,7 @@ async fn a_refusal_says_for_how_long_its_host_is_busy() {
         let refused = TorrentFetchError::Status {
             status,
             busy: secs.map(|secs| BusyHost {
-                host: "127.0.0.1".to_owned(),
+                host: Host::of(&reqwest::Url::parse(&url).unwrap()).unwrap(),
                 secs,
             }),
         };

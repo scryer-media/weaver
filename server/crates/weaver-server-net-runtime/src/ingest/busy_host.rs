@@ -4,8 +4,8 @@
 //! What a host says that was asked too much: not to be asked again for a
 //! while.
 
-use reqwest::StatusCode;
 use reqwest::header::RETRY_AFTER;
+use reqwest::{StatusCode, Url};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
 /// How long one that says it was asked too much, and not for how long, is
@@ -16,26 +16,36 @@ pub const MAX_SNOOZE_SECS: i64 = 30 * DAY_SECS;
 /// The longest a host that says so is asked for no .torrent.
 pub const MAX_BUSY_SECS: i64 = DAY_SECS;
 
+/// Who a URL is asked of: its host, at its port or its scheme's own. Two at
+/// one name are two.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Host {
+    name: String,
+    port: u16,
+}
+
+impl Host {
+    pub fn of(url: &Url) -> Option<Self> {
+        Some(Self {
+            name: url.host_str()?.to_owned(),
+            port: url.port_or_known_default()?,
+        })
+    }
+}
+
 /// A host that asked to be left alone, and for how many seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BusyHost {
-    pub host: String,
+    pub host: Host,
     pub secs: i64,
 }
 
 impl BusyHost {
-    pub fn new(host: String, secs: i64) -> Self {
-        Self {
-            host,
-            secs: secs.min(MAX_BUSY_SECS),
-        }
-    }
-
     /// The host that gave `response`, when it asks to be left alone.
     pub fn of(response: &reqwest::Response, now: i64) -> Option<Self> {
-        let secs = asked_to_wait(response, now)?;
-        let host = response.url().host_str()?;
-        Some(Self::new(host.to_owned(), secs))
+        let secs = asked_to_wait(response, now)?.min(MAX_BUSY_SECS);
+        let host = Host::of(response.url())?;
+        Some(Self { host, secs })
     }
 }
 
