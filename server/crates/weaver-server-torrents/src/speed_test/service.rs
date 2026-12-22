@@ -1530,9 +1530,9 @@ async fn execute(
             .await
             .ok();
             let buffer_profile = weaver_nntp::connection::NntpBufferProfile::adaptive(
-                memory
-                    .map(|memory| memory.cgroup_limit.unwrap_or(memory.available_bytes))
-                    .unwrap_or(0),
+                memory.map_or(0, |memory| {
+                    weaver_server_base::runtime::memory_plan::nntp_sizing_memory_bytes(&memory)
+                }),
                 usize::from(connections),
             );
             let runtime = match inner.runtime() {

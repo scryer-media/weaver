@@ -11,6 +11,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection};
 use tracing::log::LevelFilter;
+use weaver_server_base::runtime::hardware_profile::AndroidMemory;
 
 use crate::persistence::database_target::DatabaseTarget;
 
@@ -36,7 +37,31 @@ pub trait MigrationRunner {
     -> impl Future<Output = Result<(), StateError>>;
 }
 
-const DEFAULT_SQLITE_MAX_CONNECTIONS: u32 = 16;
+// The SQLite file pool: how many connections it opens, unless the
+// environment says, and each one's page cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SqliteFilePool {
+    connections: u32,
+    cache_kib: u32,
+}
+
+impl SqliteFilePool {
+    const fn on(android: bool) -> Self {
+        if android {
+            Self {
+                connections: AndroidMemory::SQLITE_CONNECTIONS,
+                cache_kib: AndroidMemory::SQLITE_CACHE_KIB,
+            }
+        } else {
+            Self {
+                connections: 16,
+                cache_kib: 64 * 1024,
+            }
+        }
+    }
+}
+
+const SQLITE_FILE_POOL: SqliteFilePool = SqliteFilePool::on(cfg!(target_os = "android"));
 const MAX_SQLITE_CONNECTIONS_CAP: u32 = 64;
 const DEFAULT_POSTGRES_MAX_CONNECTIONS: u32 = 16;
 const MAX_POSTGRES_CONNECTIONS_CAP: u32 = 128;
@@ -462,13 +487,14 @@ pub fn sqlite_connect_options(
             .pragma("cache_size", "-16000");
     } else {
         // A file database sits on whatever disk the user has, spinning ones
-        // included: a 64 MB page cache keeps the hot tables off the disk, a
-        // 16 MB WAL between checkpoints turns many small commits into fewer
-        // long writes, and the size limit truncates the WAL back after a
-        // checkpoint so one burst does not leave it large for good.
+        // included: a 64 MB page cache (8 MB on Android) keeps the hot tables
+        // off the disk, a 16 MB WAL between checkpoints turns many small
+        // commits into fewer long writes, and the size limit truncates the
+        // WAL back after a checkpoint so one burst does not leave it large
+        // for good.
         connect_opts = connect_opts
             .journal_mode(SqliteJournalMode::Wal)
-            .pragma("cache_size", "-65536")
+            .pragma("cache_size", format!("-{}", SQLITE_FILE_POOL.cache_kib))
             // Checkpoints run on their own task; see `wal_checkpoint`.
             .pragma("wal_autocheckpoint", "0")
             .pragma("journal_size_limit", "67108864");
@@ -478,9 +504,8 @@ pub fn sqlite_connect_options(
 
 // A file pool opens every connection up front and keeps it for the life of
 // the process, so no request ever waits on an open: an open reads the
-// header and the schema, which on network storage is slow. Sixteen
-// connections cost sixteen file handles, and each page cache only grows as
-// it is used.
+// header and the schema, which on network storage is slow. Each connection
+// costs a file handle, and its page cache only grows as it is used.
 pub fn sqlite_pool_options(is_memory: bool) -> SqlitePoolOptions {
     let max_connections = if is_memory {
         1
@@ -499,7 +524,7 @@ pub fn sqlite_max_connections_from_env() -> u32 {
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_SQLITE_MAX_CONNECTIONS)
+        .unwrap_or(SQLITE_FILE_POOL.connections)
         .clamp(1, MAX_SQLITE_CONNECTIONS_CAP)
 }
 
@@ -541,5 +566,28 @@ pub fn parse_postgres_synchronous_commit(value: Option<&str>) -> String {
             }
         }
         None => DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_opens_fewer_connections_with_smaller_caches() {
+        assert_eq!(
+            SqliteFilePool::on(true),
+            SqliteFilePool {
+                connections: 4,
+                cache_kib: 8192
+            }
+        );
+        assert_eq!(
+            SqliteFilePool::on(false),
+            SqliteFilePool {
+                connections: 16,
+                cache_kib: 65536
+            }
+        );
     }
 }

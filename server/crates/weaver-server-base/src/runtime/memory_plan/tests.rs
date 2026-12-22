@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::runtime::hardware_profile::{HardwareProfile, Reservations};
+use crate::runtime::hardware_profile::{ProfileTuning, Reservations};
 use crate::runtime::system_profile::*;
 
 use super::*;
@@ -273,7 +273,7 @@ fn webrtc_off_counts_no_webrtc_memory() {
             i2p_bytes: 0,
             webrtc: true,
         };
-        let on = MemoryPlan::fit(&pod, mib * MIB, asked);
+        let on = MemoryPlan::fit(&pod, mib * MIB, asked, None);
         let off = MemoryPlan::fit(
             &pod,
             mib * MIB,
@@ -281,6 +281,7 @@ fn webrtc_off_counts_no_webrtc_memory() {
                 webrtc: false,
                 ..asked
             },
+            None,
         );
         assert!(on.webrtc_counted);
         assert!(!off.webrtc_counted);
@@ -621,11 +622,12 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
             webrtc: false,
         };
         let (decode, waiting, holds, nntp, archive, window, repair) = expected;
-        let plan = MemoryPlan::fit(&machine, memory, asked);
+        let plan = MemoryPlan::fit(&machine, memory, asked, None);
         assert_eq!(
             plan,
             MemoryPlan {
                 memory_bytes: memory,
+                limit: memory / 2,
                 decode_backlog_bytes: decode,
                 waiting_for_disk_bytes: waiting,
                 holds_resident_bytes: holds,
@@ -642,4 +644,259 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
             machine.memory
         );
     }
+}
+
+// Every limit the profiles, the plan and the backlogs give on a grid of
+// machines, one line for each machine, profile and reservation.
+fn sized_machines() -> String {
+    use crate::runtime::hardware_profile::I2pMemory;
+    use std::fmt::Write;
+
+    let mut out = String::new();
+    let machines = [512, 768, 1024, 1792, 3072, 8192]
+        .map(|limit_mib| host(4, 16 * GIB, Some(limit_mib * MIB), StorageClass::Ssd))
+        .into_iter()
+        .chain(
+            [1, 2, 3, 4, 8, 16, 32, 128]
+                .map(|memory_gib| host(8, memory_gib * GIB, None, StorageClass::Ssd)),
+        );
+    for machine in machines {
+        let memory = HardwareProfile::effective_memory_bytes(&machine);
+        for profile in HardwareProfile::available(&machine) {
+            for (webrtc, i2p) in [
+                (true, I2pMemory::Disabled),
+                (false, I2pMemory::Disabled),
+                (true, I2pMemory::Automatic),
+            ] {
+                let tuning = profile.tuning(&machine, Reservations::webrtc(webrtc).with_i2p(i2p));
+                let plan = tuning.memory_plan;
+                writeln!(
+                    out,
+                    "{} {} {webrtc} {i2p:?}: limit {} planned {} decode {} disk {} holds {} nntp {} \
+                     webrtc {}/{}/{}/{} i2p {} archive {} window {} repair {}x{} \
+                     extraction {} downloads {:?} cap {:?}",
+                    memory / MIB,
+                    profile.as_str(),
+                    plan.limit_bytes(),
+                    plan.planned_bytes(),
+                    plan.decode_backlog_bytes,
+                    plan.waiting_for_disk_bytes,
+                    plan.holds_resident_bytes,
+                    plan.nntp_read_bytes,
+                    plan.webrtc.packets,
+                    plan.webrtc.window,
+                    plan.webrtc.handshakes,
+                    plan.webrtc.signalling,
+                    plan.i2p_bytes,
+                    plan.archive_bytes,
+                    plan.window_bytes,
+                    plan.repair_slots,
+                    plan.repair_bytes,
+                    tuning.extraction_memory_bytes,
+                    tuning.max_concurrent_downloads_cap,
+                    tuning.direct_store_resident_default_cap_bytes,
+                )
+                .unwrap();
+            }
+        }
+        let sizing = BacklogSizing::for_runtime_memory(
+            machine.memory.available_bytes,
+            machine.memory.cgroup_limit,
+        );
+        let ceiling = backlog_sizing::backlog_memory_ceiling_bytes(&machine);
+        for class in STORAGE {
+            let write = backlog_sizing::write_backlog_bytes(&class, ceiling, sizing.base_bytes);
+            let decode = backlog_sizing::decode_backlog_bytes(ceiling, sizing.base_bytes, write);
+            writeln!(
+                out,
+                "{} {class:?}: write {write} decode {decode}",
+                memory / MIB
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+// The limits on every platform but Android are the ones 0.18.2 gave: the
+// file holds what that release's code printed for the same machines.
+#[test]
+fn off_android_every_limit_is_the_released_one() {
+    let released = include_str!("released_limits.txt");
+    for (now, then) in sized_machines().lines().zip(released.lines()) {
+        assert_eq!(now, then);
+    }
+    assert_eq!(sized_machines(), released);
+}
+
+// The Android plan on a device with `memory_mib` installed, half of it free,
+// in the order the test below lists the figures.
+fn android_tuning(memory_mib: u64, reservations: Reservations) -> ProfileTuning {
+    let device = host(4, memory_mib * MIB, None, StorageClass::Unknown);
+    HardwareProfile::Efficient.tuning_on(&device, reservations, true)
+}
+
+// What Weaver plans on Android with WebRTC on and no embedded router. Every
+// size is in whole MiB, rounded down.
+#[test]
+fn the_android_plan_at_two_three_four_and_eight_gibibytes() {
+    struct Expected {
+        memory_mib: u64,
+        limit: u64,
+        planned: u64,
+        share: u64,
+        archive: u64,
+        window: u64,
+        repair: u64,
+        slots: usize,
+    }
+    for expected in [
+        Expected {
+            memory_mib: 2048,
+            limit: 341,
+            planned: 341,
+            share: 32,
+            archive: 153,
+            window: 76,
+            repair: 38,
+            slots: 1,
+        },
+        // What a 3 GB Shield reports.
+        Expected {
+            memory_mib: 2950,
+            limit: 491,
+            planned: 491,
+            share: 46,
+            archive: 240,
+            window: 120,
+            repair: 60,
+            slots: 1,
+        },
+        Expected {
+            memory_mib: 3072,
+            limit: 512,
+            planned: 512,
+            share: 48,
+            archive: 252,
+            window: 126,
+            repair: 63,
+            slots: 1,
+        },
+        Expected {
+            memory_mib: 4096,
+            limit: 682,
+            planned: 682,
+            share: 64,
+            archive: 291,
+            window: 145,
+            repair: 72,
+            slots: 2,
+        },
+        Expected {
+            memory_mib: 8192,
+            limit: 1024,
+            planned: 1023,
+            share: 128,
+            archive: 391,
+            window: 195,
+            repair: 97,
+            slots: 2,
+        },
+    ] {
+        let tuning = android_tuning(expected.memory_mib, Reservations::webrtc(true));
+        let plan = tuning.memory_plan;
+        let at = expected.memory_mib;
+        assert_eq!(plan.limit_bytes() / MIB, expected.limit, "{at}: {plan:?}");
+        assert_eq!(
+            plan.planned_bytes() / MIB,
+            expected.planned,
+            "{at}: {plan:?}"
+        );
+        assert!(plan.planned_bytes() <= plan.limit_bytes(), "{at}: {plan:?}");
+        assert!(!plan.at_floor(), "{at}: {plan:?}");
+        for share in [
+            plan.decode_backlog_bytes,
+            plan.waiting_for_disk_bytes,
+            plan.holds_resident_bytes,
+        ] {
+            assert_eq!(share / MIB, expected.share, "{at}: {plan:?}");
+        }
+        assert_eq!(plan.nntp_read_bytes, 16 * MIB, "{at}");
+        assert_eq!(plan.webrtc.bytes(), 33 * MIB, "{at}");
+        assert!(plan.webrtc.window >= plan.webrtc.handshakes);
+        assert_eq!(plan.archive_bytes / MIB, expected.archive, "{at}: {plan:?}");
+        assert_eq!(plan.window_bytes / MIB, expected.window, "{at}: {plan:?}");
+        assert_eq!(plan.repair_bytes / MIB, expected.repair, "{at}: {plan:?}");
+        assert_eq!(plan.repair_slots, expected.slots, "{at}");
+
+        // The limits the rest of the process takes are the ones planned.
+        assert_eq!(tuning.max_concurrent_extractions, expected.slots, "{at}");
+        assert_eq!(tuning.extraction_memory_bytes, 64 * MIB, "{at}");
+        assert_eq!(
+            holds_resident_default_bytes(
+                Some(at * MIB),
+                tuning.direct_store_resident_default_cap_bytes
+            ),
+            plan.holds_resident_bytes,
+            "{at}"
+        );
+        assert_eq!(tuning.sevenz_decode_memory_bytes, plan.archive_bytes);
+        assert_eq!(tuning.repair_memory_bytes, plan.repair_bytes);
+    }
+}
+
+// On Android the plan stays within its limit, or stands at its floors, from
+// 1 GiB up, with the router on or off; no figure passes its cap.
+#[test]
+fn every_android_plan_holds_its_limit_or_its_floors() {
+    use crate::runtime::hardware_profile::I2pMemory;
+    for memory_mib in [1024, 1536, 2048, 2950, 3072, 4096, 6144, 8192, 16384] {
+        for i2p in [I2pMemory::Disabled, I2pMemory::Automatic] {
+            for webrtc in [false, true] {
+                let plan = android_tuning(memory_mib, Reservations::webrtc(webrtc).with_i2p(i2p))
+                    .memory_plan;
+                assert!(
+                    plan.planned_bytes() <= plan.limit_bytes() || plan.at_floor(),
+                    "{memory_mib} {i2p:?}: {plan:?}"
+                );
+                assert!(plan.limit_bytes() <= GIB);
+                assert!(plan.nntp_read_bytes <= 16 * MIB);
+                assert!((24 * MIB..=128 * MIB).contains(&plan.decode_backlog_bytes));
+            }
+        }
+    }
+}
+
+// A device short of free memory takes an eighth of what is free as its
+// share, never under 24 MiB.
+#[test]
+fn the_android_share_follows_free_memory() {
+    let mut device = host(4, 4 * GIB, None, StorageClass::Unknown);
+    for (free_mib, share_mib) in [(2048, 64), (400, 50), (100, 24)] {
+        device.memory.available_bytes = free_mib * MIB;
+        let own = AndroidMemory::on(&device, true).unwrap();
+        assert_eq!(own.share_bytes, share_mib * MIB, "{free_mib} MiB free");
+    }
+}
+
+// Two extractions run at once from 4 GiB of installed memory.
+#[test]
+fn android_runs_a_second_extraction_on_a_device_sold_as_four_gigabytes() {
+    for (memory_bytes, slots) in [(7 * GIB / 2 - 1, 1), (7 * GIB / 2, 2), (4 * GIB, 2)] {
+        let device = host(4, memory_bytes, None, StorageClass::Unknown);
+        let own = AndroidMemory::on(&device, true).unwrap();
+        assert_eq!(own.extraction_slots, slots);
+    }
+}
+
+// The NNTP pool is sized on the memory the plan counts it on, which only
+// Android holds down.
+#[test]
+fn the_nntp_buffers_are_sized_on_what_the_plan_counts() {
+    let device = host(4, 8 * GIB, None, StorageClass::Unknown);
+    let sizing = nntp_sizing_memory_bytes_on(&device.memory, true);
+    assert_eq!(nntp_read_budget_bytes(sizing), 16 * MIB);
+    assert_eq!(nntp_sizing_memory_bytes_on(&device.memory, false), 4 * GIB);
+    let pod = host(4, 8 * GIB, Some(GIB), StorageClass::Unknown);
+    assert_eq!(nntp_sizing_memory_bytes_on(&pod.memory, false), GIB);
 }

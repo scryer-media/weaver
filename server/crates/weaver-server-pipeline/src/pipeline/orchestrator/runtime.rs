@@ -11,6 +11,7 @@ use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_base::operations::instrumentation::PipelinePhase;
 use weaver_server_base::runtime::backlog_sizing::{at_most, backlog_memory_ceiling_bytes};
+use weaver_server_base::runtime::hardware_profile::AndroidMemory;
 use weaver_server_base::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
@@ -2604,6 +2605,17 @@ pub(crate) fn compute_write_backlog_budget_bytes(
     profile: &SystemProfile,
     backlog_base_bytes: usize,
 ) -> usize {
+    write_backlog_budget_bytes_on(profile, backlog_base_bytes, AndroidMemory::of(profile))
+}
+
+fn write_backlog_budget_bytes_on(
+    profile: &SystemProfile,
+    backlog_base_bytes: usize,
+    android: Option<AndroidMemory>,
+) -> usize {
+    if let Some(android) = android {
+        return at_most(usize::MAX, android.share_bytes);
+    }
     weaver_server_base::runtime::backlog_sizing::write_backlog_bytes(
         &profile.disk.storage_class,
         backlog_memory_ceiling_bytes(profile),
@@ -2618,6 +2630,23 @@ pub(crate) fn compute_decode_backlog_budget_bytes(
     backlog_base_bytes: usize,
     write_backlog_budget_bytes: usize,
 ) -> usize {
+    decode_backlog_budget_bytes_on(
+        profile,
+        backlog_base_bytes,
+        write_backlog_budget_bytes,
+        AndroidMemory::of(profile),
+    )
+}
+
+fn decode_backlog_budget_bytes_on(
+    profile: &SystemProfile,
+    backlog_base_bytes: usize,
+    write_backlog_budget_bytes: usize,
+    android: Option<AndroidMemory>,
+) -> usize {
+    if let Some(android) = android {
+        return at_most(usize::MAX, android.share_bytes);
+    }
     weaver_server_base::runtime::backlog_sizing::decode_backlog_bytes(
         backlog_memory_ceiling_bytes(profile),
         backlog_base_bytes,
@@ -2633,6 +2662,23 @@ pub fn volume_buffer_figure(
     profile: &SystemProfile,
     connections: usize,
 ) -> (u64, u64) {
+    volume_buffer_figure_on(
+        hardware_profile,
+        profile,
+        connections,
+        AndroidMemory::of(profile),
+    )
+}
+
+fn volume_buffer_figure_on(
+    hardware_profile: crate::runtime::HardwareProfile,
+    profile: &SystemProfile,
+    connections: usize,
+    android: Option<AndroidMemory>,
+) -> (u64, u64) {
+    if let Some(android) = android {
+        return android.volume_buffer_figure();
+    }
     let memory_ceiling_bytes = backlog_memory_ceiling_bytes(profile) as u64;
     let figure_bytes = download::volume_pace::total_buffer_budget_bytes(
         hardware_profile,
@@ -2696,5 +2742,81 @@ mod uu_spool_tests {
         assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), 4 << 30);
         #[cfg(target_pointer_width = "32")]
         assert_eq!(compute_uu_spool_max_bytes(1024 * MIB), usize::MAX);
+    }
+}
+
+#[cfg(test)]
+mod android_limit_tests {
+    use super::*;
+    use crate::runtime::HardwareProfile;
+    use crate::runtime::system_profile::{
+        CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,
+    };
+
+    // On Android the write backlog, the decode backlog and the volume
+    // buffers all take the platform's share, on every storage class; off it
+    // none of them reads the row.
+    #[test]
+    fn the_backlogs_and_volume_buffers_take_the_android_share() {
+        const MIB: u64 = 1024 * 1024;
+        for (memory_mib, share_mib) in [(1024, 24), (2048, 32), (4096, 64), (8192, 128)] {
+            for storage_class in [
+                StorageClass::Ssd,
+                StorageClass::Hdd,
+                StorageClass::Network,
+                StorageClass::Unknown,
+            ] {
+                let machine = SystemProfile {
+                    cpu: CpuProfile {
+                        physical_cores: 4,
+                        logical_cores: 4,
+                        simd: Default::default(),
+                        cgroup_limit: None,
+                    },
+                    memory: MemoryProfile {
+                        total_bytes: memory_mib * MIB,
+                        available_bytes: memory_mib * MIB / 2,
+                        cgroup_limit: None,
+                        guessed: false,
+                    },
+                    disk: DiskProfile {
+                        storage_class,
+                        filesystem: FilesystemType::Ext4,
+                        sequential_write_mbps: 0.0,
+                        random_read_iops: 0.0,
+                        same_filesystem: true,
+                    },
+                };
+                let base = 144 * MIB as usize;
+                let share = share_mib * MIB;
+                let android = AndroidMemory::on(&machine, true);
+                let write = write_backlog_budget_bytes_on(&machine, base, android);
+                assert_eq!(write as u64, share);
+                assert_eq!(
+                    decode_backlog_budget_bytes_on(&machine, base, write, android) as u64,
+                    share
+                );
+                let efficient = HardwareProfile::Efficient;
+                assert_eq!(
+                    volume_buffer_figure_on(efficient, &machine, 20, android),
+                    (share, share * 8)
+                );
+
+                assert_eq!(AndroidMemory::on(&machine, false), None);
+                let ceiling = backlog_memory_ceiling_bytes(&machine);
+                assert_eq!(
+                    write_backlog_budget_bytes_on(&machine, base, None),
+                    weaver_server_base::runtime::backlog_sizing::write_backlog_bytes(
+                        &machine.disk.storage_class,
+                        ceiling,
+                        base
+                    )
+                );
+                assert_eq!(
+                    volume_buffer_figure_on(efficient, &machine, 20, None).1,
+                    ceiling as u64
+                );
+            }
+        }
     }
 }
