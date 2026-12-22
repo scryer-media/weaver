@@ -535,22 +535,24 @@ async fn listed_files<D: DeleteFilesDatabase>(
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)
 }
 
-// What the live torrents hold under the folders of the listed jobs of one
-// call, read once for all of them (`LiveHeld::under`). A read that fails leaves
-// every listed file of the call where it is.
+// What the live torrents hold under the folders of those of the listed jobs of
+// one call that list a folder to go whole, read once for all of them
+// (`LiveHeld::under`). A read that fails leaves every listed file of the call
+// where it is.
 async fn live_held<D: DeleteFilesDatabase>(
     db: &D,
     listed: &BTreeMap<JobId, Listed>,
 ) -> Result<std::sync::Arc<crate::torrents::service::LiveHeld>, String> {
-    if listed.is_empty() {
-        return Ok(Default::default());
-    }
     let dirs = listed
         .values()
+        .filter(|listed| listed.files.iter().any(|file| file.whole))
         .flat_map(|listed| [listed.dir.clone(), listed.base.clone()])
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
+    if dirs.is_empty() {
+        return Ok(Default::default());
+    }
     let db = db.clone();
     match tokio::task::spawn_blocking(move || crate::torrents::service::LiveHeld::under(&db, &dirs))
         .await

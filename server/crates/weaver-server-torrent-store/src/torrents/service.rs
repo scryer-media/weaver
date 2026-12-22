@@ -121,13 +121,13 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
 // Start-up, and the retry of what it left: each torrent a removal left
 // retiring finishes its removal from its row. One whose removal asked for
 // its files has them deleted as a live removal deletes them, from its
-// metainfo and what unpacking placed, under the same rules a removal from
-// history keeps (`spare_held`); one that kept them lists them, its kept
-// unpacking folder with them, so the sweep leaves it. Each comes back with
-// its history row, built from its torrents row (`RetiringRow`), and the
-// files that row lists. What live torrents hold is read once for all of
-// them; when that read fails, those that would delete stay retiring for the
-// next try. Reads and deletes on the calling thread: run off the runtime.
+// metainfo and what unpacking placed, but for each file another torrent or
+// history lists (`shared::spare_shared`); one that kept them lists them, its
+// kept unpacking folder with them, so the sweep leaves it. Each comes back
+// with its history row, built from its torrents row (`RetiringRow`), and the
+// files that row lists. When what others list does not read, those that
+// would delete stay retiring for the next try. Reads and deletes on the
+// calling thread: run off the runtime.
 pub fn finish_retiring<D: TorrentDatabase + 'static>(
     db: &D,
     work: &Path,
@@ -143,20 +143,6 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
             (row, deletion)
         })
         .collect();
-    let dirs: Vec<PathBuf> = planned
-        .iter()
-        .filter(|(row, _)| row.delete_files)
-        .map(|(_, deletion)| deletion.dir.clone())
-        .filter(|dir| !dir.is_empty())
-        .collect();
-    let held = LiveHeld::under(db, &dirs);
-    if let Err(error) = &held {
-        tracing::warn!(error = %error, "could not read what live torrents hold; removed torrents whose files go stay retiring");
-    }
-    let Ok(held) = held else {
-        planned.retain(|(row, _)| !row.delete_files);
-        return Ok(finish_planned(planned));
-    };
     // What another torrent or history lists is asked for all of them
     // before any file goes; one whose question failed stays retiring too.
     let mut going: Vec<(JobId, &mut Deletion)> = planned
@@ -165,7 +151,7 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
         .map(|(row, deletion)| (row.job_id, deletion))
         .collect();
     for (_, deletion) in &mut going {
-        spare_held(deletion, &held);
+        spare_linked(deletion);
     }
     let mut read = super::shared::spare_shared_all(db, &mut going).into_iter();
     planned.retain(|(row, _)| !row.delete_files || read.next().unwrap_or(false));
@@ -230,27 +216,16 @@ fn retiring_deletion(
     deletion
 }
 
-// Leaves out of `deletion` what a removal from history would leave: what a
-// live torrent holds (`held`), and what lies under a link inside its folder
-// or in a folder that is a link.
-fn spare_held(deletion: &mut Deletion, held: &LiveHeld) {
-    let dir = deletion.dir.clone();
-    let linked = std::fs::symlink_metadata(&dir).is_ok_and(|found| found.file_type().is_symlink());
+// Leaves out of `deletion` every file of a folder that is a link: a start
+// follows none, as a removal from history does not.
+fn spare_linked(deletion: &mut Deletion) {
+    let linked =
+        std::fs::symlink_metadata(&deletion.dir).is_ok_and(|found| found.file_type().is_symlink());
     if linked {
         deletion.paths.clear();
         deletion.made.clear();
         deletion.own = false;
-        return;
     }
-    let mut links = Links::under(&dir);
-    let own = deletion.own;
-    let holds = |path: &Path| match own {
-        true => held.holds(path, false),
-        false => held.holds_in(&dir, path),
-    };
-    let mut spared = |path: &Path| holds(path) || links.above(path);
-    deletion.paths.retain(|path| !spared(path));
-    deletion.made.retain(|path| !spared(path));
 }
 
 // The one check that a removal under a torrent's folder does not leave it
@@ -417,24 +392,6 @@ impl LiveHeld {
         Ok(!db.held_paths(&keys)?.is_empty())
     }
 
-    // Whether a live torrent holds `path`, one of several torrents' files in
-    // `base`: that path itself, or `base` whole, as one whose files are not
-    // known does. A folder in `base` that another torrent also has files in
-    // holds none of this one's: which files it lists is asked by their paths
-    // (`shared::shared_paths`).
-    pub fn holds_in(&self, base: &Path, path: &Path) -> bool {
-        if self.paths.is_empty() {
-            return false;
-        }
-        [held_key(path), path.to_path_buf()]
-            .iter()
-            .any(|path| self.paths.contains(path))
-            || [held_key(base), base.to_path_buf()]
-                .iter()
-                .flat_map(|base| base.ancestors())
-                .any(|at| self.paths.contains(at))
-    }
-
     // Whether a live torrent holds `path`, is in it, or, for one that goes
     // `whole`, holds anything in it, by the path as the filesystem spells it
     // or as given (`under`).
@@ -508,9 +465,10 @@ fn is_plain(path: &Path) -> bool {
 // torrent is gone: every file its row lists goes, whoever made it, as when
 // the torrent is removed with its files (`delete_written`). They are under
 // `base` (`history_base`): `dir`, the folder its row records, or a folder of
-// others' beside it. A listed path stays when a live torrent holds it
-// (`held`), when a folder between `base` and it is a link, or when it climbs
-// out. The folders the removals empty go, deepest first, never `base`'s own
+// others' beside it. A listed path stays when a folder between `base` and it
+// is a link, or when it climbs out; one listed to go whole also when a live
+// torrent holds anything in it (`held`). The files another torrent or entry
+// lists were left out before (`shared::remove_unshared`). The folders the removals empty go, deepest first, never `base`'s own
 // parents. `base` and `dir` go only as the job's folders, once its marker is
 // all they hold: a save folder, which no marker says is the job's, stays.
 // A folder listed to go whole goes only under `dir`; one under
@@ -575,11 +533,7 @@ pub fn remove_history_files(
     // sweeps them (`delete_written`).
     let mut swept: HashSet<PathBuf> = HashSet::new();
     for (path, whole) in inside {
-        let holds = match base == dir || whole {
-            true => held.holds(&path, whole),
-            false => held.holds_in(base, &path),
-        };
-        if holds {
+        if whole && held.holds(&path, true) {
             continue;
         }
         if links.above(&path) {

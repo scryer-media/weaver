@@ -1824,10 +1824,11 @@ async fn a_crash_after_the_mark_leaves_what_a_live_torrent_holds() {
     assert!(rig.db.get_torrent(seeder).unwrap().is_some());
 }
 
-// A start while a live torrent whose files are not known holds the folder
-// the retiring one's files are in: every one of them stays.
+// A start while a live torrent whose files are not known has the folder the
+// retiring one's files are in: it lists none of them, and they go, as on a
+// live removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_crash_after_the_mark_leaves_a_folder_a_live_torrent_holds_whole() {
+async fn a_crash_after_the_mark_takes_the_files_a_magnet_beside_them_does_not_list() {
     let rig = rig(set_clock());
     rig.service.open().await.unwrap();
     let (first, dir) = with_every_piece(&rig).await;
@@ -1842,46 +1843,46 @@ async fn a_crash_after_the_mark_leaves_a_folder_a_live_torrent_holds_whole() {
     rig.db.insert_torrent(&holder, &[]).unwrap();
     assert!(holds_all(&rig, &dir));
     rig.db.mark_torrent_retiring(first, true).unwrap();
-    let files = files_under(&dir);
     let (db, work) = (rig.db.clone(), rig.dir.path().join("work"));
     let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(finished.len(), 1);
-    assert_eq!(files_under(&dir), files);
+    assert_eq!(files_under(&dir), Vec::<PathBuf>::new());
 }
 
-// What a live torrent holds stays where a history row lists it: a file or a
-// folder of the torrent's own folder, by its top-level name, and in a folder
-// of others' that file alone.
+// A folder listed to go whole stays while a live torrent holds anything in
+// it; a file listed alone beside what one holds goes, as nothing here says
+// that one lists it.
 #[test]
-fn a_listed_file_a_live_torrent_holds_stays() {
-    for shared in [false, true] {
+fn a_whole_folder_a_live_torrent_holds_something_in_stays() {
+    for below in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let (dir, base) = match shared {
-            false => (root.path().join("set"), root.path().join("set")),
-            true => (root.path().join("claimed"), root.path().join("flat")),
-        };
-        let names = ["sub/a.bin", "sub/b.bin", "c.bin"];
-        let listed = names.map(|name| {
-            let path = base.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, b"x").unwrap();
-            HistoryFile {
-                path: path.to_string_lossy().into_owned(),
-                whole: false,
-            }
+        let dir = root.path().join("set");
+        std::fs::create_dir_all(dir.join("made/in")).unwrap();
+        for name in ["made/in/a.bin", "c.bin"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let listed = [("made", true), ("c.bin", false)].map(|(name, whole)| HistoryFile {
+            path: dir.join(name).to_string_lossy().into_owned(),
+            whole,
         });
         let mut held = LiveHeld::default();
-        held.paths.insert(match shared {
-            false => base.join("sub"),
-            true => base.join("sub/a.bin"),
-        });
-        let work = root.path().join("work");
-        remove_history_files(JobId(1), &work, &dir, &base, &listed, &held);
-        let there = names.map(|name| base.join(name).exists());
-        assert_eq!(there, [true, !shared, false], "shared {shared}");
+        let at = dir.join(if below { "made/in" } else { "made" });
+        held.above
+            .extend(at.ancestors().skip(1).map(Path::to_path_buf));
+        held.paths.insert(at);
+        remove_history_files(
+            JobId(1),
+            &root.path().join("work"),
+            &dir,
+            &dir,
+            &listed,
+            &held,
+        );
+        assert!(dir.join("made/in/a.bin").exists(), "below {below}");
+        assert!(!dir.join("c.bin").exists());
     }
 }
 
