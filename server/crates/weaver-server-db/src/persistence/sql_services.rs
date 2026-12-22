@@ -37,31 +37,21 @@ pub trait MigrationRunner {
     -> impl Future<Output = Result<(), StateError>>;
 }
 
-// The SQLite file pool: how many connections it opens, unless the
-// environment says, and each one's page cache.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SqliteFilePool {
-    connections: u32,
-    cache_kib: u32,
-}
-
-impl SqliteFilePool {
-    const fn on(android: bool) -> Self {
-        if android {
-            Self {
-                connections: AndroidMemory::SQLITE_CONNECTIONS,
-                cache_kib: AndroidMemory::SQLITE_CACHE_KIB,
-            }
-        } else {
-            Self {
-                connections: 16,
-                cache_kib: 64 * 1024,
-            }
-        }
+// The connections the SQLite file pool opens, unless the environment says.
+const fn sqlite_file_connections(android: bool) -> u32 {
+    if android {
+        AndroidMemory::SQLITE_CONNECTIONS
+    } else {
+        16
     }
 }
 
-const SQLITE_FILE_POOL: SqliteFilePool = SqliteFilePool::on(cfg!(target_os = "android"));
+const SQLITE_FILE_CONNECTIONS: u32 = sqlite_file_connections(cfg!(target_os = "android"));
+// Each connection's page cache, in KiB: SQLite's own default. A connection
+// drops its whole cache at its next read after another one commits, so on a
+// server that writes all the time a larger cache held memory and bought no
+// speed (measured at 2 to 64 MiB on a 405 MiB database).
+const SQLITE_FILE_CACHE_KIB: u32 = 2 * 1024;
 const MAX_SQLITE_CONNECTIONS_CAP: u32 = 64;
 const DEFAULT_POSTGRES_MAX_CONNECTIONS: u32 = 16;
 const MAX_POSTGRES_CONNECTIONS_CAP: u32 = 128;
@@ -487,14 +477,12 @@ pub fn sqlite_connect_options(
             .pragma("cache_size", "-16000");
     } else {
         // A file database sits on whatever disk the user has, spinning ones
-        // included: a 64 MB page cache (2 MB on Android) keeps the hot tables
-        // off the disk, a 16 MB WAL between checkpoints turns many small
-        // commits into fewer long writes, and the size limit truncates the
-        // WAL back after a checkpoint so one burst does not leave it large
-        // for good.
+        // included: a 16 MB WAL between checkpoints turns many small commits
+        // into fewer long writes, and the size limit truncates the WAL back
+        // after a checkpoint so one burst does not leave it large for good.
         connect_opts = connect_opts
             .journal_mode(SqliteJournalMode::Wal)
-            .pragma("cache_size", format!("-{}", SQLITE_FILE_POOL.cache_kib))
+            .pragma("cache_size", format!("-{SQLITE_FILE_CACHE_KIB}"))
             // Checkpoints run on their own task; see `wal_checkpoint`.
             .pragma("wal_autocheckpoint", "0")
             .pragma("journal_size_limit", "67108864");
@@ -524,7 +512,7 @@ pub fn sqlite_max_connections_from_env() -> u32 {
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(SQLITE_FILE_POOL.connections)
+        .unwrap_or(SQLITE_FILE_CONNECTIONS)
         .clamp(1, MAX_SQLITE_CONNECTIONS_CAP)
 }
 
@@ -574,20 +562,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn android_opens_fewer_connections_with_smaller_caches() {
-        assert_eq!(
-            SqliteFilePool::on(true),
-            SqliteFilePool {
-                connections: 8,
-                cache_kib: 2048
-            }
-        );
-        assert_eq!(
-            SqliteFilePool::on(false),
-            SqliteFilePool {
-                connections: 16,
-                cache_kib: 65536
-            }
-        );
+    fn android_opens_fewer_connections_and_every_cache_is_two_mebibytes() {
+        assert_eq!(sqlite_file_connections(true), 8);
+        assert_eq!(sqlite_file_connections(false), 16);
+        assert_eq!(SQLITE_FILE_CACHE_KIB, 2048);
     }
 }

@@ -1129,7 +1129,7 @@ fn open_applies_sqlite_file_pragmas() {
     let db = Database::open(&temp.path().join("weaver.db")).unwrap();
 
     let cache_size = fetch_i64(&db, "PRAGMA cache_size", vec![]);
-    assert_eq!(cache_size, -65536);
+    assert_eq!(cache_size, -2048);
 
     let mmap_size = fetch_i64(&db, "PRAGMA mmap_size", vec![]);
     assert_eq!(mmap_size, 16 * 1024 * 1024);
