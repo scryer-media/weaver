@@ -676,6 +676,22 @@ pub fn unbound_leg(routes: &FakeRoutes) {
     );
 }
 
+// Routes on the host's loopback: its sessions listen there and dial out
+// from there.
+pub fn listening_on_loopback(routes: &FakeRoutes) {
+    let address = std::net::IpAddr::from([127, 0, 0, 1]);
+    let kind = LegKind::SourceAddress(address);
+    let egress = weaver_tunnel::pipe::Egress::new(
+        4,
+        weaver_tunnel::egress::SocketEgress::SourceAddress(address),
+        // No connect deadline: a test waits on what it checks.
+        std::time::Duration::MAX,
+    );
+    let dialer = Arc::new(weaver_tunnel::pipe::Revocable::new(Arc::new(egress)));
+    let sockets = crate::torrents::net::LegSockets::new(dialer, &kind);
+    routes.set_leg(kind, Arc::new(sockets));
+}
+
 // A leg's naming that names every torrent as the session does.
 pub fn plain_naming(names: &Arc<dyn Resolver>, http: &Arc<dyn HttpClients>) -> Arc<LegNaming> {
     Arc::new(LegNaming::new(

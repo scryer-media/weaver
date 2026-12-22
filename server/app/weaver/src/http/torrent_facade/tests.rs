@@ -6852,6 +6852,7 @@ async fn torrents_info_filters_and_pages_as_the_whole_list() {
     assert_eq!(all[44]["name"], "44.mkv");
 }
 mod creator;
+mod cross_seed_tools;
 mod rows;
 
 // Every action qBittorrent 5.3.0 takes only as a POST

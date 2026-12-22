@@ -6630,6 +6630,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sevenz-turbo",
+ "sha1 0.11.0",
  "sha2",
  "tar",
  "tempfile",
