@@ -483,7 +483,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
 }
 
 // An archive from history of a torrent's entry, by its job.
-async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
+pub(super) async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
     crate::history::delete_files::archive_history(
         &rig.db,
         &rig.dir.path().join("work"),
@@ -966,7 +966,11 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
 }
 
 // A history row of `protocol` for `job_id`, delivered to `dir`.
-fn history_row(job_id: JobId, dir: &Path, protocol: crate::jobs::Protocol) -> crate::JobHistoryRow {
+pub(super) fn history_row(
+    job_id: JobId,
+    dir: &Path,
+    protocol: crate::jobs::Protocol,
+) -> crate::JobHistoryRow {
     crate::JobHistoryRow {
         job_id: job_id.0,
         job_hash: None,

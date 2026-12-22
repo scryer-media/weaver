@@ -1097,8 +1097,10 @@ async fn a_private_torrent_held_gains_no_tracker() {
     assert!(other_heard.borrow().is_empty());
 }
 
+mod announces;
 mod feeds;
 mod partial;
+mod shared_files;
 mod sources;
 mod stored;
 mod waits;

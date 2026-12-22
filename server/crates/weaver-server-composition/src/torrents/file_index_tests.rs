@@ -55,7 +55,7 @@ fn of_folder(root: &Path, format: TorrentFormat) -> Bytes {
 }
 
 // A v1 torrent file that lists `files`, each with whether it is padding.
-fn v1(files: &[(&str, u64, bool)]) -> Bytes {
+pub(super) fn v1(files: &[(&str, u64, bool)]) -> Bytes {
     let total: u64 = files.iter().map(|(_, length, _)| length).sum();
     let pieces = total.div_ceil(u64::from(PIECE)) as usize * 20;
     let mut out = b"d4:infod5:filesl".to_vec();

@@ -2377,6 +2377,74 @@ async fn the_client_deletes_a_private_torrent_short_of_its_goal() {
     assert!(rig.torrents().await.is_empty());
 }
 
+// A deletion with files takes the torrent's own, and one without leaves
+// them. While two torrents list one file, as when a tool adds the second at
+// the first's save path, its rename is a conflict, and it goes with the
+// last of them deleted with files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_two_torrents_list_goes_with_the_last() {
+    let rig = rig().await;
+    let save = PathBuf::from(rig.config.read().await.complete_dir()).join("shows");
+    let file = save.join("one.mkv");
+    let fields = [
+        ("savepath", "shows"),
+        ("contentLayout", "NoSubfolder"),
+        ("skip_checking", "true"),
+        ("paused", "true"),
+    ];
+    // The hash of the one torrent not among `known`.
+    let hash_beside = async |known: &[&str]| {
+        let rows = rig.torrents().await;
+        let hashes = rows.iter().map(|row| row["hash"].as_str().unwrap());
+        let mut new = hashes.filter(|hash| !known.contains(hash));
+        new.next().unwrap().to_owned()
+    };
+    let delete = async |hash: &str, files: bool| {
+        let removed = rig
+            .post(
+                "/api/v2/torrents/delete",
+                &format!("hashes={hash}&deleteFiles={files}"),
+            )
+            .await;
+        assert_eq!(removed.status, StatusCode::OK);
+        let rows = rig.torrents().await;
+        assert!(rows.iter().all(|row| row["hash"] != hash));
+    };
+
+    // Alone: kept without files, taken with them.
+    for with_files in [false, true] {
+        rig.add_file(&metainfo("one.mkv", 3000, false), &fields)
+            .await;
+        let alone = hash_beside(&[]).await;
+        std::fs::create_dir_all(&save).unwrap();
+        std::fs::write(&file, vec![0; 3000]).unwrap();
+        delete(&alone, with_files).await;
+        assert_eq!(file.exists(), !with_files);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    rig.add_file(&metainfo("one.mkv", 3000, false), &fields)
+        .await;
+    let first = hash_beside(&[]).await;
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(&file, vec![0; 3000]).unwrap();
+    rig.add_file(&metainfo("one.mkv", 3000, true), &fields)
+        .await;
+    let second = hash_beside(&[&first]).await;
+    let renamed = rig
+        .post(
+            "/api/v2/torrents/renameFile",
+            &format!("hash={first}&oldPath=one.mkv&newPath=two.mkv"),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::CONFLICT, "{}", renamed.body);
+    assert!(file.exists());
+    delete(&first, true).await;
+    assert!(file.exists());
+    delete(&second, true).await;
+    assert!(!file.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn categories_are_created_listed_and_assigned() {
     let rig = rig().await;
