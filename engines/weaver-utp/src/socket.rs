@@ -518,8 +518,8 @@ pub(crate) struct RecvBufs {
 enum Got {
     // One datagram in `head` and `spill`: its length and sender.
     One(usize, SocketAddr),
-    // This many datagrams, in the first entries of `many`.
-    Many(usize),
+    // Several, those for uTP in the first entries of `many`.
+    Many(crate::ReceivedMany),
 }
 
 impl RecvBufs {
@@ -1249,8 +1249,8 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
 
     // Handles what one receive call returned, in order, each datagram
     // stamped with the time the call returned. How many datagrams the call
-    // counts as in a read: those it returned, or one for a call that
-    // failed.
+    // counts as in a read: those it read, another protocol's among them, or
+    // one for a call that failed.
     async fn on_received(
         &mut self,
         recv: std::io::Result<Got>,
@@ -1258,8 +1258,8 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
         receive_errors: &mut usize,
     ) -> crate::Result<usize> {
         let received = self.env.now();
-        let count = match recv {
-            Ok(Got::Many(count)) => count,
+        let crate::ReceivedMany { kept, read } = match recv {
+            Ok(Got::Many(many)) => many,
             Ok(Got::One(len, from)) => {
                 self.socket.stats.receive_calls.increment(1);
                 self.socket.stats.receive_call_datagrams.increment(1);
@@ -1273,12 +1273,14 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
                 return Ok(1);
             }
         };
-        self.socket.stats.receive_calls.increment(1);
-        self.socket
-            .stats
-            .receive_call_datagrams
-            .increment(count as u64);
-        for index in 0..count {
+        if kept > 0 {
+            self.socket.stats.receive_calls.increment(1);
+            self.socket
+                .stats
+                .receive_call_datagrams
+                .increment(kept as u64);
+        }
+        for index in 0..kept {
             let datagram = read_buf.swap(index);
             let handled = self
                 .on_datagram(Ok(datagram), received, read_buf, receive_errors)
@@ -1286,7 +1288,7 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
             read_buf.swap(index);
             handled?;
         }
-        Ok(count.max(1))
+        Ok(read.max(1))
     }
 
     async fn on_datagram(

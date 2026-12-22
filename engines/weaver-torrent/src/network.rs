@@ -620,36 +620,32 @@ impl Transport for DatagramTransport {
         self.0.recv_many_most()
     }
 
-    // The datagrams of one call the DHT takes are handed to it; the rest
-    // close up in their order.
+    // The datagrams of one call for the DHT or WebRTC are handed over; those
+    // for uTP close up in their order. All of them count in uTP's read, so
+    // the call returns even when it keeps none.
     fn poll_recv_many(
         &self,
         cx: &mut Context<'_>,
         into: &mut [weaver_utp::Received],
         spill: &mut [u8],
-    ) -> Poll<io::Result<usize>> {
-        loop {
-            let got = std::task::ready!(self.0.poll_recv_many(cx, into, spill))?;
-            let Some(tap) = &self.1 else {
-                return Poll::Ready(Ok(got));
-            };
-            let mut kept = 0;
-            for i in 0..got {
-                let entry = &into[i];
-                // One that reads as long as `spill` is not whole, and no
-                // message for the DHT.
-                if entry.len < spill.len()
-                    && tap.take_split(&entry.head, spill, entry.len, entry.from)
-                {
-                    continue;
-                }
-                into.swap(kept, i);
-                kept += 1;
+    ) -> Poll<io::Result<weaver_utp::ReceivedMany>> {
+        let read = std::task::ready!(self.0.poll_recv_many(cx, into, spill))?;
+        let Some(tap) = &self.1 else {
+            return Poll::Ready(Ok(weaver_utp::ReceivedMany { kept: read, read }));
+        };
+        let mut kept = 0;
+        for i in 0..read {
+            let entry = &into[i];
+            // One that reads as long as `spill` is not whole, and no
+            // message for the DHT.
+            if entry.len < spill.len() && tap.take_split(&entry.head, spill, entry.len, entry.from)
+            {
+                continue;
             }
-            if kept > 0 {
-                return Poll::Ready(Ok(kept));
-            }
+            into.swap(kept, i);
+            kept += 1;
         }
+        Poll::Ready(Ok(weaver_utp::ReceivedMany { kept, read }))
     }
 }
 
@@ -2086,6 +2082,110 @@ mod pair_tests {
         }
     }
 
+    // A call returns after one read of the socket and says how many datagrams
+    // that read took, however few of them are for uTP: WebRTC's cannot hold
+    // uTP's loop from its limit, after which the streams send.
+    #[test]
+    fn webrtc_datagrams_count_in_a_read_that_keeps_none_for_utp() {
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Poll, Waker};
+
+        use weaver_utp::{Received, ReceivedMany, Transport as _};
+
+        #[derive(Default)]
+        struct Capture(Mutex<Vec<Vec<u8>>>);
+        impl super::DatagramTap for Capture {
+            fn take(&self, head: &[u8], tail: &[u8], _: SocketAddr) {
+                self.0.lock().unwrap().push([head, tail].concat());
+            }
+        }
+        // Every datagram given waits before a call.
+        struct Given(Mutex<std::collections::VecDeque<Vec<u8>>>);
+        impl DatagramSocket for Given {
+            fn bind_addr(&self) -> SocketAddr {
+                ([127, 0, 0, 1], 9000).into()
+            }
+            fn recv_from<'a>(
+                &'a self,
+                _: &'a mut [u8],
+            ) -> super::BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+                unreachable!()
+            }
+            fn send_to<'a>(
+                &'a self,
+                _: &'a [u8],
+                _: SocketAddr,
+            ) -> super::BoxFuture<'a, io::Result<usize>> {
+                unreachable!()
+            }
+            fn poll_send_to(
+                &self,
+                _: &mut Context<'_>,
+                _: &[u8],
+                _: SocketAddr,
+            ) -> Poll<io::Result<usize>> {
+                unreachable!()
+            }
+            fn poll_recv_many(
+                &self,
+                _: &mut Context<'_>,
+                into: &mut [Received],
+                _: &mut [u8],
+            ) -> Poll<io::Result<usize>> {
+                let mut waiting = self.0.lock().unwrap();
+                if waiting.is_empty() {
+                    return Poll::Pending;
+                }
+                let count = waiting.len().min(into.len());
+                for (entry, bytes) in into.iter_mut().zip(waiting.drain(..count)) {
+                    entry.head[..bytes.len()].copy_from_slice(&bytes);
+                    entry.len = bytes.len();
+                }
+                Poll::Ready(Ok(count))
+            }
+        }
+        const MOST: usize = 8;
+        let given = Arc::new(Given(Mutex::default()));
+        let tap = Arc::new(super::DhtTap::default());
+        let capture = Arc::new(Capture::default());
+        assert!(tap.rtc.set(capture.clone()).is_ok());
+        let transport = super::DatagramTransport(given.clone(), Some(tap));
+        let mut into: Vec<Received> = (0..MOST)
+            .map(|_| Received {
+                head: vec![0; 2048].into(),
+                len: 0,
+                from: given.bind_addr(),
+            })
+            .collect();
+        let mut spill = vec![0; usize::from(u16::MAX)];
+        let rtc: Vec<_> = (0..3 * MOST)
+            .map(|n| vec![23, u8::try_from(n).unwrap()])
+            .collect();
+        let utp = [vec![1, 7, 1], vec![1, 7, 2]];
+        given.0.lock().unwrap().extend(rtc.iter().cloned());
+        given.0.lock().unwrap().extend(utp.iter().cloned());
+        let mut cx = Context::from_waker(Waker::noop());
+        for reads in 1..=3 {
+            let Poll::Ready(many) = transport.poll_recv_many(&mut cx, &mut into, &mut spill) else {
+                panic!("datagrams wait");
+            };
+            let expected = ReceivedMany {
+                kept: 0,
+                read: MOST,
+            };
+            assert_eq!(many.unwrap(), expected);
+            assert_eq!(*capture.0.lock().unwrap(), rtc[..reads * MOST]);
+        }
+        let Poll::Ready(many) = transport.poll_recv_many(&mut cx, &mut into, &mut spill) else {
+            panic!("datagrams wait");
+        };
+        assert_eq!(many.unwrap(), ReceivedMany { kept: 2, read: 2 });
+        for (entry, sent) in into.iter().zip(&utp) {
+            assert_eq!(entry.head[..entry.len], sent[..]);
+        }
+        assert_eq!(capture.0.lock().unwrap().len(), rtc.len());
+    }
+
     #[test]
     fn rtc_tap_classifies_split_datagrams_without_stealing_utp_or_dht() {
         use std::sync::{Arc, Mutex};
@@ -2594,11 +2694,11 @@ mod pair_tests {
         ) -> Vec<(Option<Vec<u8>>, SocketAddr)> {
             let mut got = Vec::new();
             while got.len() < want {
-                let count = std::future::poll_fn(|cx| transport.poll_recv_many(cx, into, spill))
+                let many = std::future::poll_fn(|cx| transport.poll_recv_many(cx, into, spill))
                     .await
                     .unwrap();
-                assert!(count > 0);
-                for entry in &into[..count] {
+                assert!(many.read > 0);
+                for entry in &into[..many.kept] {
                     let bytes = (entry.len < spill.len()).then(|| {
                         let mut bytes = entry.head[..entry.len.min(2048)].to_vec();
                         bytes.extend_from_slice(&spill[..entry.len.saturating_sub(2048)]);

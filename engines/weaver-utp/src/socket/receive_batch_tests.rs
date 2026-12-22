@@ -21,7 +21,7 @@ use crate::{
     test_util::{
         ADDR_1, ADDR_2,
         env::MockUtpEnvironment,
-        transport::{MockInterface, MockUtpTransport},
+        transport::{ANOTHERS, MockInterface, MockUtpTransport},
     },
 };
 
@@ -382,6 +382,58 @@ async fn a_read_takes_several_datagrams_a_call() {
     assert_eq!(stats.receive_calls, 6);
     assert_eq!(stats.receive_call_datagrams, 6 + arrived as u64);
     assert_eq!(stats.receive_cuts, 1);
+}
+
+// Datagrams for another protocol on the socket count in a read though uTP
+// keeps none of them, so a flood of them ends each read at the limit and
+// what the streams queue goes out between two. Those for uTP among them
+// are taken in their order.
+#[tokio::test(start_paused = true)]
+async fn another_protocols_datagrams_do_not_hold_back_what_the_streams_send() {
+    const MOST: usize = 16;
+    let interface = MockInterface::new();
+    let mut rig = Rig::taking_many(MOST, interface.clone());
+    let peer = interface.transport(ADDR_2);
+    let mut a = rig.stream(ID_A);
+    let another = |rig: &Rig| rig.wire.send((ADDR_2, ANOTHERS.to_vec())).unwrap();
+    for _ in 0..3 * RECEIVE_BATCH {
+        another(&rig);
+    }
+    assert!(rig.turn().await, "the read stopped at the limit");
+    assert_eq!(*interface.many_receives.lock(), [16, 16, 16, 2]);
+    assert_eq!(rig._socket.stats().snapshot().receive_calls, 0);
+
+    let header = UtpHeader {
+        htype: Type::State,
+        connection_id: ID_A.into(),
+        ..Default::default()
+    };
+    let mut datagram = [0u8; 20];
+    header.serialize(&mut datagram).unwrap();
+    let outbox = rig.dispatcher.socket.outbox.as_ref().unwrap();
+    outbox
+        .try_queue(&[std::io::IoSlice::new(&datagram)], ADDR_2, ID_A, None)
+        .unwrap();
+    assert!(rig.turn().await, "more waits");
+    let mut buf = [0u8; 64];
+    let (len, _) = peer.recv_from(&mut buf).await.unwrap();
+    assert_eq!((len, &buf[..4]), (20, &datagram[..4]));
+
+    // The last of the flood, then both kinds in one call.
+    // The loop yields after a read cut at the limit.
+    tokio::task::yield_now().await;
+    assert!(rig.turn().await);
+    interface.many_receives.lock().clear();
+    rig.arrive(ID_A, 1);
+    another(&rig);
+    rig.arrive(ID_A, 2);
+    another(&rig);
+    assert!(!rig.turn().await, "the socket was read empty");
+    assert_eq!(*interface.many_receives.lock(), [4]);
+    assert_eq!(payloads(&mut a), [1, 2]);
+    let stats = rig._socket.stats().snapshot();
+    assert_eq!(stats.receive_calls, 1);
+    assert_eq!(stats.receive_call_datagrams, 2);
 }
 
 // The datagrams of a call share one buffer for what does not fit a pooled
