@@ -24,7 +24,10 @@ use tracing::{Level, debug, debug_span, event, trace, trace_span};
 
 use crate::{
     DatagramSend, Error,
-    congestion::{DelaySample, ledbat::Ledbat},
+    congestion::{
+        DelaySample,
+        ledbat::{Ledbat, idle_timeouts},
+    },
     constants::{
         ACK_DELAY, FAST_RESENDS_PER_ACK, LOSS_PROBE_MIN_TIMEOUT, MAX_UDP_PAYLOAD,
         RECOVERY_TRACING_LOG_LEVEL, RTTE_TRACING_LOG_LEVEL, SACK_DUP_THRESH, SEQUENCE_HALF_SPACE,
@@ -1633,6 +1636,26 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         Ok(false)
     }
 
+    // Nothing waits or is in flight, and the send buffer holds `held` bytes
+    // of memory. What it grew by goes back once the largest window it could
+    // have carried has decayed, a timeout at a time, to one that the size a
+    // stream starts with serves: a buffer grows to twice its window.
+    fn return_idle_send_buffer(&mut self, held: usize) {
+        let opts = self.socket.opts();
+        let initial = opts.vsock_tx_bufsize_bytes_initial;
+        let timer = &mut self.timers.idle_send_buffer;
+        if held <= initial.get() {
+            timer.turn_off("the send buffer is at its first size");
+        } else if timer.expired(self.this_poll.now) {
+            timer.turn_off("idle");
+            self.user_tx.shrink_empty(initial);
+        } else if timer.poll_at().is_none() {
+            let timeouts = idle_timeouts(opts.vsock_tx_bufsize_bytes_max.get(), initial.get() / 2);
+            let delay = self.rtte.retransmission_timeout() * timeouts;
+            timer.arm(self.this_poll.now, delay, false, "nothing to send");
+        }
+    }
+
     fn split_tx_queue_into_segments(
         &mut self,
         cx: &mut std::task::Context<'_>,
@@ -1644,8 +1667,13 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
 
             if tx_len == 0 {
                 update_optional_waker(&mut g.dispatcher_waker, cx);
+                let held = c.capacity();
+                drop(g);
+                drop(c);
+                self.return_idle_send_buffer(held);
                 return Ok(());
             }
+            self.timers.idle_send_buffer.turn_off("data to send");
 
             // Grow the send buffer if it's approaching limits.
             // The 0.9 value found empirically.
@@ -1654,7 +1682,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             // the window grows only while the flight fills it, so a buffer
             // no larger than the window would pin the window where the
             // buffer stopped. It grows to a window in flight and a window
-            // waiting.
+            // waiting, in one step. The next write that does not fit grows
+            // it as far: a stream that resumes with a buffer at its first
+            // size gets back what its last window took.
             let grow_limit = self
                 .congestion_controller
                 .window()
@@ -1663,13 +1693,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 .min(self.socket.opts().vsock_tx_bufsize_bytes_max.get());
             let cap = c.capacity();
             let full_ratio = tx_len as f64 / cap as f64;
+            g.allowed = grow_limit;
             drop(g);
             drop(c);
 
             if cap < grow_limit && full_ratio > 0.9 {
-                let new_cap = self
-                    .user_tx
-                    .grow(self.socket.opts().vsock_tx_bufsize_bytes_max);
+                let new_cap = self.user_tx.grow(grow_limit);
                 if let Some(new_cap) = new_cap {
                     tracing::debug!(new_cap, tx_len, grow_limit, "grew send buffer");
                     let w = self.user_tx.locked.write().writer_waker.take();
@@ -2691,6 +2720,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             self.timers.syn_ack_resend.poll_at(),
             self.timers.pace.take().poll_at(), // armed again by each pass the pacer stops
             self.timers.tail_probe.poll_at(),
+            self.timers.idle_send_buffer.poll_at(),
             // Only ahead: a pass that returns before recovery sends leaves
             // it as it was, and the next ACK or timer counts it.
             self.recovery
@@ -3128,7 +3158,10 @@ impl<T: Transport, E: UtpEnvironment> UtpStreamStarter<T, E> {
             NonZeroUsize::new(ss.mss() as usize).unwrap(),
         );
 
-        let user_tx = UserTx::new(socket.opts().vsock_tx_bufsize_bytes_initial);
+        let user_tx = UserTx::new(
+            socket.opts().vsock_tx_bufsize_bytes_initial,
+            socket.opts().vsock_tx_bufsize_bytes_max,
+        );
         let write_half = UtpStreamWriteHalf::new(user_tx.clone());
 
         let env = socket.env.copy();
@@ -3167,6 +3200,7 @@ impl<T: Transport, E: UtpEnvironment> UtpStreamStarter<T, E> {
                 syn_ack_resend: Timer::default(),
                 pace: Timer::default(),
                 tail_probe: Timer::default(),
+                idle_send_buffer: Timer::default(),
                 remote_inactivity_timer: {
                     let mut timer = Timer::default();
                     if matches!(
@@ -3283,6 +3317,7 @@ const IDLE_DECAYS_MAX: u128 = 64;
 const TIMER_SYN_ACK_RESEND: u8 = 4;
 const TIMER_PACE: u8 = 5;
 const TIMER_TAIL_PROBE: u8 = 6;
+const TIMER_IDLE_SEND_BUFFER: u8 = 7;
 // What a loss probe waits more with one packet out: RFC 8985 section 7.2.
 const TAIL_PROBE_LATE_ACK: Duration = Duration::from_millis(200);
 
@@ -3306,6 +3341,7 @@ impl<const NAME: u8> Timer<NAME> {
             TIMER_SYN_ACK_RESEND => "syn ack resend",
             TIMER_PACE => "pace",
             TIMER_TAIL_PROBE => "tail probe",
+            TIMER_IDLE_SEND_BUFFER => "idle send buffer",
             _ => "unknown",
         }
     }
@@ -3439,6 +3475,8 @@ struct Timers {
     pace: Timer<TIMER_PACE>,
     // The flight's tail is resent then, if still unacknowledged.
     tail_probe: Timer<TIMER_TAIL_PROBE>,
+    // An empty send buffer goes back to its first size then.
+    idle_send_buffer: Timer<TIMER_IDLE_SEND_BUFFER>,
 }
 
 impl Timers {
