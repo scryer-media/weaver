@@ -52,11 +52,11 @@ impl Site {
         self.asked.borrow().clone()
     }
 
-    // The torrent held, named as another release of it is.
+    // The torrent held, its name spelled another way.
     fn release(&self, path: &str, cookie: Option<&str>) -> Announcement {
         let link = format!("{}{path}", self.base);
         Announcement {
-            name: "Held 2160p WEB-GRP".to_owned(),
+            name: "Hé.L_D".to_owned(),
             link: reqwest::Url::parse(&link).unwrap(),
             tracker: "A tracker".to_owned(),
             guid: link,
