@@ -14,11 +14,14 @@ use weaver_server_torrent_store::torrents::cross_place::{self, Links};
 use weaver_server_torrent_store::torrents::model::{
     CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
 };
-use weaver_server_torrents::torrents::service::cross_seed::{CrossSeedRefusal, CrossSeeded};
+use weaver_server_torrents::torrents::service::cross_seed::{
+    CrossSeedOutcome, CrossSeedRefusal, CrossSeeded,
+};
 use weaver_server_torrents::torrents::status::Stated;
 use weaver_server_torrents::torrents::store::LinkedFault;
 
 use super::*;
+use crate::jobs::class::CrossSeedAsker;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use crate::settings::TorrentEncryption;
 use crate::torrents::net::LegKind;
@@ -947,6 +950,99 @@ async fn a_source_whose_restore_is_held_decides_nothing() {
     again.hold_load(false);
     again.loaded().await;
     again.stop().await;
+}
+
+async fn asked_for(
+    service: &TorrentService,
+    metainfo: Vec<u8>,
+    asker: CrossSeedAsker,
+) -> Result<CrossSeedOutcome, CrossSeedRefusal> {
+    service.cross_seed_asked(metainfo, None, asker).await.1
+}
+
+async fn listed(service: &TorrentService, job_id: JobId) -> Vec<(u32, String)> {
+    let trackers = service.trackers(job_id).await.unwrap();
+    let listed = trackers.into_iter();
+    listed.map(|tracker| (tracker.tier, tracker.url)).collect()
+}
+
+// A torrent the operator asks for that is here already, and is public,
+// gives the torrent here the trackers it did not list, after its own. They
+// are its metainfo's to name, not the operator's: asked at public addresses
+// alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_public_torrent_held_gains_the_trackers_of_one_asked_for() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let own = "http://own.invalid/announce";
+    let new = "http://new.invalid/announce";
+    tracked(service, held.source, own).await;
+
+    let asked = announcing(&held_metainfo(), new);
+    // A feed's adds none.
+    let refused = CrossSeedRefusal::AlreadyHeld(held.source);
+    assert_eq!(
+        asked_for(service, asked.clone(), CrossSeedAsker::feed(1)).await,
+        Err(refused.clone())
+    );
+    assert_eq!(listed(service, held.source).await, [(0, own.to_owned())]);
+
+    assert_eq!(
+        asked_for(service, asked.clone(), CrossSeedAsker::OPERATOR).await,
+        Ok(CrossSeedOutcome::TrackersAdded {
+            job_id: held.source,
+            count: 1,
+        })
+    );
+    let both = [(0, own.to_owned()), (1, new.to_owned())];
+    assert_eq!(listed(service, held.source).await, both);
+    let named_by = service.inner.live.lock().await[&held.source]
+        .trackers
+        .iter()
+        .map(|tracker| tracker.named_by)
+        .collect::<Vec<_>>();
+    assert_eq!(named_by, [NamedBy::Operator, NamedBy::Torrent]);
+
+    // With nothing to gain it is refused.
+    assert_eq!(
+        asked_for(service, asked, CrossSeedAsker::OPERATOR).await,
+        Err(refused)
+    );
+    assert_eq!(listed(service, held.source).await, both);
+    held.assert_nothing_added().await;
+    service.stop().await;
+}
+
+// A private torrent here gains no tracker of another .torrent of it, whoever
+// asks, and none is announced to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_private_torrent_held_gains_no_tracker() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let [a, b] = content();
+    let (own, mut own_heard) = hearing_tracker().await;
+    let (other, other_heard) = hearing_tracker().await;
+    let added = service
+        .cross_seed(renamed(&a, &b, true, Some(&own)), Mode::default())
+        .await
+        .unwrap();
+    tracked(service, added.job_id, &own).await;
+    heard_past(&mut own_heard, 0).await;
+
+    let asked = renamed(&a, &b, true, Some(&other));
+    for asker in [CrossSeedAsker::OPERATOR, CrossSeedAsker::feed(1)] {
+        assert_eq!(
+            asked_for(service, asked.clone(), asker).await,
+            Err(CrossSeedRefusal::AlreadyHeld(added.job_id))
+        );
+    }
+    assert_eq!(listed(service, added.job_id).await, [(0, own)]);
+    announces_answered(service, added.job_id).await;
+    service.reannounce(added.job_id).await.unwrap();
+    heard_past(&mut own_heard, 1).await;
+    // Its stop is the last any tracker of its would hear.
+    service.stop().await;
+    assert!(other_heard.borrow().is_empty());
 }
 
 mod feeds;

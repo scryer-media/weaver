@@ -321,6 +321,7 @@ fn cross_seed(metainfo: &str, extra: &str) -> String {
     format!(
         r#"mutation {{ submitCrossSeed(input: {{ source: {{ metainfoBase64: "{metainfo}" }} {extra} }}) {{
             added {{ id sourceId proof link }}
+            trackersAdded {{ id count }}
             refusal {{ code reason torrentId file }}
         }} }}"#
     )
@@ -389,12 +390,46 @@ async fn a_cross_seed_is_added_from_its_metainfo() {
         again["submitCrossSeed"],
         serde_json::json!({
             "added": null,
+            "trackersAdded": null,
             "refusal": {
                 "code": "ALREADY_HELD", "reason": "ALREADY_HELD",
                 "torrentId": id, "file": null,
             },
         })
     );
+}
+
+// The torrent of `metainfo`, naming a tracker.
+fn tracked_metainfo(metainfo: &str, tracker: &str) -> String {
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let bare = base64.decode(metainfo).unwrap();
+    let mut out = b"d".to_vec();
+    bstr(&mut out, b"announce");
+    bstr(&mut out, tracker.as_bytes());
+    out.extend_from_slice(&bare[1..]);
+    base64.encode(out)
+}
+
+// The torrent is here with no tracker, and the one submitted names one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_here_gains_the_trackers_of_one_submitted() {
+    let rig = rig().await;
+    let bare = metainfo("held.mkv", LENGTH, false);
+    let held = add(&rig, &bare).await;
+    let tracked = tracked_metainfo(&bare, "http://127.0.0.1:9/announce");
+    let answer = data(rig.execute(&cross_seed(&tracked, "")).await);
+    assert_eq!(
+        answer["submitCrossSeed"],
+        serde_json::json!({
+            "added": null,
+            "trackersAdded": { "id": held, "count": 1 },
+            "refusal": null,
+        })
+    );
+    // It has them all now.
+    let again = data(rig.execute(&cross_seed(&tracked, "")).await);
+    assert_eq!(again["submitCrossSeed"]["trackersAdded"], Value::Null);
+    assert_eq!(again["submitCrossSeed"]["refusal"]["code"], "ALREADY_HELD");
 }
 
 // The same key scope as `submitTorrent`.

@@ -138,8 +138,10 @@ a magnet.
    ```
 
 3. `added` gives its id, the torrent it was linked from (`sourceId`), the
-   `proof` and the `link`. Otherwise `refusal.code` says why, and nothing was
-   added: `references/refusal-codes.md`, "Cross-seeds".
+   `proof` and the `link`. `trackersAdded` instead: the same torrent is held
+   here as `id`, is public, and gained `count` trackers of the file. Otherwise
+   `refusal.code` says why, and nothing was added:
+   `references/refusal-codes.md`, "Cross-seeds".
 
 RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for

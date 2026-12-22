@@ -2,7 +2,8 @@
 # Its files are linked from that torrent's, never downloaded. Left out,
 # matchMode is the setting's. Needs the operator's yes. Scope: CONTROL.
 # Variables: {"input": {"source": {"metainfoBase64": "<base64>"}, "matchMode": "STRICT"}}
-# A refusal is an answer: added is null, refusal has code and reason.
+# A torrent held here already gains its new trackers: trackersAdded.
+# A refusal is an answer: the others are null, refusal has code and reason.
 mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
   submitCrossSeed(input: $input) {
     added {
@@ -10,6 +11,10 @@ mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
       sourceId
       proof
       link
+    }
+    trackersAdded {
+      id
+      count
     }
     refusal {
       code

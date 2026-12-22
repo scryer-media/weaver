@@ -775,7 +775,8 @@ What a cross-seed was refused for.
 """
 enum CrossSeedRefusalCode {
 	"""
-	The torrent is here already.
+	The torrent is here already, and has nothing to gain: every tracker
+	submitted is one of its own, or it is private.
 	"""
 	ALREADY_HELD
 	"""
@@ -1087,6 +1088,20 @@ input CrossSeedSourceInput @oneOf {
 	Its metainfo file, uploaded.
 	"""
 	metainfoUpload: Upload
+}
+
+"""
+The same torrent is here, and gained trackers of the one submitted.
+"""
+type CrossSeedTrackersAdded {
+	"""
+	The job id of the torrent here.
+	"""
+	id: Int!
+	"""
+	How many trackers it gained.
+	"""
+	count: Int!
 }
 
 enum DatabaseEngineGql {
@@ -4139,9 +4154,10 @@ type MutationRoot {
 	"""
 	Add a torrent as a cross-seed: seeded from links to the files of a
 	torrent already here, once they are proven to be its own, in that
-	torrent's category. One that cannot be is answered as a refusal with
-	its code and reason, and nothing of it is kept. An uploaded metainfo
-	file is bounded as `submit` bounds one.
+	torrent's category. One that is here already, and is not private,
+	gains the trackers it does not list yet instead. One that cannot be
+	is answered as a refusal with its code and reason, and nothing of it
+	is kept. An uploaded metainfo file is bounded as `submit` bounds one.
 	"""
 	submitCrossSeed(input: SubmitCrossSeedInput!): SubmitCrossSeedResult!
 	"""
@@ -8116,13 +8132,17 @@ input SubmitCrossSeedInput {
 }
 
 """
-What an add of a cross-seed answers: exactly one of the two.
+What an add of a cross-seed answers: exactly one of the three.
 """
 type SubmitCrossSeedResult {
 	"""
 	The cross-seed, when it was added.
 	"""
 	added: CrossSeedAdded
+	"""
+	The torrent already here, when it gained trackers instead.
+	"""
+	trackersAdded: CrossSeedTrackersAdded
 	"""
 	Why it was not, when it was refused.
 	"""

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::cross_seed::CrossSeedRefusal;
+use super::cross_seed::{CrossSeedOutcome, CrossSeedRefusal};
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
 use super::intake::{AddError, AddRequest};
@@ -519,7 +519,12 @@ impl ClassIntake for TorrentClass {
             .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
         let (hashes, added) = service.cross_seed_asked(metainfo, None, asker).await;
         let added = match added {
-            Ok(added) => Ok(added.job_id),
+            Ok(CrossSeedOutcome::Added(added)) => Ok(added.job_id),
+            // It is what was here, whatever it gained.
+            Ok(CrossSeedOutcome::TrackersAdded { job_id, .. }) => Err(CrossSeedRefused {
+                text: CrossSeedRefusal::AlreadyHeld(job_id).to_string(),
+                decision: SnatchDecision::AlreadyHeld,
+            }),
             Err(refused) => Err(CrossSeedRefused {
                 text: refused.to_string(),
                 decision: match refused {

@@ -27,18 +27,18 @@ use weaver_server_torrent_store::torrents::snatches::CrossSeedSnatches;
 use weaver_torrent::ResumePeers;
 use weaver_torrent::core::hash_id::InfoHashes;
 
-use super::TorrentService;
 use super::intake::{AddError, AddRequest, AddSource, Parsed, parse_off};
 use super::listing::Shown;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::views::TorrentView;
+use super::{ActionError, TorrentService};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::class::CrossSeedAsker;
 use crate::persistence::Database;
 use crate::settings::model::CrossSeedMatch;
-use crate::torrents::model::{Adopted, CrossSeed, LinkKind};
+use crate::torrents::model::{Adopted, CrossSeed, CrossSeedOrigin, LinkKind, TrackerEntry};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::{TorrentRecord, TorrentSource};
 
@@ -57,6 +57,18 @@ pub struct CrossSeeded {
     pub source: JobId,
     pub proof: Proof,
     pub link: LinkKind,
+}
+
+/// What came of a torrent asked for as a cross-seed that was not refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrossSeedOutcome {
+    Added(CrossSeeded),
+    /// The same torrent is here: it gained `count` trackers of the one
+    /// asked for.
+    TrackersAdded {
+        job_id: JobId,
+        count: usize,
+    },
 }
 
 /// Why a torrent was not added as a cross-seed. Nothing of it is left.
@@ -180,54 +192,86 @@ impl TorrentService {
         self.cross_seed_by(metainfo, mode, Arc::new(OnMount)).await
     }
 
-    /// [`Self::cross_seed`], its files linked by `links`.
+    /// [`Self::cross_seed`], its files linked by `links`. One already here
+    /// is refused, and gains nothing.
     pub async fn cross_seed_by(
         &self,
         metainfo: Vec<u8>,
         mode: Mode,
         links: Arc<dyn Links>,
     ) -> Result<CrossSeeded, CrossSeedRefusal> {
-        self.cross_seed_for(metainfo, mode, CrossSeedAsker::OPERATOR, links)
+        let (metainfo, parsed) = self.cross_seed_read(metainfo).await?;
+        self.cross_seed_parsed(metainfo, parsed, mode, CrossSeedAsker::OPERATOR, links)
             .await
-            .1
     }
 
-    /// [`Self::cross_seed_for`] with links made on the disk, matched as
-    /// `matched` says or else as the settings do.
+    /// [`Self::cross_seed`] as `asker` asks for it, matched as `matched`
+    /// says or else as the settings do, with the torrent's hashes once its
+    /// metainfo is read. One the operator asks for that is here already
+    /// gives the torrent here its trackers, unless it is private.
     pub async fn cross_seed_asked(
         &self,
         metainfo: Vec<u8>,
         matched: Option<CrossSeedMatch>,
         asker: CrossSeedAsker,
-    ) -> (Option<InfoHashes>, Result<CrossSeeded, CrossSeedRefusal>) {
+    ) -> (
+        Option<InfoHashes>,
+        Result<CrossSeedOutcome, CrossSeedRefusal>,
+    ) {
         let mode = match matched.unwrap_or_else(|| self.settings().torrent.cross_seed_match) {
             CrossSeedMatch::Strict => Mode::Strict,
             CrossSeedMatch::Flexible => Mode::Flexible,
         };
-        self.cross_seed_for(metainfo, mode, asker, Arc::new(OnMount))
-            .await
-    }
-
-    /// [`Self::cross_seed_by`] as `asker` asks for it, with the torrent's
-    /// hashes once its metainfo is read.
-    pub async fn cross_seed_for(
-        &self,
-        metainfo: Vec<u8>,
-        mode: Mode,
-        asker: CrossSeedAsker,
-        links: Arc<dyn Links>,
-    ) -> (Option<InfoHashes>, Result<CrossSeeded, CrossSeedRefusal>) {
-        if !self.takes_new() {
-            return (None, Err(AddError::Off.into()));
-        }
-        let metainfo = Bytes::from(metainfo);
-        let parsed = match parse_off(&metainfo).await {
-            Ok(parsed) => parsed,
-            Err(error) => return (None, Err(error.into())),
+        let (metainfo, parsed) = match self.cross_seed_read(metainfo).await {
+            Ok(read) => read,
+            Err(refusal) => return (None, Err(refusal)),
         };
         let hashes = parsed.hashes;
-        let added = self.cross_seed_parsed(metainfo, parsed, mode, asker, links);
-        (Some(hashes), added.await)
+        // An automatic one adds no tracker to a torrent here.
+        let offered = match asker.origin {
+            CrossSeedOrigin::Operator if !parsed.private => parsed.trackers.clone(),
+            CrossSeedOrigin::Operator | CrossSeedOrigin::Feed => Vec::new(),
+        };
+        let links = Arc::new(OnMount);
+        let asked = match self
+            .cross_seed_parsed(metainfo, parsed, mode, asker, links)
+            .await
+        {
+            Ok(added) => Ok(CrossSeedOutcome::Added(added)),
+            Err(CrossSeedRefusal::AlreadyHeld(held)) if !offered.is_empty() => {
+                self.cross_seed_trackers(held, offered).await
+            }
+            Err(refusal) => Err(refusal),
+        };
+        (Some(hashes), asked)
+    }
+
+    // The trackers a .torrent of the torrent `held` names, given to it.
+    async fn cross_seed_trackers(
+        &self,
+        held: JobId,
+        trackers: Vec<TrackerEntry>,
+    ) -> Result<CrossSeedOutcome, CrossSeedRefusal> {
+        match self.merge_trackers(held, trackers).await {
+            Ok(0) | Err(ActionError::NotFound(_)) => Err(CrossSeedRefusal::AlreadyHeld(held)),
+            Ok(count) => Ok(CrossSeedOutcome::TrackersAdded {
+                job_id: held,
+                count,
+            }),
+            Err(error) => Err(state(error)),
+        }
+    }
+
+    async fn cross_seed_read(
+        &self,
+        metainfo: Vec<u8>,
+    ) -> Result<(Bytes, Parsed), CrossSeedRefusal> {
+        if !self.takes_new() {
+            return Err(AddError::Off.into());
+        }
+        let metainfo = Bytes::from(metainfo);
+        let parsed = parse_off(&metainfo).await?;
+        Ok((metainfo, parsed))
     }
 
     async fn cross_seed_parsed(

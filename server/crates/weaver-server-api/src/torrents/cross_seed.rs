@@ -15,8 +15,8 @@ use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::settings::model::CrossSeedMatch;
 use weaver_server_core::torrents::model::{CrossSeedOrigin, LinkKind};
 use weaver_server_core::torrents::service::cross_seed::{
-    CrossSeedRefusal, CrossSeeded, ListedSnatch, MatchRefusal, PlaceRefusal, Proof, ProofRefusal,
-    ReadCause, SnatchDecision, SnatchPlace, SnatchState,
+    CrossSeedOutcome, CrossSeedRefusal, CrossSeeded, ListedSnatch, MatchRefusal, PlaceRefusal,
+    Proof, ProofRefusal, ReadCause, SnatchDecision, SnatchPlace, SnatchState,
 };
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource};
@@ -428,11 +428,22 @@ impl From<CrossSeeded> for CrossSeedAddedGql {
     }
 }
 
+/// The same torrent is here, and gained trackers of the one submitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "CrossSeedTrackersAdded")]
+pub struct CrossSeedTrackersAddedGql {
+    /// The job id of the torrent here.
+    pub id: u64,
+    /// How many trackers it gained.
+    pub count: u32,
+}
+
 /// What a cross-seed was refused for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 #[graphql(name = "CrossSeedRefusalCode")]
 pub enum CrossSeedRefusalCodeGql {
-    /// The torrent is here already.
+    /// The torrent is here already, and has nothing to gain: every tracker
+    /// submitted is one of its own, or it is private.
     AlreadyHeld,
     /// Torrents are turned off.
     TorrentsOff,
@@ -704,12 +715,14 @@ impl From<PlaceRefusal> for Why {
     }
 }
 
-/// What an add of a cross-seed answers: exactly one of the two.
+/// What an add of a cross-seed answers: exactly one of the three.
 #[derive(Clone, Copy, Debug, SimpleObject)]
 #[graphql(name = "SubmitCrossSeedResult")]
 pub struct SubmitCrossSeedResultGql {
     /// The cross-seed, when it was added.
     pub added: Option<CrossSeedAddedGql>,
+    /// The torrent already here, when it gained trackers instead.
+    pub trackers_added: Option<CrossSeedTrackersAddedGql>,
     /// Why it was not, when it was refused.
     pub refusal: Option<CrossSeedRefusalGql>,
 }
@@ -729,19 +742,25 @@ pub(super) async fn submit(
         return Err(invalid_input("a cross-seed is added from a torrent file"));
     };
     let matched = input.match_mode.map(CrossSeedMatch::from);
-    let (_, added) = service
+    let (_, asked) = service
         .cross_seed_asked(metainfo, matched, CrossSeedAsker::OPERATOR)
         .await;
-    Ok(match added {
-        Ok(added) => SubmitCrossSeedResultGql {
-            added: Some(added.into()),
-            refusal: None,
-        },
-        Err(refusal) => SubmitCrossSeedResultGql {
-            added: None,
-            refusal: Some(CrossSeedRefusalGql::of(refusal)?),
-        },
-    })
+    let mut result = SubmitCrossSeedResultGql {
+        added: None,
+        trackers_added: None,
+        refusal: None,
+    };
+    match asked {
+        Ok(CrossSeedOutcome::Added(added)) => result.added = Some(added.into()),
+        Ok(CrossSeedOutcome::TrackersAdded { job_id, count }) => {
+            result.trackers_added = Some(CrossSeedTrackersAddedGql {
+                id: job_id.0,
+                count: u32::try_from(count).unwrap_or(u32::MAX),
+            });
+        }
+        Err(refusal) => result.refusal = Some(CrossSeedRefusalGql::of(refusal)?),
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

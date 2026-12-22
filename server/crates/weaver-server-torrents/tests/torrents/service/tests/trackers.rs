@@ -2380,7 +2380,7 @@ fn an_edit_names_trackers_as_the_search_named_them() {
             ..tracker
         })
         .collect();
-    let named = named_as_listed(&listed, edited);
+    let named = named_as_listed(&listed, edited, NamedBy::Operator);
     assert!(
         named
             .iter()

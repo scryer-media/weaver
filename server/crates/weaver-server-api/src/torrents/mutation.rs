@@ -174,9 +174,10 @@ impl TorrentsMutation {
 
     /// Add a torrent as a cross-seed: seeded from links to the files of a
     /// torrent already here, once they are proven to be its own, in that
-    /// torrent's category. One that cannot be is answered as a refusal with
-    /// its code and reason, and nothing of it is kept. An uploaded metainfo
-    /// file is bounded as `submit` bounds one.
+    /// torrent's category. One that is here already, and is not private,
+    /// gains the trackers it does not list yet instead. One that cannot be
+    /// is answered as a refusal with its code and reason, and nothing of it
+    /// is kept. An uploaded metainfo file is bounded as `submit` bounds one.
     #[graphql(guard = "ControlGuard")]
     async fn submit_cross_seed(
         &self,
