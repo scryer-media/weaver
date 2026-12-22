@@ -18,7 +18,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{File, Permissions};
-use std::io;
+use std::io::{self, IoSliceMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -174,9 +174,14 @@ impl Disk {
         self.backend.open(at, mode).map(DiskFile)
     }
 
-    // Every byte of the file.
+    // Every byte of the file, or of the pipe until its writers are gone.
     pub fn read_blocking(&self, at: &Location) -> Result<Vec<u8>> {
-        self.open_blocking(at, OpenMode::Read)?.read_up_to(u64::MAX)
+        self.read_first_blocking(at, u64::MAX)
+    }
+
+    // [`Self::read_blocking`], and no more than its first `most` bytes.
+    pub fn read_first_blocking(&self, at: &Location, most: u64) -> Result<Vec<u8>> {
+        self.backend.open(at, OpenMode::Read)?.read_on(most)
     }
 
     // [`Self::read_blocking`] as text: a file that is not UTF-8 is refused.
@@ -373,7 +378,32 @@ impl DiskFile {
         Ok(())
     }
 
-    // The file from its start to its end, or its first `most` bytes.
+    // `bufs` filled whole, one after the other, from the bytes at `offset`,
+    // in as few reads as the platform allows; `UnexpectedEof` when the file
+    // ends first.
+    pub fn read_exact_vectored_at(&self, offset: u64, bufs: &mut [&mut [u8]]) -> Result<()> {
+        let mut slices: Vec<IoSliceMut<'_>> =
+            bufs.iter_mut().map(|buf| IoSliceMut::new(buf)).collect();
+        let mut left: &mut [IoSliceMut<'_>] = &mut slices;
+        // Empty ones first in line go: a read of no bytes tells the end too.
+        IoSliceMut::advance_slices(&mut left, 0);
+        let mut at = offset;
+        while !left.is_empty() {
+            match self.0.read_vectored_at(at, left) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
+                Ok(read) => {
+                    at += read as u64;
+                    IoSliceMut::advance_slices(&mut left, read);
+                }
+                Err(error) if error.cause() == Cause::Other(io::ErrorKind::Interrupted) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    // The file from its start to its end, or its first `most` bytes, wherever
+    // it was read before.
     pub fn read_up_to(&self, most: u64) -> Result<Vec<u8>> {
         let mut read = Vec::new();
         let mut part = [0u8; 8192];

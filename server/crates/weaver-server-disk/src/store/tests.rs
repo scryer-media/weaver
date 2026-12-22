@@ -386,3 +386,92 @@ fn a_pipe_is_opened_without_waiting_for_its_other_end() {
         [Op::Open("pipe".to_owned(), OpenMode::ReadNoWait)]
     );
 }
+
+// Read whole, in its first bytes and as text, a pipe gives what is written to
+// it until its writer is gone: it has no offsets to read at.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_read_whole() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (disk, record) = recording::disk(Script::default());
+    let at = Location::local(&pipe);
+    // Each open waits for the other's, and the read ends when the writer has
+    // closed its end.
+    let written = |bytes: Vec<u8>| {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || std::fs::write(pipe, bytes))
+    };
+    // More than a pipe holds at once.
+    let held: Vec<u8> = (0..200_000u32).map(|byte| byte as u8).collect();
+    let writer = written(held.clone());
+    assert_eq!(disk.read_blocking(&at).unwrap(), held);
+    writer.join().unwrap().unwrap();
+
+    let writer = written(b"lantern".to_vec());
+    assert_eq!(disk.read_to_string_blocking(&at).unwrap(), "lantern");
+    writer.join().unwrap().unwrap();
+
+    let writer = written(b"lantern".to_vec());
+    assert_eq!(disk.read_first_blocking(&at, 4).unwrap(), b"lant");
+    writer.join().unwrap().unwrap();
+    let opened = || Op::Open("pipe".to_owned(), OpenMode::Read);
+    assert_eq!(record.ops(), [opened(), opened(), opened()]);
+}
+
+#[test]
+fn a_file_is_read_no_further_than_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disk, record) = recording::disk(Script::default());
+    let at = Location::local(dir.path()).join("a.bin");
+    disk.write_blocking(&at, b"lantern").unwrap();
+    for (most, read) in [
+        (0, &b""[..]),
+        (4, b"lant"),
+        (7, b"lantern"),
+        (8, b"lantern"),
+    ] {
+        assert_eq!(disk.read_first_blocking(&at, most).unwrap(), read);
+    }
+    let missing = Location::local(dir.path()).join("b.bin");
+    let refused = disk.read_blocking(&missing).unwrap_err();
+    assert_eq!(refused.cause(), Cause::NotFound);
+    assert_eq!(
+        record.ops().last(),
+        Some(&Op::Open("b.bin".to_owned(), OpenMode::Read))
+    );
+}
+
+// Each buffer is filled in turn from the bytes at the offset, an empty one
+// among them, and a read past the end of the file says so.
+#[test]
+fn buffers_are_filled_in_turn_from_one_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let held: Vec<u8> = (0..50_000u32).map(|byte| (byte / 7) as u8).collect();
+    std::fs::write(dir.path().join("a.bin"), &held).unwrap();
+    let (disk, _) = recording::disk(Script::default());
+    let at = Location::local(dir.path()).join("a.bin");
+    let file = disk.open_blocking(&at, OpenMode::Read).unwrap();
+
+    let (mut a, mut b, mut c, mut d) = (vec![], vec![0; 16_387], vec![], vec![0; 9_000]);
+    file.read_exact_vectored_at(77, &mut [&mut a, &mut b, &mut c, &mut d])
+        .unwrap();
+    assert_eq!(b, held[77..16_464]);
+    assert_eq!(d, held[16_464..25_464]);
+
+    let (mut e, mut f) = (vec![0; 100], vec![0; 100]);
+    let past = file
+        .read_exact_vectored_at(49_850, &mut [&mut e, &mut f])
+        .unwrap_err();
+    assert_eq!(past.cause(), Cause::Other(io::ErrorKind::UnexpectedEof));
+
+    // Buffers that hold nothing are filled by reading nothing, at the end of
+    // the file as anywhere.
+    file.read_exact_vectored_at(50_000, &mut [&mut a, &mut c])
+        .unwrap();
+    file.read_exact_vectored_at(77, &mut []).unwrap();
+}

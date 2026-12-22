@@ -5,7 +5,7 @@
 // open written down in order, and chosen calls answered as a test says.
 
 use std::fs::{File, Permissions};
-use std::io;
+use std::io::{self, IoSliceMut};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -227,6 +227,14 @@ struct RecordedFile {
 impl Handle for RecordedFile {
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize> {
         self.file.read_at(offset, out)
+    }
+
+    fn read_vectored_at(&self, offset: u64, out: &mut [IoSliceMut<'_>]) -> Result<usize> {
+        self.file.read_vectored_at(offset, out)
+    }
+
+    fn read_on(&self, most: u64) -> Result<Vec<u8>> {
+        self.file.read_on(most)
     }
 
     // A write past the room left puts nothing on the disk.

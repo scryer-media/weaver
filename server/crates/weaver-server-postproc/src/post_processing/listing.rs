@@ -10,7 +10,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use weaver_server_disk::store::{Disk, Location, OpenMode, Stat};
+use weaver_server_disk::store::{Disk, Location, Stat};
 
 use super::manifest::{
     MAX_LEGACY_METADATA_BYTES, ManifestError, NZBGET_MANIFEST_FILE, apply_bare_script_declarations,
@@ -237,8 +237,7 @@ fn read_utf8_limited(path: &Path, limit: u64) -> Result<String, ListingError> {
 }
 
 fn read_first(path: &Path, most: u64) -> io::Result<Vec<u8>> {
-    let file = Disk::local().open_blocking(&Location::local(path), OpenMode::Read)?;
-    Ok(file.read_up_to(most)?)
+    Ok(Disk::local().read_first_blocking(&Location::local(path), most)?)
 }
 
 fn read_utf8_prefix(path: &Path, limit: u64) -> Result<String, ListingError> {

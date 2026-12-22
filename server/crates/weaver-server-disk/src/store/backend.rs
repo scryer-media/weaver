@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
+use std::io::IoSliceMut;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -195,6 +196,12 @@ pub(crate) trait Backend: Send + Sync + 'static {
 pub(crate) trait Handle: Send + Sync {
     // One read; fewer bytes than asked for is no error, and none is the end.
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize>;
+    // One read into the buffers in turn, as far as it goes; none is the end,
+    // or no room in any of them.
+    fn read_vectored_at(&self, offset: u64, out: &mut [IoSliceMut<'_>]) -> Result<usize>;
+    // From where a file just opened stands to its end, or `most` bytes, each
+    // read going on from the last: a pipe is read this way and no other.
+    fn read_on(&self, most: u64) -> Result<Vec<u8>>;
     // All of `bytes`, in one call to the backend however many the system
     // takes.
     fn write_all_at(&self, offset: u64, bytes: &[u8]) -> Result<()>;

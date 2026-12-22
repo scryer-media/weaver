@@ -7,7 +7,7 @@
 // disk-guard: the one module that calls the filesystem for the rest.
 
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
-use std::io;
+use std::io::{self, IoSliceMut, Read};
 use std::path::{Path, PathBuf};
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -364,6 +364,41 @@ impl Handle for File {
     #[cfg(windows)]
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize> {
         Ok(std::os::windows::fs::FileExt::seek_read(self, out, offset)?)
+    }
+
+    fn read_vectored_at(&self, offset: u64, out: &mut [IoSliceMut<'_>]) -> Result<usize> {
+        // `off_t` is 32 bits on some 32-bit targets: past it, and where there
+        // is no such call, one buffer is read.
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let total: u64 = out.iter().map(|buf| buf.len() as u64).sum();
+            if libc::off_t::try_from(offset.saturating_add(total)).is_ok() {
+                let at = libc::off_t::try_from(offset).map_err(io::Error::other)?;
+                let count = libc::c_int::try_from(out.len()).map_err(io::Error::other)?;
+                // SAFETY: the descriptor is open for as long as `self` is
+                // borrowed, and an `IoSliceMut` is an `iovec` by its own
+                // promise; `out` holds `count` of them, borrowed for the call.
+                let read =
+                    unsafe { libc::preadv(self.as_raw_fd(), out.as_ptr().cast(), count, at) };
+                return Ok(usize::try_from(read).map_err(|_| io::Error::last_os_error())?);
+            }
+        }
+        match out.iter_mut().find(|buf| !buf.is_empty()) {
+            Some(buf) => Handle::read_at(self, offset, buf),
+            None => Ok(0),
+        }
+    }
+
+    fn read_on(&self, most: u64) -> Result<Vec<u8>> {
+        // A pipe and a file the system makes up say no length.
+        let len = self.metadata().map_or(0, |metadata| metadata.len());
+        let mut read = Vec::new();
+        read.try_reserve_exact(usize::try_from(len.min(most)).unwrap_or(0))
+            .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        let mut file = self;
+        Read::by_ref(&mut file).take(most).read_to_end(&mut read)?;
+        Ok(read)
     }
 
     #[cfg(unix)]

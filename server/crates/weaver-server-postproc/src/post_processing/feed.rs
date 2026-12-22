@@ -11,7 +11,7 @@ use super::events::{EventContext, has_subscriber, run_event};
 use super::instances::{InstanceTrigger, ScriptInstance};
 use super::model::{ScriptEventLabel, ScriptStatus};
 use super::runner::CompatibilityFacts;
-use weaver_server_disk::store::{Disk, Location, OpenMode};
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_rss::rss::record::RssFeedRow;
 use weaver_server_settings::settings::model::SharedConfig;
 
@@ -111,9 +111,7 @@ pub async fn transform_feed<D: PostprocDatabase>(
     drop(context);
     tokio::task::spawn_blocking(move || {
         let _scratch = scratch;
-        let body = Disk::local()
-            .open_blocking(&Location::local(input), OpenMode::Read)?
-            .read_up_to(ceiling + 1)?;
+        let body = Disk::local().read_first_blocking(&Location::local(input), ceiling + 1)?;
         if body.len() as u64 > ceiling {
             return Err(std::io::Error::other(
                 "rewritten RSS feed exceeds size limit",
