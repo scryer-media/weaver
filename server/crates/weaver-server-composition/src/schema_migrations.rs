@@ -677,10 +677,6 @@ mod tests {
                 "EXPLAIN QUERY PLAN SELECT trackers FROM upload_torrent_texts WHERE job_id = 1",
                 "upload_torrent_texts",
             ),
-            (
-                "EXPLAIN QUERY PLAN SELECT password FROM upload_job_passwords WHERE job_id = 1",
-                "upload_job_passwords",
-            ),
         ] {
             let plan: Vec<(i64, i64, i64, String)> =
                 sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
@@ -696,6 +692,29 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(gone, 0, "the kind-blind staging index is dropped");
+    }
+
+    // 0170: a job's archive password is read by its key.
+    #[tokio::test]
+    async fn migration_170_adds_the_upload_job_passwords_table() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(170), true)
+            .await
+            .unwrap();
+        let sql = "EXPLAIN QUERY PLAN SELECT password FROM upload_job_passwords WHERE job_id = 1";
+        let plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
+        assert!(
+            plan.iter()
+                .any(|(_, _, _, detail)| detail.contains("upload_job_passwords")),
+            "{sql}: {plan:?}"
+        );
     }
 
     // 0150: an upload job kept before it reads no accepted articles, and the
@@ -1610,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 169);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 170);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

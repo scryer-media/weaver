@@ -84,10 +84,20 @@ fn no_output_field_returns_a_password() {
         let password_count = name == "archivePasswordCount"
             && matches!(owner.as_str(), "TrackerRule" | "TrackerFilePreview")
             && matches!(returns, "Int" | "Int!");
+        // Whether an upload's password is written into its NZB: a flag,
+        // null for a job with no password.
+        let password_place = name == "passwordInNzb" && returns == "Boolean";
+        // An upload's own 7z password, which the operator typed or had
+        // made and must be able to copy: an Admin key reads it, one job at
+        // a time. And a fresh one for the form, kept nowhere.
+        let upload_password = (name == "archivePassword" && owner == "UploadJob")
+            || (name == "newArchivePassword" && owner == "QueryRoot");
         if name.to_ascii_lowercase().contains("password")
             && returns != "Boolean!"
             && returns != "ArchivePasswordOrigin"
             && !password_count
+            && !password_place
+            && !upload_password
             && !matches!(
                 name,
                 "passwordFile" | "archivePasswordSettings" | "updateArchivePasswordSettings"
