@@ -5,14 +5,18 @@
 
 use std::collections::BTreeMap;
 
+use tokio::sync::watch;
 use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 
 use super::*;
 use crate::SchedulerError;
 use crate::jobs::JobId;
-use crate::jobs::class::{CrossSeedAnswer, CrossSeedAsker, CrossSeedRefused, JobClass};
+use crate::jobs::class::{
+    CrossSeedAnswer, CrossSeedAsker, CrossSeedRefused, JobClass, RefusalReason,
+};
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
+use crate::rss::matching::UNDECIDED_WAIT_SECS;
 use crate::rss::model::RSS_SEEN_RETENTION_SECS;
 use crate::rss::persistence::guid_hash;
 use crate::torrents::model::CrossSeedOrigin;
@@ -22,11 +26,41 @@ use crate::torrents::snatches::{
 
 const SIZE: u64 = 100_000;
 
-// Torrents that take new ones, and have none like any handed to them.
-struct NothingAlike;
+// What the torrents say to each item handed to them.
+#[derive(Clone)]
+enum Says {
+    // Nothing, until they say something else: a proof still being read.
+    Nothing,
+    NothingAlike,
+    Refused(RefusalReason),
+}
+
+// Torrents that take new ones, and how often one was handed to them.
+struct Torrents {
+    handed: watch::Sender<usize>,
+    says: watch::Sender<Says>,
+}
+
+impl Torrents {
+    fn saying(says: Says) -> Arc<Self> {
+        Arc::new(Self {
+            handed: watch::Sender::new(0),
+            says: watch::Sender::new(says),
+        })
+    }
+
+    fn handed(&self) -> usize {
+        *self.handed.borrow()
+    }
+
+    async fn handed_one(&self) {
+        let mut handed = self.handed.subscribe();
+        handed.wait_for(|handed| *handed > 0).await.unwrap();
+    }
+}
 
 #[async_trait::async_trait]
-impl JobClass for NothingAlike {
+impl JobClass for Torrents {
     fn protocol(&self) -> Protocol {
         Protocol::Torrent
     }
@@ -44,7 +78,7 @@ impl JobClass for NothingAlike {
 }
 
 #[async_trait::async_trait]
-impl ClassIntake for NothingAlike {
+impl ClassIntake for Torrents {
     fn takes_new(&self) -> Result<(), AddRefusal> {
         Ok(())
     }
@@ -58,13 +92,22 @@ impl ClassIntake for NothingAlike {
         _: Vec<u8>,
         _: CrossSeedAsker,
     ) -> Result<CrossSeedAnswer, AddRefusal> {
-        Ok(CrossSeedAnswer {
-            hashes: None,
-            added: Err(CrossSeedRefused {
-                decision: SnatchDecision::NothingAlike,
-                text: "nothing alike".to_owned(),
+        self.handed.send_modify(|handed| *handed += 1);
+        let mut says = self.says.subscribe();
+        let said = says.wait_for(|says| !matches!(says, Says::Nothing)).await;
+        match said.unwrap().clone() {
+            Says::Refused(reason) => Err(AddRefusal {
+                reason,
+                text: "not now".to_owned(),
             }),
-        })
+            Says::Nothing | Says::NothingAlike => Ok(CrossSeedAnswer {
+                hashes: None,
+                added: Err(CrossSeedRefused {
+                    decision: SnatchDecision::NothingAlike,
+                    text: "nothing alike".to_owned(),
+                }),
+            }),
+        }
     }
 }
 
@@ -119,6 +162,7 @@ struct Fed {
     db: Database,
     service: RssService,
     guid: String,
+    torrents: Arc<Torrents>,
     asked: Arc<AtomicUsize>,
     answer: Arc<StdMutex<(StatusCode, &'static [u8])>>,
 }
@@ -172,13 +216,11 @@ impl Fed {
         })
         .unwrap();
         let service = build_service(temp.path(), db.clone());
-        service
-            .inner
-            .handle
-            .state()
-            .classes()
-            .seat(Arc::new(NothingAlike));
+        let torrents = Torrents::saying(Says::NothingAlike);
+        let classes = service.inner.handle.state().classes();
+        classes.seat(Arc::clone(&torrents) as Arc<dyn JobClass>);
         let fed = Self {
+            torrents,
             _temp: temp,
             db,
             service,
@@ -206,14 +248,16 @@ impl Fed {
         );
     }
 
+    fn key(&self) -> SnatchKey {
+        SnatchKey {
+            origin: CrossSeedOrigin::Feed,
+            origin_id: 1,
+            guid_hash: guid_hash(&self.guid),
+        }
+    }
+
     fn snatch(&self) -> Option<Snatch> {
-        self.db
-            .snatch(SnatchKey {
-                origin: CrossSeedOrigin::Feed,
-                origin_id: 1,
-                guid_hash: guid_hash(&self.guid),
-            })
-            .unwrap()
+        self.db.snatch(self.key()).unwrap()
     }
 
     fn seen(&self) -> Vec<RssSeenDecision> {
@@ -225,8 +269,30 @@ impl Fed {
         self.asked.load(Ordering::SeqCst)
     }
 
+    // Every feed read, and what that left for the worker done.
     async fn poll(&self) -> RssSyncReport {
-        self.service.run_all_sync().await.unwrap()
+        let report = self.service.run_all_sync().await.unwrap();
+        self.service.decide_matched().await;
+        report
+    }
+
+    // The process again, whose torrents say `says`.
+    fn restart(&mut self, says: Says) {
+        self.service = build_service(self._temp.path(), self.db.clone());
+        self.torrents = Torrents::saying(says);
+        let classes = self.service.inner.handle.state().classes();
+        classes.seat(Arc::clone(&self.torrents) as Arc<dyn JobClass>);
+    }
+
+    // The item's .torrent came, and nothing more.
+    fn kept(&self) {
+        let (key, at) = (self.key(), self.service.now());
+        assert_eq!(self.db.begin_snatch(key, at).unwrap(), None);
+        self.db.keep_snatch(key, b"d4:infodee", at).unwrap();
+    }
+
+    fn decided(&self) -> Option<SnatchDecision> {
+        self.snatch().unwrap().decision
     }
 }
 
@@ -294,9 +360,7 @@ async fn a_restart_keeps_the_wait_of_a_failed_fetch() {
     fed.poll().await;
     let failed = fed.snatch().unwrap();
     let now = fed.service.now();
-    fed.service = build_service(fed._temp.path(), fed.db.clone());
-    let classes = fed.service.inner.handle.state().classes();
-    classes.seat(Arc::new(NothingAlike));
+    fed.restart(Says::NothingAlike);
     assert!(fed.service.now() >= now);
     fed.poll().await;
     assert_eq!((fed.asked(), fed.snatch().unwrap()), (1, failed));
@@ -356,6 +420,7 @@ async fn an_idle_poll_writes_nothing() {
         let outcome = fed.service.try_run_due_sync().await.unwrap();
         assert!(matches!(outcome, DueSyncOutcome::NoFeedsDue));
         fed.service.prune_matched().await;
+        fed.service.decide_matched().await;
         let purged = fed.service.now() - RSS_SEEN_RETENTION_SECS;
         fed.db.purge_old_rss_seen_items(purged).unwrap();
     }
@@ -364,4 +429,72 @@ async fn an_idle_poll_writes_nothing() {
     // A row changed is counted.
     execute(&fed.db, "UPDATE rss_feeds SET name = 'other'", vec![]);
     assert_eq!(writes(&fed.db), 1);
+}
+
+// A proof may read whole files: the poll that finds an item, and those after
+// it, return while one is still being read.
+#[tokio::test]
+async fn a_poll_does_not_wait_for_a_proof() {
+    let fed = Fed::new().await;
+    *fed.answer.lock().unwrap() = (StatusCode::OK, b"d4:infodee");
+    fed.torrents.says.send_replace(Says::Nothing);
+    let running = fed.service.start_background_loop();
+    fed.torrents.handed_one().await;
+    let report = fed.service.run_all_sync().await.unwrap();
+    assert_eq!((report.feeds_polled, report.errors.len()), (1, 0));
+    assert_eq!(fed.seen(), [RssSeenDecision::Accepted]);
+    assert_eq!(fed.decided(), None);
+    fed.torrents.says.send_replace(Says::NothingAlike);
+    // Waits for the pass under way.
+    fed.service.decide_matched().await;
+    assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+    assert_eq!((fed.asked(), fed.torrents.handed()), (1, 1));
+    running.abort();
+}
+
+// An item whose .torrent came and that nothing came of is gone on with from
+// the file kept, whether or not its feed still lists it.
+#[tokio::test]
+async fn a_restart_goes_on_with_an_item_not_decided() {
+    let mut fed = Fed::new().await;
+    fed.kept();
+    fed.db
+        .update_rss_feed(&RssFeedRow {
+            enabled: false,
+            ..fed.db.get_rss_feed(1).unwrap().unwrap()
+        })
+        .unwrap();
+    fed.restart(Says::NothingAlike);
+    let running = fed.service.start_background_loop();
+    fed.torrents.handed_one().await;
+    fed.service.decide_matched().await;
+    assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+    assert_eq!((fed.asked(), fed.torrents.handed()), (0, 1));
+    running.abort();
+}
+
+// An item that could not be decided is handed over again only once its wait
+// is over, by the first poll after it; one that torrents turned away because
+// they are off, by the first poll with them on.
+#[tokio::test]
+async fn an_item_not_decided_waits_to_be_handed_over_again() {
+    let mut fed = Fed::new().await;
+    fed.kept();
+    fed.restart(Says::Refused(RefusalReason::State));
+    fed.service.decide_matched().await;
+    for wait in [0, UNDECIDED_WAIT_SECS - 60] {
+        pass(wait).await;
+        fed.poll().await;
+        assert_eq!((fed.torrents.handed(), fed.decided()), (1, None));
+    }
+    let says = &fed.torrents.says;
+    says.send_replace(Says::Refused(RefusalReason::Off));
+    pass(60).await;
+    fed.poll().await;
+    assert_eq!((fed.torrents.handed(), fed.decided()), (2, None));
+    fed.torrents.says.send_replace(Says::NothingAlike);
+    fed.poll().await;
+    assert_eq!(fed.torrents.handed(), 3);
+    assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+    assert_eq!(fed.asked(), 0);
 }

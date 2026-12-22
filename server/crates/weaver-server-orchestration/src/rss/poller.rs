@@ -95,44 +95,48 @@ impl RssService {
     pub fn start_background_loop(&self) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
-            let mut paused = service.inner.scheduled_paused.subscribe();
-            let mut changed = service.inner.db.rss_schedule_cache.changed.subscribe();
-            loop {
-                paused.borrow_and_update();
-                changed.borrow_and_update();
-                let svc = service.clone();
-                match tokio::spawn(async move { svc.try_run_due_sync().await }).await {
-                    Ok(Ok(DueSyncOutcome::Completed(report))) => {
-                        if report.feeds_polled > 0 {
-                            info!(
-                                feeds_polled = report.feeds_polled,
-                                items_submitted = report.items_submitted,
-                                "RSS due sync complete"
-                            );
-                        }
-                    }
-                    Ok(Ok(DueSyncOutcome::SkippedActiveSync | DueSyncOutcome::NoFeedsDue)) => {}
-                    Ok(Err(error)) => warn!(error = %error, "RSS due sync failed"),
-                    Err(panic) => {
-                        tracing::error!(error = %panic, "CRITICAL: RSS sync task panicked — loop continues");
+            tokio::join!(service.poll_when_due(), service.run_matched_worker());
+        })
+    }
+
+    async fn poll_when_due(&self) {
+        let mut paused = self.inner.scheduled_paused.subscribe();
+        let mut changed = self.inner.db.rss_schedule_cache.changed.subscribe();
+        loop {
+            paused.borrow_and_update();
+            changed.borrow_and_update();
+            let svc = self.clone();
+            match tokio::spawn(async move { svc.try_run_due_sync().await }).await {
+                Ok(Ok(DueSyncOutcome::Completed(report))) => {
+                    if report.feeds_polled > 0 {
+                        info!(
+                            feeds_polled = report.feeds_polled,
+                            items_submitted = report.items_submitted,
+                            "RSS due sync complete"
+                        );
                     }
                 }
-                let svc = service.clone();
-                let delay = tokio::task::spawn_blocking(move || svc.next_due_sync_delay())
-                    .await
-                    .unwrap_or(Some(std::time::Duration::from_secs(RSS_SYNC_TICK_SECS)));
-                tokio::select! {
-                    _ = paused.changed() => {},
-                    _ = changed.changed() => {},
-                    _ = async {
-                        match delay {
-                            Some(delay) => tokio::time::sleep(delay).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {},
+                Ok(Ok(DueSyncOutcome::SkippedActiveSync | DueSyncOutcome::NoFeedsDue)) => {}
+                Ok(Err(error)) => warn!(error = %error, "RSS due sync failed"),
+                Err(panic) => {
+                    tracing::error!(error = %panic, "CRITICAL: RSS sync task panicked — loop continues");
                 }
             }
-        })
+            let svc = self.clone();
+            let delay = tokio::task::spawn_blocking(move || svc.next_due_sync_delay())
+                .await
+                .unwrap_or(Some(std::time::Duration::from_secs(RSS_SYNC_TICK_SECS)));
+            tokio::select! {
+                _ = paused.changed() => {},
+                _ = changed.changed() => {},
+                _ = async {
+                    match delay {
+                        Some(delay) => tokio::time::sleep(delay).await,
+                        None => std::future::pending().await,
+                    }
+                } => {},
+            }
+        }
     }
 
     // How long the poller sleeps before looking again: until the earliest
@@ -232,6 +236,7 @@ impl RssService {
         cancellation: crate::bandwidth::schedule::ScheduleCancellation,
     ) -> Result<RssSyncReport, RssServiceError> {
         self.take_up_waiting_items().await;
+        self.ring_matched();
         let service = self.clone();
         let feeds =
             tokio::task::spawn_blocking(move || service.load_target_feeds(target, due_only))
@@ -525,20 +530,24 @@ impl RssService {
                             record!(&item, RssSeenDecision::Rejected, None, None);
                             continue;
                         }
-                        RssRuleAction::Accept => {
-                            self.accept_item_cancellable(feed, &rule.row, &item, cancellation)
-                                .await
-                        }
-                        RssRuleAction::Match => {
-                            self.match_item_cancellable(feed, &item, cancellation).await
-                        }
+                        RssRuleAction::Accept => self
+                            .accept_item_cancellable(feed, &rule.row, &item, cancellation)
+                            .await
+                            .map(Some),
+                        RssRuleAction::Match => self
+                            .match_item_cancellable(feed, &item, cancellation)
+                            .await
+                            .map(|()| None),
                     };
                     report.items_accepted += 1;
                     match added {
-                        Ok(job_id) => {
+                        Ok(Some(job_id)) => {
                             report.items_submitted += 1;
                             record!(&item, RssSeenDecision::Submitted, Some(job_id), None);
                         }
+                        // Its file is kept, to be made a cross-seed of a
+                        // torrent here. What comes of it is in its snatch.
+                        Ok(None) => record!(&item, RssSeenDecision::Accepted, None, None),
                         Err(NotAdded::Ignored(reason)) => {
                             report.items_ignored += 1;
                             record!(&item, RssSeenDecision::Ignored, None, Some(&reason));

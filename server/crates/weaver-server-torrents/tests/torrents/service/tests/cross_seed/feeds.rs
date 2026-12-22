@@ -17,7 +17,7 @@ use crate::rss::persistence::guid_hash;
 use crate::rss::service::test_fixture::build_service;
 use crate::rss::{
     RssFeedRow, RssPersistenceQueries, RssQueries, RssRuleAction, RssRuleRow, RssSeenDecision,
-    RssService,
+    RssService, RssSyncReport,
 };
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
@@ -26,11 +26,13 @@ use crate::torrents::snatches::{
 const FEED: u32 = 1;
 const PASSKEY: &str = "5ecre7pa55key";
 
+type Answer = (StatusCode, Vec<u8>);
+
 // What the feed's server answers at each path, and the paths asked for
 // other than the feed's own.
 #[derive(Clone, Default)]
 struct Served {
-    at: Arc<Mutex<HashMap<String, (StatusCode, Vec<u8>)>>>,
+    at: Arc<Mutex<HashMap<String, Answer>>>,
     asked: Arc<Mutex<Vec<String>>>,
 }
 
@@ -47,7 +49,7 @@ impl Served {
     }
 }
 
-async fn serve(State(served): State<Served>, uri: Uri) -> (StatusCode, Vec<u8>) {
+async fn serve(State(served): State<Served>, uri: Uri) -> Answer {
     let path = uri.path();
     if path != "/feed" {
         served.asked.lock().unwrap().push(path.to_owned());
@@ -143,6 +145,13 @@ impl Fed {
         self.served.put("/feed", StatusCode::OK, feed.into_bytes());
     }
 
+    // Every feed read, and what that left for the worker done.
+    async fn poll(&self) -> RssSyncReport {
+        let report = self.rss.run_all_sync().await.unwrap();
+        self.rss.decide_matched().await;
+        report
+    }
+
     fn key(&self, path: &str) -> SnatchKey {
         SnatchKey {
             origin: CrossSeedOrigin::Feed,
@@ -187,17 +196,18 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
         .put("/a.torrent", StatusCode::OK, matching(Some(&url)));
     fed.lists(&[("/a.torrent", Some(100_000))]);
     let mut changes = fed.rss.inner.handle.state().subscribe_job_changes();
-    let report = fed.rss.run_all_sync().await.unwrap();
+    let report = fed.poll().await;
     assert_eq!(
         (report.items_accepted, report.items_submitted),
-        (1, 1),
+        (1, 0),
         "{report:?}"
     );
+    assert_eq!(fed.seen(), [(RssSeenDecision::Accepted, None)]);
     let service = fed.held.rig.service.clone();
-    let [(RssSeenDecision::Submitted, Some(job))] = fed.seen()[..] else {
-        panic!("{:?}", fed.seen());
+    let made = service.cross_seeds_of(fed.held.source, None, 9).await;
+    let [job_id] = made.unwrap()[..] else {
+        panic!("one cross-seed");
     };
-    let job_id = JobId(job);
     let view = seeding_view(&service, &mut changes, job_id).await;
     assert_eq!(view.have_bytes, 100_000);
     // Its category is as stored, and the queue names it apart from the
@@ -238,9 +248,9 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
     let restarted = build_service(fed.held.rig.dir.path(), fed.held.rig.db.clone());
     service.publish_to(restarted.inner.handle.clone());
     fed.rss = restarted;
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     fed.held.rig.db.clear_rss_seen_items(Some(FEED)).unwrap();
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     assert_eq!(fed.served.asked(), ["/a.torrent"]);
     assert_eq!(fed.snatch("/a.torrent"), Some(snatch));
 
@@ -276,8 +286,8 @@ async fn a_fetch_cut_short_is_not_made_again() {
     }
     db.keep_snatch(fed.key("/b.torrent"), &matching(None), now)
         .unwrap();
-    let report = fed.rss.run_all_sync().await.unwrap();
-    assert_eq!(report.items_submitted, 1, "{report:?}");
+    let report = fed.poll().await;
+    assert_eq!(report.errors.len(), 0, "{report:?}");
     assert_eq!(fed.served.asked(), [""; 0]);
     assert_eq!(fed.came_to("/a.torrent"), (SnatchState::Fetching, None));
     assert_eq!(
@@ -296,9 +306,9 @@ async fn a_failed_fetch_waits_for_the_next() {
     fed.lists(&[item, item]);
     let down = StatusCode::SERVICE_UNAVAILABLE;
     fed.served.put("/a.torrent", down, Vec::new());
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     fed.served.put("/a.torrent", StatusCode::OK, matching(None));
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     assert_eq!(fed.served.asked(), ["/a.torrent"]);
     assert_eq!(
         fed.came_to("/a.torrent"),
@@ -318,9 +328,9 @@ async fn an_item_with_no_size_or_no_torrent_is_recorded_as_that() {
     fed.served
         .put("/page.torrent", StatusCode::OK, b"<html></html>".to_vec());
     fed.lists(&[("/a.torrent", None), ("/page.torrent", Some(100_000))]);
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     fed.held.rig.db.clear_rss_seen_items(Some(FEED)).unwrap();
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     assert_eq!(fed.served.asked(), ["/page.torrent"]);
     assert_eq!(
         fed.came_to("/a.torrent"),
@@ -345,9 +355,9 @@ async fn an_item_not_proven_is_fetched_once_and_adds_nothing() {
     let other = renamed(&a, &b, false, Some(&url));
     fed.served.put("/a.torrent", StatusCode::OK, other);
     fed.lists(&[("/a.torrent", Some(100_000))]);
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     fed.held.rig.db.clear_rss_seen_items(Some(FEED)).unwrap();
-    fed.rss.run_all_sync().await.unwrap();
+    fed.poll().await;
     assert_eq!(fed.served.asked(), ["/a.torrent"]);
     assert_eq!(
         fed.came_to("/a.torrent"),
@@ -436,11 +446,11 @@ async fn items_with_passkeys(lines: Lines) {
     let unreached = format!("http://127.0.0.1:9{gone}");
     let names = [gone, unreached, other, added];
     fed.lists(&names.each_ref().map(|name| (name.as_str(), Some(100_000))));
-    let report = fed.rss.run_all_sync().await.unwrap();
+    let report = fed.poll().await;
     assert_eq!(fed.served.asked().len(), 3);
     assert_eq!(
-        (report.items_submitted, report.errors.len()),
-        (1, 2),
+        (report.items_accepted, report.errors.len()),
+        (4, 2),
         "{report:?}"
     );
     fed.held.rig.service.stop().await;

@@ -246,6 +246,10 @@ it as a cross-seed if its files match and are proven.
 | `GAVE_UP` | Three requests failed; not asked for again |
 | `SKIPPED` | Never asked for; `decision` says why |
 
+The rule's items are listed as accepted in the RSS sync report; what came of
+each is here alone. They are decided one at a time after the sync, and one a
+restart cut short is taken up at the next.
+
 `decision`, null until it is known: `ADDED`, `ALREADY_HELD`, `NO_SIZE` (the
 item says no size), `NO_SIZE_ALIKE` (no complete torrent here of about that
 size), `NOTHING_ALIKE` (none has a file like its largest), `NO_MATCH` (none

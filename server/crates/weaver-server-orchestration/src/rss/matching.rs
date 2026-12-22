@@ -7,7 +7,7 @@
 
 use super::service::{NotAdded, RssService};
 use crate::ingest::{Kind, classify};
-use crate::jobs::class::{AddRefusal, ClassIntake, CrossSeedAsker, Route};
+use crate::jobs::class::{AddRefusal, CrossSeedAsker, RefusalReason, Route};
 use crate::jobs::model::Protocol;
 use crate::proxies::{BodyError, read_bounded_body};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
@@ -16,27 +16,115 @@ use crate::torrents::file_index::TorrentFileIndexQueries;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, SnatchDecision, SnatchKey, SnatchState,
+    UndecidedFrom,
 };
 use crate::{Database, RssFeedRow, StateError};
 
 const CANCELLED: &str = "scheduled RSS sync cancelled";
 
+// The rows of items not decided that one read takes.
+const UNDECIDED_PAGE: usize = 100;
+
+// How long an item that could not be decided waits to be handed over again:
+// each time may read all of its files.
+pub(super) const UNDECIDED_WAIT_SECS: i64 = 15 * 60;
+
+// What the worker that makes cross-seeds of matched items goes by. The items
+// themselves are rows; this only says that there are some, and from when.
+pub(super) struct Matched {
+    undecided: std::sync::Mutex<Waiting>,
+    rung: tokio::sync::Notify,
+    // Held while the items are gone through.
+    pass: tokio::sync::Mutex<()>,
+}
+
+struct Waiting {
+    // The time of the oldest row to go through.
+    since: Option<i64>,
+    // The same of those that could not be decided, and when they are to be
+    // gone through again.
+    later: Option<(i64, i64)>,
+}
+
+impl Matched {
+    // An earlier run may have left items of any age.
+    pub(super) fn new() -> Self {
+        Self {
+            undecided: std::sync::Mutex::new(Waiting {
+                since: Some(i64::MIN),
+                later: None,
+            }),
+            rung: tokio::sync::Notify::new(),
+            pass: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn undecided(&self) -> std::sync::MutexGuard<'_, Waiting> {
+        self.undecided
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Waiting {
+    fn add(&mut self, at: i64) {
+        self.since = Some(self.since.map_or(at, |since| since.min(at)));
+    }
+
+    fn put_off(&mut self, at: i64, due: i64) {
+        self.later = Some(match self.later {
+            Some((since, due)) => (since.min(at), due),
+            None => (at, due),
+        });
+    }
+
+    // Whether there is any to go through at `now`.
+    fn take_up(&mut self, now: i64) -> bool {
+        if let Some((since, _)) = self.later.take_if(|(_, due)| *due <= now) {
+            self.add(since);
+        }
+        self.since.is_some()
+    }
+}
+
+// Why nothing came of an item yet.
+enum Undecided {
+    // Torrents take no new ones now.
+    Off,
+    Failed(String),
+}
+
+impl From<AddRefusal> for Undecided {
+    fn from(refusal: AddRefusal) -> Self {
+        match refusal.reason {
+            RefusalReason::Off | RefusalReason::Unavailable => Self::Off,
+            RefusalReason::Duplicate(_)
+            | RefusalReason::Removing
+            | RefusalReason::NotRunning
+            | RefusalReason::NoIntake
+            | RefusalReason::Invalid
+            | RefusalReason::Refused
+            | RefusalReason::NoNetwork
+            | RefusalReason::State => Self::Failed(refusal.text),
+        }
+    }
+}
+
 impl RssService {
-    // The job an item was added as, a cross-seed of a torrent held here.
-    // The work on files is the torrents' own, off this turn; items wait for
-    // it one after another, in the feed's order.
+    // An item's .torrent is fetched and kept, and handed to the worker that
+    // makes a cross-seed of it: a proof may read whole files, and the feeds
+    // do not wait for that.
     pub(super) async fn match_item_cancellable(
         &self,
         feed: &RssFeedRow,
         item: &FeedItem,
         cancellation: &crate::bandwidth::schedule::ScheduleCancellation,
-    ) -> Result<u64, NotAdded> {
+    ) -> Result<(), NotAdded> {
         let classes = self.inner.handle.state().classes();
-        let intake = match classes.route_to(Some(Protocol::Torrent))? {
-            Route::Class(intake) => intake,
+        match classes.route_to(Some(Protocol::Torrent))? {
+            Route::Class(intake) => intake.takes_new()?,
             Route::Pipeline => return Err(AddRefusal::no_intake(Protocol::Torrent).into()),
-        };
-        intake.takes_new()?;
+        }
         let key = SnatchKey {
             origin: CrossSeedOrigin::Feed,
             origin_id: feed.id,
@@ -51,22 +139,22 @@ impl RssService {
                 return Err(NotAdded::Ignored(why.to_owned()));
             }
         };
-        let metainfo = match self.snatches(move |db| turn_of(db, key, size, now)).await? {
-            Turn::Fetch => self.fetch_metainfo(feed, &url, key, cancellation).await?,
-            Turn::Kept(metainfo) => metainfo,
-            Turn::NotYet => return Err(NotAdded::NotYet),
-            Turn::Asked => {
-                return Err(NotAdded::Ignored(
-                    "the item's .torrent was asked for before".to_owned(),
-                ));
+        match self.snatches(move |db| turn_of(db, key, size, now)).await? {
+            Turn::Fetch => {
+                self.fetch_metainfo(feed, &url, key, cancellation).await?;
+                self.hand_over(now);
+                Ok(())
             }
-            Turn::NoSizeAlike => {
-                return Err(NotAdded::Ignored(
-                    "no complete torrent here is of about the item's size".to_owned(),
-                ));
-            }
-        };
-        self.cross_seed(intake, metainfo, key, cancellation).await
+            // The worker has it: from this run, or from its start.
+            Turn::Kept => Ok(()),
+            Turn::NotYet => Err(NotAdded::NotYet),
+            Turn::Asked => Err(NotAdded::Ignored(
+                "the item's .torrent was asked for before".to_owned(),
+            )),
+            Turn::NoSizeAlike => Err(NotAdded::Ignored(
+                "no complete torrent here is of about the item's size".to_owned(),
+            )),
+        }
     }
 
     // The .torrent at `url`, fetched on the feed's route as any item of it
@@ -78,7 +166,7 @@ impl RssService {
         url: &str,
         key: SnatchKey,
         cancellation: &crate::bandwidth::schedule::ScheduleCancellation,
-    ) -> Result<Vec<u8>, NotAdded> {
+    ) -> Result<(), NotAdded> {
         let fetched = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(CANCELLED.to_owned().into()),
@@ -88,7 +176,7 @@ impl RssService {
             Ok(body) if classify(&body) == Kind::Metainfo => {
                 let now = self.now();
                 return self
-                    .snatches(move |db| db.keep_snatch(key, &body, now).map(|()| body))
+                    .snatches(move |db| db.keep_snatch(key, &body, now))
                     .await;
             }
             Ok(_) => (
@@ -127,29 +215,125 @@ impl RssService {
             })
     }
 
-    async fn cross_seed(
-        &self,
-        intake: &dyn ClassIntake,
-        metainfo: Vec<u8>,
-        key: SnatchKey,
-        cancellation: &crate::bandwidth::schedule::ScheduleCancellation,
-    ) -> Result<u64, NotAdded> {
-        let answer = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => return Err(CANCELLED.to_owned().into()),
-            answer = intake.cross_seed(metainfo, CrossSeedAsker::feed(key.origin_id)) => answer?,
+    // Notes that an item fetched at `at` waits to be made a cross-seed.
+    fn hand_over(&self, at: i64) {
+        self.inner.matched.undecided().add(at);
+        self.inner.matched.rung.notify_one();
+    }
+
+    // Rings the worker for what it could not decide before and may now: at
+    // each sync, so that it needs no timer of its own.
+    pub(super) fn ring_matched(&self) {
+        if self.inner.matched.undecided().take_up(self.now()) && self.torrents_take_new() {
+            self.inner.matched.rung.notify_one();
+        }
+    }
+
+    fn torrents_take_new(&self) -> bool {
+        let classes = self.inner.handle.state().classes();
+        match classes.route_to(Some(Protocol::Torrent)) {
+            Ok(Route::Class(intake)) => intake.takes_new().is_ok(),
+            Ok(Route::Pipeline) | Err(_) => false,
+        }
+    }
+
+    // The one worker that makes cross-seeds of the items fetched to be
+    // matched: those an earlier run left, then those it is rung for.
+    pub(super) async fn run_matched_worker(&self) {
+        loop {
+            self.decide_matched().await;
+            self.inner.matched.rung.notified().await;
+        }
+    }
+
+    /// Hands each item fetched and not decided to the torrents, one after
+    /// another, the oldest first. With none waiting it reads nothing.
+    pub async fn decide_matched(&self) {
+        let _pass = self.inner.matched.pass.lock().await;
+        let Some(since) = self.inner.matched.undecided().since.take() else {
+            return;
         };
+        if !self.torrents_take_new() {
+            self.inner.matched.undecided().add(since);
+            return;
+        }
+        // One older has no .torrent kept.
+        let kept_since = self.now() - MATCHED_METAINFO_RETENTION_SECS;
+        let mut from = UndecidedFrom::At(since.max(kept_since));
+        loop {
+            let read = self
+                .ask(move |db| db.undecided_snatches(CrossSeedOrigin::Feed, from, UNDECIDED_PAGE))
+                .await;
+            let page = match read {
+                Ok(page) => page,
+                Err(error) => {
+                    let at = match from {
+                        UndecidedFrom::At(at) => at,
+                        UndecidedFrom::Past(row) => row.at,
+                    };
+                    tracing::warn!(%error, "the RSS items fetched to be matched could not be read");
+                    self.put_off(at);
+                    return;
+                }
+            };
+            for row in &page {
+                let (service, key) = (self.clone(), row.key);
+                // A task of its own: one that panics costs its item alone.
+                let decided = tokio::spawn(async move { service.decide(key).await }).await;
+                match decided {
+                    Ok(Ok(())) => {}
+                    Ok(Err(Undecided::Off)) => {
+                        self.inner.matched.undecided().add(row.at);
+                        return;
+                    }
+                    Ok(Err(Undecided::Failed(error))) => {
+                        tracing::warn!(feed_id = key.origin_id, %error, "an RSS item could not be matched yet");
+                        self.put_off(row.at);
+                    }
+                    Err(error) => {
+                        tracing::error!(feed_id = key.origin_id, %error, "the match of an RSS item did not finish");
+                        self.put_off(row.at);
+                    }
+                }
+            }
+            match page.last() {
+                Some(last) if page.len() == UNDECIDED_PAGE => from = UndecidedFrom::Past(*last),
+                _ => return,
+            }
+        }
+    }
+
+    fn put_off(&self, at: i64) {
+        let due = self.now() + UNDECIDED_WAIT_SECS;
+        self.inner.matched.undecided().put_off(at, due);
+    }
+
+    async fn decide(&self, key: SnatchKey) -> Result<(), Undecided> {
+        let failed = |error: StateError| Undecided::Failed(error.to_string());
+        // Pruned, or gone with its feed.
+        let Some(metainfo) = self
+            .ask(move |db| db.snatch_metainfo(key))
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(());
+        };
+        let classes = self.inner.handle.state().classes();
+        let intake = match classes.route_to(Some(Protocol::Torrent))? {
+            Route::Class(intake) => intake,
+            Route::Pipeline => return Err(AddRefusal::no_intake(Protocol::Torrent).into()),
+        };
+        let answer = intake
+            .cross_seed(metainfo, CrossSeedAsker::feed(key.origin_id))
+            .await?;
         let decision = match &answer.added {
             Ok(_) => SnatchDecision::Added,
             Err(refused) => refused.decision,
         };
         let hashes = answer.hashes;
-        self.snatches(move |db| db.decide_snatch(key, decision, hashes))
-            .await?;
-        match answer.added {
-            Ok(job_id) => Ok(job_id.0),
-            Err(refused) => Err(NotAdded::Ignored(refused.text)),
-        }
+        self.ask(move |db| db.decide_snatch(key, decision, hashes))
+            .await
+            .map_err(failed)
     }
 
     // What feeds' items were matched is kept only so long. With none past
@@ -173,11 +357,19 @@ impl RssService {
         &self,
         ask: impl FnOnce(&Database) -> Result<R, StateError> + Send + 'static,
     ) -> Result<R, NotAdded> {
+        self.ask(ask)
+            .await
+            .map_err(|error| NotAdded::Failed(error.to_string()))
+    }
+
+    async fn ask<R: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&Database) -> Result<R, StateError> + Send + 'static,
+    ) -> Result<R, StateError> {
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || ask(&db))
             .await
-            .map_err(|error| NotAdded::Failed(error.to_string()))?
-            .map_err(|error| NotAdded::Failed(error.to_string()))
+            .map_err(|error| StateError::Database(error.to_string()))?
     }
 }
 
@@ -191,8 +383,8 @@ enum BodyFailure {
 enum Turn {
     // Its row says it is being fetched: it is this caller's to fetch.
     Fetch,
-    // Fetched, and cut short before anything came of it.
-    Kept(Vec<u8>),
+    // Fetched, and nothing came of it yet.
+    Kept,
     // Its last fetch failed, and the wait for the next is not over.
     NotYet,
     Asked,
@@ -205,9 +397,7 @@ fn turn_of(db: &Database, key: SnatchKey, size: u64, now: i64) -> Result<Turn, S
     if let Some(was) = db.snatch(key)?.filter(|was| !was.due(now)) {
         return Ok(match (was.state, was.decision) {
             (SnatchState::Failed, _) => Turn::NotYet,
-            (SnatchState::Fetched, None) => {
-                db.snatch_metainfo(key)?.map_or(Turn::Asked, Turn::Kept)
-            }
+            (SnatchState::Fetched, None) => Turn::Kept,
             (SnatchState::Fetched, Some(_))
             | (
                 SnatchState::Fetching

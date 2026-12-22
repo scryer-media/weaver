@@ -36,8 +36,9 @@ impl RssRuleAction {
 /// sends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RssSeenDecision {
-    /// A rule accepted it (a preview's judgement; a poll records what the
-    /// accept came to).
+    /// A rule accepted it: a preview's judgement, and a poll's of an item
+    /// whose .torrent is kept to be made a cross-seed. What any other accept
+    /// came to is what a poll records.
     Accepted,
     Rejected,
     /// No rule took it, or one already holds it.

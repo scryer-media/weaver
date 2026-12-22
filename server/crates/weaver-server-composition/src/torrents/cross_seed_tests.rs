@@ -20,7 +20,7 @@ use super::persistence::{
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH, SnatchDecision,
-    SnatchKey, SnatchState,
+    SnatchKey, SnatchState, UndecidedFrom,
 };
 use super::test_fixture::torrent;
 use super::{TorrentInsert, TorrentRecord};
@@ -323,6 +323,47 @@ fn old_snatches_and_their_torrent_files_are_pruned() {
     // A row's file goes with it.
     db.prune_snatches(0, 51).unwrap();
     assert_eq!(left(), [0, 0]);
+}
+
+// The items fetched and not decided are read by page, the oldest first, those
+// of one second in one order; none that is decided or was not fetched is.
+#[test]
+fn what_is_not_decided_is_read_by_page() {
+    let db = snatches_db();
+    let kept = [(3, 10), (1, 20), (2, 20), (4, 20), (5, 30)];
+    for (item, at) in kept {
+        let key = snatch_key(1, item);
+        assert_eq!(db.begin_snatch(key, at).unwrap(), None);
+        db.keep_snatch(key, b"de", at).unwrap();
+    }
+    db.begin_snatch(snatch_key(1, 6), 20).unwrap();
+    db.skip_snatch(snatch_key(1, 7), SnatchDecision::NoSize, 20)
+        .unwrap();
+    db.decide_snatch(snatch_key(1, 4), SnatchDecision::NoMatch, None)
+        .unwrap();
+    let read = |from| {
+        db.undecided_snatches(CrossSeedOrigin::Feed, from, 2)
+            .unwrap()
+    };
+    let mut from = UndecidedFrom::At(i64::MIN);
+    let mut all = Vec::new();
+    while let Some(last) = {
+        let page = read(from);
+        all.extend(page.iter().map(|row| (row.at, row.key)));
+        page.last().copied()
+    } {
+        from = UndecidedFrom::Past(last);
+    }
+    let waiting = [(10, 3), (20, 1), (20, 2), (30, 5)];
+    assert_eq!(all, waiting.map(|(at, item)| (at, snatch_key(1, item))));
+    let late = read(UndecidedFrom::At(21));
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].key, snatch_key(1, 5));
+    assert!(
+        db.undecided_snatches(CrossSeedOrigin::Operator, UndecidedFrom::At(0), 9)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 fn count_of(db: &Database, table: &'static str) -> i64 {

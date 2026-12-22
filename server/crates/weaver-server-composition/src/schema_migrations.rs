@@ -3708,7 +3708,7 @@ mod tests {
     #[tokio::test]
     async fn cross_seeds_are_listed_and_counted_in_an_index() {
         use crate::torrents::cross_seed::{COUNT_MADE_FROM_SQL, MADE_FROM_SQL};
-        use crate::torrents::snatches::SNATCH_LIST_SQL;
+        use crate::torrents::snatches::{SNATCH_LIST_SQL, UNDECIDED_SNATCHES_SQL};
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("listed.db")).await;
         let catalog = embedded_catalog().unwrap();
@@ -3721,6 +3721,7 @@ mod tests {
             (COUNT_MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
             // Only the rows of one second are put in order.
             (SNATCH_LIST_SQL, "idx_cross_seed_snatches_at", true),
+            (UNDECIDED_SNATCHES_SQL, "idx_cross_seed_snatches_at", true),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;

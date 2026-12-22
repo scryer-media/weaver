@@ -118,6 +118,7 @@ pub struct RssServiceInner {
     pub(super) security: RuntimeSecurityConfig,
     pub(super) sync_lock: Mutex<()>,
     pub(super) scheduled_paused: tokio::sync::watch::Sender<bool>,
+    pub(super) matched: super::matching::Matched,
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
     #[cfg(test)]
@@ -195,6 +196,7 @@ impl RssService {
                 security,
                 sync_lock: Mutex::new(()),
                 scheduled_paused: tokio::sync::watch::channel(false).0,
+                matched: super::matching::Matched::new(),
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
                 #[cfg(test)]
