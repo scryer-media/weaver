@@ -2,13 +2,21 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useCallback, useEffect, useState } from "react";
-import { useQuery } from "urql";
-import { OTHER_DEVICES_QUERY } from "@/graphql/queries";
+import { useMutation, useQuery } from "urql";
+import {
+  OTHER_DEVICES_QUERY,
+  SET_OTHER_DEVICES_MUTATION,
+} from "@/graphql/queries";
+import { useRestartAction } from "@/lib/setup-flow";
 import { useDeviceSession } from "@/lib/login-required";
 import type { PairingView } from "@/lib/pairing";
 import { usePairing } from "./use-pairing";
 
 const unheard = () => undefined;
+
+/** Whether other devices may be let in, and how far turning that on has got. */
+export type LinkAccess =
+  "unknown" | "off" | "turningOn" | "refused" | "restartFailed" | "on";
 
 /**
  * The code that lets another device in, for a screen that only shows it. There
@@ -17,6 +25,9 @@ const unheard = () => undefined;
  */
 export function useLinkPairing(shown: boolean): {
   view: PairingView | null;
+  access: LinkAccess;
+  /** Lets other devices in; Weaver restarts to start listening for them. */
+  allow: () => void;
   /** Ends the code on show and asks for another. */
   renew: () => void;
 } {
@@ -33,5 +44,34 @@ export function useLinkPairing(shown: boolean): {
   }, [renewing]);
   const view = usePairing(allowed && !renewing, unheard);
   const renew = useCallback(() => setRenewing(true), []);
-  return { view: allowed ? view : null, renew };
+
+  const [{ fetching: switching }, setOtherDevices] = useMutation(
+    SET_OTHER_DEVICES_MUTATION,
+  );
+  const restart = useRestartAction();
+  const [refused, setRefused] = useState(false);
+  const off = shown && own && data?.otherDevices.enabled === false;
+  const idle = restart.phase === "idle" && !switching;
+  const allow = useCallback(() => {
+    if (!off || !idle) return;
+    setRefused(false);
+    void (async () => {
+      const result = await setOtherDevices({ enabled: true });
+      if (result.error) {
+        setRefused(true);
+        return;
+      }
+      await restart.restart();
+    })();
+  }, [off, idle, setOtherDevices, restart]);
+
+  let access: LinkAccess = "unknown";
+  if (allowed) access = "on";
+  else if (off) {
+    if (restart.phase === "unreachable" || restart.error !== null)
+      access = "restartFailed";
+    else if (!idle) access = "turningOn";
+    else access = refused ? "refused" : "off";
+  }
+  return { view: allowed ? view : null, access, allow, renew };
 }

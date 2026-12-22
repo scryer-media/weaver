@@ -25,6 +25,7 @@ import {
 } from "@/next/features/SpeedLimitDialog";
 import { settingsIds, testIds, torrentIds, tvIds } from "@/next/testids";
 import { BlankTile, QrTile } from "../settings/panels/TvPairing";
+import { AllowOtherDevices } from "../settings/panels/AllowOtherDevices";
 import { useLinkPairing } from "../settings/panels/use-link-pairing";
 import { useHeldRate } from "./DownloadRow";
 import { QueueEtaContext } from "./queue-eta";
@@ -239,7 +240,7 @@ function Wait({ id, held }: { id: number; held: string | null }) {
 export function TvNoDownloads() {
   const t = useTranslate();
   const navigate = useNavigate();
-  const { view } = useLinkPairing(true);
+  const { view, access, allow } = useLinkPairing(true);
   const open = view?.kind === "open" ? view : null;
   return (
     <div
@@ -274,13 +275,16 @@ export function TvNoDownloads() {
             </div>
           </div>
         )}
-        <TvAction
-          icon="linkDevice"
-          testId={tvIds.emptyLink}
-          onClick={() => navigate("/link")}
-        >
-          {t("next.nav.linkDevice")}
-        </TvAction>
+        <AllowOtherDevices access={access} allow={allow} />
+        {access === "on" || access === "unknown" ? (
+          <TvAction
+            icon="linkDevice"
+            testId={tvIds.emptyLink}
+            onClick={() => navigate("/link")}
+          >
+            {t("next.nav.linkDevice")}
+          </TvAction>
+        ) : null}
       </div>
     </div>
   );

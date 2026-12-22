@@ -7,6 +7,8 @@ export const tvIds = {
   speedLimit: "tv-speed-limit",
   /** The way to link a device from an empty queue. */
   emptyLink: "tv-empty-link",
+  /** Lets other devices in, where a code would otherwise show. */
+  allowDevices: "tv-allow-devices",
   newCode: "tv-new-code",
   linkedDevices: "tv-linked-devices",
   figures: "tv-figures",

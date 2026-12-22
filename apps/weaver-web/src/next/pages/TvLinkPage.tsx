@@ -16,6 +16,7 @@ import {
   Paused,
   QrTile,
 } from "./settings/panels/TvPairing";
+import { AllowOtherDevices } from "./settings/panels/AllowOtherDevices";
 import { useLinkPairing } from "./settings/panels/use-link-pairing";
 
 const TILE = "size-85 rounded-[calc(var(--spacing)*5)] p-5.5";
@@ -28,7 +29,7 @@ export function LinkPage() {
 function TvLink() {
   const t = useTranslate();
   const navigate = useNavigate();
-  const { view, renew } = useLinkPairing(true);
+  const { view, access, allow, renew } = useLinkPairing(true);
   const devices = useRef<HTMLButtonElement>(null);
   const first = useRef<HTMLButtonElement>(null);
   useTvPageFocus(view === null ? devices : first);
@@ -46,6 +47,7 @@ function TvLink() {
         </div>
         <div className="flex min-w-0 flex-1 flex-col items-start gap-7.5">
           {view === null ? null : <LinkFacts view={view} />}
+          <AllowOtherDevices access={access} allow={allow} />
           <div className="flex gap-3.5">
             {view === null ? null : (
               <TvAction ref={first} testId={tvIds.newCode} onClick={renew}>

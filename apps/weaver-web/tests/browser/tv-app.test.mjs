@@ -520,6 +520,24 @@ test("an empty queue offers to link a device", async () => {
   await close();
 });
 
+test("an empty queue offers to let other devices in while they are off", async () => {
+  const { page, close } = await open({
+    query: "jobs=0&device&lan=192.0.2.9",
+  });
+  const allow = page.getByTestId("tv-allow-devices");
+  await allow.waitFor();
+  assert.equal(await page.getByTestId("tv-empty-link").count(), 0);
+  await allow.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() =>
+    window.androidFixture.sent.some(
+      ({ name, variables }) =>
+        name === "SetOtherDevices" && variables.enabled === true,
+    ),
+  );
+  await close();
+});
+
 test("Settings lists the TV's panels beside the one that is open", async () => {
   const { page, close } = await open();
   await page.getByTestId("nav-settings").focus();
