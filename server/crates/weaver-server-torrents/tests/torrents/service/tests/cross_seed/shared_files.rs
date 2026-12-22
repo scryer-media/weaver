@@ -10,6 +10,7 @@ use weaver_server_torrents::torrents::rename::RenameCode;
 
 use super::super::super::intake::Placement;
 use super::super::completion::{archive, history_row};
+use super::partial::{lacking, with_one_more};
 use super::*;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::error::{FilesUnsettled, SchedulerError};
@@ -499,6 +500,61 @@ async fn hard_links_are_not_shared_files() {
     held.rig.service.stop().await;
 }
 
+// A cross-seed's own files, whatever they were made as and whether it has
+// them all, are kept for a torrent added where they are, and go with that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cross_seeds_files_stay_for_a_torrent_added_over_them() {
+    let clones = Mount {
+        clones: true,
+        hard_links: true,
+    };
+    for (links, partial) in [(clones, false), (HARD_LINKS, false), (HARD_LINKS, true)] {
+        let held = Held::new().await;
+        let service = &held.rig.service;
+        let [a, b] = content();
+        let (cross_seed, dir) = if partial {
+            held.starts_with(0);
+            let candidate = with_one_more("Other", &lacking(), true, None);
+            let job_id = held.partly(candidate, links).await.unwrap().job_id;
+            held.decided(job_id).await;
+            let dir = service.torrent(job_id).await.unwrap().storage_dir;
+            (job_id, PathBuf::from(dir.unwrap()))
+        } else {
+            let (added, dir) = held.seeded(links, false).await;
+            (added.job_id, dir)
+        };
+        held.assert_rows(cross_seed).await;
+        let over = service
+            .add_opened(AddRequest {
+                unpack: Some(false),
+                placement: Placement {
+                    save_path: Some(text(dir.parent().unwrap())),
+                    seed_mode: true,
+                    layout: Some(ContentLayout::Original),
+                    ..Placement::default()
+                },
+                ..request(AddSource::Metainfo(metainfo(
+                    "Other",
+                    &[("one.bin", &a), ("x/two.bin", &b)],
+                    PIECE,
+                    true,
+                )))
+            })
+            .await
+            .unwrap();
+
+        held.remove(cross_seed).await;
+        assert_placed(&dir);
+        assert!(!dir.join("y/new.bin").exists());
+        held.assert_held_whole();
+        held.assert_reads(over, &content().concat()).await;
+        held.remove(over).await;
+        assert_eq!(files_under(&held.place()), Vec::<PathBuf>::new());
+        held.assert_held_whole();
+        service.stop().await;
+    }
+}
+
 // A path that differs in case alone is the same file only where the disk
 // says so.
 #[cfg(unix)]
@@ -855,4 +911,35 @@ async fn the_path_rows_follow_a_finished_torrent_to_its_folder() {
     service.stop().await;
     held.assert_rows(job_id).await;
     assert_eq!(files_under(&download), Vec::<PathBuf>::new());
+}
+
+// A torrent added to be seeded as it is, with a file of it missing or short,
+// is not taken as had: nothing is made in its place, and it is checked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seed_add_whose_files_are_not_there_has_nothing() {
+    let held = Held::new().await;
+    let [a, b] = content();
+    let made = metainfo("other", &[("a.bin", &a), ("sub/b.bin", &b)], PIECE, true);
+    let other = held.placed(made, true).await;
+    {
+        let live = held.rig.service.inner.live.lock().await;
+        assert!(!live[&other].record.seed_mode);
+        assert!(!live[&other].complete());
+    }
+    assert!(!held.dir.with_file_name("other").join("a.bin").exists());
+
+    let short = held.dir.with_file_name("short");
+    std::fs::create_dir(&short).unwrap();
+    std::fs::write(short.join("a.bin"), &a[..a.len() - 1]).unwrap();
+    let made = metainfo("short", &[("a.bin", &a)], PIECE, true);
+    let other = held.placed(made, true).await;
+    {
+        let live = held.rig.service.inner.live.lock().await;
+        assert!(!live[&other].record.seed_mode);
+    }
+    assert_eq!(
+        std::fs::read(short.join("a.bin")).unwrap(),
+        a[..a.len() - 1]
+    );
+    held.rig.service.stop().await;
 }

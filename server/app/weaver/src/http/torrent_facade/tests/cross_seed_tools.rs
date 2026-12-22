@@ -461,6 +461,18 @@ impl Client {
         .await
     }
 
+    // The names `torrents/files` lists.
+    async fn names(&self, torrent: &Made) -> Vec<String> {
+        self.done("torrents/files", &format!("hash={}", torrent.hex()))
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     // The operator names the torrent's tracker: one on loopback is asked
     // for no one else.
     async fn operator_names_its_tracker(&self, torrent: &Made) {
@@ -726,6 +738,144 @@ async fn cross_seed_rechecks_and_resumes_a_partial_match() {
     assert!(first.whole_in(&folder), "the data that came");
     each_its_own((&first, &at_first), (&second, &at_second)).await;
     serves(client.port().await, &first).await;
+}
+
+// A skip-check add claims nothing that is not on disk: with a file absent, or
+// one short of its length, its tracker is told what is left to download and
+// never that it seeds, until a peer has served what was missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_skip_check_add_of_missing_or_short_files_claims_no_seed() {
+    let client = client_of_a_tool().await;
+    for (case, notes_held) in [("absent", None), ("short", Some(2_999usize))] {
+        let [(torrent, tracker), _] = pair("show", "show").await;
+        let save = client.complete.join(case);
+        let folder = save.join("show");
+        std::fs::create_dir_all(&folder).unwrap();
+        // The short case holds all but the last byte of the second file.
+        if let Some(held) = notes_held {
+            std::fs::write(folder.join("a.mkv"), &torrent.files[0].1).unwrap();
+            std::fs::write(folder.join("b.nfo"), &torrent.files[1].1[..held]).unwrap();
+        }
+        client
+            .add(
+                &torrent,
+                &[
+                    ("savepath", save.to_str().unwrap()),
+                    ("autoTMM", "false"),
+                    ("skip_checking", "true"),
+                    ("contentLayout", "Original"),
+                ],
+            )
+            .await;
+        client.operator_names_its_tracker(&torrent).await;
+        let started = tracker.heard("started").await;
+        assert_ne!(said(&started, "left"), "0", "{case}");
+        for ask in tracker.asked.borrow().iter() {
+            assert_ne!(said(ask, "left"), "0", "{case}");
+            assert_ne!(said(ask, "event"), "completed", "{case}");
+        }
+
+        // It is one short of a seed in truth, so what is missing is fetched
+        // and `completed` follows, with nothing left.
+        seed_to(client.port().await, &torrent).await;
+        client.seeding(&torrent).await;
+        let completed = tracker.heard("completed").await;
+        assert_eq!(said(&completed, "left"), "0", "{case}");
+        assert_ne!(said(&completed, "downloaded"), "0", "{case}");
+        assert!(torrent.whole_in(&folder), "{case}");
+    }
+}
+
+// One rename of qui's and its check that it is applied: the files list has
+// the new name and not the old (aligner.go:93-172).
+async fn renamed_by_qui(client: &Client, torrent: &Made, call: &str, old: &str, new: &str) {
+    let form = format!(
+        "hash={}&oldPath={}&newPath={}",
+        torrent.hex(),
+        url_encode(old),
+        url_encode(new)
+    );
+    client.done(call, &form).await;
+    let names = client.names(torrent).await;
+    let at = |path: &str| {
+        names
+            .iter()
+            .any(|name| name == path || name.starts_with(&format!("{path}/")))
+    };
+    assert!(at(new) && !at(old), "{call} {old} -> {new}: {names:?}");
+}
+
+// qui's reuse mode with names that differ: the add at the first torrent's
+// save path, paused (adder.go:135-184), the renames of align.go:35-205, the
+// recheck and the resume (settle.go:365-450, 612-690).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn qui_maps_the_names_onto_the_files_there() {
+    for the_first_goes in [true, false] {
+        let client = client_of_a_tool().await;
+        let (at_first, at_second) = (Tracker::start().await, Tracker::start().await);
+        let (video, notes) = (bytes(40_000, 7), bytes(3_000, 11));
+        let first = made(
+            "Show.S01",
+            &[("a.mkv", &video), ("b.nfo", &notes)],
+            &at_first,
+        );
+        let second = made(
+            "show s01",
+            &[("one.mkv", &video), ("two.nfo", &notes)],
+            &at_second,
+        );
+        let searchee = client.downloaded(&first, &at_first).await;
+        let save = PathBuf::from(searchee["save_path"].as_str().unwrap());
+        let folder = save.join("Show.S01");
+
+        added_by_qui(&client, &second, save.to_str().unwrap(), true).await;
+        assert_eq!(
+            client.names(&second).await,
+            ["show s01/one.mkv", "show s01/two.nfo"]
+        );
+        let form = format!("hash={}&name=Show.S01", second.hex());
+        client.done("torrents/rename", &form).await;
+        for (old, new) in [("one.mkv", "a.mkv"), ("two.nfo", "b.nfo")] {
+            let (old, new) = (format!("show s01/{old}"), format!("show s01/{new}"));
+            renamed_by_qui(&client, &second, "torrents/renameFile", &old, &new).await;
+        }
+        renamed_by_qui(
+            &client,
+            &second,
+            "torrents/renameFolder",
+            "show s01",
+            "Show.S01",
+        )
+        .await;
+        assert!(!save.join("show s01").exists());
+
+        let hashes = format!("hashes={}", second.hex());
+        client.done("torrents/recheck", &hashes).await;
+        // Whole and stopped is its gate to resume (settle.go:313-326).
+        client
+            .row_when(&second, |row| {
+                row["progress"] == 1.0
+                    && row["amount_left"] == 0
+                    && ["stoppedUP", "stoppedDL"].contains(&row["state"].as_str().unwrap())
+            })
+            .await;
+        client.done("torrents/start", &hashes).await;
+        client.operator_names_its_tracker(&second).await;
+        client.seeding(&second).await;
+        each_its_own((&first, &at_first), (&second, &at_second)).await;
+
+        let (gone, kept) = if the_first_goes {
+            (&first, &second)
+        } else {
+            (&second, &first)
+        };
+        client.delete_with_files(gone).await;
+        assert!(first.whole_in(&folder));
+        serves(client.port().await, kept).await;
+        client.delete_with_files(kept).await;
+        assert!(!folder.exists());
+        never_completed(&at_second).await;
+    }
 }
 
 // What both tools ask of categories and tags. cross-seed: its tag at
