@@ -18,12 +18,7 @@ import {
   UPDATE_TORRENT_SETTINGS_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import {
-  crossSeedMatchOptions,
-  crossSeedPlacementOptions,
-  type CrossSeedMatch,
-  type CrossSeedPlacement,
-} from "@/lib/cross-seeds";
+import { crossSeedMatchOptions, type CrossSeedMatch } from "@/lib/cross-seeds";
 import {
   UNPACK_CHOICES,
   contentLayoutOptions,
@@ -2071,7 +2066,6 @@ interface TorrentConnection {
   slowInactiveSecs: number;
   /** How closely a cross-seed's files must be named as those here. */
   crossSeedMatch: CrossSeedMatch;
-  crossSeedPlacement: CrossSeedPlacement;
   /** Whether the indexers are searched for cross-seeds. */
   crossSeedSearch: boolean;
 }
@@ -2138,7 +2132,6 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   slowDownloadRateKib: 2,
   slowInactiveSecs: 60,
   crossSeedMatch: "FLEXIBLE",
-  crossSeedPlacement: "LINK",
   crossSeedSearch: false,
 };
 
@@ -2895,20 +2888,6 @@ export function TorrentsPanel() {
                     onChange: (choice) =>
                       patchTorrent({
                         crossSeedMatch: choice as CrossSeedMatch,
-                      }),
-                  },
-                },
-                {
-                  id: "crossSeedPlacement",
-                  label: t("next.crossSeed.placement"),
-                  keywords: "cross seed files link in place",
-                  control: {
-                    kind: "select",
-                    value: values.torrent.crossSeedPlacement,
-                    options: crossSeedPlacementOptions(t),
-                    onChange: (choice) =>
-                      patchTorrent({
-                        crossSeedPlacement: choice as CrossSeedPlacement,
                       }),
                   },
                 },

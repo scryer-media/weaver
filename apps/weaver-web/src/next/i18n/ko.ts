@@ -2974,8 +2974,6 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "엄격",
   "next.crossSeed.match.FLEXIBLE": "유연",
   "next.crossSeed.match.PARTIAL": "부분",
-  "next.crossSeed.placement": "크로스 시드 파일",
-  "next.crossSeed.placement.LINK": "링크",
   "next.crossSeed.addAs": "크로스 시드로 추가",
   "next.crossSeed.source": "크로스 시드 원본",
   "next.crossSeed.origin": "요청 출처",

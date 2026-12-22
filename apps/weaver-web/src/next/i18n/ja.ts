@@ -3048,8 +3048,6 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "厳密",
   "next.crossSeed.match.FLEXIBLE": "柔軟",
   "next.crossSeed.match.PARTIAL": "部分一致",
-  "next.crossSeed.placement": "クロスシードのファイル",
-  "next.crossSeed.placement.LINK": "リンク",
   "next.crossSeed.addAs": "クロスシードとして追加",
   "next.crossSeed.source": "クロスシード元",
   "next.crossSeed.origin": "要求元",

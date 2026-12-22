@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // A cross-seed added: a torrent of files another torrent here has, seeded
-// from links to them. Its files are found, paired, proven and linked before
+// from links to them, or where they are when the disk makes no link and it
+// lacks none. Its files are found, paired, proven and linked before
 // it is a torrent at all, so nothing of one that comes to nothing reaches a
 // tracker or a peer.
 
@@ -18,7 +19,7 @@ use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::completion_parent;
 use weaver_server_torrent_store::torrents::cross_place::{
-    self, InPlace, Links, NotInPlace, OnMount, Placement, ToPlace, tracker_dir,
+    self, InPlace, Links, OnMount, Placement, ToPlace, tracker_dir,
 };
 use weaver_server_torrent_store::torrents::cross_seed::{
     CrossSeedQueries, SourceRefusal, StoredTorrents, ToProve,
@@ -39,7 +40,7 @@ use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::class::{CrossSeedAsker, CrossSeedWait};
 use crate::persistence::Database;
-use crate::settings::model::{CrossSeedMatch, CrossSeedPlacement};
+use crate::settings::model::CrossSeedMatch;
 use crate::torrents::admission;
 use crate::torrents::model::{
     Adopted, CrossSeed, CrossSeedOrigin, KeptIntent, LinkKind, LinkedFiles, Renamed, TorrentIntent,
@@ -411,6 +412,16 @@ struct Proven {
     start: CrossSeedStart,
 }
 
+impl Proven {
+    fn not_placed(&self, refusal: PlaceRefusal) -> CrossSeedRefusal {
+        CrossSeedRefusal::NotPlaced {
+            source_job: self.source,
+            refusal,
+            more: false,
+        }
+    }
+}
+
 // A cross-seed on its way to being a torrent.
 struct Adding<'a> {
     job_id: JobId,
@@ -502,7 +513,8 @@ fn standing(torrent: &Live) -> Option<Standing> {
 impl TorrentService {
     /// Adds the torrent whose .torrent `metainfo` is, as a cross-seed of the
     /// first torrent here proven to have its files: complete, in seed mode,
-    /// in that torrent's category, its files linked to that torrent's.
+    /// in that torrent's category, its files linked to that torrent's, or
+    /// those themselves where no link can be made.
     pub async fn cross_seed(
         &self,
         metainfo: Vec<u8>,
@@ -911,17 +923,6 @@ impl TorrentService {
             asker: &asker,
             category,
         };
-        match settings.torrent.cross_seed_placement {
-            CrossSeedPlacement::Link => {}
-            CrossSeedPlacement::InPlace => match self.add_in_place(&settings, &adding).await? {
-                Ok(torrent) => {
-                    return Ok(self.cross_seeded(torrent, &adding, LinkKind::InPlace).await);
-                }
-                Err(reason) => {
-                    tracing::info!(job_id = job_id.0, source = proven.source.0, %reason, "a cross-seed is linked, not seeded from its source's files where they are");
-                }
-            },
-        }
         let parent = completion_parent(
             &settings.complete_dir,
             &settings.categories,
@@ -964,13 +965,11 @@ impl TorrentService {
                     ended.await;
                     self.duplicate(parsed.hashes).await?;
                 }
-                Err(refusal) => {
-                    return Err(CrossSeedRefusal::NotPlaced {
-                        source_job: proven.source,
-                        refusal,
-                        more: false,
-                    });
+                Err(refusal) if refusal.is_no_link() && proven.start == CrossSeedStart::Seeds => {
+                    let torrent = self.add_in_place(&settings, &adding).await?;
+                    return Ok(self.cross_seeded(torrent, &adding, LinkKind::InPlace).await);
                 }
+                Err(refusal) => return Err(proven.not_placed(refusal)),
             }
         };
         let link = placement.link;
@@ -1104,13 +1103,12 @@ impl TorrentService {
     // each of its files is the source's, under the name that has. Its folder
     // is the source's; where the source's files sit in a folder others share,
     // its files are there and its job has a folder of its own, as any torrent
-    // added there has. Or why it is not to be seeded so, with nothing of it
-    // left.
+    // added there has. Nothing of one refused is left.
     async fn add_in_place(
         &self,
         settings: &TorrentSettings,
         adding: &Adding<'_>,
-    ) -> Result<Result<Live, NotInPlace>, CrossSeedRefusal> {
+    ) -> Result<Live, CrossSeedRefusal> {
         let Adding {
             job_id,
             parsed,
@@ -1118,9 +1116,6 @@ impl TorrentService {
             category,
             ..
         } = *adding;
-        if proven.start != CrossSeedStart::Seeds {
-            return Ok(Err(NotInPlace::Partial));
-        }
         let (layout, files) = (Arc::clone(&parsed.layout), Arc::clone(&proven.files));
         let (pairs, missing) = (
             proven.pairing.pairs().to_vec(),
@@ -1131,16 +1126,15 @@ impl TorrentService {
         })
         .await
         .map_err(CrossSeedFailure::stopped)?;
-        let there = match looked {
-            Ok(there) => there,
-            Err(reason) => return Ok(Err(reason)),
-        };
+        let there = looked.map_err(|refusal| proven.not_placed(refusal))?;
+        // It is being moved, renamed or removed.
+        let changing = || proven.not_placed(PlaceRefusal::SourceClosed);
         // Whether the source's files are in a folder that is not its own.
         let shared = {
             let live = self.inner.live.lock().await;
             match live.get(&proven.source) {
                 Some(source) if stays(source, proven, &there) => source.record.files_dir.is_some(),
-                Some(_) | None => return Ok(Err(NotInPlace::SourceChanging)),
+                Some(_) | None => return Err(changing()),
             }
         };
         let dir = there.dir.to_string_lossy().into_owned();
@@ -1152,7 +1146,7 @@ impl TorrentService {
                 Ok(own) => Some(own),
                 Err(error) => {
                     tracing::warn!(job_id = job_id.0, %error, "a cross-seed has no folder for its job");
-                    return Ok(Err(NotInPlace::Folder));
+                    return Err(CrossSeedRefusal::Failed(CrossSeedFailure::Folder));
                 }
             }
         } else {
@@ -1184,7 +1178,7 @@ impl TorrentService {
             }
         };
         match inserted {
-            Some(Ok(torrent)) => Ok(Ok(torrent)),
+            Some(Ok(torrent)) => Ok(torrent),
             Some(Err(why)) => {
                 if let Some(own) = &own {
                     give_back(own, job_id).await;
@@ -1195,7 +1189,7 @@ impl TorrentService {
                 if let Some(own) = &own {
                     give_back(own, job_id).await;
                 }
-                Ok(Err(NotInPlace::SourceChanging))
+                Err(changing())
             }
         }
     }

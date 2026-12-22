@@ -35,8 +35,6 @@ is shown to the operator first and waits for a yes.
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
 | `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
-| `CrossSeedSettings` | `settings` | ADMIN |
-| `SetCrossSeedPlacement` | `updateSettings` | ADMIN |
 | `CrossSeedIndexers` | `crossSeedIndexers`, `settings` | ADMIN |
 | `AddCrossSeedIndexer` | `addCrossSeedIndexer` | ADMIN |
 | `UpdateCrossSeedIndexer` | `updateCrossSeedIndexer` | ADMIN |
@@ -161,20 +159,15 @@ lacks. It takes the .torrent file, not a magnet.
 
 ### Where its files are
 
-`crossSeedPlacement` (`CrossSeedSettings`) is `LINK` unless changed: a
-cross-seed gets links to the files held, in a folder of its own. With
-`IN_PLACE` one that lacks nothing gets no folder and no links: it seeds the
-files held where they are, under the names they have, and its `link` says
-`IN_PLACE`. It is linked all the same when it lacks a file, when a file is not
-there at its length or has a name that cannot be kept, or while the torrent it
-matched is being moved or renamed.
+A cross-seed gets clones of the files held, or hard links where the disk
+makes no clones, in a folder of its own. Where the disk can make neither, one
+that lacks nothing gets no folder: it seeds the files held where they are,
+under the names they have, and its `link` says `IN_PLACE`. One that lacks a
+file is then refused (`LINKS_NOT_SUPPORTED`).
 
 Weaver writes to no file of one in place. Either of the two torrents removed
 with its files leaves those the other lists; the last one takes them. One
 moved gets copies. A file both list is not renamed (`SHARED_FILE`).
-
-`SetCrossSeedPlacement` changes it for cross-seeds added from then on, after a
-yes naming the choice.
 
 ## Search indexers for cross-seeds
 

@@ -9414,22 +9414,6 @@ enum TorrentCrossSeedMatch {
 }
 
 """
-Where the files are of a torrent made from one held here that has them
-all. One that lacks some is always linked.
-"""
-enum TorrentCrossSeedPlacement {
-	"""
-	Links to them, in a folder of its own.
-	"""
-	LINK
-	"""
-	The files themselves, where they are: nothing is linked. One whose
-	files cannot be read under that torrent's names is linked.
-	"""
-	IN_PLACE
-}
-
-"""
 How the torrents still running end when torrents are turned off. No new
 torrent is taken in any of them.
 """
@@ -10447,10 +10431,6 @@ type TorrentSettings {
 	"""
 	crossSeedMatch: TorrentCrossSeedMatch!
 	"""
-	Where the files of one that lacks nothing are.
-	"""
-	crossSeedPlacement: TorrentCrossSeedPlacement!
-	"""
 	Whether the indexers are searched for cross-seeds of the torrents held
 	here.
 	"""
@@ -10529,7 +10509,6 @@ input TorrentSettingsInput {
 	"""
 	slowInactiveSecs: Int
 	crossSeedMatch: TorrentCrossSeedMatch
-	crossSeedPlacement: TorrentCrossSeedPlacement
 	crossSeedSearch: Boolean
 	"""
 	With `enabled: false`: how the torrents still running end. Left

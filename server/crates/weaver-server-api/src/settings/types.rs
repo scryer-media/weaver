@@ -1887,41 +1887,6 @@ impl From<TorrentCrossSeedMatchGql> for weaver_server_core::settings::model::Cro
     }
 }
 
-/// Where the files are of a torrent made from one held here that has them
-/// all. One that lacks some is always linked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
-#[graphql(name = "TorrentCrossSeedPlacement")]
-pub enum TorrentCrossSeedPlacementGql {
-    /// Links to them, in a folder of its own.
-    Link,
-    /// The files themselves, where they are: nothing is linked. One whose
-    /// files cannot be read under that torrent's names is linked.
-    InPlace,
-}
-
-impl From<weaver_server_core::settings::model::CrossSeedPlacement>
-    for TorrentCrossSeedPlacementGql
-{
-    fn from(value: weaver_server_core::settings::model::CrossSeedPlacement) -> Self {
-        use weaver_server_core::settings::model::CrossSeedPlacement;
-        match value {
-            CrossSeedPlacement::Link => Self::Link,
-            CrossSeedPlacement::InPlace => Self::InPlace,
-        }
-    }
-}
-
-impl From<TorrentCrossSeedPlacementGql>
-    for weaver_server_core::settings::model::CrossSeedPlacement
-{
-    fn from(value: TorrentCrossSeedPlacementGql) -> Self {
-        match value {
-            TorrentCrossSeedPlacementGql::Link => Self::Link,
-            TorrentCrossSeedPlacementGql::InPlace => Self::InPlace,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct TorrentSettings {
     pub enabled: bool,
@@ -2003,8 +1968,6 @@ pub struct TorrentSettings {
     /// How the files of a torrent made from one held here are matched to
     /// that one's, when what asks for it does not say.
     pub cross_seed_match: TorrentCrossSeedMatchGql,
-    /// Where the files of one that lacks nothing are.
-    pub cross_seed_placement: TorrentCrossSeedPlacementGql,
     /// Whether the indexers are searched for cross-seeds of the torrents held
     /// here.
     pub cross_seed_search: bool,
@@ -2060,7 +2023,6 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             slow_download_rate_kib: value.slow_download_rate_kib,
             slow_inactive_secs: value.slow_inactive_secs,
             cross_seed_match: value.cross_seed_match.into(),
-            cross_seed_placement: value.cross_seed_placement.into(),
             cross_seed_search: value.cross_seed_search,
         }
     }
@@ -2117,7 +2079,6 @@ pub struct TorrentSettingsInput {
     /// Seconds.
     pub slow_inactive_secs: Option<u32>,
     pub cross_seed_match: Option<TorrentCrossSeedMatchGql>,
-    pub cross_seed_placement: Option<TorrentCrossSeedPlacementGql>,
     pub cross_seed_search: Option<bool>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
@@ -2289,9 +2250,6 @@ impl TorrentSettingsInput {
         }
         if let Some(mode) = self.cross_seed_match {
             torrent.cross_seed_match = mode.into();
-        }
-        if let Some(place) = self.cross_seed_placement {
-            torrent.cross_seed_placement = place.into();
         }
         if let Some(search) = self.cross_seed_search {
             torrent.cross_seed_search = search;

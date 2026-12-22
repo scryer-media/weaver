@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Cross-seeds whose files are their source's where they are: nothing is
-// placed, no byte of the source's is written, and what is done to one of the
-// two takes no file from the other.
+// Cross-seeds whose files are their source's where they are, as the disk makes
+// no link: nothing is placed, no byte of the source's is written, and what is
+// done to one of the two takes no file from the other.
 
 use weaver_server_auth::auth::CallerScope;
 use weaver_server_torrents::torrents::rename::RenameCode;
@@ -13,8 +13,7 @@ use super::super::super::intake::Placement;
 use super::partial::{lacking, with_one_more};
 use super::shared_files::{refusal, text, tree};
 use super::*;
-use crate::settings::model::CrossSeedPlacement;
-use crate::torrents::model::reported_category;
+use crate::jobs::class::CrossSeedWait;
 
 // The content as `renamed` lists it.
 fn as_renamed() -> Vec<u8> {
@@ -28,17 +27,10 @@ fn names() -> BTreeMap<u32, String> {
 }
 
 impl Held {
-    async fn asking_in_place() -> Self {
-        Self::with(|settings| {
-            settings.torrent.cross_seed_placement = CrossSeedPlacement::InPlace;
-        })
-        .await
-    }
-
     // The renamed torrent of the content, seeding from the files held.
     async fn over(&self) -> JobId {
         let before = tree(&self.dir);
-        let (added, dir) = self.seeded(HARD_LINKS, false).await;
+        let (added, dir) = self.seeded(NO_LINKS, false).await;
         assert_eq!(added.link, LinkKind::InPlace);
         assert_eq!(added.start, CrossSeedStart::Seeds);
         assert_eq!(dir, self.dir);
@@ -58,6 +50,14 @@ impl Held {
         self.rig.db.get_torrent(job_id).unwrap().unwrap()
     }
 
+    fn not_placed(&self, refusal: cross_place::Refusal) -> CrossSeedRefusal {
+        CrossSeedRefusal::NotPlaced {
+            source_job: self.source,
+            refusal,
+            more: false,
+        }
+    }
+
     fn link(&self, job_id: JobId) -> Option<LinkKind> {
         self.stored(job_id).cross_seed.unwrap().link
     }
@@ -67,7 +67,7 @@ impl Held {
 // and is so after a restart. No byte of its files is written, then or later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seed_in_place_places_nothing() {
-    let held = Held::asking_in_place().await;
+    let held = Held::new().await;
     let service = &held.rig.service;
     let job_id = held.over().await;
     let record = held.stored(job_id);
@@ -118,7 +118,7 @@ async fn a_cross_seed_in_place_places_nothing() {
 // Removed with its files, it leaves every one of its source's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seed_in_place_removed_leaves_its_sources_files() {
-    let held = Held::asking_in_place().await;
+    let held = Held::new().await;
     let before = tree(&held.dir);
     let job_id = held.over().await;
     held.remove(job_id).await;
@@ -134,7 +134,7 @@ async fn a_cross_seed_in_place_removed_leaves_its_sources_files() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_source_removed_hands_its_files_to_the_cross_seed_in_place() {
     for restarts in [false, true] {
-        let held = Held::asking_in_place().await;
+        let held = Held::new().await;
         let job_id = held.over().await;
         held.remove(held.source).await;
         held.assert_over(job_id).await;
@@ -161,7 +161,7 @@ async fn a_source_removed_hands_its_files_to_the_cross_seed_in_place() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_there_before_both_stay_when_both_are_removed() {
     for source_first in [true, false] {
-        let held = Held::asking_in_place().await;
+        let held = Held::new().await;
         let service = &held.rig.service;
         let twin = held.twin().await;
         // Listed by a torrent again, with none here that made them.
@@ -171,7 +171,7 @@ async fn files_there_before_both_stay_when_both_are_removed() {
         let before = tree(&held.dir);
         let source = held.twin().await;
         check_every_piece(service, source).await;
-        let (added, _) = held.seeded(HARD_LINKS, false).await;
+        let (added, _) = held.seeded(NO_LINKS, false).await;
         assert_eq!((added.source, added.link), (source, LinkKind::InPlace));
         let mut pair = [source, added.job_id];
         if !source_first {
@@ -209,7 +209,7 @@ async fn a_file_three_torrents_list_goes_with_the_last() {
         [2, 0, 1],
         [2, 1, 0],
     ] {
-        let held = Held::asking_in_place().await;
+        let held = Held::new().await;
         let job_id = held.over().await;
         let twin = held.twin().await;
         let every = [
@@ -239,7 +239,7 @@ async fn a_file_three_torrents_list_goes_with_the_last() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_entry_deleted_with_its_files_leaves_those_of_the_other() {
     for source_goes in [true, false] {
-        let held = Held::asking_in_place().await;
+        let held = Held::new().await;
         let job_id = held.over().await;
         let before = tree(&held.dir);
         let (goes, stays, whole) = match source_goes {
@@ -262,13 +262,13 @@ async fn an_entry_deleted_with_its_files_leaves_those_of_the_other() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_source_of_more_files_takes_only_those_the_cross_seed_does_not_list() {
     for by_entry in [false, true] {
-        let held = Held::asking_in_place().await;
+        let held = Held::new().await;
         let [_, b] = content();
         let less = metainfo("Less", &[("x/two.bin", &b)], PIECE, false);
         let added = held
             .rig
             .service
-            .cross_seed_by(less, Mode::default(), Arc::new(HARD_LINKS))
+            .cross_seed_by(less, Mode::default(), Arc::new(NO_LINKS))
             .await
             .unwrap();
         assert_eq!(added.link, LinkKind::InPlace);
@@ -292,7 +292,7 @@ async fn a_source_of_more_files_takes_only_those_the_cross_seed_does_not_list() 
 // any torrent's, and taken by its removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seed_in_place_moves_away_with_copies() {
-    let held = Held::asking_in_place().await;
+    let held = Held::new().await;
     let service = &held.rig.service;
     let job_id = held.over().await;
     let away = held.rig.dir.path().join("away");
@@ -320,7 +320,7 @@ async fn a_cross_seed_in_place_moves_away_with_copies() {
 // were, to seed and to delete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_source_that_moves_away_leaves_its_files_to_the_cross_seed_in_place() {
-    let held = Held::asking_in_place().await;
+    let held = Held::new().await;
     let service = &held.rig.service;
     let job_id = held.over().await;
     let away = held.rig.dir.path().join("away");
@@ -344,7 +344,7 @@ async fn a_source_that_moves_away_leaves_its_files_to_the_cross_seed_in_place() 
 // either. Alone, the cross-seed renames them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn neither_of_a_pair_in_place_renames_the_files() {
-    let held = Held::asking_in_place().await;
+    let held = Held::new().await;
     let service = &held.rig.service;
     let job_id = held.over().await;
     let before = tree(&held.dir);
@@ -376,7 +376,7 @@ async fn neither_of_a_pair_in_place_renames_the_files() {
 // there, and the cross-seed's own folder is made for its job alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seed_in_place_of_files_in_a_folder_others_share() {
-    let held = Held::asking_in_place().await;
+    let held = Held::new().await;
     let service = &held.rig.service;
     let shelf = held.rig.dir.path().join("shelf");
     let [a, b] = content();
@@ -406,7 +406,7 @@ async fn a_cross_seed_in_place_of_files_in_a_folder_others_share() {
 
     let candidate = renamed(&a, &b, false, None);
     let added = service
-        .cross_seed(candidate, Mode::default())
+        .cross_seed_by(candidate, Mode::default(), Arc::new(NO_LINKS))
         .await
         .unwrap();
     let job_id = added.job_id;
@@ -427,80 +427,97 @@ async fn a_cross_seed_in_place_of_files_in_a_folder_others_share() {
     service.stop().await;
 }
 
-// One that lacks a file is linked: that file is its own, and is not made
+// One that lacks a file takes a link: that file is its own, and is not made
 // where its source's are.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_partial_cross_seed_is_linked_whatever_is_asked() {
-    let held = Held::asking_in_place().await;
-    held.starts_with(0);
+async fn a_partial_cross_seed_with_no_link_is_refused() {
+    let held = Held::new().await;
     let before = tree(&held.dir);
     let candidate = with_one_more("Partial", &lacking(), true, None);
-    let added = held.partly(candidate, HARD_LINKS).await.unwrap();
-    assert_eq!(added.link, LinkKind::HardLinked);
-    held.decided(added.job_id).await;
-    let dir = held.stored(added.job_id).storage_dir.unwrap();
-    assert!(Path::new(&dir).starts_with(held.place()));
+    let refused = held.partly(candidate, NO_LINKS).await.unwrap_err();
+    assert_eq!(refused, held.not_placed(cross_place::Refusal::NoLink));
+    held.assert_nothing_added().await;
     assert_eq!(tree(&held.dir), before);
     held.rig.service.stop().await;
 }
 
-// Its source has still to move to the folder it is kept in: the files are not
-// to stay where they are, so it is linked to them.
+// As many links as a file may have are made of it already.
+struct Full;
+
+impl Links for Full {
+    fn clone_file(&self, _: &File, _: &Path) -> io::Result<Linked> {
+        Ok(Linked::Unsupported)
+    }
+
+    fn hard_link(&self, _: &Path, _: &Path) -> io::Result<Linked> {
+        Err(io::ErrorKind::TooManyLinks.into())
+    }
+}
+
+// Linked wherever the disk makes a link of either kind, and in place only
+// where it makes none, or no more of a file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_of_one_that_is_to_move_is_linked() {
-    let held = Held::asking_in_place().await;
+async fn a_whole_cross_seed_is_in_place_only_where_it_cannot_be_linked() {
+    let clones = Mount {
+        clones: true,
+        hard_links: true,
+    };
+    let cases: [(Arc<dyn Links>, bool); 4] = [
+        (Arc::new(clones), false),
+        (Arc::new(HARD_LINKS), false),
+        (Arc::new(NO_LINKS), true),
+        (Arc::new(Full), true),
+    ];
+    let held = Held::new().await;
     let service = &held.rig.service;
     let before = tree(&held.dir);
-    {
-        let mut live = service.inner.live.lock().await;
-        let source = live.get_mut(&held.source).unwrap();
-        source.record.move_to = Some(text(&held.rig.dir.path().join("kept")));
+    let [a, b] = content();
+    for (links, in_place) in cases {
+        let candidate = renamed(&a, &b, false, None);
+        let added = service.cross_seed_by(candidate, Mode::default(), links);
+        let added = added.await.unwrap();
+        assert_eq!(added.link == LinkKind::InPlace, in_place);
+        assert_eq!(held.link(added.job_id), Some(added.link));
+        assert_eq!(held.place().exists(), !in_place);
+        assert_eq!(tree(&held.dir), before);
+        held.remove(added.job_id).await;
+        assert!(!held.place().exists());
     }
-    let (added, dir) = held.seeded(HARD_LINKS, false).await;
-    assert_eq!(added.link, LinkKind::HardLinked);
-    assert_placed(&dir);
-    assert!(dir.starts_with(held.place()));
-    assert_eq!(tree(&held.dir), before);
     service.stop().await;
 }
 
-// It is told apart from its category as a linked one is: one a feed asked
-// for is, and one the operator did is not.
+// Its source has still to move to the folder it is kept in, so its files are
+// not to stay where they are: it waits, and is added once they do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_in_place_is_reported_as_a_linked_one() {
+async fn a_cross_seed_in_place_waits_for_one_that_is_to_move() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let to = |place: Option<String>| async {
+        let mut live = service.inner.live.lock().await;
+        live.get_mut(&held.source).unwrap().record.move_to = place;
+    };
+    to(Some(text(&held.rig.dir.path().join("kept")))).await;
     let [a, b] = content();
-    let operator = CrossSeedAsker::OPERATOR;
-    for (asker, reported) in [(CrossSeedAsker::feed(1), "tv.cross-seed"), (operator, "tv")] {
-        for placement in CrossSeedPlacement::ALL {
-            let held =
-                Held::with(|settings| settings.torrent.cross_seed_placement = placement).await;
-            let service = &held.rig.service;
-            let came = asked_for(service, renamed(&a, &b, true, None), asker).await;
-            let Ok(CrossSeedOutcome::Added(added)) = came else {
-                panic!("{came:?}");
-            };
-            let in_place = placement == CrossSeedPlacement::InPlace;
-            assert_eq!(added.link == LinkKind::InPlace, in_place);
-            let view = service.torrent(added.job_id).await.unwrap();
-            assert_eq!(view.category.as_deref(), Some("tv"));
-            let said = reported_category(view.category.map(Into::into), view.cross_seed.as_ref());
-            assert_eq!(said.as_deref(), Some(reported));
-            service.stop().await;
-        }
-    }
+    let refused = held.refused(renamed(&a, &b, false, None), NO_LINKS).await;
+    assert_eq!(refused, held.not_placed(cross_place::Refusal::SourceClosed));
+    assert_eq!(refused.wait(), Some(CrossSeedWait::SourceUnread));
+    held.assert_nothing_added().await;
+    to(None).await;
+    held.over().await;
+    service.stop().await;
 }
 
 // Met only as another of the same is written, it is here already, and what
 // changes the torrents next is not held up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_add_in_place_that_meets_the_same_as_it_is_written_ends() {
-    let held = Held::asking_in_place().await;
+    let held = Held::new().await;
     let service = &held.rig.service;
     let job_id = held.over().await;
     let [a, b] = content();
     let seams = &service.inner.holds.seams;
     seams.duplicate_unseen.store(true, Ordering::SeqCst);
-    let refused = held.refused(renamed(&a, &b, false, None), HARD_LINKS).await;
+    let refused = held.refused(renamed(&a, &b, false, None), NO_LINKS).await;
     assert_eq!(refused, CrossSeedRefusal::AlreadyHeld(job_id));
     assert!(!seams.duplicate_unseen.load(Ordering::SeqCst));
     service.pause(held.source).await.unwrap();

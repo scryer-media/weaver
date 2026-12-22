@@ -3110,8 +3110,6 @@ export const nextFr: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Stricte",
   "next.crossSeed.match.FLEXIBLE": "Souple",
   "next.crossSeed.match.PARTIAL": "Partielle",
-  "next.crossSeed.placement": "Fichiers de cross-seed",
-  "next.crossSeed.placement.LINK": "Lien",
   "next.crossSeed.addAs": "Ajouter comme cross-seed",
   "next.crossSeed.source": "Cross-seed de",
   "next.crossSeed.origin": "Origine",

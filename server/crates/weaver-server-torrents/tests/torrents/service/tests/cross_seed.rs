@@ -31,6 +31,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 const PIECE: usize = 16_384;
 
 // A mount that makes the links it says it does.
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Mount {
     clones: bool,
     hard_links: bool,
@@ -57,6 +58,11 @@ impl Links for Mount {
 const HARD_LINKS: Mount = Mount {
     clones: false,
     hard_links: true,
+};
+
+const NO_LINKS: Mount = Mount {
+    clones: false,
+    hard_links: false,
 };
 
 fn bytes(len: u32, step: u32) -> Vec<u8> {
@@ -507,18 +513,6 @@ async fn a_cross_seed_refused_says_which_stage_refused_it() {
         CrossSeedRefusal::NoMatch {
             source_job: held.source,
             refusal: matcher::Refusal::NoPartner { file: 2 },
-            more: false,
-        }
-    );
-    let none = Mount {
-        clones: false,
-        hard_links: false,
-    };
-    assert_eq!(
-        held.refused(renamed(&a, &b, false, None), none).await,
-        CrossSeedRefusal::NotPlaced {
-            source_job: held.source,
-            refusal: cross_place::Refusal::NoLink,
             more: false,
         }
     );
@@ -1095,6 +1089,30 @@ async fn a_private_torrent_held_gains_no_tracker() {
     // Its stop is the last any tracker of its would hear.
     service.stop().await;
     assert!(other_heard.borrow().is_empty());
+}
+
+// One a feed asked for is reported apart from its category, and one the
+// operator did is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cross_seed_a_feed_asked_for_is_reported_apart() {
+    let [a, b] = content();
+    let operator = CrossSeedAsker::OPERATOR;
+    for (asker, reported) in [(CrossSeedAsker::feed(1), "tv.cross-seed"), (operator, "tv")] {
+        let held = Held::new().await;
+        let service = &held.rig.service;
+        let came = asked_for(service, renamed(&a, &b, true, None), asker).await;
+        let Ok(CrossSeedOutcome::Added(added)) = came else {
+            panic!("{came:?}");
+        };
+        let view = service.torrent(added.job_id).await.unwrap();
+        assert_eq!(view.category.as_deref(), Some("tv"));
+        let said = crate::torrents::model::reported_category(
+            view.category.map(Into::into),
+            view.cross_seed.as_ref(),
+        );
+        assert_eq!(said.as_deref(), Some(reported));
+        service.stop().await;
+    }
 }
 
 mod announces;

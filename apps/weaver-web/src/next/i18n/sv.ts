@@ -3022,8 +3022,6 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Strikt",
   "next.crossSeed.match.FLEXIBLE": "Flexibel",
   "next.crossSeed.match.PARTIAL": "Delvis",
-  "next.crossSeed.placement": "Cross-seed-filer",
-  "next.crossSeed.placement.LINK": "Länk",
   "next.crossSeed.addAs": "Lägg till som cross-seed",
   "next.crossSeed.source": "Cross-seedad från",
   "next.crossSeed.origin": "Ursprung",

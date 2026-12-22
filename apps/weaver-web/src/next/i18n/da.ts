@@ -3016,8 +3016,6 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Streng",
   "next.crossSeed.match.FLEXIBLE": "Fleksibel",
   "next.crossSeed.match.PARTIAL": "Delvis",
-  "next.crossSeed.placement": "Cross-seed-filer",
-  "next.crossSeed.placement.LINK": "Link",
   "next.crossSeed.addAs": "Tilføj som cross-seed",
   "next.crossSeed.source": "Cross-seedet fra",
   "next.crossSeed.origin": "Oprindelse",

@@ -17,17 +17,6 @@ const CROSS_SEED_MATCHES: { value: CrossSeedMatch; label: string }[] = [
 export const crossSeedMatchOptions = (t: Translate) =>
   CROSS_SEED_MATCHES.map((match) => ({ ...match, label: t(match.label) }));
 
-/** Where the files of a cross-seed that lacks none are. */
-export type CrossSeedPlacement = "LINK" | "IN_PLACE";
-
-const CROSS_SEED_PLACEMENTS: { value: CrossSeedPlacement; label: string }[] = [
-  { value: "LINK", label: "next.crossSeed.placement.LINK" },
-  { value: "IN_PLACE", label: "next.crossSeed.link.IN_PLACE" },
-];
-
-export const crossSeedPlacementOptions = (t: Translate) =>
-  CROSS_SEED_PLACEMENTS.map((place) => ({ ...place, label: t(place.label) }));
-
 /** What asked for a cross-seed. */
 export type CrossSeedOrigin = "OPERATOR" | "FEED" | "INDEXER" | "ANNOUNCE";
 

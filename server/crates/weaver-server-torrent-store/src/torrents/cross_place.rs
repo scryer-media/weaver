@@ -7,8 +7,9 @@
 // decided on its first file. One that fails part way takes away the entries
 // and folders it made, and nothing else.
 //
-// Or nothing is put anywhere: the files are the source's own, where they
-// are, each under the name the source has it by (`in_place`).
+// Where the disk makes neither, nothing is put anywhere for a whole match:
+// the files are the source's own, where they are, each under the name the
+// source has it by (`in_place`).
 //
 // A file the source has not is made too, empty. So every file of the torrent
 // is one this made at a name nothing had, as the disk tells names apart: no
@@ -177,6 +178,20 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    // Whether there can be no link, so that a match that is whole is read
+    // where its source has it: the disk makes none there, or no more of a
+    // file.
+    pub fn is_no_link(self) -> bool {
+        matches!(
+            self,
+            Self::NoLink
+                | Self::File {
+                    cause: io::ErrorKind::TooManyLinks,
+                    ..
+                }
+        )
+    }
+
     // Whether another attempt would end the same: it is about what the
     // torrents and the disk are. Any other is how they stand now.
     pub fn is_final(self) -> bool {
@@ -200,22 +215,6 @@ impl Refusal {
             ),
         }
     }
-}
-
-// Why the files of a cross-seed cannot be its source's where they are. It
-// is then linked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum NotInPlace {
-    #[error("it has a file the torrent matched has none of")]
-    Partial,
-    #[error("the torrent matched is being moved, renamed or removed")]
-    SourceChanging,
-    #[error("a file matched is not one it can read where it is: {0}")]
-    Source(Refusal),
-    #[error("the name the file matched to file {file} has on disk cannot be kept")]
-    Name { file: u32 },
-    #[error("the folder of its own could not be made")]
-    Folder,
 }
 
 // The files of a cross-seed as its source has them.
@@ -256,16 +255,17 @@ impl InPlace {
 
 // Each file of `layout` where `source` has the one it is paired with: a
 // whole match, every file there now at its length, under a name a torrent
-// may keep. For a thread that may block.
+// may keep. A match that is not whole, or a name that cannot be kept, is
+// `Refusal::NoLink`: it takes a link. For a thread that may block.
 pub fn in_place(
     layout: &PieceLayout,
     pairs: &[Pair],
     missing: &[u32],
     source: &Files,
-) -> Result<InPlace, NotInPlace> {
+) -> Result<InPlace, Refusal> {
     let files = layout.files().filter(|file| !file.padding).count();
     if !missing.is_empty() || pairs.len() != files {
-        return Err(NotInPlace::Partial);
+        return Err(Refusal::NoLink);
     }
     let (dir, of) = (source.dir(), source.names());
     let held = source.placed();
@@ -273,24 +273,21 @@ pub fn in_place(
     let mut names = Vec::with_capacity(pairs.len());
     for pair in pairs {
         let file = pair.candidate;
-        let listed = layout
-            .file(file as usize)
-            .ok_or(NotInPlace::Source(Refusal::Path { file }))?;
+        let listed = layout.file(file as usize).ok_or(Refusal::Path { file })?;
         let there = held
             .place(pair.searchee as usize)
-            .map_err(|_| NotInPlace::Source(Refusal::SourceMissing { file }))?;
-        source_file(&there, file, listed.length).map_err(NotInPlace::Source)?;
+            .map_err(|_| Refusal::SourceMissing { file })?;
+        source_file(&there, file, listed.length)?;
         let now = of
             .get(pair.searchee as usize)
             .and_then(Option::as_deref)
-            .ok_or(NotInPlace::Source(Refusal::SourceMissing { file }))?;
+            .ok_or(Refusal::SourceMissing { file })?;
         let name = slashed(now);
-        let original =
-            relative(&listed.name).map_err(|_| NotInPlace::Source(Refusal::Path { file }))?;
+        let original = relative(&listed.name).map_err(|_| Refusal::Path { file })?;
         if original != now {
             // Read back, it is that name and no other.
             if !valid_name(&name).is_ok_and(|read| read == now) {
-                return Err(NotInPlace::Name { file });
+                return Err(Refusal::NoLink);
             }
             renamed.insert(file, name.clone());
         }
@@ -965,7 +962,7 @@ mod tests {
 
         // The files of job 7 where the source has them, its layout without
         // the empty file.
-        fn over(&self, missing: &[u32]) -> Result<InPlace, NotInPlace> {
+        fn over(&self, missing: &[u32]) -> Result<InPlace, Refusal> {
             let mut asked = self.to_place(7, &[], missing);
             asked.layout = layout(&[
                 ("x/y/b.bin", 700, false),
@@ -1038,18 +1035,15 @@ mod tests {
     #[test]
     fn a_match_that_is_not_whole_is_not_read_in_place() {
         let rig = Rig::new();
-        assert_eq!(rig.over(&[4]).unwrap_err(), NotInPlace::Partial);
+        assert_eq!(rig.over(&[4]).unwrap_err(), Refusal::NoLink);
         // Nor is one with a file no pair names.
         let asked = rig.to_place(7, &[], &[]);
         let pairs = &asked.pairs[..2];
         let refused = in_place(&asked.layout, pairs, &[], &asked.source).unwrap_err();
-        assert_eq!(refused, NotInPlace::Partial);
+        assert_eq!(refused, Refusal::NoLink);
         // An empty file its source never made is not there to read.
         let refused = in_place(&asked.layout, &asked.pairs, &[], &asked.source).unwrap_err();
-        assert_eq!(
-            refused,
-            NotInPlace::Source(Refusal::SourceMissing { file: 3 })
-        );
+        assert_eq!(refused, Refusal::SourceMissing { file: 3 });
     }
 
     #[test]
@@ -1058,16 +1052,19 @@ mod tests {
         std::fs::write(rig.held.join("b.bin"), [2; 699]).unwrap();
         assert!(matches!(
             rig.over(&[]).unwrap_err(),
-            NotInPlace::Source(Refusal::SourceChanged { file: 0 })
+            Refusal::SourceChanged { file: 0 }
         ));
         std::fs::remove_file(rig.held.join("b.bin")).unwrap();
         assert_eq!(
             rig.over(&[]).unwrap_err(),
-            NotInPlace::Source(Refusal::SourceMissing { file: 0 })
+            Refusal::SourceMissing { file: 0 }
         );
         // A folder where the file was is none either.
         std::fs::create_dir(rig.held.join("b.bin")).unwrap();
-        assert!(matches!(rig.over(&[]).unwrap_err(), NotInPlace::Source(_)));
+        assert!(matches!(
+            rig.over(&[]).unwrap_err(),
+            Refusal::File { .. } | Refusal::SourceChanged { .. }
+        ));
     }
 
     // The name on disk would not read back as the name a torrent was given.
@@ -1086,7 +1083,7 @@ mod tests {
         };
         let asked = layout(&[("c.bin", 90, false)]);
         let refused = in_place(&asked, &[pair()], &[], &source).unwrap_err();
-        assert_eq!(refused, NotInPlace::Name { file: 0 });
+        assert_eq!(refused, Refusal::NoLink);
         // The candidate's own name, it is not one to keep.
         assert!(
             in_place(&held, &[pair()], &[], &source)

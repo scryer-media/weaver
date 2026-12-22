@@ -1877,7 +1877,6 @@ const TORRENT_SETTINGS_FIELDS = `
       slowDownloadRateKib
       slowInactiveSecs
       crossSeedMatch
-      crossSeedPlacement
       crossSeedSearch
     }
   }

@@ -3060,8 +3060,6 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.match.STRICT": "Přísné",
   "next.crossSeed.match.FLEXIBLE": "Volné",
   "next.crossSeed.match.PARTIAL": "Částečné",
-  "next.crossSeed.placement": "Soubory cross-seedů",
-  "next.crossSeed.placement.LINK": "Odkaz",
   "next.crossSeed.addAs": "Přidat jako cross-seed",
   "next.crossSeed.source": "Cross-seed z",
   "next.crossSeed.origin": "Původ",

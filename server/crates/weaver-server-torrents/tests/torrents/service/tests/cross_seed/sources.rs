@@ -9,7 +9,7 @@ use super::*;
 use crate::jobs::class::CrossSeedWait;
 use weaver_server_torrents::torrents::service::cross_seed::Unseen;
 
-// Hard links, but of no file under any of these.
+// Hard links, but of the files under any of these the names are taken.
 struct NoneOf(Vec<PathBuf>);
 
 impl Links for NoneOf {
@@ -19,7 +19,7 @@ impl Links for NoneOf {
 
     fn hard_link(&self, source: &Path, to: &Path) -> io::Result<Linked> {
         if self.0.iter().any(|dir| source.starts_with(dir)) {
-            return Ok(Linked::Unsupported);
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
         hard_link_exclusive(source, to)
     }
@@ -56,7 +56,7 @@ async fn a_source_whose_files_cannot_be_placed_is_passed_over() {
         matches!(
             refused,
             CrossSeedRefusal::NotPlaced {
-                refusal: cross_place::Refusal::NoLink,
+                refusal: cross_place::Refusal::PathTaken { .. },
                 more: false,
                 ..
             }
