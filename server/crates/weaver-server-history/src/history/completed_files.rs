@@ -19,6 +19,8 @@ use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use weaver_server_disk::store::{Disk, EntryKind, Location};
+
 use super::output_files::{is_ownership_marker, is_scratch_dir};
 
 /// One completed file.
@@ -71,15 +73,16 @@ pub fn completed_files_page(
                 continue;
             }
             // A file gone since the listing is no longer a file of the folder.
-            let Ok(meta) = std::fs::symlink_metadata(root.join(&rel_path)) else {
+            let at = Location::local(root.join(&rel_path));
+            let Ok(meta) = Disk::local().stat_entry_blocking(&at) else {
                 continue;
             };
-            if !meta.is_file() {
+            if !meta.is_plain_file() {
                 continue;
             }
             files.push(CompletedFile {
                 rel_path,
-                size_bytes: meta.len(),
+                size_bytes: meta.len,
             });
         }
     }
@@ -218,26 +221,23 @@ fn join(dir: &str, name: &str) -> String {
 // folder the job's scratch folders are passed over.
 fn read_sorted(dir: &Path, top: bool) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        let Ok(kind) = entry.file_type() else {
+    let listing = Disk::local().list_blocking(&Location::local(dir))?;
+    for entry in listing.flatten() {
+        let folder = match entry.kind_blocking() {
+            Ok(EntryKind::File) => false,
+            Ok(EntryKind::Folder) => true,
+            Ok(EntryKind::Link | EntryKind::Other) | Err(_) => continue,
+        };
+        let Ok(name) = entry.name.into_string() else {
             continue;
         };
-        if !(kind.is_file() || kind.is_dir()) {
+        if !folder && is_ownership_marker(&name) {
             continue;
         }
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if kind.is_file() && is_ownership_marker(&name) {
+        if top && folder && is_scratch_dir(&name) {
             continue;
         }
-        if top && kind.is_dir() && is_scratch_dir(&name) {
-            continue;
-        }
-        entries.push(Entry {
-            name,
-            dir: kind.is_dir(),
-        });
+        entries.push(Entry { name, dir: folder });
     }
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)

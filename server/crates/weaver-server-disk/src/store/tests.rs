@@ -161,6 +161,35 @@ async fn an_awaited_listing_gives_every_entry_once() {
 
 // A file replaced is made when it is not there and cut when it is, read
 // back whole or up to a length.
+// A copy takes the place of what was there and leaves its source, and a
+// sync never makes the file it is asked about.
+#[test]
+fn a_copy_replaces_and_a_sync_makes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.bin"), b"lantern").unwrap();
+    std::fs::write(dir.path().join("b.bin"), b"a longer one").unwrap();
+    let (disk, record) = recording::disk(Script::default());
+    let folder = Location::local(dir.path());
+    let (from, to) = (folder.join("a.bin"), folder.join("b.bin"));
+    disk.copy_blocking(&from, &to).unwrap();
+    disk.sync_blocking(&to).unwrap();
+    #[cfg(unix)]
+    disk.sync_blocking(&folder).unwrap();
+    assert_eq!(disk.read_blocking(&from).unwrap(), b"lantern");
+    assert_eq!(disk.read_blocking(&to).unwrap(), b"lantern");
+    let missing = folder.join("c.bin");
+    let refused = disk.sync_blocking(&missing).unwrap_err();
+    assert_eq!(refused.cause(), Cause::NotFound);
+    assert!(!disk.exists_blocking(&missing).unwrap());
+    assert_eq!(
+        record.ops()[..2],
+        [
+            Op::Copy("a.bin".to_owned(), "b.bin".to_owned()),
+            Op::SyncAt("b.bin".to_owned()),
+        ]
+    );
+}
+
 #[test]
 fn a_file_replaced_holds_only_what_it_was_given() {
     let dir = tempfile::tempdir().unwrap();

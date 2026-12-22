@@ -7057,6 +7057,7 @@ dependencies = [
  "weaver-server-base",
  "weaver-server-composition",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-migrations",
  "weaver-server-orchestration",
  "weaver-server-pipeline",
@@ -7133,6 +7134,7 @@ dependencies = [
  "weaver-log-throttle",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-jobs",
  "weaver-server-settings",
 ]
@@ -7455,6 +7457,7 @@ dependencies = [
  "weaver-server-auth",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "weaver-server-history",
  "weaver-server-ingest",
  "weaver-server-jobs",

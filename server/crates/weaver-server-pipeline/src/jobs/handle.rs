@@ -12,6 +12,7 @@ use tokio::sync::broadcast;
 use crate::jobs::class::{ByProtocol, JobClasses, PipelineClass};
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 
 use crate::jobs::error::SchedulerError;
@@ -2198,9 +2199,12 @@ impl SchedulerHandle {
         intermediate_dir: PathBuf,
         complete_dir: PathBuf,
     ) -> Result<(), SchedulerError> {
-        tokio::fs::create_dir_all(&data_dir).await?;
-        tokio::fs::create_dir_all(&intermediate_dir).await?;
-        tokio::fs::create_dir_all(&complete_dir).await?;
+        for dir in [&data_dir, &intermediate_dir, &complete_dir] {
+            Disk::local()
+                .create_dir_all(Location::local(dir))
+                .await
+                .map_err(std::io::Error::from)?;
+        }
         self.state.queue.write_intent(|inner| {
             inner.globals.runtime_paths = Some(crate::pipeline::queue::RuntimePaths {
                 data: data_dir,

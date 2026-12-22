@@ -14,6 +14,7 @@ use super::logical::{
 use super::manifest::{BackupManifest, BackupServiceError, RestoreOptions};
 use crate::Database;
 use crate::settings::Config;
+use weaver_server_disk::store::{Disk, Location};
 
 struct BackupDbRewrite {
     backup_db_path: PathBuf,
@@ -674,12 +675,11 @@ pub(crate) fn rewrite_logical_bundle_for_restore(
     manifest.source_paths.data_dir = resolved.data.display().to_string();
     manifest.source_paths.intermediate_dir = resolved.intermediate.display().to_string();
     manifest.source_paths.complete_dir = resolved.complete.display().to_string();
-    std::fs::write(
-        root.join("manifest.json"),
-        serde_json::to_vec_pretty(manifest)
-            .map_err(|error| BackupServiceError::Validation(error.to_string()))?,
-    )
-    .map_err(super::manifest::io_err)?;
+    let bytes = serde_json::to_vec_pretty(manifest)
+        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+    Disk::local()
+        .write_blocking(&Location::local(root.join("manifest.json")), &bytes)
+        .map_err(super::manifest::io_err)?;
     Ok(())
 }
 

@@ -38,6 +38,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use tracing::{info, warn};
+use weaver_server_disk::store::{self, Cause, Location};
 
 use super::graph::limits::Device;
 use super::{ParkedBytes, Pipeline};
@@ -289,8 +290,9 @@ impl Pipeline {
         }
         let sweep = tokio::task::spawn_blocking(move || {
             for path in stray {
-                if let Err(error) = std::fs::remove_file(&path)
-                    && error.kind() != std::io::ErrorKind::NotFound
+                if let Err(error) =
+                    store::Disk::local().remove_file_blocking(&Location::local(&path))
+                    && error.cause() != Cause::NotFound
                 {
                     warn!(path = %path.display(), %error, "could not remove a held part's spool file");
                 }

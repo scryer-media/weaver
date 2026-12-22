@@ -24,6 +24,7 @@ use crate::pipeline::Pipeline;
 use crate::{DownloadQueue, RestoreJobRequest};
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 // A row whose delivery began: every article is in hand and the job goes on
 // from its row, never from a checkpoint.
@@ -545,8 +546,10 @@ impl Pipeline {
         match persisted {
             Err(error) => {
                 if !directory_existed
-                    && let Err(cleanup_error) = tokio::fs::remove_dir_all(&working_dir).await
-                    && cleanup_error.kind() != std::io::ErrorKind::NotFound
+                    && let Err(cleanup_error) = Disk::local()
+                        .remove_dir_all(Location::local(&working_dir))
+                        .await
+                    && cleanup_error.cause() != Cause::NotFound
                 {
                     warn!(job_id = job_id.0, error = %cleanup_error, "failed to clean working directory after active job persistence failure");
                 }
@@ -554,8 +557,10 @@ impl Pipeline {
             }
             Ok(false) => {
                 if !directory_existed
-                    && let Err(cleanup_error) = tokio::fs::remove_dir_all(&working_dir).await
-                    && cleanup_error.kind() != std::io::ErrorKind::NotFound
+                    && let Err(cleanup_error) = Disk::local()
+                        .remove_dir_all(Location::local(&working_dir))
+                        .await
+                    && cleanup_error.cause() != Cause::NotFound
                 {
                     warn!(job_id = job_id.0, error = %cleanup_error, "failed to clean superseded job working directory");
                 }
@@ -1989,7 +1994,10 @@ async fn read_restored(
     }
     let working_dir = request.working_dir.clone();
     if working_dir.starts_with(intermediate_dir)
-        && tokio::fs::try_exists(&working_dir).await.unwrap_or(false)
+        && Disk::local()
+            .exists(Location::local(&working_dir))
+            .await
+            .unwrap_or(false)
         && let Err(error) = stamp_working_dir(intermediate_dir, &working_dir, job_id).await
     {
         tracing::warn!(
@@ -2003,7 +2011,8 @@ async fn read_restored(
     // delivers, where its intermediate directory is on another device: the
     // one its row names, else the one under the complete directory.
     let staging_dir = facts.staging_dir.unwrap_or(legacy_staging_dir);
-    let staging_dir = tokio::fs::try_exists(&staging_dir)
+    let staging_dir = Disk::local()
+        .exists(Location::local(&staging_dir))
         .await
         .unwrap_or(false)
         .then_some(staging_dir);

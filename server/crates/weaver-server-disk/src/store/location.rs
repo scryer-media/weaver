@@ -71,6 +71,13 @@ impl Location {
         self.local_path()
             .ok_or_else(|| io::ErrorKind::Unsupported.into())
     }
+
+    // [`Self::on_this_machine`], the path itself.
+    pub fn into_local(self) -> io::Result<PathBuf> {
+        match self.kind {
+            Kind::Local(path) => Ok(path),
+        }
+    }
 }
 
 // The location as an operator reads it.

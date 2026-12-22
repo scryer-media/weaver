@@ -37,3 +37,12 @@ pub mod secrets;
 pub mod secrets_persistence;
 pub mod settings;
 pub mod test_run;
+
+// The path with every link on its way resolved: what is there must exist.
+fn canonical(path: &std::path::Path) -> weaver_server_disk::store::Result<std::path::PathBuf> {
+    use weaver_server_disk::store::{Disk, Location};
+
+    Ok(Disk::local()
+        .canonicalize_blocking(&Location::local(path))?
+        .into_local()?)
+}

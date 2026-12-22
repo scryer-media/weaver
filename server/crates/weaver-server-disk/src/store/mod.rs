@@ -131,6 +131,11 @@ impl Disk {
         self.backend.rename_no_replace(from, to)
     }
 
+    // The bytes and permissions of `from`, in place of any file at `to`.
+    pub fn copy_blocking(&self, from: &Location, to: &Location) -> Result<()> {
+        self.backend.copy(from, to)
+    }
+
     pub fn hard_link_blocking(&self, from: &Location, to: &Location) -> Result<()> {
         self.backend.hard_link(from, to)
     }
@@ -155,6 +160,12 @@ impl Disk {
     // The entry itself given to `owner`: a link is not followed.
     pub fn set_owner_blocking(&self, at: &Location, owner: Owner) -> Result<()> {
         self.backend.set_owner(at, owner)
+    }
+
+    // What was written at `at` is on the disk when it returns; for a folder,
+    // its entries, where the platform opens one.
+    pub fn sync_blocking(&self, at: &Location) -> Result<()> {
+        self.backend.sync(at)
     }
 
     pub fn open_blocking(&self, at: &Location, mode: OpenMode) -> Result<DiskFile> {

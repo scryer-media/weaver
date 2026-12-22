@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
-use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -22,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use weaver_server_disk::store::{Disk, Location, OpenMode};
 
+use super::canonical;
 use super::directives::{ScriptOutputEvent, parse_line, valid_parameter_name};
 use super::model::{
     OptionValue, PipelineOutcome, ResolvedOption, ScriptEventLabel, ScriptManifest,
@@ -259,6 +260,12 @@ pub enum RunnerError {
     Io(#[from] io::Error),
 }
 
+impl From<weaver_server_disk::store::DiskError> for RunnerError {
+    fn from(error: weaver_server_disk::store::DiskError) -> Self {
+        Self::Io(error.into())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct SupervisorRequest {
     program: PathBuf,
@@ -441,9 +448,9 @@ pub async fn execute_spec_tapped(
     events: Option<mpsc::Sender<ScriptOutputEvent>>,
     tap: Option<OutputTap>,
 ) -> Result<ScriptExecutionResult, RunnerError> {
-    let root = fs::canonicalize(&spec.root)?;
-    let entrypoint = fs::canonicalize(root.join(spec.manifest.entrypoint()))?;
-    if !entrypoint.starts_with(&root) || !entrypoint.is_file() {
+    let root = canonical(&spec.root)?;
+    let entrypoint = canonical(&root.join(spec.manifest.entrypoint()))?;
+    if !entrypoint.starts_with(&root) || !is_file(&entrypoint) {
         return Err(RunnerError::InvalidEntrypoint);
     }
     let (program, mut args) = resolve_program(&entrypoint, &spec.interpreters)?;
@@ -500,7 +507,7 @@ pub async fn execute_spec_tapped(
                 .map(OsStringWire::from_os)
                 .collect::<Result<_, _>>()?,
             env,
-            cwd: fs::canonicalize(spec.cwd)?,
+            cwd: canonical(&spec.cwd)?,
             go_run,
             raw_args,
             go_build_root,
@@ -617,10 +624,16 @@ impl Drop for BoundInjector {
     }
 }
 
+fn is_file(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_plain_file())
+}
+
 fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecution, RunnerError> {
-    let root = fs::canonicalize(&request.root)?;
-    let entrypoint = fs::canonicalize(root.join(request.manifest.entrypoint()))?;
-    if !entrypoint.starts_with(&root) || !entrypoint.is_file() {
+    let root = canonical(&request.root)?;
+    let entrypoint = canonical(&root.join(request.manifest.entrypoint()))?;
+    if !entrypoint.starts_with(&root) || !is_file(&entrypoint) {
         return Err(RunnerError::InvalidEntrypoint);
     }
 
@@ -638,7 +651,7 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
     let adapter_args = adapter_environment_and_args(request, &mut env)?;
     let raw_args = append_script_arguments(&entrypoint, &mut args, adapter_args)?;
 
-    let final_directory = fs::canonicalize(&request.context.final_directory)?;
+    let final_directory = canonical(&request.context.final_directory)?;
 
     Ok(PreparedExecution {
         injector: request.identity.output.clone(),
@@ -811,7 +824,8 @@ fn resolve_program(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if fs::metadata(entrypoint)?.permissions().mode() & 0o111 == 0
+                let stat = Disk::local().stat_blocking(&Location::local(entrypoint))?;
+                if stat.permissions.mode() & 0o111 == 0
                     && let Some((interpreter, interpreter_args)) = parse_shebang(entrypoint)?
                 {
                     let mut args = interpreter_args;
@@ -826,9 +840,10 @@ fn resolve_program(
 
 #[cfg(unix)]
 fn parse_shebang(entrypoint: &Path) -> Result<Option<(PathBuf, Vec<OsString>)>, RunnerError> {
-    let mut file = fs::File::open(entrypoint)?;
     let mut bytes = [0_u8; 4096];
-    let count = file.read(&mut bytes)?;
+    let count = Disk::local()
+        .open_blocking(&Location::local(entrypoint), OpenMode::Read)
+        .and_then(|file| file.read_at(0, &mut bytes))?;
     let first = String::from_utf8_lossy(&bytes[..count]);
     let Some(line) = first
         .lines()
@@ -1924,7 +1939,7 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
     let build_dir = if !request.go_run {
         None
     } else if let Some(root) = &request.go_build_root {
-        fs::create_dir_all(root)?;
+        Disk::local().create_dir_all_blocking(&Location::local(root))?;
         Some(tempfile::tempdir_in(root)?)
     } else {
         Some(tempfile::tempdir()?)

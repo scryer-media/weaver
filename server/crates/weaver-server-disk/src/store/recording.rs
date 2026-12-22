@@ -24,6 +24,7 @@ pub(crate) enum Op {
     RemoveTree(String),
     Rename(String, String),
     RenameNoReplace(String, String),
+    Copy(String, String),
     HardLink(String, String),
     Symlink(String),
     SetPermissions(String),
@@ -33,6 +34,7 @@ pub(crate) enum Op {
     Write { offset: u64, len: usize },
     SetLen(u64),
     Sync,
+    SyncAt(String),
 }
 
 type Link = Box<dyn Fn() -> io::Result<()> + Send + Sync>;
@@ -159,6 +161,11 @@ impl Backend for Recording {
         }
     }
 
+    fn copy(&self, from: &Location, to: &Location) -> Result<()> {
+        self.0.note(Op::Copy(name(from), name(to)));
+        LocalBackend.copy(from, to)
+    }
+
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
         self.0.note(Op::HardLink(name(from), name(to)));
         match &self.0.script.link {
@@ -190,6 +197,11 @@ impl Backend for Recording {
     fn set_owner(&self, at: &Location, owner: Owner) -> Result<()> {
         self.0.note(Op::SetOwner(name(at)));
         LocalBackend.set_owner(at, owner)
+    }
+
+    fn sync(&self, at: &Location) -> Result<()> {
+        self.0.note(Op::SyncAt(name(at)));
+        LocalBackend.sync(at)
     }
 
     fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>> {

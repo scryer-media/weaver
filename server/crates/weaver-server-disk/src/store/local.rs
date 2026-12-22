@@ -166,6 +166,11 @@ impl Backend for LocalBackend {
         rename_no_replace(path(from)?, path(to)?)
     }
 
+    fn copy(&self, from: &Location, to: &Location) -> Result<()> {
+        fs::copy(path(from)?, path(to)?)?;
+        Ok(())
+    }
+
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
         fs::hard_link(path(from)?, path(to)?)
             .map_err(|source| error::hard_link(source, cfg!(target_os = "android")))
@@ -217,6 +222,15 @@ impl Backend for LocalBackend {
     #[cfg(not(unix))]
     fn set_owner(&self, _at: &Location, _owner: Owner) -> Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+
+    fn sync(&self, at: &Location) -> Result<()> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        // Windows refuses to flush a file through a read-only handle.
+        #[cfg(windows)]
+        options.write(true);
+        Ok(options.open(path(at)?)?.sync_all()?)
     }
 
     fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>> {

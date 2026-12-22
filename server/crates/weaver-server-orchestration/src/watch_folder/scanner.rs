@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -17,6 +16,7 @@ use crate::settings::SharedConfig;
 use crate::{Database, SchedulerHandle};
 use weaver_model::files::{FileRole, archive_base_name};
 use weaver_server_disk::runtime::fs as runtime_fs;
+use weaver_server_disk::store::{Disk, EntryKind, Location};
 use weaver_server_settings::categories::CategoryConfig;
 
 use super::WatchFolderConfig;
@@ -77,6 +77,12 @@ pub enum WatchFolderScannerError {
     NotDirectory(String),
     #[error("failed to read watch folder: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<weaver_server_disk::store::DiskError> for WatchFolderScannerError {
+    fn from(error: weaver_server_disk::store::DiskError) -> Self {
+        Self::Io(error.into())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -142,12 +148,12 @@ impl WatchFolderScanner {
             .normalized_path()
             .ok_or(WatchFolderScannerError::MissingPath)?;
         let root = PathBuf::from(path);
-        if !root.exists() {
+        if !exists(&root) {
             return Err(WatchFolderScannerError::MissingDirectory(display_path(
                 &root,
             )));
         }
-        if !root.is_dir() {
+        if !is_folder(&root) {
             return Err(WatchFolderScannerError::NotDirectory(display_path(&root)));
         }
 
@@ -491,10 +497,9 @@ fn discover_candidates(
             .iter()
             .map(|category| (category.name.to_ascii_lowercase(), category.name.clone()))
             .collect::<HashMap<_, _>>();
-        for entry in fs::read_dir(root)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_dir() {
+        for entry in Disk::local().list_blocking(&Location::local(root))? {
+            let path = root.join(entry?.name);
+            if !is_folder(&path) {
                 continue;
             }
             let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
@@ -523,10 +528,9 @@ fn discover_files_in_dir(
     out: &mut Vec<Candidate>,
     skipped: &mut Vec<ScanIssue>,
 ) -> Result<(), WatchFolderScannerError> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_file() {
+    for entry in Disk::local().list_blocking(&Location::local(dir))? {
+        let path = dir.join(entry?.name);
+        if !is_file(&path) {
             continue;
         }
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
@@ -631,11 +635,29 @@ fn refused(refusal: AddRefusal) -> Added {
 }
 
 fn fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
-    let metadata = fs::metadata(path)?;
+    let stat = Disk::local().stat_blocking(&Location::local(path))?;
     Ok(FileFingerprint {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
+        len: stat.len,
+        modified: stat.modified,
     })
+}
+
+fn exists(path: &Path) -> bool {
+    Disk::local()
+        .exists_blocking(&Location::local(path))
+        .unwrap_or(false)
+}
+
+fn is_file(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_plain_file())
+}
+
+fn is_folder(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_folder())
 }
 
 struct ClaimedSource {
@@ -691,7 +713,7 @@ impl ClaimedSource {
                 for path in self
                     .related_original_paths
                     .into_iter()
-                    .filter(|path| path != &self.original_path && path.exists())
+                    .filter(|path| path != &self.original_path && exists(path))
                 {
                     mark_existing_source(&path, marker, report);
                 }
@@ -736,7 +758,7 @@ fn claim_recovery_dirs(root: &Path, categories: &[CategoryConfig]) -> Vec<PathBu
     let mut dirs = vec![root.to_path_buf()];
     for category in categories {
         let path = root.join(&category.name);
-        if path.is_dir() {
+        if is_folder(&path) {
             dirs.push(path);
         }
     }
@@ -747,7 +769,7 @@ fn recover_stale_claims_in_dir(
     dir: &Path,
     report: &mut WatchFolderScanReport,
 ) -> Result<(), WatchFolderScannerError> {
-    for entry in fs::read_dir(dir)? {
+    for entry in Disk::local().list_blocking(&Location::local(dir))? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -760,9 +782,9 @@ fn recover_stale_claims_in_dir(
                 continue;
             }
         };
-        let path = entry.path();
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
+        let path = dir.join(&entry.name);
+        let kind = match entry.kind_blocking() {
+            Ok(kind) => kind,
             Err(error) => {
                 report.push_transient(
                     &path,
@@ -773,7 +795,7 @@ fn recover_stale_claims_in_dir(
                 continue;
             }
         };
-        if !file_type.is_file() {
+        if kind != EntryKind::File {
             continue;
         }
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
@@ -782,8 +804,8 @@ fn recover_stale_claims_in_dir(
         let Some(original_name) = original_name_from_claim(name) else {
             continue;
         };
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
+        let stat = match Disk::local().stat_entry_blocking(&entry.at) {
+            Ok(stat) => stat,
             Err(error) => {
                 report.push_transient(
                     &path,
@@ -792,8 +814,7 @@ fn recover_stale_claims_in_dir(
                 continue;
             }
         };
-        let modified = metadata.modified().ok();
-        if !modified.is_some_and(|modified| {
+        if !stat.modified.is_some_and(|modified| {
             SystemTime::now()
                 .duration_since(modified)
                 .unwrap_or_default()
@@ -845,7 +866,7 @@ fn original_name_from_claim(name: &str) -> Option<&str> {
 
 fn stale_claim_restore_path(dir: &Path, original_name: &str) -> std::io::Result<PathBuf> {
     let original = dir.join(original_name);
-    if !original.exists() {
+    if !exists(&original) {
         return Ok(original);
     }
     Ok(stale_claim_restore_collision_path(dir, original_name, 1))
@@ -905,7 +926,7 @@ fn reconcile_related_volume_residue_in_dir(
     let mut marked_first_volumes = HashMap::<ArchiveSetKey, &'static str>::new();
     let mut unmarked_later_volumes = Vec::<(PathBuf, ArchiveSetKey)>::new();
 
-    for entry in fs::read_dir(dir)? {
+    for entry in Disk::local().list_blocking(&Location::local(dir))? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -916,9 +937,9 @@ fn reconcile_related_volume_residue_in_dir(
                 continue;
             }
         };
-        let path = entry.path();
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
+        let path = dir.join(&entry.name);
+        let kind = match entry.kind_blocking() {
+            Ok(kind) => kind,
             Err(error) => {
                 report.push_transient(
                     &path,
@@ -927,7 +948,7 @@ fn reconcile_related_volume_residue_in_dir(
                 continue;
             }
         };
-        if !file_type.is_file() {
+        if kind != EntryKind::File {
             continue;
         }
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
@@ -1040,6 +1061,7 @@ fn display_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::UNIX_EPOCH;
 
     fn category(name: &str) -> CategoryConfig {

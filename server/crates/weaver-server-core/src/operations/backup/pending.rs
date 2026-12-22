@@ -19,6 +19,7 @@ use super::permissions;
 use crate::Database;
 use crate::persistence::encryption::promote_restore_encryption_key;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_disk::store::{self, Cause, Disk, EntryKind, Location, OpenMode};
 
 pub(crate) const PENDING_RESTORE_DIR: &str = "restore-pending";
 const READY_MARKER: &str = "restore-ready";
@@ -126,10 +127,10 @@ fn fail_database_import_if_requested() -> Result<(), BackupServiceError> {
 
 pub(crate) fn pending_restore_path(data_dir: &Path) -> PathBuf {
     let direct = data_dir.join(PENDING_RESTORE_DIR);
-    if direct.join(READY_MARKER).is_file() {
+    if is_file(&direct.join(READY_MARKER)) {
         return direct;
     }
-    std::fs::read_to_string(data_dir.join(LOCATION_POINTER))
+    read_text(&data_dir.join(LOCATION_POINTER))
         .ok()
         .map(|path| PathBuf::from(path.trim()))
         .filter(|path| {
@@ -137,21 +138,21 @@ pub(crate) fn pending_restore_path(data_dir: &Path) -> PathBuf {
                 && path
                     .file_name()
                     .is_some_and(|name| name == PENDING_RESTORE_DIR)
-                && path.join(READY_MARKER).is_file()
+                && is_file(&path.join(READY_MARKER))
         })
         .unwrap_or(direct)
 }
 
 pub(crate) fn pending_restore_status(data_dir: &Path) -> Option<PendingRestoreStatus> {
     let root = pending_restore_path(data_dir);
-    if !root.join(READY_MARKER).is_file() {
+    if !is_file(&root.join(READY_MARKER)) {
         return None;
     }
-    let restore_id = std::fs::read(root.join(PENDING_METADATA))
+    let restore_id = read(&root.join(PENDING_METADATA))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<PendingRestoreMetadata>(&bytes).ok())
         .map(|metadata| metadata.restore_id)?;
-    let error = std::fs::read(root.join(FAILURE_REPORT))
+    let error = read(&root.join(FAILURE_REPORT))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<RestoreFailure>(&bytes).ok())
         .map(|failure| failure.error);
@@ -164,31 +165,29 @@ pub(crate) fn stage_pending_restore(
     metadata: &PendingRestoreMetadata,
 ) -> Result<(), BackupServiceError> {
     let destination = current_data_dir.join(PENDING_RESTORE_DIR);
-    if std::fs::symlink_metadata(&destination).is_ok()
-        || std::fs::symlink_metadata(current_data_dir.join(LOCATION_POINTER)).is_ok()
-    {
+    if is_taken(&destination) || is_taken(&current_data_dir.join(LOCATION_POINTER)) {
         return Err(BackupServiceError::Validation(
             "a restore is already pending; restart Weaver before staging another".into(),
         ));
     }
     create_dir_all_durable(current_data_dir)?;
-    let pointer_destination = std::fs::canonicalize(current_data_dir)
+    let pointer_destination = canonical(current_data_dir)
         .map_err(io_err)?
         .join(PENDING_RESTORE_DIR);
     let staging = current_data_dir.join(format!(".restore-pending-{}", metadata.restore_id));
-    if std::fs::symlink_metadata(&staging).is_ok() {
+    if is_taken(&staging) {
         return Err(BackupServiceError::Validation(
             "a restore staging reservation already exists; restart Weaver before retrying".into(),
         ));
     }
     let reservation = (|| {
-        std::fs::create_dir(&staging).map_err(io_err)?;
+        create_folder(&staging).map_err(io_err)?;
         set_directory_owner_only(&staging)?;
         write_owner_only_json(&staging.join(PENDING_METADATA), metadata)?;
         sync_directory(&staging)
     })();
     if let Err(error) = reservation {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_tree(&staging);
         return Err(error);
     }
 
@@ -201,13 +200,13 @@ pub(crate) fn stage_pending_restore(
             pointer_dirs.push(pointer_dir);
         }
     }
-    let mut written_pointers = Vec::new();
+    let mut written_pointers: Vec<PathBuf> = Vec::new();
     for pointer_dir in pointer_dirs {
         if let Err(error) = write_location_pointer(&pointer_dir, &pointer_destination) {
             for written in written_pointers {
-                let _ = std::fs::remove_file(written);
+                let _ = remove_file(&written);
             }
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = remove_tree(&staging);
             return Err(error);
         }
         written_pointers.push(pointer_dir.join(LOCATION_POINTER));
@@ -219,17 +218,17 @@ pub(crate) fn stage_pending_restore(
         let ready = staging.join(READY_MARKER);
         write_owner_only(&ready, metadata.restore_id.as_bytes())?;
         sync_directory(&staging)?;
-        std::fs::rename(&staging, &destination).map_err(io_err)?;
+        rename(&staging, &destination).map_err(io_err)?;
         published = true;
         sync_directory(current_data_dir)
     })();
     if let Err(error) = result {
         for written in written_pointers {
-            let _ = std::fs::remove_file(written);
+            let _ = remove_file(&written);
         }
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_tree(&staging);
         if published {
-            let _ = std::fs::remove_dir_all(&destination);
+            let _ = remove_tree(&destination);
         }
         let _ = sync_directory(current_data_dir);
         return Err(error);
@@ -277,7 +276,7 @@ pub fn apply_pending_restore(
 fn cleanup_completed_restores(data_dir: &Path) -> Result<(), BackupServiceError> {
     let mut parents = BTreeSet::from([data_dir.to_path_buf()]);
     let pointer = data_dir.join(LOCATION_POINTER);
-    if let Ok(raw) = std::fs::read_to_string(&pointer) {
+    if let Ok(raw) = read_text(&pointer) {
         let pending = PathBuf::from(raw.trim());
         if pending.is_absolute()
             && pending
@@ -286,25 +285,26 @@ fn cleanup_completed_restores(data_dir: &Path) -> Result<(), BackupServiceError>
             && let Some(parent) = pending.parent()
         {
             parents.insert(parent.to_path_buf());
-            if !pending.exists() {
+            if !exists(&pending) {
                 remove_file_if_present(&pointer)?;
                 sync_directory(data_dir)?;
             }
         }
     }
     for parent in parents {
-        let entries = match std::fs::read_dir(&parent) {
+        let entries = match Disk::local().list_blocking(&Location::local(&parent)) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if error.cause() == Cause::NotFound => continue,
             Err(error) => return Err(io_err(error)),
         };
         for entry in entries {
             let entry = entry.map_err(io_err)?;
-            if entry.file_name().to_str().is_some_and(|name| {
+            if entry.name.to_str().is_some_and(|name| {
                 name.starts_with(".restore-completed-") || name.starts_with(".restore-pending-")
             }) {
-                cleanup_restore_location_pointers(&entry.path())?;
-                std::fs::remove_dir_all(entry.path()).map_err(io_err)?;
+                let path = parent.join(&entry.name);
+                cleanup_restore_location_pointers(&path)?;
+                remove_tree(&path).map_err(io_err)?;
             }
         }
         sync_directory(&parent)?;
@@ -319,22 +319,21 @@ fn cleanup_restore_location_pointers(root: &Path) -> Result<(), BackupServiceErr
     let Some(parent) = root.parent() else {
         return Ok(());
     };
-    let expected_pending = std::fs::canonicalize(parent)
-        .map_err(io_err)?
-        .join(PENDING_RESTORE_DIR);
+    let expected_pending = canonical(parent).map_err(io_err)?.join(PENDING_RESTORE_DIR);
     for pointer_dir in BTreeSet::from([
         PathBuf::from(metadata.current_data_dir),
         PathBuf::from(metadata.restore_locator_dir),
         PathBuf::from(metadata.options.data_dir),
     ]) {
         let pointer = pointer_dir.join(LOCATION_POINTER);
-        let matches = std::fs::read_to_string(&pointer)
+        let matches = read_text(&pointer)
             .ok()
             .map(|raw| PathBuf::from(raw.trim()))
             .is_some_and(|path| path == expected_pending);
         if matches {
             remove_file_if_present(&pointer)?;
-            if pointer_dir.is_dir() {
+            let folder = Disk::local().stat_blocking(&Location::local(&pointer_dir));
+            if folder.is_ok_and(|stat| stat.is_folder()) {
                 sync_directory(&pointer_dir)?;
             }
         }
@@ -355,19 +354,19 @@ fn apply_pending_restore_inner(
             .take()
             .expect("live database handle stays parked until the restore finishes")
     };
-    if !root.exists() {
+    if !exists(root) {
         return Ok((take_db(live_db), None));
     }
-    if !root.join(READY_MARKER).is_file() {
+    if !is_file(&root.join(READY_MARKER)) {
         cleanup_restore_location_pointers(root)?;
-        std::fs::remove_dir_all(root).map_err(io_err)?;
+        remove_tree(root).map_err(io_err)?;
         return Ok((take_db(live_db), None));
     }
     let db = live_db
         .as_ref()
         .expect("live database handle stays parked until the restore finishes");
     let metadata = read_pending_metadata(root)?;
-    let ready_restore_id = std::fs::read_to_string(root.join(READY_MARKER)).map_err(io_err)?;
+    let ready_restore_id = read_text(&root.join(READY_MARKER)).map_err(io_err)?;
     if ready_restore_id.trim() != metadata.restore_id {
         return Err(BackupServiceError::Validation(
             "staged restore ready marker does not match its metadata".into(),
@@ -396,7 +395,7 @@ fn apply_pending_restore_inner(
         )?);
         fail_after_phase_if_requested(PromotionPhase::Validated)?;
     }
-    let _ = std::fs::remove_file(root.join(FAILURE_REPORT));
+    let _ = remove_file(&root.join(FAILURE_REPORT));
 
     let (manifest, restored_key) = if metadata.legacy {
         let expected_checksum = metadata.legacy_backup_checksum.as_deref().ok_or_else(|| {
@@ -426,12 +425,11 @@ fn apply_pending_restore_inner(
         (None, key)
     } else {
         let manifest: BackupManifest =
-            serde_json::from_slice(&std::fs::read(root.join("manifest.json")).map_err(io_err)?)
+            serde_json::from_slice(&read(&root.join("manifest.json")).map_err(io_err)?)
                 .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
-        let secrets: BackupInstanceSecrets = serde_json::from_slice(
-            &std::fs::read(root.join("instance-secrets.json")).map_err(io_err)?,
-        )
-        .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+        let secrets: BackupInstanceSecrets =
+            serde_json::from_slice(&read(&root.join("instance-secrets.json")).map_err(io_err)?)
+                .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
         revalidate_logical_pending(db, root, &manifest)?;
         let key = crate::persistence::encryption::EncryptionKey::from_base64(
             &secrets.encryption_master_key,
@@ -467,9 +465,9 @@ fn apply_pending_restore_inner(
 
     let pending_parent = root.parent().unwrap_or(data_dir).to_path_buf();
     let completed = root.with_file_name(format!(".restore-completed-{}", metadata.restore_id));
-    std::fs::rename(root, &completed).map_err(io_err)?;
+    rename(root, &completed).map_err(io_err)?;
     cleanup_restore_location_pointers(&completed)?;
-    let _ = std::fs::remove_dir_all(&completed);
+    let _ = remove_tree(&completed);
     sync_directory(&pending_parent)?;
     Ok((
         db,
@@ -501,11 +499,11 @@ fn apply_sqlite_restore(
     ));
     let prepare_now = journal_phase(journal) < PromotionPhase::DatabasePrepared;
     if prepare_now {
-        if preparing_dir.exists() {
-            std::fs::remove_dir_all(&preparing_dir).map_err(io_err)?;
+        if exists(&preparing_dir) {
+            remove_tree(&preparing_dir).map_err(io_err)?;
         }
         remove_file_if_present(&prepared)?;
-        std::fs::create_dir(&preparing_dir).map_err(io_err)?;
+        create_folder(&preparing_dir).map_err(io_err)?;
         set_directory_owner_only(&preparing_dir)?;
         let mut prepared_db = Database::open(&preparing)
             .map_err(|error| BackupServiceError::Io(error.to_string()))?;
@@ -513,7 +511,7 @@ fn apply_sqlite_restore(
         prepared_db.set_encryption_key(restored_key.clone());
         if let Err(error) = import_restore_payload(&prepared_db, root, metadata, manifest) {
             let _ = prepared_db.close();
-            let _ = std::fs::remove_dir_all(&preparing_dir);
+            let _ = remove_tree(&preparing_dir);
             return Err(error);
         }
         validate_restored_database(&prepared_db, manifest)?;
@@ -526,8 +524,10 @@ fn apply_sqlite_restore(
             .map_err(|error| BackupServiceError::Io(error.to_string()))?;
         remove_sqlite_sidecars(&preparing)?;
         sync_file(&preparing)?;
-        std::fs::rename(&preparing, &prepared).map_err(io_err)?;
-        std::fs::remove_dir(&preparing_dir).map_err(io_err)?;
+        rename(&preparing, &prepared).map_err(io_err)?;
+        Disk::local()
+            .remove_dir_blocking(&Location::local(&preparing_dir))
+            .map_err(io_err)?;
         sync_directory(database_parent)?;
         *journal = Some(write_promotion_phase(
             root,
@@ -537,7 +537,7 @@ fn apply_sqlite_restore(
         fail_after_phase_if_requested(PromotionPhase::DatabasePrepared)?;
     }
 
-    if !prepare_now && prepared.exists() {
+    if !prepare_now && exists(&prepared) {
         let mut prepared_db = Database::open(&prepared)
             .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
         prepared_db.set_encryption_key(restored_key.clone());
@@ -558,7 +558,7 @@ fn apply_sqlite_restore(
         .expect("sqlite restore steps start with the live database handle");
     let target = db.database_target().clone();
     if journal_phase(journal) < PromotionPhase::DatabaseInstalled {
-        if prepared.exists() {
+        if exists(&prepared) {
             let checkpoint = db.checkpoint_sqlite();
             let closed = db.close();
             checkpoint.map_err(|error| BackupServiceError::Io(error.to_string()))?;
@@ -566,7 +566,7 @@ fn apply_sqlite_restore(
             remove_sqlite_sidecars(live_path)?;
             replace_sqlite_database(&prepared, live_path)?;
         } else {
-            if !live_path.is_file() {
+            if !is_file(live_path) {
                 *live_db = Some(db);
                 return Err(BackupServiceError::Validation(
                     "prepared restore database disappeared before promotion".into(),
@@ -826,16 +826,16 @@ fn journal_phase(journal: &Option<PromotionJournal>) -> PromotionPhase {
 }
 
 fn read_pending_metadata(root: &Path) -> Result<PendingRestoreMetadata, BackupServiceError> {
-    serde_json::from_slice(&std::fs::read(root.join(PENDING_METADATA)).map_err(io_err)?)
+    serde_json::from_slice(&read(&root.join(PENDING_METADATA)).map_err(io_err)?)
         .map_err(|error| BackupServiceError::Validation(error.to_string()))
 }
 
 fn read_promotion_journal(root: &Path) -> Result<Option<PromotionJournal>, BackupServiceError> {
     let path = root.join(PROMOTION_JOURNAL);
-    if !path.exists() {
+    if !exists(&path) {
         return Ok(None);
     }
-    serde_json::from_slice(&std::fs::read(path).map_err(io_err)?)
+    serde_json::from_slice(&read(&path).map_err(io_err)?)
         .map(Some)
         .map_err(|error| BackupServiceError::Validation(error.to_string()))
 }
@@ -855,21 +855,15 @@ fn write_promotion_phase(
 }
 
 fn sync_file(path: &Path) -> Result<(), BackupServiceError> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    // Flushing a file's buffers on Windows is refused on a read-only handle.
-    #[cfg(windows)]
-    options.write(true);
-    options
-        .open(path)
-        .and_then(|file| file.sync_all())
+    Disk::local()
+        .sync_blocking(&Location::local(path))
         .map_err(io_err)
 }
 
 fn remove_file_if_present(path: &Path) -> Result<(), BackupServiceError> {
-    match std::fs::remove_file(path) {
+    match remove_file(path) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.cause() == Cause::NotFound => Ok(()),
         Err(error) => Err(io_err(error)),
     }
 }
@@ -894,7 +888,7 @@ fn cleanup_sqlite_replacement_backup(prepared: &Path) -> Result<(), BackupServic
 
 #[cfg(not(windows))]
 fn replace_sqlite_database(prepared: &Path, live: &Path) -> Result<(), BackupServiceError> {
-    std::fs::rename(prepared, live).map_err(io_err)?;
+    rename(prepared, live).map_err(io_err)?;
     sync_directory(live.parent().unwrap_or_else(|| Path::new(".")))
 }
 
@@ -904,8 +898,8 @@ fn replace_sqlite_database(prepared: &Path, live: &Path) -> Result<(), BackupSer
     use std::ptr;
     use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_WRITE_THROUGH, ReplaceFileW};
 
-    if !live.exists() {
-        std::fs::rename(prepared, live).map_err(io_err)?;
+    if !exists(live) {
+        rename(prepared, live).map_err(io_err)?;
         return Ok(());
     }
     let backup_path = prepared.with_extension("original.db");
@@ -960,43 +954,110 @@ fn revalidate_logical_pending(
 }
 
 pub(crate) fn file_checksum(path: &Path) -> Result<String, BackupServiceError> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(io_err)?;
+    let file = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .map_err(io_err)?;
+    let mut offset = 0;
     let mut hasher = blake3_scryer_media::Hasher::new();
     let mut buffer = vec![0_u8; 1 << 20];
     loop {
-        match file.read(&mut buffer) {
+        match file.read_at(offset, &mut buffer) {
             Ok(0) => return Ok(hasher.finalize().to_hex().to_string()),
             Ok(read) => {
                 hasher.update(&buffer[..read]);
+                offset += read as u64;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.cause() == Cause::Other(std::io::ErrorKind::Interrupted) => {}
             Err(error) => return Err(io_err(error)),
         }
     }
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), BackupServiceError> {
-    for entry in std::fs::read_dir(source).map_err(io_err)? {
+    let disk = Disk::local();
+    for entry in disk
+        .list_blocking(&Location::local(source))
+        .map_err(io_err)?
+    {
         let entry = entry.map_err(io_err)?;
-        let file_type = entry.file_type().map_err(io_err)?;
-        let target = destination.join(entry.file_name());
-        if file_type.is_dir() {
-            std::fs::create_dir(&target).map_err(io_err)?;
-            set_directory_owner_only(&target)?;
-            copy_tree(&entry.path(), &target)?;
-            sync_directory(&target)?;
-        } else if file_type.is_file() {
-            std::fs::copy(entry.path(), &target).map_err(io_err)?;
-            set_file_owner_only(&target)?;
-            sync_file(&target)?;
-        } else {
-            return Err(BackupServiceError::Validation(
-                "prepared restore contains a link or unsupported entry".into(),
-            ));
+        let kind = entry.kind_blocking().map_err(io_err)?;
+        let target = destination.join(&entry.name);
+        match kind {
+            EntryKind::Folder => {
+                create_folder(&target).map_err(io_err)?;
+                set_directory_owner_only(&target)?;
+                copy_tree(&source.join(&entry.name), &target)?;
+                sync_directory(&target)?;
+            }
+            EntryKind::File => {
+                disk.copy_blocking(&entry.at, &Location::local(&target))
+                    .map_err(io_err)?;
+                set_file_owner_only(&target)?;
+                sync_file(&target)?;
+            }
+            EntryKind::Link | EntryKind::Other => {
+                return Err(BackupServiceError::Validation(
+                    "prepared restore contains a link or unsupported entry".into(),
+                ));
+            }
         }
     }
     Ok(())
+}
+
+fn exists(path: &Path) -> bool {
+    Disk::local()
+        .exists_blocking(&Location::local(path))
+        .unwrap_or(false)
+}
+
+// Whether anything has the name, a link that leads nowhere too.
+fn is_taken(path: &Path) -> bool {
+    Disk::local()
+        .stat_entry_blocking(&Location::local(path))
+        .is_ok()
+}
+
+fn is_file(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_plain_file())
+}
+
+fn canonical(path: &Path) -> store::Result<PathBuf> {
+    Ok(Disk::local()
+        .canonicalize_blocking(&Location::local(path))?
+        .into_local()?)
+}
+
+fn read(path: &Path) -> store::Result<Vec<u8>> {
+    Disk::local().read_blocking(&Location::local(path))
+}
+
+fn read_text(path: &Path) -> store::Result<String> {
+    String::from_utf8(read(path)?).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+        .into()
+    })
+}
+
+fn create_folder(path: &Path) -> store::Result<()> {
+    Disk::local().create_dir_blocking(&Location::local(path))
+}
+
+fn rename(from: &Path, to: &Path) -> store::Result<()> {
+    Disk::local().rename_blocking(&Location::local(from), &Location::local(to))
+}
+
+fn remove_file(path: &Path) -> store::Result<()> {
+    Disk::local().remove_file_blocking(&Location::local(path))
+}
+
+fn remove_tree(path: &Path) -> store::Result<()> {
+    Disk::local().remove_dir_all_blocking(&Location::local(path))
 }
 
 fn write_owner_only_json(path: &Path, value: &impl Serialize) -> Result<(), BackupServiceError> {
@@ -1042,7 +1103,7 @@ fn write_atomic_owner_only(path: &Path, bytes: &[u8]) -> Result<(), BackupServic
 
 #[cfg(not(windows))]
 fn replace_atomic_file(source: &Path, destination: &Path) -> Result<(), BackupServiceError> {
-    std::fs::rename(source, destination).map_err(io_err)
+    rename(source, destination).map_err(io_err)
 }
 
 #[cfg(windows)]
@@ -1075,21 +1136,15 @@ fn replace_atomic_file(source: &Path, destination: &Path) -> Result<(), BackupSe
 }
 
 fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), BackupServiceError> {
-    use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(io_err)?;
+    let file = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::CreateNewPrivate)
+        .map_err(io_err)?;
     let result = set_file_owner_only(path)
-        .and_then(|()| file.write_all(bytes).map_err(io_err))
-        .and_then(|()| file.sync_all().map_err(io_err));
+        .and_then(|()| file.write_all_at(0, bytes).map_err(io_err))
+        .and_then(|()| file.sync().map_err(io_err));
     if result.is_err() {
         drop(file);
-        let _ = std::fs::remove_file(path);
+        let _ = remove_file(path);
     }
     result
 }
@@ -1105,9 +1160,9 @@ fn set_directory_owner_only(path: &Path) -> Result<(), BackupServiceError> {
 fn create_dir_all_durable(path: &Path) -> Result<(), BackupServiceError> {
     let mut existing = path;
     loop {
-        match std::fs::symlink_metadata(existing) {
+        match Disk::local().stat_entry_blocking(&Location::local(existing)) {
             Ok(_) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.cause() == Cause::NotFound => {
                 existing = existing.parent().ok_or_else(|| {
                     BackupServiceError::Validation(
                         "restore directory has no existing ancestor".into(),
@@ -1117,7 +1172,9 @@ fn create_dir_all_durable(path: &Path) -> Result<(), BackupServiceError> {
             Err(error) => return Err(io_err(error)),
         }
     }
-    std::fs::create_dir_all(path).map_err(io_err)?;
+    Disk::local()
+        .create_dir_all_blocking(&Location::local(path))
+        .map_err(io_err)?;
     let mut current = path;
     loop {
         sync_directory(current)?;
@@ -1133,8 +1190,8 @@ fn create_dir_all_durable(path: &Path) -> Result<(), BackupServiceError> {
 
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> Result<(), BackupServiceError> {
-    std::fs::File::open(path)
-        .and_then(|file| file.sync_all())
+    Disk::local()
+        .sync_blocking(&Location::local(path))
         .map_err(io_err)
 }
 

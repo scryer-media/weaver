@@ -14,6 +14,7 @@ use weaver_server_base::runtime::backlog_sizing::{at_most, backlog_memory_ceilin
 use weaver_server_base::runtime::shutdown_steps::{
     bounded_shutdown_step, waited_shutdown_step, waited_shutdown_write,
 };
+use weaver_server_disk::store::{Disk, Location};
 
 const UU_SPOOL_MIN_BYTES: usize = 64 * 1024 * 1024;
 const UU_SPOOL_MAX_BYTES: u64 = 4 << 30;
@@ -200,14 +201,17 @@ impl Pipeline {
             "graph engine hold limits resolved"
         );
 
-        tokio::fs::create_dir_all(&data_dir).await?;
+        Disk::local()
+            .create_dir_all(Location::local(&data_dir))
+            .await
+            .map_err(std::io::Error::from)?;
         // No job lends a decode window yet: any in the data folder is a past
         // process's.
         weaver_server_disk::scratch::sweep_spare(&data_dir);
         // A download folder on a drive that is gone must not stop Weaver from
         // starting, or it could never be pointed at another one.
         for dir in [&intermediate_dir, &complete_dir] {
-            if let Err(error) = tokio::fs::create_dir_all(dir).await {
+            if let Err(error) = Disk::local().create_dir_all(Location::local(dir)).await {
                 warn!(path = %dir.display(), error = %error, "download folder unavailable");
             }
         }

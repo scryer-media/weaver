@@ -18,6 +18,7 @@ use std::path::Component;
 
 use super::*;
 use crate::jobs::graph_checkpoint::{HeldArticleRow, HeldPartRow};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 // The name every held part's spool file starts with.
 pub(super) const HELD_SPOOL_PREFIX: &str = "held-";
@@ -34,13 +35,12 @@ pub fn held_spool_dir(working_dir: &Path) -> PathBuf {
 // Whether `dir` may hold a job's held parts: a directory of its own, not a
 // link to one. The one check a spill makes before it writes and a restore
 // makes before it reads.
-fn check_held_spool_dir(dir: &Path) -> std::io::Result<()> {
-    let metadata = std::fs::symlink_metadata(dir)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+fn check_held_spool_dir(dir: &Location) -> weaver_server_disk::store::Result<()> {
+    if !Disk::local().stat_entry_blocking(dir)?.is_folder() {
         return Err(std::io::Error::other(format!(
-            "held part spool directory is not a directory: {}",
-            dir.display()
-        )));
+            "held part spool directory is not a directory: {dir}"
+        ))
+        .into());
     }
     Ok(())
 }
@@ -48,10 +48,13 @@ fn check_held_spool_dir(dir: &Path) -> std::io::Result<()> {
 // Make `dir` ready for a spill: checked when it is there, created when it
 // is not.
 pub fn prepare_held_spool_dir(dir: &Path) -> std::io::Result<()> {
-    match check_held_spool_dir(dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir_all(dir),
+    let dir = Location::local(dir);
+    Ok(match check_held_spool_dir(&dir) {
+        Err(error) if error.cause() == Cause::NotFound => {
+            Disk::local().create_dir_all_blocking(&dir)
+        }
         checked => checked,
-    }
+    }?)
 }
 
 // A held part a checkpoint names whose spool file is on disk, as a restore
@@ -82,14 +85,18 @@ pub fn held_parts_from_rows(
     working_dir: &Path,
     rows: &[HeldPartRow],
 ) -> Vec<HeldPart> {
-    if rows.is_empty() || check_held_spool_dir(&held_spool_dir(working_dir)).is_err() {
+    if rows.is_empty()
+        || check_held_spool_dir(&Location::local(held_spool_dir(working_dir))).is_err()
+    {
         return Vec::new();
     }
     rows.iter()
         .filter_map(|row| {
             let part = held_part(job_id, working_dir, row)?;
-            let on_disk = std::fs::symlink_metadata(&part.path).ok()?;
-            (on_disk.is_file() && on_disk.len() == part.decoded_bytes as u64).then_some(part)
+            let on_disk = Disk::local()
+                .stat_entry_blocking(&Location::local(&part.path))
+                .ok()?;
+            (on_disk.is_plain_file() && on_disk.len == part.decoded_bytes as u64).then_some(part)
         })
         .collect()
 }

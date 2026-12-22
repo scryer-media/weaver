@@ -12,6 +12,7 @@ use crate::post_processing::events::PostProcessingEventsScriptStartsInternalQuer
 use crate::{HistoryDeleteBatchOutcome, JobId, SchedulerError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use weaver_server_disk::store::{Disk, Location};
 
 // How many failed jobs one read of the failed-job sweep lists.
 pub(crate) const FAILED_SWEEP_PAGE: usize = 128;
@@ -24,7 +25,11 @@ pub(crate) async fn clear_restart_artifacts(
     // The reservation and memory preflight precede cleanup. History paths
     // alone are never permission to remove an arbitrary directory.
     crate::post_processing::events::wait_for_job_events_stopped(&resources.db, id.0).await?;
-    if tokio::fs::try_exists(working_dir).await? {
+    if Disk::local()
+        .exists(Location::local(working_dir))
+        .await
+        .map_err(std::io::Error::from)?
+    {
         // A folder the job delivered to, or a destination root, is never
         // taken for its working directory, even when the complete folder is
         // the intermediate one: it goes only on its own output marker.
@@ -693,7 +698,9 @@ impl Queue {
                 unjudged
                     .into_iter()
                     .map(|parent| {
-                        let there = std::fs::symlink_metadata(&parent).is_ok();
+                        let there = Disk::local()
+                            .stat_entry_blocking(&Location::local(&parent))
+                            .is_ok();
                         (parent, there)
                     })
                     .collect::<Vec<_>>()
@@ -855,11 +862,13 @@ impl Queue {
                     .into_iter()
                     .filter(|(owner, path)| {
                         !known.contains(&owner.0)
-                            && std::fs::metadata(crate::jobs::working_dir::working_dir_marker_path(
-                                path,
-                            ))
-                            .and_then(|marker| marker.modified())
-                            .is_ok_and(|stamped| stamped < marked_before)
+                            && Disk::local()
+                                .stat_blocking(&Location::local(
+                                    crate::jobs::working_dir::working_dir_marker_path(path),
+                                ))
+                                .ok()
+                                .and_then(|marker| marker.modified)
+                                .is_some_and(|stamped| stamped < marked_before)
                     })
                     .collect::<Vec<_>>(),
             )

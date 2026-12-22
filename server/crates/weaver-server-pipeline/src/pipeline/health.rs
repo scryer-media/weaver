@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub(crate) type FailedReleaseHook =
@@ -277,8 +278,10 @@ impl Pipeline {
         };
         if let Some(staging) = staging_dir {
             tokio::spawn(async move {
-                if let Err(e) = tokio::fs::remove_dir_all(&staging).await
-                    && e.kind() != std::io::ErrorKind::NotFound
+                if let Err(e) = Disk::local()
+                    .remove_dir_all(Location::local(&staging))
+                    .await
+                    && e.cause() != Cause::NotFound
                 {
                     tracing::warn!(
                         dir = %staging.display(),
@@ -349,7 +352,7 @@ impl Pipeline {
                 returned.await;
             }
             let dir = working_dir.clone();
-            let staging = staging.map(weaver_server_disk::store::Location::local);
+            let staging = staging.map(Location::local);
             let released = tokio::task::spawn_blocking(move || {
                 crate::pipeline::completion::finalize::release_failed_delivery(
                     &root,

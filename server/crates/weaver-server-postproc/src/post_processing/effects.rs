@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
 use serde::{Deserialize, Serialize};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
+use super::canonical;
 use super::directives::Directive;
 use super::runner::JobExecutionContext;
 use weaver_server_db::persistence::StateError;
@@ -303,7 +305,7 @@ fn configured_destination_root(path: &Path) -> Result<PathBuf, String> {
     let mut prefix = std::path::absolute(path).map_err(|error| error.to_string())?;
     let mut suffix = Vec::new();
     loop {
-        match prefix.canonicalize() {
+        match canonical(&prefix) {
             Ok(mut resolved) => {
                 for component in suffix.into_iter().rev() {
                     if component == ".." {
@@ -314,7 +316,7 @@ fn configured_destination_root(path: &Path) -> Result<PathBuf, String> {
                 }
                 return Ok(resolved);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.cause() == Cause::NotFound => {
                 let Some(component) = prefix.components().next_back() else {
                     return Err(error.to_string());
                 };
@@ -351,7 +353,7 @@ pub fn validate_postprocessing_directory<D: PostprocDatabase>(
         weaver_server_base::jobs::ids::JobId(context.job_id),
     );
     let path = validate_directory_owner(db, context, path, relocated)?;
-    if context.working_directory.canonicalize().ok().as_ref() != Some(&path) && !relocated {
+    if canonical(&context.working_directory).ok().as_ref() != Some(&path) && !relocated {
         return Err(
             "post-processing directory must be this job's current or relocated owned output".into(),
         );
@@ -375,10 +377,11 @@ fn validate_directory_owner<D: PostprocDatabase>(
     if !path.is_absolute() {
         return Err("script directory must be absolute".into());
     }
-    let path = path
-        .canonicalize()
-        .map_err(|_| "script directory must exist")?;
-    if !path.is_dir() {
+    let path = canonical(path).map_err(|_| "script directory must exist")?;
+    let is_directory = Disk::local()
+        .stat_blocking(&Location::local(&path))
+        .is_ok_and(|stat| stat.is_folder());
+    if !is_directory {
         return Err("script directory is not a directory".into());
     }
     let mut roots: Vec<PathBuf> = context
@@ -412,16 +415,17 @@ fn validate_directory_owner<D: PostprocDatabase>(
         .iter()
         .find(|root| path.starts_with(root))
         .ok_or("script directory is outside the complete and category roots")?;
-    let current = context.working_directory.canonicalize().ok();
+    let current = canonical(&context.working_directory).ok();
     for ancestor in path.ancestors().take_while(|ancestor| *ancestor != root) {
         weaver_server_jobs::jobs::working_dir::check_script_directory_owner(
             ancestor,
             weaver_server_base::jobs::ids::JobId(context.job_id),
         )
         .map_err(|error| error.to_string())?;
-        if ancestor
-            .join(weaver_server_jobs::jobs::working_dir::OUTPUT_DIR_MARKER)
-            .exists()
+        let marker = ancestor.join(weaver_server_jobs::jobs::working_dir::OUTPUT_DIR_MARKER);
+        if Disk::local()
+            .exists_blocking(&Location::local(marker))
+            .unwrap_or(false)
             && current.as_deref() != Some(ancestor)
             && !(relocated && ancestor == path)
         {
@@ -436,7 +440,7 @@ fn validate_directory_owner<D: PostprocDatabase>(
             .into_iter().map(|row| row.opt_text("output_dir")).collect::<Result<Vec<_>, _>>()
     }).map_err(|error| error.to_string())?;
     for owned in foreign.into_iter().flatten() {
-        if let Ok(owned) = Path::new(&owned).canonicalize()
+        if let Ok(owned) = canonical(Path::new(&owned))
             && (path.starts_with(&owned) || owned.starts_with(&path))
         {
             return Err("script directory belongs to another job".into());

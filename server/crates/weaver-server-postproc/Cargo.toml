@@ -23,6 +23,7 @@ tracing = { workspace = true }
 url = { workspace = true }
 zstd = { workspace = true }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-history = { path = "../weaver-server-history" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }

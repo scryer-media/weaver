@@ -15,6 +15,7 @@ use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
+use weaver_server_disk::store::{Disk, Location};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
 use super::directives::{Directive, ScriptLogLevel, ScriptOutputEvent};
@@ -604,10 +605,11 @@ pub async fn run_event<D: PostprocDatabase>(
             break;
         }
         if context.event == ScriptEventLabel::Scan
-            && context
-                .env
-                .get("NZBNP_FILENAME")
-                .is_some_and(|path| !std::path::Path::new(path).exists())
+            && context.env.get("NZBNP_FILENAME").is_some_and(|path| {
+                !Disk::local()
+                    .exists_blocking(&Location::local(path))
+                    .unwrap_or(false)
+            })
         {
             break;
         }

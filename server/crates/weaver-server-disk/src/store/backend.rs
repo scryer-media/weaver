@@ -168,6 +168,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
     // Never replaces: `Cause::Unsupported` where the filesystem cannot
     // refuse an existing target in the call itself.
     fn rename_no_replace(&self, from: &Location, to: &Location) -> Result<()>;
+    // The bytes and permissions of `from`, in place of any file at `to`.
+    fn copy(&self, from: &Location, to: &Location) -> Result<()>;
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
     fn symlink(&self, target: &Path, at: &Location, to: LinkTo) -> Result<()>;
     fn read_link(&self, at: &Location) -> Result<PathBuf>;
@@ -175,6 +177,8 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn set_permissions(&self, at: &Location, permissions: Permissions) -> Result<()>;
     // Of the entry itself, never what a link leads to.
     fn set_owner(&self, at: &Location, owner: Owner) -> Result<()>;
+    // What was written at `at` is on the disk; for a folder, its entries.
+    fn sync(&self, at: &Location) -> Result<()>;
     fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>>;
     fn open_folder(&self, at: &Location) -> Result<Box<dyn Folder>>;
     // A file opened by code that does not open through a backend yet.

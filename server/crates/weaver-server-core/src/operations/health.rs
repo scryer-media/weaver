@@ -4,6 +4,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use weaver_server_disk::store::{Cause, Disk, EntryKind, Location};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryBrowseEntry {
     pub name: String,
@@ -160,9 +162,9 @@ pub fn create_directory(
     }
 
     let target = parent.join(folder_name);
-    match std::fs::create_dir(&target) {
+    match Disk::local().create_dir_blocking(&Location::local(&target)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(error) if error.cause() == Cause::Exists => {
             return Err(CreateDirectoryError::Conflict(format!(
                 "folder '{folder_name}' already exists"
             )));
@@ -184,15 +186,15 @@ fn requested_directory(path: &Path) -> Result<PathBuf, BrowseDirectoryError> {
         ));
     }
 
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(path.to_path_buf()),
+    match Disk::local().stat_blocking(&Location::local(path)) {
+        Ok(stat) if stat.is_folder() => Ok(path.to_path_buf()),
         Ok(_) => Err(BrowseDirectoryError::InvalidInput(
             "Path is not a directory".to_string(),
         )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
-            BrowseDirectoryError::InvalidInput("Directory does not exist".to_string()),
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(
+        Err(error) if error.cause() == Cause::NotFound => Err(BrowseDirectoryError::InvalidInput(
+            "Directory does not exist".to_string(),
+        )),
+        Err(error) if error.cause() == Cause::Permission => Err(
             BrowseDirectoryError::InvalidInput("Directory is not readable".to_string()),
         ),
         Err(error) => Err(BrowseDirectoryError::Internal(format!(
@@ -202,9 +204,10 @@ fn requested_directory(path: &Path) -> Result<PathBuf, BrowseDirectoryError> {
 }
 
 fn existing_directory(path: &Path) -> Result<PathBuf, String> {
-    let metadata = std::fs::metadata(path)
+    let stat = Disk::local()
+        .stat_blocking(&Location::local(path))
         .map_err(|error| format!("failed to read directory metadata: {error}"))?;
-    if !metadata.is_dir() {
+    if !stat.is_folder() {
         return Err("path is not a directory".to_string());
     }
     Ok(path.to_path_buf())
@@ -225,29 +228,30 @@ fn directory_listing_for_path(
 
     let mut entries = Vec::new();
     let mut files = Vec::new();
-    let children = std::fs::read_dir(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::PermissionDenied {
-            "Directory is not readable".to_string()
-        } else {
-            format!("failed to read directory: {error}")
-        }
-    })?;
+    let disk = Disk::local();
+    let children = disk
+        .list_blocking(&Location::local(&path))
+        .map_err(|error| {
+            if error.cause() == Cause::Permission {
+                "Directory is not readable".to_string()
+            } else {
+                format!("failed to read directory: {error}")
+            }
+        })?;
     for entry in children.filter_map(|entry| entry.ok()) {
-        let entry_path = entry.path();
+        let entry_path = path.join(&entry.name);
         // Judged through the link, so a link to a directory is a directory and
         // a link to a file is a file.
-        let Ok(metadata) = std::fs::metadata(&entry_path) else {
+        let Ok(stat) = disk.stat_blocking(&entry.at) else {
             continue;
         };
-        let listed = if metadata.is_dir() {
-            &mut entries
-        } else if include_files && metadata.is_file() {
-            &mut files
-        } else {
-            continue;
+        let listed = match stat.kind {
+            EntryKind::Folder => &mut entries,
+            EntryKind::File if include_files => &mut files,
+            EntryKind::File | EntryKind::Link | EntryKind::Other => continue,
         };
         listed.push(DirectoryBrowseEntry {
-            name: entry.file_name().to_string_lossy().into_owned(),
+            name: entry.name.to_string_lossy().into_owned(),
             path: entry_path.to_string_lossy().into_owned(),
         });
     }

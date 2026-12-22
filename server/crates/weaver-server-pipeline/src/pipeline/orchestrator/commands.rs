@@ -5,6 +5,7 @@ use super::*;
 use crate::post_processing::effects::PostProcessingEffectsInternalQueries;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 impl Pipeline {
     pub(crate) fn activate_nntp(
@@ -173,15 +174,17 @@ impl Pipeline {
         crate::post_processing::events::wait_for_job_events_stopped(db, job_id.0).await?;
         // Whether every folder is gone.
         let mut removed = true;
-        if let Err(error) = tokio::fs::remove_dir_all(working_dir).await
-            && error.kind() != std::io::ErrorKind::NotFound
+        if let Err(error) = Disk::local()
+            .remove_dir_all(Location::local(working_dir))
+            .await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
             tracing::warn!(dir = %working_dir.display(), %error, "failed to clean up cancelled job directory");
         }
         if let Some(staging) = staging_dir
-            && let Err(error) = tokio::fs::remove_dir_all(staging).await
-            && error.kind() != std::io::ErrorKind::NotFound
+            && let Err(error) = Disk::local().remove_dir_all(Location::local(staging)).await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
             tracing::warn!(dir = %staging.display(), %error, "failed to clean up cancelled job staging directory");
@@ -762,8 +765,10 @@ impl Pipeline {
                 .is_ok_and(|effects| effects.is_ok_and(|effects| effects.final_directory.is_none()))
         };
         if let Some(destination) = cleanup.destination.filter(|_| own)
-            && let Err(error) = tokio::fs::remove_dir_all(&destination).await
-            && error.kind() != std::io::ErrorKind::NotFound
+            && let Err(error) = Disk::local()
+                .remove_dir_all(Location::local(&destination))
+                .await
+            && error.cause() != Cause::NotFound
         {
             removed = false;
             tracing::warn!(dir = %destination.display(), %error, "failed to clean up the part-filled destination of a cancelled job");

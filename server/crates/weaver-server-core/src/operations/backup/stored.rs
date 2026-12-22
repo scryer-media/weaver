@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::store::{Cause, Disk, EntryKind, Location};
 
 pub const BACKUP_EXECUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 pub(super) const STORAGE_KEY: &str = "backup.custom_path";
@@ -103,8 +104,8 @@ pub(super) fn write_metadata(dir: &Path, info: &BackupInfo) -> Result<(), Backup
     temp.persist(dir.join(format!("{}.metadata.json", info.filename)))
         .map_err(io_err)?;
     #[cfg(unix)]
-    std::fs::File::open(dir)
-        .and_then(|file| file.sync_all())
+    Disk::local()
+        .sync_blocking(&Location::local(dir))
         .map_err(io_err)?;
     Ok(())
 }
@@ -115,8 +116,10 @@ pub(super) fn validate_storage_dir(path: &Path) -> Result<(), BackupServiceError
             "backup path must be absolute".into(),
         ));
     }
-    std::fs::create_dir_all(path).map_err(io_err)?;
-    if !path.is_dir() {
+    let disk = Disk::local();
+    let at = Location::local(path);
+    disk.create_dir_all_blocking(&at).map_err(io_err)?;
+    if !disk.stat_blocking(&at).is_ok_and(|stat| stat.is_folder()) {
         return Err(BackupServiceError::Validation(
             "backup path must be a directory".into(),
         ));
@@ -136,27 +139,27 @@ pub(super) fn cleanup_stale_files(
     dir: &Path,
     now: std::time::SystemTime,
 ) -> Result<(), BackupServiceError> {
-    if !dir.exists() {
+    let disk = Disk::local();
+    let folder = Location::local(dir);
+    if !disk.exists_blocking(&folder).unwrap_or(false) {
         return Ok(());
     }
-    for entry in std::fs::read_dir(dir).map_err(io_err)? {
+    for entry in disk.list_blocking(&folder).map_err(io_err)? {
         let entry = entry.map_err(io_err)?;
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(".weaver-backup-")
-            || !entry.file_type().map_err(io_err)?.is_file()
+        if !entry.name.to_string_lossy().starts_with(".weaver-backup-")
+            || entry.kind_blocking().map_err(io_err)? != EntryKind::File
         {
             continue;
         }
-        let modified = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .map_err(io_err)?;
+        let modified = disk
+            .stat_entry_blocking(&entry.at)
+            .map_err(io_err)?
+            .modified
+            .ok_or_else(|| io_err(std::io::Error::from(std::io::ErrorKind::Unsupported)))?;
         if now
             .duration_since(modified)
             .is_ok_and(|age| age > BACKUP_EXECUTION_TIMEOUT)
-            && let Err(error) = std::fs::remove_file(entry.path())
+            && let Err(error) = disk.remove_file_blocking(&entry.at)
         {
             tracing::warn!(%error, "could not remove abandoned backup temporary file");
         }
@@ -168,12 +171,14 @@ pub(super) fn list_backups(
     dir: &Path,
     now: DateTime<Utc>,
 ) -> Result<Vec<BackupInfo>, BackupServiceError> {
-    if !dir.exists() {
+    let disk = Disk::local();
+    let folder = Location::local(dir);
+    if !disk.exists_blocking(&folder).unwrap_or(false) {
         return Ok(Vec::new());
     }
     let mut backups = Vec::new();
     let mut unreadable = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(io_err)? {
+    for entry in disk.list_blocking(&folder).map_err(io_err)? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -181,20 +186,24 @@ pub(super) fn list_backups(
                 continue;
             }
         };
-        let name = entry.file_name();
-        let Some(filename) = name
+        let Some(filename) = entry
+            .name
             .to_str()
             .and_then(|name| name.strip_suffix(".metadata.json"))
         else {
             continue;
         };
-        if !valid_filename(filename) || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        if !valid_filename(filename)
+            || !entry
+                .kind_blocking()
+                .is_ok_and(|kind| kind == EntryKind::File)
+        {
             continue;
         }
-        let bytes = match std::fs::read(entry.path()) {
+        let bytes = match disk.read_blocking(&entry.at) {
             Ok(bytes) => bytes,
             Err(error) => {
-                unreadable.push((entry.path(), error));
+                unreadable.push((dir.join(&entry.name), error.into()));
                 continue;
             }
         };
@@ -205,7 +214,11 @@ pub(super) fn list_backups(
             continue;
         }
         let error = match info.status {
-            BackupArtifactStatus::Ready if !dir.join(filename).is_file() => {
+            BackupArtifactStatus::Ready
+                if !disk
+                    .stat_blocking(&folder.join(filename))
+                    .is_ok_and(|stat| stat.is_plain_file()) =>
+            {
                 Some("backup bundle is missing")
             }
             BackupArtifactStatus::Creating
@@ -271,13 +284,15 @@ pub(super) fn delete_artifact(dir: &Path, info: &BackupInfo) -> Result<(), Backu
             "invalid backup filename".into(),
         ));
     }
-    let path = dir.join(&info.filename);
-    match std::fs::remove_file(path) {
+    let disk = Disk::local();
+    let folder = Location::local(dir);
+    match disk.remove_file_blocking(&folder.join(&info.filename)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => return Err(io_err(error)),
     }
-    std::fs::remove_file(dir.join(format!("{}.metadata.json", info.filename))).map_err(io_err)
+    disk.remove_file_blocking(&folder.join(format!("{}.metadata.json", info.filename)))
+        .map_err(io_err)
 }
 
 pub(super) fn complete_backup(
@@ -286,8 +301,9 @@ pub(super) fn complete_backup(
     result: Result<super::manifest::BackupManifest, BackupServiceError>,
 ) -> Result<BackupInfo, BackupServiceError> {
     let result = result.and_then(|manifest| {
-        std::fs::metadata(dir.join(&info.filename))
-            .map(|metadata| (manifest, metadata.len()))
+        Disk::local()
+            .stat_blocking(&Location::local(dir.join(&info.filename)))
+            .map(|stat| (manifest, stat.len))
             .map_err(io_err)
     });
     match &result {
@@ -465,10 +481,10 @@ impl BackupService {
         .find(|info| info.filename == filename && info.status == BackupArtifactStatus::Ready)
         .ok_or_else(|| BackupServiceError::Validation("ready backup not found".into()))?;
         let path = dir.join(&info.filename);
-        if std::fs::symlink_metadata(&path)
+        if Disk::local()
+            .stat_entry_blocking(&Location::local(&path))
             .map_err(io_err)?
-            .file_type()
-            .is_symlink()
+            .is_link()
         {
             return Err(BackupServiceError::Validation(
                 "backup bundle must be a regular file".into(),

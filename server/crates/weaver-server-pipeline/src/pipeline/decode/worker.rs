@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 use super::*;
 use tempfile::Builder;
+use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 // Where a uuencode part can go right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1250,8 +1250,8 @@ impl Pipeline {
                 decoded_bytes,
             } => {
                 self.release_uu_spooled(decoded_bytes, 1);
-                if let Err(error) = std::fs::remove_file(&path)
-                    && error.kind() != io::ErrorKind::NotFound
+                if let Err(error) = Disk::local().remove_file_blocking(&Location::local(&path))
+                    && error.cause() != Cause::NotFound
                 {
                     warn!(path = %path.display(), %error, "could not remove a held part's spool file");
                 }
@@ -1725,8 +1725,10 @@ impl Pipeline {
                 // allocation and validates the entire spool contents.
                 self.release_uu_spooled(decoded_bytes, 1);
                 let read_result = tokio::task::spawn_blocking(move || {
+                    let disk = Disk::local();
+                    let at = Location::local(&path);
                     let read_result = (|| -> io::Result<DecodedChunk> {
-                        let mut file = File::open(&path)?;
+                        let file = disk.open_blocking(&at, OpenMode::Read)?;
                         let mut bytes = Vec::new();
                         bytes.try_reserve_exact(decoded_bytes).map_err(|error| {
                             io::Error::other(format!(
@@ -1734,9 +1736,9 @@ impl Pipeline {
                             ))
                         })?;
                         bytes.resize(decoded_bytes, 0);
-                        file.read_exact(&mut bytes)?;
+                        file.read_exact_at(0, &mut bytes)?;
                         let mut extra = [0u8; 1];
-                        if file.read(&mut extra)? != 0 {
+                        if file.read_at(decoded_bytes as u64, &mut extra)? != 0 {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
                                 "UU spool file contains more bytes than recorded",
@@ -1746,10 +1748,10 @@ impl Pipeline {
                     })();
                     // Always remove the spool file, including after a
                     // truncated, oversized, or missing-file read failure.
-                    let remove_result = std::fs::remove_file(&path);
+                    let remove_result = disk.remove_file_blocking(&at);
                     match (read_result, remove_result) {
                         (Err(error), _) => Err(error),
-                        (Ok(_), Err(error)) => Err(error),
+                        (Ok(_), Err(error)) => Err(error.into()),
                         (Ok(data), Ok(())) => Ok(data),
                     }
                 })

@@ -6,8 +6,9 @@
 
 use super::*;
 use crate::MessageId;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::Weak;
+use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 pub struct SharedArticle {
     pub(in crate::pipeline) data: DecodedChunk,
@@ -66,7 +67,7 @@ impl CacheRoot {
 
 impl Drop for CacheRoot {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+        let _ = Disk::local().remove_dir_all_blocking(&Location::local(&self.path));
     }
 }
 
@@ -160,9 +161,10 @@ impl CachedBody {
                 .try_reserve_exact(self.bytes)
                 .map_err(|error| format!("article cache allocation failed: {error}"))?;
             bytes.resize(self.bytes, 0);
-            let mut file = std::fs::File::open(self.path())
+            let file = Disk::local()
+                .open_blocking(&Location::local(self.path()), OpenMode::Read)
                 .map_err(|error| format!("article cache open failed: {error}"))?;
-            file.read_exact(&mut bytes)
+            file.read_exact_at(0, &mut bytes)
                 .map_err(|error| format!("article cache read failed: {error}"))?;
             if blake3_scryer_media::hash(&bytes) != self.hash {
                 return Err("article cache contents changed".to_string());
@@ -184,7 +186,7 @@ impl CachedBody {
 
 impl Drop for CachedBody {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.path());
+        let _ = Disk::local().remove_file_blocking(&Location::local(self.path()));
     }
 }
 
@@ -294,13 +296,14 @@ impl RepeatedArticles {
         // Beside the job's own files, not among them: the cache is this
         // process's, and no checkpoint names it.
         let scratch_root = root.join(weaver_graph::names::CACHE_DIR);
-        match std::fs::create_dir(&scratch_root) {
+        let scratch_at = Location::local(&scratch_root);
+        match Disk::local().create_dir_blocking(&scratch_at) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !std::fs::symlink_metadata(&scratch_root)
+            Err(error) if error.cause() == Cause::Exists => {
+                if !Disk::local()
+                    .stat_entry_blocking(&scratch_at)
                     .map_err(|error| error.to_string())?
-                    .file_type()
-                    .is_dir()
+                    .is_folder()
                 {
                     return Err("article cache scratch path is not a directory".to_string());
                 }

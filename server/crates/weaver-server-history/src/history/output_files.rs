@@ -12,6 +12,8 @@ use std::collections::BinaryHeap;
 use std::io;
 use std::path::Path;
 
+use weaver_server_disk::store::{Disk, Location};
+
 /// How many files a history entry keeps the record of when it is archived.
 /// The totals always cover the whole folder.
 pub const ARCHIVED_HISTORY_FILES_KEPT: usize = 5_000;
@@ -157,18 +159,19 @@ pub(crate) fn is_scratch_dir(name: &str) -> bool {
 }
 
 fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+    let listing = Disk::local().list_blocking(&Location::local(dir))?;
+    for entry in listing.flatten() {
+        let Ok(meta) = Disk::local().stat_entry_blocking(&entry.at) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if meta.is_link() {
             continue;
         }
+        let path = dir.join(&entry.name);
         let name = path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
-        if meta.is_dir() {
+        if meta.is_folder() {
             if dir == root && is_scratch_dir(&name) {
                 continue;
             }
@@ -184,7 +187,7 @@ fn walk(root: &Path, dir: &Path, selection: &mut Selection) -> io::Result<()> {
             rel_path: rel.to_string_lossy().into_owned(),
             raw: rel.as_os_str().as_encoded_bytes().to_vec(),
         };
-        selection.offer(key, name, meta.len());
+        selection.offer(key, name, meta.len);
     }
     Ok(())
 }

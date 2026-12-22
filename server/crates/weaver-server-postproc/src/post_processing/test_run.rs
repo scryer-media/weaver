@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
+use weaver_server_disk::store::{Disk, Location};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
 use super::directives::{Directive, ScriptOutputEvent};
@@ -348,7 +349,9 @@ fn prepare<D: PostprocDatabase>(
     let time_limit = instance.time_limit(&settings);
     let timeout_seconds = time_limit.as_secs();
 
-    std::fs::create_dir_all(&directories.data).map_err(setup)?;
+    Disk::local()
+        .create_dir_all_blocking(&Location::local(&directories.data))
+        .map_err(setup)?;
     let scratch = tempfile::Builder::new()
         .prefix("script-test-")
         .tempdir_in(&directories.data)
@@ -554,8 +557,12 @@ fn simulated_job(
     directories: &Directories,
 ) -> std::io::Result<JobExecutionContext> {
     let directory = scratch.join(TEST_JOB_NAME);
-    std::fs::create_dir(&directory)?;
-    std::fs::write(directory.join(TEST_FILE_NAME), TEST_FILE)?;
+    let disk = Disk::local();
+    disk.create_dir_blocking(&Location::local(&directory))?;
+    disk.write_blocking(
+        &Location::local(directory.join(TEST_FILE_NAME)),
+        TEST_FILE.as_ref(),
+    )?;
     let bytes = TEST_FILE.len() as u64;
     Ok(JobExecutionContext {
         job_id: TEST_JOB_ID,
@@ -661,7 +668,7 @@ fn jobless<const N: usize>(
 
 fn simulated_scan(job: &JobExecutionContext, scratch: &Path) -> std::io::Result<EventContext> {
     let input = scratch.join("input.nzb");
-    std::fs::write(&input, TEST_NZB)?;
+    Disk::local().write_blocking(&Location::local(&input), TEST_NZB.as_ref())?;
     Ok(jobless(
         job,
         scratch,
@@ -684,7 +691,7 @@ fn simulated_scan(job: &JobExecutionContext, scratch: &Path) -> std::io::Result<
 
 fn simulated_feed(job: &JobExecutionContext, scratch: &Path) -> std::io::Result<EventContext> {
     let input = scratch.join("feed.xml");
-    std::fs::write(&input, TEST_FEED)?;
+    Disk::local().write_blocking(&Location::local(&input), TEST_FEED.as_ref())?;
     Ok(jobless(
         job,
         scratch,

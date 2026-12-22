@@ -3,7 +3,6 @@
 
 use crate::history::delete_queue::HistoryDeleteQueueQueries;
 use std::collections::HashSet;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -14,6 +13,7 @@ use crate::persistence::sql_runtime::SqlEngine;
 use crate::runtime::StartupDiskGate;
 use crate::settings::SharedConfig;
 use weaver_server_db::persistence::maintenance::DbMaintenanceOptions;
+use weaver_server_disk::store::{Cause, Disk, EntryKind, Location, Stat};
 
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const STALE_STAGING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -257,23 +257,24 @@ fn cleanup_stale_staging_root(
     now: SystemTime,
 ) -> io::Result<StagingCleanupReport> {
     let mut report = StagingCleanupReport::default();
-    let entries = match fs::read_dir(staging_root) {
+    let disk = Disk::local();
+    let entries = match disk.list_blocking(&Location::local(staging_root)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(report),
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::NotFound => return Ok(report),
+        Err(error) => return Err(error.into()),
     };
 
     for entry in entries {
         let entry = entry?;
-        let path = entry.path();
-        let metadata = match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => metadata,
+        let path = staging_root.join(&entry.name);
+        let stat = match disk.stat_entry_blocking(&entry.at) {
+            Ok(stat) if stat.is_folder() => stat,
             Ok(_) => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            Err(error) if error.cause() == Cause::NotFound => continue,
+            Err(error) => return Err(error.into()),
         };
         let Some(job_id) = entry
-            .file_name()
+            .name
             .to_str()
             .and_then(|name| name.parse::<u64>().ok())
         else {
@@ -282,7 +283,7 @@ fn cleanup_stale_staging_root(
         if recorded_job_ids.contains(&job_id) {
             continue;
         }
-        let age = match metadata.modified().and_then(|modified| {
+        let age = match modified(&stat).and_then(|modified| {
             now.duration_since(modified)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
         }) {
@@ -300,7 +301,7 @@ fn cleanup_stale_staging_root(
             continue;
         }
 
-        let scan = match scan_staging_tree(&path, &metadata) {
+        let scan = match scan_staging_tree(&entry.at, &stat) {
             Ok(scan) => scan,
             Err(error) => {
                 tracing::warn!(
@@ -327,7 +328,7 @@ fn cleanup_stale_staging_root(
         }
 
         let removed_bytes = scan.bytes;
-        fs::remove_dir_all(&path)?;
+        disk.remove_dir_all_blocking(&entry.at)?;
         report.removed_count += 1;
         report.removed_bytes = report.removed_bytes.saturating_add(removed_bytes);
     }
@@ -341,24 +342,31 @@ struct StagingTreeScan {
     newest_modified: SystemTime,
 }
 
-fn scan_staging_tree(path: &Path, root_metadata: &fs::Metadata) -> io::Result<StagingTreeScan> {
+// When it last changed, or that the filesystem does not say.
+fn modified(stat: &Stat) -> io::Result<SystemTime> {
+    stat.modified
+        .ok_or_else(|| io::ErrorKind::Unsupported.into())
+}
+
+fn scan_staging_tree(root: &Location, root_stat: &Stat) -> io::Result<StagingTreeScan> {
+    let disk = Disk::local();
     let mut scan = StagingTreeScan {
         bytes: 0,
-        newest_modified: root_metadata.modified()?,
+        newest_modified: modified(root_stat)?,
     };
-    let mut stack = vec![path.to_path_buf()];
+    let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir)? {
+        for entry in disk.list_blocking(&dir)? {
             let entry = entry?;
-            let metadata = entry.metadata()?;
-            let modified = metadata.modified()?;
+            let stat = disk.stat_entry_blocking(&entry.at)?;
+            let modified = modified(&stat)?;
             if modified > scan.newest_modified {
                 scan.newest_modified = modified;
             }
-            if metadata.is_dir() {
-                stack.push(entry.path());
-            } else if metadata.is_file() {
-                scan.bytes = scan.bytes.saturating_add(metadata.len());
+            match stat.kind {
+                EntryKind::Folder => stack.push(entry.at),
+                EntryKind::File => scan.bytes = scan.bytes.saturating_add(stat.len),
+                EntryKind::Link | EntryKind::Other => {}
             }
         }
     }
