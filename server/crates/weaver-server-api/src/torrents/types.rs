@@ -580,6 +580,10 @@ pub enum TorrentStateReasonGql {
     FetchDiscovery,
     /// Fetching its metadata, with no peers named that may serve it.
     FetchWaiting,
+    /// Stopped, as its files are another torrent's too, which it never
+    /// writes: one no longer matches it, or a piece would have to be
+    /// written. `stateDetail` says which.
+    LinkedFiles,
 }
 
 impl From<Stated> for TorrentStateReasonGql {
@@ -596,6 +600,7 @@ impl From<Stated> for TorrentStateReasonGql {
             Stated::Fetching(FetchPhase::Trackers) => Self::FetchTrackers,
             Stated::Fetching(FetchPhase::Discovery) => Self::FetchDiscovery,
             Stated::Fetching(FetchPhase::Waiting) => Self::FetchWaiting,
+            Stated::Linked(_) => Self::LinkedFiles,
         }
     }
 }
@@ -1973,6 +1978,7 @@ mod tests {
                 "FETCH_TRACKERS",
                 "FETCH_DISCOVERY",
                 "FETCH_WAITING",
+                "LINKED_FILES",
             ]
         );
     }

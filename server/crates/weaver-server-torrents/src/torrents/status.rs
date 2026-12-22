@@ -35,10 +35,13 @@ pub enum Stated {
     Held(HoldOrigin),
     /// Fetching its metadata, asking for peers where this phase asks.
     Fetching(FetchPhase),
+    /// Stopped for files that are another torrent's too, which it may not
+    /// write. The one reason that has words beside it: what became of them.
+    Linked(LinkedFault),
 }
 
 impl Stated {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::DiskSpace,
         Self::DiskTooSmall,
         Self::DiskFull,
@@ -50,6 +53,7 @@ impl Stated {
         Self::Fetching(FetchPhase::Trackers),
         Self::Fetching(FetchPhase::Discovery),
         Self::Fetching(FetchPhase::Waiting),
+        Self::Linked(LinkedFault::Write),
     ];
 
     /// Its key in the support bundle, and the wait reason its torrent's job
@@ -65,6 +69,7 @@ impl Stated {
             Self::Fetching(FetchPhase::Trackers) => "fetch_trackers",
             Self::Fetching(FetchPhase::Discovery) => "fetch_discovery",
             Self::Fetching(FetchPhase::Waiting) => "fetch_waiting",
+            Self::Linked(_) => "linked_files",
         }
     }
 }
@@ -217,7 +222,7 @@ pub enum Why {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WhyParts {
     /// Free words (an error, an unpacking refusal), or the route's
-    /// diagnostic; never a stated reason's.
+    /// diagnostic, or a linked file's fault; no other stated reason's.
     pub detail: Option<String>,
     pub stated: Option<Stated>,
     pub route_reason: Option<TorrentRouteReason>,
@@ -231,6 +236,15 @@ impl Why {
                 ..WhyParts::default()
             },
             Some(Self::Stated(stated)) => WhyParts {
+                detail: match stated {
+                    Stated::Linked(fault) => Some(fault.to_string()),
+                    Stated::DiskSpace
+                    | Stated::DiskTooSmall
+                    | Stated::DiskFull
+                    | Stated::GoalMet
+                    | Stated::Held(_)
+                    | Stated::Fetching(_) => None,
+                },
                 stated: Some(stated),
                 ..WhyParts::default()
             },
@@ -426,7 +440,7 @@ pub fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
         Engine::Paused { .. } => (TorrentState::Paused, None),
         Engine::NeedsCertificate => (TorrentState::NeedsCertificate, None),
         Engine::Error(error) => (TorrentState::Stopped, Some(error.as_str().into())),
-        Engine::Linked(fault) => (TorrentState::Stopped, Some(fault.to_string().into())),
+        Engine::Linked(fault) => (TorrentState::Stopped, Some(Stated::Linked(*fault).into())),
     }
 }
 
@@ -585,7 +599,7 @@ mod tests {
 
     // Each reason the service states has a key of its own, one a usenet
     // job waiting for the same gives, and reaches the view typed, with no
-    // words beside it.
+    // words beside it but what is wrong with the linked files.
     #[test]
     fn a_stated_reason_keeps_its_key_and_reaches_the_view_without_words() {
         assert_eq!(
@@ -602,6 +616,7 @@ mod tests {
                 "fetch_trackers",
                 "fetch_discovery",
                 "fetch_waiting",
+                "linked_files",
             ]
         );
         assert_eq!(
@@ -627,7 +642,10 @@ mod tests {
             assert_eq!(
                 Why::split(Some(stated.into())),
                 WhyParts {
-                    detail: None,
+                    detail: match stated {
+                        Stated::Linked(fault) => Some(fault.to_string()),
+                        _ => None,
+                    },
                     stated: Some(stated),
                     route_reason: None,
                 }

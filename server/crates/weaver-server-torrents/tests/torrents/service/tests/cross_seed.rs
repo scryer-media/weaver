@@ -15,6 +15,7 @@ use weaver_server_torrent_store::torrents::model::{
     CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
 };
 use weaver_server_torrents::torrents::service::cross_seed::{CrossSeedRefusal, CrossSeeded};
+use weaver_server_torrents::torrents::status::Stated;
 use weaver_server_torrents::torrents::store::LinkedFault;
 
 use super::*;
@@ -558,7 +559,9 @@ async fn a_linked_file_that_changed_stops_its_cross_seed_and_is_not_written() {
         .unwrap();
     assert!(!matches!(checked, Some(Ok(true))), "{checked:?}");
     let stopped = |view: &TorrentView| {
-        view.state == TorrentState::Stopped && view.detail.as_deref() == Some(&*changed)
+        view.state == TorrentState::Stopped
+            && view.stated == Some(Stated::Linked(LinkedFault::Changed { piece: 0 }))
+            && view.detail.as_deref() == Some(&*changed)
     };
     view_once(service, job_id, stopped).await;
     let source_file = held.dir.join("sub/b.bin");
