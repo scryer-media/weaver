@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+use weaver_torrent::core::Id32;
+
 use crate::torrent::{Torrent, TorrentFile};
 
 // What makes two files a pair.
@@ -21,7 +23,7 @@ pub enum Mode {
 // How a pair was chosen among several searchee files of its length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tie {
-    // Only one of them had the candidate's path or name.
+    // Only one of them had the candidate's name.
     ByName,
     // Nothing told them apart.
     Arbitrary,
@@ -32,8 +34,8 @@ pub enum Tie {
 pub struct Pair {
     pub candidate: u32,
     pub searchee: u32,
-    // None when the searchee had one file of the length, or, in a strict
-    // match, the path named it.
+    // None when nothing was chosen: the searchee had one file of the length,
+    // or the path or the v2 root named it.
     pub tie: Option<Tie>,
 }
 
@@ -144,13 +146,14 @@ impl Alike {
     }
 }
 
-// Files of one path are paired first, over the whole candidate, then those
-// of one name, then what is left: so no file is given away while one that
-// names it still waits.
+// Files of one v2 root are paired first, over the whole candidate, then
+// those of one path, then of one name, then what is left: so no file is given
+// away while one that names it still waits.
 fn flexible(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusal> {
     let paths = by_path(searchee);
     let mut lengths: HashMap<u64, Alike> = HashMap::new();
     let mut names: HashMap<(u64, &str), Alike> = HashMap::new();
+    let mut roots: HashMap<(u64, Id32), Alike> = HashMap::new();
     for (index, file) in searchee.content() {
         lengths.entry(file.length).or_default().files.push(index);
         names
@@ -158,16 +161,32 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusa
             .or_default()
             .files
             .push(index);
+        if let Some(root) = file.root {
+            roots
+                .entry((file.length, root))
+                .or_default()
+                .files
+                .push(index);
+        }
     }
     let mut taken = vec![false; searchee.files.len()];
-    let mut partners: Vec<Option<(u32, Tie)>> = vec![None; candidate.files.len()];
+    let mut partners: Vec<Option<(u32, Option<Tie>)>> = vec![None; candidate.files.len()];
     for (index, file) in candidate.content() {
-        if let Some((there, _)) = paths
-            .get(file.path.as_str())
-            .filter(|(_, there)| there.length == file.length)
+        if let Some(root) = file.root
+            && let Some(alike) = roots.get_mut(&(file.length, root))
+            && let Some(there) = alike.take(&mut taken)
         {
-            taken[*there as usize] = true;
-            partners[index as usize] = Some((*there, Tie::ByName));
+            partners[index as usize] = Some((there, None));
+        }
+    }
+    for (index, file) in candidate.content() {
+        if partners[index as usize].is_none()
+            && let Some((there, _)) = paths
+                .get(file.path.as_str())
+                .filter(|(_, there)| there.length == file.length)
+            && !std::mem::replace(&mut taken[*there as usize], true)
+        {
+            partners[index as usize] = Some((*there, None));
         }
     }
     for (index, file) in candidate.content() {
@@ -181,7 +200,7 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusa
             } else {
                 Tie::Arbitrary
             };
-            partners[index as usize] = Some((there, tie));
+            partners[index as usize] = Some((there, Some(tie)));
         }
     }
     candidate
@@ -196,14 +215,14 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusa
                     alike
                         .take(&mut taken)
                         .ok_or(Refusal::NoPartner { file: index })?,
-                    Tie::Arbitrary,
+                    Some(Tie::Arbitrary),
                 ),
             };
             Ok(Pair {
                 candidate: index,
                 searchee: there,
                 // Empty files are all the same one.
-                tie: (alike.files.len() > 1 && file.length > 0).then_some(tie),
+                tie: tie.filter(|_| alike.files.len() > 1 && file.length > 0),
             })
         })
         .collect()

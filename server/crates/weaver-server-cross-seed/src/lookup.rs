@@ -22,29 +22,31 @@ pub const MAX_EXAMINED: usize = 256;
 // The files asked of the index at once.
 const PAGE: usize = 50;
 
+// A file of a stored torrent: where a page of the index ends, and the next
+// begins.
+pub type Cursor<Id> = (Id, u32);
+
+// A page of the index, or why it could not be read.
+pub type Page<S> = Result<Vec<Cursor<<S as Searchees>::Id>>, <S as Searchees>::Error>;
+
 // The torrents held, as an index of their files and their metainfo. Every
 // call may wait on a disk.
-pub trait Searchees {
+pub trait Searchees: Sized {
     type Id: Copy + Eq + Hash;
     type Error;
 
     // The files of `length` bytes past `after`, in order of torrent and
     // file: at most `limit`, and none only when none is left.
-    fn of_length(
-        &self,
-        length: u64,
-        after: Option<(Self::Id, u32)>,
-        limit: usize,
-    ) -> Result<Vec<(Self::Id, u32)>, Self::Error>;
+    fn of_length(&self, length: u64, after: Option<Cursor<Self::Id>>, limit: usize) -> Page<Self>;
 
     // The same, of v2 root `root` and `length` bytes.
     fn of_root(
         &self,
         root: Id32,
         length: u64,
-        after: Option<(Self::Id, u32)>,
+        after: Option<Cursor<Self::Id>>,
         limit: usize,
-    ) -> Result<Vec<(Self::Id, u32)>, Self::Error>;
+    ) -> Page<Self>;
 
     // What a torrent's stored metainfo says; none when it has none that
     // reads, or is gone.
@@ -91,7 +93,7 @@ pub fn find<S: Searchees>(
         return Ok(found);
     };
     let mut seen = HashSet::new();
-    let mut look = |page: &dyn Fn(Option<(S::Id, u32)>) -> Result<Vec<(S::Id, u32)>, S::Error>| {
+    let mut look = |page: &dyn Fn(Option<Cursor<S::Id>>) -> Page<S>| {
         let mut after = None;
         loop {
             let files = page(after)?;

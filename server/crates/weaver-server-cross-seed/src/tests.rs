@@ -248,7 +248,8 @@ fn lengths_match_exactly_or_not_at_all() {
 }
 
 // Files are given out by path, then by name, then as they come, and a file
-// one names is never given to another before it.
+// one names is never given to another before it. A path names one file alone,
+// so nothing was chosen there.
 #[test]
 fn a_length_tie_is_settled_by_name_first() {
     let searchee = torrent(
@@ -277,7 +278,7 @@ fn a_length_tie_is_settled_by_name_first() {
         named(&candidate, &searchee, &by_length(&candidate, &searchee)),
         [
             ("0.bin", "c.bin", Some(Tie::Arbitrary)),
-            ("b.bin", "b.bin", Some(Tie::ByName)),
+            ("b.bin", "b.bin", None),
             ("sub/a.bin", "a.bin", Some(Tie::ByName)),
             ("sub/other", "only", None),
         ]
@@ -293,6 +294,60 @@ fn a_length_tie_is_settled_by_name_first() {
         decide(&two, &searchee, Mode::Flexible),
         Decision::Refused(NoMatch::NoPartner { file: 1 })
     );
+}
+
+// A v2 root names the bytes themselves, so it pairs files before a path does,
+// and leaves no tie.
+#[test]
+fn files_of_one_root_are_paired_before_those_of_one_path() {
+    let (first, second) = (bytes(1, 40_000), bytes(2, 40_000));
+    let here = content(&[("a.bin", first.clone()), ("b.bin", second.clone())]);
+    let searchee = torrent("here", &here, TorrentFormat::Hybrid, PIECE);
+    let candidate = torrent(
+        "there",
+        &content(&[("a.bin", second), ("c.bin", first)]),
+        TorrentFormat::V2,
+        2 * PIECE,
+    );
+    let pairing = by_length(&candidate, &searchee);
+    assert_eq!(
+        named(&candidate, &searchee, &pairing),
+        [("a.bin", "b.bin", None), ("c.bin", "a.bin", None)]
+    );
+    assert_eq!(
+        prove(
+            &candidate,
+            &searchee,
+            &pairing,
+            DONE,
+            &Disk::of(&searchee, &here)
+        ),
+        Ok(Proof::ByRoot)
+    );
+}
+
+// Volumes of one length under their own paths are chosen between by nothing,
+// so they are sampled and not read whole.
+#[test]
+fn volumes_of_one_length_and_the_same_paths_are_sampled() {
+    let here: Content = (0..4)
+        .map(|n| (format!("x.r{n:02}"), bytes(n, 40 * PIECE)))
+        .collect();
+    let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
+    let candidate = torrent("there", &here, TorrentFormat::V1, 2 * PIECE);
+    let pairing = exactly(&candidate, &searchee);
+    assert!(pairing.pairs().iter().all(|pair| pair.tie.is_none()));
+    let whole = 4 * 20;
+    let Ok(Proof::ByReading { pieces }) = prove(
+        &candidate,
+        &searchee,
+        &pairing,
+        DONE,
+        &Disk::of(&searchee, &here),
+    ) else {
+        panic!("the files are the same");
+    };
+    assert!(pieces < whole, "{pieces}");
 }
 
 // A name two files share under two folders settles nothing between them.
@@ -554,11 +609,11 @@ fn a_tied_file_no_whole_piece_reaches_is_unproven() {
     let searchee = torrent("here", &here, TorrentFormat::V1, 2 * PIECE);
     let candidate = torrent(
         "there",
-        &content(&[("a.bin", bytes(1, 4 * PIECE)), ("y.srt", bytes(9, 90))]),
+        &content(&[("a.bin", bytes(1, 4 * PIECE)), ("sub/y.srt", bytes(9, 90))]),
         TorrentFormat::V1,
         PIECE,
     );
-    let pairing = exactly(&candidate, &searchee);
+    let pairing = by_length(&candidate, &searchee);
     assert_eq!(pairing.pairs()[1].tie, Some(Tie::ByName));
     assert_eq!(
         prove(
