@@ -1,34 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useState,
-  type ReactNode,
-} from "react";
-import { useClient } from "urql";
-import {
-  FIND_SMB_SERVERS_MUTATION,
-  SMB_HOST_SHARES_MUTATION,
-  SMB_SERVER_SEARCH_QUERY,
-} from "@/graphql/shares";
+import { useEffect, useEffectEvent, type ReactNode } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
-import { usePageVisible } from "@/lib/page-visible";
-import { refusalMessage } from "@/lib/refusal";
 import {
   outcomeKey,
-  type SmbHostShares,
   type SmbHostSharesInput,
   type SmbServerFound,
-  type SmbServerSearch,
 } from "@/lib/smb-shares";
 import { SecondaryButton } from "../../../components/controls";
 import { Dialog } from "../../../components/Dialog";
 import { Cell, GridHeader, GridRow } from "../../../components/rows";
 import { settingsIds, testIds } from "../../../testids";
+import { useHostShares, useServerSearch } from "./share-operations";
 
 function Line({ failed, children }: { failed?: boolean; children: ReactNode }) {
   return (
@@ -52,58 +37,10 @@ export function FindServersDialog({
   onDismiss: () => void;
 }) {
   const t = useTranslate();
-  const client = useClient();
-  const visible = usePageVisible();
-  const [search, setSearch] = useState<SmbServerSearch | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-
-  const find = useCallback(async () => {
-    setFailure(null);
-    const answer = await client
-      .mutation<{
-        findSmbServers: SmbServerSearch;
-      }>(FIND_SMB_SERVERS_MUTATION, {})
-      .toPromise();
-    if (answer.error) {
-      setFailure(refusalMessage(t, answer.error));
-    } else {
-      setSearch(answer.data?.findSmbServers ?? null);
-    }
-  }, [client, t]);
-
-  const findOnOpen = useEffectEvent(() => void find());
-  useEffect(() => findOnOpen(), []);
-
-  // Read again once a second while it runs, as a speed test is.
-  const running = search?.state === "RUNNING";
-  useEffect(() => {
-    if (!running || !visible) {
-      return;
-    }
-    let live = true;
-    const timer = setInterval(() => {
-      void client
-        .query<{ smbServerSearch: SmbServerSearch }>(
-          SMB_SERVER_SEARCH_QUERY,
-          {},
-          { requestPolicy: "network-only" },
-        )
-        .toPromise()
-        .then((answer) => {
-          if (live && answer.data) {
-            setSearch(answer.data.smbServerSearch);
-          }
-        });
-    }, 1000);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
-  }, [client, running, visible]);
+  const { search, failure, waiting, find } = useServerSearch();
 
   const servers = search?.servers ?? [];
   const outcome = search?.outcome ?? null;
-  const waiting = failure === null && (search === null || running);
   return (
     <Dialog
       open
@@ -182,34 +119,9 @@ export function HostSharesDialog({
   onDismiss: () => void;
 }) {
   const t = useTranslate();
-  const client = useClient();
-  const [answer, setAnswer] = useState<SmbHostShares | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-
-  const list = useEffectEvent((live: () => boolean) => {
-    void client
-      .mutation<{ smbHostShares: SmbHostShares }>(SMB_HOST_SHARES_MUTATION, {
-        input,
-      })
-      .toPromise()
-      .then((result) => {
-        if (!live()) {
-          return;
-        }
-        if (result.error) {
-          setFailure(refusalMessage(t, result.error));
-        } else {
-          setAnswer(result.data?.smbHostShares ?? null);
-        }
-      });
-  });
-  useEffect(() => {
-    let live = true;
-    list(() => live);
-    return () => {
-      live = false;
-    };
-  }, []);
+  const { answer, failure, list } = useHostShares();
+  const listOnOpen = useEffectEvent(() => void list(input));
+  useEffect(() => listOnOpen(), []);
 
   return (
     <Dialog

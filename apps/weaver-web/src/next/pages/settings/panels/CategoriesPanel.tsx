@@ -11,7 +11,7 @@ import {
   SETTINGS_QUERY,
   UPDATE_CATEGORY_MUTATION,
 } from "@/graphql/queries";
-import { SMB_SHARE_NAMES_QUERY } from "@/graphql/shares";
+import { SMB_SHARES_QUERY, SMB_SHARE_NAMES_QUERY } from "@/graphql/shares";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import {
@@ -37,11 +37,16 @@ import {
   type EditorSection,
 } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { testIds } from "../../../testids";
 import { useNextData } from "../../../data/next-data";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { categoryColor } from "../../../data/palette";
-import { SettingsBlocks, type SettingsBlock } from "../framework";
+import {
+  SettingsBlocks,
+  type FieldSpec,
+  type SettingsBlock,
+} from "../framework";
 import {
   INHERIT,
   leafFrom,
@@ -54,6 +59,7 @@ import {
   type Leaf,
   type SeedingPolicy,
 } from "../seeding";
+import { TvCategoryScreen } from "./TvCategory";
 
 /**
  * Categories: where a release lands, and the names an indexer may call it.
@@ -161,9 +167,15 @@ export function CategoriesPanel() {
   }>({
     query: SETTINGS_QUERY,
   });
+  // The TV app's screen lists the shares with where they are.
+  const tv = onTv();
   const [{ data: shareData }] = useQuery<{
-    smbShares: Pick<SmbShare, "id" | "name">[];
-  }>({ query: SMB_SHARE_NAMES_QUERY, requestPolicy: "cache-and-network" });
+    smbShares: (Pick<SmbShare, "id" | "name"> &
+      Partial<Pick<SmbShare, "host" | "share">>)[];
+  }>({
+    query: tv ? SMB_SHARES_QUERY : SMB_SHARE_NAMES_QUERY,
+    requestPolicy: "cache-and-network",
+  });
   const shares = shareData?.smbShares ?? [];
   const [, addCategory] = useMutation(ADD_CATEGORY_MUTATION);
   const [, updateCategory] = useMutation(UPDATE_CATEGORY_MUTATION);
@@ -336,12 +348,257 @@ export function CategoriesPanel() {
     },
   ];
 
+  const nameField: FieldSpec = {
+    id: "name",
+    label: t("next.categories.name"),
+    help: t("next.categories.nameHelp"),
+    control: {
+      kind: "text",
+      mono: false,
+      value: form.name,
+      onChange: (next) => setForm((current) => ({ ...current, name: next })),
+    },
+  };
+  const localFields: FieldSpec[] = [
+    {
+      id: "destDir",
+      label: t("next.categories.destination"),
+      help: t("next.categories.destinationHelp", {
+        path: `${completeDir || t("next.categories.completedFolder")}/${form.name || t("next.categories.namePlaceholder")}`,
+      }),
+      control: {
+        kind: "path",
+        value: form.destDir,
+        placeholder: completeDir ? `${completeDir}/${form.name || "name"}` : "",
+        onChange: (next) =>
+          setForm((current) => ({ ...current, destDir: next })),
+      },
+    },
+    {
+      id: "aliases",
+      label: t("next.categories.aliases"),
+      help: t("next.categories.aliasesHelp"),
+      control: {
+        kind: "text",
+        value: form.aliases,
+        placeholder: tv ? "" : "tv, series",
+        onChange: (next) =>
+          setForm((current) => ({ ...current, aliases: next })),
+      },
+    },
+  ];
+  const torrentSections: EditorSection[] = torrentsOn
+    ? [
+        {
+          id: "torrents",
+          title: t("next.categories.torrents"),
+          fields: [
+            {
+              id: "torrentRoute",
+              label: t("next.categories.torrentRoute"),
+              keywords: "torrent route networking",
+              control: {
+                kind: "custom",
+                // Off, the category's torrents ride the default torrent route; on,
+                // the category owns a route, edited under Networking's routes.
+                control: (
+                  <div className="flex items-center gap-[10px]">
+                    <Toggle
+                      checked={form.torrentRoute}
+                      label={t("next.categories.torrentRoute")}
+                      onChange={(torrentRoute) =>
+                        setForm((current) => ({
+                          ...current,
+                          torrentRoute,
+                        }))
+                      }
+                      testId={testIds.field("torrentRoute")}
+                    />
+                    {form.torrentRoute && typeof editingId === "number" ? (
+                      <Link
+                        to={`/settings/networking/routes?consumer=torrent:category:${editingId}`}
+                        className="font-wv-mono text-[11.5px] text-wv-accent hover:text-wv-accent-hover"
+                      >
+                        {t("next.categories.routeOwn")}
+                      </Link>
+                    ) : form.torrentRoute ? (
+                      <span className="font-wv-mono text-[11.5px] text-wv-muted">
+                        {t("next.categories.routeOwn")}
+                      </span>
+                    ) : (
+                      <span className="font-wv-mono text-[11.5px] text-wv-muted">
+                        {t("next.networking.defaultTorrent")}
+                      </span>
+                    )}
+                  </div>
+                ),
+              },
+            },
+            {
+              id: "unpack",
+              label: t("next.torrents.unpack"),
+              keywords: "unpack extract archive",
+              control: {
+                kind: "segmented",
+                value: unpackChoice(form.unpack),
+                options: UNPACK_CHOICES.map((option) => ({
+                  ...option,
+                  label: t(option.label),
+                })),
+                onChange: (choice) =>
+                  setForm((current) => ({
+                    ...current,
+                    unpack: unpackOf(choice),
+                  })),
+              },
+            },
+            {
+              id: "contentLayout",
+              label: t("next.torrents.contentLayout"),
+              keywords: "content layout subfolder folder original",
+              control: {
+                kind: "select",
+                value: layoutChoice(form.contentLayout),
+                options: contentLayoutOptions(t, "next.torrents.unpackInherit"),
+                onChange: (choice) =>
+                  setForm((current) => ({
+                    ...current,
+                    contentLayout: layoutOf(choice),
+                  })),
+              },
+            },
+            {
+              id: "incompleteChoice",
+              label: t("next.torrents.incompleteDir"),
+              keywords: "incomplete temp download path folder",
+              control: {
+                kind: "select",
+                value: form.incompleteChoice,
+                options: [
+                  {
+                    value: "inherit",
+                    label: t("next.torrents.unpackInherit"),
+                  },
+                  { value: "off", label: t("next.common.off") },
+                  { value: "folder", label: t("next.folders.folder") },
+                ],
+                onChange: (choice) =>
+                  setForm((current) => ({
+                    ...current,
+                    incompleteChoice: choice as IncompleteChoice,
+                  })),
+              },
+            },
+            ...(form.incompleteChoice === "folder"
+              ? [
+                  {
+                    id: "incompleteDir",
+                    label: t("next.folders.folder"),
+                    keywords: "incomplete temp download path folder",
+                    control: {
+                      kind: "path" as const,
+                      value: form.incompleteDir,
+                      onChange: (next: string) =>
+                        setForm((current) => ({
+                          ...current,
+                          incompleteDir: next,
+                        })),
+                    },
+                  },
+                ]
+              : []),
+            ...seedingFields(
+              t,
+              form.seeding,
+              (seeding) => setForm((current) => ({ ...current, seeding })),
+              {
+                inherits: true,
+                idPrefix: "categorySeeding",
+              },
+            ),
+            uploadCapField(
+              t,
+              form.uploadCap,
+              (uploadCap) => setForm((current) => ({ ...current, uploadCap })),
+              "categorySeeding",
+            ),
+          ],
+        } satisfies EditorSection,
+      ]
+    : [];
+  const sections: EditorSection[] = [
+    {
+      id: "category",
+      title: t("next.categories.category"),
+      fields: [
+        nameField,
+        ...localFields,
+        {
+          id: "shareDest",
+          label: t("next.shares.smbShare"),
+          control: {
+            kind: "select",
+            value: form.shareId,
+            options: [
+              { value: "", label: t("next.common.off") },
+              ...shares.map((share) => ({
+                value: String(share.id),
+                label: share.name,
+              })),
+            ],
+            onChange: (shareId) =>
+              setForm((current) => ({ ...current, shareId })),
+          },
+        },
+        ...(form.shareId === ""
+          ? []
+          : [
+              {
+                id: "shareFolder",
+                label: t("next.folders.folder"),
+                control: {
+                  kind: "text" as const,
+                  value: form.shareFolder,
+                  onChange: (shareFolder: string) =>
+                    setForm((current) => ({ ...current, shareFolder })),
+                },
+              },
+            ]),
+      ],
+    },
+    ...torrentSections,
+  ];
+
   return (
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
 
+      {tv && editingId !== null ? (
+        <TvCategoryScreen
+          title={editing?.name ?? t("next.categories.add")}
+          name={form.name}
+          shareId={form.shareId}
+          folder={form.shareFolder}
+          onChange={(next) => setForm((current) => ({ ...current, ...next }))}
+          shares={shares}
+          sections={[
+            {
+              id: "category",
+              title: t("next.categories.category"),
+              fields: localFields,
+            },
+            ...torrentSections,
+          ]}
+          error={error}
+          onSave={() => {
+            if (!busy) void save();
+          }}
+          onRemove={editing ? () => setConfirmRemove(editing) : undefined}
+          onClose={() => setEditingId(null)}
+        />
+      ) : null}
       <RecordEditor
-        open={editingId !== null}
+        open={!tv && editingId !== null}
         testId={testIds.dialog("category")}
         title={
           editingId === "new"
@@ -355,230 +612,7 @@ export function CategoriesPanel() {
         onDismiss={() => setEditingId(null)}
         onDelete={editing ? () => setConfirmRemove(editing) : undefined}
         deleteLabel={t("next.categories.remove")}
-        sections={[
-          {
-            id: "category",
-            title: t("next.categories.category"),
-            fields: [
-              {
-                id: "name",
-                label: t("next.categories.name"),
-                help: t("next.categories.nameHelp"),
-                control: {
-                  kind: "text",
-                  mono: false,
-                  value: form.name,
-                  onChange: (next) =>
-                    setForm((current) => ({ ...current, name: next })),
-                },
-              },
-              {
-                id: "destDir",
-                label: t("next.categories.destination"),
-                help: t("next.categories.destinationHelp", {
-                  path: `${completeDir || t("next.categories.completedFolder")}/${form.name || t("next.categories.namePlaceholder")}`,
-                }),
-                control: {
-                  kind: "path",
-                  value: form.destDir,
-                  placeholder: completeDir
-                    ? `${completeDir}/${form.name || "name"}`
-                    : "",
-                  onChange: (next) =>
-                    setForm((current) => ({ ...current, destDir: next })),
-                },
-              },
-              {
-                id: "aliases",
-                label: t("next.categories.aliases"),
-                help: t("next.categories.aliasesHelp"),
-                control: {
-                  kind: "text",
-                  value: form.aliases,
-                  placeholder: "tv, series",
-                  onChange: (next) =>
-                    setForm((current) => ({ ...current, aliases: next })),
-                },
-              },
-              {
-                id: "shareDest",
-                label: t("next.shares.smbShare"),
-                control: {
-                  kind: "select",
-                  value: form.shareId,
-                  options: [
-                    { value: "", label: t("next.common.off") },
-                    ...shares.map((share) => ({
-                      value: String(share.id),
-                      label: share.name,
-                    })),
-                  ],
-                  onChange: (shareId) =>
-                    setForm((current) => ({ ...current, shareId })),
-                },
-              },
-              ...(form.shareId === ""
-                ? []
-                : [
-                    {
-                      id: "shareFolder",
-                      label: t("next.folders.folder"),
-                      control: {
-                        kind: "text" as const,
-                        value: form.shareFolder,
-                        onChange: (shareFolder: string) =>
-                          setForm((current) => ({ ...current, shareFolder })),
-                      },
-                    },
-                  ]),
-            ],
-          },
-          ...(torrentsOn
-            ? [
-                {
-                  id: "torrents",
-                  title: t("next.categories.torrents"),
-                  fields: [
-                    {
-                      id: "torrentRoute",
-                      label: t("next.categories.torrentRoute"),
-                      keywords: "torrent route networking",
-                      control: {
-                        kind: "custom",
-                        // Off, the category's torrents ride the default torrent route; on,
-                        // the category owns a route, edited under Networking's routes.
-                        control: (
-                          <div className="flex items-center gap-[10px]">
-                            <Toggle
-                              checked={form.torrentRoute}
-                              label={t("next.categories.torrentRoute")}
-                              onChange={(torrentRoute) =>
-                                setForm((current) => ({
-                                  ...current,
-                                  torrentRoute,
-                                }))
-                              }
-                              testId={testIds.field("torrentRoute")}
-                            />
-                            {form.torrentRoute &&
-                            typeof editingId === "number" ? (
-                              <Link
-                                to={`/settings/networking/routes?consumer=torrent:category:${editingId}`}
-                                className="font-wv-mono text-[11.5px] text-wv-accent hover:text-wv-accent-hover"
-                              >
-                                {t("next.categories.routeOwn")}
-                              </Link>
-                            ) : form.torrentRoute ? (
-                              <span className="font-wv-mono text-[11.5px] text-wv-muted">
-                                {t("next.categories.routeOwn")}
-                              </span>
-                            ) : (
-                              <span className="font-wv-mono text-[11.5px] text-wv-muted">
-                                {t("next.networking.defaultTorrent")}
-                              </span>
-                            )}
-                          </div>
-                        ),
-                      },
-                    },
-                    {
-                      id: "unpack",
-                      label: t("next.torrents.unpack"),
-                      keywords: "unpack extract archive",
-                      control: {
-                        kind: "segmented",
-                        value: unpackChoice(form.unpack),
-                        options: UNPACK_CHOICES.map((option) => ({
-                          ...option,
-                          label: t(option.label),
-                        })),
-                        onChange: (choice) =>
-                          setForm((current) => ({
-                            ...current,
-                            unpack: unpackOf(choice),
-                          })),
-                      },
-                    },
-                    {
-                      id: "contentLayout",
-                      label: t("next.torrents.contentLayout"),
-                      keywords: "content layout subfolder folder original",
-                      control: {
-                        kind: "select",
-                        value: layoutChoice(form.contentLayout),
-                        options: contentLayoutOptions(
-                          t,
-                          "next.torrents.unpackInherit",
-                        ),
-                        onChange: (choice) =>
-                          setForm((current) => ({
-                            ...current,
-                            contentLayout: layoutOf(choice),
-                          })),
-                      },
-                    },
-                    {
-                      id: "incompleteChoice",
-                      label: t("next.torrents.incompleteDir"),
-                      keywords: "incomplete temp download path folder",
-                      control: {
-                        kind: "select",
-                        value: form.incompleteChoice,
-                        options: [
-                          {
-                            value: "inherit",
-                            label: t("next.torrents.unpackInherit"),
-                          },
-                          { value: "off", label: t("next.common.off") },
-                          { value: "folder", label: t("next.folders.folder") },
-                        ],
-                        onChange: (choice) =>
-                          setForm((current) => ({
-                            ...current,
-                            incompleteChoice: choice as IncompleteChoice,
-                          })),
-                      },
-                    },
-                    ...(form.incompleteChoice === "folder"
-                      ? [
-                          {
-                            id: "incompleteDir",
-                            label: t("next.folders.folder"),
-                            keywords: "incomplete temp download path folder",
-                            control: {
-                              kind: "path" as const,
-                              value: form.incompleteDir,
-                              onChange: (next: string) =>
-                                setForm((current) => ({
-                                  ...current,
-                                  incompleteDir: next,
-                                })),
-                            },
-                          },
-                        ]
-                      : []),
-                    ...seedingFields(
-                      t,
-                      form.seeding,
-                      (seeding) =>
-                        setForm((current) => ({ ...current, seeding })),
-                      {
-                        inherits: true,
-                        idPrefix: "categorySeeding",
-                      },
-                    ),
-                    uploadCapField(
-                      t,
-                      form.uploadCap,
-                      (uploadCap) =>
-                        setForm((current) => ({ ...current, uploadCap })),
-                      "categorySeeding",
-                    ),
-                  ],
-                } satisfies EditorSection,
-              ]
-            : []),
-        ]}
+        sections={sections}
       />
 
       <ConfirmDialog

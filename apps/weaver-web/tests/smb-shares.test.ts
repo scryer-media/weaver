@@ -9,9 +9,13 @@ import {
   hostSharesInput,
   NEW_SMB_SHARE,
   outcomeKey,
+  pickedShare,
+  serverName,
   shareDestInput,
   shareDestText,
   shareLocation,
+  sharePlace,
+  signInNeeds,
   smbShareForm,
   smbShareInput,
   type SmbSearchOutcome,
@@ -141,4 +145,48 @@ test("every outcome the API answers has a sentence", () => {
     const key = outcomeKey(outcome as SmbShareOutcome | SmbSearchOutcome);
     assert.ok(nextEn[key], key);
   }
+});
+
+test("a server keeps the name it was found under until another host is typed", () => {
+  const found = {
+    id: 1,
+    addresses: ["192.0.2.20"],
+    port: 445,
+    name: "NAS",
+    workgroup: null,
+    domain: null,
+    via: [],
+  };
+  assert.equal(serverName("192.0.2.20", found), "NAS");
+  assert.equal(serverName(" 192.0.2.20 ", found), "NAS");
+  assert.equal(serverName("192.0.2.21", found), "192.0.2.21");
+  assert.equal(
+    serverName("192.0.2.20", { ...found, name: null }),
+    "192.0.2.20",
+  );
+  assert.equal(serverName("nas.lan", null), "nas.lan");
+});
+
+test("a picked share is named after its server, encrypted and verified", () => {
+  assert.deepEqual(pickedShare("NAS", "media"), {
+    name: "NAS media",
+    share: "media",
+    requireEncryption: true,
+    verifyUploads: true,
+  });
+  assert.equal(sharePlace(SAVED), "tower.lan · media");
+});
+
+test("a sign-in asks for its first missing field, in the order they are filled", () => {
+  const form = { ...NEW_SMB_SHARE, host: "", username: "", password: "" };
+  assert.equal(signInNeeds(form), "host");
+  assert.equal(signInNeeds({ ...form, host: "nas" }), "username");
+  assert.equal(
+    signInNeeds({ ...form, host: "nas", username: "media" }),
+    "password",
+  );
+  assert.equal(
+    signInNeeds({ ...form, host: "nas", username: "media", password: "typed" }),
+    null,
+  );
 });

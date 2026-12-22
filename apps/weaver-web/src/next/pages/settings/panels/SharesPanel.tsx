@@ -2,37 +2,34 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useMemo, useState } from "react";
-import { useMutation, useQuery } from "urql";
-import {
-  ADD_SMB_SHARE_MUTATION,
-  DELETE_SMB_SHARE_MUTATION,
-  SMB_SHARES_QUERY,
-  TEST_SMB_SHARE_MUTATION,
-  UPDATE_SMB_SHARE_MUTATION,
-} from "@/graphql/shares";
+import { useQuery } from "urql";
+import { SMB_SHARES_QUERY } from "@/graphql/shares";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import {
-  NEW_SMB_SHARE,
   foundHost,
-  hostSharesInput,
   outcomeKey,
-  smbShareForm,
-  smbShareInput,
+  type SmbServerFound,
   type SmbShare,
-  type SmbShareForm,
-  type SmbShareTestResult,
 } from "@/lib/smb-shares";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { SecondaryButton, TextField } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RecordEditor } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { WorkingOverlay } from "../../../components/WorkingOverlay";
 import { formatSize } from "../../../data/format";
 import { settingsIds, testIds } from "../../../testids";
-import { SettingsBlocks, type SettingsBlock } from "../framework";
+import {
+  SettingsBlocks,
+  useSettingsPanelActive,
+  useSettingsSearch,
+  type SettingsBlock,
+} from "../framework";
 import { FindServersDialog, HostSharesDialog } from "./ShareLookups";
+import { useShareEditor } from "./share-operations";
+import { TvServerScreen, TvShareScreen, TvSharesScreen } from "./TvShares";
 
 /**
  * SMB shares: the servers a category's finished jobs can be sent to. Each has
@@ -44,6 +41,14 @@ export function SharesPanel() {
     smbShares: SmbShare[];
   }>({ query: SMB_SHARES_QUERY, requestPolicy: "cache-and-network" });
   const [editing, setEditing] = useState<SmbShare | "new" | null>(null);
+
+  // The TV app has screens of its own, on the same operations. A settings
+  // search still lists the shares as the table does.
+  const tv = onTv();
+  const active = useSettingsPanelActive();
+  const searching = useSettingsSearch().trim() !== "";
+  const [server, setServer] = useState<SmbServerFound | null>(null);
+  const [focusShare, setFocusShare] = useState<number | null>(null);
 
   const shares = useMemo(
     () =>
@@ -77,7 +82,13 @@ export function SharesPanel() {
             retry: { label: t("next.networking.retry"), onClick: reread },
           }
         : undefined,
-      add: { label: t("next.shares.add"), onClick: () => setEditing("new") },
+      add: {
+        label: t("next.shares.add"),
+        onClick: () => {
+          setServer(null);
+          setEditing("new");
+        },
+      },
       onRowClick: (id) =>
         setEditing(shares.find((share) => String(share.id) === id) ?? null),
       rows: shares.map((share) => ({
@@ -121,6 +132,48 @@ export function SharesPanel() {
     },
   ];
 
+  if (tv) {
+    return (
+      <>
+        {active && !searching ? (
+          <TvSharesScreen
+            shares={shares}
+            failure={listError ? refusalMessage(t, listError) : null}
+            focusShare={focusShare}
+            onFocused={() => setFocusShare(null)}
+            onOpenShare={setEditing}
+            onOpenServer={(server) => {
+              setServer(server);
+              setEditing("new");
+            }}
+          />
+        ) : (
+          <SettingsBlocks blocks={blocks} loading={fetching && !data} />
+        )}
+        {editing === null ? null : editing === "new" ? (
+          <TvServerScreen
+            server={server}
+            onSaved={(id) => {
+              setFocusShare(id);
+              setEditing(null);
+              reread();
+            }}
+            onClose={() => setEditing(null)}
+          />
+        ) : (
+          <TvShareScreen
+            share={editing}
+            onChanged={() => {
+              setEditing(null);
+              reread();
+            }}
+            onClose={() => setEditing(null)}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
@@ -148,79 +201,26 @@ function ShareEditor({
   onClose: (changed: boolean) => void;
 }) {
   const t = useTranslate();
-  const [, addShare] = useMutation(ADD_SMB_SHARE_MUTATION);
-  const [, updateShare] = useMutation(UPDATE_SMB_SHARE_MUTATION);
-  const [, deleteShare] = useMutation(DELETE_SMB_SHARE_MUTATION);
-  const [, testShare] = useMutation<{ testSmbShare: SmbShareTestResult }>(
-    TEST_SMB_SHARE_MUTATION,
-  );
-  const [opened] = useState<SmbShareForm>(() =>
-    saved ? smbShareForm(saved) : NEW_SMB_SHARE,
-  );
-  const [form, setForm] = useState(opened);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [result, setResult] = useState<SmbShareTestResult | null>(null);
-  const [removing, setRemoving] = useState(false);
+  const {
+    form,
+    patch,
+    error,
+    busy,
+    testing,
+    result,
+    testable,
+    listing,
+    removing,
+    setRemoving,
+    save,
+    test,
+    remove,
+  } = useShareEditor({
+    saved,
+    onSaved: () => onClose(true),
+    onRemoved: () => onClose(true),
+  });
   const [picking, setPicking] = useState<"server" | "share" | null>(null);
-
-  const patch = (next: Partial<SmbShareForm>) => {
-    // A result is of the share as saved, so it goes once a field is edited.
-    setResult(null);
-    setForm((current) => ({ ...current, ...next }));
-  };
-  // A test is of the saved share, so there is none of an edit not saved yet.
-  const testable =
-    saved !== null && JSON.stringify(form) === JSON.stringify(opened);
-  const listing = hostSharesInput(form, saved);
-
-  const save = async () => {
-    setBusy(true);
-    setError(null);
-    const input = smbShareInput(form);
-    const answer = saved
-      ? await updateShare({ id: saved.id, input })
-      : await addShare({ input });
-    setBusy(false);
-    if (answer.error) {
-      setError(refusalMessage(t, answer.error));
-      return;
-    }
-    onClose(true);
-  };
-
-  const test = async () => {
-    if (!saved) {
-      return;
-    }
-    setTesting(true);
-    setError(null);
-    setResult(null);
-    const answer = await testShare({ id: saved.id });
-    setTesting(false);
-    if (answer.error) {
-      setError(refusalMessage(t, answer.error));
-    } else {
-      setResult(answer.data?.testSmbShare ?? null);
-    }
-  };
-
-  const remove = async () => {
-    if (!saved) {
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    const answer = await deleteShare({ id: saved.id });
-    setBusy(false);
-    setRemoving(false);
-    if (answer.error) {
-      setError(refusalMessage(t, answer.error));
-      return;
-    }
-    onClose(true);
-  };
 
   return (
     <>

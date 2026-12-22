@@ -133,6 +133,49 @@ export const foundHost = (server: SmbServerFound): string =>
   server.name ??
   "";
 
+/** What a server is called while `host` is typed: the name it was found under, until another host is. */
+export const serverName = (
+  host: string,
+  found: SmbServerFound | null,
+): string => {
+  const typed = host.trim();
+  return found !== null && typed === foundHost(found)
+    ? (found.name ?? typed)
+    : typed;
+};
+
+/** What a share picked from a server's list is saved with, over the server and account it was listed with. */
+export const pickedShare = (
+  server: string,
+  share: string,
+): Pick<
+  SmbShareForm,
+  "name" | "share" | "requireEncryption" | "verifyUploads"
+> => ({
+  name: `${server} ${share}`,
+  share,
+  requireEncryption: true,
+  verifyUploads: true,
+});
+
+/** The first field a sign-in still needs, or null once it has them all. */
+export const signInNeeds = (
+  form: SmbShareForm,
+): "host" | "username" | "password" | null =>
+  form.host.trim() === ""
+    ? "host"
+    : form.username.trim() === ""
+      ? "username"
+      : form.password === ""
+        ? "password"
+        : null;
+
+/** Where a saved share is, as a row under its name. */
+export const sharePlace = ({
+  host,
+  share,
+}: Pick<SmbShare, "host" | "share">): string => `${host} · ${share}`;
+
 /**
  * What to ask for a server's shares with, or null while the form does not
  * say enough. A saved share whose server and account are as saved is asked by
