@@ -1808,7 +1808,9 @@ async fn give_back(dir: &str, job_id: JobId) {
 pub(super) async fn drop_download_dir(dir: String, job_id: JobId) {
     let path = PathBuf::from(&dir);
     let removed = tokio::task::spawn_blocking(move || {
-        use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
+        use crate::jobs::working_dir::{
+            OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
+        };
         if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
             return Ok(false);
         }

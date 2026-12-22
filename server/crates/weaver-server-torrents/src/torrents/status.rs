@@ -1395,18 +1395,15 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let holds = [
-            HoldSet::default(),
-            {
-                let mut holds = HoldSet::default();
-                holds.hold(Hold {
-                    origin: HoldOrigin::Scheduled,
-                    scope: HoldScope::Everything,
-                    owner: HoldOwner::Class(crate::torrents::CLASS),
-                });
-                holds
-            },
-        ];
+        let holds = [HoldSet::default(), {
+            let mut holds = HoldSet::default();
+            holds.hold(Hold {
+                origin: HoldOrigin::Scheduled,
+                scope: HoldScope::Everything,
+                owner: HoldOwner::Class(crate::torrents::CLASS),
+            });
+            holds
+        }];
         for _ in 0..500 {
             let torrents: Vec<Queued> = (0..next() % 40)
                 .map(|id| {
