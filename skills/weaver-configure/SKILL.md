@@ -30,7 +30,7 @@ is shown to the operator first and waits for a yes.
 | `TestServerConnection` | `testConfiguredServerConnection` | ADMIN |
 | `PostingSwitch` | `settings` | ADMIN |
 | `SetPostingSwitch` | `updateSettings` | ADMIN |
-| `ListCategories` | `categories` | ADMIN |
+| `ListCategories` | `categories` | CONTROL |
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
 | `ListConnectedApps` | `oauthConnectedApps` | ADMIN |

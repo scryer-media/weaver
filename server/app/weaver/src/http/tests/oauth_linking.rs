@@ -621,6 +621,9 @@ async fn an_access_token_does_what_its_scope_allows() {
             .graphql(&access, "mutation { pauseJob(id: 1) }")
             .await;
         assert_eq!(forbidden(&paused), !controls, "{}", paused.body);
+        // Control is enough to read the categories it files jobs under.
+        let categories = server.graphql(&access, "{ categories { id } }").await;
+        assert_eq!(forbidden(&categories), !controls, "{}", categories.body);
         let keys = server.graphql(&access, "{ apiKeys { id } }").await;
         assert_eq!(forbidden(&keys), !administers, "{}", keys.body);
         // No linked app makes a credential that would outlive its link.
