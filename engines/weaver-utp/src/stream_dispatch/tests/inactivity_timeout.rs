@@ -7,7 +7,7 @@ use std::{task::Poll, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
-    SocketOpts,
+    Error, SocketOpts,
     raw::{Type::*, UtpHeader},
     stream_dispatch::{
         VirtualSocketState,
@@ -220,19 +220,21 @@ async fn test_inactivity_timeout_our_fin_unacked() {
         }
     );
 
-    // Connection should die as our FIN was not ACKed for too long.
+    // Neither the inactivity timeout nor the last chance after an
+    // acknowledged FIN ends the stream: the FIN's own two sends do, each
+    // with the first timeout of 3 s as the remote was never heard.
     t.env.increment_now(Duration::from_secs(1));
-    let result = t.poll_once().await;
-    // Should get inactivity timeout error
-    match result {
-        Poll::Ready(Err(e)) => {
-            assert!(
-                e.to_string().contains("inactive"),
-                "Error should mention inactivity: {e}"
-            );
-        }
-        other => panic!("Expected inactivity error, got: {other:?}"),
-    }
+    t.poll_once_assert_pending().await;
+    t.assert_sent_empty();
+    t.env.increment_now(Duration::from_secs(2));
+    t.poll_once_assert_pending().await;
+    assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 101, ack_nr = 0)],);
+    t.env.increment_now(Duration::from_secs(3));
+    assert!(matches!(
+        t.poll_once_assert_ready().await,
+        Err(Error::FinUnacknowledged)
+    ));
+    t.assert_sent_empty();
 }
 
 // A stream whose remote sent it data, had it acknowledged and then went quiet
