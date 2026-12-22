@@ -92,6 +92,7 @@ struct Grants {
     handshake: Option<Grant>,
     targets: (usize, usize),
     headroom: usize,
+    opened: bool,
 }
 
 impl Grants {
@@ -111,7 +112,32 @@ impl Grants {
             handshake: Some(reserve(Class::Handshake)?),
             targets: (MIN_GRANT, MIN_GRANT),
             headroom: Self::headroom(budget),
+            opened: false,
         })
+    }
+
+    /// Size the receive window before the first INIT or INIT ACK states it.
+    ///
+    /// RFC 9260 sections 3.3.2 and 3.3.3 define a_rwnd there as buffer space
+    /// this side has reserved for the association, and it SHOULD NOT shrink
+    /// afterwards. Peers take it as their first ssthresh, so a small value
+    /// ends their slow start at once.
+    ///
+    /// An idle peer can hold that promise for as long as it stays connected.
+    /// First windows therefore come out of the last quarter of the pool.
+    /// The rest stays for minimum grants, setups and windows in use, and a
+    /// later peer starts from the minimum and grows as it reads.
+    fn open(&mut self, association: &mut Association) {
+        if std::mem::replace(&mut self.opened, true) {
+            return;
+        }
+        let kept = (self.receive.maximum() / 4 * 3).max(self.headroom);
+        let room = self.receive.amount() + self.receive.available().saturating_sub(kept);
+        let target = 1 << room.clamp(MIN_GRANT, MAX_RECEIVE).ilog2();
+        if target > self.receive.amount() && self.receive.grow_with_headroom(target, kept) {
+            self.targets.0 = target;
+            self.apply(association);
+        }
     }
 
     fn set(
@@ -724,6 +750,7 @@ impl Live {
                 let accepted = self
                     .dtls
                     .receive_packet(packet, self.now, |data| {
+                        self.grants.open(&mut self.association);
                         self.association.receive(data, self.now)
                     })
                     .map_err(Reason::Dtls)?;
@@ -784,6 +811,7 @@ impl Live {
         if !self.dtls.is_connected() {
             return Ok(None);
         }
+        self.grants.open(&mut self.association);
         let Some(n) = self.association.transmit_bounded(
             &mut packet[dtls::HEADROOM..dtls::HEADROOM + sctp::PROBE_MTU],
             self.now,

@@ -153,6 +153,8 @@ pub struct Association {
     sent_init: bool,
     issued_cookie: bool,
     peer_first: Option<Tsn>,
+    #[cfg(test)]
+    first_window: usize,
     streams: u16,
     resets: bool,
     established: bool,
@@ -197,6 +199,12 @@ pub(crate) fn carries_data(packet: &[u8]) -> bool {
 }
 
 impl Association {
+    /// The window the peer stated in its INIT or INIT ACK.
+    #[cfg(test)]
+    pub(crate) fn first_peer_window(&self) -> usize {
+        self.first_window
+    }
+
     #[cfg(test)]
     pub(crate) fn echo_cookie(&mut self, cookie: Vec<u8>) {
         self.flight = Some(Flight::new(COOKIE_ECHO, cookie));
@@ -237,6 +245,8 @@ impl Association {
             sent_init: false,
             issued_cookie: false,
             peer_first: None,
+            #[cfg(test)]
+            first_window: 0,
             streams: STREAMS,
             resets: false,
             established: false,
@@ -522,6 +532,10 @@ impl Association {
             self.rx.cumulative = init.first.prev();
             self.peer_sequence = init.first;
             self.tx.window = init.window.min(MAX_WINDOW);
+            #[cfg(test)]
+            {
+                self.first_window = init.window;
+            }
             self.header.zero = init.zero;
             self.resets = init.resets;
             self.streams = STREAMS.min(init.receives).min(init.sends);

@@ -108,6 +108,10 @@ impl Grant {
         self.grow_with_headroom(target, 0)
     }
 
+    pub(crate) fn maximum(&self) -> usize {
+        self.budget.maximum(self.class)
+    }
+
     pub(crate) fn available(&self) -> usize {
         self.budget.maximum(self.class)
             - self.budget.shared.charged[self.class as usize].load(Ordering::Relaxed)
