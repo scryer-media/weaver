@@ -159,9 +159,7 @@ impl CategoryPick<'_> {
             }
             // One shown apart is kept by the name it is reported under and
             // by no category above it, whose watcher it is kept from.
-            Self::WithSubcategories(name)
-                if category.is_some() && cross_seed.is_some_and(CrossSeed::set_apart) =>
-            {
+            Self::WithSubcategories(name) if cross_seed.is_some_and(CrossSeed::set_apart) => {
                 reported_category(category.map(Cow::Borrowed), cross_seed)
                     .is_some_and(|reported| reported.eq_ignore_ascii_case(name))
             }
@@ -209,6 +207,7 @@ impl Pick<'_> {
                 let mut seen = HashSet::new();
                 let mut categories = CategoryIds {
                     none: pick.keeps(None, None),
+                    none_set_apart: pick.keeps(None, Some(&set_apart)),
                     ..CategoryIds::default()
                 };
                 // The first category of an id is the one a torrent of it is in.

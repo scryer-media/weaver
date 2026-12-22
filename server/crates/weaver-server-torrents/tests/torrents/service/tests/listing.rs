@@ -839,6 +839,15 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
         origins("tv.cross-seed"),
         std::collections::HashSet::from([Some(CrossSeedOrigin::Feed)])
     );
+    // So it is with those in no category.
+    assert_eq!(
+        origins(""),
+        std::collections::HashSet::from([None, Some(CrossSeedOrigin::Operator)])
+    );
+    assert_eq!(
+        origins("cross-seed"),
+        std::collections::HashSet::from([Some(CrossSeedOrigin::Feed)])
+    );
     let mut compared = 0;
     let mut nonempty = 0;
     for hashes in [None, Some(&some[..]), Some(&many[..])] {
@@ -851,6 +860,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             Some(CategoryPick::WithSubcategories("movies")),
             Some(CategoryPick::WithSubcategories("tv.cross-seed")),
             Some(CategoryPick::WithSubcategories("tv/HD.cross-seed")),
+            Some(CategoryPick::WithSubcategories("Cross-Seed")),
         ] {
             for private in [None, Some(true), Some(false)] {
                 let pick = Pick {
@@ -881,7 +891,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             }
         }
     }
-    assert_eq!(compared, 3 * 8 * 3 * 8);
+    assert_eq!(compared, 3 * 9 * 3 * 8);
     assert!(nonempty > compared / 4, "{nonempty} of {compared}");
 }
 

@@ -230,7 +230,8 @@ links once, copied since by a move to another disk).
 One from a feed in category `tv` is reported in `tv.cross-seed` by the
 qBittorrent API and in the queue, so an app that watches `tv` does not import
 it. `category` on a torrent here is still `tv`, and its folder, route and
-seeding goals are that category's. One in no category is reported in none.
+seeding goals are that category's. One in no category is reported in
+`cross-seed`.
 
 A `MATCH` rule adds no download: it asks for an item's .torrent only when the
 item says a size within 2 percent of a complete torrent held here, then adds

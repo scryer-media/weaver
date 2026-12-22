@@ -367,15 +367,17 @@ pub fn infohash_filter(infohashes: &[Infohash]) -> (String, Vec<SqlArg>) {
 
 /// The categories a torrent list keeps, by id: the torrents in one of
 /// `ids`, those in one of `ordinary` that are not shown apart from it
-/// (`CrossSeed::set_apart`), those in one of `set_apart` that are, and, when
-/// `none` is set, those in no category, which is no id or one that is not
-/// among `known`, the ids the settings name. An id is in one list at most.
+/// (`CrossSeed::set_apart`), those in one of `set_apart` that are, and those
+/// in no category, which is no id or one that is not among `known`, the ids
+/// the settings name: when `none` is set the ones not shown apart, and when
+/// `none_set_apart` is the ones that are. An id is in one list at most.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CategoryIds {
     pub ids: Vec<u32>,
     pub ordinary: Vec<u32>,
     pub set_apart: Vec<u32>,
     pub none: bool,
+    pub none_set_apart: bool,
     pub known: Vec<u32>,
 }
 
@@ -397,6 +399,30 @@ impl CategoryIds {
         ]
         .into_iter()
         .flatten()
+    }
+
+    // What it asks of a torrent in no category, and the ids that are some
+    // category's; none when it keeps no such torrent.
+    fn uncategorised(&self) -> Option<(String, Vec<SqlArg>)> {
+        let apart = match (self.none, self.none_set_apart) {
+            (false, false) => return None,
+            (true, true) => None,
+            (true, false) => Some(format!("NOT {IS_SET_APART}")),
+            (false, true) => Some(IS_SET_APART.to_owned()),
+        };
+        let none = (!self.known.is_empty()).then(|| {
+            format!(
+                "(category_id IS NULL OR category_id NOT IN ({}))",
+                binds(self.known.len())
+            )
+        });
+        let asked = match (none, apart) {
+            (None, None) => "1 = 1".to_owned(),
+            (Some(asked), None) | (None, Some(asked)) => asked,
+            (Some(none), Some(apart)) => format!("({none} AND {apart})"),
+        };
+        let known = self.known.iter().map(|id| SqlArg::I64(i64::from(*id)));
+        Some((asked, known.collect()))
     }
 }
 
@@ -433,22 +459,9 @@ impl TorrentListFilter {
                     args.extend(ids.iter().map(|id| SqlArg::I64(i64::from(*id))));
                 }
             }
-            if categories.none {
-                kept.push("category_id IS NULL".to_owned());
-                if !categories.known.is_empty() {
-                    kept.push(format!(
-                        "category_id NOT IN ({})",
-                        binds(categories.known.len())
-                    ));
-                    args.extend(
-                        categories
-                            .known
-                            .iter()
-                            .map(|id| SqlArg::I64(i64::from(*id))),
-                    );
-                } else {
-                    kept.push("category_id IS NOT NULL".to_owned());
-                }
+            if let Some((asked, known)) = categories.uncategorised() {
+                kept.push(asked);
+                args.extend(known);
             }
             terms.push(match kept.len() {
                 0 => "1 = 0".to_owned(),
@@ -523,23 +536,7 @@ impl TorrentListFilter {
                 )
             })
             .collect();
-        if categories.none {
-            arms.push(if categories.known.is_empty() {
-                ("1 = 1".to_owned(), Vec::new())
-            } else {
-                (
-                    format!(
-                        "(category_id IS NULL OR category_id NOT IN ({}))",
-                        binds(categories.known.len())
-                    ),
-                    categories
-                        .known
-                        .iter()
-                        .map(|id| SqlArg::I64(i64::from(*id)))
-                        .collect(),
-                )
-            });
-        }
+        arms.extend(categories.uncategorised());
         arms
     }
 
@@ -550,7 +547,7 @@ impl TorrentListFilter {
                 categories.ids.len()
                     + categories.ordinary.len()
                     + categories.set_apart.len()
-                    + if categories.none {
+                    + if categories.none || categories.none_set_apart {
                         categories.known.len()
                     } else {
                         0

@@ -136,7 +136,7 @@ async fn a_feeds_cross_seed_is_listed_apart_from_its_category() {
         ("own three.mkv", ""),
         ("fed one.mkv", "tv.cross-seed"),
         ("fed two.mkv", "tv/hd.cross-seed"),
-        ("fed three.mkv", ""),
+        ("fed three.mkv", "cross-seed"),
     ]);
     assert_eq!(categories(&rig, "/api/v2/torrents/info").await, every);
     let maindata = rig.get("/api/v2/sync/maindata").await.json();
@@ -165,6 +165,14 @@ async fn a_feeds_cross_seed_is_listed_apart_from_its_category() {
     assert_eq!(
         categories(&rig, "/api/v2/torrents/info?category=tv.cross-seed").await,
         named(&[("fed one.mkv", "tv.cross-seed")])
+    );
+    assert_eq!(
+        categories(&rig, "/api/v2/torrents/info?category=").await,
+        named(&[("three.mkv", ""), ("own three.mkv", "")])
+    );
+    assert_eq!(
+        categories(&rig, "/api/v2/torrents/info?category=cross-seed").await,
+        named(&[("fed three.mkv", "cross-seed")])
     );
     // Only the name differs: what is stored is the category itself.
     let placed = rig

@@ -444,6 +444,9 @@ pub struct CrossSeed {
 /// its own from another's files.
 pub const SET_APART_SUFFIX: &str = ".cross-seed";
 
+/// The category such a torrent is said to be in when it is in none.
+pub const SET_APART_CATEGORY: &str = "cross-seed";
+
 impl CrossSeed {
     /// One that is shown apart, whatever it was made from.
     pub const SET_APART: Self = Self {
@@ -462,17 +465,17 @@ impl CrossSeed {
 }
 
 /// The category a torrent is said to be in to a client that lists it, for
-/// one stored in `category` and placed as `cross_seed` says. One in no
-/// category is said to be in none.
+/// one stored in `category` and placed as `cross_seed` says.
 pub fn reported_category<'a>(
     category: Option<Cow<'a, str>>,
     cross_seed: Option<&CrossSeed>,
 ) -> Option<Cow<'a, str>> {
-    let category = category?;
-    Some(if cross_seed.is_some_and(CrossSeed::set_apart) {
-        Cow::Owned(format!("{category}{SET_APART_SUFFIX}"))
-    } else {
-        category
+    if !cross_seed.is_some_and(CrossSeed::set_apart) {
+        return category;
+    }
+    Some(match category.filter(|category| !category.is_empty()) {
+        Some(category) => Cow::Owned(format!("{category}{SET_APART_SUFFIX}")),
+        None => Cow::Borrowed(SET_APART_CATEGORY),
     })
 }
 

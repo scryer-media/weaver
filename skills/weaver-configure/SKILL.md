@@ -146,8 +146,8 @@ item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; it is never downloaded). A cross-seed
 made by a `MATCH` rule in category `tv` is reported in `tv.cross-seed` by the
-qBittorrent API and in the queue; one added with `SubmitCrossSeed` stays in
-`tv`.
+qBittorrent API and in the queue, and one made in no category in
+`cross-seed`; one added with `SubmitCrossSeed` stays in `tv`.
 
 ## Stop and ask
 
