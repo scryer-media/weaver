@@ -724,13 +724,19 @@ fn only_bytes_read_from_the_envelope_s_own_file_at_their_own_offset_skip_the_wri
 fn an_envelope_begun_in_the_empty_file_a_refused_second_name_left_is_written() {
     use crate::pipeline::graph::envelope::{Envelopes, InPlace};
     use crate::pipeline::graph::leaf::counting;
-    use crate::pipeline::graph::namespace::claimed::{refused::SECOND_NAMES, second_name_or_empty};
+    use crate::pipeline::graph::namespace::claimed::refused::SECOND_NAMES;
+    use weaver_server_disk::operations::disk::writer::second_name_or_empty;
+    use weaver_server_disk::store::{Disk, Location};
 
     let dir = tempfile::tempdir().unwrap();
     let from = dir.path().join("archive.7z");
     std::fs::write(&from, b"abcdef").unwrap();
     SECOND_NAMES.set(true);
-    second_name_or_empty(&from, &dir.path().join("envelope"));
+    second_name_or_empty(
+        Disk::local(),
+        &Location::local(&from),
+        &Location::local(dir.path().join("envelope")),
+    );
     SECOND_NAMES.set(false);
     let mut envelopes = Envelopes::new(dir.path().to_path_buf());
     let node = NodeId(3);

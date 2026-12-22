@@ -349,11 +349,12 @@ impl Pipeline {
                 returned.await;
             }
             let dir = working_dir.clone();
+            let staging = staging.map(weaver_server_disk::store::Location::local);
             let released = tokio::task::spawn_blocking(move || {
                 crate::pipeline::completion::finalize::release_failed_delivery(
                     &root,
                     &dir,
-                    staging.as_deref(),
+                    staging.as_ref(),
                     job_id,
                 )
             })

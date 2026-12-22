@@ -98,3 +98,63 @@ async fn an_awaited_call_leaves_the_runtime() {
     let error = disk.remove_file(missing).await.unwrap_err();
     assert_eq!(error.cause(), Cause::NotFound);
 }
+
+// A folder is made only where there is none, goes only once it is empty,
+// and with all it holds only when that is what was asked.
+#[test]
+fn a_folder_goes_empty_or_whole_as_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disk, record) = recording::disk(Script::default());
+    let folder = Location::local(dir.path()).join("shelf");
+    disk.create_dir_blocking(&folder).unwrap();
+    let again = disk.create_dir_blocking(&folder).unwrap_err();
+    assert_eq!(again.cause(), Cause::Exists);
+
+    disk.open_blocking(&folder.join("a.bin"), OpenMode::CreateNew)
+        .unwrap();
+    let held = disk.remove_dir_blocking(&folder).unwrap_err();
+    assert_eq!(held.cause(), Cause::Other(io::ErrorKind::DirectoryNotEmpty));
+    disk.remove_dir_all_blocking(&folder).unwrap();
+    let gone = disk.remove_dir_blocking(&folder).unwrap_err();
+    assert_eq!(gone.cause(), Cause::NotFound);
+
+    let shelf = || "shelf".to_owned();
+    assert_eq!(
+        record.ops(),
+        [
+            Op::CreateFolder(shelf()),
+            Op::CreateFolder(shelf()),
+            Op::Open("a.bin".to_owned(), OpenMode::CreateNew),
+            Op::RemoveFolder(shelf()),
+            Op::RemoveTree(shelf()),
+            Op::RemoveFolder(shelf()),
+        ]
+    );
+}
+
+// An awaited listing is read in parts, and gives every entry once.
+#[tokio::test]
+async fn an_awaited_listing_gives_every_entry_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let made: std::collections::BTreeSet<_> = (0..70)
+        .map(|index| dir.path().join(format!("{index}.bin")))
+        .collect();
+    for path in &made {
+        std::fs::write(path, b"x").unwrap();
+    }
+    let mut entries = Disk::local()
+        .list(Location::local(dir.path()))
+        .await
+        .unwrap();
+    let mut listed = Vec::new();
+    while let Some(entry) = entries.next().await.unwrap() {
+        listed.push(entry.at.local_path().unwrap().to_path_buf());
+    }
+    assert_eq!(listed.len(), made.len());
+    assert_eq!(
+        listed
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        made
+    );
+}

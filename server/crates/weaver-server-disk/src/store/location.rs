@@ -5,6 +5,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 // One file or folder a [`super::Disk`] is asked about. What it wraps is
@@ -56,6 +57,12 @@ impl Location {
         match &self.kind {
             Kind::Local(path) => Some(path),
         }
+    }
+
+    // [`Self::local_path`] for code that cannot go on without one.
+    pub fn on_this_machine(&self) -> io::Result<&Path> {
+        self.local_path()
+            .ok_or_else(|| io::ErrorKind::Unsupported.into())
     }
 }
 

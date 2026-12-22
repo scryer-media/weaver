@@ -49,10 +49,15 @@ pub struct Stat {
     pub owner: Option<Owner>,
     // The bytes the filesystem holds for it; none where it does not say.
     pub allocated: Option<u64>,
+    // None where the file system keeps no time for it.
+    pub modified: Option<SystemTime>,
+    // A symbolic link, or on Windows any other reparse point: what is done
+    // under it is done elsewhere.
+    pub redirects: bool,
 }
 
 impl Stat {
-    pub fn is_file(&self) -> bool {
+    pub fn is_plain_file(&self) -> bool {
         self.kind == EntryKind::File
     }
 
@@ -147,7 +152,13 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn identity(&self, at: &Location) -> Result<FileId>;
     fn list(&self, at: &Location) -> Result<Listing>;
     fn create_dir_all(&self, at: &Location) -> Result<()>;
+    // One folder, refused when anything is there.
+    fn create_dir(&self, at: &Location) -> Result<()>;
     fn remove_file(&self, at: &Location) -> Result<()>;
+    // An empty folder.
+    fn remove_dir(&self, at: &Location) -> Result<()>;
+    // A folder with everything in it, no link followed.
+    fn remove_dir_all(&self, at: &Location) -> Result<()>;
     // Replaces a file at `to`.
     fn rename(&self, from: &Location, to: &Location) -> Result<()>;
     // Never replaces: `Cause::Unsupported` where the filesystem cannot

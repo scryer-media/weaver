@@ -30,8 +30,7 @@ pub(crate) struct LocalBackend;
 
 // The path of `at`: every location there is lies on this machine.
 fn path(at: &Location) -> Result<&Path> {
-    at.local_path()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported).into())
+    Ok(at.on_this_machine()?)
 }
 
 pub(super) fn kind_of(kind: fs::FileType) -> EntryKind {
@@ -65,6 +64,18 @@ fn stat_of(metadata: &Metadata) -> Stat {
     };
     #[cfg(not(unix))]
     let (id, owner, allocated) = (None, None, None);
+    // Junctions and volume mount points redirect a traversal just as a
+    // symbolic link does, and the kind of an entry does not tell them: the
+    // attribute itself does.
+    #[cfg(windows)]
+    let redirects = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        metadata.file_type().is_symlink()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let redirects = metadata.file_type().is_symlink();
     Stat {
         kind: kind_of(metadata.file_type()),
         len: metadata.len(),
@@ -72,6 +83,8 @@ fn stat_of(metadata: &Metadata) -> Stat {
         id,
         owner,
         allocated,
+        modified: metadata.modified().ok(),
+        redirects,
     }
 }
 
@@ -125,6 +138,18 @@ impl Backend for LocalBackend {
 
     fn create_dir_all(&self, at: &Location) -> Result<()> {
         Ok(fs::create_dir_all(path(at)?)?)
+    }
+
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        Ok(fs::create_dir(path(at)?)?)
+    }
+
+    fn remove_dir(&self, at: &Location) -> Result<()> {
+        Ok(fs::remove_dir(path(at)?)?)
+    }
+
+    fn remove_dir_all(&self, at: &Location) -> Result<()> {
+        Ok(fs::remove_dir_all(path(at)?)?)
     }
 
     fn remove_file(&self, at: &Location) -> Result<()> {

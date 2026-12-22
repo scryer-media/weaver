@@ -117,7 +117,7 @@ fn a_batch_counts_only_the_time_inside_its_write_calls() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     let slow = |path: &Path| {
         Some(Create {
@@ -156,7 +156,7 @@ fn a_batch_counts_only_the_time_inside_its_write_calls() {
 }
 
 // A write chained from the last one's return does not count what ran on the
-// writer between them past a few loads and stores: here a caller's code
+// writer between them past a few loads and stores: here an operation
 // that takes a second, run as the first write returns.
 #[test]
 fn a_callers_code_between_two_writes_is_not_write_time() {
@@ -166,7 +166,7 @@ fn a_callers_code_between_two_writes_is_not_write_time() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     // The open starts the stepped clock.
     let slow = Some(Create {
@@ -209,7 +209,7 @@ fn a_batch_writes_each_file_by_offset_and_keeps_overlaps_in_order() {
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
     // One operation is taken and held; the rest queue behind it as a batch.
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     job.write(
         LoopSite::LeafWrite,
@@ -265,7 +265,7 @@ fn a_close_and_a_move_follow_the_writes_before_them() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     job.write(
         LoopSite::LeafWrite,
@@ -284,10 +284,12 @@ fn a_close_and_a_move_follow_the_writes_before_them() {
             within: None,
         },
     );
-    let (moved_from, moved_to) = (from.clone(), to.clone());
-    job.run(Some(1), from.clone(), move || {
-        std::fs::rename(&moved_from, &moved_to)
-    });
+    job.move_file(
+        Some(1),
+        Location::local(&from),
+        Location::local(&to),
+        "to".to_owned(),
+    );
     job.write(
         LoopSite::LeafWrite,
         1,
@@ -376,7 +378,7 @@ fn a_closed_handle_is_dropped_once_the_batch_runs_nothing_more_of_its_key() {
     let closing = writers.test_submitter(&volume, 1);
     let other = writers.test_submitter(&volume, 2);
     // The thread stands in a batch of its own before what follows comes.
-    other.run(None, dir.path().to_path_buf(), || Ok(()));
+    other.fence(Location::local(dir.path()));
     hold.wait_held();
     closing.write(
         LoopSite::LeafWrite,
@@ -430,8 +432,8 @@ fn a_closed_handle_is_dropped_once_the_batch_runs_nothing_more_of_its_key() {
     assert_eq!(std::fs::read(&other_path).unwrap(), b"moretail");
 }
 
-// A caller's code of a key that failed is not run, and is dropped with the
-// key's handles already dropped, as if it had run: its caller may move or
+// An operation of a key that failed is not made, and is dropped with the
+// key's handles already dropped, as if it had been: its caller may move or
 // remove the key's files at once on a thread of its own.
 #[test]
 fn a_stopped_keys_code_is_dropped_after_the_handles_the_key_let_go() {
@@ -443,7 +445,7 @@ fn a_stopped_keys_code_is_dropped_after_the_handles_the_key_let_go() {
     hold.hold_drops(true);
     let job = writers.test_submitter(&volume, 1);
     let plug = writers.test_submitter(&volume, 2);
-    plug.run(None, dir.path().to_path_buf(), || Ok(()));
+    plug.fence(Location::local(dir.path()));
     hold.wait_held();
     job.write(
         LoopSite::LeafWrite,
@@ -472,7 +474,7 @@ fn a_stopped_keys_code_is_dropped_after_the_handles_the_key_let_go() {
     );
     let ran = Arc::new(AtomicBool::new(false));
     let marked = Arc::clone(&ran);
-    job.run(None, dir.path().to_path_buf(), move || {
+    job.run_for_test(None, Location::local(dir.path()), move || {
         marked.store(true, Ordering::SeqCst);
         Ok(())
     });
@@ -488,7 +490,7 @@ fn a_stopped_keys_code_is_dropped_after_the_handles_the_key_let_go() {
     hold.wait_held();
     // The code is dropped unrun, and with it the handle the key let go:
     // the thread goes on to the next batch without standing to drop it.
-    plug.run(None, dir.path().to_path_buf(), || Ok(()));
+    plug.fence(Location::local(dir.path()));
     hold.release(1);
     assert!(!hold.wait_held_or_dropping(), "a handle outlived the code");
     let barrier = job.barrier();
@@ -605,10 +607,12 @@ fn nothing_of_an_abandoned_key_is_written_after() {
         create(&path),
     );
     job.write(LoopSite::LeafWrite, 1, 3, Bytes::from_static(b"two"), None);
-    let (moved_from, moved_to) = (path.clone(), dir.path().join("b"));
-    job.run(Some(1), path.clone(), move || {
-        std::fs::rename(&moved_from, &moved_to)
-    });
+    job.move_file(
+        Some(1),
+        Location::local(&path),
+        Location::local(dir.path().join("b")),
+        "b".to_owned(),
+    );
     hold.wait_held();
     hold.release(1);
     hold.wait_held();
@@ -757,7 +761,7 @@ fn writes_queued_behind_a_held_volume_run_as_one_batch_by_offset() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     // Each file is opened by its first four bytes; the rest are submitted
     // last part first, the two files turn and turn about.
@@ -939,7 +943,7 @@ fn two_keys_number_their_files_apart() {
         writers.test_submitter(&volume, 6),
         writers.test_submitter(&volume, 7),
     );
-    six.run(None, dir.path().to_path_buf(), || Ok(()));
+    six.fence(Location::local(dir.path()));
     hold.wait_held();
     // One batch holds both keys' file 0.
     six.write(
@@ -975,7 +979,7 @@ fn a_panicking_operation_fails_its_key_and_the_thread_goes_on() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let broken = writers.test_submitter(&volume, 1);
-    broken.run(None, dir.path().to_path_buf(), || Ok(()));
+    broken.fence(Location::local(dir.path()));
     hold.wait_held();
     broken.write(
         LoopSite::LeafWrite,
@@ -984,7 +988,9 @@ fn a_panicking_operation_fails_its_key_and_the_thread_goes_on() {
         Bytes::from_static(b"first"),
         create(&lost),
     );
-    broken.run(None, lost.clone(), || panic!("an operation that panics"));
+    broken.run_for_test(None, Location::local(&lost), || {
+        panic!("an operation that panics")
+    });
     broken.write(
         LoopSite::LeafWrite,
         1,
@@ -1133,7 +1139,7 @@ fn the_counters_hold_what_a_scripted_run_did() {
     let ordered = writers.test_submitter(&volume, 1);
     let seeking = writers.test_submitter(&volume, 2);
     let given_up = writers.test_submitter(&volume, 3);
-    failing.run(None, dir.path().to_path_buf(), || Ok(()));
+    failing.fence(Location::local(dir.path()));
     hold.wait_held();
     hold.fail_next(io::Error::other("no room"));
     // Three writes that leave no gap once ordered.
@@ -1228,7 +1234,7 @@ fn a_volume_with_no_thread_is_asked_for_one_again_only_once_it_was_let_go() {
         Bytes::from_static(b"lost"),
         create(&second_path),
     );
-    own.run(None, dir.path().to_path_buf(), || Ok(()));
+    own.fence(Location::local(dir.path()));
     for job in [&first, &second, &own] {
         let barrier = job.barrier();
         assert!(barrier.returned() && !barrier.passed());
@@ -1732,18 +1738,23 @@ fn an_operation_its_caller_makes_itself_is_no_failure_on_a_volume_with_no_thread
     });
     let volume = volume("one");
     let job = writers.test_submitter(&volume, 7);
-    let (answer, answered) = mpsc::sync_channel(1);
-    job.ask(PathBuf::from("delivered"), move || {
-        let _ = answer.send(());
-    });
+    let placed = job.place(
+        Location::local("staged"),
+        Location::local("delivered"),
+        Placing::ByName,
+    );
+    let ran = Arc::new(AtomicBool::new(false));
+    let marked = Arc::clone(&ran);
+    job.after_writes(move || marked.store(true, Ordering::SeqCst));
     // Dropped unrun: the caller hears nothing and makes it itself.
-    assert!(answered.recv().is_err());
+    assert!(placed.wait().is_none());
+    assert!(!ran.load(Ordering::SeqCst));
     let barrier = job.barrier();
     assert!(barrier.passed() && !barrier.failed());
     assert_eq!(count(&reported), 0);
     assert_eq!(count(&volume.writer.failed_operations), 0);
     // Anything else of the key still fails as it did.
-    job.run(None, PathBuf::from("other"), || Ok(()));
+    job.fence(Location::local("other"));
     assert!(job.barrier().failed());
     assert_eq!(count(&reported), 1);
 }
@@ -2024,7 +2035,7 @@ fn a_write_is_counted_as_its_call_returns_not_at_the_end_of_its_batch() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     job.write(
         LoopSite::LeafWrite,
@@ -2063,7 +2074,7 @@ fn a_batch_stops_taking_writes_at_its_byte_cap() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     let big = BATCH_BYTES as usize;
     job.write(
@@ -2431,7 +2442,7 @@ fn opens_length_sets_and_drops_are_timed() {
     let volume = volume("one");
     let hold = writers.hold(&volume);
     let job = writers.test_submitter(&volume, 1);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     job.write(
         LoopSite::LeafWrite,
@@ -2484,7 +2495,7 @@ fn a_closed_file_is_placed_before_another_files_open() {
     let closing = writers.test_submitter(&volume, 1);
     let other = writers.test_submitter(&volume, 2);
     // The thread stands in a batch of its own before what follows comes.
-    other.run(None, dir.path().to_path_buf(), || Ok(()));
+    other.fence(Location::local(dir.path()));
     hold.wait_held();
     other.write(
         LoopSite::LeafWrite,
@@ -2546,7 +2557,7 @@ fn an_open_files_write_is_placed_before_another_files_make() {
     hold.wait_held();
     hold.release(1);
     // The thread stands in a batch of its own before what follows comes.
-    making.run(None, dir.path().to_path_buf(), || Ok(()));
+    making.fence(Location::local(dir.path()));
     hold.wait_held();
     making.write(
         LoopSite::LeafWrite,
@@ -2618,7 +2629,7 @@ fn a_closed_file_written_and_closed_again_is_opened_once() {
     assert!(job.barrier().key.held().open.is_empty());
 }
 
-// A caller's code that moves or removes a closed file runs with the file's
+// An operation that moves or removes a closed file runs with the file's
 // handle already dropped, and the next write opens the file again.
 #[test]
 fn a_move_and_a_removal_drop_a_closed_files_handle_before_they_run() {
@@ -2638,7 +2649,7 @@ fn a_move_and_a_removal_drop_a_closed_files_handle_before_they_run() {
     let (seen, moved_from, moved_to) = (Arc::clone(&volume), from.clone(), to.clone());
     let dropped = Arc::new(AtomicU64::new(u64::MAX));
     let told = Arc::clone(&dropped);
-    job.run(Some(1), from.clone(), move || {
+    job.run_for_test(Some(1), Location::local(&from), move || {
         told.store(count(&seen.writer.closes), Ordering::SeqCst);
         std::fs::rename(&moved_from, &moved_to)
     });
@@ -2659,7 +2670,7 @@ fn a_move_and_a_removal_drop_a_closed_files_handle_before_they_run() {
     job.close(1, 8, made_by(&to, 8, open));
     let (seen, removed) = (Arc::clone(&volume), to.clone());
     let told = Arc::clone(&dropped);
-    job.run(Some(1), to.clone(), move || {
+    job.run_for_test(Some(1), Location::local(&to), move || {
         told.store(count(&seen.writer.closes), Ordering::SeqCst);
         std::fs::remove_file(&removed)
     });
@@ -2785,7 +2796,7 @@ fn a_closed_file_written_again_leaves_the_closed_files() {
     // so the write and the two closes after it are one batch, which runs
     // the closes first.
     let hold = writers.hold(&volume);
-    job.run(None, dir.path().to_path_buf(), || Ok(()));
+    job.fence(Location::local(dir.path()));
     hold.wait_held();
     job.write(
         LoopSite::LeafWrite,

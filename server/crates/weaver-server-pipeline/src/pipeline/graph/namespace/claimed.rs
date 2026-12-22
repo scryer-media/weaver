@@ -12,6 +12,10 @@
 
 use std::sync::Arc;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+#[cfg(any(test, feature = "pipeline-test-fixtures"))]
+pub use weaver_server_disk::operations::disk::writer::refused;
+use weaver_server_disk::operations::disk::writer::second_name;
+use weaver_server_disk::store::{Disk, Location};
 
 use bytes::Bytes;
 use weaver_graph::{ByteRange, Coverage, Effect, MemberId, NodeId, Tree};
@@ -186,7 +190,11 @@ impl NamespaceWriter {
         let Some(disk) = &self.disk else {
             let name = free_name(&self.working_dir, &envelope_name(child, envelope));
             let link = self.working_dir.join(&name);
-            let linked = second_name(leaf.path(), &link);
+            let linked = second_name(
+                Disk::local(),
+                &Location::local(leaf.path()),
+                &Location::local(&link),
+            );
             if linked && !self.envelopes.start_in(child, envelope, &name, true) {
                 let _ = std::fs::remove_file(&link);
             }
@@ -206,28 +214,19 @@ impl NamespaceWriter {
             &self.working_dir,
             &envelope_name(child, envelope),
         );
-        let link = self.working_dir.join(&name);
-        let (from, at) = (leaf.path().to_path_buf(), link.clone());
+        let at = Location::local(self.working_dir.join(&name));
         // Where the file system gives a file no second name, an empty file
         // is made at the name and nothing fails: the bytes that go down to
         // the envelope after, which are all of them, are written afresh as
         // any envelope's are. The envelope's leaf is told its file is there,
         // and it is either way, so a move, a length read or a removal that
         // comes before the first of those bytes finds a file.
-        let made = to.run(None, link.clone(), move || {
-            second_name_or_empty(&from, &at);
-            Ok(())
-        });
+        let made = to.second_name(Location::local(leaf.path()), at.clone());
         if !self
             .envelopes
             .start_after(child, envelope, &name, true, made)
         {
-            to.run(None, link.clone(), move || {
-                match std::fs::remove_file(&link) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
-                }
-            });
+            to.remove_file(None, at);
         }
     }
 
@@ -250,47 +249,5 @@ impl NamespaceWriter {
             }
         }
         Ok(())
-    }
-}
-
-// Give the file at `from` the second name `at`. Whether it has it: a file
-// system that gives a file no second name leaves nothing at `at`.
-fn second_name(from: &std::path::Path, at: &std::path::Path) -> bool {
-    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-    if refused::SECOND_NAMES.get() {
-        return false;
-    }
-    at.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::hard_link(from, at))
-        .is_ok()
-}
-
-// As `second_name`, for a name that must be a file after: where the file
-// system gives no second name, an empty file is made there. A disk that
-// cannot make even that says so on the first write to the file.
-pub fn second_name_or_empty(from: &std::path::Path, at: &std::path::Path) {
-    if second_name(from, at) {
-        return;
-    }
-    let _ = at
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(at)
-        });
-}
-
-// A test's file system that gives no file a second name: on the test's own
-// thread only, so a test that sets it never reaches another running beside it.
-#[cfg(any(test, feature = "pipeline-test-fixtures"))]
-pub mod refused {
-    thread_local! {
-        pub static SECOND_NAMES: std::cell::Cell<bool> =
-            const { std::cell::Cell::new(false) };
     }
 }

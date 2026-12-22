@@ -1239,8 +1239,11 @@ fn read_job_articles(
         Err(error) => return Err(error.to_string()),
     };
     let adoption_inventory = if restored.is_none() {
-        crate::history::attributes::existing_dir(&spec.metadata)
-            .and_then(|dir| crate::pipeline::adoption::scan_disk_inventory(Path::new(dir)))
+        crate::history::attributes::existing_dir(&spec.metadata).and_then(|dir| {
+            crate::pipeline::adoption::scan_disk_inventory(
+                &weaver_server_disk::store::Location::local(dir),
+            )
+        })
     } else {
         None
     };

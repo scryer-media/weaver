@@ -45,6 +45,21 @@ pub fn open_file(root: &Path, name: &Path, access: Access) -> io::Result<DiskFil
     Ok(file.into())
 }
 
+// `open_file`, for a file named by its whole path, which must lie under `root`.
+pub fn open_path(root: &Path, path: &Path, access: Access) -> io::Result<DiskFile> {
+    let name = path.strip_prefix(root).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is not under {}, so it is not opened",
+                path.display(),
+                root.display()
+            ),
+        )
+    })?;
+    open_file(root, name, access)
+}
+
 // The file `name` under `root` looked at, following the links that stay
 // inside: not there is `NotFound`.
 pub fn look(root: &Path, name: &Path) -> io::Result<Look> {

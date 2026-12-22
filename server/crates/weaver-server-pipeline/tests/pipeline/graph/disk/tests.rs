@@ -528,11 +528,14 @@ fn a_job_on_two_volumes_waits_for_both() {
         )),
     );
     let (hold, other_hold) = (through.hold(), through.writers.hold(&other));
+    let posted = dir.path().join("posted");
+    std::fs::write(&posted, b"lantern").unwrap();
     for root in [&working_dir, &output_dir] {
         let path = root.join("lantern.bin");
-        let to = path.clone();
-        disk.under(&path)
-            .run(None, path, move || std::fs::write(&to, b"lantern"));
+        disk.under(&path).second_name(
+            weaver_server_disk::store::Location::local(&posted),
+            weaver_server_disk::store::Location::local(&path),
+        );
     }
     assert!(Arc::ptr_eq(
         disk.under(&output_dir.join("lantern.bin")).volume(),
@@ -712,9 +715,12 @@ fn a_free_name_is_not_one_a_queued_file_will_take() {
     // show it, and nothing waits for it to.
     let first = given.free(Some(disk.working()), dir.path(), "kept");
     assert_eq!(first, "kept");
-    let to = dir.path().join(&first);
-    disk.working()
-        .run(None, to.clone(), move || std::fs::write(&to, b"kept"));
+    let posted = dir.path().join("posted");
+    std::fs::write(&posted, b"kept").unwrap();
+    disk.working().second_name(
+        weaver_server_disk::store::Location::local(&posted),
+        weaver_server_disk::store::Location::local(dir.path().join(&first)),
+    );
     assert!(!dir.path().join("kept").exists());
     assert_eq!(
         given.free(Some(disk.working()), dir.path(), "kept"),

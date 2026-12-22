@@ -57,12 +57,6 @@ impl LeafError {
     // Whether the file system refused the name itself: too long for it, or
     // one it never takes. A full disk, a permission or a read-only volume
     // is another error.
-    fn into_io(self) -> io::Error {
-        match self {
-            LeafError::Io { source, .. } => source,
-        }
-    }
-
     pub fn names_unusable(&self) -> bool {
         match self {
             LeafError::Io { source, .. } => source.kind() == io::ErrorKind::InvalidFilename,
@@ -417,7 +411,7 @@ impl Leaf {
             return leaf;
         };
         let fence = match made {
-            0 => to.run(None, leaf.path.clone(), || Ok(())),
+            0 => to.fence(Location::local(&leaf.path)),
             made => made,
         };
         leaf.after(fence)
@@ -602,10 +596,7 @@ impl Leaf {
 
     pub(crate) fn create_directory(&mut self) -> Result<(), LeafError> {
         if let Some(queued) = &mut self.queued {
-            let path = self.path.clone();
-            let made = queued
-                .to
-                .run(None, path.clone(), move || std::fs::create_dir_all(&path));
+            let made = queued.to.make_folders(Location::local(&self.path));
             queued.shape(made);
             self.on_disk = true;
             return Ok(());
@@ -1287,23 +1278,16 @@ impl Leaf {
         {
             // The move follows everything submitted for the file, and
             // everything submitted after follows the move.
-            let (from, to, directory) = (self.path.clone(), path.clone(), self.directory);
-            let wanted = wants.clone();
+            let (from, to) = (Location::local(&self.path), Location::local(&path));
             queued.let_go();
             queued.open = false;
-            let moved = queued.to.run(Some(self.identity), from.clone(), move || {
-                if directory {
-                    std::fs::create_dir_all(&to)?;
-                    return remove_directory(&from).map_err(LeafError::into_io);
-                }
-                if let Some(parent) = to.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                weaver_server_disk::runtime::fs::rename_path_exclusive(&from, &to)?;
-                // The file sits at its new name and nothing records that yet.
-                weaver_server_base::e2e_failpoint::fire_rename(&wanted);
-                Ok(())
-            });
+            let moved = if self.directory {
+                queued.to.move_folder(Some(self.identity), from, to)
+            } else {
+                queued
+                    .to
+                    .move_file(Some(self.identity), from, to, wants.clone())
+            };
             queued.shape(moved);
         } else if had_file && path != self.path && self.directory {
             // A directory is shared and holds no bytes of its own: it is
@@ -1332,16 +1316,12 @@ impl Leaf {
             // The removal closes the handle itself.
             queued.let_go();
             queued.last = 0;
-            let (path, directory) = (self.path.clone(), self.directory);
-            queued.to.run(Some(self.identity), self.path, move || {
-                if directory {
-                    return remove_directory(&path).map_err(LeafError::into_io);
-                }
-                match std::fs::remove_file(&path) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
-                }
-            });
+            let at = Location::local(self.path);
+            if self.directory {
+                queued.to.remove_folder(Some(self.identity), at);
+            } else {
+                queued.to.remove_file(Some(self.identity), at);
+            }
             return Ok(());
         }
         self.file = None;

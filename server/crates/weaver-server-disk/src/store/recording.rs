@@ -18,7 +18,10 @@ use super::{Disk, Location, Mapping};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
     CreateFolders(String),
+    CreateFolder(String),
     Remove(String),
+    RemoveFolder(String),
+    RemoveTree(String),
     Rename(String, String),
     RenameNoReplace(String, String),
     HardLink(String, String),
@@ -117,6 +120,21 @@ impl Backend for Recording {
     fn create_dir_all(&self, at: &Location) -> Result<()> {
         self.0.note(Op::CreateFolders(name(at)));
         LocalBackend.create_dir_all(at)
+    }
+
+    fn create_dir(&self, at: &Location) -> Result<()> {
+        self.0.note(Op::CreateFolder(name(at)));
+        LocalBackend.create_dir(at)
+    }
+
+    fn remove_dir(&self, at: &Location) -> Result<()> {
+        self.0.note(Op::RemoveFolder(name(at)));
+        LocalBackend.remove_dir(at)
+    }
+
+    fn remove_dir_all(&self, at: &Location) -> Result<()> {
+        self.0.note(Op::RemoveTree(name(at)));
+        LocalBackend.remove_dir_all(at)
     }
 
     fn remove_file(&self, at: &Location) -> Result<()> {

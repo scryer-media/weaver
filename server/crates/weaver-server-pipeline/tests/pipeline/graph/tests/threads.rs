@@ -714,14 +714,11 @@ async fn a_job_failed_with_operations_queued_runs_them_before_its_release() {
     std::fs::write(&leftover, b"half of a decode").unwrap();
     let (volume, hold) = held(&pipeline, job_id);
     decode_all(&mut pipeline, job_id, &posts, 0).await;
-    let removed = leftover.clone();
     pipeline.graph_jobs[&job_id]
         .disk()
         .unwrap()
         .working()
-        .run(None, leftover.clone(), move || {
-            std::fs::remove_file(&removed)
-        });
+        .remove_file(None, weaver_server_disk::store::Location::local(&leftover));
     hold.wait_held();
     pipeline.fail_job(job_id, "no file was delivered whole".to_string());
     assert!(pipeline.retiring_graph_jobs.contains_key(&job_id));
@@ -910,10 +907,8 @@ async fn a_failed_job_stopped_later_still_runs_what_was_queued_for_it() {
     assert!(!pipeline.retiring_graph_jobs.contains_key(&job_id));
     assert!(pipeline.releasing_failed_jobs.contains(&job_id));
     assert!(pipeline.graph_jobs.contains_key(&job_id));
-    let removed = leftover.clone();
-    disk.working().run(None, leftover.clone(), move || {
-        std::fs::remove_file(&removed)
-    });
+    disk.working()
+        .remove_file(None, weaver_server_disk::store::Location::local(&leftover));
     pipeline.retire_graph_job(job_id);
     assert!(pipeline.retiring_graph_jobs.contains_key(&job_id));
     no_loop_waits(&volume);
@@ -1022,14 +1017,18 @@ async fn a_draining_job_with_a_stuck_operation_is_dropped_once_its_bytes_are_dow
     // An operation behind the writes that returns only when the test lets
     // it.
     let (unstick, stuck) = std::sync::mpsc::channel::<()>();
-    pipeline.graph_jobs[&job_id].disk().unwrap().working().run(
-        None,
-        temp_dir.path().join("stuck"),
-        move || {
-            let _ = stuck.recv();
-            Ok(())
-        },
-    );
+    pipeline.graph_jobs[&job_id]
+        .disk()
+        .unwrap()
+        .working()
+        .run_for_test(
+            None,
+            weaver_server_disk::store::Location::local(temp_dir.path().join("stuck")),
+            move || {
+                let _ = stuck.recv();
+                Ok(())
+            },
+        );
     pipeline.tally_disk_vote(std::time::Instant::now());
     let write = pipeline
         .shared_state

@@ -16,12 +16,15 @@
 //
 // disk-guard: `local.rs` is the one file here that calls the filesystem.
 
+use std::collections::VecDeque;
 use std::fs::{File, Permissions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 mod backend;
+#[cfg(test)]
+mod disk_guard_tests;
 mod error;
 mod local;
 mod location;
@@ -93,8 +96,25 @@ impl Disk {
         self.backend.create_dir_all(at)
     }
 
+    // One folder, its parent already there: `Cause::Exists` when anything is
+    // at `at`.
+    pub fn create_dir_blocking(&self, at: &Location) -> Result<()> {
+        self.backend.create_dir(at)
+    }
+
     pub fn remove_file_blocking(&self, at: &Location) -> Result<()> {
         self.backend.remove_file(at)
+    }
+
+    // An empty folder.
+    pub fn remove_dir_blocking(&self, at: &Location) -> Result<()> {
+        self.backend.remove_dir(at)
+    }
+
+    // The folder with everything in it; a link in it goes, never what it
+    // leads to.
+    pub fn remove_dir_all_blocking(&self, at: &Location) -> Result<()> {
+        self.backend.remove_dir_all(at)
     }
 
     // Replaces a file at `to`.
@@ -179,6 +199,17 @@ impl Disk {
         self.run(move |disk| disk.exists_blocking(&at)).await
     }
 
+    // The entries of a folder, read a batch at a time as they are taken.
+    pub async fn list(&self, at: Location) -> Result<Entries> {
+        let mut entries = Entries {
+            disk: self.clone(),
+            read: VecDeque::new(),
+            rest: Some(self.run(move |disk| disk.list_blocking(&at)).await?),
+        };
+        entries.read_batch().await?;
+        Ok(entries)
+    }
+
     pub async fn create_dir_all(&self, at: Location) -> Result<()> {
         self.run(move |disk| disk.create_dir_all_blocking(&at))
             .await
@@ -186,6 +217,19 @@ impl Disk {
 
     pub async fn remove_file(&self, at: Location) -> Result<()> {
         self.run(move |disk| disk.remove_file_blocking(&at)).await
+    }
+
+    pub async fn create_dir(&self, at: Location) -> Result<()> {
+        self.run(move |disk| disk.create_dir_blocking(&at)).await
+    }
+
+    pub async fn remove_dir(&self, at: Location) -> Result<()> {
+        self.run(move |disk| disk.remove_dir_blocking(&at)).await
+    }
+
+    pub async fn remove_dir_all(&self, at: Location) -> Result<()> {
+        self.run(move |disk| disk.remove_dir_all_blocking(&at))
+            .await
     }
 
     pub async fn rename(&self, from: Location, to: Location) -> Result<()> {
@@ -205,6 +249,54 @@ impl Disk {
 impl std::fmt::Debug for Disk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Disk").finish_non_exhaustive()
+    }
+}
+
+// A folder being listed from the async runtime (`Disk::list`).
+pub struct Entries {
+    disk: Disk,
+    // Read and not taken yet.
+    read: VecDeque<Result<Listed>>,
+    // None once the end was read.
+    rest: Option<Listing>,
+}
+
+impl Entries {
+    // How many entries one trip to a blocking thread reads.
+    const BATCH: usize = 32;
+
+    // The next entry; none at the end. After a failure the listing goes on.
+    pub async fn next(&mut self) -> Result<Option<Listed>> {
+        if self.read.is_empty() {
+            self.read_batch().await?;
+        }
+        self.read.pop_front().transpose()
+    }
+
+    async fn read_batch(&mut self) -> Result<()> {
+        let Some(mut rest) = self.rest.take() else {
+            return Ok(());
+        };
+        (self.read, self.rest) = self
+            .disk
+            .run(move |_| {
+                let mut read = VecDeque::with_capacity(Self::BATCH);
+                while read.len() < Self::BATCH {
+                    match rest.next() {
+                        Some(entry) => {
+                            let failed = entry.is_err();
+                            read.push_back(entry);
+                            if failed {
+                                break;
+                            }
+                        }
+                        None => return Ok((read, None)),
+                    }
+                }
+                Ok((read, Some(rest)))
+            })
+            .await?;
+        Ok(())
     }
 }
 

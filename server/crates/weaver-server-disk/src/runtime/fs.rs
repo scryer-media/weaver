@@ -33,6 +33,15 @@ pub fn rename_path_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
     )
 }
 
+// `rename_path_exclusive` for a caller with a disk of its own.
+pub(crate) fn rename_exclusive(
+    disk: &Disk,
+    src: &Location,
+    dst: &Location,
+) -> crate::store::Result<()> {
+    Ok(rename_exclusive_on(disk, src, dst, Unlinkable::Copied)?)
+}
+
 // `rename_path_exclusive` that never copies: a move of names alone, however
 // large the file. The same exclusive rename, then the same link and unlink.
 // A symbolic link that neither took is made again at the target, which
@@ -131,7 +140,7 @@ pub fn sweep_move_copies(job: u64, folder: &Path) {
         let copy = folder.join(move_copy_name(job, n));
         if disk
             .stat_entry_blocking(&copy)
-            .is_ok_and(|found| found.is_file())
+            .is_ok_and(|found| found.is_plain_file())
             && let Err(error) = disk.remove_file_blocking(&copy)
         {
             tracing::warn!(path = %copy, error = %error, "a left copy of a moved file could not be removed");
@@ -274,7 +283,7 @@ fn rename_down_the_ladder(
         // above, then a rename that cannot refuse.
         return Ok(disk.rename_blocking(src, dst)?);
     }
-    if source.is_file() {
+    if source.is_plain_file() {
         return copy_file_no_overwrite_then_remove_source(disk, src, dst);
     }
     if !source.is_folder() {
@@ -372,12 +381,70 @@ pub fn place_no_overwrite(src: &Path, dst: &Path) -> io::Result<Placement> {
     place_on(Disk::local(), src, dst, link_on)
 }
 
-pub fn place_no_overwrite_with_link(
-    src: &Path,
-    dst: &Path,
-    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> io::Result<Placement> {
-    place_on(Disk::local(), src, dst, |_, _, _| link(src, dst))
+// How the step of a delivery made by name is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placing {
+    // As the mount takes it.
+    ByName,
+    // A test's mount that refuses the link, as FUSE, SMB and exFAT mounts
+    // do.
+    #[cfg(any(test, feature = "test-support"))]
+    LinksRefused,
+    // A test's devices that differ are filesystems no name crosses
+    // (`test_devices`).
+    #[cfg(any(test, feature = "test-support"))]
+    AcrossTestDevices,
+}
+
+// The step of a delivery move made by name alone: the metadata change, a
+// rename or a link and unlink, never a copy. What only a copy can place is
+// said, for the mover to copy.
+pub fn place_for_delivery(
+    disk: &Disk,
+    src: &Location,
+    dst: &Location,
+    placing: Placing,
+) -> crate::store::Result<Placement> {
+    #[cfg(any(test, feature = "test-support"))]
+    if placing == Placing::AcrossTestDevices
+        && !same_device(src.on_this_machine()?, dst.on_this_machine()?)
+    {
+        return Ok(Placement::Copy(io::ErrorKind::CrossesDevices.into()));
+    }
+    if !disk.stat_entry_blocking(src)?.is_folder() {
+        let link = match placing {
+            Placing::ByName => link_on,
+            #[cfg(any(test, feature = "test-support"))]
+            Placing::AcrossTestDevices => link_on,
+            #[cfg(any(test, feature = "test-support"))]
+            Placing::LinksRefused => {
+                |_: &Disk, _: &Location, _: &Location| Err(io::ErrorKind::Unsupported.into())
+            }
+        };
+        return Ok(place_on(
+            disk,
+            src.on_this_machine()?,
+            dst.on_this_machine()?,
+            link,
+        )?);
+    }
+
+    match disk.stat_entry_blocking(dst) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("destination already exists: {dst}"),
+            )
+            .into());
+        }
+        Err(error) if error.cause() == Cause::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    match disk.rename_blocking(src, dst) {
+        Ok(()) => Ok(Placement::Placed),
+        Err(error) if error.cause() == Cause::CrossDevice => Ok(Placement::Copy(error.into())),
+        Err(error) => Err(error),
+    }
 }
 
 fn place_on(
@@ -412,7 +479,7 @@ fn place_on(
         ));
     }
 
-    if !source.is_file() {
+    if !source.is_plain_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("source is not a regular file: {src}"),

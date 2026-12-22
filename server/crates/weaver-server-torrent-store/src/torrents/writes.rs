@@ -21,7 +21,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use bytes::Bytes;
 use tokio::sync::Notify;
@@ -626,17 +626,18 @@ impl Writes {
                 "the torrent's writes were given up before its file was made whole",
             ));
         };
-        let (told, grown) = mpsc::sync_channel(1);
-        let path = place.path.clone();
-        generation.submitter.ask(path, move || {
-            let _ = told.send(grow_file(&place, length));
-        });
+        let grown = generation.submitter.grow(
+            Location::local(place.path),
+            Location::local(place.within),
+            length,
+        );
         drop(generation);
-        grown.recv().unwrap_or_else(|_| {
-            Err(io::Error::other(
+        match grown.wait() {
+            Some(grown) => Ok(grown?),
+            None => Err(io::Error::other(
                 "the torrent's writes were given up before its file was made whole",
-            ))
-        })
+            )),
+        }
     }
 
     // Run `run` off the writer's thread, where it may stand still: on the
@@ -754,9 +755,7 @@ impl Batch<'_> {
             done: Some(done),
             lost: Arc::clone(&generation.lost),
         };
-        generation
-            .submitter
-            .ask(PathBuf::new(), move || landing.run());
+        generation.submitter.after_writes(move || landing.run());
     }
 
     // Everything queued in the batch so far; None for a torrent gone, of
@@ -823,17 +822,7 @@ fn open_for_write(at: &Location, within: Option<&Path>) -> io::Result<DiskFile> 
         let path = at
             .local_path()
             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
-        let name = path.strip_prefix(within).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "{} is not under {}, so it is not opened",
-                    path.display(),
-                    within.display()
-                ),
-            )
-        })?;
-        return beneath::open_file(within, name, Access::Write);
+        return beneath::open_path(within, path, Access::Write);
     }
     let disk = Disk::local();
     match disk.open_blocking(at, OpenMode::ReadWrite) {
@@ -845,17 +834,6 @@ fn open_for_write(at: &Location, within: Option<&Path>) -> io::Result<DiskFile> 
         }
         opened => Ok(opened?),
     }
-}
-
-// The file made `length` long when it is shorter, so a file whose pieces
-// are all had is there whole, an empty one among them. A longer one stays
-// as it is.
-fn grow_file(place: &Place, length: u64) -> io::Result<()> {
-    let file = open_for_write(&Location::local(&place.path), Some(&place.within))?;
-    if file.len()? < length {
-        file.set_len(length)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
