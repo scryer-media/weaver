@@ -28,7 +28,7 @@ use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use bytes::Bytes;
 use weaver_graph::holds::Location;
-use weaver_graph::recovery::{MemberAccess, RepairDiagnostic, RepairOutcome, SharedRead};
+use weaver_graph::recovery::{Aside, MemberAccess, RepairDiagnostic, RepairOutcome, SharedRead};
 use weaver_graph::{
     ByteRange, Coverage, MemberId, NodeId, Object, Placement, Posting, Provenance, Tree,
     VolumeIndex,
@@ -183,9 +183,6 @@ impl Loan {
             && !shutdown.started()
             && !self.access.unwritten;
         let access = self.access;
-        if let Some(dir) = &access.scratch {
-            super::remove_scratch(dir);
-        }
         let mut usage = access.usage.into_inner();
         let inputs = access
             .members
@@ -395,8 +392,8 @@ pub struct Lent {
     // What the loan waited for did not all reach the disk: it reads and
     // writes nothing, as one stopped.
     pub unwritten: bool,
-    // The directory the repair's scratch and output lie in, made when the
-    // repair is lent. The repair never makes it again: once it is gone, the
+    // The directory the repair's output lies in, made when the repair is
+    // lent. The repair never makes it again: once it is gone, the
     // job's working directory was released under the repair.
     pub internal: PathBuf,
     // The working directory was found gone while the loan read.
@@ -421,16 +418,15 @@ pub struct Lent {
     pub repaired: Repaired,
     pub found: Vec<(MemberId, ByteRange)>,
     pub diagnostics: Vec<RepairDiagnostic>,
-    pub scratch: Option<PathBuf>,
     // The pipeline's shutdown: once it starts, no read is answered.
     pub shutdown: Shutdown,
     // The members the disk has no room for the repair to rebuild.
     pub withheld: BTreeSet<MemberId>,
     // The members another set ruled clean as they stand.
     pub vouched: BTreeSet<MemberId>,
-    // The volume of the job's working directory, where its scratch and
-    // spill files lie, and the read turn the loan holds (`Reading`): every
-    // read of a file is made in a turn of the file's volume.
+    // The volume of the job's working directory, where its spill files lie,
+    // and the read turn the loan holds (`Reading`): every read of a file is
+    // made in a turn of the file's volume.
     pub working: Option<Arc<Volume>>,
     pub reading: RefCell<Reading>,
     // Raised when the job stops the loan (`Loans::request_stop`): a wait for
@@ -665,24 +661,26 @@ impl Lent {
 
 // What a repair rewrote: runs of members in the order written, each one's
 // bytes on the repair's output file, so a repair never holds what it
-// rebuilt in memory however much that is. The file lies beside the
-// repair's scratch directory, whose names are the object's own, and goes
-// once the namespace has applied the runs, or turned them away. A write
-// the file refuses fails the repair: nothing it rebuilt is applied.
+// rebuilt in memory however much that is. A region an object set aside is on
+// the same file, and is no run until it is kept. The file goes once the
+// namespace has applied the runs, or turned them away, and with it every
+// region not kept. A write the file refuses fails the repair: nothing it
+// rebuilt is applied.
 pub struct Repaired {
     // The member, where in it the run goes, and where on the output it is.
     runs: Vec<(MemberId, u64, ByteRange)>,
     pub output: Leaf,
-    // How far the output file reaches: the next run is written there.
+    // How far the output file is spoken for, by runs and by the regions set
+    // aside: the next of either starts there.
     written: u64,
     // The first write the output refused. Nothing is written after it.
     failed: Option<LeafError>,
-    // What the repair said it writes in all, here and in its scratch
-    // directory, when it runs.
+    // What the repair said it writes in all, here and into its members,
+    // when it runs.
     writes: u64,
     // What a repair that failed for want of room needs free to run again:
     // all it said it writes, since it is run again from its start with its
-    // output and its scratch directory gone. Never what it had written.
+    // output gone. Never what it had written.
     gave_back: u64,
 }
 
@@ -758,15 +756,23 @@ impl Repaired {
             start: self.written,
             end: self.written + bytes.len() as u64,
         };
-        let written = self.output.create_within().and_then(|()| {
-            self.output
-                .write(LoopSite::Repair, at.start, bytes, None, false)
-        });
+        if self.put(at.start, bytes) {
+            self.written = at.end;
+            self.runs.push((member, offset, at));
+        }
+    }
+
+    // Write `bytes` at `at` on the output: whether they are there.
+    fn put(&mut self, at: u64, bytes: &[u8]) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let written = self
+            .output
+            .create_within()
+            .and_then(|()| self.output.write(LoopSite::Repair, at, bytes, None, false));
         match written {
-            Ok(()) => {
-                self.written = at.end;
-                self.runs.push((member, offset, at));
-            }
+            Ok(()) => true,
             // Nothing staged is applied once a write is refused, so what
             // the output holds goes now, not when the return is heard. A
             // file that will not go is tried again then.
@@ -775,25 +781,50 @@ impl Repaired {
                 let _ = std::fs::remove_file(self.output.path());
                 self.gave_back = self.writes;
                 self.failed = Some(error);
+                false
             }
         }
     }
 
-    // The repair's scratch directory, which lies beside the output on the
-    // working disk, refused a write for want of room. The repair failed with
-    // it as it does when the output refuses one: nothing staged is applied.
-    pub fn refuse(&mut self, path: &std::path::Path, source: std::io::Error) {
-        if self.failed.is_some() {
-            return;
+    // Room for `length` bytes on the output, which are no member's until
+    // they are kept (`MemberAccess::set_aside`). Nothing is written for it.
+    pub fn set_aside(&mut self, length: u64) -> Option<Aside> {
+        let end = self.written.checked_add(length)?;
+        let region = ByteRange::new(self.written, end);
+        self.written = end;
+        Some(Aside::over(region))
+    }
+
+    pub fn write_aside(&mut self, aside: &Aside, offset: u64, bytes: &[u8]) -> bool {
+        offset
+            .checked_add(bytes.len() as u64)
+            .and_then(|end| aside.within(ByteRange::new(offset, end)))
+            .is_some_and(|at| self.put(at.start, bytes))
+    }
+
+    pub fn read_aside(&self, aside: &Aside, range: ByteRange, into: &mut Vec<u8>) -> bool {
+        let Some(at) = aside.within(range).filter(|_| self.failed.is_none()) else {
+            return false;
+        };
+        let start = into.len();
+        let read = self
+            .output
+            .read(LoopSite::Repair, at.start, index(at.len()), into)
+            .is_ok();
+        if !read {
+            into.truncate(start);
         }
-        self.gave_back = self.writes;
-        self.output.release_handle();
-        let _ = std::fs::remove_file(self.output.path());
-        self.failed = Some(LeafError::Io {
-            device: crate::pipeline::graph::limits::Device::Working,
-            path: path.to_path_buf(),
-            source,
-        });
+        read
+    }
+
+    // The region's first `length` bytes, at most all of it, are the member's
+    // from its start: one run, over the bytes where they lie.
+    pub fn keep_aside(&mut self, aside: Aside, member: MemberId, length: u64) {
+        let region = aside.range();
+        let run = ByteRange::at(region.start, region.len().min(length));
+        if !run.is_empty() {
+            self.runs.push((member, 0, run));
+        }
     }
 
     // The write the output refused, if one did: the repair failed with it.
@@ -899,7 +930,6 @@ impl NamespaceWriter {
             repaired: Repaired::new(&self.working_dir, namespace, set)?,
             found: Vec::new(),
             diagnostics: Vec::new(),
-            scratch: None,
             shutdown: Shutdown::default(),
             withheld: BTreeSet::new(),
             vouched: BTreeSet::new(),
@@ -1613,11 +1643,33 @@ impl MemberAccess for Lent {
         }
         let began = self.timing.get_mut().on.then(Instant::now);
         self.repaired.write(member, offset, bytes);
-        if let Some(began) = began {
-            let asked = &mut self.timing.get_mut().asked;
-            asked.writes += 1;
-            asked.write_bytes += bytes.len() as u64;
-            asked.write += began.elapsed();
+        self.asked_write(began, bytes.len() as u64);
+    }
+
+    fn set_aside(&mut self, length: u64) -> Option<Aside> {
+        if self.stopped() {
+            return None;
+        }
+        self.repaired.set_aside(length)
+    }
+
+    fn write_aside(&mut self, aside: &Aside, offset: u64, bytes: &[u8]) -> bool {
+        if self.stopped() {
+            return false;
+        }
+        let began = self.timing.get_mut().on.then(Instant::now);
+        let written = self.repaired.write_aside(aside, offset, bytes);
+        self.asked_write(began, bytes.len() as u64);
+        written
+    }
+
+    fn read_aside(&mut self, aside: &Aside, range: ByteRange, into: &mut Vec<u8>) -> bool {
+        !self.stopped() && self.repaired.read_aside(aside, range, into)
+    }
+
+    fn keep_aside(&mut self, aside: Aside, member: MemberId, length: u64) {
+        if !self.stopped() {
+            self.repaired.keep_aside(aside, member, length);
         }
     }
 
@@ -1719,34 +1771,6 @@ impl MemberAccess for Lent {
         }))
     }
 
-    // Under the directory finalize never delivers, one per recovery object
-    // and namespace, so two repairs never share one.
-    fn scratch(&mut self) -> Option<PathBuf> {
-        let dir = self.internal.join(format!(
-            "graph-recovery-{}-{}",
-            self.namespace.0, self.set.0
-        ));
-        super::remove_scratch(&dir);
-        if let Err(error) = std::fs::create_dir(&dir) {
-            self.scratch_failed(error);
-            return None;
-        }
-        self.scratch = Some(dir.clone());
-        Some(dir)
-    }
-
-    // Only a disk with no room is the namespace's to wait on. Any other
-    // failure stays the object's, which rules the set as it did before.
-    fn scratch_failed(&mut self, error: std::io::Error) {
-        if crate::operations::is_out_of_space(&error) {
-            let dir = self
-                .scratch
-                .clone()
-                .unwrap_or_else(|| self.internal.clone());
-            self.repaired.refuse(&dir, error);
-        }
-    }
-
     fn will_write(&mut self, bytes: u64) {
         self.repaired.will_write(bytes);
     }
@@ -1788,6 +1812,16 @@ impl Lent {
         asked.reads += 1;
         asked.read_bytes += len;
         asked.read += began.elapsed();
+    }
+
+    fn asked_write(&mut self, began: Option<Instant>, len: u64) {
+        let Some(began) = began else {
+            return;
+        };
+        let asked = &mut self.timing.get_mut().asked;
+        asked.writes += 1;
+        asked.write_bytes += len;
+        asked.write += began.elapsed();
     }
 }
 

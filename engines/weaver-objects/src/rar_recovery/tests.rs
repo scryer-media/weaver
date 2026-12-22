@@ -740,9 +740,9 @@ fn a_volume_read_back_once_is_not_read_again_when_the_set_rules_again() {
 }
 
 // A RAR4 set one of whose volumes never arrived, in a namespace that keeps
-// files: the set stages the others and its recovery volume for the restore.
-fn rar4_restore(job: &mut Job<RarRecovery>, dir: &tempfile::TempDir) -> (Vec<u8>, MemberId) {
-    job.store.scratch = Some(dir.path().to_owned());
+// what a repair sets aside.
+fn rar4_restore(job: &mut Job<RarRecovery>) -> (Vec<u8>, MemberId) {
+    job.store.aside = Some(Vec::new());
     let volumes = rar4_volumes();
     rev(job, "lantern.part1.rev", &rar3_rev(&volumes));
     volume(job, &rar4_name(0), &volumes[0]);
@@ -754,13 +754,13 @@ fn rar4_restore(job: &mut Job<RarRecovery>, dir: &tempfile::TempDir) -> (Vec<u8>
     (volumes[1].clone(), lost)
 }
 
-// The restore rebuilds the volume, which is judged again from the file it
-// rebuilt and, whole, written back.
+// The restore rebuilds the volume, which is judged again from where it was
+// set aside and, whole, kept. No other volume is copied: what is set aside
+// is the one rebuilt.
 #[test]
 fn a_rebuilt_volume_is_judged_again_from_what_was_rebuilt() {
-    let dir = tempfile::tempdir().expect("a scratch directory");
     let mut job = job();
-    let (bytes, lost) = rar4_restore(&mut job, &dir);
+    let (bytes, lost) = rar4_restore(&mut job);
     job.store.members.insert(lost, vec![0; bytes.len()]);
     job.store
         .holes
@@ -773,15 +773,220 @@ fn a_rebuilt_volume_is_judged_again_from_what_was_rebuilt() {
     );
     assert_eq!(job.store.members[&lost], bytes);
     assert_eq!(verdict(&job, lost), vec![SliceVerdict::Intact]);
+    let aside = job.store.aside.as_ref().expect("kept").len();
+    assert_eq!(aside, rar3_rev(&rar4_volumes()).len());
+    // Set aside, then taken by the member.
+    assert_eq!(job.store.will_write, (aside + bytes.len()) as u64);
 }
 
-// The same restore over volumes past the 1 MiB the set is staged,
-// written back and judged in: every piece of the rebuilt volume lands.
-#[test]
-fn a_rebuilt_volume_past_one_chunk_is_written_back_whole() {
-    let dir = tempfile::tempdir().expect("a scratch directory");
+// The one absent volume of a RAR4 set beside `revs`, each by its name: what
+// the repair came to, and whether the volume landed as it was written.
+fn repaired_beside(revs: &[(&str, &[u8])]) -> (RepairOutcome, bool) {
+    rebuilt_second(&rar4_volumes(), revs)
+}
+
+// The second of `volumes` absent, the others in, beside `revs`.
+fn rebuilt_second(volumes: &[Vec<u8>], revs: &[(&str, &[u8])]) -> (RepairOutcome, bool) {
     let mut job = job();
-    job.store.scratch = Some(dir.path().to_owned());
+    job.store.aside = Some(Vec::new());
+    let lost = second_lost(&mut job, volumes, revs);
+    let outcome = job
+        .object
+        .repair(&mut job.store, weaver_graph::Budget::default());
+    (outcome, job.store.members[&lost] == volumes[1])
+}
+
+// `revs` and every one of `volumes` but the second bound, the second a
+// member none of which came.
+fn second_lost(
+    job: &mut Job<RarRecovery>,
+    volumes: &[Vec<u8>],
+    revs: &[(&str, &[u8])],
+) -> MemberId {
+    for (name, bytes) in revs {
+        rev(job, name, bytes).expect("a volume of the set");
+    }
+    let length = volumes[1].len();
+    let mut lost = None;
+    for (at, bytes) in volumes.iter().enumerate() {
+        if at != 1 {
+            volume(job, &rar4_name(at), bytes);
+            continue;
+        }
+        let member = job.namespace.announce(&rar4_name(at), Some(length as u64));
+        job.namespace.get_mut(member).expect("announced").closed = true;
+        lost = Some(member);
+    }
+    let lost = lost.expect("a second volume");
+    job.store.members.insert(lost, vec![0; length]);
+    job.store
+        .holes
+        .insert(lost, vec![ByteRange::new(0, length as u64)]);
+    bind(job);
+    lost
+}
+
+// Beside a set's own recovery volume, one whose footer counts another set:
+// passed over when its CRC32 fails, and when it holds the two are no one set.
+#[test]
+fn a_recovery_volume_of_another_set_is_passed_over_only_when_it_is_torn() {
+    let good = rar3_rev(&rar4_volumes());
+    let footer = good.len() - RAR3_FOOTER;
+    let mut torn = good.clone();
+    torn[footer] += 1;
+    let mut other = torn.clone();
+    let crc = crc32(&other[..other.len() - 4]).to_le_bytes();
+    let end = other.len() - 4;
+    other[end..].copy_from_slice(&crc);
+    let (first, second) = ("lantern.part1.rev", "lantern.part2.rev");
+    assert_eq!(
+        repaired_beside(&[(first, &good), (second, &torn)]),
+        (RepairOutcome::Repaired { slices: 1 }, true)
+    );
+    let (outcome, landed) = repaired_beside(&[(first, &good), (second, &other)]);
+    assert!(
+        matches!(outcome, RepairOutcome::Impossible { .. }),
+        "{outcome:?}"
+    );
+    assert!(!landed);
+}
+
+// The one RAR5 recovery volume of `volumes`: a header that numbers it after
+// them, with each one's size and CRC32, and the Reed-Solomon parity of each
+// 16-bit word across them, a volume's factor the inverse of its number
+// folded with the recovery volume's in GF(2^16) under 0x1100b.
+fn rar5_rev(volumes: &[Vec<u8>]) -> Vec<u8> {
+    fn times(mut left: u32, mut right: u32) -> u32 {
+        let mut product = 0;
+        while right != 0 {
+            if right & 1 != 0 {
+                product ^= left;
+            }
+            left <<= 1;
+            if left & 0x1_0000 != 0 {
+                left ^= 0x1_100b;
+            }
+            right >>= 1;
+        }
+        product
+    }
+    // The element to the power 2^16 - 2.
+    fn inverse(of: u32) -> u32 {
+        let mut square = of;
+        let mut inverse = 1;
+        for _ in 1..16 {
+            square = times(square, square);
+            inverse = times(inverse, square);
+        }
+        inverse
+    }
+    let row = volumes.len() as u32;
+    let width = volumes.iter().map(Vec::len).max().expect("a volume");
+    let mut parity = Vec::new();
+    for at in (0..width).step_by(2) {
+        let word = volumes
+            .iter()
+            .zip(0u32..)
+            .fold(0, |word, (volume, column)| {
+                let byte = |at: usize| u32::from(volume.get(at).copied().unwrap_or(0));
+                word ^ times(inverse(row ^ column), byte(at) | byte(at + 1) << 8)
+            });
+        parity.extend_from_slice(&(word as u16).to_le_bytes());
+    }
+    let mut raw = vec![1u8];
+    raw.extend_from_slice(&(row as u16).to_le_bytes());
+    raw.extend_from_slice(&1u16.to_le_bytes());
+    raw.extend_from_slice(&(row as u16).to_le_bytes());
+    raw.extend_from_slice(&crc32(&parity).to_le_bytes());
+    for volume in volumes {
+        raw.extend_from_slice(&(volume.len() as u64).to_le_bytes());
+        raw.extend_from_slice(&crc32(volume).to_le_bytes());
+    }
+    let mut sized = (raw.len() as u32).to_le_bytes().to_vec();
+    sized.extend_from_slice(&raw);
+    let mut rev = REV5_SIGN.to_vec();
+    rev.extend_from_slice(&crc32(&sized).to_le_bytes());
+    rev.extend_from_slice(&sized);
+    rev.extend_from_slice(&parity);
+    rev
+}
+
+// The same of a RAR5 set, whose recovery volumes number themselves: names
+// tell no copy from another, so two good ones rebuild nothing under any.
+#[test]
+fn of_two_copies_of_a_rar5_recovery_volume_the_good_one_is_used_and_two_good_ones_rebuild_nothing()
+{
+    let volumes: Vec<Vec<u8>> = (0..3).map(|at| payload(at + 1, 300)).collect();
+    let good = rar5_rev(&volumes);
+    let mut torn = good.clone();
+    *torn.last_mut().expect("parity") ^= 0x40;
+    let (first, second) = ("lantern.part1.rev", "lantern.part2.rev");
+    let rebuilt = (RepairOutcome::Repaired { slices: 1 }, true);
+    // Copies of one row count once.
+    let not = (
+        RepairOutcome::Impossible {
+            damaged: 1,
+            reachable: 1,
+        },
+        false,
+    );
+    let beside = |revs: &[(&str, &[u8])]| rebuilt_second(&volumes, revs);
+    assert_eq!(beside(&[(first, &good)]), rebuilt);
+    assert_eq!(beside(&[(first, &torn), (second, &good)]), rebuilt);
+    assert_eq!(beside(&[(first, &good), (second, &torn)]), rebuilt);
+    assert_eq!(beside(&[(first, &torn), (second, &torn)]), not);
+    assert_eq!(beside(&[(first, &good), (second, &good)]), not);
+    assert_eq!(beside(&[(first, &good), (first, &good)]), not);
+}
+
+// Two copies of one recovery volume: the one whose payload is good is used,
+// whichever came first, and a copy posted under the same name takes the
+// place of the one before it. Two good copies under names of their own both
+// claim the volume's place, and the set is not rebuilt.
+#[test]
+fn of_two_copies_of_a_recovery_volume_the_good_one_is_used_and_two_good_ones_rebuild_nothing() {
+    let good = rar3_rev(&rar4_volumes());
+    let mut torn = good.clone();
+    torn[60] ^= 0x40;
+    let (first, second) = ("lantern.part1.rev", "lantern.part2.rev");
+    let rebuilt = (RepairOutcome::Repaired { slices: 1 }, true);
+    let not = (
+        RepairOutcome::Impossible {
+            damaged: 1,
+            reachable: 2,
+        },
+        false,
+    );
+    assert_eq!(repaired_beside(&[(first, &torn), (second, &good)]), rebuilt);
+    assert_eq!(repaired_beside(&[(first, &good), (second, &torn)]), rebuilt);
+    assert_eq!(repaired_beside(&[(first, &good), (first, &good)]), rebuilt);
+    assert_eq!(repaired_beside(&[(first, &torn), (first, &good)]), rebuilt);
+    assert_eq!(repaired_beside(&[(first, &good), (first, &torn)]), not);
+    assert_eq!(repaired_beside(&[(first, &torn), (second, &torn)]), not);
+    assert_eq!(repaired_beside(&[(first, &good), (second, &good)]), not);
+}
+
+// A RAR 3.0 recovery volume states nothing: its name gives the counts and
+// its place, and its last bytes are parity like the rest.
+#[test]
+fn a_rar_3_0_recovery_volume_is_placed_by_its_name() {
+    let volumes = rar4_volumes();
+    let mut old = rar3_rev(&volumes);
+    let parity = old.len() - RAR3_FOOTER;
+    // The parity of the zeros each volume ends in.
+    old[parity..].fill(0);
+    assert_eq!(
+        repaired_beside(&[("lantern.part3_1_1.rev", &old)]),
+        (RepairOutcome::Repaired { slices: 1 }, true)
+    );
+}
+
+// The same restore over volumes past the 1 MiB one is judged in: every
+// piece of the rebuilt volume lands, and its member takes it once.
+#[test]
+fn a_rebuilt_volume_past_one_chunk_is_kept_whole() {
+    let mut job = job();
+    job.store.aside = Some(Vec::new());
     let part = 2 * (1 << 20) + 4099;
     let volumes: Vec<Vec<u8>> = (0..3)
         .map(|at| rar4_volume(&payload(at + 41, part), at as u16, at == 2))
@@ -804,7 +1009,7 @@ fn a_rebuilt_volume_past_one_chunk_is_written_back_whole() {
         RepairOutcome::Repaired { slices: 1 }
     );
     assert!(job.store.members[&lost] == volumes[1], "rebuilt bytes");
-    assert!(job.store.writes >= 3, "{} writes", job.store.writes);
+    assert_eq!(job.store.writes, 1);
     assert_eq!(verdict(&job, lost), vec![SliceVerdict::Intact]);
 }
 
@@ -812,9 +1017,8 @@ fn a_rebuilt_volume_past_one_chunk_is_written_back_whole() {
 // none of it: nothing was written, and the volume is still not whole.
 #[test]
 fn a_restore_that_writes_nothing_leaves_a_volume_that_is_not_whole_unsound() {
-    let dir = tempfile::tempdir().expect("a scratch directory");
     let mut job = job();
-    let (_, lost) = rar4_restore(&mut job, &dir);
+    let (_, lost) = rar4_restore(&mut job);
     bind(&mut job);
     assert_eq!(
         job.object
@@ -828,30 +1032,118 @@ fn a_restore_that_writes_nothing_leaves_a_volume_that_is_not_whole_unsound() {
     assert_eq!(verdict(&job, lost), vec![SliceVerdict::Damaged]);
 }
 
-// A scratch directory that refuses the staged files is told to the namespace,
-// each refusal with its cause, so a disk with no room is not lost in a set
-// ruled beyond repair.
+// A write set aside that the namespace refuses, the first or a later one:
+// the repair rules nothing on the set, neither short nor unread, and no
+// member takes a byte. What the refusal was is the namespace's to say.
 #[test]
-fn a_scratch_directory_that_refuses_the_staged_files_is_told_to_the_namespace() {
-    let dir = tempfile::tempdir().expect("a scratch directory");
+fn a_refused_write_set_aside_rules_nothing_and_changes_no_member() {
+    // Too little for the volume in one piece.
+    let budget = weaver_graph::Budget {
+        memory_bytes: Some(1 << 20),
+        ..Default::default()
+    };
+    let part = 2 * (1 << 20) + 4099;
+    let volumes: Vec<Vec<u8>> = (0..3)
+        .map(|at| rar4_volume(&payload(at + 41, part), at as u16, at == 2))
+        .collect();
+    let rev = rar3_rev(&volumes);
+    for takes in [0, 1] {
+        let mut job = job();
+        job.store.aside = Some(Vec::new());
+        job.store.aside_takes = Some(takes);
+        let lost = second_lost(&mut job, &volumes, &[("lantern.part1.rev", &rev)]);
+        assert_eq!(
+            job.object.repair(&mut job.store, budget.clone()),
+            RepairOutcome::Waiting,
+            "{takes} taken"
+        );
+        assert_eq!(job.store.aside_takes, Some(0));
+        assert_eq!(job.store.writes, 0);
+        assert!(job.store.members[&lost].iter().all(|byte| *byte == 0));
+    }
+}
+
+// A rebuilt volume that does not read back is not kept. A RAR5 one, which
+// its set holds a checksum for, is not whole. A RAR3 one gives no first byte
+// to say what checksum it carries, so the set rules on nothing.
+#[test]
+fn a_rebuilt_volume_that_does_not_read_back_is_not_kept() {
+    let rar3 = rar4_volumes();
+    let rar5: Vec<Vec<u8>> = (0..3).map(|at| payload(at + 1, 300)).collect();
+    let short = RepairOutcome::Impossible {
+        damaged: 1,
+        reachable: 1,
+    };
+    for (volumes, rev, ruling) in [
+        (&rar3, rar3_rev(&rar3), RepairOutcome::Unread),
+        (&rar5, rar5_rev(&rar5), short),
+    ] {
+        let mut job = job();
+        job.store.aside = Some(Vec::new());
+        job.store.aside_unread = true;
+        let lost = second_lost(&mut job, volumes, &[("lantern.part1.rev", &rev)]);
+        assert_eq!(
+            job.object
+                .repair(&mut job.store, weaver_graph::Budget::default()),
+            ruling
+        );
+        assert_eq!(job.store.writes, 0);
+        assert!(job.store.members[&lost].iter().all(|byte| *byte == 0));
+    }
+}
+
+// A volume in hand that the namespace will not read holds nothing for the
+// restore: a set it leaves short rebuilds nothing.
+#[test]
+fn a_volume_the_namespace_refuses_to_read_rebuilds_nothing() {
     let mut job = job();
-    let (bytes, lost) = rar4_restore(&mut job, &dir);
-    job.store.scratch = Some(dir.path().join("gone"));
-    job.store.members.insert(lost, vec![0; bytes.len()]);
-    job.store
-        .holes
-        .insert(lost, vec![ByteRange::new(0, bytes.len() as u64)]);
-    bind(&mut job);
-    job.object
-        .repair(&mut job.store, weaver_graph::Budget::default());
-    assert_eq!(job.store.writes, 0);
-    assert!(!job.store.scratch_failures.is_empty());
-    assert!(
-        job.store
-            .scratch_failures
-            .iter()
-            .all(|kind| *kind == std::io::ErrorKind::NotFound)
+    job.store.aside = Some(Vec::new());
+    let volumes = rar4_volumes();
+    second_lost(
+        &mut job,
+        &volumes,
+        &[("lantern.part1.rev", &rar3_rev(&volumes))],
     );
+    job.store.volumes.clear();
+    assert_eq!(
+        job.object
+            .repair(&mut job.store, weaver_graph::Budget::default()),
+        RepairOutcome::Impossible {
+            damaged: 1,
+            reachable: 1
+        }
+    );
+    assert_eq!(job.store.aside, Some(Vec::new()));
+    assert_eq!(job.store.writes, 0);
+}
+
+// The restore spends what the run was granted.
+#[test]
+fn a_restore_takes_its_memory_and_threads_from_the_budget() {
+    let budget = weaver_graph::Budget {
+        memory_bytes: Some(3 << 20),
+        threads: 2,
+        ..Default::default()
+    };
+    let options = restore::options(&budget);
+    assert_eq!((options.memory_bytes, options.workers), (3 << 20, 2));
+}
+
+// A footer's third byte is the volume's own place, from zero; one past the
+// count it states is no footer.
+#[test]
+fn a_footer_gives_a_recovery_volume_its_place() {
+    let footer = |data, rec, at| Footer::of(&[data, rec, at, 0, 0, 0, 0]);
+    assert_eq!(
+        footer(2, 1, 1),
+        Some(Footer {
+            data_count: 3,
+            rec_count: 2,
+            position: 1
+        })
+    );
+    assert_eq!(footer(2, 1, 2), None);
+    assert_eq!(footer(253, 1, 0), None);
 }
 
 #[test]
@@ -1024,13 +1316,13 @@ fn a_short_set_waits_until_the_volumes_it_needs_are_in_hand() {
     );
 }
 
-// A namespace that keeps no files lends no scratch, and the restore, which
-// works on files, cannot run.
+// A namespace that keeps nothing a repair sets aside: the restore has
+// nowhere to rebuild a volume it has yet to judge.
 #[test]
-fn a_set_that_could_rebuild_without_scratch_is_impossible() {
+fn a_set_that_could_rebuild_with_nothing_set_aside_is_impossible() {
     let mut job = job();
-    rev(&mut job, "lantern.part1.rev", &rev5(2, 1, 2, &[300, 300]));
-    data(&mut job, "lantern.part01.rar");
+    rar4_restore(&mut job);
+    job.store.aside = None;
     bind(&mut job);
     assert_eq!(
         job.object
@@ -1400,9 +1692,8 @@ fn rest(job: &mut Job<RarRecovery>, volume: VolumeIndex, name: &str, bytes: &[u8
 // volume: one repair, no ruling short of it.
 #[test]
 fn a_refused_data_volume_is_restored_by_the_first_repair() {
-    let dir = tempfile::tempdir().expect("a scratch directory");
     let mut job = job();
-    job.store.scratch = Some(dir.path().to_owned());
+    job.store.aside = Some(Vec::new());
     let volumes = rar4_volumes();
     let rev_bytes = rar3_rev(&volumes);
     let rev = sampled(&mut job, "lantern.part1.rev", &rev_bytes);

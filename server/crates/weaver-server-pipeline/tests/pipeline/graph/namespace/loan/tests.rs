@@ -38,7 +38,6 @@ fn bare(dir: &std::path::Path) -> Lent {
         repaired: Repaired::again(dir, NodeId(2)).expect("an output"),
         found: Vec::new(),
         diagnostics: Vec::new(),
-        scratch: None,
         shutdown: Shutdown::default(),
         withheld: BTreeSet::new(),
         vouched: BTreeSet::new(),
@@ -186,33 +185,56 @@ fn a_repair_whose_output_finds_the_disk_full_comes_back_out_of_space() {
     assert_eq!(error.out_of_space(), Some(Device::Working));
 }
 
-// A repair whose scratch directory found the disk full comes back as a
-// write the working disk had no room for, which holds the job: nothing
-// it staged is applied, and its output is gone.
+// Regions set aside lie side by side on the output, each bounded by its
+// length and read back as it was written, and a run goes past them all.
 #[test]
-fn a_repair_whose_scratch_found_the_disk_full_comes_back_out_of_space() {
+fn regions_set_aside_lie_apart_on_the_output() {
     let dir = tempfile::tempdir().expect("a working directory");
     let mut repaired = Repaired::again(dir.path(), NodeId(3)).expect("an output");
-    // A restore that stages 5 GB and rebuilds 200 MB, which it then
-    // copies into its member.
-    let whole = (5u64 << 30) + 2 * (200 << 20);
-    repaired.will_write(whole);
-    repaired.write(MemberId(0), 0, b"rebuilt");
-    let output = repaired.output.path().to_path_buf();
-    assert!(output.exists());
-
-    let scratch = dir.path().join("scratch");
-    repaired.refuse(
-        &scratch,
-        std::io::Error::from(std::io::ErrorKind::StorageFull),
+    let kept = repaired.set_aside(9).expect("room");
+    let left = repaired.set_aside(4).expect("room");
+    assert!(!repaired.output.path().exists(), "no byte written yet");
+    assert!(repaired.write_aside(&kept, 0, b"reb"));
+    assert!(repaired.write_aside(&left, 0, b"left"));
+    assert!(repaired.write_aside(&kept, 3, b"uilt.."));
+    repaired.write(MemberId(1), 5, b"patch");
+    assert!(!repaired.write_aside(&left, 3, b"xx"), "past its end");
+    assert!(repaired.failed().is_none());
+    let mut read = b"-".to_vec();
+    assert!(repaired.read_aside(&kept, ByteRange::new(1, 7), &mut read));
+    assert_eq!(read, b"-ebuilt");
+    assert!(!repaired.read_aside(&kept, ByteRange::new(1, 10), &mut read));
+    assert_eq!(read, b"-ebuilt");
+    assert_eq!(
+        std::fs::read(repaired.output.path()).expect("the output"),
+        b"rebuilt..leftpatch"
     );
-    // A later write is not made, and a second refusal does not replace
-    // the first.
+}
+
+// A region set aside that finds the disk full part-way comes back as a write
+// the working disk had no room for, which holds the job: nothing kept or
+// written after it is applied, and its output is gone.
+#[test]
+fn a_repair_whose_region_finds_the_disk_full_comes_back_out_of_space() {
+    use crate::pipeline::graph::leaf::counting::fill_after;
+    let dir = tempfile::tempdir().expect("a working directory");
+    let mut repaired = Repaired::again(dir.path(), NodeId(3)).expect("an output");
+    // A restore that rebuilds 200 MB, which its member then takes.
+    let whole = 2 * (200 << 20);
+    repaired.will_write(whole);
+    let region = repaired.set_aside(200 << 20).expect("room");
+    fill_after(Some(10));
+    assert!(repaired.write_aside(&region, 0, b"rebuilt"));
+    assert!(!repaired.write_aside(&region, 7, b"rebuilt"));
+    fill_after(None);
+    assert!(!repaired.output.path().exists());
+    // A later write is not made, there or for a member.
+    assert!(!repaired.write_aside(&region, 14, b"more"));
     repaired.write(MemberId(0), 7, b"more");
-    repaired.refuse(&scratch, std::io::Error::from(std::io::ErrorKind::NotFound));
-    assert!(!output.exists());
-    // What it needs free to run again: all it stages, rebuilds and
-    // copies, not what it had staged when it failed.
+    assert!(!repaired.read_aside(&region, ByteRange::new(0, 7), &mut Vec::new()));
+    assert!(!repaired.output.path().exists());
+    // What it needs free to run again: all it rebuilds and its member
+    // takes, not what it had written when it failed.
     assert_eq!(repaired.gave_back(), whole);
 
     let error = repaired.failed().expect("the repair failed");

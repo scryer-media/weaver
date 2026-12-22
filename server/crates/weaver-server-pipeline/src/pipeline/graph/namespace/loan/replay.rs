@@ -222,7 +222,6 @@ impl NamespaceWriter {
                 repaired: Repaired::new(&self.working_dir, namespace, node)?,
                 found: Vec::new(),
                 diagnostics: Vec::new(),
-                scratch: None,
                 shutdown: Shutdown::default(),
                 withheld: std::collections::BTreeSet::new(),
                 vouched: std::collections::BTreeSet::new(),

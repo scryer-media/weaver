@@ -5535,17 +5535,6 @@ pub struct Access<'a> {
     pub site: LoopSite,
 }
 
-// A repair's scratch directory goes with the repair. One left behind by a
-// crash is cleared before the next is lent, and lives under the directory
-// finalize never delivers.
-fn remove_scratch(dir: &Path) {
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => tracing::warn!(dir = %dir.display(), %error, "recovery scratch left behind"),
-    }
-}
-
 impl Access<'_> {
     // The range of the member appended to `into`, or nothing and `false`.
     pub fn read_at(

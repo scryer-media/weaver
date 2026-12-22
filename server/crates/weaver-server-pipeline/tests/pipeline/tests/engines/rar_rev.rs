@@ -102,6 +102,37 @@ async fn rar_rev_rebuilds_two_absent_rar5_volumes_from_two_recovery_volumes() {
     assert_rebuilt(&run(&scenario).await, &body, 2);
 }
 
+// One recovery volume posted twice, for one absent volume. One copy is
+// fetched, the first, and the set stands or falls on it: the other brings
+// no row of its own.
+#[tokio::test]
+async fn rar_rev_rebuilds_from_the_first_of_two_copies_of_a_recovery_volume() {
+    for (torn, rebuilt) in [(None, true), (Some(1), true), (Some(0), false)] {
+        let body = body();
+        let volumes = single_member_store_set(MEMBER, &body, 4);
+        let bytes: Vec<&[u8]> = volumes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+        let mut revs = rar5_revs("silver.horizon", &bytes, 1);
+        let copy = revs[0].bytes.clone();
+        revs.push(Post::plain("silver.horizon.part2.rev", copy));
+        if let Some(torn) = torn {
+            let last = revs[torn].bytes.len() - 1;
+            revs[torn].bytes[last] ^= 0x01;
+        }
+        let outcome = run(&Scenario::new(posted(volumes, &[1], revs))).await;
+        if rebuilt {
+            assert_rebuilt(&outcome, &body, 1);
+        } else {
+            assert_eq!(
+                outcome.graph().outcomes,
+                vec![Some(RepairOutcome::Impossible {
+                    damaged: 1,
+                    reachable: 1
+                })]
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn rar5_records_and_recovery_volumes_rebuild_damage_and_an_absent_volume() {
     // The recovery-record headers require four more payload bytes to keep

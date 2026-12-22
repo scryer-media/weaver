@@ -178,18 +178,41 @@ impl<'a> Reader<'a> {
     }
 }
 
+// What a RAR3 recovery volume's footer counts: the set's volumes, and the
+// recovery volume's own place among them, from zero. The place is one
+// volume's, not the set's, so the header every one of them shares leaves it
+// out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Footer {
+    pub(super) data_count: u32,
+    pub(super) rec_count: u32,
+    pub(super) position: u32,
+}
+
+impl Footer {
+    pub(super) fn of(footer: &[u8; RAR3_FOOTER]) -> Option<Self> {
+        let data_count = u32::from(footer[0]) + 1;
+        let rec_count = u32::from(footer[1]) + 1;
+        let position = u32::from(footer[2]);
+        (data_count + rec_count <= 255 && position < rec_count).then_some(Self {
+            data_count,
+            rec_count,
+            position,
+        })
+    }
+}
+
 // A RAR3 recovery volume's footer, its last seven bytes: the counts less
 // one and the CRC32 of everything before the CRC, which the restore checks.
 // Every data volume but the last is as long as the recovery volume: RAR
 // reserves the footer's seven bytes at the end of each, so the parity of
 // those zeros gives way to the footer and the restore writes zeros back.
 pub(super) fn rar3(footer: &[u8; RAR3_FOOTER], length: u64) -> Option<Header> {
-    let data_count = u32::from(footer[0]) + 1;
-    let rec_count = u32::from(footer[1]) + 1;
-    let position = u32::from(footer[2]) + 1;
-    if data_count + rec_count > 255 || position > rec_count {
-        return None;
-    }
+    let Footer {
+        data_count,
+        rec_count,
+        ..
+    } = Footer::of(footer)?;
     let width = length;
     Some(Header {
         data_count,
