@@ -3429,6 +3429,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(before["max_connec"], 200);
     assert_eq!(before["max_uploads"], 8);
     assert_eq!(before["connection_speed"], 30);
+    assert_eq!(before["socket_send_buffer_size"], 0);
     assert_eq!(before["enable_multi_connections_from_same_ip"], false);
     assert_eq!(before["bittorrent_protocol"], 0);
     assert_eq!(
@@ -3461,7 +3462,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(after["max_active_downloads"], 7);
     assert_eq!(after["listen_port"], before["listen_port"]);
 
-    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
+    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"socket_send_buffer_size":1048576,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
     assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
     let after = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(
@@ -3483,6 +3484,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         ]
     );
     assert_eq!(after["enable_multi_connections_from_same_ip"], true);
+    assert_eq!(after["socket_send_buffer_size"], 1_048_576);
     assert_eq!(after["dht_bootstrap_nodes"], "router.example:6881");
     assert_eq!(after["webtorrent_stun_server"], "stun.example:3478");
     assert_eq!(after["ip_filter_enabled"], true);

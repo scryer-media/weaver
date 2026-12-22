@@ -971,6 +971,7 @@ name = "tv"
             connections_limit: TorrentLimit::Unlimited,
             unchoke_slots_limit: TorrentLimit::Count(NonZeroU32::new(20).unwrap()),
             connection_speed: NonZeroU32::new(50).unwrap(),
+            tcp_send_buffer_bytes: 1_048_576,
             allow_multiple_connections_per_ip: true,
             transports: PeerTransports {
                 tcp: true,
@@ -1014,6 +1015,7 @@ name = "tv"
         assert_eq!(torrent.connections_limit, count(200));
         assert_eq!(torrent.unchoke_slots_limit, count(8));
         assert_eq!(torrent.connection_speed.get(), 30);
+        assert_eq!(torrent.tcp_send_buffer_bytes, 0);
         assert!(!torrent.allow_multiple_connections_per_ip);
         // Both transports on, TCP first while downloading and uTP first
         // while seeding.
@@ -1299,6 +1301,11 @@ connections_limit = 0
                 dht_bootstrap_nodes: "a.example:70000".to_owned(),
                 ..TorrentConfig::default()
             },
+            // The host takes a signed 32-bit size.
+            TorrentConfig {
+                tcp_send_buffer_bytes: 1 << 31,
+                ..TorrentConfig::default()
+            },
         ] {
             assert_eq!(refused(torrent.clone()).len(), 1, "{torrent:?}");
         }
@@ -1314,6 +1321,7 @@ connections_limit = 0
             stop_tracker_timeout_secs: 0,
             connections_limit: TorrentLimit::Unlimited,
             unchoke_slots_limit: TorrentLimit::Unlimited,
+            tcp_send_buffer_bytes: (1 << 31) - 1,
             blocklist_enabled: true,
             blocklist: Some("lists/level1.p2p".to_owned()),
             ..TorrentConfig::default()

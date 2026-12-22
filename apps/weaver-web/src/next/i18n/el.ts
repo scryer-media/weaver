@@ -2748,6 +2748,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Αποκλεισμός peer σε προνομιούχες θύρες",
   "next.torrents.connectionSpeed": "Εξερχόμενες συνδέσεις ανά δευτερόλεπτο",
+  "next.torrents.tcpSendBuffer": "Buffer αποστολής TCP",
   "next.torrents.multipleConnectionsPerIp": "Πολλαπλές συνδέσεις ανά IP",
   "next.torrents.stopTrackerTimeout": "Χρονικό όριο διακοπής tracker",
   "next.torrents.dhtBootstrapNodes": "Κόμβοι εκκίνησης DHT",

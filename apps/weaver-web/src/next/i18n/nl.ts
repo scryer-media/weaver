@@ -2709,6 +2709,7 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.bannedIps": "Verbannen IP-adressen",
   "next.torrents.blockPrivilegedPorts": "Peers op systeempoorten blokkeren",
   "next.torrents.connectionSpeed": "Uitgaande verbindingen per seconde",
+  "next.torrents.tcpSendBuffer": "TCP-verzendbuffer",
   "next.torrents.multipleConnectionsPerIp": "Meerdere verbindingen per IP",
   "next.torrents.stopTrackerTimeout": "Time-out voor stoppen van tracker",
   "next.torrents.dhtBootstrapNodes": "DHT-bootstrapnodes",

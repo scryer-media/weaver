@@ -2619,6 +2619,7 @@ export const nextEn: LocaleDictionary = {
   "next.torrents.bannedIps": "Banned IP addresses",
   "next.torrents.blockPrivilegedPorts": "Block peers on privileged ports",
   "next.torrents.connectionSpeed": "Outgoing connections per second",
+  "next.torrents.tcpSendBuffer": "TCP send buffer",
   "next.torrents.multipleConnectionsPerIp": "Multiple connections per IP",
   "next.torrents.stopTrackerTimeout": "Stop tracker timeout",
   "next.torrents.dhtBootstrapNodes": "DHT bootstrap nodes",

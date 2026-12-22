@@ -2648,6 +2648,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Bloker modparter på privilegerede porte",
   "next.torrents.connectionSpeed": "Udgående forbindelser pr. sekund",
+  "next.torrents.tcpSendBuffer": "TCP-sendebuffer",
   "next.torrents.multipleConnectionsPerIp": "Flere forbindelser pr. IP",
   "next.torrents.stopTrackerTimeout":
     "Timeout for stop-annoncering til tracker",

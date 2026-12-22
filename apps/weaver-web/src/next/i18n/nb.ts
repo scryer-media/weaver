@@ -2655,6 +2655,7 @@ export const nextNb: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blokker likemenn på privilegerte porter",
   "next.torrents.connectionSpeed": "Utgående tilkoblinger per sekund",
+  "next.torrents.tcpSendBuffer": "TCP-sendebuffer",
   "next.torrents.multipleConnectionsPerIp": "Flere tilkoblinger per IP",
   "next.torrents.stopTrackerTimeout": "Tidsavbrudd for sporers stopp-hendelse",
   "next.torrents.dhtBootstrapNodes": "Startnoder for DHT",

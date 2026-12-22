@@ -477,6 +477,7 @@ impl Routes for FakeRoutes {
             http,
             leg,
             tunnels: None,
+            sends: Arc::default(),
         })
     }
 

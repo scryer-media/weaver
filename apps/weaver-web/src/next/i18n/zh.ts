@@ -2458,6 +2458,7 @@ export const nextZh: LocaleDictionary = {
   "next.torrents.bannedIps": "已封禁的 IP 地址",
   "next.torrents.blockPrivilegedPorts": "阻止特权端口上的用户",
   "next.torrents.connectionSpeed": "每秒传出连接数",
+  "next.torrents.tcpSendBuffer": "TCP 发送缓冲区",
   "next.torrents.multipleConnectionsPerIp": "每个 IP 多个连接",
   "next.torrents.stopTrackerTimeout": "停止 Tracker 超时",
   "next.torrents.dhtBootstrapNodes": "DHT Bootstrap 节点",

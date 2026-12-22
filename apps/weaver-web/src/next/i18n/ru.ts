@@ -2753,6 +2753,7 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Блокировать пиров на общеизвестных портах",
   "next.torrents.connectionSpeed": "Исходящие соединения в секунду",
+  "next.torrents.tcpSendBuffer": "Буфер отправки TCP",
   "next.torrents.multipleConnectionsPerIp": "Несколько соединений с одного IP",
   "next.torrents.stopTrackerTimeout": "Тайм-аут остановки трекера",
   "next.torrents.dhtBootstrapNodes": "Узлы самозагрузки DHT",

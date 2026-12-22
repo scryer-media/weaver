@@ -2710,6 +2710,7 @@ export const nextIt: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blocca i peer sulle porte privilegiate",
   "next.torrents.connectionSpeed": "Connessioni in uscita al secondo",
+  "next.torrents.tcpSendBuffer": "Buffer di invio TCP",
   "next.torrents.multipleConnectionsPerIp": "Più connessioni per IP",
   "next.torrents.stopTrackerTimeout": "Timeout arresto tracker",
   "next.torrents.dhtBootstrapNodes": "Nodi di bootstrap DHT",

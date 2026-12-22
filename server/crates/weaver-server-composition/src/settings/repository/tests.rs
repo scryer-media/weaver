@@ -295,6 +295,7 @@ fn config_roundtrip() {
             ),
             unchoke_slots_limit: crate::settings::TorrentLimit::Unlimited,
             connection_speed: std::num::NonZeroU32::new(12).unwrap(),
+            tcp_send_buffer_bytes: 262_144,
             allow_multiple_connections_per_ip: true,
             transports: crate::settings::PeerTransports {
                 tcp: true,

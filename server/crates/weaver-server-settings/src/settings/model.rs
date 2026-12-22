@@ -909,6 +909,10 @@ pub struct TorrentConfig {
     // Outgoing connects each route's session begins per second (libtorrent
     // `connection_speed`).
     pub connection_speed: NonZeroU32,
+    // The send buffer, in bytes, each peer's TCP socket asks its host for
+    // (libtorrent `send_socket_buffer_size`); 0 leaves the socket as the
+    // host makes it.
+    pub tcp_send_buffer_bytes: u32,
     // Whether peers at one address may each hold a connection to a torrent
     // (libtorrent `allow_multiple_connections_per_ip`).
     pub allow_multiple_connections_per_ip: bool,
@@ -1056,6 +1060,12 @@ impl TorrentConfig {
                     .to_owned(),
             );
         }
+        if i32::try_from(self.tcp_send_buffer_bytes).is_err() {
+            errors.push(format!(
+                "torrent.tcp_send_buffer_bytes must be at most {}",
+                i32::MAX
+            ));
+        }
         for node in self.dht_bootstrap_nodes() {
             let port = node
                 .rsplit_once(':')
@@ -1134,6 +1144,7 @@ impl Default for TorrentConfig {
             connections_limit: TorrentLimit::Count(NonZeroU32::new(200).unwrap()),
             unchoke_slots_limit: TorrentLimit::Count(NonZeroU32::new(8).unwrap()),
             connection_speed: NonZeroU32::new(30).unwrap(),
+            tcp_send_buffer_bytes: 0,
             allow_multiple_connections_per_ip: false,
             transports: PeerTransports::default(),
             // The routers the engine bootstraps from when told none.
