@@ -47,6 +47,12 @@ pub fn seen_item_key(id: SeenId<'_>) -> String {
     format!("{SEEN_KEY_PREFIX}{}", hex::encode(digest))
 }
 
+// What says which item of a feed a cross-seed was asked for with, by its
+// guid: the guid itself is often a link with a passkey in it.
+pub fn guid_hash(item_id: &str) -> [u8; 32] {
+    *blake3::hash(item_id.as_bytes()).as_bytes()
+}
+
 // The stored ids an item named by `item_id` may be found under: its key,
 // and the id itself, as a row stored before the key holds it until the
 // sealing pass, which runs only under a key a store keeps.

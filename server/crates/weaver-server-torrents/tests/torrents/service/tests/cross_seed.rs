@@ -233,6 +233,7 @@ async fn a_cross_seed_starts_as_a_seed_of_its_own_and_never_completes() {
             source: Some(held.source),
             link: Some(added.link),
             origin: Some(CrossSeedOrigin::Operator),
+            origin_id: None,
         })
     );
 

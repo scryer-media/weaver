@@ -15,6 +15,7 @@ pub use weaver_server_torrent_store::torrents::rate;
 pub mod sealed;
 pub use weaver_server_net_runtime::torrents::sessions;
 pub use weaver_server_torrent_store::torrents::service;
+pub use weaver_server_torrent_store::torrents::snatches;
 pub use weaver_server_torrent_store::torrents::status;
 
 pub use availability::{

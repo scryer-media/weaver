@@ -1610,7 +1610,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 172);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 173);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3644,6 +3644,23 @@ mod tests {
             (
                 "SELECT job_id FROM torrent_cross_seeds WHERE source_job_id = 7",
                 "idx_torrent_cross_seeds_source",
+            ),
+            (
+                "UPDATE torrent_cross_seeds SET origin_id = NULL \
+                  WHERE origin = 'feed' AND origin_id = 7",
+                "idx_torrent_cross_seeds_origin",
+            ),
+            (
+                "SELECT 1 FROM cross_seed_snatches WHERE at < 7 LIMIT 1",
+                "idx_cross_seed_snatches_at",
+            ),
+            (
+                "SELECT 1 FROM cross_seed_snatch_metainfo WHERE at < 7 LIMIT 1",
+                "idx_cross_seed_snatch_metainfo_at",
+            ),
+            (
+                "DELETE FROM cross_seed_snatches WHERE origin = 'feed' AND origin_id = 7",
+                "origin=? AND origin_id=?",
             ),
             (
                 "SELECT link_kind FROM torrent_cross_seeds WHERE job_id IN (7, 8)",

@@ -406,14 +406,17 @@ impl LinkKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CrossSeedOrigin {
     Operator,
+    /// An RSS feed, by its rule that matches items to torrents held here.
+    Feed,
 }
 
 impl CrossSeedOrigin {
-    pub const ALL: [Self; 1] = [Self::Operator];
+    pub const ALL: [Self; 2] = [Self::Operator, Self::Feed];
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::Operator => "operator",
+            Self::Feed => "feed",
         }
     }
 
@@ -431,6 +434,8 @@ pub struct CrossSeed {
     pub source: Option<JobId>,
     pub link: Option<LinkKind>,
     pub origin: Option<CrossSeedOrigin>,
+    /// The feed that asked for it, while that one is here.
+    pub origin_id: Option<u32>,
 }
 
 /// Whether a torrent may write to its files.

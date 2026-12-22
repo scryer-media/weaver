@@ -17,10 +17,14 @@ use super::persistence::{
     TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
 };
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
+use super::snatches::{
+    CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH, SnatchDecision, SnatchKey, SnatchState,
+};
 use super::test_fixture::torrent;
 use super::{TorrentInsert, TorrentRecord};
 use crate::persistence::Database;
-use crate::persistence::sql_runtime::SqlArg;
+use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use crate::rss::RssPersistenceQueries;
 
 // Stored torrents are found by their files and matched against the metainfo
 // kept for them, sealed; one whose metainfo does not open is passed over.
@@ -75,6 +79,7 @@ fn placed_from(job_id: u64, source: Option<u64>, link: LinkKind) -> TorrentRecor
             source: source.map(JobId),
             link: Some(link),
             origin: Some(CrossSeedOrigin::Operator),
+            origin_id: None,
         }),
         ..torrent(job_id, Some([job_id as u8; 20]), None)
     }
@@ -179,6 +184,7 @@ fn a_link_or_origin_this_build_does_not_know_is_unknown() {
         source: None,
         link: None,
         origin: None,
+        origin_id: None,
     };
     assert_eq!(kept(&db, 1), Some(unknown));
     assert_eq!(WritePolicy::of(Some(&unknown)), WritePolicy::Linked);
@@ -212,4 +218,153 @@ fn rows(db: &Database) -> usize {
                 .is_some_and(|torrent| torrent.cross_seed.is_some())
         })
         .count()
+}
+
+fn snatch_key(origin_id: u32, item: u32) -> SnatchKey {
+    let mut guid_hash = [0; 32];
+    guid_hash[..4].copy_from_slice(&item.to_be_bytes());
+    SnatchKey {
+        origin: CrossSeedOrigin::Feed,
+        origin_id,
+        guid_hash,
+    }
+}
+
+fn snatches_db() -> Database {
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
+    db
+}
+
+// A fetch is one caller's to make, once; only one that failed is another's.
+#[test]
+fn a_snatch_is_begun_once_until_it_fails() {
+    let db = snatches_db();
+    let key = snatch_key(1, 1);
+    assert_eq!(db.begin_snatch(key, 10).unwrap(), None);
+    let was = db.begin_snatch(key, 20).unwrap().unwrap();
+    assert_eq!(
+        (was.state, was.decision, was.at),
+        (SnatchState::Fetching, None, 10)
+    );
+    db.fail_snatch(key).unwrap();
+    assert_eq!(db.begin_snatch(key, 30).unwrap(), None);
+    assert_eq!(db.snatch(key).unwrap().unwrap().at, 30);
+    db.keep_snatch(key, b"d4:infodee", 31).unwrap();
+    // Kept sealed, and read back as it was.
+    let datastore = db.datastore();
+    let kept = db
+        .run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT metainfo FROM cross_seed_snatch_metainfo",
+                &[],
+            )
+            .await?
+            .unwrap()
+            .bytes("metainfo")
+        })
+        .unwrap();
+    assert!(!kept.windows(4).any(|at| at == b"info"));
+    assert_eq!(db.snatch_metainfo(key).unwrap().unwrap(), b"d4:infodee");
+    db.skip_snatch(key, SnatchDecision::NoSize, 40).unwrap();
+    let was = db.begin_snatch(key, 40).unwrap().unwrap();
+    assert_eq!((was.state, was.decision), (SnatchState::Fetched, None));
+
+    let over = vec![0; MAX_TORRENT_FILE_BYTES + 1];
+    let key = snatch_key(1, 2);
+    assert_eq!(db.begin_snatch(key, 10).unwrap(), None);
+    assert!(db.keep_snatch(key, &over, 10).is_err());
+    assert_eq!(db.snatch_metainfo(key).unwrap(), None);
+}
+
+// Pruning goes on past one batch, and leaves what is not yet due.
+#[test]
+fn old_snatches_and_their_torrent_files_are_pruned() {
+    let db = snatches_db();
+    let old = PRUNE_BATCH as u32 + 3;
+    for item in 0..old + 2 {
+        let at = if item < old { 10 } else { 50 };
+        let key = snatch_key(1, item);
+        assert_eq!(db.begin_snatch(key, at).unwrap(), None);
+        db.keep_snatch(key, b"de", at).unwrap();
+    }
+    let left =
+        || ["cross_seed_snatch_metainfo", "cross_seed_snatches"].map(|table| count_of(&db, table));
+    assert_eq!(db.prune_snatches(10, 10).unwrap(), 0);
+    assert_eq!(db.prune_snatches(50, 10).unwrap(), u64::from(old));
+    assert_eq!(left(), [2, i64::from(old) + 2]);
+    assert_eq!(db.prune_snatches(50, 50).unwrap(), u64::from(old));
+    assert_eq!(left(), [2, 2]);
+    // A row's file goes with it.
+    db.prune_snatches(0, 51).unwrap();
+    assert_eq!(left(), [0, 0]);
+}
+
+fn count_of(db: &Database, table: &'static str) -> i64 {
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        SqlRuntime::fetch_optional(
+            datastore.read_exec(),
+            &format!("SELECT COUNT(*) AS held FROM {table}"),
+            &[],
+        )
+        .await?
+        .unwrap()
+        .i64("held")
+    })
+    .unwrap()
+}
+
+// A removed feed's rows go with it, and only its own; a torrent it asked
+// for is still a feed's, of none that a later feed could be taken for.
+#[test]
+fn a_removed_feed_takes_its_snatches() {
+    let db = snatches_db();
+    for feed in [1, 2] {
+        let key = snatch_key(feed, 7);
+        assert_eq!(db.begin_snatch(key, 10).unwrap(), None);
+        db.keep_snatch(key, b"de", 10).unwrap();
+        let mut asked = placed_from(u64::from(feed), None, LinkKind::Cloned);
+        asked.cross_seed = asked.cross_seed.map(|placed| CrossSeed {
+            origin: Some(CrossSeedOrigin::Feed),
+            origin_id: Some(feed),
+            ..placed
+        });
+        db.insert_torrent(&asked, &[]).unwrap();
+    }
+    db.delete_rss_feed(1).unwrap();
+    assert_eq!(db.snatch(snatch_key(1, 7)).unwrap(), None);
+    assert_eq!(db.snatch_metainfo(snatch_key(1, 7)).unwrap(), None);
+    assert!(db.snatch_metainfo(snatch_key(2, 7)).unwrap().is_some());
+    let origin = |job_id| {
+        let placed = kept(&db, job_id).unwrap();
+        (placed.origin, placed.origin_id)
+    };
+    assert_eq!(origin(1), (Some(CrossSeedOrigin::Feed), None));
+    assert_eq!(origin(2), (Some(CrossSeedOrigin::Feed), Some(2)));
+}
+
+#[test]
+fn a_snatch_code_this_build_does_not_know_is_unknown() {
+    let db = snatches_db();
+    let key = snatch_key(1, 1);
+    assert_eq!(db.begin_snatch(key, 10).unwrap(), None);
+    execute(
+        &db,
+        "UPDATE cross_seed_snatches SET state = 'woven', decision = 'comet'",
+        Vec::new(),
+    );
+    // Whatever it stands for, it is not fetched.
+    let was = db.begin_snatch(key, 20).unwrap().unwrap();
+    assert_eq!(
+        (was.state, was.decision),
+        (SnatchState::Unknown, Some(SnatchDecision::Unknown))
+    );
+    for state in SnatchState::ALL {
+        assert_eq!(SnatchState::of_code(state.code()), state);
+    }
+    for decision in SnatchDecision::ALL {
+        assert_eq!(SnatchDecision::of_code(decision.code()), decision);
+    }
 }

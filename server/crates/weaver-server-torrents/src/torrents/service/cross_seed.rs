@@ -325,6 +325,7 @@ impl TorrentService {
                 source: Some(proven.source),
                 link: Some(link),
                 origin: Some(CrossSeedOrigin::Operator),
+                origin_id: None,
             }),
             ..self.record(
                 job_id,

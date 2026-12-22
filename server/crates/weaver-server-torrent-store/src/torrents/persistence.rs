@@ -2278,7 +2278,7 @@ async fn carried_tx(tx: &mut SqlTx<'_>, id: i64, carried: Carried) -> Result<(),
 
 // The source, link and origin of a torrent placed from another's files, as
 // its row takes them. Only what this build knows is written.
-fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 3], StateError> {
+fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 4], StateError> {
     let (Some(link), Some(origin)) = (placed.link, placed.origin) else {
         return Err(StateError::Database(
             "a torrent placed from another's files needs its link and its origin".to_string(),
@@ -2288,6 +2288,7 @@ fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 3], Stat
         SqlArg::OptI64(placed.source.map(|source| stored(source.0)).transpose()?),
         SqlArg::Text(link.code().to_string()),
         SqlArg::Text(origin.code().to_string()),
+        SqlArg::OptI64(placed.origin_id.map(i64::from)),
     ])
 }
 
@@ -2396,14 +2397,15 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         .await?;
                     }
                     super::file_index::insert_tx(tx, &[(id, &files)]).await?;
-                    if let Some([source, link, origin]) = cross_seed {
+                    if let Some([source, link, origin, origin_id]) = cross_seed {
                         // A source removed since its files were linked is no
                         // row to point at.
                         tx.execute(
                             "INSERT INTO torrent_cross_seeds \
-                                    (job_id, source_job_id, link_kind, origin) \
-                             VALUES ({}, (SELECT job_id FROM torrents WHERE job_id = {}), {}, {})",
-                            &[SqlArg::I64(id), source, link, origin],
+                                    (job_id, source_job_id, link_kind, origin, origin_id) \
+                             VALUES ({}, (SELECT job_id FROM torrents WHERE job_id = {}), \
+                                     {}, {}, {})",
+                            &[SqlArg::I64(id), source, link, origin, origin_id],
                         )
                         .await?;
                     }

@@ -2683,3 +2683,20 @@ kind = "sql"
 file = "migrations/0172_torrent_cross_seeds/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 173
+description = "What was fetched to make cross-seeds, and what came of it"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_cross_seed_snatches/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_cross_seed_snatches/postgres.sql"
+engine = "postgres"
+scope = "all"

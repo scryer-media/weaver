@@ -15,6 +15,9 @@ use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow};
 pub(crate) use weaver_server_rss::rss::model::RssFeedSchedule;
 pub const RSS_SYNC_TICK_SECS: u64 = 60;
 pub const RSS_SEEN_RETENTION_SECS: i64 = 180 * 24 * 60 * 60;
+/// How long a .torrent fetched to match a feed's item is kept. What came of
+/// the item is kept as long as its seen row.
+pub const MATCHED_METAINFO_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Debug, Clone)]
 pub struct FeedItem {

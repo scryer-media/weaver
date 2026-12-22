@@ -24,6 +24,7 @@ pub mod saved_peers;
 pub mod sealed;
 pub mod service;
 pub mod side;
+pub mod snatches;
 pub mod status;
 pub mod storage;
 pub mod writes;

@@ -26,7 +26,10 @@ pub fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
     StateError::Database(format!("stored torrent {what} is not valid: {value}"))
 }
 
-fn hash<const N: usize>(row: &SqlRow, column: &str) -> Result<Option<[u8; N]>, StateError> {
+pub(super) fn hash<const N: usize>(
+    row: &SqlRow,
+    column: &str,
+) -> Result<Option<[u8; N]>, StateError> {
     row.opt_bytes(column)?
         .map(|bytes| {
             <[u8; N]>::try_from(bytes.as_slice()).map_err(|_| corrupt(column, bytes.len()))
@@ -255,7 +258,7 @@ pub async fn cross_seeds_among(
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
         &format!(
-            "SELECT job_id, source_job_id, link_kind, origin FROM torrent_cross_seeds \
+            "SELECT job_id, source_job_id, link_kind, origin, origin_id FROM torrent_cross_seeds \
               WHERE job_id IN ({among})"
         ),
         args,
@@ -267,6 +270,7 @@ pub async fn cross_seeds_among(
                 source: opt_u64(row, "source_job_id")?.map(JobId),
                 link: LinkKind::of_code(&row.text("link_kind")?),
                 origin: CrossSeedOrigin::of_code(&row.text("origin")?),
+                origin_id: opt_u32(row, "origin_id")?,
             };
             Ok((JobId(count(row, "job_id")?), placed))
         })
