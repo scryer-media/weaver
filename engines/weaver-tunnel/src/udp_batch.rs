@@ -22,7 +22,7 @@ pub const TAKES_MANY: bool = cfg!(any(target_os = "linux", target_os = "android"
 /// Call inside the socket's readable try_io.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn receive_with_spill<'a>(
-    socket: &tokio::net::UdpSocket,
+    socket: &impl AsRawFd,
     into: impl Iterator<Item = &'a mut [u8]>,
     spill: &mut [u8],
     received: &mut [Option<(Option<usize>, SocketAddr)>; RECV_MANY_DATAGRAMS],
@@ -36,7 +36,7 @@ pub fn receive_with_spill<'a>(
 /// the first; it fails when the first could not be sent.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn send_many(
-    socket: &tokio::net::UdpSocket,
+    socket: &impl AsRawFd,
     bytes: &[u8],
     parts: &[(usize, SocketAddr)],
 ) -> io::Result<usize> {

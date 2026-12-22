@@ -16,14 +16,14 @@ use weaver_tunnel::pipe::{Dialer, LocalUdp, Revocable};
 
 use super::{DatagramSocket, Fragmenting, KernelUdp, leg_datagrams, utp_datagrams};
 
-fn leg() -> Revocable {
+pub(super) fn leg() -> Revocable {
     Revocable::new(Arc::new(weaver_tunnel::test_support::loopback::egress(
         1,
         Duration::from_secs(30),
     )))
 }
 
-fn bound(leg: &Revocable) -> LocalUdp {
+pub(super) fn bound(leg: &Revocable) -> LocalUdp {
     leg.bind_local_udp((Ipv4Addr::LOCALHOST, 0).into())
         .expect("an egress binds")
         .expect("bound")
@@ -48,9 +48,9 @@ async fn works(socket: &Arc<dyn DatagramSocket>, peer: &KernelUdp) {
     let ours = SocketAddr::from((Ipv4Addr::LOCALHOST, socket.bind_addr().port()));
     socket.send_to(b"before", peer.bind_addr()).await.unwrap();
     let mut buf = [0u8; 16];
-    let (len, _) = peer.socket().recv_from(&mut buf).await.unwrap();
+    let (len, _) = peer.recv_from(&mut buf).await.unwrap();
     assert_eq!(&buf[..len], b"before");
-    peer.socket().send_to(b"back", ours).await.unwrap();
+    peer.send_to(b"back", ours).await.unwrap();
     let (len, _) = socket.recv_from(&mut buf).await.unwrap();
     assert_eq!(&buf[..len], b"back");
 }
@@ -94,7 +94,10 @@ fn stopped(socket: &Arc<dyn DatagramSocket>, peer: &KernelUdp) {
     );
 
     let ours = SocketAddr::from((Ipv4Addr::LOCALHOST, socket.bind_addr().port()));
-    peer.socket().try_send_to(b"after", ours).unwrap();
+    assert!(matches!(
+        once(|cx| peer.poll_send_to(cx, b"after", ours)),
+        Poll::Ready(Ok(5))
+    ));
     assert_revoked(
         "recv_from",
         once(|cx| socket.recv_from(&mut buf).as_mut().poll(cx)),
@@ -153,7 +156,7 @@ async fn a_receive_begun_before_the_revoke_fails_when_next_woken() {
     assert!(once(|cx| receive.as_mut().poll(cx)).is_pending());
     leg.revoke();
     let ours = SocketAddr::from((Ipv4Addr::LOCALHOST, socket.bind_addr().port()));
-    peer.socket().send_to(b"after", ours).await.unwrap();
+    peer.send_to(b"after", ours).await.unwrap();
     let error = receive.await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
 }
@@ -199,8 +202,8 @@ async fn both_waiting_receives_are_woken(socket: Arc<dyn DatagramSocket>) {
             .is_pending()
     );
 
-    peer.socket().send_to(b"one", ours).await.unwrap();
-    peer.socket().send_to(b"two", ours).await.unwrap();
+    peer.send_to(b"one", ours).await.unwrap();
+    peer.send_to(b"two", ours).await.unwrap();
     // Both wakers, the first one polled included, are woken.
     first_woken.notify.notified().await;
     second_woken.notify.notified().await;

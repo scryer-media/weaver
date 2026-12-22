@@ -266,7 +266,7 @@ pub(crate) use weaver_tunnel::udp_batch::{RECV_MANY_DATAGRAMS, SEND_MANY_DATAGRA
 /// cut short, read as `spill.len()` bytes. How many came.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn recv_many(
-    socket: &tokio::net::UdpSocket,
+    socket: &impl AsSocket,
     into: &mut [weaver_utp::Received],
     spill: &mut [u8],
 ) -> io::Result<usize> {
@@ -548,7 +548,7 @@ mod tests {
     // Whether `socket`'s datagrams of `family` go with don't-fragment, where
     // the host can say: None where it has no option for it, or refuses it
     // on a socket of both families, as Apple's hosts do for IPv4.
-    fn dont_fragment_where_held(socket: &tokio::net::UdpSocket, family: Family) -> Option<bool> {
+    fn dont_fragment_where_held(socket: &impl super::AsSocket, family: Family) -> Option<bool> {
         dont_fragment(socket, family).ok()
     }
 
