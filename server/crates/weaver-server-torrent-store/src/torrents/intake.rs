@@ -19,7 +19,7 @@ use weaver_graph::holds::{HoldsAccountant, HoldsNamespace};
 
 use crate::torrents::model::LinkedFault;
 use crate::torrents::storage::Pieces;
-use crate::torrents::writes::{Done, GivenUp, Paid, VolumeRoom};
+use crate::torrents::writes::{Done, GivenUp, Paid, VolumeRoom, carried};
 use tokio::sync::Notify;
 use weaver_server_disk::operations::disk::{
     CapacityReader, DiskLedger, StorageRoot, is_out_of_space, is_quota_exceeded,
@@ -306,6 +306,28 @@ impl Room {
             landed: false,
         })
     }
+
+    /// The `bytes` of a file's copy booked before it is made, as a piece's
+    /// are: landed once the copy is whole, and given back when it is not.
+    pub fn book_copy(&self, bytes: u64) -> io::Result<Booked> {
+        self.admits(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::StorageFull, NoRoomToCopy { bytes }))
+    }
+}
+
+/// The copy of a file with another name on the disk was not begun: the disk
+/// has no room booked for it over the reserve, or is not known yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the copy of a file with another name needs {bytes} bytes the disk has no room for")]
+pub struct NoRoomToCopy {
+    pub bytes: u64,
+}
+
+impl NoRoomToCopy {
+    /// The one `error` carries.
+    pub fn of(error: &anyhow::Error) -> Option<Self> {
+        carried(error).copied()
+    }
 }
 
 // Why a piece's bytes were not booked: the disk its folder lies on is not
@@ -333,16 +355,16 @@ fn same_disk(left: &Place, place: &Place) -> bool {
     }
 }
 
-// Bytes booked for one piece: landed when its write returns, else given
-// back, whether the write failed or panicked.
-struct Booked {
+// Bytes booked for one piece or one file's copy: landed when its write
+// returns, else given back, whether the write failed or panicked.
+pub struct Booked {
     ledger: Option<Arc<DiskLedger>>,
     bytes: u64,
     landed: bool,
 }
 
 impl Booked {
-    fn none() -> Self {
+    pub fn none() -> Self {
         Self {
             ledger: None,
             bytes: 0,
@@ -350,7 +372,7 @@ impl Booked {
         }
     }
 
-    fn landed(mut self) {
+    pub fn landed(mut self) {
         if let Some(ledger) = &self.ledger {
             ledger.landed(self.bytes, 0);
         }
@@ -442,12 +464,13 @@ pub type Hear = Box<dyn Fn(Heard) + Send + Sync>;
 
 pub struct Intake {
     inner: Arc<dyn Pieces>,
-    room: Room,
+    room: Arc<Room>,
     hear: Hear,
 }
 
 impl Intake {
-    pub fn new(inner: Arc<dyn Pieces>, room: Room, hear: Hear) -> Self {
+    pub fn new(inner: Arc<dyn Pieces>, room: impl Into<Arc<Room>>, hear: Hear) -> Self {
+        let room = room.into();
         Self { inner, room, hear }
     }
 
@@ -528,6 +551,11 @@ impl Intake {
             Err(error) => error,
         };
         drop(booked);
+        // The piece waits for room for the copy it needs, and its own.
+        if let Some(NoRoomToCopy { bytes: copy }) = NoRoomToCopy::of(&error) {
+            (self.hear)(Heard::NotBooked(bytes.saturating_add(copy)));
+            return Err(error);
+        }
         let causes = || {
             error
                 .chain()
@@ -818,6 +846,19 @@ mod tests {
             *said.lock().unwrap(),
             [Heard::Linked(changed), Heard::Linked(LinkedFault::Write)]
         );
+    }
+
+    // A piece whose file's copy found no room waits on the ledger for both.
+    #[test]
+    fn a_copy_with_no_room_is_waited_for_with_its_piece() {
+        let (said, hear) = heard();
+        let disk = Arc::new(Disk::default());
+        let intake = Intake::new(disk, room(CapacityReader::unknown()), hear);
+        let booked = intake.room().admits(4).unwrap();
+        let none = io::Error::new(io::ErrorKind::StorageFull, NoRoomToCopy { bytes: 70 });
+        let error = intake.settled(booked, 4, Err(none.into())).unwrap_err();
+        assert!(write_refused(&error));
+        assert_eq!(*said.lock().unwrap(), [Heard::NotBooked(74)]);
     }
 
     // A piece that failed its hash goes to the store, and its pieces

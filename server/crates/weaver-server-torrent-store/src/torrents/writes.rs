@@ -37,6 +37,8 @@ use weaver_server_disk::operations::disk::writer::{
 };
 use weaver_server_disk::runtime::fs::{JobMoves, link_count};
 
+use super::intake::Booked;
+
 // What a piece handed to be written came to, told once on whatever thread
 // it ended on. Dropped untold when the writes were given up.
 pub type Done = Box<dyn FnOnce(anyhow::Result<()>) + Send>;
@@ -713,13 +715,15 @@ impl Writes {
     // takes its place, so the other name keeps what it had. One with no
     // other name, or not there yet, is left as it is for one look. `go_on` is asked as it is copied: its error, or any
     // other, leaves the file as it was. `let_go` closes what else is held
-    // open of it, right before the copy takes its place. For a thread that
-    // may wait on a disk.
+    // open of it, right before the copy takes its place. `book` books the
+    // copy's bytes on the disk before any is written; its refusal is the
+    // error. For a thread that may wait on a disk.
     pub fn own(
         &self,
         file: usize,
         place: &Place,
         mut go_on: impl FnMut() -> io::Result<()>,
+        book: impl FnOnce(u64) -> io::Result<Booked>,
         let_go: impl FnOnce(),
     ) -> io::Result<Names> {
         let copies = lock(&self.current.copies);
@@ -736,18 +740,21 @@ impl Writes {
             Err(BeneathError::Outside { .. }) => return Ok(Names::NotThere),
             Err(BeneathError::Io(error)) => return Err(error),
         };
-        if !found.metadata()?.is_file() {
+        let metadata = found.metadata()?;
+        if !metadata.is_file() {
             return Ok(Names::NotThere);
         }
         if link_count(&found)? < 2 {
             return Ok(Names::One);
         }
         drop(found);
+        let booked = book(metadata.len())?;
         // What was queued for it before is written first, and its writer
         // opens it anew after.
         self.close(file);
         let real = beneath::real_path(&place.within, name)?;
         copies.copy_over(&real, &real, go_on, let_go)?;
+        booked.landed();
         Ok(Names::Copied)
     }
 

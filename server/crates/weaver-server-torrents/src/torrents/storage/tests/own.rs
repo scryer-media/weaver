@@ -320,3 +320,65 @@ fn nothing_is_copied_for_a_torrent_gone() {
     assert_eq!(inode(&b), was);
     assert_eq!(names_in(shim.dir.path()), ["a.bin", "b.bin", "c.bin"]);
 }
+
+// The copy is booked on the disk before it is made, as a piece is: with no
+// room for it over the reserve nothing is copied, the file stays as it was
+// and the torrent waits for both. The room given back, it goes on.
+#[test]
+fn a_copy_with_no_room_on_the_disk_is_not_begun() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::torrents::intake::{Heard, Intake, Room};
+    use weaver_server_disk::operations::disk::{Capacity, CapacityReader, CapacityReading};
+
+    let free = Arc::new(AtomicU64::new(100 + 1024));
+    let reading = Arc::clone(&free);
+    let reader = CapacityReader::from_fn(move || {
+        Capacity::Known(CapacityReading {
+            available_bytes: reading.load(Ordering::SeqCst),
+            total_bytes: 1 << 40,
+            sampled_at: std::time::Instant::now(),
+            stale: false,
+        })
+    });
+    let mut limits =
+        weaver_server_disk::pipeline::extraction::safety::ExtractionLimits::unbounded();
+    limits.min_free_bytes = 100;
+
+    let (shim, torrent) = three_files();
+    let there = noise(4200, 9);
+    let others = linked_there(&shim, &there);
+    let b = shim.dir.path().join("b.bin");
+    let was = inode(&b);
+    let room = Arc::new(Room::new(Arc::new(limits), reader.clone()));
+    shim.store.books_on(&room);
+    let (told, heard) = mpsc::channel();
+    let intake = Arc::new(Intake::new(
+        Arc::clone(&shim.store) as Arc<dyn Pieces>,
+        room,
+        Box::new(move |said| told.send(said).unwrap()),
+    ));
+    let store = |at: u32| {
+        let (told, came) = mpsc::channel();
+        Arc::clone(&intake).store(
+            at,
+            piece(&torrent, at as usize),
+            None,
+            Box::new(move |written| told.send(written).unwrap()),
+        );
+        came.recv().unwrap()
+    };
+    // Room for the piece, not for the 2500 bytes of the file beside it.
+    assert!(store(1).is_err());
+    assert_eq!(heard.recv().unwrap(), Heard::NotBooked(1024 + 2500));
+    assert_eq!(inode(&b), was);
+    assert_eq!(bytes_in(shim.dir.path()), there);
+    assert_eq!(names_in(shim.dir.path()), ["a.bin", "b.bin", "c.bin"]);
+    assert!(!shim.store.has(1));
+
+    free.store(1 << 30, Ordering::SeqCst);
+    store(1).unwrap();
+    assert_ne!(inode(&b), was);
+    assert_eq!(shim.read(1), piece(&torrent, 1));
+    assert_eq!(bytes_in(others.path()), there);
+}

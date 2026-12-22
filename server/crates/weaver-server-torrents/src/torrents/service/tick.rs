@@ -1085,6 +1085,7 @@ impl TorrentService {
                 .map(|(level, file)| level.held_by(file.padding))
                 .collect();
             let ignored = ignored_of(&held);
+            self.place_for_copy(job_id).await;
             let copied = relevel_off(Arc::clone(&store), ignored).await;
             let now = self.inner.clock.unix_ms();
             let next = 'next: {

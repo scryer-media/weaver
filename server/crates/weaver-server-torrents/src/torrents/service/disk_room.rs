@@ -748,6 +748,32 @@ impl TorrentService {
         }));
     }
 
+    // The disk of the torrent's folder known before a copy into its files is
+    // booked there: a torrent that has every piece it wants fetches none,
+    // and no look for its disk was made.
+    pub(super) async fn place_for_copy(&self, job_id: JobId) {
+        let Some(capacity) = &self.inner.env.capacity else {
+            return;
+        };
+        let found = {
+            let live = self.inner.live.lock().await;
+            live.get(&job_id).and_then(|torrent| {
+                let intake = torrent.intake.clone()?;
+                Some((intake, files_dir(torrent)))
+            })
+        };
+        let Some((intake, dir)) = found.filter(|(intake, _)| intake.room().place().is_none())
+        else {
+            return;
+        };
+        if let Some(disk) = Disk::look_up(capacity, &dir).await {
+            let reader = disk.reader(capacity);
+            intake
+                .room()
+                .set_place(crate::torrents::intake::Place::new(disk, dir, reader));
+        }
+    }
+
     // The torrent's disk could not be told: it is looked up again at the
     // next reading of a root's disk, which is asked for now unless one is
     // waited for already.

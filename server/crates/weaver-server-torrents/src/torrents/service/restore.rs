@@ -627,6 +627,8 @@ impl TorrentService {
                 None => Room::aimed(Arc::clone(&env.limits), dir.clone()),
             },
         };
+        let room = Arc::new(room);
+        store.books_on(&room);
         let intake = Arc::new(Intake::new(
             Arc::clone(&store) as Arc<dyn Pieces>,
             room,

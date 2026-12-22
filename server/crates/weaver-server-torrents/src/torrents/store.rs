@@ -24,6 +24,7 @@ use bitvec::order::Msb0;
 use bytes::Bytes;
 
 use super::files::{Files, Placed, Stamping};
+use super::intake::{Booked, Room};
 use super::layout::PieceLayout;
 use super::protected::Protected;
 use super::shared::{Doubt, Shared};
@@ -105,6 +106,9 @@ pub struct TorrentStore {
     // looked at once before its first write (`own_file`): none after the
     // files moved, or a check of every piece began.
     own: Vec<AtomicBool>,
+    // The disk budget its pieces are written under, which the copy of a
+    // file with another name is booked on too: the intake's over it.
+    room: std::sync::OnceLock<std::sync::Weak<Room>>,
     // Each file's time as the database last took it, read as the store is
     // made and given up once the files have been looked at
     // (`drop_unbacked`): a file whose time is not that one is checked again.
@@ -185,6 +189,7 @@ impl TorrentStore {
             .collect();
         let store = Self {
             own,
+            room: std::sync::OnceLock::new(),
             layout,
             files: Arc::new(files),
             policy: RwLock::default(),
@@ -1299,9 +1304,13 @@ impl TorrentStore {
             true => Err(GivenUp::Copy.into()),
             false => Ok(()),
         };
-        let names = self
-            .writes
-            .own(file, &placed.place(file)?, go_on, || placed.let_go(file))?;
+        let names = self.writes.own(
+            file,
+            &placed.place(file)?,
+            go_on,
+            |bytes| self.book_copy(bytes),
+            || placed.let_go(file),
+        )?;
         match names {
             Names::NotThere => return Ok(names),
             Names::One => {}
@@ -1313,6 +1322,20 @@ impl TorrentStore {
         }
         self.own[file].store(true, Ordering::Release);
         Ok(names)
+    }
+
+    // A torrent whose pieces are booked nowhere books no copy either.
+    fn book_copy(&self, bytes: u64) -> io::Result<Booked> {
+        match self.room.get().and_then(std::sync::Weak::upgrade) {
+            Some(room) => room.book_copy(bytes),
+            None => Ok(Booked::none()),
+        }
+    }
+
+    // The copies of its files with another name are booked on `room` from
+    // now, for good.
+    pub(crate) fn books_on(&self, room: &Arc<Room>) {
+        let _ = self.room.set(Arc::downgrade(room));
     }
 
     // `own_file` for each of `files` it may write, the pieces handed over
