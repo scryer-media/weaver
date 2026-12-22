@@ -367,7 +367,7 @@ struct Wired {
     at: SocketAddr,
     built: Mutex<Vec<IpAddr>>,
     // The route's I2P, whose every stream opens at `at`.
-    leg: Arc<crate::i2p::http::tests::Hosted>,
+    leg: Arc<weaver_tunnel::i2p::http::hosted::Hosted>,
 }
 
 impl Wired {
@@ -375,7 +375,7 @@ impl Wired {
         Arc::new(Self {
             at,
             built: Mutex::default(),
-            leg: Arc::new(crate::i2p::http::tests::Hosted::at(at)),
+            leg: Arc::new(weaver_tunnel::i2p::http::hosted::Hosted::at(at)),
         })
     }
 

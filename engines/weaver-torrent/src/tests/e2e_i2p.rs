@@ -69,13 +69,15 @@ impl SocketFactory for I2pRoute {
 /// HTTP clients on a route that exits on I2P, whose leg opens each stream
 /// at the test's tracker and records every host it was asked for.
 struct ToTracker {
-    leg: Option<Arc<crate::i2p::http::tests::Hosted>>,
+    leg: Option<Arc<weaver_tunnel::i2p::http::hosted::Hosted>>,
 }
 
 impl ToTracker {
     fn at(tracker: SocketAddr) -> Self {
         Self {
-            leg: Some(Arc::new(crate::i2p::http::tests::Hosted::at(tracker))),
+            leg: Some(Arc::new(weaver_tunnel::i2p::http::hosted::Hosted::at(
+                tracker,
+            ))),
         }
     }
 

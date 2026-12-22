@@ -19,7 +19,7 @@
 pub(crate) mod dht;
 #[cfg(test)]
 pub(crate) mod fake;
-pub(crate) mod http;
+pub(crate) mod reply;
 mod session;
 pub(crate) mod udp;
 
