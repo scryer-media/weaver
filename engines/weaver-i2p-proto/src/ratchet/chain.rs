@@ -31,6 +31,10 @@ pub(super) const MIN_AHEAD: usize = 24;
 /// 9 s (Streaming `INITIAL_RTO`, `HandleResendTimer`), so within 18 s.
 /// The longer of the two.
 pub const LOSS_SECONDS: u32 = 115;
+/// The most tags a held window adds for one message once it looks half its
+/// span ahead: the one it read and another, so what lost messages took is
+/// made good without the journal growing past one message's changes.
+const REFILL: usize = 2;
 /// The positions one window spans at most: as many behind the newest
 /// message read as ahead of it, for messages that arrive out of order, as
 /// Java I2P and i2pd keep (RatchetTagSet `addTags` trims at the look-ahead;
@@ -110,10 +114,12 @@ impl Rate {
 /// Whether a receive window may take more memory to look further ahead.
 /// The caller decides from its own budget; held growth is never a failure.
 ///
-/// A held window still slides: each message it opens retires its tag and
-/// exposes the next one, so a peer sending in order, with no loss, is
-/// always read. Only a loss run longer than the held span leaves the
-/// peer's later tags outside the window. Peers tolerate a small
+/// A held window still slides. Each message it opens retires its tag and
+/// exposes the next one, and where lost messages would keep it in place it
+/// gives up the oldest tags not read, so it always looks at least half its
+/// span past the newest message read. A loss run longer than what it looks
+/// ahead leaves the peer's later tags outside the window, and a message
+/// later than what it keeps behind is not read. Peers tolerate a small
 /// look-ahead: Java I2P opens each tagset with 24 tags and grows it with
 /// use up to 320 (RatchetSKM `MIN_RCV_WINDOW_ES`, `MAX_RCV_WINDOW_ES`;
 /// RatchetTagSet `addTags`), and i2pd opens with 24 and grows by twice the
@@ -125,7 +131,8 @@ pub enum Growth {
     #[default]
     Allowed,
     /// The window keeps the memory it holds: it slides at its current span,
-    /// and a new tagset's window opens at the quiet look-ahead.
+    /// over lost messages too, and a new tagset's window opens at the quiet
+    /// look-ahead.
     Held,
 }
 
@@ -339,9 +346,23 @@ impl Window {
             }
         }
         self.floor = self.floor.max(floor);
-        for _ in self.chain.next..(n + 1 + ahead).min(LIMIT) {
-            if !self.may_add() {
+        // A held window looks this far ahead whatever was lost. Past it, it
+        // fills again `REFILL` tags a message.
+        let reach = n + 1 + ahead.min(self.held_span / 2);
+        let first = self.chain.next;
+        for _ in first..(n + 1 + ahead).min(LIMIT) {
+            let reached = self.chain.next >= reach;
+            if reached && self.growth == Growth::Held && self.chain.next - first >= REFILL {
                 break;
+            }
+            if !self.may_add() {
+                if reached {
+                    break;
+                }
+                // The front is live and, short of the reach, behind `n`.
+                if let Some(tag) = self.remove(self.base) {
+                    notify(Remove(tag));
+                }
             }
             notify(Add(self.add()?));
         }
