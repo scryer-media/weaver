@@ -9,8 +9,9 @@ use super::settings::TorrentSettings;
 use super::tick::Leveling;
 use super::{
     Asked, Load, PeerTerms, RESTORES_AT_ONCE, Restores, Signal, TorrentService, certificate_of,
-    fetch_levels, files_dir, files_dir_of, held_by, identity_of, ignored_of, in_table_order,
-    locked, placed, queued, ratelimits_of, ssl_identity, state_error, tracker_tiers,
+    fetch_levels, files_dir, files_dir_of, give_back, held_by, identity_of, ignored_of,
+    in_table_order, locked, placed, queued, ratelimits_of, ssl_identity, state_error,
+    tracker_tiers,
 };
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -55,12 +56,31 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_torrent_store::torrents::cross_place::{Refusal, ToPlace};
+use weaver_server_torrent_store::torrents::cross_seed::StoredTorrents;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, BF, Checkpoint, Identity, ManagedTorrent,
     ResumePeers, Session, TorrentTotals,
 };
+
+// A torrent whose add ended without its being known whether it is stored.
+pub(super) struct Unsure {
+    left: Left,
+    // Held by the one that settles it.
+    turn: tokio::sync::Mutex<()>,
+    // Whether it was said that it is stored and could not be read.
+    told: std::sync::atomic::AtomicBool,
+}
+
+// What was made for one, its own if it is stored and nobody's if it is not.
+pub(super) enum Left {
+    // Folders claimed for its job.
+    Folders(Vec<String>),
+    // The folder its files were placed in.
+    Placed(Arc<ToPlace>),
+}
 
 // The one place a torrent's archive passwords are chosen: the passwords of
 // the rule it is under, then the global list, a value already in the list
@@ -2218,7 +2238,11 @@ impl TorrentService {
     // asks: one read at a time, from the page that failed. The tick's
     // period is its only timer, and a read that fails again writes
     // nothing and says nothing new.
+    //
+    // The adds that ended without knowing what became of them are settled by
+    // the same tick.
     pub(super) fn resume_load(&self) {
+        self.settle_unsure();
         if let Some(resumed) = self.resumed_load() {
             self.keep(tokio::spawn(resumed));
         }
@@ -2465,6 +2489,109 @@ impl TorrentService {
         }
     }
 
+    // `job_id` as the add of it leaves it that could not tell whether it is
+    // stored.
+    pub(super) fn unsure(&self, job_id: JobId, left: Left) {
+        let unsure = Unsure {
+            left,
+            turn: tokio::sync::Mutex::default(),
+            told: std::sync::atomic::AtomicBool::new(false),
+        };
+        locked(&self.inner.unsure).insert(job_id, Arc::new(unsure));
+    }
+
+    // Looks for the torrents not known to be stored, off the tick that asks.
+    fn settle_unsure(&self) {
+        if let Some(settled) = self.settled_unsure() {
+            self.keep(tokio::spawn(settled));
+        }
+    }
+
+    // The look `settle_unsure` begins, when there is one to begin: one at a
+    // time, of one read. Each found is brought, and what was made for each
+    // that is not stored, and so never will be, is taken away. A look that
+    // could not read leaves them all to the next, and says nothing.
+    pub fn settled_unsure(&self) -> Option<impl Future<Output = ()> + Send + 'static> {
+        let asked: Vec<JobId> = locked(&self.inner.unsure).keys().copied().collect();
+        if asked.is_empty() || self.inner.looking.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let service = DropGuard::new(self.clone(), |service| {
+            service.inner.looking.store(false, Ordering::Release);
+        });
+        Some(async move {
+            #[cfg(any(test, feature = "test-support"))]
+            let seams = Arc::clone(&service.inner.holds.seams);
+            let ids = asked.clone();
+            let stored = service
+                .db(move |db| {
+                    #[cfg(any(test, feature = "test-support"))]
+                    seams.insert_read()?;
+                    db.torrent_job_ids_settled(&ids)
+                })
+                .await;
+            let Ok(stored) = stored else {
+                return;
+            };
+            for job_id in asked {
+                if stored.contains(&job_id) {
+                    service.bring_unsure(job_id).await;
+                } else {
+                    service.never_stored(job_id).await;
+                }
+            }
+        })
+    }
+
+    // Takes away what was made for `job_id`, whose add could not tell, now
+    // that it is known not to be stored.
+    async fn never_stored(&self, job_id: JobId) {
+        let Some(unsure) = locked(&self.inner.unsure).get(&job_id).cloned() else {
+            return;
+        };
+        let _turn = unsure.turn.lock().await;
+        if !locked(&self.inner.unsure).contains_key(&job_id) {
+            return;
+        }
+        match &unsure.left {
+            Left::Folders(folders) => {
+                for folder in folders {
+                    give_back(folder, job_id).await;
+                }
+            }
+            Left::Placed(to_place) => {
+                let to_place = Arc::clone(to_place);
+                let taken = self.db(move |db| Ok(to_place.take_back(&StoredTorrents(db))));
+                match taken.await {
+                    Ok(Ok(())) => {}
+                    // The next look asks again.
+                    Err(_) | Ok(Err(Refusal::BeingPlaced | Refusal::OwnerUnread)) => return,
+                    // The next placement there finds it as this one did.
+                    Ok(Err(
+                        refusal @ (Refusal::DestinationExists
+                        | Refusal::Folder(_)
+                        | Refusal::NoLink
+                        | Refusal::SharedPiece { .. }
+                        | Refusal::SourceClosed
+                        | Refusal::SourceMissing { .. }
+                        | Refusal::SourceOutside { .. }
+                        | Refusal::SourceChanged { .. }
+                        | Refusal::Path { .. }
+                        | Refusal::PathTaken { .. }
+                        | Refusal::File { .. }),
+                    )) => {
+                        tracing::warn!(job_id = job_id.0, %refusal, "the folder of a cross-seed that was not added stays");
+                    }
+                }
+            }
+        }
+        locked(&self.inner.unsure).remove(&job_id);
+        tracing::info!(
+            job_id = job_id.0,
+            "a torrent whose add did not know it is not stored"
+        );
+    }
+
     // The torrent `job_id`, stored by an add that ended without knowing it,
     // brought to join the live ones as a start brings it, now that it was
     // found. Nothing is done for any other: one its add is still about to
@@ -2476,21 +2603,29 @@ impl TorrentService {
         &self,
         job_id: JobId,
     ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        let Some(turn) = locked(&self.inner.unsure).get(&job_id).cloned() else {
+        let Some(unsure) = locked(&self.inner.unsure).get(&job_id).cloned() else {
             return Box::pin(std::future::ready(()));
         };
         Box::pin(async move {
-            let _turn = turn.lock().await;
+            let _turn = unsure.turn.lock().await;
             if !locked(&self.inner.unsure).contains_key(&job_id) {
                 return;
             }
             let sized = self.db(move |db| db.torrent_sizes_of(&[job_id])).await;
             let brought = match sized {
+                // Going, or gone: its removal takes what is its own.
+                Ok(sized) if sized.is_empty() => {
+                    locked(&self.inner.unsure).remove(&job_id);
+                    return;
+                }
                 Ok(sized) => self.bring(sized).await,
                 Err(error) => Err(state_error(error)),
             };
             if let Err(error) = brought {
-                tracing::warn!(job_id = job_id.0, %error, "a torrent stored by an add that did not know it could not be read; the next add of it reads it again");
+                // Said once, not once for each try.
+                if !unsure.told.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(job_id = job_id.0, %error, "a torrent stored by an add that did not know it could not be read; it is read again");
+                }
                 return;
             }
             locked(&self.inner.unsure).remove(&job_id);

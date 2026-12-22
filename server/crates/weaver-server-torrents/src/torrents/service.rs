@@ -1050,9 +1050,11 @@ pub struct Inner {
     // The cross-seeds whose files are being placed.
     placing: Arc<weaver_server_torrent_store::torrents::cross_place::Placing>,
     // The torrents whose add ended without its being known whether they are
-    // stored: each that is found to be is brought to join the live ones, by
-    // one asker at a time (`bring_unsure`).
-    unsure: Mutex<HashMap<JobId, Arc<tokio::sync::Mutex<()>>>>,
+    // stored: each is brought to join the live ones, or what was made for it
+    // is taken away, once that is known (`settle_unsure`).
+    unsure: Mutex<HashMap<JobId, Arc<restore::Unsure>>>,
+    // Whether a read of which of them are stored is under way.
+    looking: AtomicBool,
     // Whether the file index is known to hold every torrent it is going to.
     files_indexed: AtomicBool,
     // How many views were built.
@@ -1197,6 +1199,7 @@ impl TorrentService {
                 ready: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 placing: Arc::default(),
                 unsure: Mutex::default(),
+                looking: AtomicBool::new(false),
                 files_indexed: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),

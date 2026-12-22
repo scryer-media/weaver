@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::live::Live;
+use super::restore::Left;
 use super::retire::{held_at, held_tops};
 use super::settings::TorrentSettings;
 use super::{
@@ -309,7 +310,8 @@ pub(super) enum NotInserted {
     // caller holds none.
     Duplicate(JobId),
     // Its write was answered with this error, and whether it is there could
-    // not be read either. What was made for it stays.
+    // not be read either. What was made for it stays, and is handed to
+    // `unsure`.
     Unsure(crate::StateError),
 }
 
@@ -756,6 +758,8 @@ impl TorrentService {
                 {
                     Ok(torrent) => torrent,
                     Err(NotInserted::Unsure(error)) => {
+                        let left = std::iter::once(dir).chain(download_dir).collect();
+                        self.unsure(job_id, Left::Folders(left));
                         return Err(AddError::State(state_error(error)));
                     }
                     Err(NotInserted::Refused(error)) => {
@@ -872,6 +876,8 @@ impl TorrentService {
                 {
                     Ok(torrent) => torrent,
                     Err(NotInserted::Unsure(error)) => {
+                        let left = download_dir.into_iter().collect();
+                        self.unsure(job_id, Left::Folders(left));
                         return Err(AddError::State(state_error(error)));
                     }
                     Err(NotInserted::Refused(error)) => {
@@ -1553,12 +1559,7 @@ impl TorrentService {
             });
         let (inserted, record, trackers, pending) = match inserted {
             Ok(inserted) => inserted,
-            Err(why) => {
-                if matches!(why, NotInserted::Unsure(_)) {
-                    locked(&self.inner.unsure).insert(job_id, Arc::default());
-                }
-                return Err(why);
-            }
+            Err(why) => return Err(why),
         };
         match inserted {
             TorrentInsert::Inserted => {

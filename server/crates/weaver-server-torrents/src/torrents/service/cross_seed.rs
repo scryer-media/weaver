@@ -31,6 +31,7 @@ use weaver_torrent::core::hash_id::InfoHashes;
 use super::intake::{AddError, AddRequest, AddSource, Begins, NotInserted, Parsed, parse_off};
 use super::listing::Shown;
 use super::live::Live;
+use super::restore::Left;
 use super::retire::{held_at, held_tops};
 use super::trackers::Merged;
 use super::views::TorrentView;
@@ -1006,10 +1007,11 @@ impl TorrentService {
                 undo(placement).await;
                 return Err(self.already(existing).await.into());
             }
-            // Its row may be there, and then its files are its own. Its folder keeps the mark by which the next placement
-            // takes it when no row is.
+            // Its row may be there, and then its files are its own. Its
+            // folder keeps the mark by which it is taken when no row is.
             Err(NotInserted::Unsure(error)) => {
                 tracing::warn!(job_id = job_id.0, dir = %placement.dir.display(), %error, "whether a cross-seed was added is not known, so its files stay");
+                self.unsure(job_id, Left::Placed(to_place));
                 return Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
             }
         };
@@ -1202,6 +1204,7 @@ impl TorrentService {
             // Its row may be there, and then its folder is its own.
             Some(Err(NotInserted::Unsure(error))) => {
                 tracing::warn!(job_id = job_id.0, %error, "whether a cross-seed was added is not known");
+                self.unsure(job_id, Left::Folders(own.into_iter().collect()));
                 Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure))
             }
             Some(Err(NotInserted::Refused(error))) => {

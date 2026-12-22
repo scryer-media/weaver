@@ -459,13 +459,35 @@ impl ToPlace {
         }
     }
 
+    // Takes away what a placement of this left, its torrent known not to be
+    // stored, as the next placement there would. Nothing is done where the
+    // folder is not this one's any more.
+    pub fn take_back(&self, owners: &dyn Owners) -> Result<(), Refusal> {
+        let dir = self.dir();
+        let _placed = self
+            .placing
+            .begin(&dir, self.job_id)
+            .ok_or(Refusal::BeingPlaced)?;
+        match output_dir_owner(&dir) {
+            Some(OutputDirOwner::Job(owner)) if owner == self.job_id => self.reclaim(&dir, owners),
+            Some(OutputDirOwner::Job(_) | OutputDirOwner::Legacy) | None => Ok(()),
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.parent
+            .join(CROSS_SEED_DIR)
+            .join(&self.tracker_dir)
+            .join(sanitize_path_component(self.name.trim()))
+    }
+
     // The folder the files go in, made for the job. One placement is in a
     // folder at a time, from before it is made or taken.
     fn folder(&self, owners: &dyn Owners) -> Result<(PathBuf, Placed), Refusal> {
         let name = sanitize_path_component(self.name.trim());
         let shared = [CROSS_SEED_DIR, &self.tracker_dir];
         let make = || make_under_shared_dirs(&self.parent, &shared, &name, self.job_id);
-        let dir = self.parent.join(shared[0]).join(shared[1]).join(&name);
+        let dir = self.dir();
         let placed = self
             .placing
             .begin(&dir, self.job_id)
@@ -1302,6 +1324,33 @@ mod tests {
         assert_eq!(listed(&dir), before);
         drop(placed);
         let _placed = rig.again().unwrap();
+    }
+
+    // Taken back by what placed it, once its torrent is known not to be
+    // stored, and only while it is still that one's.
+    #[test]
+    fn what_a_placement_left_is_taken_back() {
+        let mut rig = Rig::new();
+        let more = [(".pad/548", 548, true), ("x/c.bin", 900, false)];
+        let seven = rig.to_place(7, &more, &[5]);
+        let dir = rig.cut_short();
+        let before = listed(&dir);
+        rig.stored = None;
+        assert_eq!(seven.take_back(&rig), Err(Refusal::OwnerUnread));
+        rig.stored = Some(vec![7]);
+        assert_eq!(seven.take_back(&rig), Err(Refusal::DestinationExists));
+        rig.stored = Some(Vec::new());
+        let other = rig.placing.begin(&dir, JobId(8));
+        assert_eq!(seven.take_back(&rig), Err(Refusal::BeingPlaced));
+        drop(other);
+        assert_eq!(listed(&dir), before);
+        assert_eq!(seven.take_back(&rig), Ok(()));
+        assert!(!dir.exists());
+        assert_eq!(seven.take_back(&rig), Ok(()));
+
+        drop(rig.again().unwrap());
+        assert_eq!(seven.take_back(&rig), Ok(()));
+        assert_eq!(listed(&dir), before);
     }
 
     // What the mark says is that it is there: a process that died, or lost
