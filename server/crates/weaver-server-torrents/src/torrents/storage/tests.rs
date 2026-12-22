@@ -22,7 +22,7 @@ use crate::torrents::files::{self, Files};
 use crate::torrents::intake::Holds;
 use crate::torrents::layout::{PieceFile, PieceLayout, layout_of};
 use crate::torrents::model::Adopted;
-use crate::torrents::relocate::Existing;
+use crate::torrents::relocate::{Existing, Shares};
 use crate::torrents::service::{Listed, delete_written, deletion, move_listed};
 use crate::torrents::store::{Kept, TorrentStore};
 use weaver_torrent::storage::{
@@ -1228,6 +1228,7 @@ fn move_plain(store: &TorrentStore, to: PathBuf) -> crate::torrents::service::Mo
         existing: Existing::Keep,
         to_made: false,
         forgot: false,
+        shares: &Shares::default(),
     };
     move_listed(store, moving, to, |_| Ok(())).unwrap()
 }
@@ -1282,6 +1283,7 @@ fn move_with(
         existing,
         to_made: std::fs::symlink_metadata(to).is_err(),
         forgot: false,
+        shares: &Shares::default(),
     };
     std::fs::create_dir_all(to).unwrap();
     move_listed(store, moving, to.to_path_buf(), record)
@@ -1415,6 +1417,7 @@ fn a_move_that_kept_a_file_unseen_shuts_the_files_until_the_pieces_are_forgotten
             existing: Existing::Keep,
             to_made: false,
             forgot,
+            shares: &Shares::default(),
         };
         let went = move_listed(&shim.store, moving, moved.clone(), |_| Ok(())).unwrap();
         assert_eq!(went.kept, ["b.bin"]);
@@ -1460,6 +1463,7 @@ fn files_left_shut_join_a_session_with_every_piece_to_check() {
         existing: Existing::Keep,
         to_made: false,
         forgot: false,
+        shares: &Shares::default(),
     };
     move_listed(&shim.store, moving, moved, |_| Ok(())).unwrap();
     assert!(shim.store.files().is_shut());
@@ -2091,7 +2095,12 @@ async fn a_torrent_moving_holds_up_no_other_torrent_of_its_session() {
                         .iter()
                         .map(|name| (dir.join(name), moved.join(name)))
                         .collect();
-                    crate::torrents::relocate::move_files(dir, &moves, Existing::Keep)?;
+                    crate::torrents::relocate::move_files(
+                        dir,
+                        &moves,
+                        Existing::Keep,
+                        &Shares::default(),
+                    )?;
                     Ok::<_, anyhow::Error>((moved, ()))
                 },
                 |_| false,

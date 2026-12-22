@@ -41,6 +41,7 @@ use weaver_server_jobs::jobs::working_dir::{
 use super::files::Files;
 use super::layout::PieceLayout;
 use super::model::{LinkKind, TrackerEntry};
+use super::shared::Doubt;
 use super::writes::Place;
 
 // The folder every cross-seed goes in, under the folder its source's
@@ -105,12 +106,16 @@ impl Links for OnMount {
     }
 }
 
-// Whether a job's folder is still anybody's.
+// Whether a job's folder, or a file in it, is still anybody's.
 pub trait Owners {
     // Whether `owner`, the job `dir`'s marker names if it has one, is
     // queued, stored, being removed or in history, or a torrent here, one
     // being removed too, has anything in `dir`.
     fn known(&self, owner: Option<JobId>, dir: &Path) -> Result<bool, StateError>;
+
+    // Whether a torrent other than `owner` lists any of `files`, paths under
+    // `dir`, by the index every removal asks (`super::shared`).
+    fn listed(&self, owner: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt>;
 }
 
 // The jobs whose files are being placed, which no row names yet.
@@ -382,7 +387,8 @@ impl ToPlace {
     // the placement's: it is a file at the path of one of the torrent's,
     // of that file's length or empty, and empty when the source has none of
     // it; or a folder on the way to one. All of it is looked at first, and
-    // anything else there, a link too, leaves the whole as it is.
+    // anything else there, a link too, or a file a torrent lists, leaves the
+    // whole as it is.
     fn reclaim(
         &self,
         dir: &Path,
@@ -398,6 +404,14 @@ impl ToPlace {
         }
         nobodys(Some(owner), dir, owners)?;
         let (files, folders) = self.left_behind(dir)?;
+        match owners.listed(owner, dir, &files) {
+            Ok(false) => {}
+            Ok(true) => return Err(Refusal::DestinationExists),
+            Err(doubt) => {
+                tracing::warn!(dir = %dir.display(), %doubt, "whether a torrent lists files of an unfinished cross-seed folder is not known");
+                return Err(Refusal::OwnerUnread);
+            }
+        }
         for file in &files {
             std::fs::remove_file(file).map_err(failed)?;
         }
@@ -739,6 +753,8 @@ mod tests {
         placing: Arc<Placing>,
         // The jobs stored, or None when that does not read.
         stored: Option<Vec<u64>>,
+        // The files another torrent lists, or None when that is not known.
+        listed: Option<Vec<PathBuf>>,
     }
 
     impl Owners for Rig {
@@ -748,6 +764,14 @@ mod tests {
                 // With no owner, whether any torrent has it.
                 Some(jobs) => Ok(owner.map_or(!jobs.is_empty(), |job| jobs.contains(&job.0))),
                 None => Err(StateError::Database("closed".to_owned())),
+            }
+        }
+
+        fn listed(&self, _: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt> {
+            assert!(files.iter().all(|file| file.starts_with(dir)));
+            match &self.listed {
+                Some(listed) => Ok(files.iter().any(|file| listed.contains(file))),
+                None => Err(Doubt::NotIndexed(JobId(3))),
             }
         }
     }
@@ -770,6 +794,7 @@ mod tests {
                 parent,
                 placing: Arc::default(),
                 stored: Some(Vec::new()),
+                listed: Some(Vec::new()),
             }
         }
 
@@ -928,6 +953,26 @@ mod tests {
         assert_placed(&dir);
         placed.undo();
         rig.assert_untouched();
+    }
+
+    // A file another torrent lists is that one's, whatever the folder's marks
+    // say, and one that may be is left until it is known.
+    #[test]
+    fn a_folder_left_behind_with_a_file_a_torrent_lists_stays() {
+        let mut rig = Rig::new();
+        let dir = rig.cut_short();
+        let before = listed(&dir);
+        for (file, refused) in [
+            (Some("x/y/b.bin"), Refusal::DestinationExists),
+            (Some("x/none"), Refusal::DestinationExists),
+            (None, Refusal::OwnerUnread),
+        ] {
+            rig.listed = file.map(|file| vec![dir.join(file)]);
+            assert_eq!(rig.again().unwrap_err(), refused);
+            assert_eq!(listed(&dir), before);
+        }
+        rig.listed = Some(vec![rig.held.join("now.bin")]);
+        assert_placed(&rig.again().unwrap().dir);
     }
 
     // A torrent removed with its files kept, whose history is deleted, is

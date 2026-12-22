@@ -45,6 +45,9 @@ pub struct Deletion {
     // The folder made for the torrent to download in before it moves,
     // removed once it is empty and only while its marker names `owner`.
     pub download_dir: Option<PathBuf>,
+    // The files left out of it because another torrent may list them: they
+    // stay on disk, and stay listed as the torrent's.
+    pub spared: Vec<PathBuf>,
 }
 
 // What a deletion of the files takes: each listed file not among those
@@ -80,6 +83,7 @@ pub fn deletion(
         claimed,
         work: None,
         download_dir: None,
+        spared: Vec::new(),
     }
 }
 
@@ -92,6 +96,7 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
         let made = deletion
             .made
             .iter()
+            .chain(&deletion.spared)
             .filter(|path| is_file(path))
             .map(|path| (path.clone(), false));
         let work = deletion.work.as_ref().and_then(|(root, work, job_id)| {
@@ -154,6 +159,7 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
                 continue;
             };
             spare_held(&mut deletion, held, row.job_id);
+            super::shared::spare_shared(db, row.job_id, &mut deletion);
             delete_written(&deletion);
         }
         finished.push((row.job_id, row.history, row.status, listed_files(&deletion)));
@@ -363,12 +369,21 @@ impl LiveHeld {
     // until its first start writes them again as the filesystem spells
     // them. Reads the filesystem: run off the runtime.
     pub fn under<D: TorrentDatabase>(db: &D, dirs: &[PathBuf]) -> Result<Self, StateError> {
+        Self::under_but(db, dirs, None)
+    }
+
+    // `under`, but for what torrent `but` holds.
+    pub fn under_but<D: TorrentDatabase>(
+        db: &D,
+        dirs: &[PathBuf],
+        but: Option<JobId>,
+    ) -> Result<Self, StateError> {
         let mut keys: Vec<PathBuf> = dirs.iter().map(|dir| held_key(dir)).collect();
         keys.extend(dirs.iter().cloned());
         keys.sort();
         keys.dedup();
         let mut held = Self::default();
-        for path in db.live_held_paths(&keys)? {
+        for path in db.live_held_paths(&keys, but)? {
             held.above
                 .extend(path.ancestors().skip(1).map(Path::to_path_buf));
             held.paths.insert(path);

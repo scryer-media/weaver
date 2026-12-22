@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use super::files::valid_name;
 use super::relocate::key_of;
 use super::service::Links;
+use super::shared::{Doubt, Shared};
 
 /// Why a rename was refused, as a caller tells it apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub enum RenameCode {
     LinkedPath,
     /// The torrent's files are not in a folder of their own.
     NoRootFolder,
+    /// Another torrent has the file at its present name, or may have.
+    SharedFile,
     /// The file could not be renamed on disk, or the names not kept.
     RenameFailed,
 }
@@ -93,16 +96,45 @@ fn shown(path: &Path) -> String {
         .join("/")
 }
 
+/// Refused when `shared` finds one of `files`, on disk under `dir`, another
+/// torrent's too, or cannot tell.
+pub fn unshared(
+    dir: &Path,
+    files: &[PathBuf],
+    shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+) -> Result<(), RenameRefusal> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let message = match shared(dir, files) {
+        Ok(shared) => match shared.files().next() {
+            Some((at, _)) => {
+                let name = files[at].strip_prefix(dir).unwrap_or(&files[at]);
+                format!("another torrent has the file {} too", shown(name))
+            }
+            None => return Ok(()),
+        },
+        Err(doubt) => {
+            tracing::warn!(%doubt, "a rename is refused: another torrent may have the files");
+            "another torrent may have the files too, which is not known yet".to_owned()
+        }
+    };
+    Err(RenameRefusal::new(RenameCode::SharedFile, message))
+}
+
 // Rename each file `changes` names to the name it gives, under `dir`, where
 // the files are named `current`, and return the names they have from then:
-// see `Files::rename`. Nothing moves unless every name passes, and nothing
-// stays moved unless `record` keeps the new names.
+// see `Files::rename`. Nothing moves unless every name passes and `shared`
+// finds none of the files that would, given by their paths, another
+// torrent's too; and nothing stays moved unless `record` keeps the new
+// names.
 pub(crate) fn rename(
     dir: &Path,
     current: &[Option<PathBuf>],
     changes: &[(usize, String)],
     outputs: &[String],
     kept_dirs: &HashSet<PathBuf>,
+    shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
     record: impl FnOnce(&Done<'_>) -> Result<(), String>,
 ) -> Result<Vec<Option<PathBuf>>, RenameRefusal> {
     // Every name is checked before anything is done (libtorrent refuses a
@@ -171,6 +203,15 @@ pub(crate) fn rename(
         }
         plan.push((from, to, source, target, present, itself));
     }
+
+    // Only a file on disk is another's to lose; one not there only takes
+    // its new name.
+    let on_disk: Vec<PathBuf> = plan
+        .iter()
+        .filter(|(.., present, _)| *present)
+        .map(|(_, _, source, ..)| source.clone())
+        .collect();
+    unshared(dir, &on_disk, shared)?;
 
     // The folders a file of the torrent or an unpacked one lives in now:
     // Weaver's, or kept already.
@@ -377,6 +418,7 @@ mod tests {
             &changes,
             &[],
             &HashSet::new(),
+            |_, _| Ok(Shared::default()),
             |done| {
                 found = done.found_dirs.to_vec();
                 Ok(())
@@ -479,6 +521,7 @@ mod tests {
             &[(1, "ONE.bin".to_owned())],
             &[],
             &HashSet::new(),
+            |_, _| Ok(Shared::default()),
             |_| panic!("a refused rename is not recorded"),
         )
         .unwrap_err();

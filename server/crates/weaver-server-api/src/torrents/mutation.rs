@@ -76,6 +76,7 @@ fn rename_code(code: RenameCode) -> &'static str {
         RenameCode::PaddingFile => "PADDING_FILE",
         RenameCode::LinkedPath => "LINKED_PATH",
         RenameCode::NoRootFolder => "NO_ROOT_FOLDER",
+        RenameCode::SharedFile => "SHARED_FILE",
         RenameCode::RenameFailed => "RENAME_FAILED",
     }
 }
@@ -251,7 +252,8 @@ impl TorrentsMutation {
     /// Rename the file at `index` to `path` under the torrent's folder,
     /// its parts joined by `/`, on disk when it is there. Refused with
     /// `INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
-    /// `LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+    /// `LINKED_PATH`, `SHARED_FILE` when another torrent has the file on
+    /// disk too, or `RENAME_FAILED`, and nothing changes.
     #[graphql(guard = "ControlGuard")]
     async fn rename_torrent_file(
         &self,

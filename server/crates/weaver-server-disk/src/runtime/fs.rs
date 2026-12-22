@@ -14,7 +14,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    GetFileInformationByHandle,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,20 +184,50 @@ impl JobMoves {
         self.move_file_using(src, dst, rename_path_exclusive_in_place)
     }
 
+    // Copies the file `src` to `dst`, never over what is there, by way of
+    // the hidden copy a move between disks makes. `src` stays.
+    pub fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
+        self.copy_file_using(src, dst, rename_path_exclusive_in_place)
+    }
+
     pub(crate) fn move_file_using(
         &self,
         src: &Path,
         dst: &Path,
         rename: impl Fn(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
-        if self.swept.borrow_mut().insert(folder.to_path_buf()) {
-            sweep_move_copies(self.job, folder);
-        }
+        self.sweep(dst);
         match rename(src, dst) {
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
             moved => return moved,
         }
+        self.copy_file_using(src, dst, rename)?;
+        // The file is at `dst`, whole: a source that will not go is only
+        // left behind.
+        if let Err(error) = std::fs::remove_file(src)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %src.display(), error = %error, "a moved file was copied but could not be removed from where it was");
+        }
+        Ok(())
+    }
+
+    // The hidden copies earlier moves left in `dst`'s folder go, once.
+    fn sweep(&self, dst: &Path) {
+        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
+        if self.swept.borrow_mut().insert(folder.to_path_buf()) {
+            sweep_move_copies(self.job, folder);
+        }
+    }
+
+    fn copy_file_using(
+        &self,
+        src: &Path,
+        dst: &Path,
+        rename: impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
+        self.sweep(dst);
         // No copy is made for a name that is taken already.
         if std::fs::symlink_metadata(dst).is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
@@ -228,13 +259,6 @@ impl JobMoves {
         if let Err(error) = rename(&copy, dst) {
             let _ = std::fs::remove_file(&copy);
             return Err(error);
-        }
-        // The file is at `dst`, whole: a source that will not go is only
-        // left behind.
-        if let Err(error) = std::fs::remove_file(src)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            tracing::warn!(path = %src.display(), error = %error, "a moved file was copied but could not be removed from where it was");
         }
         Ok(())
     }
@@ -898,6 +922,47 @@ pub mod test_devices {
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::operations::disk::same_device_now as same_device;
 
+/// Whether two paths are one file on disk, a link at the end of either not
+/// followed: the same device and file number. Two names of one file, as a
+/// hard link makes, are the same file too. An error when either is not
+/// there, or cannot be looked at.
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let (a, b) = (std::fs::symlink_metadata(a)?, std::fs::symlink_metadata(b)?);
+        Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
+    #[cfg(windows)]
+    {
+        Ok(file_identity(a)? == file_identity(b)?)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Ok(std::fs::canonicalize(a)? == std::fs::canonicalize(b)?)
+    }
+}
+
+// The volume and the file number of what is at `path`, not of what a link
+// there leads to. Asks for no access to its data, so one open elsewhere
+// still answers.
+#[cfg(windows)]
+fn file_identity(path: &Path) -> io::Result<(u32, u64)> {
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    let result = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.dwVolumeSerialNumber,
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
 fn directory_fingerprint_from_path(path: &Path) -> io::Result<DirectoryFingerprint> {
     let metadata = std::fs::metadata(path)?;
     if !metadata.is_dir() {
@@ -1136,6 +1201,27 @@ mod tests {
 
     // A clone and a hard link never replace what is there, and a clone's
     // bytes are its own: written to, its source stays as it was.
+    // Two paths are one file by what the disk holds, not by their text: a
+    // hard link is the same one, a copy and a link to it are not.
+    #[test]
+    fn a_file_is_the_same_by_what_is_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, linked, copied] = ["a", "b", "c"].map(|name| dir.path().join(name));
+        std::fs::write(&file, b"bytes").unwrap();
+        std::fs::hard_link(&file, &linked).unwrap();
+        std::fs::copy(&file, &copied).unwrap();
+        assert!(super::same_file(&file, &file).unwrap());
+        assert!(super::same_file(&file, &linked).unwrap());
+        assert!(!super::same_file(&file, &copied).unwrap());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(!super::same_file(&file, &link).unwrap());
+        }
+        assert!(super::same_file(&file, &dir.path().join("none")).is_err());
+    }
+
     #[test]
     fn a_link_takes_a_free_name_alone_and_a_clone_is_its_own_file() {
         let temp = tempfile::tempdir().unwrap();

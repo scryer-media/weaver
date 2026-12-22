@@ -313,16 +313,21 @@ enum OutputDirRemoval {
     Absent,
     // Its marker stopped proving it the job's before the removal ran.
     NotManaged,
+    // A torrent has files in it.
+    Held,
 }
 
 // Removes an output directory `prove_output_dir` proved the job's, proving
-// it again on the blocking thread first, the marker last.
-async fn remove_proven_output_dir(
+// it again on the blocking thread first, the marker last. One a torrent has
+// files in, as when it was added where the job delivered, stays whole.
+async fn remove_proven_output_dir<D: DeleteFilesDatabase>(
+    db: &D,
     dir: &std::path::Path,
     job_id: JobId,
     legacy_ok: bool,
 ) -> std::io::Result<OutputDirRemoval> {
     let path = dir.to_path_buf();
+    let db = db.clone();
     let removal = tokio::task::spawn_blocking(move || {
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -335,6 +340,9 @@ async fn remove_proven_output_dir(
             .is_some_and(|owner| owner.admits(job_id, legacy_ok))
         {
             return Ok(OutputDirRemoval::NotManaged);
+        }
+        if crate::torrents::shared::torrent_in(&db, &path) {
+            return Ok(OutputDirRemoval::Held);
         }
         weaver_server_jobs::jobs::working_dir::remove_owned_output_dir(&path)
             .map(|()| OutputDirRemoval::Removed)
@@ -349,6 +357,10 @@ async fn remove_proven_output_dir(
             dir = %dir.display(),
             "an output directory stopped carrying the job's ownership marker; cleanup leaves it"
         ),
+        Ok(OutputDirRemoval::Held) => info!(
+            dir = %dir.display(),
+            "an output directory stays: a torrent has files in it"
+        ),
         Ok(OutputDirRemoval::Absent) => {}
         Err(error) => warn!(
             dir = %dir.display(),
@@ -361,12 +373,17 @@ async fn remove_proven_output_dir(
 
 // Proves and removes a job's recorded output directory for a delete with
 // files. What came of it is logged; a delete does not report it.
-async fn delete_owned_output_dir(dir: &std::path::Path, job_id: JobId, legacy_ok: bool) {
+async fn delete_owned_output_dir<D: DeleteFilesDatabase>(
+    db: &D,
+    dir: &std::path::Path,
+    job_id: JobId,
+    legacy_ok: bool,
+) {
     if matches!(
         prove_output_dir(dir, job_id, legacy_ok).await,
         OutputDirProof::Owned
     ) {
-        let _ = remove_proven_output_dir(dir, job_id, legacy_ok).await;
+        let _ = remove_proven_output_dir(db, dir, job_id, legacy_ok).await;
     }
 }
 
@@ -546,8 +563,10 @@ async fn live_held<D: DeleteFilesDatabase>(
 
 // Removes the files a torrent's job listed under `dir`, the folder its row
 // records, while its marker names the job, leaving what a live torrent
-// holds (`remove_history_files`).
-async fn remove_listed_files(
+// holds (`remove_history_files`) or lists (`shared::unshared`). While it is
+// not known what others list, everything stays, not managed.
+async fn remove_listed_files<D: DeleteFilesDatabase>(
+    db: &D,
     job_id: JobId,
     intermediate_dir: &std::path::Path,
     dir: PathBuf,
@@ -555,7 +574,18 @@ async fn remove_listed_files(
     held: std::sync::Arc<crate::torrents::service::LiveHeld>,
 ) -> std::io::Result<crate::torrents::service::ListedRemoval> {
     let intermediate = intermediate_dir.to_path_buf();
+    let db = db.clone();
     tokio::task::spawn_blocking(move || {
+        let files = match crate::torrents::shared::unshared(&db, job_id, &dir, files) {
+            Ok(files) => files,
+            Err(doubt) => {
+                warn!(job_id = job_id.0, %doubt, "a removed torrent's listed files stay: another torrent may list them");
+                return crate::torrents::service::ListedRemoval {
+                    removed: 0,
+                    not_managed: vec![dir],
+                };
+            }
+        };
         crate::torrents::service::remove_history_files(job_id, &intermediate, &dir, &files, &held)
     })
     .await
@@ -788,13 +818,20 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
                 // A delete reports only what it left of the working
                 // directories; the output directory's fate is logged.
                 if let Some(dir) = output_dirs.get(&job_id) {
-                    delete_owned_output_dir(dir, job_id, legacy_ok(&shared, dir)).await;
+                    delete_owned_output_dir(db, dir, job_id, legacy_ok(&shared, dir)).await;
                 }
                 if let Some((dir, files)) = listed_dirs.remove(&job_id)
                     && let Ok(held) = &held
                 {
-                    match remove_listed_files(job_id, intermediate_dir, dir, files, held.clone())
-                        .await
+                    match remove_listed_files(
+                        db,
+                        job_id,
+                        intermediate_dir,
+                        dir,
+                        files,
+                        held.clone(),
+                    )
+                    .await
                     {
                         Ok(listed) if !listed.not_managed.is_empty() => info!(
                             job_id = job_id.0,
@@ -1181,6 +1218,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             continue;
         }
         let removal = remove_job_files(
+            db,
             intermediate_dir,
             staging_roots,
             job_id,
@@ -1193,8 +1231,15 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         let removal = match (removal, listed_dirs.remove(&job_id)) {
             (Ok(mut removal), Some((dir, files))) => match &held {
                 Ok(held) => {
-                    match remove_listed_files(job_id, intermediate_dir, dir, files, held.clone())
-                        .await
+                    match remove_listed_files(
+                        db,
+                        job_id,
+                        intermediate_dir,
+                        dir,
+                        files,
+                        held.clone(),
+                    )
+                    .await
                     {
                         Ok(listed) => {
                             removal.removed += listed.removed;
@@ -1336,7 +1381,8 @@ fn take_listed(
     }
 }
 
-async fn remove_job_files(
+async fn remove_job_files<D: DeleteFilesDatabase>(
+    db: &D,
     intermediate_dir: &std::path::Path,
     staging_roots: &[PathBuf],
     job_id: JobId,
@@ -1356,10 +1402,12 @@ async fn remove_job_files(
     };
     match (output, recorded) {
         (OutputDirProof::Owned, Some(dir)) => {
-            match remove_proven_output_dir(dir, job_id, legacy_ok(shared, dir)).await {
+            match remove_proven_output_dir(db, dir, job_id, legacy_ok(shared, dir)).await {
                 Ok(OutputDirRemoval::Removed) => removed += 1,
                 Ok(OutputDirRemoval::Absent) => {}
-                Ok(OutputDirRemoval::NotManaged) => leave(dir, &mut not_managed),
+                Ok(OutputDirRemoval::NotManaged | OutputDirRemoval::Held) => {
+                    leave(dir, &mut not_managed)
+                }
                 Err(error) => {
                     return Err(weaver_server_jobs::jobs::error::SchedulerError::Io(
                         std::io::Error::new(

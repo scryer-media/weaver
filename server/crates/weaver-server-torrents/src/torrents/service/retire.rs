@@ -22,6 +22,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternal
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::{CompletedList, HistoryFile, MadeRead};
+use crate::torrents::shared::spare_shared;
 use crate::torrents::side::Side;
 use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Tee;
@@ -717,7 +718,12 @@ impl TorrentService {
         // open, as they go.
         self.leave_for_good(&mut torrent).await;
         let written = if delete_files {
+            let db = self.inner.db.clone();
             let deleted = tokio::task::spawn_blocking(move || {
+                let mut written = written;
+                // Asked once nothing of the torrent runs, so what another
+                // lists is read as late as it can be.
+                spare_shared(&db, job_id, &mut written.deletion);
                 delete_written(&written.deletion);
                 written
             });

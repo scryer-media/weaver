@@ -28,6 +28,7 @@ use weaver_torrent::session_stats::disk::FileEnds;
 
 use super::layout::PieceLayout;
 use super::model::Renamed;
+use super::shared::{Doubt, Shared};
 use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
 
 // What every torrent's file calls and the handle pool did since the process
@@ -366,7 +367,7 @@ pub struct Files {
 
 // A metainfo name as a path under the directory, or why it cannot be one:
 // it must stay under it, so no component climbs out or roots it.
-fn relative(name: &str) -> io::Result<PathBuf> {
+pub(super) fn relative(name: &str) -> io::Result<PathBuf> {
     let path: PathBuf = name.split('/').collect();
     let inside = name
         .split('/')
@@ -381,6 +382,14 @@ fn relative(name: &str) -> io::Result<PathBuf> {
         ));
     }
     Ok(path)
+}
+
+// A path `relative` made, as the metainfo names it.
+pub(super) fn slashed(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 // The longest part of a name an operator gives, in bytes: qBittorrent
@@ -664,21 +673,26 @@ impl Files {
     // each at once): `before` runs first under that lock, and `record`
     // once every file on disk is renamed, still under it, given the names
     // the files have from then and the folders found where they went
-    // (`super::rename`). The files are read and written under their new
-    // names only once both are done: a refusal, a failure on disk, or a
-    // record that fails, leaves every file and name as it was.
+    // (`super::rename`); `shared` says which of the files on disk another
+    // torrent has too, and any refuses the rename. The files are read and
+    // written under their new names only once both are done: a refusal, a
+    // failure on disk, or a record that fails, leaves every file and name
+    // as it was.
     pub fn rename(
         &self,
         changes: &[(usize, String)],
         outputs: &[String],
         kept_dirs: &HashSet<PathBuf>,
+        shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
         before: impl FnOnce(),
         record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), String>,
     ) -> Result<(), super::rename::RenameRefusal> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         before();
         self.pool.forget(&at.reads);
-        let names = super::rename::rename(&at.dir, &at.names, changes, outputs, kept_dirs, record);
+        let names = super::rename::rename(
+            &at.dir, &at.names, changes, outputs, kept_dirs, shared, record,
+        );
         // Every handle was let go: fresh keys whatever the outcome.
         let names = names.map(Arc::new);
         let kept = Arc::clone(&at.names);
@@ -1074,6 +1088,7 @@ mod tests {
                 &changes,
                 &[],
                 &HashSet::new(),
+                |_, _| Ok(Shared::default()),
                 || {},
                 |done| {
                     found = done.found_dirs.to_vec();
@@ -1191,6 +1206,7 @@ mod tests {
             &[(0, "out/x.mkv".to_owned())],
             &["out".to_owned()],
             &HashSet::new(),
+            |_, _| Ok(Shared::default()),
             || {},
             |_| Ok(()),
         );
@@ -1242,6 +1258,7 @@ mod tests {
                 &[(0, "n/a.bin".to_owned()), (1, "n/m/b.bin".to_owned())],
                 &[],
                 &HashSet::new(),
+                |_, _| Ok(Shared::default()),
                 || {},
                 |_| Err("the names could not be kept".to_owned()),
             )
@@ -1279,6 +1296,7 @@ mod tests {
                 &[(0, "empty/a.bin".to_owned())],
                 &[],
                 &HashSet::from([dir.path().join("k")]),
+                |_, _| Ok(Shared::default()),
                 || {},
                 |done| {
                     found = done.found_dirs.to_vec();
@@ -1295,6 +1313,7 @@ mod tests {
                 &[(0, "theirs/a.bin".to_owned())],
                 &[],
                 &kept,
+                |_, _| Ok(Shared::default()),
                 || {},
                 |done| {
                     found = done.found_dirs.to_vec();

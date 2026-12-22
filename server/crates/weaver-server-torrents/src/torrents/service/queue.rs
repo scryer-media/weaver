@@ -691,10 +691,14 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
         }
         ActionError::State(reason) => SchedulerError::Internal(reason),
         ActionError::Rename(refusal) => match refusal.code {
-            RenameCode::NameTaken | RenameCode::RenameFailed => {
+            RenameCode::NameTaken | RenameCode::SharedFile | RenameCode::RenameFailed => {
                 SchedulerError::Conflict(refusal.message)
             }
-            _ => SchedulerError::InvalidInput(refusal.message),
+            RenameCode::InvalidName
+            | RenameCode::NoSuchPath
+            | RenameCode::PaddingFile
+            | RenameCode::LinkedPath
+            | RenameCode::NoRootFolder => SchedulerError::InvalidInput(refusal.message),
         },
     }
 }

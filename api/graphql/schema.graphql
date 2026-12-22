@@ -4504,7 +4504,8 @@ type MutationRoot {
 	Rename the file at `index` to `path` under the torrent's folder,
 	its parts joined by `/`, on disk when it is there. Refused with
 	`INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
-	`LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+	`LINKED_PATH`, `SHARED_FILE` when another torrent has the file on
+	disk too, or `RENAME_FAILED`, and nothing changes.
 	"""
 	renameTorrentFile(id: Int!, index: Int!, path: String!): Torrent!
 	"""

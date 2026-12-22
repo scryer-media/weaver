@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
@@ -31,6 +31,7 @@ use super::files::Files;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, binds, count, metainfo_among};
 use super::service::LiveHeld;
+use super::shared::{Doubt, shared_paths};
 use super::writes::TorrentDisk;
 
 // The most one read takes: a run of blocks on a solid-state volume, and a
@@ -259,6 +260,10 @@ impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
             }
         }
         LiveHeld::any_under(self.0, dir)
+    }
+
+    fn listed(&self, owner: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt> {
+        shared_paths(self.0, owner, dir, files).map(|shared| !shared.is_empty())
     }
 }
 

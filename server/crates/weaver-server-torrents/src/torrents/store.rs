@@ -24,6 +24,7 @@ use bytes::Bytes;
 
 use super::files::{Files, Placed, Stamping};
 use super::layout::PieceLayout;
+use super::shared::{Doubt, Shared};
 use super::side::Side;
 use super::storage::Pieces;
 use super::tee::{ReadsBack, Tee};
@@ -1039,6 +1040,7 @@ impl TorrentStore {
         changes: &[(usize, String)],
         outputs: &[String],
         kept_dirs: &std::collections::HashSet<PathBuf>,
+        shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
         record: impl FnOnce(&crate::torrents::rename::Done<'_>) -> Result<(), String>,
     ) -> Result<(), crate::torrents::rename::RenameRefusal> {
         self.begin_move();
@@ -1046,6 +1048,7 @@ impl TorrentStore {
             changes,
             outputs,
             kept_dirs,
+            shared,
             || {
                 if !self.writes.drain() {
                     tracing::warn!(
