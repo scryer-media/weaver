@@ -15,11 +15,11 @@ use super::*;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::error::{FilesUnsettled, SchedulerError};
 
-fn text(path: &Path) -> String {
+pub(super) fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn refusal(result: Result<(), ActionError>) -> Option<RenameCode> {
+pub(super) fn refusal(result: Result<(), ActionError>) -> Option<RenameCode> {
     match result {
         Err(ActionError::Rename(refusal)) => Some(refusal.code),
         _ => None,
@@ -27,7 +27,7 @@ fn refusal(result: Result<(), ActionError>) -> Option<RenameCode> {
 }
 
 // Each entry of `dir`, folders and markers too, relative to it, sorted.
-fn tree(dir: &Path) -> Vec<String> {
+pub(super) fn tree(dir: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -77,7 +77,7 @@ impl Held {
     }
 
     // The content held, listed under the same names by another torrent.
-    async fn twin(&self) -> JobId {
+    pub(super) async fn twin(&self) -> JobId {
         let [a, b] = content();
         self.in_place(metainfo(
             "held",
@@ -89,14 +89,14 @@ impl Held {
     }
 
     // The table says where each file of `job_id` is.
-    async fn assert_rows(&self, job_id: JobId) {
+    pub(super) async fn assert_rows(&self, job_id: JobId) {
         let db = self.rig.db.clone();
         let held = tokio::task::spawn_blocking(move || db.path_rows_hold(job_id));
         assert!(held.await.unwrap().unwrap(), "torrent {}", job_id.0);
     }
 
     // Every byte of `job_id` reads through its own storage as `whole`.
-    async fn assert_reads(&self, job_id: JobId, whole: &[u8]) {
+    pub(super) async fn assert_reads(&self, job_id: JobId, whole: &[u8]) {
         let (layout, intake) = {
             let live = self.rig.service.inner.live.lock().await;
             let torrent = &live[&job_id];
@@ -126,24 +126,28 @@ impl Held {
         .unwrap();
     }
 
-    async fn remove(&self, job_id: JobId) {
+    pub(super) async fn remove(&self, job_id: JobId) {
         self.rig.service.remove(job_id, true).await.unwrap();
     }
 
     // The history entry of the torrent held is deleted with its files, or
     // why not.
     async fn delete_entry(&self) -> Option<SchedulerError> {
+        self.delete_entry_of(self.source).await
+    }
+
+    pub(super) async fn delete_entry_of(&self, job_id: JobId) -> Option<SchedulerError> {
         let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
             &self.rig.db,
             &self.rig.dir.path().join("work"),
             &[],
-            std::collections::BTreeSet::from([self.source]),
+            std::collections::BTreeSet::from([job_id]),
             true,
             weaver_server_composition::DuplicateIdentityOnDelete::Forget,
         )
         .await;
-        let refused = outcome.unwrap().refused.remove(&self.source);
-        assert_eq!(deleted.contains(&self.source), refused.is_none());
+        let refused = outcome.unwrap().refused.remove(&job_id);
+        assert_eq!(deleted.contains(&job_id), refused.is_none());
         refused
     }
 }

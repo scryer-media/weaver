@@ -1099,6 +1099,7 @@ async fn a_private_torrent_held_gains_no_tracker() {
 
 mod announces;
 mod feeds;
+mod in_place;
 mod partial;
 mod shared_files;
 mod sources;

@@ -633,7 +633,8 @@ pub fn set_adopted<D: TorrentDatabase>(
 /// Of the files down as there before torrent `job_id`, at `base`, those
 /// that are gone since they were looked for: another torrent, removed with
 /// them before this one was stored, deleted them. What this one writes
-/// there is its own. `all` names every file of it as its metainfo does.
+/// there is its own. `all` names every file of it as its metainfo does, and
+/// as it is on disk.
 /// Once it is stored nothing deletes one unseen (`file_paths::leaving_tx`),
 /// so one look after that settles it. For a thread that may block.
 pub fn drop_gone<D: TorrentDatabase>(
@@ -641,19 +642,25 @@ pub fn drop_gone<D: TorrentDatabase>(
     job_id: JobId,
     base: &Path,
     adopted: &Adopted,
-    all: impl FnOnce() -> Vec<String>,
+    all: impl FnOnce() -> Vec<(String, String)>,
 ) -> Result<(), StateError> {
-    let names = match adopted.all_files {
-        true => all(),
-        false => adopted.files.clone(),
-    };
-    let gone: HashSet<&String> = names
-        .iter()
-        .filter(|name| {
-            files::relative(name)
-                .is_ok_and(|name| std::fs::symlink_metadata(base.join(name)).is_err())
+    let there = |name: &str| {
+        files::relative(name).map_or(true, |name| {
+            std::fs::symlink_metadata(base.join(name)).is_ok()
         })
-        .collect();
+    };
+    let (names, gone): (Vec<String>, HashSet<String>) = match adopted.all_files {
+        true => {
+            let all = all();
+            let gone = all.iter().filter(|(_, now)| !there(now));
+            let gone = gone.map(|(name, _)| name.clone()).collect();
+            (all.into_iter().map(|(name, _)| name).collect(), gone)
+        }
+        false => {
+            let gone = adopted.files.iter().filter(|name| !there(name));
+            (adopted.files.clone(), gone.cloned().collect())
+        }
+    };
     if gone.is_empty() {
         return Ok(());
     }

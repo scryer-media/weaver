@@ -25,7 +25,7 @@ use crate::torrents::file_paths::PathsWritten;
 use crate::torrents::identity::ClientIdentity;
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
-use crate::torrents::model::Adopted;
+use crate::torrents::model::{Adopted, Renamed, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
@@ -295,6 +295,8 @@ pub(super) struct Begins {
     pub(super) pending: Vec<PendingWebSeed>,
     // The item it is added for.
     pub(super) snatch: Option<SnatchMade>,
+    // The names its files have on disk, where the metainfo has others.
+    pub(super) renamed: Renamed,
 }
 
 // Why a torrent is not in the database.
@@ -419,7 +421,7 @@ struct Taking {
     // Its peers to write with the metainfo, none when they are its own.
     peers: Option<ResumePeers>,
     saved: Arc<std::sync::Mutex<crate::torrents::saved_peers::PeersSaved>>,
-    renamed: Arc<crate::torrents::model::Renamed>,
+    renamed: Arc<Renamed>,
 }
 
 // What a magnet's metadata step got to, for `took` to set on the torrent:
@@ -856,6 +858,7 @@ impl TorrentService {
                     peers,
                     pending: link_web_seeds(&magnet.web_seeds),
                     snatch: None,
+                    renamed: Renamed::new(),
                 };
                 let mut torrent = match self
                     .insert(record, &trackers, &Adopted::default(), None, begins)
@@ -1257,7 +1260,7 @@ impl TorrentService {
 
     // The torrent's directory under its category's parent, taken on disk
     // now: its output name, suffixed with the job's id when that is taken.
-    async fn claim_dir(
+    pub(super) async fn claim_dir(
         &self,
         settings: &TorrentSettings,
         category: Option<&CategoryConfig>,
@@ -1454,7 +1457,10 @@ impl TorrentService {
             peers,
             pending,
             snatch,
+            renamed,
         } = begins;
+        let renamed = Arc::new(renamed);
+        let named = Arc::clone(&renamed);
         // The table keeps a URL once in a tier, the first that names it:
         // the same list is written and held, so the two never differ.
         let trackers = once_a_tier(trackers);
@@ -1475,6 +1481,7 @@ impl TorrentService {
                 let with = BeginsWith {
                     peers: Some(&saved).filter(|peers| **peers != ResumePeers::default()),
                     pending: &pending,
+                    renamed: Some(&named),
                     snatch,
                 };
                 let insert =
@@ -1509,12 +1516,13 @@ impl TorrentService {
         let (inserted, record, trackers, pending) = inserted;
         match inserted {
             Ok(TorrentInsert::Inserted) => {
-                self.drop_gone(&record, there).await;
+                self.drop_gone(&record, there, &renamed).await;
                 let now = self.inner.clock.unix_ms();
                 let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
                 torrent.rule_id = rule_id;
                 torrent.trackers = in_table_order(trackers.to_vec());
                 torrent.pending_web_seeds = pending;
+                torrent.renamed = renamed;
                 Ok(torrent)
             }
             Ok(TorrentInsert::Duplicate(existing)) => Err(self.already(existing).await.into()),
@@ -1527,7 +1535,7 @@ impl TorrentService {
 
     // Of the files found where the torrent of `record` goes, those deleted
     // between that look and its row are not down as there before it.
-    async fn drop_gone(&self, record: &TorrentRecord, adopted: Adopted) {
+    async fn drop_gone(&self, record: &TorrentRecord, adopted: Adopted, renamed: &Arc<Renamed>) {
         let base = record.files_dir.as_ref().or(record.storage_dir.as_ref());
         let Some(base) = base.map(PathBuf::from) else {
             return;
@@ -1537,12 +1545,22 @@ impl TorrentService {
         }
         let job_id = record.job_id;
         let metainfo = record.metainfo.clone();
+        let renamed = Arc::clone(renamed);
         let dropped = self
             .db(move |db| {
                 crate::torrents::shared::drop_gone(db, job_id, &base, &adopted, || {
                     metainfo
                         .and_then(|bytes| metainfo::parse(&bytes).ok())
-                        .map(|parsed| parsed.manifest.paths)
+                        .map(|parsed| {
+                            let files = parsed.layout.files().enumerate();
+                            files
+                                .filter(|(_, file)| !file.padding)
+                                .map(|(index, file)| {
+                                    let now = current_name(&renamed, index, &file.name);
+                                    (file.name.clone(), now.to_owned())
+                                })
+                                .collect()
+                        })
                         .unwrap_or_default()
                 })
             })
@@ -2263,7 +2281,7 @@ impl TorrentService {
                     .map(Step::Done);
             }
         };
-        self.drop_gone(&took.record, adopted).await;
+        self.drop_gone(&took.record, adopted, &taking.renamed).await;
         // The table holds the merged list now, whatever the next write does.
         let rule_id = self.rule_id(&trackers);
         took.written = Some(Written {

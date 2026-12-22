@@ -2319,6 +2319,8 @@ pub struct BeginsWith<'a> {
     pub peers: Option<&'a ResumePeers>,
     // A magnet's web seeds before its metainfo.
     pub pending: &'a [PendingWebSeed],
+    // The names its files have on disk, where the metainfo has others.
+    pub renamed: Option<&'a super::model::Renamed>,
     // The item it is added for, which the add decides.
     pub snatch: Option<super::snatches::SnatchMade>,
 }
@@ -2545,8 +2547,17 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         let BeginsWith {
             peers,
             pending,
+            renamed,
             snatch,
         } = with;
+        let none = super::model::Renamed::new();
+        let renamed = renamed.unwrap_or(&none);
+        let named: Arc<Vec<(i64, String)>> = Arc::new(
+            renamed
+                .iter()
+                .map(|(file, name)| (i64::from(*file), name.clone()))
+                .collect(),
+        );
         check_pending_web_seeds(pending)?;
         let pending = pending.to_vec();
         let adopted = adopted_text(adopted)?;
@@ -2597,7 +2608,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             .or(torrent.storage_dir.as_deref());
         let paths = Arc::new(match (torrent.metainfo.as_deref(), base) {
             (Some(metainfo), Some(base)) => {
-                PathRows::of_stored(job_id, metainfo, &Default::default(), Path::new(base))
+                PathRows::of_stored(job_id, metainfo, renamed, Path::new(base))
             }
             (None, _) | (_, None) => PathRows::default(),
         });
@@ -2639,6 +2650,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let metainfo = metainfo.clone();
                 let files = Arc::clone(&files);
                 let paths = Arc::clone(&paths);
+                let named = Arc::clone(&named);
                 let peers = peers.clone();
                 let pending = pending.clone();
                 Box::pin(async move {
@@ -2668,6 +2680,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     }
                     super::file_index::insert_tx(tx, &[(id, &files)]).await?;
                     super::file_paths::insert_tx(tx, &[(id, &paths)]).await?;
+                    save_file_names(tx, id, &named, &[]).await?;
                     if let Some([source, link, origin, origin_id, linked_files]) = cross_seed {
                         // A source removed since its files were linked is no
                         // row to point at.

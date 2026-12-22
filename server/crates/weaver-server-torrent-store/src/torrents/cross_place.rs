@@ -7,6 +7,9 @@
 // decided on its first file. One that fails part way takes away the entries
 // and folders it made, and nothing else.
 //
+// Or nothing is put anywhere: the files are the source's own, where they
+// are, each under the name the source has it by (`in_place`).
+//
 // A file the source has not is made too, empty. So every file of the torrent
 // is one this made at a name nothing had, as the disk tells names apart: no
 // later write to one can reach another, or a file of the source's.
@@ -21,7 +24,7 @@
 //
 // Everything here waits on a disk, so it runs off the async runtime.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,9 +41,9 @@ use weaver_server_jobs::jobs::working_dir::{
     remove_emptied_output_dir,
 };
 
-use super::files::Files;
+use super::files::{Files, relative, slashed, valid_name};
 use super::layout::PieceLayout;
-use super::model::{LinkKind, TrackerEntry};
+use super::model::{Adopted, LinkKind, Renamed, TrackerEntry};
 use super::shared::Doubt;
 use super::writes::Place;
 
@@ -195,6 +198,109 @@ impl Refusal {
             ),
         }
     }
+}
+
+// Why the files of a cross-seed cannot be its source's where they are. It
+// is then linked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotInPlace {
+    #[error("it has a file the torrent matched has none of")]
+    Partial,
+    #[error("the torrent matched is being moved, renamed or removed")]
+    SourceChanging,
+    #[error("a file matched is not one it can read where it is: {0}")]
+    Source(Refusal),
+    #[error("the name the file matched to file {file} has on disk cannot be kept")]
+    Name { file: u32 },
+    #[error("the folder of its own could not be made")]
+    Folder,
+}
+
+// The files of a cross-seed as its source has them.
+#[derive(Debug)]
+pub struct InPlace {
+    // The folder the source's files are under.
+    pub dir: PathBuf,
+    // The source's name of each file the cross-seed's metainfo names
+    // otherwise.
+    pub renamed: Renamed,
+    // Every file's name under `dir`.
+    pub names: Vec<String>,
+    // The source's names, to tell a rename since.
+    of: Arc<Vec<Option<PathBuf>>>,
+}
+
+impl InPlace {
+    // Nothing moved or renamed a file of `source` since.
+    pub fn still(&self, source: &Files) -> bool {
+        source.dir() == self.dir && Arc::ptr_eq(&source.names(), &self.of)
+    }
+
+    // All of it was there before the cross-seed, which deletes none of it.
+    pub fn adopted(&self) -> Adopted {
+        let folders: BTreeSet<&str> = self
+            .names
+            .iter()
+            .flat_map(|name| name.match_indices('/').map(|(end, _)| &name[..end]))
+            .chain([""])
+            .collect();
+        Adopted {
+            all_files: true,
+            files: Vec::new(),
+            dirs: folders.into_iter().map(str::to_owned).collect(),
+        }
+    }
+}
+
+// Each file of `layout` where `source` has the one it is paired with: a
+// whole match, every file there now at its length, under a name a torrent
+// may keep. For a thread that may block.
+pub fn in_place(
+    layout: &PieceLayout,
+    pairs: &[Pair],
+    missing: &[u32],
+    source: &Files,
+) -> Result<InPlace, NotInPlace> {
+    let files = layout.files().filter(|file| !file.padding).count();
+    if !missing.is_empty() || pairs.len() != files {
+        return Err(NotInPlace::Partial);
+    }
+    let (dir, of) = (source.dir(), source.names());
+    let held = source.placed();
+    let mut renamed = Renamed::new();
+    let mut names = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let file = pair.candidate;
+        let listed = layout
+            .file(file as usize)
+            .ok_or(NotInPlace::Source(Refusal::Path { file }))?;
+        let there = held
+            .place(pair.searchee as usize)
+            .map_err(|_| NotInPlace::Source(Refusal::SourceMissing { file }))?;
+        source_file(&there, file, listed.length).map_err(NotInPlace::Source)?;
+        let now = of
+            .get(pair.searchee as usize)
+            .and_then(Option::as_deref)
+            .ok_or(NotInPlace::Source(Refusal::SourceMissing { file }))?;
+        let name = slashed(now);
+        let original =
+            relative(&listed.name).map_err(|_| NotInPlace::Source(Refusal::Path { file }))?;
+        if original != now {
+            // Read back, it is that name and no other.
+            if !valid_name(&name).is_ok_and(|read| read == now) {
+                return Err(NotInPlace::Name { file });
+            }
+            renamed.insert(file, name.clone());
+        }
+        names.push(name);
+    }
+    drop(held);
+    Ok(InPlace {
+        dir,
+        renamed,
+        names,
+        of,
+    })
 }
 
 // The folder a torrent of `trackers` is placed in under `cross-seed`: the
@@ -636,6 +742,33 @@ fn not_made(file: u32, error: &io::Error) -> Refusal {
     }
 }
 
+fn source_failed(file: u32, error: &io::Error) -> Refusal {
+    match error.kind() {
+        io::ErrorKind::NotFound => Refusal::SourceMissing { file },
+        cause => Refusal::File { file, cause },
+    }
+}
+
+// The file at `source`, open to be read: a file of `length` inside its
+// torrent's folder.
+fn source_file(source: &Place, file: u32, length: u64) -> Result<File, Refusal> {
+    let Place { path, within } = source;
+    let name = path
+        .strip_prefix(within)
+        .map_err(|_| Refusal::SourceOutside { file })?;
+    let opened = beneath::open(within, name, Access::Read).map_err(|error| match error {
+        BeneathError::Outside { .. } => Refusal::SourceOutside { file },
+        BeneathError::Io(error) => source_failed(file, &error),
+    })?;
+    let found = opened
+        .metadata()
+        .map_err(|error| source_failed(file, &error))?;
+    if !found.is_file() || found.len() != length {
+        return Err(Refusal::SourceChanged { file });
+    }
+    Ok(opened)
+}
+
 // Whether the file `source` has a second entry of
 // `kind` at `to` now; false where the disk makes none of that kind.
 fn source_linked(
@@ -647,21 +780,8 @@ fn source_linked(
     length: u64,
 ) -> Result<bool, Refusal> {
     let Place { path, within } = source;
-    let source_failed = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound => Refusal::SourceMissing { file },
-        cause => Refusal::File { file, cause },
-    };
-    let name = path
-        .strip_prefix(within)
-        .map_err(|_| Refusal::SourceOutside { file })?;
-    let opened = beneath::open(within, name, Access::Read).map_err(|error| match error {
-        BeneathError::Outside { .. } => Refusal::SourceOutside { file },
-        BeneathError::Io(error) => source_failed(error),
-    })?;
-    let found = opened.metadata().map_err(source_failed)?;
-    if !found.is_file() || found.len() != length {
-        return Err(Refusal::SourceChanged { file });
-    }
+    let source_failed = |error: io::Error| source_failed(file, &error);
+    let opened = source_file(source, file, length)?;
     let linked = match kind {
         LinkKind::Cloned => links.clone_file(&opened, to),
         // What a move leaves, and files that are nowhere new: neither is a
@@ -843,6 +963,19 @@ mod tests {
             }
         }
 
+        // The files of job 7 where the source has them, its layout without
+        // the empty file.
+        fn over(&self, missing: &[u32]) -> Result<InPlace, NotInPlace> {
+            let mut asked = self.to_place(7, &[], missing);
+            asked.layout = layout(&[
+                ("x/y/b.bin", 700, false),
+                (".pad/324", 324, true),
+                ("now.bin", 1500, false),
+            ]);
+            asked.pairs.truncate(2);
+            in_place(&asked.layout, &asked.pairs, &asked.missing, &asked.source)
+        }
+
         // The folder job 7 made, as a process that died before storing its
         // torrent leaves it.
         fn cut_short(&self) -> PathBuf {
@@ -863,6 +996,104 @@ mod tests {
             assert_eq!(std::fs::read(self.held.join("now.bin")).unwrap(), [1; 1500]);
             assert_eq!(std::fs::read(self.held.join("b.bin")).unwrap(), [2; 700]);
         }
+    }
+
+    // Every file is the source's, under the name it has now: kept where it is
+    // not the candidate's own. The folders are the source's to begin with.
+    #[test]
+    fn a_whole_match_is_read_where_its_source_has_it() {
+        let rig = Rig::new();
+        let over = rig.over(&[]).unwrap();
+        assert_eq!(over.dir, rig.held);
+        assert_eq!(over.names, ["b.bin", "now.bin"]);
+        assert_eq!(over.renamed, Renamed::from([(0, "b.bin".to_owned())]));
+        let adopted = over.adopted();
+        assert!(adopted.all_files && adopted.files.is_empty());
+        assert_eq!(adopted.dirs, [""]);
+        assert!(over.still(&rig.source));
+        rig.assert_untouched();
+    }
+
+    // A folder in a name is the source's too.
+    #[test]
+    fn a_file_in_a_folder_keeps_its_folder() {
+        let rig = Rig::new();
+        std::fs::create_dir_all(rig.held.join("in/it")).unwrap();
+        std::fs::write(rig.held.join("in/it/c.bin"), [3; 90]).unwrap();
+        let held = layout(&[("in/it/c.bin", 90, false)]);
+        let source = Files::new(&held, &Renamed::new(), rig.held.clone()).unwrap();
+        let pair = Pair {
+            candidate: 0,
+            searchee: 0,
+            tie: None,
+        };
+        let asked = layout(&[("d.bin", 90, false)]);
+        let over = in_place(&asked, &[pair], &[], &source).unwrap();
+        assert_eq!(over.names, ["in/it/c.bin"]);
+        assert_eq!(over.adopted().dirs, ["", "in", "in/it"]);
+        // Another set of files is not the one looked at.
+        assert!(!over.still(&rig.source));
+    }
+
+    #[test]
+    fn a_match_that_is_not_whole_is_not_read_in_place() {
+        let rig = Rig::new();
+        assert_eq!(rig.over(&[4]).unwrap_err(), NotInPlace::Partial);
+        // Nor is one with a file no pair names.
+        let asked = rig.to_place(7, &[], &[]);
+        let pairs = &asked.pairs[..2];
+        let refused = in_place(&asked.layout, pairs, &[], &asked.source).unwrap_err();
+        assert_eq!(refused, NotInPlace::Partial);
+        // An empty file its source never made is not there to read.
+        let refused = in_place(&asked.layout, &asked.pairs, &[], &asked.source).unwrap_err();
+        assert_eq!(
+            refused,
+            NotInPlace::Source(Refusal::SourceMissing { file: 3 })
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_the_one_matched_is_not_read_in_place() {
+        let rig = Rig::new();
+        std::fs::write(rig.held.join("b.bin"), [2; 699]).unwrap();
+        assert!(matches!(
+            rig.over(&[]).unwrap_err(),
+            NotInPlace::Source(Refusal::SourceChanged { file: 0 })
+        ));
+        std::fs::remove_file(rig.held.join("b.bin")).unwrap();
+        assert_eq!(
+            rig.over(&[]).unwrap_err(),
+            NotInPlace::Source(Refusal::SourceMissing { file: 0 })
+        );
+        // A folder where the file was is none either.
+        std::fs::create_dir(rig.held.join("b.bin")).unwrap();
+        assert!(matches!(rig.over(&[]).unwrap_err(), NotInPlace::Source(_)));
+    }
+
+    // The name on disk would not read back as the name a torrent was given.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_cannot_be_kept_is_not_read_in_place() {
+        let rig = Rig::new();
+        let name = "c\u{1}.bin";
+        std::fs::write(rig.held.join(name), [3; 90]).unwrap();
+        let held = layout(&[(name, 90, false)]);
+        let source = Files::new(&held, &Renamed::new(), rig.held.clone()).unwrap();
+        let pair = || Pair {
+            candidate: 0,
+            searchee: 0,
+            tie: None,
+        };
+        let asked = layout(&[("c.bin", 90, false)]);
+        let refused = in_place(&asked, &[pair()], &[], &source).unwrap_err();
+        assert_eq!(refused, NotInPlace::Name { file: 0 });
+        // The candidate's own name, it is not one to keep.
+        assert!(
+            in_place(&held, &[pair()], &[], &source)
+                .unwrap()
+                .renamed
+                .is_empty()
+        );
     }
 
     fn assert_placed(dir: &Path) {

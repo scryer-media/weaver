@@ -15,9 +15,10 @@ use weaver_server_cross_seed::lookup::find;
 use weaver_server_cross_seed::matcher::{self, Decision, MOST_LEFT_TO_START, Mode, Pairing};
 use weaver_server_cross_seed::prover::{self, SearcheeState};
 use weaver_server_cross_seed::torrent::Torrent;
+use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::completion_parent;
 use weaver_server_torrent_store::torrents::cross_place::{
-    self, Links, OnMount, Placement, ToPlace, tracker_dir,
+    self, InPlace, Links, NotInPlace, OnMount, Placement, ToPlace, tracker_dir,
 };
 use weaver_server_torrent_store::torrents::cross_seed::{
     CrossSeedQueries, SourceRefusal, StoredTorrents, ToProve,
@@ -33,15 +34,15 @@ use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::trackers::Merged;
 use super::views::TorrentView;
-use super::{ActionError, TorrentService};
+use super::{ActionError, TorrentService, TorrentSettings, give_back};
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::class::{CrossSeedAsker, CrossSeedWait};
 use crate::persistence::Database;
-use crate::settings::model::CrossSeedMatch;
+use crate::settings::model::{CrossSeedMatch, CrossSeedPlacement};
 use crate::torrents::admission;
 use crate::torrents::model::{
-    Adopted, CrossSeed, CrossSeedOrigin, KeptIntent, LinkKind, LinkedFiles, TorrentIntent,
+    Adopted, CrossSeed, CrossSeedOrigin, KeptIntent, LinkKind, LinkedFiles, Renamed, TorrentIntent,
     TrackerEntry,
 };
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
@@ -402,6 +403,43 @@ struct Proven {
     files: Arc<Files>,
     proof: Proof,
     start: CrossSeedStart,
+}
+
+// A cross-seed on its way to being a torrent.
+struct Adding<'a> {
+    job_id: JobId,
+    metainfo: &'a Bytes,
+    parsed: &'a Parsed,
+    proven: &'a Proven,
+    asker: &'a CrossSeedAsker,
+    category: Option<&'a CategoryConfig>,
+}
+
+impl Adding<'_> {
+    // What is written with its row, its files under the names `renamed`
+    // gives.
+    fn begins(&self, renamed: Renamed) -> Begins {
+        Begins {
+            snatch: self.asker.item.map(|key| SnatchMade {
+                key,
+                decision: self.proven.start.decision(),
+            }),
+            renamed,
+            ..Begins::default()
+        }
+    }
+}
+
+// Whether the files of `source` are where `there` found them, and nothing is
+// about to take them elsewhere.
+fn stays(source: &Live, proven: &Proven, there: &InPlace) -> bool {
+    source.moving.is_none()
+        && source.record.move_to.is_none()
+        && !source.removing
+        && source.store.as_ref().is_some_and(|store| {
+            let files = store.shared_files();
+            Arc::ptr_eq(&files, &proven.files) && there.still(&files)
+        })
 }
 
 // What of a torrent's a proof goes by, as it stands.
@@ -858,6 +896,26 @@ impl TorrentService {
                 .iter()
                 .find(|category| category.id == id)
         });
+        let job_id = self.reserve().await?;
+        let adding = Adding {
+            job_id,
+            metainfo: &metainfo,
+            parsed,
+            proven: &proven,
+            asker: &asker,
+            category,
+        };
+        match settings.torrent.cross_seed_placement {
+            CrossSeedPlacement::Link => {}
+            CrossSeedPlacement::InPlace => match self.add_in_place(&settings, &adding).await? {
+                Ok(torrent) => {
+                    return Ok(self.cross_seeded(torrent, &adding, LinkKind::InPlace).await);
+                }
+                Err(reason) => {
+                    tracing::info!(job_id = job_id.0, source = proven.source.0, %reason, "a cross-seed is linked, not seeded from its source's files where they are");
+                }
+            },
+        }
         let parent = completion_parent(
             &settings.complete_dir,
             &settings.categories,
@@ -867,7 +925,6 @@ impl TorrentService {
             tracing::warn!(%error, "a cross-seed has no folder to go in");
             CrossSeedRefusal::Failed(CrossSeedFailure::Folder)
         })?;
-        let job_id = self.reserve().await?;
         let to_place = ToPlace {
             job_id,
             parent,
@@ -889,6 +946,58 @@ impl TorrentService {
                 more: false,
             })?;
         let link = placement.link;
+        let record = TorrentRecord {
+            storage_dir: Some(placement.dir.to_string_lossy().into_owned()),
+            ..self.cross_seed_record(&adding, link)
+        };
+        let held = held_at(
+            &record,
+            held_tops(parsed.manifest.paths.iter().map(String::as_str)),
+        )
+        .await;
+        let placement =
+            finished(placement)
+                .await?
+                .map_err(|refusal| CrossSeedRefusal::NotPlaced {
+                    source_job: proven.source,
+                    refusal,
+                    more: false,
+                })?;
+        let inserted = self
+            .insert(
+                record,
+                &parsed.trackers,
+                &Adopted::default(),
+                Some(held),
+                adding.begins(Renamed::new()),
+            )
+            .await;
+        let torrent = match inserted {
+            Ok(torrent) => torrent,
+            Err(NotInserted::Refused(error)) => {
+                undo(placement).await;
+                return Err(error.into());
+            }
+            // Its row may be there, and then its files are its own.
+            Err(NotInserted::Unsure(error)) => {
+                tracing::warn!(job_id = job_id.0, dir = %placement.dir.display(), %error, "whether a cross-seed was added is not known, so its files stay");
+                return Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
+            }
+        };
+        Ok(self.cross_seeded(torrent, &adding, link).await)
+    }
+
+    // The row of a cross-seed whose files are its source's by `link`, but
+    // for where they are.
+    fn cross_seed_record(&self, adding: &Adding<'_>, link: LinkKind) -> TorrentRecord {
+        let Adding {
+            job_id,
+            metainfo,
+            parsed,
+            proven,
+            asker,
+            category,
+        } = *adding;
         let request = AddRequest {
             // The record is handed the metainfo itself.
             source: AddSource::Metainfo(Vec::new()),
@@ -918,10 +1027,9 @@ impl TorrentService {
             parsed.hashes,
             parsed.manifest.name.clone(),
             TorrentSource::Metainfo,
-            Some(metainfo),
+            Some(metainfo.clone()),
         );
-        let record = TorrentRecord {
-            storage_dir: Some(placement.dir.to_string_lossy().into_owned()),
+        TorrentRecord {
             seed_mode: whole,
             // One that lacks files is checked first, every piece: it says
             // nothing to its trackers, and fetches nothing, until then.
@@ -939,49 +1047,23 @@ impl TorrentService {
                 linked_files,
             }),
             ..made
-        };
-        let held = held_at(
-            &record,
-            held_tops(parsed.manifest.paths.iter().map(String::as_str)),
-        )
-        .await;
-        let placement =
-            finished(placement)
-                .await?
-                .map_err(|refusal| CrossSeedRefusal::NotPlaced {
-                    source_job: proven.source,
-                    refusal,
-                    more: false,
-                })?;
-        let begins = Begins {
-            snatch: asker.item.map(|key| SnatchMade {
-                key,
-                decision: proven.start.decision(),
-            }),
-            ..Begins::default()
-        };
-        let inserted = self
-            .insert(
-                record,
-                &parsed.trackers,
-                &Adopted::default(),
-                Some(held),
-                begins,
-            )
-            .await;
-        let torrent = match inserted {
-            Ok(torrent) => torrent,
-            Err(NotInserted::Refused(error)) => {
-                undo(placement).await;
-                return Err(error.into());
-            }
-            // Its row may be there, and then its files are its own.
-            Err(NotInserted::Unsure(error)) => {
-                tracing::warn!(job_id = job_id.0, dir = %placement.dir.display(), %error, "whether a cross-seed was added is not known, so its files stay");
-                return Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
-            }
-        };
-        self.begin_added(torrent, parsed, &[], &request.tags).await;
+        }
+    }
+
+    // The cross-seed stored as `torrent`, begun.
+    async fn cross_seeded(
+        &self,
+        torrent: Live,
+        adding: &Adding<'_>,
+        link: LinkKind,
+    ) -> CrossSeeded {
+        let Adding {
+            job_id,
+            parsed,
+            proven,
+            ..
+        } = *adding;
+        self.begin_added(torrent, parsed, &[], &[]).await;
         tracing::info!(
             job_id = job_id.0,
             source = proven.source.0,
@@ -990,13 +1072,118 @@ impl TorrentService {
             start = ?proven.start,
             "a cross-seed was added"
         );
-        Ok(CrossSeeded {
+        CrossSeeded {
             job_id,
             source: proven.source,
             proof: proven.proof,
             link,
             start: proven.start,
+        }
+    }
+
+    // The cross-seed added over its source's own files, with nothing placed:
+    // each of its files is the source's, under the name that has. Its folder
+    // is the source's; where the source's files sit in a folder others share,
+    // its files are there and its job has a folder of its own, as any torrent
+    // added there has. Or why it is not to be seeded so, with nothing of it
+    // left.
+    async fn add_in_place(
+        &self,
+        settings: &TorrentSettings,
+        adding: &Adding<'_>,
+    ) -> Result<Result<Live, NotInPlace>, CrossSeedRefusal> {
+        let Adding {
+            job_id,
+            parsed,
+            proven,
+            category,
+            ..
+        } = *adding;
+        if proven.start != CrossSeedStart::Seeds {
+            return Ok(Err(NotInPlace::Partial));
+        }
+        let (layout, files) = (Arc::clone(&parsed.layout), Arc::clone(&proven.files));
+        let (pairs, missing) = (
+            proven.pairing.pairs().to_vec(),
+            proven.pairing.missing().to_vec(),
+        );
+        let looked = tokio::task::spawn_blocking(move || {
+            cross_place::in_place(&layout, &pairs, &missing, &files)
         })
+        .await
+        .map_err(CrossSeedFailure::stopped)?;
+        let there = match looked {
+            Ok(there) => there,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        // Whether the source's files are in a folder that is not its own.
+        let shared = {
+            let live = self.inner.live.lock().await;
+            match live.get(&proven.source) {
+                Some(source) if stays(source, proven, &there) => source.record.files_dir.is_some(),
+                Some(_) | None => return Ok(Err(NotInPlace::SourceChanging)),
+            }
+        };
+        let dir = there.dir.to_string_lossy().into_owned();
+        let own = if shared {
+            match self
+                .claim_dir(settings, category, &parsed.manifest, job_id)
+                .await
+            {
+                Ok(own) => Some(own),
+                Err(error) => {
+                    tracing::warn!(job_id = job_id.0, %error, "a cross-seed has no folder for its job");
+                    return Ok(Err(NotInPlace::Folder));
+                }
+            }
+        } else {
+            None
+        };
+        let record = TorrentRecord {
+            files_dir: own.is_some().then(|| dir.clone()),
+            storage_dir: Some(own.clone().unwrap_or(dir)),
+            ..self.cross_seed_record(adding, LinkKind::InPlace)
+        };
+        let held = held_at(&record, held_tops(there.names.iter().map(String::as_str))).await;
+        let adopted = there.adopted();
+        let inserted = {
+            // No move, rename or removal of the source begins before the row
+            // is there for it to find: each is marked under this lock first.
+            let live = self.inner.live.lock().await;
+            let source = live.get(&proven.source);
+            if source.is_some_and(|source| {
+                stays(source, proven, &there) && source.record.files_dir.is_some() == shared
+            }) {
+                let begins = adding.begins(there.renamed);
+                let trackers = &parsed.trackers;
+                Some(
+                    self.insert(record, trackers, &adopted, Some(held), begins)
+                        .await,
+                )
+            } else {
+                None
+            }
+        };
+        match inserted {
+            Some(Ok(torrent)) => Ok(Ok(torrent)),
+            // Its row may be there, and then its folder is its own.
+            Some(Err(NotInserted::Unsure(error))) => {
+                tracing::warn!(job_id = job_id.0, %error, "whether a cross-seed was added is not known");
+                Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure))
+            }
+            Some(Err(NotInserted::Refused(error))) => {
+                if let Some(own) = &own {
+                    give_back(own, job_id).await;
+                }
+                Err(error.into())
+            }
+            None => {
+                if let Some(own) = &own {
+                    give_back(own, job_id).await;
+                }
+                Ok(Err(NotInPlace::SourceChanging))
+            }
+        }
     }
 
     // The most bytes a cross-seed that lacks files starts by itself with.
