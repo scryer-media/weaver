@@ -13,10 +13,7 @@ use weaver_torrent::{SourceReads, TorrentFormat, TorrentMeta, torrent_from_bytes
 use super::file_index::{
     BACKFILL_KEY, DEFAULT_FILE_PAGE, IndexedFile, MAX_FILE_PAGE, TorrentFileIndexQueries,
 };
-use super::persistence::{
-    TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
-    TorrentsPersistenceMarkTorrentRetiringInternalQueries,
-};
+use super::persistence::TorrentsPersistenceInsertTorrentQueries;
 use super::test_fixture::torrent;
 use crate::persistence::Database;
 use crate::persistence::database_target::DatabaseTarget;
