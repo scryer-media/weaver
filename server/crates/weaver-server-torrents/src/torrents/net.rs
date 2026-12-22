@@ -360,11 +360,11 @@ fn halves(
 
 impl LegSockets {
     // The leg's datagram socket for `addr`; one the leg binds at its source
-    // address is set for uTP with `utp`'s receive buffer when it holds one.
+    // address holds the receive buffer `made` names.
     fn bind_datagrams<'a>(
         &'a self,
         addr: SocketAddr,
-        utp: Option<usize>,
+        made: Datagrams,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
         if let Some(ip) = self.source {
             // The leg's route binds it at the leg's source address, as it
@@ -378,11 +378,18 @@ impl LegSockets {
                         "the leg binds no socket of its own",
                     ))
                 })?;
-                match utp {
-                    Some(receive_buffer) => {
+                match made {
+                    Datagrams::Utp(receive_buffer) => {
                         weaver_torrent::network::utp_datagrams(socket, requested, receive_buffer)
                     }
-                    None => weaver_torrent::network::leg_datagrams(socket),
+                    Datagrams::Buffered(receive_buffer) => {
+                        weaver_torrent::network::buffered_leg_datagrams(
+                            socket,
+                            requested,
+                            receive_buffer,
+                        )
+                    }
+                    Datagrams::Plain => weaver_torrent::network::leg_datagrams(socket),
                 }
             });
         }
@@ -400,7 +407,10 @@ impl LegSockets {
         // tunnel's provider forwards sits on that port, as the forwarded
         // listener does: the fixed one from the start, else each one the
         // gateway forwards.
-        let inbound = utp.and_then(|_| Arc::clone(&self.dialer).inbound());
+        let inbound = match made {
+            Datagrams::Utp(_) => Arc::clone(&self.dialer).inbound(),
+            Datagrams::Plain | Datagrams::Buffered(_) => None,
+        };
         let forwarding = inbound
             .as_ref()
             .map(|inbound| inbound.forwarding())
@@ -439,7 +449,7 @@ impl LegSockets {
                     })
                 }
             };
-            let mut carried = Carried::new(socket, addr, utp.is_some());
+            let mut carried = Carried::new(socket, addr, matches!(made, Datagrams::Utp(_)));
             carried.stage = self.stage.clone();
             let carried = carried.rebinding(rebind);
             Ok(Arc::new(match (hold, inbound) {
@@ -451,6 +461,15 @@ impl LegSockets {
             }) as Arc<dyn DatagramSocket>)
         })
     }
+}
+
+/// What a leg's datagram socket is bound for. A receive buffer is in bytes,
+/// and only a kernel socket is given one.
+#[derive(Clone, Copy)]
+enum Datagrams {
+    Plain,
+    Buffered(usize),
+    Utp(usize),
 }
 
 impl SocketFactory for LegSockets {
@@ -519,7 +538,15 @@ impl SocketFactory for LegSockets {
         &'a self,
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        self.bind_datagrams(addr, None)
+        self.bind_datagrams(addr, Datagrams::Plain)
+    }
+
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        self.bind_datagrams(addr, Datagrams::Buffered(receive_buffer))
     }
 
     fn bind_utp<'a>(
@@ -527,7 +554,7 @@ impl SocketFactory for LegSockets {
         addr: SocketAddr,
         receive_buffer: usize,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        self.bind_datagrams(addr, Some(receive_buffer))
+        self.bind_datagrams(addr, Datagrams::Utp(receive_buffer))
     }
 
     // Where the leg's route sends traffic toward `to` from, as its requests

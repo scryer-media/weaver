@@ -71,6 +71,8 @@ struct Wire {
     observation: Option<mpsc::Sender<(SocketAddr, u8)>>,
     block_first_check: std::sync::atomic::AtomicBool,
     fail_next_bind: std::sync::atomic::AtomicBool,
+    // The receive buffer asked for at each address bound with one.
+    buffered: Mutex<HashMap<SocketAddr, usize>>,
     gate_bind: std::sync::atomic::AtomicBool,
     hold_when_open: std::sync::OnceLock<std::sync::Weak<Session>>,
     alerts: Mutex<HashSet<SocketAddr>>,
@@ -175,6 +177,19 @@ impl SocketFactory for Route {
                 wire: self.wire.clone(),
                 rx: tokio::sync::Mutex::new(rx),
             }) as Arc<dyn DatagramSocket>)
+        })
+    }
+
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(async move {
+            let socket = self.bind_udp(addr).await?;
+            let bound = socket.bind_addr();
+            self.wire.buffered.lock().insert(bound, receive_buffer);
+            Ok(socket)
         })
     }
 
@@ -549,6 +564,7 @@ impl Wire {
             observation: None,
             block_first_check: Default::default(),
             fail_next_bind: Default::default(),
+            buffered: Default::default(),
             gate_bind: Default::default(),
             hold_when_open: Default::default(),
             alerts: Default::default(),
@@ -1284,6 +1300,45 @@ async fn a_transient_bind_failure_has_one_retry_for_the_route() {
     session.stop().await;
 }
 
+// With no uTP socket to share, WebRTC runs on the DHT's: only then does the
+// DHT's socket hold the peers' receive windows.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dht_socket_webrtc_shares_is_bound_with_its_receive_buffer() {
+    let local = IpAddr::from([11, 0, 0, 1]);
+    for webrtc in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let wire = Wire::new(None);
+        let session = Session::new_with_opts(
+            dir.path().into(),
+            SessionOptions {
+                webrtc,
+                stun_server: String::new(),
+                socket_factory: Arc::new(Route {
+                    local,
+                    public: local,
+                    mapping: None,
+                    wire: wire.clone(),
+                }),
+                dht: Some(crate::DhtSessionConfig {
+                    bootstrap_addrs: Some(Vec::new()),
+                    port: Some(6900),
+                    persistence: None,
+                }),
+                ipv4_only: true,
+                ..isolated_session_opts(false)
+            },
+        )
+        .await
+        .unwrap();
+        let dht = SocketAddr::new(local, 6900);
+        assert!(wire.ports.lock().contains_key(&dht));
+        let limit = crate::connection_slots::DEFAULT_CONNECTIONS_LIMIT;
+        let asked = webrtc.then_some((dht, limit << 20));
+        assert_eq!(*wire.buffered.lock(), asked.into_iter().collect());
+        session.stop().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
@@ -1330,6 +1385,13 @@ async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
     let after: HashSet<_> = wire.ports.lock().keys().copied().collect();
     let added: HashSet<_> = after.difference(&before).copied().collect();
     assert_eq!(added.len(), 2);
+    // Each asked for room for a full receive window from every connection.
+    let window = 1 << 20;
+    let limit = crate::connection_slots::DEFAULT_CONNECTIONS_LIMIT;
+    assert_eq!(
+        *wire.buffered.lock(),
+        added.iter().map(|addr| (*addr, limit * window)).collect()
+    );
     assert!(added.contains(&reached));
     assert_eq!(reached.ip(), IpAddr::from([11, 0, 0, 2]));
     assert!(

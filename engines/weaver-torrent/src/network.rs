@@ -164,6 +164,19 @@ pub trait SocketFactory: Send + Sync + 'static {
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>>;
 
+    /// Bind a datagram socket on `addr` as [`Self::bind_udp`] does, with a
+    /// receive buffer of `receive_buffer` bytes where the factory sets one:
+    /// the socket WebRTC reads. A factory that sets none, as a tunnel's or a
+    /// proxy's, binds it as any other.
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        let _ = receive_buffer;
+        self.bind_udp(addr)
+    }
+
     /// Bind the datagram socket uTP runs over on `addr`, with a receive
     /// buffer of `receive_buffer` bytes where the factory sets one. A factory
     /// that sets none binds it as any other.
@@ -672,6 +685,15 @@ pub struct KernelSockets {
     egress: SocketEgress,
 }
 
+// What a datagram socket is bound for: the kernel's defaults, or a receive
+// buffer of its own, for uTP or another reader.
+#[derive(Clone, Copy)]
+enum Datagrams {
+    Plain,
+    Buffered(usize),
+    Utp(usize),
+}
+
 impl KernelSockets {
     /// The kernel sockets of a session bound to `bind_device_name`, or to
     /// none.
@@ -712,6 +734,18 @@ impl KernelSockets {
         self.egress.bind_udp_reusing(addr, reuse)
     }
 
+    // As `kernel_udp`, with a receive buffer of `receive_buffer` bytes.
+    fn kernel_buffered_udp(
+        &self,
+        addr: SocketAddr,
+        reuse: bool,
+        receive_buffer: usize,
+    ) -> io::Result<KernelUdp> {
+        let (socket, dual_stack) = self.bound_udp(addr, reuse)?;
+        crate::udp_options::set_receive_buffer(&socket, addr, receive_buffer);
+        KernelUdp::registered(socket, dual_stack)
+    }
+
     // A datagram socket at `addr` as `kernel_udp` binds it, set for uTP
     // with a receive buffer of `receive_buffer` bytes, and left for uTP to
     // register with the runtime its I/O runs on.
@@ -726,16 +760,14 @@ impl KernelSockets {
         KernelUdp::unregistered(socket, dual_stack)
     }
 
-    // The datagram sockets at `addr`, each set for uTP with a receive buffer
-    // of `utp` bytes when it holds one.
-    fn datagrams(
-        &self,
-        addr: SocketAddr,
-        utp: Option<usize>,
-    ) -> io::Result<Arc<dyn DatagramSocket>> {
-        let bind = |at, reuse| match utp {
-            Some(receive_buffer) => self.kernel_utp(at, reuse, receive_buffer),
-            None => self.kernel_udp(at, reuse),
+    // The datagram sockets at `addr`, each bound for `made`.
+    fn datagrams(&self, addr: SocketAddr, made: Datagrams) -> io::Result<Arc<dyn DatagramSocket>> {
+        let bind = |at, reuse| match made {
+            Datagrams::Plain => self.kernel_udp(at, reuse),
+            Datagrams::Buffered(receive_buffer) => {
+                self.kernel_buffered_udp(at, reuse, receive_buffer)
+            }
+            Datagrams::Utp(receive_buffer) => self.kernel_utp(at, reuse, receive_buffer),
         };
         if !self.paired(addr) {
             return Ok(Arc::new(bind(addr, reuses(addr))?));
@@ -856,7 +888,15 @@ impl SocketFactory for KernelSockets {
         &'a self,
         addr: SocketAddr,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        Box::pin(async move { self.datagrams(addr, None) })
+        Box::pin(async move { self.datagrams(addr, Datagrams::Plain) })
+    }
+
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(async move { self.datagrams(addr, Datagrams::Buffered(receive_buffer)) })
     }
 
     fn bind_utp<'a>(
@@ -864,7 +904,7 @@ impl SocketFactory for KernelSockets {
         addr: SocketAddr,
         receive_buffer: usize,
     ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
-        Box::pin(async move { self.datagrams(addr, Some(receive_buffer)) })
+        Box::pin(async move { self.datagrams(addr, Datagrams::Utp(receive_buffer)) })
     }
 
     // The port mapper asks the gateway from a socket of its own, bound as
@@ -1459,6 +1499,18 @@ pub fn leg_datagrams(bound: weaver_tunnel::pipe::LocalUdp) -> io::Result<Arc<dyn
     }))
 }
 
+/// [`leg_datagrams`], bound at `requested`, with a receive buffer of
+/// `receive_buffer` bytes as far as the host allows, as
+/// [`SocketFactory::bind_buffered_udp`] asks.
+pub fn buffered_leg_datagrams(
+    bound: weaver_tunnel::pipe::LocalUdp,
+    requested: SocketAddr,
+    receive_buffer: usize,
+) -> io::Result<Arc<dyn DatagramSocket>> {
+    crate::udp_options::set_receive_buffer(&bound.socket, requested, receive_buffer);
+    leg_datagrams(bound)
+}
+
 // A plain kernel datagram socket behind its legs' gate.
 struct LegUdp {
     socket: tokio::net::UdpSocket,
@@ -1564,6 +1616,16 @@ impl KernelSockets {
     /// A datagram socket at `addr`, bound at once, as the kernel socket it is.
     pub(crate) fn bind_kernel_udp(&self, addr: SocketAddr) -> io::Result<Arc<KernelUdp>> {
         self.kernel_udp(addr, reuses(addr)).map(Arc::new)
+    }
+
+    /// [`Self::bind_kernel_udp`], with a receive buffer of `receive_buffer`.
+    pub(crate) fn bind_kernel_buffered_udp(
+        &self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> io::Result<Arc<KernelUdp>> {
+        self.kernel_buffered_udp(addr, reuses(addr), receive_buffer)
+            .map(Arc::new)
     }
 
     /// [`Self::bind_kernel_udp`], set for uTP with `receive_buffer`.

@@ -29,10 +29,11 @@ pub(crate) trait AsSocket:
 #[cfg(windows)]
 impl<T: std::os::windows::io::AsSocket + std::os::windows::io::AsRawSocket> AsSocket for T {}
 
-/// The receive window each uTP stream is given.
+/// The receive window each uTP stream is given, and the largest one a WebRTC
+/// peer is.
 pub(crate) const STREAM_WINDOW: usize = 1024 * 1024;
 
-/// The receive buffer a uTP socket asks for when the session may hold
+/// The receive buffer a uTP or WebRTC socket asks for when the session may hold
 /// `connections_limit` connections: a full window for each, up to the
 /// largest size the option can carry.
 pub(crate) fn receive_buffer_for(connections_limit: usize) -> usize {
@@ -46,6 +47,16 @@ pub(crate) fn receive_buffer_for(connections_limit: usize) -> usize {
 /// a buffer the host refuses is logged, and the socket is used as it is. Its
 /// fragmenting is left at the host's default, as libtorrent leaves it.
 pub(crate) fn set_for_utp(socket: &impl AsSocket, requested: SocketAddr, receive_buffer: usize) {
+    set_receive_buffer(socket, requested, receive_buffer);
+}
+
+/// Raise the receive buffer of `socket`, asked for at `requested`, to
+/// `receive_buffer` bytes as far as the host allows, and log what it holds.
+pub(crate) fn set_receive_buffer(
+    socket: &impl AsSocket,
+    requested: SocketAddr,
+    receive_buffer: usize,
+) {
     let socket = socket2::SockRef::from(socket);
     let before = socket.recv_buffer_size().ok();
     match raise_receive_buffer(&socket, receive_buffer) {
@@ -597,6 +608,39 @@ mod tests {
                     super::raise_receive_buffer(&(&larger).into(), 2 * ask).unwrap();
                 assert_eq!(larger_granted, granted, "{family:?}");
             }
+        }
+    }
+
+    // The socket WebRTC reads holds what the host grants one uTP reads, and
+    // is ready to read as soon as it is bound.
+    #[tokio::test]
+    async fn a_buffered_socket_holds_what_the_host_grants() {
+        use crate::network::SocketFactory;
+
+        let ask = super::receive_buffer_for(crate::connection_slots::DEFAULT_CONNECTIONS_LIMIT);
+        for (addr, family) in [
+            (SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), Family::V4),
+            (SocketAddr::from((Ipv6Addr::LOCALHOST, 0)), Family::V6),
+        ] {
+            let socket = crate::test_support::sockets()
+                .bind_kernel_buffered_udp(addr, ask)
+                .unwrap();
+            let granted = socket2::SockRef::from(socket.socket())
+                .recv_buffer_size()
+                .unwrap();
+            let other = fresh(family);
+            assert_eq!(
+                granted,
+                super::raise_receive_buffer(&(&other).into(), ask).unwrap(),
+                "{family:?}"
+            );
+            let bound = crate::test_support::sockets()
+                .bind_buffered_udp(addr, ask)
+                .await
+                .unwrap();
+            let peer = crate::test_support::udp(addr).await;
+            peer.send_to(b"in", bound.bind_addr()).await.unwrap();
+            assert_eq!(bound.recv_from(&mut [0; 8]).await.unwrap().0, 2);
         }
     }
 
