@@ -1188,7 +1188,9 @@ pub fn mark_legacy_output_dir(dir: &Path) -> std::io::Result<()> {
 // Removes `dir` once it holds nothing but, at most, the marker naming
 // `job_id`: the folder a torrent's job made for its files, which goes once
 // they have, as an empty one did before it was marked. One holding anything
-// else, or another job's marker, stays. Whether it went.
+// else, or another job's marker, stays. Whether it went. The shared folders
+// Weaver made above it go too, each once it holds nothing else
+// (`make_under_shared_dirs`).
 pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<bool> {
     let mut marker = false;
     for entry in std::fs::read_dir(dir)? {
@@ -1203,7 +1205,121 @@ pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<b
         }
         std::fs::remove_file(dir.join(OUTPUT_DIR_MARKER))?;
     }
-    std::fs::remove_dir(dir).map(|()| true)
+    std::fs::remove_dir(dir)?;
+    remove_emptied_shared_dirs(dir);
+    Ok(true)
+}
+
+const SHARED_MARKER_V1_PREFIX: &str = "weaver-shared-v1:";
+
+// Held while a folder is made under shared ones, and while an emptied shared
+// folder is taken away, so none goes between its making and its first use.
+static SHARED_DIRS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn shared_dirs() -> std::sync::MutexGuard<'static, ()> {
+    SHARED_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn shared_marker_value(dir: &Path) -> std::io::Result<Vec<u8>> {
+    let canonical = std::fs::canonicalize(dir)?;
+    Ok(format!(
+        "{SHARED_MARKER_V1_PREFIX}{}\n",
+        output_path_digest(&canonical)
+    )
+    .into_bytes())
+}
+
+// Whether `dir` is a real folder that Weaver made to hold several jobs'
+// folders, by the marker made for that very folder. No job owns one: its
+// marker names none, so nothing that removes a job's folder takes it.
+pub fn is_shared_output_dir(dir: &Path) -> bool {
+    let marker = dir.join(OUTPUT_DIR_MARKER);
+    std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_dir())
+        && std::fs::symlink_metadata(&marker).is_ok_and(|found| found.is_file())
+        && std::fs::read(&marker)
+            .is_ok_and(|stored| shared_marker_value(dir).is_ok_and(|value| value == stored))
+}
+
+// The folder `name` made for `job_id` and marked its own, under `shared`,
+// each a folder in the one before it and the first in `root`. A shared
+// folder not there is made and marked Weaver's; one there already is used as
+// it is. `name` there already is `AlreadyExists`, and stays. A failure
+// takes away what this made.
+pub fn make_under_shared_dirs(
+    root: &Path,
+    shared: &[&str],
+    name: &str,
+    job_id: JobId,
+) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(root)?;
+    let _held = shared_dirs();
+    let mut dir = root.to_path_buf();
+    let made = (|| {
+        for part in shared {
+            let next = dir.join(part);
+            match std::fs::create_dir(&next) {
+                Ok(()) => {
+                    let marked = shared_marker_value(&next)
+                        .and_then(|value| std::fs::write(next.join(OUTPUT_DIR_MARKER), value));
+                    if let Err(error) = marked {
+                        let _ = std::fs::remove_file(next.join(OUTPUT_DIR_MARKER));
+                        let _ = std::fs::remove_dir(&next);
+                        return Err(error);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Something other than a folder there is in the way,
+                    // which is not `name` being taken.
+                    if !std::fs::metadata(&next)?.is_dir() {
+                        return Err(std::io::ErrorKind::NotADirectory.into());
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            dir = next;
+        }
+        let own = dir.join(name);
+        std::fs::create_dir(&own)?;
+        if let Err(error) = mark_weaver_owned_output_dir(&own, job_id) {
+            let _ = std::fs::remove_file(own.join(OUTPUT_DIR_MARKER));
+            let _ = std::fs::remove_dir(&own);
+            return Err(error);
+        }
+        Ok(own)
+    })();
+    if made.is_err() {
+        remove_emptied_shared(&dir);
+    }
+    made
+}
+
+fn remove_emptied_shared_dirs(gone: &Path) {
+    if let Some(above) = gone.parent() {
+        let _held = shared_dirs();
+        remove_emptied_shared(above);
+    }
+}
+
+// `dir` and each folder above it, while it is a shared folder Weaver made
+// that holds nothing but its marker. Under `SHARED_DIRS`.
+fn remove_emptied_shared(dir: &Path) {
+    for dir in dir.ancestors() {
+        let alone = is_shared_output_dir(dir)
+            && std::fs::read_dir(dir).is_ok_and(|mut entries| {
+                entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == OUTPUT_DIR_MARKER))
+            });
+        if !alone {
+            return;
+        }
+        let gone = std::fs::remove_file(dir.join(OUTPUT_DIR_MARKER))
+            .and_then(|()| std::fs::remove_dir(dir));
+        if let Err(error) = gone {
+            tracing::debug!(dir = %dir.display(), error = %error, "an emptied shared folder stays");
+            return;
+        }
+    }
 }
 
 // Removes an output directory its marker proved Weaver's, the marker last:
