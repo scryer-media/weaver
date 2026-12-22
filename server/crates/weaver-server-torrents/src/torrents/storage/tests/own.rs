@@ -211,3 +211,109 @@ fn a_file_with_another_name_is_copied_before_its_side_pieces_go_into_it() {
     assert_eq!(now[..512], torrent[1536..2048]);
     assert_eq!(now[512..], theirs[512..]);
 }
+
+// A file with nothing on disk is not known to be the torrent's own: turned
+// on, then renamed, it is looked at where it is written, where one with
+// another name is by then.
+#[test]
+fn a_file_turned_on_and_renamed_is_looked_at_before_it_is_written() {
+    let work = tempfile::tempdir().unwrap();
+    let others = tempfile::tempdir().unwrap();
+    let shim = wanted_then_ignored(work.path(), tempfile::tempdir().unwrap(), None);
+    let torrent = noise(3584, 3);
+    let other = others.path().join("other");
+    let theirs = noise(2048, 9);
+    std::fs::write(&other, &theirs).unwrap();
+    shim.store.relevel(&[false, false]).unwrap();
+    renamed(&shim, 1, "c.bin");
+    let c = shim.dir.path().join("c.bin");
+    std::fs::hard_link(&other, &c).unwrap();
+    stored(&shim, 2, piece(&torrent, 2)).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), theirs);
+    assert_eq!(shim.read(2), piece(&torrent, 2));
+    // Its own by then, and one with another name after a rename again.
+    let later = others.path().join("later");
+    let before = std::fs::read(&c).unwrap();
+    std::fs::hard_link(&c, &later).unwrap();
+    renamed(&shim, 1, "d.bin");
+    stored(&shim, 3, piece(&torrent, 3)).unwrap();
+    assert_eq!(std::fs::read(&later).unwrap(), before);
+    assert_eq!(shim.read(3), piece(&torrent, 3));
+}
+
+fn renamed(shim: &Shim, file: usize, to: &str) {
+    shim.store
+        .rename(
+            &[(file, to.to_owned())],
+            &[],
+            |_, _| Ok(Default::default()),
+            &Default::default(),
+            |_| Ok(()),
+        )
+        .unwrap();
+}
+
+// Found its own once, and moved while the change of levels waits for the
+// torrent's reads: it is looked at again where the bytes go.
+#[test]
+fn a_file_moved_while_its_side_pieces_wait_is_looked_at_again() {
+    let work = tempfile::tempdir().unwrap();
+    let others = tempfile::tempdir().unwrap();
+    let shim = wanted_then_ignored(work.path(), tempfile::tempdir().unwrap(), None);
+    let torrent = noise(3584, 3);
+    shim.complete(1, &torrent);
+    shim.store.writes().settle();
+    std::fs::create_dir_all(shim.dir.path().join("sub")).unwrap();
+    let b = shim.dir.path().join("sub/b.bin");
+    let first = others.path().join("first");
+    let theirs = noise(2048, 9);
+    std::fs::write(&first, &theirs).unwrap();
+    std::fs::hard_link(&first, &b).unwrap();
+    let linked = inode(&b);
+
+    let held = shim.store.hold_reads();
+    let store = Arc::clone(&shim.store);
+    let change = std::thread::spawn(move || store.relevel(&[false, false]));
+    // It was copied: what is left waits for the reads.
+    while inode(&b) == linked {
+        std::thread::yield_now();
+    }
+    // A move waits for the look that copied it.
+    shim.store
+        .relocate(|dir| Ok::<_, ()>((dir.to_path_buf(), ())), |_| false)
+        .unwrap();
+    let later = others.path().join("later");
+    std::fs::hard_link(&b, &later).unwrap();
+    drop(held);
+    change.join().unwrap().unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), theirs);
+    assert_eq!(std::fs::read(&later).unwrap(), theirs);
+    assert_eq!(std::fs::read(&b).unwrap()[..512], torrent[1536..2048]);
+}
+
+// A torrent that went away copies nothing, whatever asks.
+#[test]
+fn nothing_is_copied_for_a_torrent_gone() {
+    let (shim, torrent) = three_files();
+    for at in 0..5 {
+        shim.complete(at, &torrent);
+    }
+    shim.store.writes().settle();
+    let others = tempfile::tempdir().unwrap();
+    let b = shim.dir.path().join("b.bin");
+    std::fs::hard_link(&b, others.path().join("b.bin")).unwrap();
+    File::options()
+        .write(true)
+        .open(&b)
+        .unwrap()
+        .set_len(100)
+        .unwrap();
+    shim.store
+        .relocate(|dir| Ok::<_, ()>((dir.to_path_buf(), ())), |_| false)
+        .unwrap();
+    let was = inode(&b);
+    drop(shim.store.writes().retire());
+    assert!(shim.store.grow(1, 2500).is_err());
+    assert_eq!(inode(&b), was);
+    assert_eq!(names_in(shim.dir.path()), ["a.bin", "b.bin", "c.bin"]);
+}

@@ -674,9 +674,8 @@ impl Writes {
 
     // Before the first write to `file`, which is at `place`: a file with
     // another name on the disk gets bytes of its own there, by a copy that
-    // takes its place, so the other name keeps what it had. True when it
-    // was copied; one with no other name, or not there yet, is left as it
-    // is for one look. `go_on` is asked as it is copied: its error, or any
+    // takes its place, so the other name keeps what it had. One with no
+    // other name, or not there yet, is left as it is for one look. `go_on` is asked as it is copied: its error, or any
     // other, leaves the file as it was. `let_go` closes what else is held
     // open of it, right before the copy takes its place. For a thread that
     // may wait on a disk.
@@ -686,7 +685,7 @@ impl Writes {
         place: &Place,
         mut go_on: impl FnMut() -> io::Result<()>,
         let_go: impl FnOnce(),
-    ) -> io::Result<bool> {
+    ) -> io::Result<Names> {
         let copies = lock(&self.current.copies);
         // Asked while no other copy is made: `forget` waits for the one that
         // is, and none begins after it.
@@ -695,14 +694,17 @@ impl Writes {
         let found = match beneath::open(&place.within, name, Access::Read) {
             Ok(found) => found,
             Err(BeneathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(false);
+                return Ok(Names::NotThere);
             }
             // The write's own open refuses it, and says why.
-            Err(BeneathError::Outside { .. }) => return Ok(false),
+            Err(BeneathError::Outside { .. }) => return Ok(Names::NotThere),
             Err(BeneathError::Io(error)) => return Err(error),
         };
-        if !found.metadata()?.is_file() || link_count(&found)? < 2 {
-            return Ok(false);
+        if !found.metadata()?.is_file() {
+            return Ok(Names::NotThere);
+        }
+        if link_count(&found)? < 2 {
+            return Ok(Names::One);
         }
         drop(found);
         // What was queued for it before is written first, and its writer
@@ -710,7 +712,7 @@ impl Writes {
         self.close(file);
         let real = beneath::real_path(&place.within, name)?;
         copies.copy_over(&real, &real, go_on, let_go)?;
-        Ok(true)
+        Ok(Names::Copied)
     }
 
     // The writer's handle of `file` let go, once every write queued before
@@ -775,6 +777,17 @@ pub struct Batch<'a> {
     generation: Option<&'a Arc<Generation>>,
     open: &'a mut VecDeque<u64>,
     paid: Paid,
+}
+
+// What names a torrent's file had on the disk before its first write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Names {
+    // No regular file is there: nothing is known of the one there later.
+    NotThere,
+    // The one the torrent writes to it by.
+    One,
+    // Others too: it was copied, and the copy has the one.
+    Copied,
 }
 
 // Where a torrent's file is: its path, and the save folder it must resolve

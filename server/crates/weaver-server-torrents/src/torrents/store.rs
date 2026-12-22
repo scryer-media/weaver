@@ -30,7 +30,7 @@ use super::shared::{Doubt, Shared};
 use super::side::Side;
 use super::storage::Pieces;
 use super::tee::{ReadsBack, Tee};
-use super::writes::{Done, Paid, Paying, Place, VolumeRoom, Writes};
+use super::writes::{Done, Names, Paid, Paying, Place, VolumeRoom, Writes};
 use tokio::sync::Notify;
 use weaver_torrent::Checkpoint;
 use weaver_torrent::core::lengths::Lengths;
@@ -514,15 +514,14 @@ impl TorrentStore {
             .enumerate()
             .map(|(index, file)| !file.padding && ignored.get(index).copied().unwrap_or(false))
             .collect();
-        // The files turned on are its own before they are written to, so
-        // no other piece waits here for a copy of one.
-        let turned_on: Vec<usize> = {
+        // The files written to are its own before they are, so no other
+        // piece waits here for a copy of one.
+        let written = {
             let aside = self.aside();
-            (0..aside.len())
-                .filter(|file| aside[*file] && !wanted[*file])
-                .collect()
+            self.side_shares(|file| aside[file] && !wanted[file])
         };
-        self.own_files(turned_on)?;
+        self.own_files(written)?;
+        let given_up = lock(&self.moves).given_up;
         let mut aside = self.aside_mut();
         let turned_on = |file: usize| aside[file] && !wanted[file];
         if (0..aside.len()).any(turned_on) {
@@ -533,6 +532,15 @@ impl TorrentStore {
             self.writes.settle();
         }
         let placed = self.files.placed();
+        // Looked at again where they are now, no move or piece between this
+        // look and the write: one may have moved, been renamed or been made
+        // since.
+        let policy = self.policy();
+        for file in self.side_shares(turned_on) {
+            if !policy.links(file) {
+                self.own_file(&placed, file, given_up)?;
+            }
+        }
         let mut side = self.side();
         let touched: Vec<u32> = side
             .pieces()
@@ -593,6 +601,20 @@ impl TorrentStore {
             }
         }
         Ok(())
+    }
+
+    // The files for which `of` holds that the side store has a share of,
+    // each once.
+    fn side_shares(&self, of: impl Fn(usize) -> bool) -> Vec<usize> {
+        let pieces = self.side().pieces();
+        pieces
+            .into_iter()
+            .flat_map(|piece| self.layout.spans(piece))
+            .map(|span| span.file)
+            .filter(|file| of(*file))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     // The file's bytes from `offset` into `out`, with which files are set
@@ -1119,6 +1141,12 @@ impl TorrentStore {
                         "a torrent's files were renamed with pieces queued for them unwritten"
                     );
                 }
+                // What is at the new names is looked at before it is written.
+                for (file, _) in changes {
+                    if let Some(own) = self.own.get(*file) {
+                        own.store(false, Ordering::Release);
+                    }
+                }
             },
             record,
         );
@@ -1217,25 +1245,39 @@ impl TorrentStore {
         parked: &Parked,
         given_up: u64,
     ) -> io::Result<(RwLockReadGuard<'_, Arc<Vec<bool>>>, Placed<'_>)> {
+        // Those not there, each where it was looked for: the write makes it,
+        // and the next one looks at what is there then.
+        let mut absent: Vec<(usize, PathBuf)> = Vec::new();
         loop {
             let aside = self.aside();
             let placed = self.files.placed();
-            let Some(file) = self.not_own(parked, &aside) else {
+            absent.retain(|(file, at)| placed.path(*file).is_ok_and(|now| now == *at));
+            let made = |file: usize| absent.iter().any(|(absent, _)| *absent == file);
+            let Some(file) = self.not_own(parked, &aside, made) else {
                 return Ok((aside, placed));
             };
             // Not held while a file is copied: a read waits for neither.
             drop(aside);
-            self.own_file(&placed, file, given_up)?;
+            if self.own_file(&placed, file, given_up)? == Names::NotThere {
+                absent.push((file, placed.path(file)?));
+            }
         }
     }
 
     // A file the piece or block is written to that is not known to be the
-    // torrent's own yet, with the files of `aside` set aside.
-    fn not_own(&self, parked: &Parked, aside: &[bool]) -> Option<usize> {
+    // torrent's own yet, with the files of `aside` set aside, but for one
+    // the write is to make (`made`).
+    fn not_own(
+        &self,
+        parked: &Parked,
+        aside: &[bool],
+        made: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
         let written = |file: usize| {
             self.layout.file(file).is_some_and(|file| !file.padding)
                 && !aside.get(file).copied().unwrap_or(false)
                 && !self.own[file].load(Ordering::Acquire)
+                && !made(file)
         };
         match parked.block {
             Some(block) => Some(block.file).filter(|file| written(*file)),
@@ -1251,11 +1293,13 @@ impl TorrentStore {
     // The file is the torrent's own from here: one with another name on the
     // disk, a hard link of it, is copied first and the copy takes its place,
     // so no byte of the torrent's reaches the other. One look when it has
-    // none, once a run. An error leaves it as it was, to be looked at again.
-    // For a thread that may wait on a disk.
-    fn own_file(&self, placed: &Placed<'_>, file: usize, given_up: u64) -> io::Result<()> {
+    // none, once a run. An error leaves it as it was, to be looked at again,
+    // and so is one that is not there: whatever is at its path at a later
+    // write is not known to be its own. For a thread that may wait on a
+    // disk.
+    fn own_file(&self, placed: &Placed<'_>, file: usize, given_up: u64) -> io::Result<Names> {
         if self.own[file].load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(Names::One);
         }
         let go_on = || {
             if self.gave_up(given_up) || self.writes.retired() {
@@ -1265,16 +1309,20 @@ impl TorrentStore {
             }
             Ok(())
         };
-        let copied = self
+        let names = self
             .writes
             .own(file, &placed.place(file)?, go_on, || placed.let_go(file))?;
-        if copied {
-            placed.renew(file);
-            // Another file, with a time of its own.
-            self.have().wrote([file]);
+        match names {
+            Names::NotThere => return Ok(names),
+            Names::One => {}
+            Names::Copied => {
+                placed.renew(file);
+                // Another file, with a time of its own.
+                self.have().wrote([file]);
+            }
         }
         self.own[file].store(true, Ordering::Release);
-        Ok(())
+        Ok(names)
     }
 
     // `own_file` for each of `files` it may write, the pieces handed over
@@ -1294,7 +1342,7 @@ impl TorrentStore {
             files
                 .into_iter()
                 .filter(|file| !policy.links(*file))
-                .try_for_each(|file| self.own_file(&placed, file, given_up))
+                .try_for_each(|file| self.own_file(&placed, file, given_up).map(drop))
         };
         self.end_move();
         owned
@@ -1353,7 +1401,7 @@ impl TorrentStore {
             moves.parked.push_back(parked);
             return Handed::Taken;
         }
-        if self.not_own(&parked, &aside).is_some() {
+        if self.not_own(&parked, &aside, |_| false).is_some() {
             moves.holds += 1;
             moves.parked.push_back(parked);
             return Handed::Held;
