@@ -240,17 +240,28 @@ impl From<StateError> for IndexerFault {
 // Why a request got no answer to go by.
 struct Unanswered {
     fault: IndexerFault,
-    // Whether it may have been sent.
-    left: bool,
+    request: Request,
     // Whether it was sent on, and is what another host said.
     elsewhere: bool,
+}
+
+// What a request with no answer to go by comes to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Request {
+    // It never left: it counts as none.
+    Unsent,
+    // It may have been sent: it counts.
+    Made,
+    // A host other than the indexer's own was asked for a .torrent, and is to
+    // be left alone for now: it counts as none, and is made again.
+    PutOff,
 }
 
 impl From<IndexerFault> for Unanswered {
     fn from(fault: IndexerFault) -> Self {
         Self {
             fault,
-            left: true,
+            request: Request::Made,
             elsewhere: false,
         }
     }
@@ -317,8 +328,8 @@ impl For {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Came {
     Over,
-    // A host that is to be left alone was not asked: nothing is noted of it,
-    // and the torrent is searched for again to find it.
+    // A host is to be left alone, and was not asked or said so itself: the
+    // torrent is searched for again to find what it has.
     ForLater,
 }
 
@@ -1203,20 +1214,29 @@ impl RssService {
             .answer(indexer, &url, For::Torrent, turn)
             .await
             .map(|told| told.body);
-        let fault = fetched.as_ref().err().map(|unanswered| unanswered.fault);
-        let fetched = fetched.map_err(|Unanswered { fault, left, .. }| match fault {
+        let unanswered = fetched.as_ref().err();
+        let fault = unanswered.map(|unanswered| unanswered.fault);
+        let came = match unanswered.map(|unanswered| unanswered.request) {
+            Some(Request::PutOff) => Came::ForLater,
+            None | Some(Request::Unsent | Request::Made) => Came::Over,
+        };
+        let fetched = fetched.map_err(|Unanswered { fault, request, .. }| match fault {
             IndexerFault::TooLarge => BodyFailure::TooLarge(BodyError::TooLarge {
                 limit: MAX_TORRENT_FILE_BYTES as u64,
             }),
-            fault if left => BodyFailure::Failed(FetchFault::Indexer(fault)),
-            fault => BodyFailure::Unsent(FetchFault::Indexer(fault)),
+            fault => match request {
+                Request::Made => BodyFailure::Failed(FetchFault::Indexer(fault)),
+                Request::Unsent | Request::PutOff => {
+                    BodyFailure::Unsent(FetchFault::Indexer(fault))
+                }
+            },
         });
         if self.keep_fetched(key, fetched).await.is_ok() {
             self.hand_over(now);
         }
         match fault.filter(|fault| fault.stalls().is_some()) {
             Some(fault) => Err(fault),
-            None => Ok(Came::Over),
+            None => Ok(came),
         }
     }
 
@@ -1318,7 +1338,7 @@ impl RssService {
     ) -> Result<Told, Unanswered> {
         let unsent = |fault| Unanswered {
             fault,
-            left: false,
+            request: Request::Unsent,
             elsewhere: false,
         };
         let runtime = self.inner.handle.proxy_runtime();
@@ -1353,12 +1373,13 @@ impl RssService {
         let elsewhere = !asked.is_own(indexer, response.url());
         let failed = |fault| Unanswered {
             fault,
-            left: true,
+            request: Request::Made,
             elsewhere,
         };
         let status = response.status();
         if !status.is_success() {
             let now = self.now();
+            let mut request = Request::Made;
             if let Some(wait) = asked_to_wait(&response, now) {
                 if !elsewhere {
                     self.snooze(indexer, now + wait).await?;
@@ -1368,15 +1389,21 @@ impl RssService {
                     For::Torrent => {
                         if let Some(busy) = BusyHost::of(&response, now) {
                             self.host_is_busy(busy);
+                            request = Request::PutOff;
                         }
                     }
                     For::Caps | For::Search => {}
                 }
             }
-            return Err(failed(match status {
+            let fault = match status {
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => IndexerFault::Unauthorized,
                 status => IndexerFault::Status(status.as_u16()),
-            }));
+            };
+            return Err(Unanswered {
+                fault,
+                request,
+                elsewhere,
+            });
         }
         match read_bounded_body(response, asked.most()).await {
             Ok(body) => Ok(Told { body, elsewhere }),

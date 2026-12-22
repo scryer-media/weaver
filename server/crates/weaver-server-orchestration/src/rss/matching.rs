@@ -367,7 +367,8 @@ impl std::fmt::Display for FetchFault {
 /// What came of a link instead of its bytes.
 #[derive(Debug)]
 pub(super) enum BodyFailure {
-    /// Nothing was sent: it counts as no request.
+    /// Nothing was sent, or what was is to be sent again once the host it
+    /// went to may be asked: it counts as no request.
     Unsent(FetchFault),
     /// The request got no .torrent, and another may.
     Failed(FetchFault),
@@ -401,7 +402,8 @@ pub(super) enum Unmatched {
     /// Its last fetch failed, and the wait for the next is not over, or its
     /// host asked to be left alone for now.
     NotYet,
-    /// The fetch never left: it is made again, and was not counted.
+    /// The fetch never left, or was put off by the host asked: it is made
+    /// again, and was not counted.
     Unsent(FetchFault),
     /// The fetch failed, and is made again from this time on.
     Unfetched {

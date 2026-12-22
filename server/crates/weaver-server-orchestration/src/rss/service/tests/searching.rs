@@ -708,7 +708,8 @@ async fn results_on_other_hosts_wait_for_no_turn() {
     assert_eq!(searched.served.fetched(), 2);
 }
 
-// Another host that was asked too much says nothing of the indexer.
+// Another host that was asked too much says nothing of the indexer, nor of
+// the result asked for: that is put off, and its torrent searched for again.
 #[tokio::test]
 async fn another_host_does_not_snooze_an_indexer() {
     let searched = Searched::known().await;
@@ -723,14 +724,15 @@ async fn another_host_does_not_snooze_an_indexer() {
     searched.step().await;
     assert_eq!(searched.served.fetched(), 1);
     assert_eq!(searched.state().snoozed_until, None);
-    assert!(searched.last().is_some());
+    assert_eq!(searched.last(), None);
     let key = SnatchKey {
         origin: CrossSeedOrigin::Indexer,
         origin_id: 1,
         guid_hash: guid_hash(&guid),
     };
-    let failed = searched.db.snatch(key).unwrap().unwrap();
-    assert_eq!((failed.state, failed.attempts), (SnatchState::Failed, 1));
+    let put_off = searched.db.snatch(key).unwrap().unwrap();
+    assert_eq!((put_off.state, put_off.attempts), (SnatchState::Failed, 0));
+    assert_eq!(put_off.next_attempt_at, Some(searched.service.now()));
 }
 
 // Another host that says so is asked for no result by any lane for as long as
@@ -844,6 +846,55 @@ async fn a_result_a_busy_host_keeps_is_found_by_the_next_sweep() {
         assert!(searched.last().is_some());
         assert_eq!(other.served.fetched(), 1);
         assert_eq!(count(&searched.db, "cross_seed_snatches"), own as i64 + 4);
+    }
+}
+
+// Nor is the result whose own request was told so lost: it is put off as
+// those after it are, and all are fetched once the host may be asked. So is
+// one the indexer's own link was sent on for, each being asked for.
+#[tokio::test]
+async fn a_result_told_to_wait_is_found_by_the_next_sweep() {
+    for sent_on in [false, true] {
+        let searched = Searched::known().await;
+        searched.swept();
+        searched.holds(7, NAME);
+        searched.sends_on(sent_on);
+        let mut found = ["a", "b", "c"]
+            .map(|name| searched.item(name, SIZE))
+            .concat();
+        if !sent_on {
+            found = found.replace(&searched.base, &searched.elsewhere());
+        }
+        searched.served.set_search(Answer::ok(results(&found)));
+        *searched.served.torrent.lock().unwrap() = Answer {
+            retry_after: Some("60".to_owned()),
+            ..Answer::status(StatusCode::TOO_MANY_REQUESTS)
+        };
+        searched.service.searched_indexers().await.unwrap();
+        searched.service.search_for(JobId(7));
+        searched.run(3_600).await;
+        let refused = if sent_on { 3 } else { 1 };
+        assert_eq!((searched.served.searches(), searched.last()), (1, None));
+        assert_eq!(searched.served.fetched(), refused);
+        assert_eq!(count(&searched.db, "cross_seed_snatches"), refused as i64);
+        assert!(!searched.is_busy(&searched.elsewhere()));
+
+        *searched.served.torrent.lock().unwrap() = Answer::ok("d4:infodee");
+        searched.run(SWEEP_EVERY_SECS).await;
+        assert_eq!(searched.served.searches(), 2);
+        assert_eq!(searched.served.fetched(), refused + 3);
+        assert!(searched.last().is_some());
+        let fetched = read(
+            &searched.db,
+            "SELECT attempts FROM cross_seed_snatches WHERE state = 'fetched'",
+        );
+        // The request put off was not counted.
+        let attempts = fetched.iter().map(|row| row.i64("attempts").unwrap());
+        assert_eq!(attempts.collect::<Vec<_>>(), [1, 1, 1]);
+
+        // None is asked for again.
+        searched.run(4 * SWEEP_EVERY_SECS).await;
+        assert_eq!(searched.served.fetched(), refused + 3);
     }
 }
 
