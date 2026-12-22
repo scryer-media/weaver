@@ -35,19 +35,16 @@ object Storage {
                 root = dir,
                 label = volume?.getDescription(context) ?: dir.path,
                 removable = volume?.isRemovable == true,
-                freeBytes = freeBytes(manager, dir),
+                freeBytes = freeBytes(dir),
                 totalBytes = dir.totalSpace,
             )
         }
     }
 
-    /** Room Weaver may use there, counting cached data Android would clear for it. */
-    private fun freeBytes(manager: StorageManager, dir: File): Long =
-        try {
-            manager.getAllocatableBytes(manager.getUuidForPath(dir))
-        } catch (_: IOException) {
-            StatFs(dir.path).availableBytes
-        }
+    // Read from the folder's own filesystem. StorageManager's figure is per
+    // storage UUID, and shared storage that lives on an adopted drive reports
+    // the internal volume's UUID, so it gave the wrong disk's room.
+    private fun freeBytes(dir: File): Long = StatFs(dir.path).availableBytes
 
     /** The picked folder if it is still mounted, else the first one, else app storage. */
     fun resolve(context: Context, picked: String?): File {
