@@ -39,6 +39,7 @@ weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false 
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../../../engines/weaver-yenc", default-features = false }
 weaver-torrent = { workspace = true }
+smb-share = { workspace = true }
 async-trait = "0.1"
 bytes = { workspace = true }
 chrono = { workspace = true }

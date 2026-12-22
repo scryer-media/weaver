@@ -17,6 +17,7 @@ use weaver_server_core::rss::RssQueries;
 use weaver_server_core::servers::queries::ServersQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::repository::SettingsRepositoryQueries;
+use weaver_server_core::shares::SharesPersistenceQueries;
 use weaver_server_core::{
     Database,
     proxies::{self as core, NetworkRefusal, ProxyRuntime},
@@ -1076,6 +1077,24 @@ impl NetworkConsumerKind {
             Self::TorrentTracker => core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)),
         }
     }
+    // The kind and id the schema names a consumer by, or `None` for an SMB
+    // share, which the schema has no kind for.
+    fn of(consumer: core::Consumer) -> Option<(Self, u32)> {
+        Some(match consumer {
+            core::Consumer::Server(id) => (Self::Server, id),
+            core::Consumer::Post(id) => (Self::ServerPosting, id),
+            core::Consumer::Rss(id) => (Self::Rss, id),
+            core::Consumer::Outbound => (Self::Outbound, 0),
+            core::Consumer::Torrent(core::TorrentScope::Default) => (Self::TorrentDefault, 0),
+            core::Consumer::Torrent(core::TorrentScope::Category(id)) => {
+                (Self::TorrentCategory, id)
+            }
+            core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
+                (Self::TorrentTracker, id)
+            }
+            core::Consumer::Share(_) => return None,
+        })
+    }
 }
 #[derive(SimpleObject)]
 pub struct NetworkRoute {
@@ -1327,7 +1346,12 @@ fn pool_flow(
 }
 pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     let mut legs = Vec::new();
+    // A leg is listed only beside its consumer.
+    let listed = |consumer| NetworkConsumerKind::of(consumer).is_some();
     for route in runtime.network.live_routes() {
+        if !listed(route.consumer) {
+            continue;
+        }
         // A leg whose path cannot be used, a proxy or pool on it gone or
         // disabled, is down for that reason, as its route reads. Read off
         // the legs' lock: a reload takes the configuration before the legs.
@@ -1418,6 +1442,9 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     // inactive server, are part of the picture too: the operator configured
     // them, and an egress they depend on may already be missing.
     for leg in runtime.network.dormant_legs() {
+        if !listed(leg.consumer) {
+            continue;
+        }
         let unusable = runtime.network.path_unusable(&leg.definition.path);
         let (state, reason) = match leg.health {
             core::LegHealthState::Up | core::LegHealthState::Probing if unusable.is_some() => {
@@ -1532,30 +1559,16 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
         .network
         .consumer_snapshot()
         .into_iter()
-        .map(|(consumer, name, cap, route)| {
-            let (kind, id) = match consumer {
-                core::Consumer::Server(id) => (NetworkConsumerKind::Server, id),
-                core::Consumer::Post(id) => (NetworkConsumerKind::ServerPosting, id),
-                core::Consumer::Rss(id) => (NetworkConsumerKind::Rss, id),
-                core::Consumer::Outbound => (NetworkConsumerKind::Outbound, 0),
-                core::Consumer::Torrent(core::TorrentScope::Default) => {
-                    (NetworkConsumerKind::TorrentDefault, 0)
-                }
-                core::Consumer::Torrent(core::TorrentScope::Category(id)) => {
-                    (NetworkConsumerKind::TorrentCategory, id)
-                }
-                core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
-                    (NetworkConsumerKind::TorrentTracker, id)
-                }
-            };
-            NetworkConsumerFlow {
+        .filter_map(|(consumer, name, cap, route)| {
+            let (kind, id) = NetworkConsumerKind::of(consumer)?;
+            Some(NetworkConsumerFlow {
                 key: consumer.key(),
                 id,
                 name,
                 kind,
                 cap,
                 route: route.into(),
-            }
+            })
         })
         .collect();
     consumers.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1951,6 +1964,7 @@ impl NetworkingMutation {
                 core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
                     db.tracker_rule_exists(id)?
                 }
+                core::Consumer::Share(id) => db.share_exists(id)?,
             };
             if !exists {
                 return Err(NetworkRefusal::RouteConsumerGone.into());

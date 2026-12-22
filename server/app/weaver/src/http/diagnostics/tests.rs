@@ -17,6 +17,7 @@ use weaver_server_core::rss::RssQueries;
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 use weaver_server_core::servers::queries::ServersQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
+use weaver_server_core::shares::SharesPersistenceQueries;
 
 #[tokio::test]
 async fn config_collection_redacts_and_refuses_unparseable_files() {
@@ -1946,6 +1947,7 @@ fn old_stored_names(db: &Database) -> sanitize::StoredNames {
         servers: db.list_servers().expect("servers"),
         schedules: db.list_schedules().expect("schedules"),
         proxies: db.list_proxy_profiles().expect("proxies"),
+        shares: db.list_shares().expect("shares"),
         egress: db.list_egress_interfaces().expect("egress"),
         pools: db.list_proxy_pools().expect("pools"),
         dns_lists: db.list_dns_server_lists().expect("lists"),

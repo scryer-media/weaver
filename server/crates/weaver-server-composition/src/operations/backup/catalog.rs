@@ -43,6 +43,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("weaver_internal_metadata", Ignore, Replace),
     table!("settings", Export, Replace),
     table!("servers", Export, Replace),
+    table!("smb_shares", Export, Replace),
     table!("proxy_profiles", Export, RequireEmpty),
     table!("proxy_routes", Export, RequireEmpty),
     table!("egress_interfaces", Export, Replace),

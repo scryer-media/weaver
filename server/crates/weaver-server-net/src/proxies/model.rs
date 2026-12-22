@@ -586,6 +586,8 @@ pub enum Consumer {
     Outbound,
     // Torrent peers and trackers.
     Torrent(TorrentScope),
+    // A saved SMB share.
+    Share(u32),
 }
 impl Consumer {
     pub fn key(self) -> String {
@@ -597,6 +599,7 @@ impl Consumer {
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
             Self::Torrent(TorrentScope::TrackerRule(id)) => format!("torrent:tracker:{id}"),
+            Self::Share(id) => format!("share:{id}"),
         }
     }
 
@@ -786,6 +789,9 @@ impl Consumer {
         }
         if let Some(rest) = key.strip_prefix("post:") {
             return id(rest).map(Self::Post);
+        }
+        if let Some(rest) = key.strip_prefix("share:") {
+            return id(rest).map(Self::Share);
         }
         key.strip_prefix("rss:").and_then(id).map(Self::Rss)
     }

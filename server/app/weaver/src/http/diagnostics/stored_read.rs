@@ -41,6 +41,7 @@ use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
 use weaver_server_core::servers::ServerConfig;
 use weaver_server_core::settings::model::SharedConfig;
+use weaver_server_core::shares::SharesPersistenceQueries;
 
 use super::archive::{ManifestStep, ManifestTable};
 use super::sanitize::{Guard, StoredNames};
@@ -65,6 +66,7 @@ pub(super) const STEP_CATEGORIES: &str = "categories";
 pub(super) const STEP_LOGIN: &str = "login";
 pub(super) const STEP_SCHEDULES: &str = "schedules";
 pub(super) const STEP_PROXIES: &str = "proxy profiles";
+pub(super) const STEP_SHARES: &str = "SMB shares";
 pub(super) const STEP_EGRESS: &str = "egress interfaces";
 pub(super) const STEP_POOLS: &str = "proxy pools";
 pub(super) const STEP_DNS_LISTS: &str = "DNS server lists";
@@ -80,12 +82,13 @@ pub(super) const STEP_ACTIVE_NZBS: &str = "active job NZBs";
 pub(super) const STEP_HISTORY_NZBS: &str = "finished job NZBs";
 
 // Every step, in the order the read takes them.
-pub(super) const STEPS: [&str; 18] = [
+pub(super) const STEPS: [&str; 19] = [
     STEP_SERVERS,
     STEP_CATEGORIES,
     STEP_LOGIN,
     STEP_SCHEDULES,
     STEP_PROXIES,
+    STEP_SHARES,
     STEP_EGRESS,
     STEP_POOLS,
     STEP_DNS_LISTS,
@@ -382,6 +385,13 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         || db.list_proxy_profiles(),
         |stored, value| {
             stored.proxies = value;
+        },
+    ))?;
+    go(read.one(
+        STEP_SHARES,
+        || db.list_shares(),
+        |stored, value| {
+            stored.shares = value;
         },
     ))?;
     go(read.one(

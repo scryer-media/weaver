@@ -12,7 +12,7 @@
 // One table, one rule, one pass:
 //
 // - The table is read from the database once, after the package is
-//   collected: the servers, categories, schedules, proxies, proxy pools,
+//   collected: the servers, categories, schedules, proxies, SMB shares, proxy pools,
 //   egress interfaces, scripts, feeds, the login and every account; every
 //   active job and the 2,000 most recently finished, with their names,
 //   files, metadata, NZB title and posted files, and the title the API
@@ -86,6 +86,7 @@ use weaver_server_core::proxies::{
 };
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::servers::ServerConfig;
+use weaver_server_core::shares::ShareConfig;
 
 use super::archive::{Component, Form};
 
@@ -267,6 +268,7 @@ pub(super) struct StoredNames {
     pub(super) servers: Vec<ServerConfig>,
     pub(super) schedules: Vec<ScheduleEntry>,
     pub(super) proxies: Vec<ProxyProfile>,
+    pub(super) shares: Vec<ShareConfig>,
     pub(super) egress: Vec<EgressInterface>,
     pub(super) pools: Vec<ProxyPool>,
     pub(super) dns_lists: Vec<DnsServerList>,
@@ -1401,7 +1403,8 @@ impl StandIns {
             }
         }
 
-        // Schedules, egress interfaces, proxies, pools, scripts and feeds.
+        // Schedules, egress interfaces, proxies, SMB shares, pools, scripts and
+        // feeds.
         let mut count = 0;
         for schedule in &stored.schedules {
             count += usize::from(table.name(&schedule.label, &format!("schedule-{}", count + 1)));
@@ -1438,6 +1441,14 @@ impl StandIns {
             {
                 table.identity(key, &format!("{stand_in}/key"));
             }
+        }
+        for share in &stored.shares {
+            let stand_in = format!("share-{}", share.id);
+            table.name(&share.name, &stand_in);
+            table.name(&share.share, &format!("{stand_in}/folder"));
+            table.name(&share.domain, &format!("{stand_in}/domain"));
+            table.identity(&share.host, &stand_in);
+            table.identity(&share.username, &format!("{stand_in}/account"));
         }
         for pool in &stored.pools {
             table.name(&pool.name, &format!("proxy-pool-{}", pool.id));
@@ -3301,6 +3312,29 @@ mod json_log_spellings {
     // handshake, and its interface address once the DHT listens there. The
     // package holds none of them: the keys and the host become the proxy's
     // stand-ins, the address its shape.
+    #[test]
+    fn a_share_line_names_no_host_account_or_share() {
+        let stored = StoredNames {
+            shares: vec![ShareConfig {
+                id: 3,
+                name: "Attic storage".into(),
+                host: "vault.home.example".into(),
+                share: "family-media".into(),
+                username: "media-writer".into(),
+                domain: "HOME-LAB".into(),
+                ..ShareConfig::default()
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        assert_eq!(
+            table.sanitize_str(
+                "INFO Attic storage: HOME-LAB media-writer signed in to vault.home.example, family-media"
+            ),
+            "INFO share-3: share-3/domain share-3/account signed in to share-3, share-3/folder"
+        );
+    }
+
     #[test]
     fn a_wireguard_tunnel_line_names_no_key_host_or_address() {
         use base64::Engine as _;
