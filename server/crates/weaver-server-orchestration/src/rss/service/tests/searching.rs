@@ -378,13 +378,16 @@ impl Searched {
         )
     }
 
-    fn snatch(&self, name: &str) -> Option<Snatch> {
-        let key = SnatchKey {
+    fn key(&self, name: &str) -> SnatchKey {
+        SnatchKey {
             origin: CrossSeedOrigin::Indexer,
             origin_id: 1,
             guid_hash: guid_hash(&self.link(name)),
-        };
-        self.db.snatch(key).unwrap()
+        }
+    }
+
+    fn snatch(&self, name: &str) -> Option<Snatch> {
+        self.db.snatch(self.key(name)).unwrap()
     }
 
     fn state(&self) -> IndexerState {
@@ -674,6 +677,58 @@ async fn another_host_does_not_snooze_an_indexer() {
     };
     let failed = searched.db.snatch(key).unwrap().unwrap();
     assert_eq!((failed.state, failed.attempts), (SnatchState::Failed, 1));
+}
+
+// Another host that says so is asked for no other result until the next
+// sweep, whatever is found there: of those nothing is noted.
+#[tokio::test]
+async fn another_host_asked_too_much_is_left_alone_until_the_next_sweep() {
+    for answer in [
+        Answer::status(StatusCode::TOO_MANY_REQUESTS),
+        Answer {
+            retry_after: Some("60".to_owned()),
+            ..Answer::status(StatusCode::SERVICE_UNAVAILABLE)
+        },
+    ] {
+        let searched = Searched::known().await;
+        searched.holds(7, NAME);
+        searched.holds(8, "Another");
+        let two = searched.item("a", SIZE) + &searched.item("b", SIZE);
+        let two = two.replace(&searched.base, &searched.elsewhere());
+        searched.served.set_search(Answer::ok(results(&two)));
+        *searched.served.torrent.lock().unwrap() = answer;
+        searched.run(3 * SEARCH_SPACING_SECS).await;
+        assert_eq!(
+            (searched.served.searches(), searched.served.fetched()),
+            (2, 1)
+        );
+        assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
+        *searched.served.torrent.lock().unwrap() = Answer::ok("d4:infodee");
+        searched.holds(9, "A third");
+        searched
+            .run(SWEEP_EVERY_SECS + 3 * SEARCH_SPACING_SECS)
+            .await;
+        assert_eq!(count(&searched.db, "cross_seed_snatches"), 2);
+        assert!(searched.served.fetched() >= 2);
+    }
+}
+
+// The lane and the test button at once: one request is made, and the other
+// waits for its turn.
+#[tokio::test]
+async fn a_search_and_a_test_at_once_are_not_both_made() {
+    let searched = Searched::known().await;
+    searched.holds(7, NAME);
+    searched.service.searched_indexers().await.unwrap();
+    let service = searched.service.clone();
+    let test = tokio::spawn(async move { service.test_indexer(1).await });
+    if searched.lane_step().await == Step::Asked {
+        assert!(!test.is_finished());
+        test.abort();
+    } else {
+        assert!(test.await.unwrap().is_ok());
+    }
+    assert_eq!(searched.served.requests(), 1);
 }
 
 // A result whose fetch never left is no request for it.

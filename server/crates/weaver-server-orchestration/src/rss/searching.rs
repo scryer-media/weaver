@@ -300,26 +300,28 @@ impl Searching {
         }
     }
 
-    // When indexer `id` may next be asked anything. Two requests ahead at the
-    // most: one later is of a clock since set back.
-    fn gate(&self, id: u32, now: i64) -> i64 {
+    // Takes the next request to indexer `id`, when one may be made now: it is
+    // looked at and taken as one, so of two that ask one has it.
+    fn take_gate(&self, id: u32, now: i64) -> Gate {
         let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
         gates.retain(|_, at| *at > now);
+        // One later than the time between two is of a clock since set back.
+        let next = now + SEARCH_SPACING_SECS;
         match gates.get_mut(&id) {
             Some(at) => {
-                *at = (*at).min(now + 2 * SEARCH_SPACING_SECS);
-                *at
+                *at = (*at).min(next);
+                Gate::Closed { until: *at }
             }
-            None => now,
+            None => {
+                gates.insert(id, next);
+                Gate::Taken { until: next }
+            }
         }
     }
 
-    // Takes the next request to indexer `id`: when it may be made. No other
-    // is within the time between two of it.
-    fn pass_gate(&self, id: u32, now: i64) -> i64 {
-        let at = self.gate(id, now);
-        self.close_gate(id, at + SEARCH_SPACING_SECS);
-        at
+    // Whether the operator tries an indexer out: that goes before a search.
+    fn tests(&self) -> bool {
+        self.testing.try_lock().is_err()
     }
 
     // Indexer `id` is asked nothing before `until`.
@@ -329,11 +331,11 @@ impl Searching {
         *at = (*at).max(until);
     }
 
-    // Gives back a request that was not made, taken for `at`.
-    fn open_gate(&self, id: u32, at: i64) {
+    // Gives back a request that was not made, taken until `until`.
+    fn open_gate(&self, id: u32, until: i64) {
         let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
-        if gates.get(&id) == Some(&(at + SEARCH_SPACING_SECS)) {
-            gates.insert(id, at);
+        if gates.get(&id) == Some(&until) {
+            gates.remove(&id);
         }
     }
 
@@ -347,6 +349,15 @@ impl Searching {
     }
 }
 
+// Whether a request to an indexer may be made now.
+#[derive(Clone, Copy)]
+enum Gate {
+    // It may, by who has this: no other before `until`.
+    Taken { until: i64 },
+    // Not before `until`.
+    Closed { until: i64 },
+}
+
 // The searches of one indexer: one after another, never two at once.
 #[derive(Default)]
 struct Lane {
@@ -358,6 +369,9 @@ struct Lane {
     // The search whose results are not all fetched yet.
     under: Option<Under>,
     sweep: Option<Sweep>,
+    // The hosts that said, since the last sweep began, that too much was
+    // asked of them: no result is fetched there until the next.
+    busy: VecDeque<String>,
     // Searches that failed in a row.
     failures: u32,
     // Why no search can be made, and when one is tried again.
@@ -399,6 +413,17 @@ enum Of {
 }
 
 impl Lane {
+    // The oldest is let go for one more than a search may fetch from.
+    fn note_busy(&mut self, host: String) {
+        if self.busy.contains(&host) {
+            return;
+        }
+        if self.busy.len() >= MAX_FETCHES {
+            self.busy.pop_front();
+        }
+        self.busy.push_back(host);
+    }
+
     // `searchee` is searched for again before any other of its kind.
     fn put_back(&mut self, searchee: Searchee, from: Of) {
         match from {
@@ -617,11 +642,31 @@ impl RssService {
 
     // Asks `indexer` the next thing it is to be asked, when it may be now.
     pub(super) async fn lane_step(&self, indexer: &Indexer, stop: &watch::Receiver<bool>) -> Step {
-        let id = indexer.id;
         if !self.torrents_take_new() {
             return Step::Wait(None);
         }
-        let now = self.now();
+        let searching = &self.inner.searching;
+        let (id, now) = (indexer.id, self.now());
+        if searching.tests() {
+            return Step::Wait(Some(now + SEARCH_SPACING_SECS));
+        }
+        // Taken before anything is read, and given back when nothing is asked.
+        let gate = searching.take_gate(id, now);
+        let step = self.gated_step(indexer, stop, now, gate).await;
+        if let (Step::Wait(_), Gate::Taken { until }) = (step, gate) {
+            searching.open_gate(id, until);
+        }
+        step
+    }
+
+    async fn gated_step(
+        &self,
+        indexer: &Indexer,
+        stop: &watch::Receiver<bool>,
+        now: i64,
+        gate: Gate,
+    ) -> Step {
+        let id = indexer.id;
         let read = async {
             let state = self.indexer_state(id).await?;
             let snoozed = self.snoozed(indexer, &state, now).await?;
@@ -637,13 +682,16 @@ impl RssService {
             .filter(|at| *at <= now)
             .map_or(now, |at| at + SWEEP_EVERY_SECS);
         let searching = &self.inner.searching;
-        let gate = searching.gate(id, now);
+        let closed_until = match gate {
+            Gate::Taken { .. } => None,
+            Gate::Closed { until } => Some(until),
+        };
         let ready = searching.lane(id, |lane| {
             if let Some((_, until)) = &mut lane.stalled {
                 *until = (*until).min(now + NO_ROUTE_WAIT_SECS);
             }
             let stalled = lane.stalled.map(|(_, until)| until);
-            let ready = [Some(gate), stalled, snoozed_until];
+            let ready = [closed_until, stalled, snoozed_until];
             let ready = ready.into_iter().flatten().max().unwrap_or(now);
             let waits = !lane.finished.is_empty() || lane.sweep.is_some() || lane.under.is_some();
             (ready, waits)
@@ -669,7 +717,6 @@ impl RssService {
             }
             Err(_) => return Step::Wait(Some(now + STORE_WAIT_SECS)),
         };
-        searching.pass_gate(id, now);
         let caps = match state.caps {
             Some((at, caps)) if (0..CAPS_KEPT_SECS).contains(&(now - at)) => caps,
             // What it answers is a request of its own: the search is the next.
@@ -708,7 +755,6 @@ impl RssService {
     // search is over with the last.
     async fn fetch_next(&self, indexer: &Indexer, mut under: Under) {
         let searching = &self.inner.searching;
-        searching.pass_gate(indexer.id, self.now());
         let came = match under.left.pop_front() {
             Some(wanted) => self.fetch_result(indexer, wanted).await,
             None => Ok(()),
@@ -770,6 +816,7 @@ impl RssService {
                 .await?;
             searching.lane(id, |lane| {
                 lane.failures = 0;
+                lane.busy.clear();
                 lane.sweep = Some(Sweep {
                     left: SWEEP_SEARCHEES,
                     phase: Phase::Never(None),
@@ -983,6 +1030,11 @@ impl RssService {
         indexer: &Indexer,
         (guid_hash, url): Wanted,
     ) -> Result<(), IndexerFault> {
+        // Nothing is noted of it: a later sweep finds it again.
+        let busy = |lane: &mut Lane| lane.busy.iter().any(|host| Some(&**host) == url.host_str());
+        if self.inner.searching.lane(indexer.id, busy) == Some(true) {
+            return Ok(());
+        }
         let asked = indexer.asked();
         let now = self.now();
         let begun = self
@@ -1066,22 +1118,24 @@ impl RssService {
             .await?
             .ok_or(IndexerFault::Gone)?;
         let _one = self.inner.searching.testing.lock().await;
-        let now = self.now();
-        let at = self.inner.searching.pass_gate(id, now);
-        if at > now {
-            tokio::time::sleep(secs(at - now)).await;
-        }
+        let taken = loop {
+            let now = self.now();
+            match self.inner.searching.take_gate(id, now) {
+                Gate::Taken { until } => break until,
+                Gate::Closed { until } => tokio::time::sleep(secs(until - now)).await,
+            }
+        };
         let state = self.indexer_state(id).await?;
         let snoozed = self.snoozed(&indexer, &state, self.now()).await?;
         if let Some(until) = snoozed.filter(|until| *until > self.now()) {
-            self.inner.searching.open_gate(id, at);
+            self.inner.searching.open_gate(id, taken);
             return Err(IndexerFault::Snoozed(until));
         }
         let caps = match self.read_caps(&indexer).await {
             Ok(caps) => caps,
             Err(Unanswered { fault, left }) => {
                 if !left {
-                    self.inner.searching.open_gate(id, at);
+                    self.inner.searching.open_gate(id, taken);
                 }
                 return Err(fault);
             }
@@ -1147,11 +1201,19 @@ impl RssService {
         if !status.is_success() {
             let now = self.now();
             let asked = retry_after(&response, now);
-            let own = response.url().host_str() == host_of(indexer).as_deref();
-            if own && (status == StatusCode::TOO_MANY_REQUESTS || asked.is_some()) {
-                self.snooze(indexer, now + asked.unwrap_or(SNOOZE_SECS))
-                    .await?;
-                return Err(IndexerFault::RateLimited.into());
+            if status == StatusCode::TOO_MANY_REQUESTS || asked.is_some() {
+                let answered = response.url().host_str();
+                if answered == host_of(indexer).as_deref() {
+                    self.snooze(indexer, now + asked.unwrap_or(SNOOZE_SECS))
+                        .await?;
+                    return Err(IndexerFault::RateLimited.into());
+                }
+                // What sent the request on there would again.
+                self.inner.searching.lane(indexer.id, |lane| {
+                    for host in [url.host_str(), answered].into_iter().flatten() {
+                        lane.note_busy(host.to_owned());
+                    }
+                });
             }
             return Err(match status {
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => IndexerFault::Unauthorized,
@@ -1236,4 +1298,30 @@ async fn ended(finished: &mut Option<broadcast::Receiver<FinishedTorrent>>) -> J
         }
     }
     std::future::pending().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Of two that ask at once one has the request; given back, the next has
+    // it, and what was closed meanwhile stays closed.
+    #[test]
+    fn a_request_is_taken_by_one() {
+        let searching = Searching::new();
+        let next = 100 + SEARCH_SPACING_SECS;
+        let taken = |id, now| match searching.take_gate(id, now) {
+            Gate::Taken { until } => Ok(until),
+            Gate::Closed { until } => Err(until),
+        };
+        assert_eq!(taken(1, 100), Ok(next));
+        assert_eq!(taken(1, 100), Err(next));
+        assert_eq!(taken(2, 100), Ok(next));
+        searching.open_gate(1, next);
+        assert_eq!(taken(1, 100), Ok(next));
+        searching.close_gate(1, next + 1);
+        searching.open_gate(1, next);
+        assert_eq!(taken(1, next), Err(next + 1));
+        assert_eq!(taken(1, next + 1), Ok(next + 1 + SEARCH_SPACING_SECS));
+    }
 }
