@@ -40,6 +40,7 @@ use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
+use crate::torrents::title_key::title_arg;
 
 const SIZE: u64 = 100_000;
 const KEY: &str = "an1ndexerkey";
@@ -372,18 +373,25 @@ impl Searched {
 
     // A torrent of SIZE bytes whose download ended.
     fn holds(&self, id: u64, name: &str) {
+        self.holds_of(id, name, None);
+    }
+
+    // `holds`, of the one file `only` when there is one.
+    fn holds_of(&self, id: u64, name: &str, only: Option<&str>) {
         let mut hash = vec![0; 12];
         hash.extend(id.to_be_bytes());
         execute(
             &self.db,
             "INSERT INTO torrents \
-                    (job_id, infohash_v1, name, source, added_at_ms, state, total_length, completed_at_ms) \
-             VALUES ({}, {}, {}, 'metainfo', 1, 'seeding', {}, 1)",
+                    (job_id, infohash_v1, name, source, added_at_ms, state, total_length, completed_at_ms, \
+                     title_key) \
+             VALUES ({}, {}, {}, 'metainfo', 1, 'seeding', {}, 1, {})",
             vec![
                 SqlArg::I64(id as i64),
                 SqlArg::Bytes(hash),
                 SqlArg::Text(name.to_owned()),
                 SqlArg::I64(SIZE as i64),
+                title_arg(name, only),
             ],
         );
     }
@@ -494,24 +502,28 @@ async fn pass(secs: i64) {
 
 // What an indexer answers is read once, and a torrent is searched for by its
 // name as it is, within the categories saved: whatever kinds of search the
-// indexer has, and whatever the name may mean.
+// indexer has, and whatever the name may mean. Only that of a torrent of one
+// file goes without what the file's ends in.
 #[tokio::test]
 async fn a_search_goes_by_the_caps_read_once() {
     let mut searched = Searched::new().await;
     searched.holds(1, "The.Show.S01E02.1080p.WEB-GRP");
-    searched.holds(2, "The.Film.2020.1080p.BluRay.x264-GRP.mkv");
+    let of_file = "The.Film.2020.1080p.BluRay.x264-GRP.mkv";
+    searched.holds_of(2, of_file, Some(of_file));
+    searched.holds(3, "Some.Tool.Live");
     searched.run(3 * SEARCH_SPACING_SECS).await;
     searched.restart().await;
     searched.run(3 * SEARCH_SPACING_SECS).await;
     let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
     let kinds: Vec<_> = asked.iter().map(|asked| asked["t"].as_str()).collect();
-    assert_eq!(kinds, ["caps", "search", "search"], "{asked:?}");
+    assert_eq!(kinds, ["caps", "search", "search", "search"], "{asked:?}");
     for asked in &asked {
         assert_eq!(asked["apikey"], KEY);
     }
     for (asked, words) in asked[1..].iter().zip([
         "The Show S01E02 1080p WEB GRP",
         "The Film 2020 1080p BluRay x264 GRP",
+        "Some Tool Live",
     ]) {
         let mut said: Vec<_> = asked.keys().map(|name| &**name).collect();
         said.sort_unstable();
@@ -1329,7 +1341,7 @@ async fn an_indexer_edited_is_searched_anew() {
         .lane_step(&indexer, &stop.subscribe())
         .await;
     assert_eq!((searched.served.fetched(), searched.last()), (0, None));
-    searched.run(5 * SEARCH_SPACING_SECS).await;
+    searched.run(3 * SEARCH_SPACING_SECS).await;
     // At another address, what it answers is asked for again.
     assert_eq!(
         (searched.served.caps_asked(), searched.served.searches()),

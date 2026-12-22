@@ -223,9 +223,10 @@ a JSON object of at most 64 KiB:
 Any other field is refused. The link is asked for only when a complete
 torrent held here has a name of the same letters and digits, whatever their
 case, their accents and what is between them, and is of about `size` when that
-is given. It is asked for on the route a torrent added by that URL takes, and
-is added as a cross-seed only if its files match and are proven. The answer
-waits for none of that:
+is given. The ending of a file's name (`.iso`) may be there or not when the
+torrent held is one file. It is asked for on the route a torrent added by that
+URL takes, and is added as a cross-seed only if its files match and are
+proven. The answer waits for none of that:
 
 | Status | Meaning |
 |---|---|

@@ -4,18 +4,28 @@
 use bytes::Bytes;
 use weaver_server_base::jobs::ids::JobId;
 
-use super::file_index_tests::{execute, on_each_engine};
+use super::file_index::TorrentFileIndexQueries;
+use super::file_index_tests::{execute, on_each_engine, v1};
 use super::persistence::TorrentsPersistenceInsertTorrentQueries;
 use super::test_fixture::torrent;
-use super::title_key::{TITLE_BACKFILL_KEY, TorrentTitleQueries};
+use super::title_key::TorrentTitleQueries;
 use crate::persistence::Database;
-use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use crate::persistence::sql_runtime::SqlRuntime;
 
 fn add(db: &Database, job_id: u64, name: &str) {
+    add_of(db, job_id, name, &[]);
+}
+
+// A torrent of the files named, each of 700 bytes; one with none is a magnet.
+fn add_of(db: &Database, job_id: u64, name: &str, files: &[&str]) {
     let mut hash = [0; 20];
     hash[..8].copy_from_slice(&job_id.to_be_bytes());
     let mut record = torrent(job_id, Some(hash), None);
     record.name = name.to_owned();
+    if !files.is_empty() {
+        let files: Vec<_> = files.iter().map(|file| (*file, 700, false)).collect();
+        record.metainfo = Some(v1(&files));
+    }
     db.insert_torrent(&record, &[]).unwrap();
 }
 
@@ -49,7 +59,13 @@ fn keys(db: &Database) -> Vec<(i64, Option<Vec<u8>>)> {
 async fn a_complete_torrent_is_found_by_the_letters_and_digits_of_its_name() {
     on_each_engine("title_key_lookup", |db| {
         add(db, 1, "The.Show.S01E02.1080p.WEB-DL-GRP");
-        add(db, 2, "the show - s01e02 [1080p] web dl grp.mkv");
+        add_of(
+            db,
+            2,
+            "the show - s01e02 [1080p] web dl grp.mkv",
+            &["a.mkv"],
+        );
+        execute(db, "UPDATE torrents SET total_length = NULL", vec![]);
         add(db, 3, "The.Show.S01E02.720p.WEB-DL-GRP");
         add(db, 4, "...");
         let asked = "The Show S01E02 1080p WEB DL GRP";
@@ -114,81 +130,84 @@ async fn a_magnet_is_keyed_by_the_name_its_metainfo_gives() {
     .await;
 }
 
+// What the name of a torrent of one file ends in as the file's does is no part
+// of it. Any other name is whole, and an announced one may be either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pass_cut_short_goes_on_and_keys_every_name() {
-    on_each_engine("title_key_backfill", |db| {
-        for job_id in 1..=510 {
-            add(db, job_id, &format!("The.Show.S01E{job_id}.1080p-GRP"));
+async fn a_name_ends_as_its_one_file_does_or_is_whole() {
+    on_each_engine("title_key_ending", |db| {
+        add_of(db, 1, "Some.Tool.Live", &["a.iso", "b.iso"]);
+        add_of(db, 2, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
+        add_of(db, 3, "Some.Tool.Live", &["some-tool.iso"]);
+        add_of(db, 4, "Some.Tool.Live.iso", &["a.iso", "b.iso"]);
+        add_of(db, 5, "Some.Tool", &["a.iso", "b.iso"]);
+        complete(db);
+        assert_eq!(titled(db, "Some Tool Live", None), [1, 2, 3]);
+        assert_eq!(titled(db, "Some Tool", None), [5]);
+        // A name that ends as a file's may is looked up with it and without,
+        // the torrents found in order, no more of them than asked for.
+        for name in ["Some.Tool.Live.iso", "Some.Tool.Live.iso.torrent"] {
+            assert_eq!(titled(db, name, None), [1, 2, 3, 4], "{name}");
         }
-        add(db, 511, "...");
-        let added = keys(db);
-        assert_eq!(added.iter().filter(|(_, key)| key.is_none()).count(), 1);
-        // As a database upgraded to the column has them, but for one that was
-        // added since.
-        execute(
-            db,
-            "UPDATE torrents SET title_key = NULL WHERE job_id <> 3",
-            vec![],
-        );
-        let mut pass = db.title_key_backfill().unwrap().unwrap();
-        assert!(db.key_stored_titles(&mut pass).unwrap());
-        assert_eq!(pass.keyed, 500);
-        // Killed here: the next start reads where it got to.
-        let mut pass = db.title_key_backfill().unwrap().unwrap();
-        while db.key_stored_titles(&mut pass).unwrap() {}
-        assert_eq!(pass.keyed, 9);
-        assert_eq!(keys(db), added);
-        assert!(
-            db.title_key_backfill().unwrap().is_none(),
-            "{TITLE_BACKFILL_KEY}"
+        assert_eq!(titled(db, "Some.Tool.Live", None), [1, 2, 3, 5]);
+        assert_eq!(titled(db, "Some.Tool.Live", Some(700)), [2, 3]);
+        assert_eq!(
+            db.torrents_titled("Some.Tool.Live.iso", None, 3).unwrap(),
+            [1, 2, 3].map(JobId)
         );
     })
     .await;
 }
 
-// The pass after a start, whole, then again with nothing left: that one
-// writes nothing.
+// A magnet turned out to be of one file is keyed as any torrent of one is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_with_every_title_keyed_writes_nothing() {
-    let db = Database::open_in_memory().unwrap();
-    let on = db.clone();
-    let added = tokio::task::spawn_blocking(move || {
-        add(&on, 1, "A.Film.2020");
-        let added = keys(&on);
-        execute(&on, "UPDATE torrents SET title_key = NULL", vec![]);
-        added
-    })
-    .await
-    .unwrap();
-    crate::operations::recovery::key_torrent_titles(db.clone()).await;
-    let on = db.clone();
-    tokio::task::spawn_blocking(move || {
-        assert_eq!(keys(&on), added);
-        // Were the pass to run again it would find this torrent.
-        execute(
-            &on,
-            "UPDATE torrents SET title_key = {}",
-            vec![SqlArg::OptBytes(None)],
+async fn a_magnet_of_one_file_is_keyed_without_its_ending() {
+    on_each_engine("title_key_magnet_file", |db| {
+        add(db, 1, "what the link says");
+        complete(db);
+        let named = db.set_torrent_metainfo(
+            JobId(1),
+            Some([1; 20]),
+            None,
+            "Some.Tool.Live.iso",
+            &v1(&[("Some.Tool.Live.iso", 700, false), ("pad", 5, true)]),
+            false,
+            "/complete/tool",
+            None,
+            &[],
+            &[],
+            &Default::default(),
+            None,
+            &[],
         );
-        for (table, on_) in [
-            ("torrents", "UPDATE"),
-            ("duplicate_backfill_state", "INSERT"),
-            ("duplicate_backfill_state", "UPDATE"),
-        ] {
-            execute(
-                &on,
-                &format!(
-                    "CREATE TRIGGER refuse_{table}_{on_} BEFORE {on_} ON {table} \
-                     BEGIN SELECT RAISE(ABORT, 'written'); END"
-                ),
-                vec![],
-            );
-        }
+        assert_eq!(
+            named.unwrap(),
+            crate::torrents::file_paths::PathsWritten::Written
+        );
+        assert_eq!(titled(db, "Some Tool Live", None), [1]);
     })
-    .await
-    .unwrap();
-    crate::operations::recovery::key_torrent_titles(db.clone()).await;
-    tokio::task::spawn_blocking(move || assert_eq!(keys(&db), [(1, None)]))
-        .await
-        .unwrap();
+    .await;
+}
+
+// As a database upgraded to the column has them: the pass that indexes the
+// files of torrents stored before gives each the key an add does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pass_over_stored_files_keys_the_names() {
+    on_each_engine("title_key_backfill", |db| {
+        add_of(db, 1, "Some.Tool.Live", &["a.iso", "b.iso"]);
+        add_of(db, 2, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
+        add_of(db, 3, "...", &["a.iso"]);
+        let added = keys(db);
+        assert_eq!(added.iter().filter(|(_, key)| key.is_none()).count(), 1);
+        assert_ne!(added[0].1, None);
+        assert_eq!(added[0].1, added[1].1);
+        execute(
+            db,
+            "UPDATE torrents SET title_key = NULL, total_length = NULL",
+            vec![],
+        );
+        let mut pass = db.file_index_backfill().unwrap().unwrap();
+        while db.index_stored_files(&mut pass).unwrap() {}
+        assert_eq!(keys(db), added);
+    })
+    .await;
 }

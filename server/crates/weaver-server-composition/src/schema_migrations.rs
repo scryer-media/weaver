@@ -3624,9 +3624,7 @@ mod tests {
         use crate::torrents::file_index::{
             BACKFILL_PAGE_SQL, BY_LENGTH_SQL, BY_ROOT_SQL, OF_TOTAL_SQL,
         };
-        use crate::torrents::title_key::{
-            BY_TITLE_AND_TOTAL_SQL, BY_TITLE_SQL, TITLE_BACKFILL_SQL,
-        };
+        use crate::torrents::title_key::{BY_TITLE_AND_TOTAL_SQL, BY_TITLE_SQL};
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("files.db")).await;
         let catalog = embedded_catalog().unwrap();
@@ -3650,7 +3648,6 @@ mod tests {
                 BY_TITLE_AND_TOTAL_SQL.replacen("{}", "x'00'", 1).as_str(),
                 Some("idx_torrents_title_key"),
             ),
-            (TITLE_BACKFILL_SQL, None),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;

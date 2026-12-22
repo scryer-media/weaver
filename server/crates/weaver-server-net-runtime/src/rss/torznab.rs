@@ -10,7 +10,6 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use reqwest::Url;
 use weaver_server_torrent_store::torrents::indexers::IndexerCaps;
-use weaver_server_torrent_store::torrents::title_key::stem;
 
 use super::model::{FeedItem, parse_search_entries};
 
@@ -41,8 +40,8 @@ pub struct SearchItem {
 }
 
 /// The words an indexer is asked for a torrent of `name`: that name, with
-/// what separates its words as spaces and nothing left out but the ending of
-/// a file. None when there are none.
+/// what separates its words as spaces and nothing left out. None when there
+/// are none.
 pub fn search_words(name: &str) -> Option<String> {
     // Marks an indexer may read as an operator of its own search.
     let apart = |ch: char| {
@@ -50,10 +49,7 @@ pub fn search_words(name: &str) -> Option<String> {
             || (ch.is_ascii_punctuation() && ch != '\'')
             || matches!(ch, '【' | '】' | '「' | '」')
     };
-    let words: Vec<_> = stem(name)
-        .split(apart)
-        .filter(|word| !word.is_empty())
-        .collect();
+    let words: Vec<_> = name.split(apart).filter(|word| !word.is_empty()).collect();
     (!words.is_empty()).then(|| words.join(" "))
 }
 
@@ -222,12 +218,12 @@ mod tests {
                 "The.Show.S01E02.1080p.WEB-DL-GRP",
                 "The Show S01E02 1080p WEB DL GRP",
             ),
-            ("The.Show.2020.S10E123.mkv", "The Show 2020 S10E123"),
+            ("The.Show.2020.S10E123.mkv", "The Show 2020 S10E123 mkv"),
             ("The Show - S01 [1080p]", "The Show S01 1080p"),
             ("A.Film.2020.BluRay-GRP", "A Film 2020 BluRay GRP"),
             ("An Album (2019) [FLAC]", "An Album 2019 FLAC"),
             ("[Group] Bob's_thing.v1.2", "Group Bob's thing v1 2"),
-            ("system-12.1.0-amd64.iso", "system 12 1 0 amd64"),
+            ("system-12.1.0-amd64.iso", "system 12 1 0 amd64 iso"),
             ("【片】.2020", "片 2020"),
         ] {
             assert_eq!(search_words(name).as_deref(), Some(words), "{name}");

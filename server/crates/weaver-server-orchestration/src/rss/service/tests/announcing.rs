@@ -29,9 +29,11 @@ use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
 use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
-use crate::torrents::title_key::TorrentTitleQueries;
+use crate::torrents::title_key::title_arg;
 
 const SIZE: u64 = 100_000;
+// What the torrent held is called.
+const HELD: &str = "Silver.Horizon.S01E02.1080p.WEB-GRP";
 const LINK: &str = "http://tracker.test/a.torrent";
 
 // What comes of the fetch of a .torrent.
@@ -149,15 +151,19 @@ impl Told {
             SqlRuntime::execute(
                 datastore.write_exec(),
                 "INSERT INTO torrents \
-                        (job_id, infohash_v1, name, source, added_at_ms, state, total_length, completed_at_ms) \
-                 VALUES (7, {}, 'Silver.Horizon.S01E02.1080p.WEB-GRP', 'metainfo', 1, 'seeding', {}, 1)",
-                &[SqlArg::Bytes(vec![7; 20]), SqlArg::I64(SIZE as i64)],
+                        (job_id, infohash_v1, name, source, added_at_ms, state, total_length, completed_at_ms, \
+                         title_key) \
+                 VALUES (7, {}, {}, 'metainfo', 1, 'seeding', {}, 1, {})",
+                &[
+                    SqlArg::Bytes(vec![7; 20]),
+                    SqlArg::Text(HELD.to_owned()),
+                    SqlArg::I64(SIZE as i64),
+                    title_arg(HELD, None),
+                ],
             )
             .await
         })
         .unwrap();
-        let mut unkeyed = db.title_key_backfill().unwrap().unwrap();
-        while db.key_stored_titles(&mut unkeyed).unwrap() {}
         let torrents = Arc::new(Torrents {
             taking: AtomicBool::new(true),
             comes: StdMutex::new(Comes::Fails),

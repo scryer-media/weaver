@@ -20,6 +20,7 @@ use super::persistence::stored;
 use super::queries::{TorrentDatabase, corrupt, count, hash};
 use super::sealed::{open_api_key, seal_api_key};
 use super::snatches::{forget_origin, forget_origin_tx};
+use super::title_key::searched_name;
 
 /// The most indexers kept.
 pub const MAX_INDEXERS: usize = 100;
@@ -142,6 +143,8 @@ pub struct IndexerState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Searchee {
     pub job_id: JobId,
+    /// What to search for it by: its name, without its ending when it is of
+    /// one file and named as the file is.
     pub name: String,
     /// The bytes of all its files but padding.
     pub total: u64,
@@ -172,7 +175,8 @@ const SEARCHED_FOR: &str = "t.completed_at_ms IS NOT NULL AND t.retiring IS NULL
 /// torrent, the indexer and the most to read.
 pub fn never_searched_sql() -> String {
     format!(
-        "SELECT t.job_id AS job_id, t.name AS name, t.total_length AS total_length \
+        "SELECT t.job_id AS job_id, t.name AS name, t.title_key AS title_key, \
+                t.total_length AS total_length \
            FROM torrents t \
           WHERE t.job_id > {{}} AND {SEARCHED_FOR} \
             AND NOT EXISTS (SELECT 1 FROM cross_seed_searches s \
@@ -188,6 +192,7 @@ pub fn never_searched_sql() -> String {
 pub fn search_again_sql() -> String {
     format!(
         "SELECT s.job_id AS job_id, s.last_at AS last_at, t.name AS name, \
+                t.title_key AS title_key, \
                 t.total_length AS total_length \
            FROM cross_seed_searches s JOIN torrents t ON t.job_id = s.job_id \
           WHERE s.indexer_id = {{}} AND s.last_at >= {{}} AND s.last_at <= {{}} \
@@ -200,7 +205,8 @@ pub fn search_again_sql() -> String {
 /// One torrent, when it is to be searched for on an indexer.
 pub fn searchee_sql() -> String {
     format!(
-        "SELECT t.job_id AS job_id, t.name AS name, t.total_length AS total_length \
+        "SELECT t.job_id AS job_id, t.name AS name, t.title_key AS title_key, \
+                t.total_length AS total_length \
            FROM torrents t \
            LEFT JOIN cross_seed_searches s ON s.job_id = t.job_id AND s.indexer_id = {{}} \
           WHERE t.job_id = {{}} AND {SEARCHED_FOR} \
@@ -225,7 +231,7 @@ fn id_of(row: &SqlRow, column: &str) -> Result<u32, StateError> {
 fn searchee_from_row(row: &SqlRow) -> Result<Searchee, StateError> {
     Ok(Searchee {
         job_id: JobId(count(row, "job_id")?),
-        name: row.text("name")?,
+        name: searched_name(&row.text("name")?, row.opt_bytes("title_key")?.as_deref()),
         total: count(row, "total_length")?,
     })
 }

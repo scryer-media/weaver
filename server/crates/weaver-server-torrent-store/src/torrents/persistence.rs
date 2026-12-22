@@ -1800,6 +1800,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         let operator = operator_web_seeds.to_vec();
         let adopted = adopted_text(adopted)?;
         let key = self.borrow().encryption_key().cloned();
+        let files = Arc::new(FileRows::of_stored(job_id, metainfo));
         let head = vec![
             SqlArg::OptBytes(infohash_v1.map(|hash| hash.to_vec())),
             SqlArg::OptBytes(infohash_v2.map(|hash| hash.to_vec())),
@@ -1809,11 +1810,10 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::OptText(files_dir.map(str::to_owned)),
             SqlArg::Bool(true),
             SqlArg::OptText(adopted),
-            super::title_key::title_arg(name),
+            super::title_key::title_arg(name, files.only()),
             SqlArg::I64(id),
         ];
         let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
-        let files = Arc::new(FileRows::of_stored(job_id, metainfo));
         // Its files go by its metainfo's names until one is renamed.
         let paths = Arc::new(PathRows::of_stored(
             job_id,
@@ -2596,7 +2596,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         let job_id = torrent.job_id;
         let key = self.borrow().encryption_key().cloned();
         let torrent_args = torrent_args(torrent)?;
-        let title = super::title_key::title_arg(&torrent.name);
         let files = Arc::new(
             torrent
                 .metainfo
@@ -2605,6 +2604,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     FileRows::of_stored(job_id, metainfo)
                 }),
         );
+        let title = super::title_key::title_arg(&torrent.name, files.only());
         let base = torrent
             .files_dir
             .as_deref()

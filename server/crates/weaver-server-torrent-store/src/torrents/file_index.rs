@@ -7,7 +7,8 @@
 // it, written in the transaction that stores the metainfo and gone with the
 // torrent's row. Padding and empty files have no row. The sum of the lengths
 // is on the torrent's own row, written with them: what finds a torrent of a
-// size before any of the other's files is known.
+// size before any of the other's files is known. So is what its name is
+// compared by, for the name of a torrent of one file may end as the file's.
 //
 // Torrents stored before there were rows get theirs from one pass after
 // start-up (`file_index_backfill`), a small batch at a time. How far it got
@@ -15,7 +16,8 @@
 // transaction that writes the batch's rows, so a pass cut short goes on from
 // its last batch and one that ended is never made again.
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
@@ -27,6 +29,7 @@ use weaver_torrent::torrent_from_bytes;
 
 use super::persistence::{stored, update_column_tx};
 use super::queries::{TorrentDatabase, corrupt, count, metainfo_among};
+use super::title_key::title_arg;
 
 // The files a lookup returns when its caller names no limit, and the most
 // it returns whatever the caller names.
@@ -100,6 +103,9 @@ pub struct FileRows {
     // The bytes of all its files but padding; None when they are not known,
     // or past the database's range.
     total: Option<i64>,
+    // The name of the file of a torrent of one, padding not counted: what
+    // tells how the torrent's own name ends (`title_key`).
+    only: Option<String>,
 }
 
 impl FileRows {
@@ -108,8 +114,17 @@ impl FileRows {
         let info = torrent_from_bytes(metainfo)?.info.data.validate()?;
         let mut rows = Self::default();
         let mut total = 0u64;
+        let mut files = 0usize;
         for (index, file) in (0u32..).zip(info.iter_file_details()) {
-            if file.len == 0 || file.attrs().padding {
+            if file.attrs().padding {
+                continue;
+            }
+            files += 1;
+            rows.only = match files {
+                1 => file.filename.iter_components().last().map(Cow::into_owned),
+                _ => None,
+            };
+            if file.len == 0 {
                 continue;
             }
             total = total.saturating_add(file.len);
@@ -124,6 +139,11 @@ impl FileRows {
         }
         rows.total = i64::try_from(total).ok();
         Ok(rows)
+    }
+
+    /// The name of the one file listed, when it is one.
+    pub fn only(&self) -> Option<&str> {
+        self.only.as_deref()
     }
 
     // The rows of the metainfo stored for a torrent: none for one that does
@@ -349,9 +369,12 @@ pub(super) async fn save_place_tx(
 
 // Those of `ids` still stored, held to the end of `tx`: a torrent removed
 // since its metainfo was read takes no rows.
-async fn still_stored_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<BTreeSet<i64>, StateError> {
+async fn still_stored_tx(
+    tx: &mut SqlTx<'_>,
+    ids: &[i64],
+) -> Result<BTreeMap<i64, String>, StateError> {
     if ids.is_empty() {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     }
     let hold = match tx {
         SqlTx::Sqlite(_) => "",
@@ -360,12 +383,12 @@ async fn still_stored_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<BTreeSet<i64
     let placeholders = vec!["{}"; ids.len()].join(", ");
     let args: Vec<_> = ids.iter().copied().map(SqlArg::I64).collect();
     tx.fetch_all(
-        &format!("SELECT job_id FROM torrents WHERE job_id IN ({placeholders}){hold}"),
+        &format!("SELECT job_id, name FROM torrents WHERE job_id IN ({placeholders}){hold}"),
         &args,
     )
     .await?
     .iter()
-    .map(|row| row.i64("job_id"))
+    .map(|row| Ok((row.i64("job_id")?, row.text("name")?)))
     .collect()
 }
 
@@ -516,10 +539,15 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
                         let there = still_stored_tx(tx, &ids).await?;
                         let rows: Vec<_> = files
                             .iter()
-                            .filter(|(id, _)| there.contains(id))
+                            .filter(|(id, _)| there.contains_key(id))
                             .map(|(id, rows)| (*id, rows))
                             .collect();
                         insert_tx(tx, &rows).await?;
+                        let titles: Vec<_> = rows
+                            .iter()
+                            .map(|(id, rows)| (*id, title_arg(&there[id], rows.only())))
+                            .collect();
+                        update_column_tx(tx, "title_key", &titles).await?;
                         if let Some(place) = place {
                             save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
                         }
