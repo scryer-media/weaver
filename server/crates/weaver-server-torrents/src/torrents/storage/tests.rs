@@ -2096,6 +2096,7 @@ async fn a_torrent_moving_holds_up_no_other_torrent_of_its_session() {
                         .map(|name| (dir.join(name), moved.join(name)))
                         .collect();
                     crate::torrents::relocate::move_files(
+                        &weaver_server_disk::runtime::fs::JobMoves::of(1),
                         dir,
                         &moves,
                         Existing::Keep,

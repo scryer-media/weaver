@@ -1673,7 +1673,7 @@ pub(in crate::torrents) fn move_listed(
         let (mut listed, mut rest, mut stranded) = (None, None, Vec::new());
         let mut failed = first.failed.take();
         if failed.is_none() {
-            match relocate::move_files(dir, &moves, moving.existing, shares) {
+            match relocate::move_files(&job_moves, dir, &moves, moving.existing, shares) {
                 Ok(moved) => listed = Some(moved),
                 Err(error) => {
                     stranded = error.stranded;

@@ -226,42 +226,85 @@ impl JobMoves {
         dst: &Path,
         rename: impl Fn(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
         self.sweep(dst);
         // No copy is made for a name that is taken already.
         if std::fs::symlink_metadata(dst).is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let mut made = None;
+        let copy =
+            self.hidden_copy(dst, |copy| file_cache::copy_large_file(src, copy).map(drop))?;
+        renamed_or_gone(&copy, rename(&copy, dst))
+    }
+
+    // Puts a copy of the file `src` at `dst`, over what is there: by way of
+    // the hidden copy a move between disks makes, a clone where the disk
+    // makes one, renamed over `dst` once it is whole. What was at `dst`
+    // loses that name and is never written into, so another name of it, or
+    // what a link there leads to, keeps its bytes. `src` may be `dst`
+    // itself: its other names are then of another file. `go_on` is asked as
+    // the bytes are copied, and once more before the rename; its error, or
+    // any other, leaves `dst` as it was and no copy behind.
+    pub fn copy_over(
+        &self,
+        src: &Path,
+        dst: &Path,
+        mut go_on: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.sweep(dst);
+        let copy = self.hidden_copy(dst, |copy| {
+            let source = std::fs::File::open(src)?;
+            match clone_exclusive(&source, copy)? {
+                Linked::Made => Ok(()),
+                Linked::Unsupported => {
+                    file_cache::copy_large_file_with_progress(src, copy, |_| go_on()).map(drop)
+                }
+            }
+        })?;
+        let over = go_on()
+            .and_then(|()| {
+                let mode = std::fs::metadata(src)?.permissions();
+                apply_metadata_change(&copy, "copied mode", std::fs::set_permissions(&copy, mode))
+            })
+            .and_then(|()| std::fs::rename(&copy, dst));
+        renamed_or_gone(&copy, over)
+    }
+
+    // A new hidden file of this job's in `dst`'s folder, which `make` makes
+    // at the path given it, or leaves nothing there.
+    fn hidden_copy(
+        &self,
+        dst: &Path,
+        mut make: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
+        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
+        let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
         for n in 0..MOVE_COPY_TRIES {
             let copy = folder.join(move_copy_name(self.job, n));
             // Made new, so it is this move's own; a name something else
             // holds is passed over. The copy that failed removed what it
             // made, so a name still held is held by something else, which
             // Windows answers as denied when it is a folder.
-            match file_cache::copy_large_file(src, &copy) {
-                Ok(_) => {
-                    made = Some(Ok(copy));
-                    break;
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    made = Some(Err(error));
-                }
+            match make(&copy) {
+                Ok(()) => return Ok(copy),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = error,
                 Err(_) if std::fs::symlink_metadata(&copy).is_ok() => {
-                    made = Some(Err(io::Error::from(io::ErrorKind::AlreadyExists)));
+                    taken = io::Error::from(io::ErrorKind::AlreadyExists);
                 }
                 Err(error) => return Err(error),
             }
         }
         // Every name was taken, or the folder itself cannot be made (a file
         // holds its name): the last answer, never another try.
-        let copy = made.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::AlreadyExists)))?;
-        if let Err(error) = rename(&copy, dst) {
-            let _ = std::fs::remove_file(&copy);
-            return Err(error);
-        }
-        Ok(())
+        Err(taken)
     }
+}
+
+// What a rename of the hidden `copy` came to: one that failed takes the
+// copy with it.
+fn renamed_or_gone(copy: &Path, renamed: io::Result<()>) -> io::Result<()> {
+    renamed.inspect_err(|_| {
+        let _ = std::fs::remove_file(copy);
+    })
 }
 
 // The one call that both moves and refuses an existing target, atomically.
