@@ -8,8 +8,7 @@ use crate::settings::{Leaf, SeedingPolicy};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow};
 
-pub const CATEGORY_COLUMNS: &str =
-    "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout, \
+pub const CATEGORY_COLUMNS: &str = "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout, \
      incomplete_dir, incomplete_off";
 
 #[derive(Debug, Clone, PartialEq)]

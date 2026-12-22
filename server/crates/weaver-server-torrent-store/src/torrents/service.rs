@@ -637,7 +637,9 @@ pub fn delete_written(deletion: &Deletion) {
     // and only while its marker names the torrent's job: never a folder the
     // marker does not prove, and never through a link.
     if let (Some(dir), Some(owner)) = (&deletion.download_dir, deletion.owner) {
-        use weaver_server_jobs::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
+        use weaver_server_jobs::jobs::working_dir::{
+            OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
+        };
         if output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
             && let Err(error) = remove_emptied_output_dir(dir, owner)
         {

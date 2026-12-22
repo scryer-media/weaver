@@ -1372,7 +1372,9 @@ async fn a_move_that_kept_a_file_is_one_stopped_and_one_started_to_a_tracker() {
 }
 
 // The next announce heard that carries an event.
-pub(super) async fn next_event(announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>) -> Heard {
+pub(super) async fn next_event(
+    announces: &mut tokio::sync::mpsc::UnboundedReceiver<Heard>,
+) -> Heard {
     loop {
         let heard = announces.recv().await.unwrap();
         if heard.event.is_some() {

@@ -349,7 +349,9 @@ fn config_roundtrip() {
             tls_ca_cert: None,
         }],
         categories: vec![CategoryConfig {
-            incomplete: weaver_server_settings::categories::IncompleteFolder::Folder("/srv/incomplete/tv".to_owned()),
+            incomplete: weaver_server_settings::categories::IncompleteFolder::Folder(
+                "/srv/incomplete/tv".to_owned(),
+            ),
             content_layout: Some(crate::settings::model::ContentLayout::Original),
             upload_cap: Default::default(),
             seeding: Some(crate::settings::SeedingPolicy {
