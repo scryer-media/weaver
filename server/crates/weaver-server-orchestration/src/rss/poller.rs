@@ -95,7 +95,11 @@ impl RssService {
     pub fn start_background_loop(&self) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
-            tokio::join!(service.poll_when_due(), service.run_matched_worker());
+            tokio::join!(
+                service.poll_when_due(),
+                service.run_matched_worker(),
+                service.run_searches()
+            );
         })
     }
 

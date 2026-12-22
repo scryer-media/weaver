@@ -8,6 +8,7 @@ pub mod cross_seed;
 pub mod file_index;
 pub mod files;
 pub mod history_persistence;
+pub mod indexers;
 pub mod intake;
 pub mod layout;
 pub mod live;

@@ -224,13 +224,13 @@ held here instead of downloaded. One added by a `PARTIAL` match lacks a
 little of its content: it is checked whole while `PAUSED`, then downloads the
 rest by itself, or stays paused until resumed when over 50 MiB is left.
 `crossSeedOrigin` is `OPERATOR` (added by
-the operator or an app) or `FEED` (an RSS rule with the `MATCH` action); null
-on any other torrent. `crossSeedOf` is the torrent it was linked from, null
+the operator or an app), `FEED` (an RSS rule with the `MATCH` action) or
+`INDEXER` (a search of an indexer); null on any other torrent. `crossSeedOf` is the torrent it was linked from, null
 once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
 blocks), `HARD_LINKED` (the same files under other names), `COPIED` (hard
 links once, copied since by a move to another disk).
 
-One from a feed in category `tv` is reported in `tv.cross-seed` by the
+One from a feed or a search in category `tv` is reported in `tv.cross-seed` by the
 qBittorrent API and in the queue, so an app that watches `tv` does not import
 it. `category` on a torrent here is still `tv`, and its folder, route and
 seeding goals are that category's. One in no category is reported in
@@ -240,7 +240,10 @@ A `MATCH` rule adds no download: it asks for an item's .torrent only when the
 item says a size within 2 percent of a complete torrent held here, then adds
 it as a cross-seed if its files match and are proven.
 
-`crossSeedSnatches` lists what came of each item. `state`:
+A search of the indexers (`weaver-configure`) treats each result as such an
+item, against the torrent it searched for alone.
+
+`crossSeedSnatches` lists what came of each item, by `origin`. `state`:
 
 | State | Meaning |
 |---|---|

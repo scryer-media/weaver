@@ -19,6 +19,7 @@ use crate::pipeline::queue::Queue;
 use crate::settings::SeedingPolicy;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::SnatchDecision;
+use tokio::sync::{broadcast, watch};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_torrent::core::hash_id::InfoHashes;
 
@@ -214,6 +215,20 @@ impl CrossSeedAsker {
             id: Some(id),
         }
     }
+
+    pub const fn indexer(id: u32) -> Self {
+        Self {
+            origin: CrossSeedOrigin::Indexer,
+            id: Some(id),
+        }
+    }
+}
+
+/// A torrent whose download ended, under the name it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinishedTorrent {
+    pub job_id: JobId,
+    pub name: String,
 }
 
 /// What came of a .torrent handed over to be a cross-seed.
@@ -255,6 +270,16 @@ pub trait ClassIntake: Send + Sync {
         metainfo: Vec<u8>,
         asker: CrossSeedAsker,
     ) -> Result<CrossSeedAnswer, AddRefusal>;
+    /// Whether the class takes new jobs, rung when that changes; None for a
+    /// class whose answer never does.
+    fn taking(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+    /// Each torrent whose download ends from now on; None for a class of no
+    /// torrents.
+    fn finished(&self) -> Option<broadcast::Receiver<FinishedTorrent>> {
+        None
+    }
 }
 
 /// One class of job. Each job id has one class: the one that published it,

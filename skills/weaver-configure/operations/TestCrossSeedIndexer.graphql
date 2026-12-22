@@ -1,0 +1,13 @@
+# Contacts a saved indexer, with its stored key, and asks what it searches.
+# On the cross-seed search route; nothing is searched for. Needs the
+# operator's yes naming the host. Scope: ADMIN.
+# Variables: {"id": 1}
+mutation TestCrossSeedIndexer($id: Int!) {
+  testCrossSeedIndexer(id: $id) {
+    status
+    httpStatus
+    snoozedUntil
+    searchesTv
+    searchesMovies
+  }
+}

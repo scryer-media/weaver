@@ -13,13 +13,15 @@ use tracing::field::{Field, Visit};
 use tracing::{Event, Metadata, Subscriber, span};
 
 use super::*;
+use crate::proxies::{Consumer, ProxiesPersistenceQueries, RoutingPolicy};
 use crate::rss::persistence::guid_hash;
-use crate::rss::service::test_fixture::build_service;
+use crate::rss::service::test_fixture::{build_service, search_indexers};
 use crate::rss::{
     RssFeedRow, RssPersistenceQueries, RssQueries, RssRuleAction, RssRuleRow, RssSeenDecision,
     RssService, RssSyncReport,
 };
 use crate::settings::model::CrossSeedMatch;
+use crate::torrents::indexers::{CrossSeedIndexers, IndexerCaps, IndexerEdit, KeyEdit};
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
@@ -374,6 +376,63 @@ async fn an_item_not_proven_is_fetched_once_and_adds_nothing() {
         listener.accept().unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
+}
+
+// An indexer searched for a torrent held here ends as a feed's item does: a
+// seed at once, asked for by the indexer, its .torrent fetched once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_of_a_search_is_added_and_seeds() {
+    let fed = Fed::new().await;
+    let db = fed.held.rig.db.clone();
+    let added = db.add_cross_seed_indexer(IndexerEdit {
+        name: "An indexer".to_owned(),
+        url: format!("{}/api", fed.base),
+        api_key: KeyEdit::Clear,
+        enabled: true,
+        categories: Vec::new(),
+    });
+    let indexer = added.unwrap().unwrap();
+    let caps = IndexerCaps {
+        search: true,
+        ..IndexerCaps::default()
+    };
+    let now = chrono::Utc::now().timestamp();
+    db.keep_cross_seed_caps(indexer, caps, now).unwrap();
+    fed.served.put("/a.torrent", StatusCode::OK, matching(None));
+    let link = format!("{}/a.torrent", fed.base);
+    let found = format!(
+        r#"<?xml version="1.0"?><rss version="2.0"><channel><item><guid>{link}</guid>
+           <title>An item</title><size>100000</size>
+           <enclosure url="{link}" length="100000" type="application/x-bittorrent"/>
+           </item></channel></rss>"#
+    );
+    fed.served.put("/api", StatusCode::OK, found.into_bytes());
+    db.save_proxy_routing_policy(Consumer::CrossSeedSearch, &RoutingPolicy::default())
+        .unwrap();
+    let handle = &fed.rss.inner.handle;
+    handle.proxy_runtime().unwrap().reload().await.unwrap();
+    let mut changes = handle.state().subscribe_job_changes();
+    search_indexers(&fed.rss).await;
+    let running = fed.rss.start_background_loop();
+    let service = fed.held.rig.service.clone();
+    let job_id = loop {
+        changes.borrow_and_update();
+        let made = service.cross_seeds_of(fed.held.source, None, 9).await;
+        if let [job_id] = made.unwrap()[..] {
+            break job_id;
+        }
+        changes.changed().await.unwrap();
+    };
+    let view = seeding_view(&service, &mut changes, job_id).await;
+    assert_eq!(view.have_bytes, 100_000);
+    let record = db.get_torrent(job_id).unwrap().unwrap();
+    let placed = record.cross_seed.unwrap();
+    assert_eq!(
+        (placed.origin, placed.origin_id),
+        (Some(CrossSeedOrigin::Indexer), Some(indexer))
+    );
+    assert_eq!(fed.served.asked(), ["/api", "/a.torrent"]);
+    running.abort();
 }
 
 // Every event, its fields spelled out.

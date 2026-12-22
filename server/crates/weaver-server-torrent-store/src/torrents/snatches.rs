@@ -6,8 +6,12 @@
 // twice: across polls, across restarts, and after a crash in between, when
 // whether the tracker answered is not known.
 
+use std::collections::HashMap;
+
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::sql_runtime::{
+    SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
+};
 use weaver_torrent::core::hash_id::InfoHashes;
 
 use super::model::CrossSeedOrigin;
@@ -220,6 +224,11 @@ fn snatch_from_row(row: &SqlRow) -> Result<Snatch, StateError> {
     })
 }
 
+fn guid_of(row: &SqlRow) -> Result<[u8; 32], StateError> {
+    let guid = row.bytes("guid_hash")?;
+    <[u8; 32]>::try_from(guid.as_slice()).map_err(|_| corrupt("guid_hash", guid.len()))
+}
+
 fn attempts(row: &SqlRow) -> Result<u32, StateError> {
     let attempts = row.i64("attempts")?;
     u32::try_from(attempts).map_err(|_| corrupt("attempts", attempts))
@@ -241,15 +250,13 @@ pub struct SnatchPlace {
     pub passed: usize,
 }
 
-/// The rows of one origin fetched and not decided, the oldest first: its
-/// code, the time to begin at, the row to begin past, and the most to read.
-/// The origin is an expression so that the index by time is read, not every
-/// row of the origin by the primary key.
-pub const UNDECIDED_SNATCHES_SQL: &str = "SELECT at, origin_id, guid_hash \
+/// The rows fetched and not decided, the oldest first: the time to begin at,
+/// the row to begin past, and the most to read.
+pub const UNDECIDED_SNATCHES_SQL: &str = "SELECT at, origin, origin_id, guid_hash \
       FROM cross_seed_snatches \
-     WHERE origin || '' = {} AND at >= {} AND (at, origin_id, guid_hash) > ({}, {}, {}) \
+     WHERE at >= {} AND (at, origin, origin_id, guid_hash) > ({}, {}, {}, {}) \
        AND state = 'fetched' AND decision IS NULL \
-     ORDER BY at, origin_id, guid_hash LIMIT {}";
+     ORDER BY at, origin, origin_id, guid_hash LIMIT {}";
 
 /// An item whose .torrent is kept and that nothing came of yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,13 +265,35 @@ pub struct UndecidedSnatch {
     pub key: SnatchKey,
 }
 
+/// A page of the undecided rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndecidedPage {
+    /// Those of an origin this build knows.
+    pub rows: Vec<UndecidedSnatch>,
+    /// Where the next page begins; None when this is the last.
+    pub next: Option<UndecidedFrom>,
+}
+
 /// Where a read of the undecided rows begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndecidedFrom {
     /// With the rows written at this time.
     At(i64),
-    /// Past this row.
-    Past(UndecidedSnatch),
+    /// Past this row, by its columns as they are stored.
+    Past {
+        at: i64,
+        origin: String,
+        origin_id: i64,
+        guid_hash: Vec<u8>,
+    },
+}
+
+impl UndecidedFrom {
+    pub fn at(&self) -> i64 {
+        match self {
+            Self::At(at) | Self::Past { at, .. } => *at,
+        }
+    }
 }
 
 /// A row as the list shows it: whose item it is, but not which.
@@ -382,14 +411,21 @@ pub trait CrossSeedSnatches {
         after: Option<SnatchPlace>,
         limit: usize,
     ) -> Result<Vec<ListedSnatch>, StateError>;
-    /// At most `limit` rows of `origin` fetched and not decided, the oldest
-    /// first.
-    fn undecided_snatches(
+    /// The rows there are of `guids` from one source, by guid: one read per
+    /// bind-sized chunk.
+    fn snatches_of(
         &self,
         origin: CrossSeedOrigin,
+        origin_id: u32,
+        guids: &[[u8; 32]],
+    ) -> Result<HashMap<[u8; 32], Snatch>, StateError>;
+    /// At most `limit` rows fetched and not decided, whatever asked for
+    /// them, the oldest first.
+    fn undecided_snatches(
+        &self,
         from: UndecidedFrom,
         limit: usize,
-    ) -> Result<Vec<UndecidedSnatch>, StateError>;
+    ) -> Result<UndecidedPage, StateError>;
     /// The .torrent kept for `key`; None once it is pruned, and for one the
     /// instance key does not open.
     fn snatch_metainfo(&self, key: SnatchKey) -> Result<Option<Vec<u8>>, StateError>;
@@ -579,45 +615,95 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         })
     }
 
-    fn undecided_snatches(
+    fn snatches_of(
         &self,
         origin: CrossSeedOrigin,
+        origin_id: u32,
+        guids: &[[u8; 32]],
+    ) -> Result<HashMap<[u8; 32], Snatch>, StateError> {
+        let mut found = HashMap::with_capacity(guids.len());
+        if guids.is_empty() {
+            return Ok(found);
+        }
+        let guids = guids.to_vec();
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            // Two binds name the source.
+            let chunk = max_rows_for_engine(datastore.engine(), 1).saturating_sub(2);
+            for guids in guids.chunks(chunk) {
+                let mut args = vec![
+                    SqlArg::Text(origin.code().to_owned()),
+                    SqlArg::I64(i64::from(origin_id)),
+                ];
+                args.extend(guids.iter().map(|guid| SqlArg::Bytes(guid.to_vec())));
+                let sql = format!(
+                    "SELECT guid_hash, state, decision, info_hash_v1, info_hash_v2, at, \
+                            attempts, next_attempt_at \
+                       FROM cross_seed_snatches \
+                      WHERE origin = {{}} AND origin_id = {{}} AND guid_hash IN ({})",
+                    vec!["{}"; guids.len()].join(", ")
+                );
+                for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
+                    found.insert(guid_of(&row)?, snatch_from_row(&row)?);
+                }
+            }
+            Ok(found)
+        })
+    }
+
+    fn undecided_snatches(
+        &self,
         from: UndecidedFrom,
         limit: usize,
-    ) -> Result<Vec<UndecidedSnatch>, StateError> {
-        // No row is before one with no id and an empty hash.
-        let (at, origin_id, guid_hash) = match from {
-            UndecidedFrom::At(at) => (at, 0, Vec::new()),
-            UndecidedFrom::Past(row) => (row.at, row.key.origin_id, row.key.guid_hash.to_vec()),
+    ) -> Result<UndecidedPage, StateError> {
+        // No row is before one with no origin, no id and an empty hash.
+        let (at, origin, origin_id, guid_hash) = match from {
+            UndecidedFrom::At(at) => (at, String::new(), 0, Vec::new()),
+            UndecidedFrom::Past {
+                at,
+                origin,
+                origin_id,
+                guid_hash,
+            } => (at, origin, origin_id, guid_hash),
         };
         let args = [
-            SqlArg::Text(origin.code().to_owned()),
             SqlArg::I64(at),
             SqlArg::I64(at),
-            SqlArg::I64(i64::from(origin_id)),
+            SqlArg::Text(origin),
+            SqlArg::I64(origin_id),
             SqlArg::Bytes(guid_hash),
             SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
         ];
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(datastore.read_exec(), UNDECIDED_SNATCHES_SQL, &args)
-                .await?
-                .iter()
-                .map(|row| {
-                    let origin_id = row.i64("origin_id")?;
-                    let guid_hash = row.bytes("guid_hash")?;
-                    Ok(UndecidedSnatch {
-                        at: row.i64("at")?,
-                        key: SnatchKey {
-                            origin,
-                            origin_id: u32::try_from(origin_id)
-                                .map_err(|_| corrupt("origin_id", origin_id))?,
-                            guid_hash: <[u8; 32]>::try_from(guid_hash.as_slice())
-                                .map_err(|_| corrupt("guid_hash", guid_hash.len()))?,
-                        },
-                    })
-                })
-                .collect()
+            let read =
+                SqlRuntime::fetch_all(datastore.read_exec(), UNDECIDED_SNATCHES_SQL, &args).await?;
+            let next = match read.last() {
+                Some(last) if read.len() == limit => Some(UndecidedFrom::Past {
+                    at: last.i64("at")?,
+                    origin: last.text("origin")?,
+                    origin_id: last.i64("origin_id")?,
+                    guid_hash: last.bytes("guid_hash")?,
+                }),
+                _ => None,
+            };
+            let mut rows = Vec::with_capacity(read.len());
+            for row in &read {
+                let Some(origin) = CrossSeedOrigin::of_code(&row.text("origin")?) else {
+                    continue;
+                };
+                let origin_id = row.i64("origin_id")?;
+                rows.push(UndecidedSnatch {
+                    at: row.i64("at")?,
+                    key: SnatchKey {
+                        origin,
+                        origin_id: u32::try_from(origin_id)
+                            .map_err(|_| corrupt("origin_id", origin_id))?,
+                        guid_hash: guid_of(row)?,
+                    },
+                });
+            }
+            Ok(UndecidedPage { rows, next })
         })
     }
 

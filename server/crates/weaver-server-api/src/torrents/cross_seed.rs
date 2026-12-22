@@ -38,6 +38,8 @@ pub enum CrossSeedOriginGql {
     Operator,
     /// An RSS feed, by a rule with the `MATCH` action.
     Feed,
+    /// An indexer, by a search of it.
+    Indexer,
 }
 
 impl From<CrossSeedOrigin> for CrossSeedOriginGql {
@@ -45,6 +47,7 @@ impl From<CrossSeedOrigin> for CrossSeedOriginGql {
         match origin {
             CrossSeedOrigin::Operator => Self::Operator,
             CrossSeedOrigin::Feed => Self::Feed,
+            CrossSeedOrigin::Indexer => Self::Indexer,
         }
     }
 }
@@ -303,6 +306,8 @@ pub struct CrossSeedSnatchGql {
     pub origin: Option<CrossSeedOriginGql>,
     /// The RSS feed that asked for it; null for one no feed did.
     pub feed_id: Option<u32>,
+    /// The indexer whose search found it; null for one none did.
+    pub indexer_id: Option<u32>,
     /// How many times its .torrent was asked for.
     pub attempts: u32,
 }
@@ -316,7 +321,11 @@ impl From<&ListedSnatch> for CrossSeedSnatchGql {
             origin: listed.origin.map(Into::into),
             feed_id: match listed.origin {
                 Some(CrossSeedOrigin::Feed) => Some(listed.origin_id),
-                Some(CrossSeedOrigin::Operator) | None => None,
+                Some(CrossSeedOrigin::Operator | CrossSeedOrigin::Indexer) | None => None,
+            },
+            indexer_id: match listed.origin {
+                Some(CrossSeedOrigin::Indexer) => Some(listed.origin_id),
+                Some(CrossSeedOrigin::Operator | CrossSeedOrigin::Feed) | None => None,
             },
             attempts: listed.snatch.attempts,
         }

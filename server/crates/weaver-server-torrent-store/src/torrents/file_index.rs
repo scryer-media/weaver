@@ -68,6 +68,13 @@ pub const OF_TOTAL_SQL: &str = "SELECT job_id FROM torrents \
 // of one of that size is still of about it.
 const SIZE_LEEWAY: u128 = 2;
 
+/// Whether a torrent of `total` bytes may be the one said to be `size`, or
+/// lack no more of it than a partial match allows.
+pub fn is_about(total: u64, size: u64) -> bool {
+    let (least, most) = totals_about(size);
+    i64::try_from(total).is_ok_and(|total| (least..=most).contains(&total))
+}
+
 // The totals within the leeway of `size`.
 fn totals_about(size: u64) -> (i64, i64) {
     let bound = |total: u128| i64::try_from(total).unwrap_or(i64::MAX);

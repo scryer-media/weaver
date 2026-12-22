@@ -207,6 +207,10 @@ impl SettingsEdit {
                 "torrent.cross_seed_match",
                 torrent.cross_seed_match.as_str().to_owned(),
             ),
+            (
+                "torrent.cross_seed_search",
+                torrent.cross_seed_search.to_string(),
+            ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
             (
@@ -880,6 +884,8 @@ fn torrent_config_from_settings(
             .get("torrent.cross_seed_match")
             .and_then(|v| CrossSeedMatch::parse(v))
             .unwrap_or(defaults.cross_seed_match),
+        cross_seed_search: parsed_setting(settings, "torrent.cross_seed_search")
+            .unwrap_or(defaults.cross_seed_search),
     }
 }
 

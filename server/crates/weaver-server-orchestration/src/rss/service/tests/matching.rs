@@ -128,7 +128,7 @@ fn read(db: &Database, sql: &'static str) -> Vec<SqlRow> {
 }
 
 // Every row of any table written from here on is counted.
-fn count_writes(db: &Database) {
+pub(super) fn count_writes(db: &Database) {
     let tables = read(
         db,
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
@@ -149,7 +149,7 @@ fn count_writes(db: &Database) {
     }
 }
 
-fn writes(db: &Database) -> i64 {
+pub(super) fn writes(db: &Database) -> i64 {
     read(db, "SELECT COUNT(*) AS n FROM written")[0]
         .i64("n")
         .unwrap()

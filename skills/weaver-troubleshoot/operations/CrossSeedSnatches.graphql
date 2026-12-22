@@ -1,4 +1,4 @@
-# RSS items asked for as cross-seeds and what came of each, newest first.
+# Items of feeds and indexers asked for as cross-seeds, what came of each, newest first.
 # Names no item, link or tracker. Scope: READ.
 # Variables: {"first": 25, "after": null}
 # first at most 500. Next page: "after" = nextCursor; null on the last page.
@@ -11,6 +11,7 @@ query CrossSeedSnatches($first: Int = 25, $after: String) {
       at
       origin
       feedId
+      indexerId
       attempts
     }
   }

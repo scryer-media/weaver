@@ -13,7 +13,7 @@ use crate::SchedulerError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
     AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker, CrossSeedMade,
-    CrossSeedRefused, JobClass, RefusalReason, Submission,
+    CrossSeedRefused, FinishedTorrent, JobClass, RefusalReason, Submission,
 };
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::Protocol;
@@ -23,6 +23,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError, Weak};
+use tokio::sync::{broadcast, watch};
 use weaver_server_torrent_store::torrents::snatches::SnatchDecision;
 
 // A snapshot of the download queue's end from the last pass, extended by
@@ -501,6 +502,14 @@ impl ClassIntake for TorrentClass {
             Some(_) => Err(refusal(AddError::Off)),
             None => Err(AddRefusal::not_running(Protocol::Torrent)),
         }
+    }
+
+    fn taking(&self) -> Option<watch::Receiver<bool>> {
+        self.service().map(|service| service.taking())
+    }
+
+    fn finished(&self) -> Option<broadcast::Receiver<FinishedTorrent>> {
+        self.service().map(|service| service.subscribe_finished())
     }
 
     async fn add(&self, submission: Submission) -> Result<JobId, AddRefusal> {

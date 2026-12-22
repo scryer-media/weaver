@@ -23,6 +23,7 @@ use weaver_torrent::{
 
 use crate::StateError;
 use crate::jobs::JobId;
+pub use crate::jobs::class::FinishedTorrent;
 use crate::jobs::handle::{HoldSet, JobInfo, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::{JobStatus, Protocol};
 use crate::jobs::phase_progress::{JobPhase, JobPhaseProgress};
@@ -929,13 +930,6 @@ pub enum ListError {
 
 // How many ended downloads a slow listener may fall behind by.
 const FINISHED_TORRENTS_HELD: usize = 64;
-
-/// A torrent whose download ended, under the name it shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FinishedTorrent {
-    pub job_id: JobId,
-    pub name: String,
-}
 
 pub struct Inner {
     pub db: Database,

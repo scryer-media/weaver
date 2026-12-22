@@ -343,29 +343,44 @@ fn what_is_not_decided_is_read_by_page() {
         .unwrap();
     db.decide_snatch(snatch_key(1, 4), SnatchDecision::NoMatch, None)
         .unwrap();
-    let read = |from| {
-        db.undecided_snatches(CrossSeedOrigin::Feed, from, 2)
-            .unwrap()
+    // One an indexer gave is among them, and one of an origin no build here
+    // knows is passed over without ending the pages.
+    let searched = SnatchKey {
+        origin: CrossSeedOrigin::Indexer,
+        ..snatch_key(1, 8)
     };
-    let mut from = UndecidedFrom::At(i64::MIN);
-    let mut all = Vec::new();
-    while let Some(last) = {
-        let page = read(from);
-        all.extend(page.iter().map(|row| (row.at, row.key)));
-        page.last().copied()
-    } {
-        from = UndecidedFrom::Past(last);
+    for key in [searched, snatch_key(1, 9)] {
+        db.begin_snatch(key, 25).unwrap();
+        db.keep_snatch(key, b"de", 25).unwrap();
     }
-    let waiting = [(10, 3), (20, 1), (20, 2), (30, 5)];
-    assert_eq!(all, waiting.map(|(at, item)| (at, snatch_key(1, item))));
-    let late = read(UndecidedFrom::At(21));
+    for sql in [
+        "DELETE FROM cross_seed_snatch_metainfo WHERE guid_hash = {}",
+        "UPDATE cross_seed_snatches SET origin = 'comet' WHERE guid_hash = {}",
+    ] {
+        let guid = snatch_key(1, 9).guid_hash.to_vec();
+        execute(&db, sql, vec![SqlArg::Bytes(guid)]);
+    }
+    let read = |from| db.undecided_snatches(from, 2).unwrap();
+    let mut from = Some(UndecidedFrom::At(i64::MIN));
+    let mut all = Vec::new();
+    while let Some(place) = from {
+        let page = read(place);
+        all.extend(page.rows.iter().map(|row| (row.at, row.key)));
+        from = page.next;
+    }
+    assert_eq!(
+        all,
+        [
+            (10, snatch_key(1, 3)),
+            (20, snatch_key(1, 1)),
+            (20, snatch_key(1, 2)),
+            (25, searched),
+            (30, snatch_key(1, 5)),
+        ]
+    );
+    let late = read(UndecidedFrom::At(26)).rows;
     assert_eq!(late.len(), 1);
     assert_eq!(late[0].key, snatch_key(1, 5));
-    assert!(
-        db.undecided_snatches(CrossSeedOrigin::Operator, UndecidedFrom::At(0), 9)
-            .unwrap()
-            .is_empty()
-    );
 }
 
 fn count_of(db: &Database, table: &'static str) -> i64 {

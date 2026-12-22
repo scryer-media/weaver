@@ -1,0 +1,17 @@
+# Write. Adds an indexer to search for cross-seeds. Asks it nothing itself.
+# url: its Torznab address, with no query. apiKey only through
+# scripts/add-secret.sh. categories: Torznab numbers, none for all. Enabled
+# while searching is on, it is searched at once. Needs the operator's yes
+# naming the host. Scope: ADMIN.
+# Variables: {"input": {"name": "Example", "enabled": true,
+#   "url": "https://indexer.example.com/api", "categories": [2000, 5000]}}
+mutation AddCrossSeedIndexer($input: CrossSeedIndexerInput!) {
+  addCrossSeedIndexer(input: $input) {
+    id
+    name
+    url
+    hasApiKey
+    enabled
+    categories
+  }
+}

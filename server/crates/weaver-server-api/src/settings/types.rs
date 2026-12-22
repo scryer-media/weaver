@@ -1968,6 +1968,9 @@ pub struct TorrentSettings {
     /// How the files of a torrent made from one held here are matched to
     /// that one's, when what asks for it does not say.
     pub cross_seed_match: TorrentCrossSeedMatchGql,
+    /// Whether the indexers are searched for cross-seeds of the torrents held
+    /// here.
+    pub cross_seed_search: bool,
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
@@ -2020,6 +2023,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             slow_download_rate_kib: value.slow_download_rate_kib,
             slow_inactive_secs: value.slow_inactive_secs,
             cross_seed_match: value.cross_seed_match.into(),
+            cross_seed_search: value.cross_seed_search,
         }
     }
 }
@@ -2075,6 +2079,7 @@ pub struct TorrentSettingsInput {
     /// Seconds.
     pub slow_inactive_secs: Option<u32>,
     pub cross_seed_match: Option<TorrentCrossSeedMatchGql>,
+    pub cross_seed_search: Option<bool>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2245,6 +2250,9 @@ impl TorrentSettingsInput {
         }
         if let Some(mode) = self.cross_seed_match {
             torrent.cross_seed_match = mode.into();
+        }
+        if let Some(search) = self.cross_seed_search {
+            torrent.cross_seed_search = search;
         }
     }
 }

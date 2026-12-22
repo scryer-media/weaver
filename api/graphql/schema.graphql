@@ -680,6 +680,151 @@ type CrossSeedAdded {
 }
 
 """
+An indexer searched for cross-seeds.
+"""
+type CrossSeedIndexer {
+	id: Int!
+	name: String!
+	"""
+	Where it is asked, without its API key.
+	"""
+	url: String!
+	"""
+	Whether it is asked with an API key.
+	"""
+	hasApiKey: Boolean!
+	enabled: Boolean!
+	"""
+	The categories a search is limited to; none for all.
+	"""
+	categories: [Int!]!
+	"""
+	Until when it is not asked anything, as it said itself; null when it
+	may be asked now.
+	"""
+	snoozedUntil: DateTime
+	"""
+	When the last daily pass over the torrents began on it; null before
+	the first.
+	"""
+	lastSweepAt: DateTime
+}
+
+"""
+An indexer to search for cross-seeds.
+"""
+input CrossSeedIndexerInput {
+	name: String!
+	"""
+	Its Torznab address, http or https, with no query: the API key is
+	given apart.
+	"""
+	url: String!
+	"""
+	Null for none; on an update, the stored one is kept when this is not
+	given.
+	"""
+	apiKey: String
+	enabled: Boolean!
+	"""
+	The categories a search is limited to; none for all.
+	"""
+	categories: [Int!]! = []
+}
+
+"""
+What an indexer was found to be when it was asked.
+"""
+enum CrossSeedIndexerStatus {
+	"""
+	It answers searches.
+	"""
+	OK
+	"""
+	Its stored API key does not open with this instance's key.
+	"""
+	KEY_SEALED
+	"""
+	It asked not to be asked anything for now, and was not.
+	"""
+	SNOOZED
+	"""
+	It said that too much was asked of it.
+	"""
+	RATE_LIMITED
+	"""
+	The cross-seed search route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes are being changed.
+	"""
+	ROUTES_CHANGING
+	"""
+	Its name does not resolve.
+	"""
+	NAME_UNRESOLVED
+	"""
+	Its address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	Its URL, or one it redirects to, cannot be asked.
+	"""
+	BAD_URL
+	"""
+	It does not take the API key.
+	"""
+	UNAUTHORIZED
+	"""
+	It answered with an HTTP error.
+	"""
+	HTTP_ERROR
+	"""
+	Its answer is over the bound of one.
+	"""
+	TOO_LARGE
+	"""
+	Its answer is not one of a Torznab indexer.
+	"""
+	NOT_TORZNAB
+	"""
+	It refused the request.
+	"""
+	REFUSED
+	"""
+	It answers no search.
+	"""
+	NO_SEARCH
+}
+
+"""
+What came of asking an indexer what it answers.
+"""
+type CrossSeedIndexerTest {
+	status: CrossSeedIndexerStatus!
+	"""
+	The HTTP status of an HTTP error.
+	"""
+	httpStatus: Int
+	"""
+	Until when it is not asked anything.
+	"""
+	snoozedUntil: DateTime
+	"""
+	Whether it answers searches for episodes and seasons.
+	"""
+	searchesTv: Boolean!
+	"""
+	Whether it answers searches for films.
+	"""
+	searchesMovies: Boolean!
+}
+
+"""
 How a cross-seed's files were made from another torrent's.
 """
 enum CrossSeedLink {
@@ -709,6 +854,10 @@ enum CrossSeedOrigin {
 	An RSS feed, by a rule with the `MATCH` action.
 	"""
 	FEED
+	"""
+	An indexer, by a search of it.
+	"""
+	INDEXER
 }
 
 """
@@ -1003,6 +1152,10 @@ type CrossSeedSnatch {
 	The RSS feed that asked for it; null for one no feed did.
 	"""
 	feedId: Int
+	"""
+	The indexer whose search found it; null for one none did.
+	"""
+	indexerId: Int
 	"""
 	How many times its .torrent was asked for.
 	"""
@@ -4389,6 +4542,26 @@ type MutationRoot {
 	unit. Never refused for a seeding goal still to meet.
 	"""
 	removeTorrents(ids: [Int!]!, deleteFiles: Boolean! = false): QueueBatchResult!
+	"""
+	Add an indexer to search for cross-seeds. It is searched once the
+	`crossSeedSearch` setting is on.
+	"""
+	addCrossSeedIndexer(input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	"""
+	Change an indexer. One given another URL or API key is asked anew
+	what it answers, and is no longer snoozed.
+	"""
+	updateCrossSeedIndexer(id: Int!, input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	"""
+	Delete an indexer, with what was asked of it. The cross-seeds it
+	found stay.
+	"""
+	deleteCrossSeedIndexer(id: Int!): Boolean!
+	"""
+	Ask an indexer what it answers, on the cross-seed search route. One
+	that asked not to be asked anything for now is not asked.
+	"""
+	testCrossSeedIndexer(id: Int!): CrossSeedIndexerTest!
 }
 
 type NamedId {
@@ -5944,6 +6117,10 @@ type QueryRoot {
 	for them here is refused.
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
+	"""
+	Every indexer searched for cross-seeds: at most 100.
+	"""
+	crossSeedIndexers: [CrossSeedIndexer!]!
 	"""
 	A fresh archive password: 32 letters and digits from the system's
 	randomness. Nothing is kept.
@@ -10139,6 +10316,11 @@ type TorrentSettings {
 	that one's, when what asks for it does not say.
 	"""
 	crossSeedMatch: TorrentCrossSeedMatch!
+	"""
+	Whether the indexers are searched for cross-seeds of the torrents held
+	here.
+	"""
+	crossSeedSearch: Boolean!
 }
 
 input TorrentSettingsInput {
@@ -10213,6 +10395,7 @@ input TorrentSettingsInput {
 	"""
 	slowInactiveSecs: Int
 	crossSeedMatch: TorrentCrossSeedMatch
+	crossSeedSearch: Boolean
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.

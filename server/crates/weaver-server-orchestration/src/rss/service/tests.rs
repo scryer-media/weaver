@@ -8,6 +8,7 @@ use std::time::Duration;
 mod matching;
 mod proxy_body;
 mod proxy_routing;
+mod searching;
 
 use super::test_fixture::{
     build_service, build_service_with_security, route_feeds, sample_nzb_bytes,

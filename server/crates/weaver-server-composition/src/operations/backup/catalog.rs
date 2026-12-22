@@ -94,6 +94,13 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("rss_rule_attributes", Export, RequireEmpty),
     table!("rss_seen_items", Export, RequireEmpty),
     table!("cross_seed_snatches", Export, RequireEmpty),
+    // An indexer is configuration, and how long it asked not to be asked
+    // holds wherever it is asked from. What was searched on it goes with the
+    // torrents it was searched for.
+    table!("cross_seed_indexers", Export, RequireEmpty),
+    table!("cross_seed_indexer_categories", Export, RequireEmpty),
+    table!("cross_seed_indexer_state", Export, RequireEmpty),
+    table!("cross_seed_searches", ResetOnRestore, RequireEmpty),
     table!("job_history", Export, RequireEmpty),
     table!("job_history_attributes", Export, RequireEmpty),
     table!("job_events", Export, RequireEmpty),

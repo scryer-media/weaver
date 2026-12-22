@@ -2,11 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod cross_seed;
+mod indexers;
 mod mutation;
 mod query;
 mod subscription;
 pub mod types;
 
+pub use indexers::{CrossSeedIndexersMutation, CrossSeedIndexersQuery};
 pub use mutation::TorrentsMutation;
 pub use query::TorrentsQuery;
 pub use subscription::TorrentsSubscription;

@@ -7,6 +7,8 @@ pub use weaver_server_composition::rss::*;
 
 mod matching;
 mod poller;
+mod searching;
 pub mod service;
 
+pub use searching::IndexerFault;
 pub use service::{RssFeedSyncReport, RssService, RssServiceError, RssSyncReport};

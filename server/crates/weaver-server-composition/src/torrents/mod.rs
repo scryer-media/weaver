@@ -7,6 +7,7 @@ pub use weaver_server_torrent_store::torrents::admission;
 pub use weaver_server_torrent_store::torrents::availability;
 pub use weaver_server_torrent_store::torrents::cross_seed;
 pub use weaver_server_torrent_store::torrents::file_index;
+pub use weaver_server_torrent_store::torrents::indexers;
 pub use weaver_server_torrent_store::torrents::metrics;
 pub use weaver_server_torrent_store::torrents::model;
 pub mod persistence;
@@ -43,6 +44,8 @@ pub const CLASS: crate::jobs::HeldClass =
 mod cross_seed_tests;
 #[cfg(test)]
 mod file_index_tests;
+#[cfg(test)]
+mod indexers_tests;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub mod test_fixture;
 #[cfg(test)]

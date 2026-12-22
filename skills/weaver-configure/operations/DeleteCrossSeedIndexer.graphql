@@ -1,0 +1,7 @@
+# Write. Removes an indexer, its stored key and the record of its searches.
+# The torrents it led to stay. It cannot be undone. Needs the operator's yes
+# naming the indexer. Scope: ADMIN.
+# Variables: {"id": 1}
+mutation DeleteCrossSeedIndexer($id: Int!) {
+  deleteCrossSeedIndexer(id: $id)
+}

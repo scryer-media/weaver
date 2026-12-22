@@ -2751,3 +2751,20 @@ kind = "sql"
 file = "migrations/0176_cross_seed_linked_files/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 177
+description = "The indexers searched for cross-seeds, and what was searched on each"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0177_cross_seed_indexers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0177_cross_seed_indexers/postgres.sql"
+engine = "postgres"
+scope = "all"

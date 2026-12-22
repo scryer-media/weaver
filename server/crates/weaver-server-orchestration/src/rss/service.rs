@@ -23,7 +23,7 @@ use crate::settings::SharedConfig;
 use crate::{Database, RssFeedRow, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 use weaver_server_base::security::RuntimeSecurityConfig;
 
-const MAX_RSS_REDIRECTS: usize = 10;
+pub(super) const MAX_RSS_REDIRECTS: usize = 10;
 pub(super) const MAX_RSS_FEED_BODY_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
@@ -119,6 +119,7 @@ pub struct RssServiceInner {
     pub(super) sync_lock: Mutex<()>,
     pub(super) scheduled_paused: tokio::sync::watch::Sender<bool>,
     pub(super) matched: super::matching::Matched,
+    pub(super) searching: super::searching::Searching,
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
     #[cfg(test)]
@@ -197,6 +198,7 @@ impl RssService {
                 sync_lock: Mutex::new(()),
                 scheduled_paused: tokio::sync::watch::channel(false).0,
                 matched: super::matching::Matched::new(),
+                searching: super::searching::Searching::new(),
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
                 #[cfg(test)]

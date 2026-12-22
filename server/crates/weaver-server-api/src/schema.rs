@@ -68,6 +68,7 @@ pub struct QueryRoot(
     settings_query::SettingsQuery,
     system_query::SystemQuery,
     crate::torrents::TorrentsQuery,
+    crate::torrents::CrossSeedIndexersQuery,
     crate::posting::PostingQuery,
     crate::tags::TagsQuery,
     crate::vpn_providers::VpnProvidersQuery,
@@ -101,6 +102,7 @@ struct ApplicationMutations(
     settings_mutation::SettingsMutation,
     system_mutation::SystemMutation,
     crate::torrents::TorrentsMutation,
+    crate::torrents::CrossSeedIndexersMutation,
 );
 
 #[derive(Default, MergedSubscription)]

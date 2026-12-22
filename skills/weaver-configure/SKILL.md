@@ -1,6 +1,6 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, and adds a .torrent as a cross-seed of a torrent held there - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, or cross-seed a .torrent, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, and sets up the indexers searched for cross-seeds - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, or have indexers searched for cross-seeds, on their own Weaver server.
 ---
 
 # Configure news servers and categories, add cross-seeds
@@ -35,6 +35,12 @@ is shown to the operator first and waits for a yes.
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
 | `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
+| `CrossSeedIndexers` | `crossSeedIndexers`, `settings` | ADMIN |
+| `AddCrossSeedIndexer` | `addCrossSeedIndexer` | ADMIN |
+| `UpdateCrossSeedIndexer` | `updateCrossSeedIndexer` | ADMIN |
+| `DeleteCrossSeedIndexer` | `deleteCrossSeedIndexer` | ADMIN |
+| `TestCrossSeedIndexer` | `testCrossSeedIndexer` | ADMIN |
+| `SetCrossSeedSearch` | `updateSettings` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -44,11 +50,11 @@ Each file's leading comment gives its purpose and a variables example.
   skill.
 - Every write needs the operator's yes on a summary from
   `scripts/show-change.sh`: names, hosts, ports, connection counts. Never a
-  password or username.
+  password, username or API key.
 - A connection test contacts the operator's news provider. `AddServer` and
   `UpdateServer` on an active server test before saving, and
   `TestServerConnection` always does. Each needs a yes that names the host.
-- Logins only from a file or environment variable the operator set, via
+- Logins and API keys only from a file or environment variable the operator set, via
   `scripts/add-secret.sh`. Never ask for one in the conversation, never print
   one, never put one on a command line.
 - Updates replace the record. Build the input from the stored state, change
@@ -60,7 +66,8 @@ Each file's leading comment gives its purpose and a variables example.
   sent only when the operator asks for that change
   (`references/servers.md`, "Posting").
 - Never remove a server or category. Give the operator the web UI path
-  (references, "Removing").
+  (references, "Removing"). An indexer is removed only when the operator asks
+  for that one.
 - Every response to a file; read with jq.
 - On a refusal, find its code in `references/refusal-codes.md`. Show the
   message; never retry the same input.
@@ -148,11 +155,37 @@ a magnet.
    `refusal.code` says why, and nothing was added:
    `references/refusal-codes.md`, "Cross-seeds".
 
+## Search indexers for cross-seeds
+
+Off until switched on. On, every complete torrent that is no cross-seed itself
+is searched for, by its name, on each enabled Torznab indexer: at once when
+its download ends, and in a pass once a day. What is found is added as a
+cross-seed only if it is of about the size of the torrent searched for and
+its files match and are proven, as for a `MATCH` rule below.
+
+An indexer is asked at most one search every 30 seconds and 400 a pass. A
+torrent is searched for again on one after 3 days, and no more 2 weeks after
+the first time. An indexer that answers with a rate limit is left alone for as
+long as it says, or 1 hour (`snoozedUntil`).
+
+1. The searches have a route of their own, **Cross-seed search** under
+   **Settings → Networking → Routes** in the web UI. It is closed until the
+   operator saves it there, and nothing is asked before that.
+2. `AddCrossSeedIndexer`, after a yes naming the host. The API key goes in
+   with `sh "$S"/scripts/add-secret.sh vars.json apiKey vars.json --file <path>`,
+   never in the URL. `show-change.sh` shows the rest.
+3. `TestCrossSeedIndexer`, after a yes naming the host. `status` is `OK` or
+   the cause: `references/refusal-codes.md`, "Indexers".
+4. `SetCrossSeedSearch` with `{"enabled": true}`, after a yes: what is found
+   is added and announced without asking again.
+
+What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
+
 RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; nothing is downloaded, but for what a
-`PARTIAL` match lacks). A cross-seed made by a `MATCH` rule in category `tv` is reported in `tv.cross-seed` by the
+`PARTIAL` match lacks). A cross-seed made by a `MATCH` rule or by a search in category `tv` is reported in `tv.cross-seed` by the
 qBittorrent API and in the queue, and one made in no category in
 `cross-seed`; one added with `SubmitCrossSeed` stays in `tv`.
 

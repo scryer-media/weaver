@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 176);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 177);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3697,6 +3697,39 @@ mod tests {
             assert!(
                 plan.iter()
                     .all(|step| step.starts_with("SEARCH") && step.contains(index)),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
+    // The torrents to search an indexer for are read by page: those never
+    // searched for past an id, those searched for before by when, and none
+    // of either is sorted. When it was last searched is one step.
+    #[tokio::test]
+    async fn the_torrents_to_search_for_are_read_in_an_index() {
+        use crate::torrents::indexers::{
+            LAST_SEARCH_SQL, never_searched_sql, search_again_sql, searchee_sql,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("searched.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, first) in [
+            (never_searched_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
+            (search_again_sql(), "idx_cross_seed_searches_last"),
+            (searchee_sql(), "SEARCH t USING INTEGER PRIMARY KEY"),
+            (LAST_SEARCH_SQL.to_owned(), "idx_cross_seed_searches_last"),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(plan[0].contains(first), "{query}: {plan:?}");
+            assert!(
+                plan.iter()
+                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
                 "{query}: {plan:?}"
             );
         }
