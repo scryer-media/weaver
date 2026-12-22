@@ -23,6 +23,7 @@ use super::engine::Said;
 use super::hardware::Hardware;
 use super::job::restore::{RestoreFailure, Restored};
 use super::job::{GraphError, GraphJob, RootFile, Storage};
+use super::leaf::path_of;
 use super::limits::caps_for;
 use crate::LoadError;
 use crate::jobs::model::JobSpec;
@@ -35,6 +36,7 @@ use weaver_graph::names::{INTERNAL_DIR, key};
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 use weaver_server_base::operations::metrics::PipelineMetrics;
 use weaver_server_disk::operations::disk::CapacityReader;
+use weaver_server_disk::store::{Disk, EntryKind, Location};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GraphRestoreError {
@@ -112,10 +114,10 @@ pub(crate) static RESTORES: std::sync::atomic::AtomicUsize = std::sync::atomic::
 
 pub(crate) struct RestoreSeat {
     db: crate::Database,
-    working_dir: PathBuf,
+    working_dir: Location,
     // The job's staging directory on the complete device, when its
     // delivered files lie there, and the free space of that device.
-    output: Option<(PathBuf, CapacityReader)>,
+    output: Option<(Location, CapacityReader)>,
     output_free_disk: CapacityReader,
     accountant: Arc<HoldsAccountant>,
     decode: Arc<DecodePool>,
@@ -150,7 +152,7 @@ impl Pipeline {
     ) -> RestoreSeat {
         RestoreSeat {
             db: self.db.clone(),
-            working_dir: working_dir.to_path_buf(),
+            working_dir: Location::local(working_dir),
             output: None,
             output_free_disk: self
                 .storage_capacity
@@ -210,8 +212,8 @@ impl RestoreSeat {
         staging_dir: Option<&Path>,
     ) -> Self {
         self.spec_password = spec_password;
-        self.working_dir = working_dir.to_path_buf();
-        self.output = staging_dir.map(|dir| (dir.to_path_buf(), self.output_free_disk.clone()));
+        self.working_dir = Location::local(working_dir);
+        self.output = staging_dir.map(|dir| (Location::local(dir), self.output_free_disk.clone()));
         self
     }
 
@@ -219,8 +221,8 @@ impl RestoreSeat {
     // does not cover them: a job admitted afresh, with no checkpoint to
     // rebuild, writes through these. For a thread that may wait on a disk.
     pub(crate) fn read_volumes(&self) -> super::disk::ReadVolumes {
-        std::iter::once(self.working_dir.as_path())
-            .chain(self.output.as_ref().map(|(dir, _)| dir.as_path()))
+        std::iter::once(path_of(&self.working_dir))
+            .chain(self.output.as_ref().map(|(dir, _)| path_of(dir)))
             .map(|dir| (dir.to_path_buf(), self.volumes.1.read_volume(dir)))
             .collect()
     }
@@ -236,12 +238,12 @@ impl RestoreSeat {
     }
 
     pub(crate) fn working_dir(&self) -> &Path {
-        &self.working_dir
+        path_of(&self.working_dir)
     }
 
     // The seat for a job whose working directory moved before it started.
     pub(crate) fn moved_to(mut self, working_dir: PathBuf) -> Self {
-        self.working_dir = working_dir;
+        self.working_dir = Location::local(working_dir);
         self
     }
 
@@ -262,7 +264,7 @@ impl RestoreSeat {
         RESTORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // A restore replays the job's own facts: a panic in it is the job's.
         let _job = weaver_server_base::runtime::panic_trap::JobScope::enter(job_id);
-        let roots: Vec<PathBuf> = std::iter::once(self.working_dir.clone())
+        let roots: Vec<Location> = std::iter::once(self.working_dir.clone())
             .chain(self.output.as_ref().map(|(dir, _)| dir.clone()))
             .collect();
         let loaded = self.db.load_graph_checkpoint(job_id);
@@ -300,24 +302,30 @@ impl RestoreSeat {
         if let Some((output_dir, _)) = &self.output {
             sweep_unnamed(output_dir, &snapshot, &rows.held_parts)?;
         }
-        let held = held_parts_from_rows(job_id, &self.working_dir, &rows.held_parts);
+        // The spooled parts and the volumes are still named by path.
+        let working_path = path_of(&self.working_dir);
+        let held = held_parts_from_rows(job_id, working_path, &rows.held_parts);
         // This thread may wait on a disk: the volumes of the job's
         // directories are read here when memory does not cover them, so the
         // job's disk is never given the volume of an unknown device.
         let mut read = vec![(
-            self.working_dir.clone(),
-            self.volumes.1.read_volume(&self.working_dir),
+            working_path.to_path_buf(),
+            self.volumes.1.read_volume(working_path),
         )];
         if let Some((output_dir, _)) = &self.output {
-            read.push((output_dir.clone(), self.volumes.1.read_volume(output_dir)));
+            let output_path = path_of(output_dir);
+            read.push((
+                output_path.to_path_buf(),
+                self.volumes.1.read_volume(output_path),
+            ));
         }
         let disk = super::disk::job_disk(
             &self.volumes.0,
             &self.volumes.1,
             &self.volumes.2,
             job_id.0,
-            &self.working_dir,
-            self.output.as_ref().map(|(dir, _)| dir.as_path()),
+            working_path,
+            self.output.as_ref().map(|(dir, _)| path_of(dir)),
             &self.volumes.3,
             &read,
         );
@@ -390,7 +398,7 @@ impl RestoreSeat {
 // job's, and stay. A file that cannot be removed stays; the job does not
 // read it.
 pub fn sweep_unnamed(
-    working_dir: &Path,
+    working_dir: &Location,
     snapshot: &checkpoint::Snapshot,
     held_parts: &[crate::jobs::graph_checkpoint::HeldPartRow],
 ) -> Result<(), super::leaf::LeafError> {
@@ -446,20 +454,22 @@ pub fn sweep_unnamed(
 // A job with no checkpoint to come back to has nothing in its directory:
 // every file a step wrote goes, as `sweep_unnamed` takes what no
 // checkpoint names. The directory's own marker and the run's cache stay.
-fn sweep_all(dir: &Path) {
+fn sweep_all(dir: &Location) {
     let within = HashSet::from([key(INTERNAL_DIR)]);
     sweep_within(dir, Path::new(""), &HashSet::new(), &within);
 }
 
-fn sweep_within(dir: &Path, at: &Path, named: &HashSet<String>, within: &HashSet<String>) {
-    let Ok(entries) = std::fs::read_dir(dir.join(at)) else {
+fn sweep_within(dir: &Location, at: &Path, named: &HashSet<String>, within: &HashSet<String>) {
+    let disk = Disk::local();
+    let Ok(entries) = disk.list_blocking(&dir.join(at)) else {
         return;
     };
     for entry in entries.flatten() {
-        let name = at.join(entry.file_name());
+        let name = at.join(&entry.name);
         let path_key = key(&name.to_string_lossy().replace('\\', "/"));
-        let kind = entry.file_type();
-        let directory = kind.as_ref().is_ok_and(std::fs::FileType::is_dir);
+        let directory = entry
+            .kind_blocking()
+            .is_ok_and(|kind| kind == EntryKind::Folder);
         if at.is_empty() && the_directorys(&name) {
             continue;
         }
@@ -471,15 +481,14 @@ fn sweep_within(dir: &Path, at: &Path, named: &HashSet<String>, within: &HashSet
         if named.contains(&path_key) {
             continue;
         }
-        let path = entry.path();
         let removed = if directory {
-            std::fs::remove_dir_all(&path)
+            disk.remove_dir_all_blocking(&entry.at)
         } else {
-            std::fs::remove_file(&path)
+            disk.remove_file_blocking(&entry.at)
         };
         if let Err(error) = removed {
             tracing::warn!(
-                path = %path.display(),
+                path = %entry.at,
                 %error,
                 "a file the restored checkpoint does not name could not be removed"
             );

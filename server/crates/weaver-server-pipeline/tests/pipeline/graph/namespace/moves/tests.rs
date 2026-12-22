@@ -52,7 +52,7 @@ fn writer(dir: &Path) -> NamespaceWriter {
     };
     NamespaceWriter::new(
         1,
-        dir.to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.to_path_buf()),
         Arc::new(HoldsAccountant::new(budgets)),
         CapacityReader::unknown(),
     )
@@ -281,7 +281,12 @@ fn new_files_read_each_file_once_while_a_move_waits() {
     let before = TALLY.with(std::cell::Cell::get);
     for member in N..2 * N {
         let at = (NodeId::ROOT, MemberId(member));
-        let leaf = writer.new_leaf(at, &format!("g{member}.bin"), false, dir.path());
+        let leaf = writer.new_leaf(
+            at,
+            &format!("g{member}.bin"),
+            false,
+            &weaver_server_disk::store::Location::local(dir.path()),
+        );
         assert_eq!(leaf.name(), format!("g{member}.bin"));
         writer
             .files_mut(NodeId::ROOT)

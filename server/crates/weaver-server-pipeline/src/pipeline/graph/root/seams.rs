@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use weaver_server_disk::store::Location;
 
 use tracing::warn;
 use weaver_graph::{ByteRange, Segment, VolumeIndex};
@@ -80,10 +81,10 @@ impl Pipeline {
             return;
         };
         let storage = Storage {
-            working_dir: state.working_dir.clone(),
-            output: state.staging_dir.clone().map(|dir| {
+            working_dir: Location::local(&state.working_dir),
+            output: state.staging_dir.as_ref().map(|dir| {
                 (
-                    dir,
+                    Location::local(dir),
                     self.storage_capacity
                         .reader(crate::operations::StorageRoot::Complete),
                 )

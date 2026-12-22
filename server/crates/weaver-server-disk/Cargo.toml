@@ -22,6 +22,7 @@ libc = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 cap-std = { workspace = true }
+cap-fs-ext = { workspace = true }
 tempfile = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 

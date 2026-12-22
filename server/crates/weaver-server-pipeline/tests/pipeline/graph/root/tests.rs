@@ -166,7 +166,7 @@ pub(in crate::pipeline::graph) fn job_through(
     }));
     let writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         accountant,
         CapacityReader::unknown(),
     )

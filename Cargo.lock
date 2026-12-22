@@ -7105,6 +7105,7 @@ name = "weaver-server-disk"
 version = "0.18.2"
 dependencies = [
  "bytes",
+ "cap-fs-ext",
  "cap-std",
  "getrandom 0.4.4",
  "libc",
@@ -7172,10 +7173,7 @@ version = "0.18.2"
 dependencies = [
  "bitvec",
  "blake3",
- "cap-fs-ext",
- "cap-std",
  "chrono",
- "libc",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -7190,6 +7188,7 @@ dependencies = [
  "weaver-model",
  "weaver-server-base",
  "weaver-server-db",
+ "weaver-server-disk",
  "zstd",
 ]
 

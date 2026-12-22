@@ -19,6 +19,7 @@ pub mod works;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
+use weaver_server_disk::store::Location;
 
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -113,11 +114,11 @@ impl GraphError {
 // once, and where their runs speak, and the extraction budget its writes are
 // held to.
 pub struct Storage {
-    pub working_dir: PathBuf,
+    pub working_dir: Location,
     // Where the files of the members it delivers lie, and the free space of
     // that device: the working directory unless the complete directory is
     // on another device.
-    pub output: Option<(PathBuf, CapacityReader)>,
+    pub output: Option<(Location, CapacityReader)>,
     pub accountant: Arc<HoldsAccountant>,
     pub decode: Arc<super::engine::DecodePool>,
     pub free_disk: CapacityReader,
@@ -155,7 +156,7 @@ impl Storage {
     // holds keep.
     pub fn scratch(&self, scope: u64) -> weaver_server_disk::scratch::Scratch {
         let scratch = weaver_server_disk::scratch::Scratch::new(
-            self.working_dir.clone(),
+            super::leaf::path_of(&self.working_dir).to_path_buf(),
             self.free_disk.clone(),
             self.window_ledger.clone(),
             Arc::clone(&self.accountant),

@@ -51,6 +51,13 @@ impl Location {
         }
     }
 
+    // Whether this is `folder` or lies somewhere below it, by name alone.
+    pub fn lies_in(&self, folder: &Self) -> bool {
+        match (&self.kind, &folder.kind) {
+            (Kind::Local(path), Kind::Local(folder)) => path.starts_with(folder),
+        }
+    }
+
     // The path on this machine, where there is one: for code that still
     // works by path.
     pub fn local_path(&self) -> Option<&Path> {

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
-use cap_std::fs::{Dir, OpenOptions};
-
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{Cause, Disk, DiskFolder, EntryKind, FileId, Location};
 
 pub use crate::jobs::dir_markers::{OUTPUT_DIR_MARKER, WORKING_DIR_MARKER};
 // The folder under a destination that holds each job's staging directory,
@@ -21,7 +18,10 @@ pub fn sanitize_dirname(name: &str) -> String {
 pub fn compute_working_dir(intermediate_dir: &Path, job_id: JobId, name: &str) -> PathBuf {
     let dir_name = sanitize_dirname(name);
     let candidate = intermediate_dir.join(&dir_name);
-    if !candidate.exists() {
+    if !Disk::local()
+        .exists_blocking(&Location::local(&candidate))
+        .unwrap_or(false)
+    {
         candidate
     } else {
         suffixed_working_dir(intermediate_dir, &dir_name, job_id)
@@ -70,7 +70,7 @@ pub fn claim_working_dir(
     job_id: JobId,
     name: &str,
 ) -> std::io::Result<ClaimedWorkingDir> {
-    std::fs::create_dir_all(intermediate_dir)?;
+    Disk::local().create_dir_all_blocking(&Location::local(intermediate_dir))?;
     #[cfg(target_os = "android")]
     hide_from_media_scan(intermediate_dir);
     claim_under_root(intermediate_dir, job_id, name)
@@ -82,10 +82,10 @@ pub fn claim_working_dir(
 // is there is left alone, and a failure costs only the hiding.
 #[cfg(any(target_os = "android", test))]
 fn hide_from_media_scan(root: &Path) {
-    let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(root.join(NO_MEDIA_FILE));
+    let _ = Disk::local().open_blocking(
+        &Location::local(root).join(NO_MEDIA_FILE),
+        weaver_server_disk::store::OpenMode::CreateNew,
+    );
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -101,7 +101,7 @@ fn claim_under_root(
     let claimed = create_working_dir(intermediate_dir, job_id, name)?;
     if let Err(error) = mark_weaver_owned_working_dir(intermediate_dir, &claimed.path, job_id) {
         if !claimed.existed {
-            let _ = std::fs::remove_dir(&claimed.path);
+            let _ = Disk::local().remove_dir_blocking(&Location::local(&claimed.path));
         }
         return Err(error);
     }
@@ -112,20 +112,22 @@ fn claim_under_root(
 // directory is made, if it is not there, and marked the job's in one step
 // under the claim lock when it stands under `root`. Whether it was there.
 pub fn claim_named_working_dir(root: &Path, path: &Path, job_id: JobId) -> std::io::Result<bool> {
-    let existed = match std::fs::symlink_metadata(path) {
+    let disk = Disk::local();
+    let at = Location::local(path);
+    let existed = match disk.stat_entry_blocking(&at) {
         Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::NotFound => false,
+        Err(error) => return Err(error.into()),
     };
     if !path.starts_with(root) {
-        std::fs::create_dir_all(path)?;
+        disk.create_dir_all_blocking(&at)?;
         return Ok(existed);
     }
-    std::fs::create_dir_all(root)?;
+    disk.create_dir_all_blocking(&Location::local(root))?;
     #[cfg(target_os = "android")]
     hide_from_media_scan(root);
     let _claims = claims();
-    std::fs::create_dir_all(path)?;
+    disk.create_dir_all_blocking(&at)?;
     mark_weaver_owned_working_dir(root, path, job_id)?;
     Ok(existed)
 }
@@ -154,29 +156,30 @@ fn create_working_dir(
     job_id: JobId,
     name: &str,
 ) -> std::io::Result<ClaimedWorkingDir> {
+    let disk = Disk::local();
     let dir_name = sanitize_dirname(name);
     let candidate = intermediate_dir.join(&dir_name);
-    match std::fs::create_dir(&candidate) {
+    match disk.create_dir_blocking(&Location::local(&candidate)) {
         Ok(()) => {
             return Ok(ClaimedWorkingDir {
                 path: candidate,
                 existed: false,
             });
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::Exists => {}
+        Err(error) => return Err(error.into()),
     }
     let suffixed = suffixed_working_dir(intermediate_dir, &dir_name, job_id);
-    match std::fs::create_dir(&suffixed) {
+    match disk.create_dir_blocking(&Location::local(&suffixed)) {
         Ok(()) => Ok(ClaimedWorkingDir {
             path: suffixed,
             existed: false,
         }),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(ClaimedWorkingDir {
+        Err(error) if error.cause() == Cause::Exists => Ok(ClaimedWorkingDir {
             path: suffixed,
             existed: true,
         }),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -216,13 +219,13 @@ pub fn check_script_directory_owner(path: &Path, job_id: JobId) -> std::io::Resu
 // A moving job's row names where its delivery goes; what is still to move
 // is found here by the job it belongs to, whatever the directory is named.
 pub fn find_job_working_dir(root: &Path, job_id: JobId) -> std::io::Result<Option<PathBuf>> {
-    let entries = match std::fs::read_dir(root) {
+    let entries = match Disk::local().list_blocking(&Location::local(root)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
     for entry in entries {
-        let path = entry?.path();
+        let path = root.join(entry?.name);
         if is_job_working_dir(root, &path, job_id)? {
             return Ok(Some(path));
         }
@@ -297,20 +300,20 @@ pub fn scan_working_dirs(root: &Path) -> std::io::Result<RootScan> {
         marked: Vec::new(),
         unreadable: 0,
     };
-    for entry in std::fs::read_dir(root)? {
+    for entry in Disk::local().list_blocking(&Location::local(root))? {
         let Ok(entry) = entry else {
             scan.unreadable += 1;
             continue;
         };
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => {}
-            Ok(_) => continue,
+        match entry.kind_blocking() {
+            Ok(EntryKind::Folder) => {}
+            Ok(EntryKind::File | EntryKind::Link | EntryKind::Other) => continue,
             Err(_) => {
                 scan.unreadable += 1;
                 continue;
             }
         }
-        let path = entry.path();
+        let path = root.join(&entry.name);
         let dir = match open_working_directory(root, &path) {
             Ok(dir) => dir,
             Err(error) => {
@@ -343,10 +346,10 @@ fn marked_working_dirs(
     wanted: impl Fn(JobId) -> bool,
 ) -> std::io::Result<std::collections::BTreeMap<JobId, Vec<PathBuf>>> {
     let mut found = std::collections::BTreeMap::<JobId, Vec<PathBuf>>::new();
-    let entries = match std::fs::read_dir(root) {
+    let entries = match Disk::local().list_blocking(&Location::local(root)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::NotFound => return Ok(found),
+        Err(error) => return Err(error.into()),
     };
     // An entry that cannot be read is passed and counted, so one bad entry
     // never stops the callers, who only remove what is found here.
@@ -356,7 +359,7 @@ fn marked_working_dirs(
             unreadable += 1;
             continue;
         };
-        let path = entry.path();
+        let path = root.join(&entry.name);
         match working_dir_owner(root, &path) {
             Ok(Some(owner)) if wanted(owner) => found.entry(owner).or_default().push(path),
             Ok(_) => {}
@@ -373,7 +376,7 @@ fn marked_working_dirs(
     Ok(found)
 }
 
-pub fn open_working_directory(root: &Path, path: &Path) -> std::io::Result<Dir> {
+pub fn open_working_directory(root: &Path, path: &Path) -> std::io::Result<DiskFolder> {
     let relative = path.strip_prefix(root).map_err(|_| {
         std::io::Error::other(format!(
             "working directory {} is not inside the intermediate folder {}",
@@ -389,7 +392,9 @@ pub fn open_working_directory(root: &Path, path: &Path) -> std::io::Result<Dir> 
             "working directory must be a direct child of its configured root",
         ));
     }
-    Dir::open_ambient_dir(root, cap_std::ambient_authority())?.open_dir_nofollow(relative)
+    Ok(Disk::local()
+        .folder_blocking(&Location::local(root))?
+        .folder(relative)?)
 }
 
 pub const MARKER_V1_PREFIX: &str = "weaver-job-v1:";
@@ -413,27 +418,36 @@ pub fn marker_hash(path: &Path, dev: Option<u64>, ino: u64, job_id: JobId) -> St
     hash.finalize().to_hex().to_string()
 }
 
-fn working_marker_value(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Result<String> {
-    let metadata = dir.dir_metadata()?;
+// Where the storage says no identity a marker can be neither written nor
+// matched: nothing would bind it to its directory.
+fn working_marker_value(
+    identity: Option<FileId>,
+    path: &Path,
+    job_id: JobId,
+) -> std::io::Result<String> {
+    let id = identity.ok_or_else(identity_mismatch)?;
     Ok(format!(
         "{MARKER_V2_PREFIX}{}:{}\n",
         job_id.0,
-        marker_hash(path, None, metadata.ino(), job_id)
+        marker_hash(path, None, id.file, job_id)
     ))
+}
+
+fn identity_mismatch() -> std::io::Error {
+    std::io::Error::other("working directory ownership does not match its identity")
 }
 
 // The v1 markers this directory could legitimately carry for `job_id`: the
 // hash with the device number as it reads now, and with none at all.
-fn legacy_marker_values(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Result<[String; 2]> {
-    let metadata = dir.dir_metadata()?;
+fn legacy_marker_values(id: FileId, path: &Path, job_id: JobId) -> [String; 2] {
     let line = |dev| {
         format!(
             "{MARKER_V1_PREFIX}{}:{}\n",
             job_id.0,
-            marker_hash(path, dev, metadata.ino(), job_id)
+            marker_hash(path, dev, id.file, job_id)
         )
     };
-    Ok([line(Some(metadata.dev())), line(None)])
+    [line(Some(id.volume)), line(None)]
 }
 
 // The job a marker names, from either marker version.
@@ -459,15 +473,27 @@ pub enum MarkerMatch {
 }
 
 pub fn match_marker(
-    dir: &Dir,
+    dir: &DiskFolder,
     path: &Path,
     stored: &str,
     job_id: JobId,
 ) -> std::io::Result<MarkerMatch> {
-    if stored == working_marker_value(dir, path, job_id)? {
+    judge_marker(dir.identity()?, path, stored, job_id)
+}
+
+fn judge_marker(
+    identity: Option<FileId>,
+    path: &Path,
+    stored: &str,
+    job_id: JobId,
+) -> std::io::Result<MarkerMatch> {
+    let Some(id) = identity else {
+        return Ok(MarkerMatch::Mismatch);
+    };
+    if stored == working_marker_value(identity, path, job_id)? {
         return Ok(MarkerMatch::Current);
     }
-    if legacy_marker_values(dir, path, job_id)?
+    if legacy_marker_values(id, path, job_id)
         .iter()
         .any(|legacy| legacy == stored)
     {
@@ -476,14 +502,10 @@ pub fn match_marker(
     Ok(MarkerMatch::Mismatch)
 }
 
-fn write_working_marker(dir: &Dir, value: &str) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .create_new(true)
-        .follow(FollowSymlinks::No);
-    dir.open_with(WORKING_DIR_MARKER, &options)?
-        .write_all(value.as_bytes())
+fn write_working_marker(dir: &DiskFolder, value: &str) -> std::io::Result<()> {
+    Ok(dir
+        .create_new(WORKING_DIR_MARKER)?
+        .write_all_at(0, value.as_bytes())?)
 }
 
 // Where the v2 form of a marker is written before it replaces the v1 one.
@@ -497,51 +519,42 @@ pub const WORKING_DIR_MARKER_UPGRADE: &str = ".weaver-job-dir.upgrade";
 // over the marker, so a crash or a failed write leaves the v1 marker in
 // place rather than a directory with no marker at all. A temporary left by
 // an earlier attempt is removed first.
-pub fn upgrade_legacy_marker(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Result<()> {
-    let current = working_marker_value(dir, path, job_id)?;
+pub fn upgrade_legacy_marker(dir: &DiskFolder, path: &Path, job_id: JobId) -> std::io::Result<()> {
+    let current = working_marker_value(dir.identity()?, path, job_id)?;
     match dir.remove_file(WORKING_DIR_MARKER_UPGRADE) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
         _ => {}
     }
-    let mut options = OpenOptions::new();
-    options
-        .write(true)
-        .create_new(true)
-        .follow(FollowSymlinks::No);
-    let mut file = dir.open_with(WORKING_DIR_MARKER_UPGRADE, &options)?;
-    file.write_all(current.as_bytes())?;
-    file.sync_all()?;
+    let file = dir.create_new(WORKING_DIR_MARKER_UPGRADE)?;
+    file.write_all_at(0, current.as_bytes())?;
+    file.sync()?;
     drop(file);
-    dir.rename(WORKING_DIR_MARKER_UPGRADE, dir, WORKING_DIR_MARKER)
+    Ok(dir.rename(WORKING_DIR_MARKER_UPGRADE, WORKING_DIR_MARKER)?)
 }
 
-pub fn read_working_marker(dir: &Dir) -> std::io::Result<String> {
-    if !dir.symlink_metadata(WORKING_DIR_MARKER)?.is_file() {
-        return Err(std::io::Error::new(
+pub fn read_working_marker(dir: &DiskFolder) -> std::io::Result<String> {
+    let not_a_file = || {
+        std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "working directory marker is not a regular file",
-        ));
+        )
+    };
+    if dir.kind_of(WORKING_DIR_MARKER)? != EntryKind::File {
+        return Err(not_a_file());
     }
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+    let file = dir.open(WORKING_DIR_MARKER)?;
+    if !file.stat()?.is_plain_file() {
+        return Err(not_a_file());
     }
-    let file = dir.open_with(WORKING_DIR_MARKER, &options)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
+    String::from_utf8(file.read_up_to(256)?).map_err(|_| {
+        std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "working directory marker is not a regular file",
-        ));
-    }
-    let mut value = String::new();
-    file.take(256).read_to_string(&mut value)?;
-    Ok(value)
+            "stream did not contain valid UTF-8",
+        )
+    })
 }
 
-pub fn owned_working_directory(root: &Path, path: &Path) -> std::io::Result<Dir> {
+pub fn owned_working_directory(root: &Path, path: &Path) -> std::io::Result<DiskFolder> {
     let dir = open_working_directory(root, path)?;
     let stored = read_working_marker(&dir)?;
     let job_id = marker_job_id(&stored)
@@ -550,9 +563,7 @@ pub fn owned_working_directory(root: &Path, path: &Path) -> std::io::Result<Dir>
         MarkerMatch::Current => {}
         MarkerMatch::Legacy => upgrade_legacy_marker(&dir, path, job_id)?,
         MarkerMatch::Mismatch => {
-            return Err(std::io::Error::other(
-                "working directory ownership does not match its identity",
-            ));
+            return Err(identity_mismatch());
         }
     }
     Ok(dir)
@@ -566,7 +577,7 @@ pub fn mark_weaver_owned_working_dir(
     mark_open_working_dir(&open_working_directory(root, path)?, path, job_id)
 }
 
-fn mark_open_working_dir(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Result<()> {
+fn mark_open_working_dir(dir: &DiskFolder, path: &Path, job_id: JobId) -> std::io::Result<()> {
     match read_working_marker(dir) {
         Ok(stored) if marker_job_id(&stored) == Some(job_id) => {
             match match_marker(dir, path, &stored, job_id)? {
@@ -588,7 +599,7 @@ fn mark_open_working_dir(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Resu
             ));
         }
     }
-    write_working_marker(dir, &working_marker_value(dir, path, job_id)?)
+    write_working_marker(dir, &working_marker_value(dir.identity()?, path, job_id)?)
 }
 
 // A job's staging directory is `<destination>/.weaver-staging/<job id>`, and
@@ -610,21 +621,23 @@ fn staging_destination(staging: &Path, job_id: JobId) -> std::io::Result<&Path> 
 
 // The directory `name` directly inside `parent`, or None when nothing is
 // there. A symbolic link in its place is an error, never followed.
-fn open_child_dir(parent: &Dir, name: &str) -> std::io::Result<Option<Dir>> {
-    match parent.symlink_metadata(name) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(std::io::Error::new(
+fn open_child_dir(parent: &DiskFolder, name: &str) -> std::io::Result<Option<DiskFolder>> {
+    match parent.kind_of(name) {
+        Ok(EntryKind::Link) => Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "the job's staging directory is reached through a symbolic link",
         )),
-        Ok(_) => parent.open_dir_nofollow(name).map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        Ok(EntryKind::File | EntryKind::Folder | EntryKind::Other) => {
+            Ok(Some(parent.folder(name)?))
+        }
+        Err(error) if error.cause() == Cause::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
-fn make_child_dir(parent: &Dir, name: &str) -> std::io::Result<Dir> {
+fn make_child_dir(parent: &DiskFolder, name: &str) -> std::io::Result<DiskFolder> {
     match parent.create_dir(name) {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+        Err(error) if error.cause() != Cause::Exists => return Err(error.into()),
         _ => {}
     }
     open_child_dir(parent, name)?.ok_or_else(|| std::io::ErrorKind::NotFound.into())
@@ -633,9 +646,9 @@ fn make_child_dir(parent: &Dir, name: &str) -> std::io::Result<Dir> {
 // Make the job's staging directory and mark it the job's, as its working
 // directory is.
 pub fn make_job_staging_dir(staging: &Path, job_id: JobId) -> std::io::Result<()> {
-    let destination = staging_destination(staging, job_id)?;
-    std::fs::create_dir_all(destination)?;
-    let destination = Dir::open_ambient_dir(destination, cap_std::ambient_authority())?;
+    let destination = Location::local(staging_destination(staging, job_id)?);
+    Disk::local().create_dir_all_blocking(&destination)?;
+    let destination = Disk::local().folder_blocking(&destination)?;
     let parent = make_child_dir(&destination, STAGING_DIR_NAME)?;
     let dir = make_child_dir(&parent, &job_id.0.to_string())?;
     mark_open_working_dir(&dir, staging, job_id)
@@ -646,10 +659,10 @@ pub fn make_job_staging_dir(staging: &Path, job_id: JobId) -> std::io::Result<()
 // symbolic link is an error, and its target is never listed.
 pub fn job_staging_dir_holds_files(staging: &Path, job_id: JobId) -> std::io::Result<bool> {
     let destination = staging_destination(staging, job_id)?;
-    let destination = match Dir::open_ambient_dir(destination, cap_std::ambient_authority()) {
+    let destination = match Disk::local().folder_blocking(&Location::local(destination)) {
         Ok(destination) => destination,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
     };
     let Some(parent) = open_child_dir(&destination, STAGING_DIR_NAME)? else {
         return Ok(false);
@@ -657,8 +670,8 @@ pub fn job_staging_dir_holds_files(staging: &Path, job_id: JobId) -> std::io::Re
     let Some(dir) = open_child_dir(&parent, &job_id.0.to_string())? else {
         return Ok(false);
     };
-    for entry in dir.entries()? {
-        let name = entry?.file_name();
+    for name in dir.names()? {
+        let name = name?;
         if name != WORKING_DIR_MARKER && name != WORKING_DIR_MARKER_UPGRADE {
             return Ok(true);
         }
@@ -672,12 +685,12 @@ pub fn job_staging_dir_holds_files(staging: &Path, job_id: JobId) -> std::io::Re
 pub fn remove_job_staging_dir(staging: &Path, job_id: JobId) -> std::io::Result<HistoryWorkingDir> {
     let name = job_id.0.to_string();
     let destination = staging_destination(staging, job_id)?;
-    let destination = match Dir::open_ambient_dir(destination, cap_std::ambient_authority()) {
+    let destination = match Disk::local().folder_blocking(&Location::local(destination)) {
         Ok(destination) => destination,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.cause() == Cause::NotFound => {
             return Ok(HistoryWorkingDir::Owned);
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     let Some(parent) = open_child_dir(&destination, STAGING_DIR_NAME)? else {
         return Ok(HistoryWorkingDir::Owned);
@@ -706,7 +719,7 @@ pub fn remove_job_staging_dir(staging: &Path, job_id: JobId) -> std::io::Result<
     };
     match judge_history_marker(&dir, staging, &stored, job_id)? {
         HistoryWorkingDir::Owned => {
-            dir.remove_open_dir_all()?;
+            dir.remove_with_contents()?;
             Ok(HistoryWorkingDir::Owned)
         }
         HistoryWorkingDir::LeftInPlace => Ok(HistoryWorkingDir::LeftInPlace),
@@ -714,7 +727,7 @@ pub fn remove_job_staging_dir(staging: &Path, job_id: JobId) -> std::io::Result<
 }
 
 pub fn remove_weaver_owned_working_dir(root: &Path, path: &Path) -> std::io::Result<()> {
-    owned_working_directory(root, path)?.remove_open_dir_all()
+    Ok(owned_working_directory(root, path)?.remove_with_contents()?)
 }
 
 // Every working directory under `root` whose ownership marker matches it,
@@ -724,10 +737,10 @@ pub fn unclaimed_working_dirs(
     root: &Path,
     keep: impl Fn(JobId, &Path) -> bool,
 ) -> std::io::Result<Vec<(JobId, PathBuf)>> {
-    let entries = match std::fs::read_dir(root) {
+    let entries = match Disk::local().list_blocking(&Location::local(root)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+        Err(error) if error.cause() == Cause::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     let mut unclaimed = Vec::new();
     // An entry that cannot be read is passed and counted: it is never
@@ -738,7 +751,7 @@ pub fn unclaimed_working_dirs(
             unreadable += 1;
             continue;
         };
-        let path = entry.path();
+        let path = root.join(&entry.name);
         let Some(owner) = working_dir_owner(root, &path).ok().flatten() else {
             continue;
         };
@@ -790,7 +803,7 @@ pub enum HistoryWorkingDir {
 }
 
 fn judge_history_marker(
-    dir: &Dir,
+    dir: &DiskFolder,
     path: &Path,
     stored: &str,
     job_id: JobId,
@@ -830,7 +843,7 @@ pub fn remove_job_working_dir(
     let stored = read_working_marker(&dir)?;
     match judge_history_marker(&dir, path, &stored, job_id)? {
         HistoryWorkingDir::Owned => {
-            dir.remove_open_dir_all()?;
+            dir.remove_with_contents()?;
             Ok(HistoryWorkingDir::Owned)
         }
         HistoryWorkingDir::LeftInPlace => Ok(HistoryWorkingDir::LeftInPlace),
@@ -845,14 +858,20 @@ pub fn remove_job_working_dir_if_there(
     job_id: JobId,
 ) -> std::io::Result<HistoryWorkingDir> {
     match remove_job_working_dir(root, path, job_id) {
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                && matches!(std::fs::symlink_metadata(path), Err(gone) if gone.kind() == std::io::ErrorKind::NotFound) =>
-        {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && is_gone(path) => {
             Ok(HistoryWorkingDir::Owned)
         }
         result => result,
     }
+}
+
+// Whether nothing is at `path`, not even a link. One that cannot be told is
+// not gone.
+fn is_gone(path: &Path) -> bool {
+    matches!(
+        Disk::local().stat_entry_blocking(&Location::local(path)),
+        Err(error) if error.cause() == Cause::NotFound
+    )
 }
 
 // A failed job's working directory keeps only what the job delivered. The
@@ -873,16 +892,16 @@ pub fn release_failed_working_dir(root: &Path, path: &Path, job_id: JobId) -> st
         weaver_graph::names::CACHE_DIR,
     ] {
         match dir.remove_dir_all(scratch) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
             _ => {}
         }
     }
     let mut delivered = false;
-    for entry in dir.entries()? {
-        delivered |= entry?.file_name() != WORKING_DIR_MARKER;
+    for name in dir.names()? {
+        delivered |= name? != WORKING_DIR_MARKER;
     }
     if !delivered {
-        dir.remove_open_dir_all()?;
+        dir.remove_with_contents()?;
     }
     Ok(())
 }
@@ -922,10 +941,9 @@ impl FollowedDir {
             Err(error) => Err(error),
             Ok(dir) => holds_only_its_marker(&dir, &path, self.job_id).and_then(|only| {
                 if only {
-                    dir.remove_open_dir_all().map(|()| true)
-                } else {
-                    Ok(false)
+                    dir.remove_with_contents()?;
                 }
+                Ok(only)
             }),
         };
         if let Err(error) = emptied {
@@ -947,8 +965,8 @@ impl FollowedDir {
                 result => result?,
             };
             let mut entries = 0;
-            for entry in dir.entries()? {
-                if entry?.file_name() != WORKING_DIR_MARKER {
+            for name in dir.names()? {
+                if name? != WORKING_DIR_MARKER {
                     return Ok(());
                 }
                 entries += 1;
@@ -958,13 +976,13 @@ impl FollowedDir {
                 // that has made the directory and not yet marked it is not
                 // taken for one cut short.
                 let _claims = claims();
-                if dir.entries()?.next().is_none() {
-                    return dir.remove_open_dir_all();
+                if dir.names()?.next().is_none() {
+                    dir.remove_with_contents()?;
                 }
                 return Ok(());
             }
             if holds_only_its_marker(&dir, &self.path, self.job_id)? {
-                dir.remove_open_dir_all()?;
+                dir.remove_with_contents()?;
             }
             Ok::<_, std::io::Error>(())
         })();
@@ -978,7 +996,7 @@ impl FollowedDir {
 
 // Whether the working directory `dir`, at `path`, is `job_id`'s own and holds
 // nothing but its marker. A marker that cannot be read proves nothing.
-fn holds_only_its_marker(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Result<bool> {
+fn holds_only_its_marker(dir: &DiskFolder, path: &Path, job_id: JobId) -> std::io::Result<bool> {
     let Ok(stored) = read_working_marker(dir) else {
         return Ok(false);
     };
@@ -990,8 +1008,8 @@ fn holds_only_its_marker(dir: &Dir, path: &Path, job_id: JobId) -> std::io::Resu
     {
         return Ok(false);
     }
-    for entry in dir.entries()? {
-        if entry?.file_name() != WORKING_DIR_MARKER {
+    for name in dir.names()? {
+        if name? != WORKING_DIR_MARKER {
             return Ok(false);
         }
     }
@@ -1021,8 +1039,10 @@ pub fn follow_intermediate_dir(
     // the root the job already had never makes that root.
     let same_root = old_root == root;
     if same_root
-        && (!matches!(std::fs::symlink_metadata(current), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-            || std::fs::symlink_metadata(root).is_err())
+        && (!is_gone(current)
+            || Disk::local()
+                .stat_entry_blocking(&Location::local(root))
+                .is_err())
     {
         return Ok(None);
     }
@@ -1125,26 +1145,28 @@ const OUTPUT_MARKER_V2_PREFIX: &str = "weaver-output-v2:";
 
 // Marks `dir` as the output `job_id` delivered.
 pub fn mark_weaver_owned_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<()> {
-    std::fs::write(
-        dir.join(OUTPUT_DIR_MARKER),
-        output_marker_value(dir, job_id)?,
-    )
+    let dir = Location::local(dir);
+    let value = output_marker_value(&dir, job_id)?;
+    Ok(Disk::local().write_blocking(&dir.join(OUTPUT_DIR_MARKER), &value)?)
 }
 
 // The owner `dir`'s marker names, when `dir` is a real directory holding a
 // marker made for this very directory; `None` otherwise.
 pub fn output_dir_owner(dir: &Path) -> Option<OutputDirOwner> {
-    let directory_metadata = std::fs::symlink_metadata(dir).ok()?;
-    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+    let disk = Disk::local();
+    let dir = Location::local(dir);
+    if !disk.stat_entry_blocking(&dir).ok()?.is_folder() {
         return None;
     }
     let marker = dir.join(OUTPUT_DIR_MARKER);
-    let marker_metadata = std::fs::symlink_metadata(&marker).ok()?;
-    if marker_metadata.file_type().is_symlink() || !marker_metadata.is_file() {
+    if !disk.stat_entry_blocking(&marker).ok()?.is_plain_file() {
         return None;
     }
-    let canonical = std::fs::canonicalize(dir).ok()?;
-    parse_output_marker(&std::fs::read(&marker).ok()?, &canonical)
+    let canonical = disk.canonicalize_blocking(&dir).ok()?;
+    parse_output_marker(
+        &disk.read_blocking(&marker).ok()?,
+        &output_path_digest(&canonical).ok()?,
+    )
 }
 
 // Whether `dir` carries a valid marker of any owner.
@@ -1152,16 +1174,16 @@ pub fn is_weaver_owned_output_dir(dir: &Path) -> bool {
     output_dir_owner(dir).is_some()
 }
 
-fn output_path_digest(path: &Path) -> String {
-    blake3::hash(path.as_os_str().as_encoded_bytes())
+fn output_path_digest(at: &Location) -> std::io::Result<String> {
+    let path = at.on_this_machine()?;
+    Ok(blake3::hash(path.as_os_str().as_encoded_bytes())
         .to_hex()
-        .to_string()
+        .to_string())
 }
 
-// The owner a stored marker names when it was made for `path`.
-fn parse_output_marker(stored: &[u8], path: &Path) -> Option<OutputDirOwner> {
+// The owner a stored marker names when it was made for the path of `digest`.
+fn parse_output_marker(stored: &[u8], digest: &str) -> Option<OutputDirOwner> {
     let text = std::str::from_utf8(stored).ok()?.strip_suffix('\n')?;
-    let digest = output_path_digest(path);
     if let Some(rest) = text.strip_prefix(OUTPUT_MARKER_V2_PREFIX) {
         let (job_id, hash) = rest.split_once(':')?;
         let job_id = job_id.parse::<u64>().ok()?;
@@ -1175,14 +1197,13 @@ fn parse_output_marker(stored: &[u8], path: &Path) -> Option<OutputDirOwner> {
 // one is still read.
 #[cfg(any(test, feature = "test-support"))]
 pub fn mark_legacy_output_dir(dir: &Path) -> std::io::Result<()> {
-    let canonical = std::fs::canonicalize(dir)?;
-    std::fs::write(
-        dir.join(OUTPUT_DIR_MARKER),
-        format!(
-            "{OUTPUT_MARKER_V1_PREFIX}{}\n",
-            output_path_digest(&canonical)
-        ),
-    )
+    let dir = Location::local(dir);
+    let canonical = Disk::local().canonicalize_blocking(&dir)?;
+    let value = format!(
+        "{OUTPUT_MARKER_V1_PREFIX}{}\n",
+        output_path_digest(&canonical)?
+    );
+    Ok(Disk::local().write_blocking(&dir.join(OUTPUT_DIR_MARKER), value.as_bytes())?)
 }
 
 // Removes `dir` once it holds nothing but, at most, the marker naming
@@ -1190,9 +1211,11 @@ pub fn mark_legacy_output_dir(dir: &Path) -> std::io::Result<()> {
 // they have, as an empty one did before it was marked. One holding anything
 // else, or another job's marker, stays. Whether it went.
 pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<bool> {
+    let disk = Disk::local();
+    let at = Location::local(dir);
     let mut marker = false;
-    for entry in std::fs::read_dir(dir)? {
-        if entry?.file_name() != OUTPUT_DIR_MARKER || marker {
+    for entry in disk.list_blocking(&at)? {
+        if entry?.name != OUTPUT_DIR_MARKER || marker {
             return Ok(false);
         }
         marker = true;
@@ -1201,9 +1224,10 @@ pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<b
         if output_dir_owner(dir) != Some(OutputDirOwner::Job(job_id)) {
             return Ok(false);
         }
-        std::fs::remove_file(dir.join(OUTPUT_DIR_MARKER))?;
+        disk.remove_file_blocking(&at.join(OUTPUT_DIR_MARKER))?;
     }
-    std::fs::remove_dir(dir).map(|()| true)
+    disk.remove_dir_blocking(&at)?;
+    Ok(true)
 }
 
 // Removes an output directory its marker proved Weaver's, the marker last:
@@ -1211,32 +1235,29 @@ pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<b
 // removal that fails part way leaves the marker, so a retry still proves the
 // rest Weaver's and finishes. A link inside is removed, never followed.
 pub fn remove_owned_output_dir(dir: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
+    let disk = Disk::local();
+    let at = Location::local(dir);
+    for entry in disk.list_blocking(&at)? {
         let entry = entry?;
-        if entry.file_name() == OUTPUT_DIR_MARKER {
+        if entry.name == OUTPUT_DIR_MARKER {
             continue;
         }
-        let path = entry.path();
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            std::fs::remove_dir_all(&path)?;
-        } else {
-            match std::fs::remove_file(&path) {
-                // A directory link on Windows goes as a directory.
-                Err(error) if file_type.is_symlink() => {
-                    std::fs::remove_dir(&path).map_err(|_| error)?;
-                }
-                result => result?,
-            }
+        match entry.kind_blocking()? {
+            EntryKind::Folder => disk.remove_dir_all_blocking(&entry.at)?,
+            // A directory link on Windows goes as a directory.
+            EntryKind::Link => disk
+                .remove_file_blocking(&entry.at)
+                .or_else(|error| disk.remove_dir_blocking(&entry.at).map_err(|_| error))?,
+            EntryKind::File | EntryKind::Other => disk.remove_file_blocking(&entry.at)?,
         }
         #[cfg(any(test, feature = "test-support"))]
         injected_removal_failure(dir)?;
     }
-    match std::fs::remove_file(dir.join(OUTPUT_DIR_MARKER)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+    match disk.remove_file_blocking(&at.join(OUTPUT_DIR_MARKER)) {
+        Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
         _ => {}
     }
-    std::fs::remove_dir(dir)
+    Ok(disk.remove_dir_blocking(&at)?)
 }
 
 // Output directories whose removal fails once one entry is gone, for tests
@@ -1272,13 +1293,14 @@ fn injected_removal_failure(dir: &Path) -> std::io::Result<()> {
 // by the job's own script: its marker names `previous` and the job, or is a
 // legacy marker for `previous`, and nothing is left at `previous`.
 pub fn is_relocated_output_dir(dir: &Path, previous: &Path, job_id: JobId) -> bool {
-    if !matches!(std::fs::symlink_metadata(previous), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    {
+    if !is_gone(previous) {
         return false;
     }
+    let disk = Disk::local();
+    let previous = Location::local(previous);
     let Some(parent) = previous
         .parent()
-        .and_then(|parent| parent.canonicalize().ok())
+        .and_then(|parent| disk.canonicalize_blocking(&parent).ok())
     else {
         return false;
     };
@@ -1286,30 +1308,33 @@ pub fn is_relocated_output_dir(dir: &Path, previous: &Path, job_id: JobId) -> bo
         return false;
     };
     let previous = parent.join(name);
-    let Ok(metadata) = std::fs::symlink_metadata(dir) else {
-        return false;
-    };
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+    let dir = Location::local(dir);
+    if !disk
+        .stat_entry_blocking(&dir)
+        .is_ok_and(|found| found.is_folder())
+    {
         return false;
     }
     let marker = dir.join(OUTPUT_DIR_MARKER);
-    let Ok(metadata) = std::fs::symlink_metadata(&marker) else {
-        return false;
-    };
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    if !disk
+        .stat_entry_blocking(&marker)
+        .is_ok_and(|found| found.is_plain_file())
+    {
         return false;
     }
-    std::fs::read(&marker).is_ok_and(|stored| {
-        parse_output_marker(&stored, &previous).is_some_and(|owner| owner.admits(job_id, true))
-    })
+    let (Ok(stored), Ok(digest)) = (disk.read_blocking(&marker), output_path_digest(&previous))
+    else {
+        return false;
+    };
+    parse_output_marker(&stored, &digest).is_some_and(|owner| owner.admits(job_id, true))
 }
 
-fn output_marker_value(dir: &Path, job_id: JobId) -> std::io::Result<Vec<u8>> {
-    let canonical = std::fs::canonicalize(dir)?;
+fn output_marker_value(dir: &Location, job_id: JobId) -> std::io::Result<Vec<u8>> {
+    let canonical = Disk::local().canonicalize_blocking(dir)?;
     Ok(format!(
         "{OUTPUT_MARKER_V2_PREFIX}{}:{}\n",
         job_id.0,
-        output_path_digest(&canonical)
+        output_path_digest(&canonical)?
     )
     .into_bytes())
 }
@@ -1381,9 +1406,9 @@ async fn staging_dir_reachable(
     staging: std::path::PathBuf,
     id: JobId,
 ) -> Result<bool, crate::jobs::error::SchedulerError> {
-    tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&staging) {
+    tokio::task::spawn_blocking(move || match Disk::local().stat_entry_blocking(&Location::local(&staging)) {
         Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) if error.cause() == Cause::NotFound => true,
         Err(error) => {
             tracing::warn!(
                 job_id = id.0,
@@ -1411,6 +1436,67 @@ async fn remove_staging_dir(
             crate::jobs::error::SchedulerError::Conflict(error.to_string()),
         ),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    const PATH: &str = "/srv/weaver/incomplete/Show.S01E01";
+    const ID: FileId = FileId {
+        volume: 0x0102,
+        file: 0x0a0b_0c0d,
+    };
+    // Of the path, the inode and the job, and in V1 of the device too. A v1
+    // marker made without the device has the hash of V2.
+    const V2: &str = "e6e83ebe4b480eff1224e62b945d1411ea927fcca579f05041a782a1b7b83eb8";
+    const V1: &str = "ab9322b149c01c394373c14a8b73620559add436a1592dc632ebdff2b1133ed6";
+
+    fn line(prefix: &str, hash: &str) -> String {
+        format!("{prefix}26:{hash}\n")
+    }
+
+    #[test]
+    fn a_marker_already_written_still_matches_its_directory() {
+        let path = Path::new(PATH);
+        let v2 = line(MARKER_V2_PREFIX, V2);
+        assert_eq!(working_marker_value(Some(ID), path, JobId(26)).unwrap(), v2);
+        for (stored, judged) in [
+            (v2, MarkerMatch::Current),
+            (line(MARKER_V1_PREFIX, V1), MarkerMatch::Legacy),
+            (line(MARKER_V1_PREFIX, V2), MarkerMatch::Legacy),
+            (line(MARKER_V2_PREFIX, V1), MarkerMatch::Mismatch),
+        ] {
+            assert_eq!(
+                judge_marker(Some(ID), path, &stored, JobId(26)).unwrap(),
+                judged,
+                "{stored}"
+            );
+        }
+        let moved = FileId { file: 1, ..ID };
+        assert_eq!(
+            judge_marker(Some(moved), path, &line(MARKER_V2_PREFIX, V2), JobId(26)).unwrap(),
+            MarkerMatch::Mismatch
+        );
+    }
+
+    #[test]
+    fn a_directory_without_an_identity_never_matches_and_is_never_marked() {
+        let path = Path::new(PATH);
+        for stored in [
+            line(MARKER_V2_PREFIX, V2),
+            line(MARKER_V1_PREFIX, V1),
+            line(MARKER_V1_PREFIX, V2),
+        ] {
+            assert_eq!(
+                judge_marker(None, path, &stored, JobId(26)).unwrap(),
+                MarkerMatch::Mismatch
+            );
+        }
+        let refused = working_marker_value(None, path, JobId(26)).unwrap_err();
+        assert_eq!(refused.kind(), identity_mismatch().kind());
+        assert_eq!(refused.to_string(), identity_mismatch().to_string());
     }
 }
 

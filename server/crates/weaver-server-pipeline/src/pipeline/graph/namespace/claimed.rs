@@ -15,7 +15,7 @@ use weaver_server_disk::operations::disk::volume::LoopSite;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use weaver_server_disk::operations::disk::writer::refused;
 use weaver_server_disk::operations::disk::writer::second_name;
-use weaver_server_disk::store::{Disk, Location};
+use weaver_server_disk::store::Disk;
 
 use bytes::Bytes;
 use weaver_graph::{ByteRange, Coverage, Effect, MemberId, NodeId, Tree};
@@ -188,15 +188,11 @@ impl NamespaceWriter {
             return;
         };
         let Some(disk) = &self.disk else {
-            let name = free_name(&self.working_dir, &envelope_name(child, envelope));
-            let link = self.working_dir.join(&name);
-            let linked = second_name(
-                Disk::local(),
-                &Location::local(leaf.path()),
-                &Location::local(&link),
-            );
+            let name = free_name(&self.working_at, &envelope_name(child, envelope));
+            let link = self.working_at.join(&name);
+            let linked = second_name(Disk::local(), leaf.location(), &link);
             if linked && !self.envelopes.start_in(child, envelope, &name, true) {
-                let _ = std::fs::remove_file(&link);
+                let _ = Disk::local().remove_file_blocking(&link);
             }
             return;
         };
@@ -211,17 +207,17 @@ impl NamespaceWriter {
         }
         let name = self.envelopes.given().free(
             Some(&to),
-            &self.working_dir,
+            &self.working_at,
             &envelope_name(child, envelope),
         );
-        let at = Location::local(self.working_dir.join(&name));
+        let at = self.working_at.join(&name);
         // Where the file system gives a file no second name, an empty file
         // is made at the name and nothing fails: the bytes that go down to
         // the envelope after, which are all of them, are written afresh as
         // any envelope's are. The envelope's leaf is told its file is there,
         // and it is either way, so a move, a length read or a removal that
         // comes before the first of those bytes finds a file.
-        let made = to.second_name(Location::local(leaf.path()), at.clone());
+        let made = to.second_name(leaf.location().clone(), at.clone());
         if !self
             .envelopes
             .start_after(child, envelope, &name, true, made)

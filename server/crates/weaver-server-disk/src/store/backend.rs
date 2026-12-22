@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::error::{Cause, DiskError, Result};
+use super::folder::Names;
 use super::location::Location;
 use super::mapping::Mapping;
 
@@ -91,6 +92,9 @@ pub enum OpenMode {
     CreateNewPrivate,
     // To read and write, made when it is not there; never cut.
     ReadWrite,
+    // To write from the start, made when it is not there and emptied when
+    // it is.
+    Replace,
 }
 
 // What a symbolic link points at, which some platforms must be told.
@@ -196,6 +200,8 @@ pub(crate) trait Handle: Send + Sync {
     fn hint(&self, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer>;
     // Disk space for `len` bytes from the start, the file that long after.
     fn reserve(&self, len: u64) -> Result<()>;
+    // Everything written is on the disk, the file's own record with it.
+    fn sync(&self) -> Result<()>;
     // The first `len` bytes as memory.
     fn map(&self, len: usize) -> Result<Mapping>;
     // Whether the file must be told to send its written pages on
@@ -209,10 +215,30 @@ pub(crate) trait Handle: Send + Sync {
 }
 
 // An open folder, which a name under it cannot lead out of.
-pub(crate) trait Folder {
+pub(crate) trait Folder: Send + Sync {
     fn open(&self, name: &Path, mode: OpenMode) -> std::result::Result<Box<dyn Handle>, Walk>;
     fn look(&self, name: &Path) -> std::result::Result<Look, Walk>;
     fn create_dir_all(&self, name: &Path) -> std::result::Result<(), Walk>;
+
+    // Which folder this is; none where the storage does not say.
+    fn identity(&self) -> Result<Option<FileId>>;
+    // From here on `name` is of an entry directly in the folder, and a link
+    // in its place is not followed.
+    fn entry_kind(&self, name: &Path) -> Result<EntryKind>;
+    fn names(&self) -> Result<Names>;
+    fn entry_folder(&self, name: &Path) -> Result<Box<dyn Folder>>;
+    // To read, never waiting for the other end of a pipe.
+    fn open_entry(&self, name: &Path) -> Result<Box<dyn Handle>>;
+    // To write, refused when anything is there.
+    fn create_entry(&self, name: &Path) -> Result<Box<dyn Handle>>;
+    fn create_dir(&self, name: &Path) -> Result<()>;
+    fn remove_file(&self, name: &Path) -> Result<()>;
+    fn remove_dir(&self, name: &Path) -> Result<()>;
+    fn remove_dir_all(&self, name: &Path) -> Result<()>;
+    // Replaces a file at `to`.
+    fn rename(&self, from: &Path, to: &Path) -> Result<()>;
+    // The folder itself, by the handle it is held by.
+    fn remove_with_contents(self: Box<Self>) -> Result<()>;
 }
 
 // Why a name under a folder was not reached.

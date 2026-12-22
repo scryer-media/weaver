@@ -32,6 +32,7 @@ pub(crate) enum Op {
     Adopt,
     Write { offset: u64, len: usize },
     SetLen(u64),
+    Sync,
 }
 
 type Link = Box<dyn Fn() -> io::Result<()> + Send + Sync>;
@@ -262,6 +263,11 @@ impl Handle for RecordedFile {
 
     fn reserve(&self, len: u64) -> Result<()> {
         self.file.reserve(len)
+    }
+
+    fn sync(&self) -> Result<()> {
+        self.shared.note(Op::Sync);
+        self.file.sync()
     }
 
     fn map(&self, len: usize) -> Result<Mapping> {

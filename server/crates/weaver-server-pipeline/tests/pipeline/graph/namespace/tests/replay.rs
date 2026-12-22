@@ -673,7 +673,9 @@ fn only_bytes_read_from_the_envelope_s_own_file_at_their_own_offset_skip_the_wri
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("volume"), b"abcdef").unwrap();
     std::fs::write(dir.path().join("other"), b"ABCDEF").unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let node = NodeId(3);
     assert!(envelopes.start_in(node, 0, "volume", true));
     let whole = [Placement::Envelope {
@@ -715,6 +717,51 @@ fn only_bytes_read_from_the_envelope_s_own_file_at_their_own_offset_skip_the_wri
     assert_eq!(std::fs::read(dir.path().join("volume")).unwrap(), b"abcdef");
 }
 
+// Two looks at one file agree, and a look that could not tell which file it
+// found agrees with nothing, another such look included.
+#[test]
+fn only_two_known_and_equal_identities_are_one_file() {
+    use crate::pipeline::graph::envelope::same_file;
+    use crate::pipeline::graph::leaf::FileId;
+
+    let one = FileId { volume: 1, file: 7 };
+    assert!(same_file(Some(one), Some(one)));
+    assert!(!same_file(Some(one), Some(FileId { file: 8, ..one })));
+    assert!(!same_file(Some(one), Some(FileId { volume: 2, ..one })));
+    assert!(!same_file(None, Some(one)));
+    assert!(!same_file(Some(one), None));
+    assert!(!same_file(None, None));
+}
+
+// Which file an envelope's own is cannot be told: the bytes said to be read
+// from it are written like any others.
+#[test]
+fn an_envelope_whose_file_cannot_be_told_is_written() {
+    use crate::pipeline::graph::envelope::{Envelopes, InPlace};
+    use crate::pipeline::graph::leaf::{FileId, counting};
+    use weaver_server_disk::store::Location;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut envelopes = Envelopes::new(Location::local(dir.path()));
+    let node = NodeId(3);
+    // Nothing sits at the name, so a look at it says no file.
+    assert!(envelopes.start_in(node, 0, "volume", true));
+    let whole = [Placement::Envelope {
+        envelope: 0,
+        range: ByteRange::new(0, 6),
+    }];
+    let read = Some(InPlace {
+        file: FileId { volume: 1, file: 7 },
+        offset: 0,
+    });
+    let before = counting::so_far().1;
+    envelopes
+        .capture(node, &whole, b"abcdef", Provenance::Fresh, read)
+        .unwrap();
+    assert_eq!(counting::so_far().1 - before, 6);
+    assert_eq!(std::fs::read(dir.path().join("volume")).unwrap(), b"abcdef");
+}
+
 // Where the file system gives no second name, the envelope begins in the
 // empty file made at the name instead: that is another file than the one
 // the bytes were read from, so every byte is written, and the envelope
@@ -738,7 +785,9 @@ fn an_envelope_begun_in_the_empty_file_a_refused_second_name_left_is_written() {
         &Location::local(dir.path().join("envelope")),
     );
     SECOND_NAMES.set(false);
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let node = NodeId(3);
     assert!(envelopes.start_in(node, 0, "envelope", true));
     let whole = [Placement::Envelope {
@@ -775,7 +824,9 @@ fn bytes_read_from_a_file_made_anew_after_the_hand_over_are_written() {
     let from = dir.path().join("archive.7z");
     std::fs::write(&from, b"broken").unwrap();
     std::fs::hard_link(&from, dir.path().join("envelope")).unwrap();
-    let mut envelopes = Envelopes::new(dir.path().to_path_buf());
+    let mut envelopes = Envelopes::new(weaver_server_disk::store::Location::local(
+        dir.path().to_path_buf(),
+    ));
     let node = NodeId(3);
     assert!(envelopes.start_in(node, 0, "envelope", true));
     let shared = file_of(dir.path(), "archive.7z");

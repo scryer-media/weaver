@@ -424,10 +424,10 @@ impl NamespaceWriter {
             Some(_) => false,
             None => {
                 let leaf = Leaf::handed(
-                    &self.working_dir,
+                    &self.working_at,
                     &kept.name,
                     kept.on_disk,
-                    self.disk_under(&self.working_dir).as_ref(),
+                    self.disk_under(&self.working_at).as_ref(),
                     0,
                 );
                 self.insert_leaf(node, member, leaf);

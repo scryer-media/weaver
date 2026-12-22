@@ -10,6 +10,7 @@ use std::fs::{self, File, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 
@@ -23,6 +24,7 @@ use super::backend::{
     Listing, Look, OpenMode, Owner, Stat, Walk,
 };
 use super::error::{self, Result};
+use super::folder::Names;
 use super::location::Location;
 use super::mapping::Mapping;
 
@@ -233,6 +235,7 @@ impl Backend for LocalBackend {
                 options.read(true).write(true).create_new(true)
             }
             OpenMode::ReadWrite => options.read(true).write(true).create(true).truncate(false),
+            OpenMode::Replace => options.write(true).create(true).truncate(true),
         };
         Ok(Box::new(options.open(path(at)?)?))
     }
@@ -539,6 +542,10 @@ impl Handle for File {
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
     }
 
+    fn sync(&self) -> Result<()> {
+        Ok(self.sync_all()?)
+    }
+
     fn map(&self, len: usize) -> Result<Mapping> {
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
         {
@@ -677,7 +684,7 @@ impl Folder for LocalFolder {
             OpenMode::Read => options.read(true),
             OpenMode::ReadWrite => options.read(true).write(true).create(true).truncate(false),
             // Asked by no one under a folder's handle.
-            OpenMode::CreateNew | OpenMode::CreateNewPrivate => {
+            OpenMode::CreateNew | OpenMode::CreateNewPrivate | OpenMode::Replace => {
                 return Err(walk(io::ErrorKind::Unsupported.into()));
             }
         };
@@ -699,6 +706,82 @@ impl Folder for LocalFolder {
 
     fn create_dir_all(&self, name: &Path) -> std::result::Result<(), Walk> {
         self.0.create_dir_all(name).map_err(walk)
+    }
+
+    // Asked of the open handle, on every platform that opens one.
+    fn identity(&self) -> Result<Option<FileId>> {
+        use cap_fs_ext::MetadataExt;
+        let found = self.0.dir_metadata()?;
+        Ok(Some(FileId {
+            volume: found.dev(),
+            file: found.ino(),
+        }))
+    }
+
+    fn entry_kind(&self, name: &Path) -> Result<EntryKind> {
+        let kind = self.0.symlink_metadata(name)?.file_type();
+        Ok(if kind.is_file() {
+            EntryKind::File
+        } else if kind.is_dir() {
+            EntryKind::Folder
+        } else if kind.is_symlink() {
+            EntryKind::Link
+        } else {
+            EntryKind::Other
+        })
+    }
+
+    fn names(&self) -> Result<Names> {
+        let entries = self.0.entries()?;
+        Ok(Box::new(entries.map(|entry| Ok(entry?.file_name()))))
+    }
+
+    fn entry_folder(&self, name: &Path) -> Result<Box<dyn Folder>> {
+        Ok(Box::new(LocalFolder(self.0.open_dir_nofollow(name)?)))
+    }
+
+    fn open_entry(&self, name: &Path) -> Result<Box<dyn Handle>> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        Ok(Box::new(self.0.open_with(name, &options)?.into_std()))
+    }
+
+    fn create_entry(&self, name: &Path) -> Result<Box<dyn Handle>> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        Ok(Box::new(self.0.open_with(name, &options)?.into_std()))
+    }
+
+    fn create_dir(&self, name: &Path) -> Result<()> {
+        Ok(self.0.create_dir(name)?)
+    }
+
+    fn remove_file(&self, name: &Path) -> Result<()> {
+        Ok(self.0.remove_file(name)?)
+    }
+
+    fn remove_dir(&self, name: &Path) -> Result<()> {
+        Ok(self.0.remove_dir(name)?)
+    }
+
+    fn remove_dir_all(&self, name: &Path) -> Result<()> {
+        Ok(self.0.remove_dir_all(name)?)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+        Ok(self.0.rename(from, &self.0, to)?)
+    }
+
+    fn remove_with_contents(self: Box<Self>) -> Result<()> {
+        Ok(self.0.remove_open_dir_all()?)
     }
 }
 

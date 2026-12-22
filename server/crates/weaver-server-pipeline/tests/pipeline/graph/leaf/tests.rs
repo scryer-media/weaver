@@ -317,7 +317,15 @@ fn handed_over(handed: impl FnOnce(&Path, &Arc<Submitter>) -> Leaf) -> (Vec<u8>,
 
 #[test]
 fn a_file_handed_to_another_leaf_keeps_what_that_leaf_writes() {
-    let (kept, all) = handed_over(|dir, to| Leaf::handed(dir, "bundle.tar", false, Some(to), 0));
+    let (kept, all) = handed_over(|dir, to| {
+        Leaf::handed(
+            &weaver_server_disk::store::Location::local(dir),
+            "bundle.tar",
+            false,
+            Some(to),
+            0,
+        )
+    });
     assert_eq!(kept.len(), all.len());
     assert!(kept == all, "every byte of the stream is kept");
 }

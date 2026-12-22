@@ -26,6 +26,7 @@ mod backend;
 #[cfg(test)]
 mod disk_guard_tests;
 mod error;
+mod folder;
 mod local;
 mod location;
 mod mapping;
@@ -44,6 +45,7 @@ pub use backend::{
 ))]
 pub(crate) use error::hard_link as link_refusal;
 pub use error::{Cause, DiskError, Result};
+pub use folder::{DiskFolder, Names};
 pub use location::Location;
 pub(crate) use mapping::Mapping;
 
@@ -157,6 +159,17 @@ impl Disk {
 
     pub fn open_blocking(&self, at: &Location, mode: OpenMode) -> Result<DiskFile> {
         self.backend.open(at, mode).map(DiskFile)
+    }
+
+    // Every byte of the file.
+    pub fn read_blocking(&self, at: &Location) -> Result<Vec<u8>> {
+        self.open_blocking(at, OpenMode::Read)?.read_up_to(u64::MAX)
+    }
+
+    // The file made, or emptied, and given `bytes`.
+    pub fn write_blocking(&self, at: &Location, bytes: &[u8]) -> Result<()> {
+        self.open_blocking(at, OpenMode::Replace)?
+            .write_all_at(0, bytes)
     }
 
     // A folder a name under it cannot lead out of.
@@ -310,6 +323,12 @@ impl From<Box<dyn Handle>> for DiskFile {
     }
 }
 
+impl std::fmt::Debug for DiskFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiskFile").finish_non_exhaustive()
+    }
+}
+
 impl DiskFile {
     // One read; fewer bytes than asked for is no error, and none is the end.
     pub fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize> {
@@ -334,6 +353,22 @@ impl DiskFile {
             }
         }
         Ok(())
+    }
+
+    // The file from its start to its end, or its first `most` bytes.
+    pub fn read_up_to(&self, most: u64) -> Result<Vec<u8>> {
+        let mut read = Vec::new();
+        let mut part = [0u8; 8192];
+        loop {
+            let left = most.saturating_sub(read.len() as u64);
+            let want = usize::try_from(left).unwrap_or(part.len()).min(part.len());
+            match self.read_at(read.len() as u64, &mut part[..want]) {
+                Ok(0) => return Ok(read),
+                Ok(count) => read.extend_from_slice(&part[..count]),
+                Err(error) if error.cause() == Cause::Other(io::ErrorKind::Interrupted) => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub fn write_all_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
@@ -382,6 +417,11 @@ impl DiskFile {
     // Disk space for `len` bytes from the start, the file that long after.
     pub fn reserve(&self, len: u64) -> Result<()> {
         self.0.reserve(len)
+    }
+
+    // Everything written is on the disk when it returns.
+    pub fn sync(&self) -> Result<()> {
+        self.0.sync()
     }
 
     pub(crate) fn map(&self, len: usize) -> Result<Mapping> {

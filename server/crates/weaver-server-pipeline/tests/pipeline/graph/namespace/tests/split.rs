@@ -21,12 +21,15 @@ impl Split {
             &mut job.writer,
             NamespaceWriter::new(
                 0,
-                PathBuf::new(),
+                weaver_server_disk::store::Location::local(PathBuf::new()),
                 Arc::clone(&job.accountant),
                 CapacityReader::unknown(),
             ),
         );
-        job.writer = writer.delivering_to(output.path().to_path_buf(), CapacityReader::unknown());
+        job.writer = writer.delivering_to(
+            weaver_server_disk::store::Location::local(output.path().to_path_buf()),
+            CapacityReader::unknown(),
+        );
         Self { job, output }
     }
 
@@ -165,7 +168,12 @@ fn a_restored_file_is_found_under_the_directory_it_lies_in() {
     let leaf = split
         .job
         .writer
-        .restored_leaf((NodeId::ROOT, MemberId(7)), "kept.bin", None, &working)
+        .restored_leaf(
+            (NodeId::ROOT, MemberId(7)),
+            "kept.bin",
+            None,
+            &weaver_server_disk::store::Location::local(&working),
+        )
         .expect("restored");
     assert!(leaf.on_disk());
     assert_eq!(leaf.path(), split.output.path().join("kept.bin"));

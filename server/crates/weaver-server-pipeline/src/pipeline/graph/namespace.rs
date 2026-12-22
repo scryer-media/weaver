@@ -43,10 +43,11 @@ use weaver_graph::{
 
 use super::checkpoint::why_name;
 use super::envelope::{Envelopes, InPlace, Shelf, Shelved};
-use super::leaf::{Leaf, LeafError};
+use super::leaf::{Leaf, LeafError, path_of};
 use super::limits::{Caps, Device, Output};
 use crate::pipeline::extraction::ExtractionFailure;
 use weaver_server_disk::operations::disk::CapacityReader;
+use weaver_server_disk::store::{Cause, Disk, Location as Place};
 
 // The block-aligned segment checksums of a delivered range, which the source
 // computed while it had the bytes. Asked in the namespace's own coordinates,
@@ -401,6 +402,9 @@ pub struct NamespaceWriter {
     // The job's process-wide id, which with a node id names a namespace to
     // the holds accountant that every job shares.
     scope: u64,
+    working_at: Place,
+    // The same as a path of this machine, for a loan's staging, which still
+    // works by one.
     working_dir: PathBuf,
     // Where the files of the members the job delivers lie: the working
     // directory, unless the complete directory is on another device, when
@@ -408,7 +412,7 @@ pub struct NamespaceWriter {
     // written once, on the device it is published on. Volumes, recovery
     // files, envelopes, holds and repair staging stay in the working
     // directory.
-    output_dir: PathBuf,
+    output_dir: Place,
     // The output directory is the working directory: every member's file
     // lies on the one device. Set with the directories, so no write
     // compares their paths.
@@ -681,16 +685,17 @@ impl Tail {
 impl NamespaceWriter {
     pub fn new(
         scope: u64,
-        working_dir: PathBuf,
+        working_at: Place,
         accountant: Arc<HoldsAccountant>,
         free_disk: CapacityReader,
     ) -> Self {
         Self {
             scope,
-            envelopes: Envelopes::new(working_dir.clone()),
-            output_dir: working_dir.clone(),
+            envelopes: Envelopes::new(working_at.clone()),
+            output_dir: working_at.clone(),
             delivers_in_place: true,
-            working_dir,
+            working_dir: path_of(&working_at).to_path_buf(),
+            working_at,
             accountant,
             output_free_disk: free_disk.clone(),
             free_disk,
@@ -795,9 +800,9 @@ impl NamespaceWriter {
 
     // The files of the members the job delivers lie under `output_dir`,
     // on the device `free_disk` reads.
-    pub fn delivering_to(mut self, output_dir: PathBuf, free_disk: CapacityReader) -> Self {
-        self.delivers_in_place = output_dir == self.working_dir;
+    pub fn delivering_to(mut self, output_dir: Place, free_disk: CapacityReader) -> Self {
         self.output_dir = output_dir;
+        self.delivers_in_place = self.output_dir == self.working_at;
         self.output_free_disk = free_disk;
         self
     }
@@ -938,7 +943,7 @@ impl NamespaceWriter {
     // writes through one.
     pub fn disk_under(
         &self,
-        root: &Path,
+        root: &Place,
     ) -> Option<Arc<weaver_server_disk::operations::disk::writer::Submitter>> {
         self.disk.as_ref().map(|disk| Arc::clone(disk.under(root)))
     }
@@ -967,7 +972,7 @@ impl NamespaceWriter {
         self.disk.as_ref()
     }
 
-    pub(crate) fn delivering(self, output: Option<(PathBuf, CapacityReader)>) -> Self {
+    pub(crate) fn delivering(self, output: Option<(Place, CapacityReader)>) -> Self {
         match output {
             Some((dir, free_disk)) => self.delivering_to(dir, free_disk),
             None => self,
@@ -987,11 +992,11 @@ impl NamespaceWriter {
         }
     }
 
-    pub(super) fn root_for(&self, tree: &Tree, node: NodeId, member: MemberId) -> &Path {
+    pub(super) fn root_for(&self, tree: &Tree, node: NodeId, member: MemberId) -> &Place {
         if tree.child_of(node, member).is_none() {
             &self.output_dir
         } else {
-            &self.working_dir
+            &self.working_at
         }
     }
 
@@ -1184,13 +1189,15 @@ impl NamespaceWriter {
     // reports of it: the output directory's for a file under it, else the
     // working directory's. A path under both is under the nearer one.
     pub(crate) fn device_of(&self, path: &Path) -> Device {
-        let under_output = path.starts_with(&self.output_dir);
-        let nearer = !path.starts_with(&self.working_dir)
-            || self.output_dir.components().count() >= self.working_dir.components().count();
-        if under_output && nearer {
-            Device::Output
-        } else {
-            Device::Working
+        let depth_over = |dir: &Place| {
+            dir.local_path()
+                .filter(|dir| path.starts_with(dir))
+                .map(|dir| dir.components().count())
+        };
+        match (depth_over(&self.output_dir), depth_over(&self.working_at)) {
+            (Some(output), Some(working)) if output < working => Device::Working,
+            (Some(_), _) => Device::Output,
+            (None, _) => Device::Working,
         }
     }
 
@@ -1200,11 +1207,9 @@ impl NamespaceWriter {
             true => std::io::ErrorKind::QuotaExceeded,
             false => std::io::ErrorKind::StorageFull,
         };
-        WriteError::Leaf(LeafError::Io {
-            path: self.working_dir.clone(),
-            source: std::io::Error::from(kind),
-            device: Device::Working,
-        })
+        WriteError::Leaf(LeafError::on(&self.working_at, Device::Working)(
+            std::io::Error::from(kind),
+        ))
     }
 
     fn gave_back(&mut self, staged: &loan::Repaired) {
@@ -1244,9 +1249,10 @@ impl NamespaceWriter {
             .disk_wait((&self.output_free_disk, &self.free_disk))?;
         let dir = match wait.device {
             Device::Output => &self.output_dir,
-            Device::Working => &self.working_dir,
+            Device::Working => &self.working_at,
         };
-        Some((wait, dir.clone()))
+        // Said to the operator and read for its free space, both by path.
+        Some((wait, path_of(dir).to_path_buf()))
     }
 
     // A run stopped for room takes back what it built while this is set:
@@ -1363,7 +1369,7 @@ impl NamespaceWriter {
         state
             .kept
             .get(&volume.0)
-            .map(|kept| kept.path().to_path_buf())
+            .map(|kept| path_of(kept.location()).to_path_buf())
     }
 
     // The bytes every object keeps in its envelopes, over every volume.
@@ -1387,7 +1393,7 @@ impl NamespaceWriter {
             let files = state
                 .kept
                 .values()
-                .map(|kept| kept.path().to_path_buf())
+                .map(|kept| path_of(kept.location()).to_path_buf())
                 .collect();
             Some((node, kept, files))
         })
@@ -3196,7 +3202,7 @@ impl NamespaceWriter {
     // The member's spill file, made empty on its first spill and the same
     // leaf from then on, as `Files::spills` says.
     fn spill_file(&mut self, node: NodeId, member: MemberId) -> Result<&mut Leaf, WriteError> {
-        let dir = self.working_dir.clone();
+        let dir = self.working_at.clone();
         let to = self.disk_under(&dir);
         let files = self.files_mut(node);
         if let std::collections::btree_map::Entry::Vacant(vacant) = files.spills.entry(member) {
@@ -4761,12 +4767,12 @@ impl NamespaceWriter {
         };
         let (mut output, mut working) = (0u64, 0u64);
         for (member, bytes) in runs.filter(|&(member, _)| !arrived(member)) {
-            match self.root_for(tree, NodeId::ROOT, member) == self.output_dir.as_path() {
+            match self.root_for(tree, NodeId::ROOT, member) == &self.output_dir {
                 true => output = output.saturating_add(bytes),
                 false => working = working.saturating_add(bytes),
             }
         }
-        if self.output_dir == self.working_dir {
+        if self.output_dir == self.working_at {
             output = output.saturating_add(working);
             working = 0;
         }
@@ -4819,7 +4825,7 @@ impl NamespaceWriter {
         // Smallest first: as many files as fit the disk together are
         // rebuilt, and the rest are withheld.
         absent.sort_unstable();
-        let shared = self.output_dir == self.working_dir;
+        let shared = self.output_dir == self.working_at;
         let reserve = self.caps.reserve();
         let (output_size, working_size) = self.disk_sizes();
         let (mut output, mut working) = (0u64, 0u64);
@@ -4828,7 +4834,7 @@ impl NamespaceWriter {
             // The bytes it adds to the output device and to the working one.
             let (onto_output, onto_working) = match shared {
                 true => (length, 0),
-                false if self.root_for(tree, NodeId::ROOT, member) == self.output_dir.as_path() => {
+                false if self.root_for(tree, NodeId::ROOT, member) == &self.output_dir => {
                     (length, length)
                 }
                 false => (0, length),
@@ -4878,7 +4884,7 @@ impl NamespaceWriter {
                 .reading()
                 .map(|reading| reading.total_bytes)
         };
-        let working = match self.output_dir == self.working_dir {
+        let working = match self.output_dir == self.working_at {
             true => None,
             false => size(&self.free_disk),
         };
@@ -5248,7 +5254,7 @@ impl NamespaceWriter {
                 .map(|record| record.output_name.clone())
                 .ok_or(WriteError::UnknownMember { node, member })?;
             let held_off = tree.held_off(node, member);
-            let root = self.root_for(tree, node, member).to_path_buf();
+            let root = self.root_for(tree, node, member).clone();
             let device = self.device_for(tree, node, member);
             let leaf = self
                 .new_leaf((node, member), &output_name, held_off, &root)
@@ -5274,7 +5280,7 @@ impl NamespaceWriter {
     // unless a restore adopted it as it was left. It lives under the
     // directory finalize never delivers.
     fn scratch(&mut self, node: NodeId) -> Result<&mut Leaf, WriteError> {
-        let dir = self.working_dir.clone();
+        let dir = self.working_at.clone();
         let to = self.disk_under(&dir);
         let files = self.files_mut(node);
         if files.scratch.is_none() {
@@ -5539,9 +5545,9 @@ pub struct Access<'a> {
 // crash is cleared before the next is lent, and lives under the directory
 // finalize never delivers.
 fn remove_scratch(dir: &Path) {
-    match std::fs::remove_dir_all(dir) {
+    match Disk::local().remove_dir_all_blocking(&Place::local(dir)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => tracing::warn!(dir = %dir.display(), %error, "recovery scratch left behind"),
     }
 }

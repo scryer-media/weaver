@@ -532,13 +532,17 @@ fn a_job_on_two_volumes_waits_for_both() {
     std::fs::write(&posted, b"lantern").unwrap();
     for root in [&working_dir, &output_dir] {
         let path = root.join("lantern.bin");
-        disk.under(&path).second_name(
-            weaver_server_disk::store::Location::local(&posted),
-            weaver_server_disk::store::Location::local(&path),
-        );
+        disk.under(&weaver_server_disk::store::Location::local(&path))
+            .second_name(
+                weaver_server_disk::store::Location::local(&posted),
+                weaver_server_disk::store::Location::local(&path),
+            );
     }
     assert!(Arc::ptr_eq(
-        disk.under(&output_dir.join("lantern.bin")).volume(),
+        disk.under(&weaver_server_disk::store::Location::local(
+            &output_dir.join("lantern.bin")
+        ))
+        .volume(),
         &other
     ));
     let barrier = disk.barrier();
@@ -594,28 +598,28 @@ fn a_volume_is_probed_once_when_a_job_first_writes_to_it() {
         &through.writers,
         through.writers.test_owner(),
         &through.volume,
-        &working_dir.join("one"),
+        &weaver_server_disk::store::Location::local(&working_dir.join("one")),
     );
     assert_eq!(probed.recv().unwrap(), (None, dir.path().to_path_buf()));
     probes.first_seen(
         &through.writers,
         through.writers.test_owner(),
         &through.volume,
-        &working_dir.join("two"),
+        &weaver_server_disk::store::Location::local(&working_dir.join("two")),
     );
     // The job's directory is there: the probe is given the one above it.
     probes.first_seen(
         &through.writers,
         through.writers.test_owner(),
         &other,
-        &output_dir,
+        &weaver_server_disk::store::Location::local(&output_dir),
     );
     assert_eq!(probed.recv().unwrap(), (Some(2), dir.path().to_path_buf()));
     probes.first_seen(
         &through.writers,
         through.writers.test_owner(),
         &other,
-        &output_dir,
+        &weaver_server_disk::store::Location::local(&output_dir),
     );
     // Every sender left is in a probe still queued: none is.
     drop(probes);
@@ -634,7 +638,9 @@ fn the_probe_writes_outside_every_job_folder() {
     let intermediate = dir.path().join("intermediate");
     let complete = dir.path().join("complete");
     let beside = |job_dir: &Path, expected: &Path| {
-        let probed = super::probed_dir(job_dir).unwrap();
+        let probed =
+            super::probed_dir(&weaver_server_disk::store::Location::local(job_dir)).unwrap();
+        let probed = probed.local_path().unwrap();
         assert_eq!(probed, expected, "for {}", job_dir.display());
         assert!(!probed.starts_with(job_dir), "not in {}", job_dir.display());
     };
@@ -713,7 +719,11 @@ fn a_free_name_is_not_one_a_queued_file_will_take() {
     let given = crate::pipeline::graph::envelope::Given::default();
     // The first file's making is queued behind the hold: the disk does not
     // show it, and nothing waits for it to.
-    let first = given.free(Some(disk.working()), dir.path(), "kept");
+    let first = given.free(
+        Some(disk.working()),
+        &weaver_server_disk::store::Location::local(dir.path()),
+        "kept",
+    );
     assert_eq!(first, "kept");
     let posted = dir.path().join("posted");
     std::fs::write(&posted, b"kept").unwrap();
@@ -723,7 +733,11 @@ fn a_free_name_is_not_one_a_queued_file_will_take() {
     );
     assert!(!dir.path().join("kept").exists());
     assert_eq!(
-        given.free(Some(disk.working()), dir.path(), "kept"),
+        given.free(
+            Some(disk.working()),
+            &weaver_server_disk::store::Location::local(dir.path()),
+            "kept"
+        ),
         "kept-1"
     );
     hold.open();
@@ -731,11 +745,19 @@ fn a_free_name_is_not_one_a_queued_file_will_take() {
     // The disk says it all again once the writer is idle: the first file
     // is there, and the second name, which no file was made at, is free.
     assert_eq!(
-        given.free(Some(disk.working()), dir.path(), "kept"),
+        given.free(
+            Some(disk.working()),
+            &weaver_server_disk::store::Location::local(dir.path()),
+            "kept"
+        ),
         "kept-1"
     );
     assert_eq!(
-        given.free(Some(disk.working()), dir.path(), "other"),
+        given.free(
+            Some(disk.working()),
+            &weaver_server_disk::store::Location::local(dir.path()),
+            "other"
+        ),
         "other"
     );
     let waits = &disk.working().volume().writer.loop_waits;

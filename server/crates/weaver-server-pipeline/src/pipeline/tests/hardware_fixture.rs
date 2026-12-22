@@ -194,7 +194,9 @@ impl ProfileRuns {
         Self {
             runs: Runs::new(1, 2, mail.sender(), pool).on(pipeline.graph_hardware.clone()),
             mail,
-            envelopes: Envelopes::new(dir.path().join("envelopes")),
+            envelopes: Envelopes::new(weaver_server_disk::store::Location::local(
+                dir.path().join("envelopes"),
+            )),
         }
     }
     pub fn ask(&mut self, node: weaver_graph::NodeId, limit: usize) -> Vec<weaver_graph::NodeId> {

@@ -44,6 +44,7 @@ use crate::pipeline::graph::status::{
 use tokio::sync::mpsc::UnboundedSender;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_disk::store::Location;
 
 #[cfg(test)]
 mod outputs_tests;
@@ -547,7 +548,8 @@ impl Tee {
         let files = parts.plan.root_files(&parts.layout);
         let mut snapshot = checkpoint::snapshot(&rows)?;
         retry_from_top(&mut snapshot.passwords);
-        crate::pipeline::graph::restore::sweep_unnamed(&parts.work, &snapshot, &[])?;
+        let work = Location::local(&parts.work);
+        crate::pipeline::graph::restore::sweep_unnamed(&work, &snapshot, &[])?;
         let job = GraphJob::restore(&snapshot, &files, parts.job_id.0, storage, 0)?.job;
         // The next checkpoint writes only what it changes of these.
         job.pending().written(rows);

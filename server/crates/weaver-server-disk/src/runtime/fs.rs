@@ -34,11 +34,7 @@ pub fn rename_path_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 // `rename_path_exclusive` for a caller with a disk of its own.
-pub(crate) fn rename_exclusive(
-    disk: &Disk,
-    src: &Location,
-    dst: &Location,
-) -> crate::store::Result<()> {
+pub fn rename_exclusive(disk: &Disk, src: &Location, dst: &Location) -> crate::store::Result<()> {
     Ok(rename_exclusive_on(disk, src, dst, Unlinkable::Copied)?)
 }
 

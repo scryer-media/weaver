@@ -609,7 +609,7 @@ fn restoring_a_pending_check_cannot_assume_the_stated_checksum_passed() {
     let state = job.writer.file_state(NodeId::ROOT, member);
     let mut restored = NamespaceWriter::new(
         1,
-        job.dir.path().to_owned(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_owned()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );

@@ -25,6 +25,7 @@ use weaver_server_disk::operations::disk::volume::{Reservation, Volume};
 use weaver_server_disk::operations::disk::writer::{
     Barrier, Credit, DiskOwner, Failure, Owner, Prepaid, Stand, Submitter, VolumeWriters,
 };
+use weaver_server_disk::store::{Disk, Location};
 
 // The volumes' writers as the pipeline writes through them: the writers
 // the process shares, and the pipeline's place among their owners. Every
@@ -171,15 +172,21 @@ pub fn job_disk(
     // The job holds the volume before the probe is queued: a volume held
     // and not written to yet keeps its probe for later.
     let working = writers.submitter(&volume, key);
-    probes.first_seen(writers, &writers.owner, &volume, working_dir);
+    probes.first_seen(
+        writers,
+        &writers.owner,
+        &volume,
+        &Location::local(working_dir),
+    );
     let output = output_dir.and_then(|dir| {
         let other = volume_of(dir);
         (!Arc::ptr_eq(&other, &volume)).then(|| {
             writing.join(&other);
             capacity.volume_reads(&other);
             let output = writers.submitter(&other, key);
-            probes.first_seen(writers, &writers.owner, &other, dir);
-            (dir.to_path_buf(), output)
+            let dir = Location::local(dir);
+            probes.first_seen(writers, &writers.owner, &other, &dir);
+            (dir, output)
         })
     });
     JobDisk {
@@ -269,7 +276,7 @@ impl VolumeProbes {
         writers: &VolumeWriters,
         owner: &Owner,
         volume: &Arc<Volume>,
-        dir: &Path,
+        dir: &Location,
     ) {
         let Some(probe) = &self.probe else {
             return;
@@ -284,9 +291,12 @@ impl VolumeProbes {
             }
             seen.push(Arc::clone(volume));
         }
-        let (probe, probed, under) = (Arc::clone(probe), Arc::clone(volume), dir.to_path_buf());
+        let (probe, probed, under) = (Arc::clone(probe), Arc::clone(volume), dir.clone());
         writers.volume_submitter(volume, owner).when_idle(move || {
-            if let Some(dir) = probed_dir(&under) {
+            // The probe writes through a path of its own.
+            if let Some(dir) = probed_dir(&under)
+                && let Some(dir) = dir.local_path()
+            {
                 let _ = probe(probed, dir.to_path_buf())();
             }
         });
@@ -300,8 +310,12 @@ impl VolumeProbes {
 // one of the intermediate root, or of a destination's `.weaver-staging`,
 // so this is that root or that staging root, on the volume the job writes
 // to, and as writable as the job's folder had to be to be made there.
-pub fn probed_dir(job_dir: &Path) -> Option<&Path> {
-    job_dir.parent()?.ancestors().find(|dir| dir.is_dir())
+pub fn probed_dir(job_dir: &Location) -> Option<Location> {
+    std::iter::successors(job_dir.parent(), Location::parent).find(|dir| {
+        Disk::local()
+            .stat_blocking(dir)
+            .is_ok_and(|found| found.is_folder())
+    })
 }
 
 // A test's say over how the pipelines it builds write: one thread per
@@ -540,7 +554,7 @@ impl Pipeline {
             // the next one, and they are written only with it.
             graph.pending().await_correction();
             if let Some(disk) = graph.disk() {
-                disk.heard_refusal(&failure.path);
+                disk.heard_refusal(&Location::local(&failure.path));
             }
             match skipped {
                 Ok(false) => {}
@@ -578,7 +592,7 @@ impl Pipeline {
         graph.pending().disk_failed();
         if refused {
             if let Some(disk) = graph.disk() {
-                disk.heard_refusal(&failure.path);
+                disk.heard_refusal(&Location::local(&failure.path));
             }
             return;
         }
@@ -629,7 +643,7 @@ pub struct JobDisk {
     // The volume the working directory lies on.
     working: Arc<Submitter>,
     // Where the delivered files lie and their volume, when it is another.
-    output: Option<(PathBuf, Arc<Submitter>)>,
+    output: Option<(Location, Arc<Submitter>)>,
     // The job's place among those writing to its volumes, when the volumes'
     // buffer limits are kept for it.
     _writing: Option<Arc<Writing>>,
@@ -640,7 +654,7 @@ impl JobDisk {
     pub fn new(working: Arc<Submitter>, output: Option<(PathBuf, Arc<Submitter>)>) -> Self {
         Self {
             working,
-            output,
+            output: output.map(|(dir, submitter)| (Location::local(dir), submitter)),
             _writing: None,
         }
     }
@@ -661,9 +675,9 @@ impl JobDisk {
     }
 
     // The writer of the volume a file under `root` lies on.
-    pub fn under(&self, root: &Path) -> &Arc<Submitter> {
+    pub fn under(&self, root: &Location) -> &Arc<Submitter> {
         match &self.output {
-            Some((output, submitter)) if root.starts_with(output) => submitter,
+            Some((output, submitter)) if root.lies_in(output) => submitter,
             _ => &self.working,
         }
     }
@@ -733,7 +747,7 @@ impl JobDisk {
         self.each().any(|submitter| submitter.failed())
     }
 
-    pub(crate) fn heard_refusal(&self, root: &Path) {
+    pub(crate) fn heard_refusal(&self, root: &Location) {
         self.under(root).heard_refusal();
     }
 

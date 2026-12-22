@@ -78,7 +78,7 @@ fn parts(
 // Where a tee's job writes, reading the free disk through `free_disk`.
 fn storage(work: &Path, mail: &RunMail, free_disk: CapacityReader) -> Storage {
     Storage {
-        working_dir: work.to_path_buf(),
+        working_dir: weaver_server_disk::store::Location::local(work),
         output: None,
         decode: crate::pipeline::graph::engine::DecodePool::unbounded(),
         data_dir: None,

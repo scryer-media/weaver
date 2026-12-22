@@ -54,6 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_disk::store::Location;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
@@ -300,7 +301,7 @@ impl TorrentService {
         });
         let env = &self.inner.env;
         Storage {
-            working_dir: work,
+            working_dir: Location::local(work),
             output: None,
             accountant: Arc::clone(&env.accountant),
             decode: Arc::clone(&env.decode),

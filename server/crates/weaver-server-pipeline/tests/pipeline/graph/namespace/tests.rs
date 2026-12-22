@@ -715,7 +715,7 @@ impl Job {
         let accountant = Arc::new(HoldsAccountant::new(budgets));
         let mut writer = NamespaceWriter::new(
             1,
-            dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
             Arc::clone(&accountant),
             CapacityReader::unknown(),
         );
@@ -1079,7 +1079,7 @@ fn holds_paged_out_at_a_stop_read_back_in_a_writer_rebuilt_from_their_records() 
         &mut job.writer,
         NamespaceWriter::new(
             1,
-            job.dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
             Arc::clone(&job.accountant),
             CapacityReader::unknown(),
         ),
@@ -1273,7 +1273,7 @@ fn a_job_whose_holds_find_the_budgets_full_spills_and_the_first_keeps_its_own() 
     second.accountant = Arc::clone(&first.accountant);
     second.writer = NamespaceWriter::new(
         2,
-        second.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(second.dir.path().to_path_buf()),
         Arc::clone(&first.accountant),
         CapacityReader::unknown(),
     );
@@ -1353,7 +1353,7 @@ fn holds_restored_under_a_lower_ceiling_come_back_on_file() {
         &mut job.writer,
         NamespaceWriter::new(
             1,
-            job.dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
             lower,
             CapacityReader::unknown(),
         ),
@@ -1405,7 +1405,7 @@ fn restarted(job: &mut Job, accountant: Arc<HoldsAccountant>, records: &[HoldRec
         &mut job.writer,
         NamespaceWriter::new(
             1,
-            job.dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
             accountant,
             CapacityReader::unknown(),
         ),
@@ -2464,7 +2464,7 @@ fn a_new_repair_leaf_cannot_outlive_its_uncommitted_name_during_a_move() {
     job.tree.rebuild_names();
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -2693,9 +2693,12 @@ fn a_name_a_waiting_move_wants_is_held_for_it() {
         .leaves
         .insert(first, Leaf::at(job.dir.path(), "x.bin"));
     job.writer.intend(NodeId::ROOT, first, "y.bin");
-    let leaf = job
-        .writer
-        .new_leaf((NodeId::ROOT, second), "y.bin", false, job.dir.path());
+    let leaf = job.writer.new_leaf(
+        (NodeId::ROOT, second),
+        "y.bin",
+        false,
+        &weaver_server_disk::store::Location::local(job.dir.path()),
+    );
     job.writer
         .files_mut(NodeId::ROOT)
         .leaves
@@ -2724,9 +2727,12 @@ fn a_left_name_and_the_names_under_it_stay_shut_until_recorded() {
     assert_eq!(job.file("crate.bin"), b"alpha");
     assert!(job.writer.moves.is_empty());
     for (member, name) in [(MemberId(2), "box"), (MemberId(3), "box/inner.bin")] {
-        let leaf = job
-            .writer
-            .new_leaf((NodeId::ROOT, member), name, false, job.dir.path());
+        let leaf = job.writer.new_leaf(
+            (NodeId::ROOT, member),
+            name,
+            false,
+            &weaver_server_disk::store::Location::local(job.dir.path()),
+        );
         assert!(
             leaf.name().starts_with(weaver_graph::names::INTERNAL_DIR),
             "{name}"
@@ -2736,9 +2742,12 @@ fn a_left_name_and_the_names_under_it_stay_shut_until_recorded() {
     assert!(job.writer.commit_moves(&mut job.tree, 2).expect("commit"));
     assert!(!job.writer.moves_waiting());
     for (member, name) in [(MemberId(4), "box"), (MemberId(5), "box/inner.bin")] {
-        let leaf = job
-            .writer
-            .new_leaf((NodeId::ROOT, member), name, false, job.dir.path());
+        let leaf = job.writer.new_leaf(
+            (NodeId::ROOT, member),
+            name,
+            false,
+            &weaver_server_disk::store::Location::local(job.dir.path()),
+        );
         assert_eq!(leaf.name(), name);
     }
 }
@@ -2796,7 +2805,7 @@ fn a_restore_finds_a_file_opened_while_a_move_waited_at_its_name() {
 
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -3035,7 +3044,7 @@ fn an_envelope_on_disk_reads_through_the_root_only_after_its_ownership_is_restor
     let file = job.writer.file_state(child, MemberId(0));
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -3065,7 +3074,7 @@ fn a_deleted_output_does_not_hide_the_surviving_committed_envelope() {
     let file = job.writer.file_state(child, MemberId(0));
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -3267,7 +3276,7 @@ fn a_member_given_back_after_a_restore_holds_only_what_its_envelope_kept() {
     assert_eq!(kept.len(), 1);
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -4370,7 +4379,10 @@ fn on_disk(reader: &CapacityReader, reserve: u64, inner: u64) -> Job {
             crate::pipeline::graph::limits::known_policy(Default::default()),
             Vec::new(),
         ))
-        .delivering_to(dir, reader.clone());
+        .delivering_to(
+            weaver_server_disk::store::Location::local(dir),
+            reader.clone(),
+        );
     job
 }
 

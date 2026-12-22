@@ -158,3 +158,95 @@ async fn an_awaited_listing_gives_every_entry_once() {
         made
     );
 }
+
+// A file replaced is made when it is not there and cut when it is, read
+// back whole or up to a length.
+#[test]
+fn a_file_replaced_holds_only_what_it_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disk, record) = recording::disk(Script::default());
+    let at = Location::local(dir.path()).join("a.bin");
+    let long = vec![7u8; 20_000];
+    disk.write_blocking(&at, &long).unwrap();
+    assert_eq!(disk.read_blocking(&at).unwrap(), long);
+    disk.write_blocking(&at, b"lantern").unwrap();
+    assert_eq!(disk.read_blocking(&at).unwrap(), b"lantern");
+    let file = disk.open_blocking(&at, OpenMode::ReadWrite).unwrap();
+    assert_eq!(file.read_up_to(4).unwrap(), b"lant");
+    file.sync().unwrap();
+    assert_eq!(record.ops().last(), Some(&Op::Sync));
+}
+
+// What is done through an open folder is done to entries directly in it.
+#[test]
+fn an_open_folder_changes_only_what_is_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = Location::local(dir.path());
+    let root = Disk::local().folder_blocking(&at).unwrap();
+    root.create_dir("shelf").unwrap();
+    assert_eq!(root.create_dir("shelf").unwrap_err().cause(), Cause::Exists);
+    let shelf = root.folder("shelf").unwrap();
+    assert_eq!(shelf.kind_of("note").unwrap_err().cause(), Cause::NotFound);
+    shelf
+        .create_new("note")
+        .unwrap()
+        .write_all_at(0, b"kept")
+        .unwrap();
+    assert_eq!(shelf.create_new("note").unwrap_err().cause(), Cause::Exists);
+    assert_eq!(shelf.kind_of("note").unwrap(), EntryKind::File);
+    shelf.rename("note", "letter").unwrap();
+    assert_eq!(
+        shelf.open("letter").unwrap().read_up_to(256).unwrap(),
+        b"kept"
+    );
+    let names: Vec<_> = shelf.names().unwrap().map(Result::unwrap).collect();
+    assert_eq!(names, ["letter"]);
+
+    assert!(root.remove_dir("shelf").is_err());
+    shelf.create_dir("inner").unwrap();
+    shelf.create_new("letter.2").unwrap();
+    shelf.remove_file("letter.2").unwrap();
+    shelf.remove_dir_all("inner").unwrap();
+    shelf.remove_with_contents().unwrap();
+    assert_eq!(root.kind_of("shelf").unwrap_err().cause(), Cause::NotFound);
+}
+
+// A folder held open is the one its path named, by the identity a look at
+// that path gives.
+#[cfg(unix)]
+#[test]
+fn an_open_folder_is_known_by_the_identity_of_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = Location::local(dir.path());
+    let folder = Disk::local().folder_blocking(&at).unwrap();
+    let id = Disk::local().stat_blocking(&at).unwrap().id;
+    assert!(id.is_some());
+    assert_eq!(folder.identity().unwrap(), id);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_open_folder_follows_no_link_in_an_entrys_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let away = tempfile::tempdir().unwrap();
+    std::fs::write(away.path().join("theirs"), b"theirs").unwrap();
+    std::os::unix::fs::symlink(away.path(), dir.path().join("folder")).unwrap();
+    std::os::unix::fs::symlink(away.path().join("theirs"), dir.path().join("file")).unwrap();
+    std::os::unix::fs::symlink(away.path().join("made"), dir.path().join("dangling")).unwrap();
+    let root = Disk::local()
+        .folder_blocking(&Location::local(dir.path()))
+        .unwrap();
+    assert_eq!(root.kind_of("folder").unwrap(), EntryKind::Link);
+    assert!(root.folder("folder").is_err());
+    assert!(root.open("file").is_err());
+    assert_eq!(
+        root.create_new("dangling").unwrap_err().cause(),
+        Cause::Exists
+    );
+    root.remove_with_contents().unwrap();
+    assert_eq!(
+        std::fs::read(away.path().join("theirs")).unwrap(),
+        b"theirs"
+    );
+    assert!(!away.path().join("made").exists());
+}
