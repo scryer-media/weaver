@@ -150,19 +150,31 @@ pub fn shared_paths<D: TorrentDatabase>(
     dir: &Path,
     paths: &[PathBuf],
 ) -> Result<Shared, Doubt> {
+    shared_among(db, Some(job_id), &[(dir, paths)])
+}
+
+/// The same of the files under each of several folders, in the one lookup,
+/// each by its place in all of them one folder's after another's. With no
+/// torrent they are of, any that lists one counts.
+pub fn shared_among<D: TorrentDatabase>(
+    db: &D,
+    of: Option<JobId>,
+    under: &[(&Path, &[PathBuf])],
+) -> Result<Shared, Doubt> {
+    let paths: Vec<&PathBuf> = under.iter().flat_map(|(_, paths)| *paths).collect();
     if paths.is_empty() {
         return Ok(Shared::default());
     }
     // Each path as given and with its folder as the filesystem spells it,
     // as the rows were written.
-    let base = resolved(dir);
-    let spelled: Vec<Option<PathBuf>> = paths
-        .iter()
-        .map(|path| {
+    let mut spelled: Vec<Option<PathBuf>> = Vec::with_capacity(paths.len());
+    for (dir, paths) in under {
+        let base = resolved(dir);
+        spelled.extend(paths.iter().map(|path| {
             let found = base.join(path.strip_prefix(dir).ok()?);
             (found != *path).then_some(found)
-        })
-        .collect();
+        }));
+    }
     let mut asked: HashMap<PathHash, Vec<usize>> = HashMap::with_capacity(paths.len());
     for (at, (path, spelled)) in paths.iter().zip(&spelled).enumerate() {
         let given = path_hash(path);
@@ -176,7 +188,7 @@ pub fn shared_paths<D: TorrentDatabase>(
     // The folders the paths are in, each once: a torrent whose files do not
     // read may list any file under its own.
     let mut folders: HashMap<&Path, PathHash> = HashMap::new();
-    for path in paths.iter().chain(spelled.iter().flatten()) {
+    for path in paths.iter().copied().chain(spelled.iter().flatten()) {
         for folder in path.ancestors().skip(1) {
             // Those above one already met were met with it.
             if folders.contains_key(folder) {
@@ -185,7 +197,8 @@ pub fn shared_paths<D: TorrentDatabase>(
             folders.insert(folder, path_hash(folder));
         }
     }
-    let id = stored(job_id.0)?;
+    // No torrent has the id -1.
+    let id = of.map_or(Ok(-1), |job_id| stored(job_id.0))?;
     let datastore = db.borrow().datastore();
     let hashes: Vec<Vec<u8>> = asked
         .keys()
@@ -255,7 +268,7 @@ pub fn shared_paths<D: TorrentDatabase>(
                         shared.files.entry(at).or_default();
                         continue;
                     };
-                    let ours = [Some(&paths[at]), spelled[at].as_ref()];
+                    let ours = [Some(paths[at]), spelled[at].as_ref()];
                     if sharer.lists(file, ours.into_iter().flatten()) {
                         shared.files.entry(at).or_default().push(IndexedFile {
                             job_id: *other,

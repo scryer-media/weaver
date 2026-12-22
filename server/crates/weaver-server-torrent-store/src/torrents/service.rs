@@ -416,8 +416,28 @@ impl LiveHeld {
     // Whether any torrent, one a removal left retiring too, holds `dir`,
     // something under it or a folder above it (`under`).
     pub fn any_under<D: TorrentDatabase>(db: &D, dir: &Path) -> Result<bool, StateError> {
-        let keys = [held_key(dir), dir.to_path_buf()];
-        Ok(!db.held_paths(&keys)?.is_empty())
+        Ok(Self::any_under_each(db, &[dir])?.contains(&true))
+    }
+
+    // The same of each of `dirs`, in their order, of one lookup.
+    pub fn any_under_each<D: TorrentDatabase>(
+        db: &D,
+        dirs: &[&Path],
+    ) -> Result<Vec<bool>, StateError> {
+        let keys: Vec<PathBuf> = dirs
+            .iter()
+            .flat_map(|dir| [held_key(dir), dir.to_path_buf()])
+            .collect();
+        let held = db.held_paths(&keys)?;
+        // A path is ordered right before those under it.
+        let any = |key: &PathBuf| {
+            key.ancestors().any(|at| held.contains(at))
+                || held
+                    .range::<PathBuf, _>(key..)
+                    .next()
+                    .is_some_and(|path| path.starts_with(key))
+        };
+        Ok(keys.chunks(2).map(|keys| keys.iter().any(any)).collect())
     }
 
     // Whether a live torrent holds `path`, is in it, or, for one that goes

@@ -1198,7 +1198,7 @@ impl TorrentService {
         match self.db(move |db| db.torrent_is_retiring(job_id)).await {
             Ok(true) => AddError::Refused(Refusal::Removing(job_id)),
             Ok(false) => {
-                self.bring_unsure(job_id).await;
+                self.bring_unsure(vec![job_id]).await;
                 AddError::Duplicate(job_id)
             }
             Err(error) => AddError::State(state_error(error)),

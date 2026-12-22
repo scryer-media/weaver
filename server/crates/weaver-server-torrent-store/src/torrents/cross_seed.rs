@@ -32,7 +32,7 @@ use super::files::Files;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, binds, count, metainfo_among};
 use super::service::LiveHeld;
-use super::shared::{Doubt, shared_paths};
+use super::shared::{Doubt, shared_among};
 use super::writes::TorrentDisk;
 
 // The most one read takes: a run of blocks on a solid-state volume, and a
@@ -264,8 +264,19 @@ impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
         LiveHeld::any_under(self.0, dir)
     }
 
-    fn listed(&self, owner: JobId, dir: &Path, files: &[PathBuf]) -> Result<bool, Doubt> {
-        shared_paths(self.0, owner, dir, files).map(|shared| !shared.is_empty())
+    fn held(&self, dirs: &[&Path]) -> Result<Vec<bool>, StateError> {
+        LiveHeld::any_under_each(self.0, dirs)
+    }
+
+    fn listed(&self, under: &[(&Path, &[PathBuf])]) -> Result<Vec<bool>, Doubt> {
+        let shared = shared_among(self.0, None, under)?;
+        let mut from = 0;
+        let any = |(_, files): &(&Path, &[PathBuf])| {
+            let of = from..from + files.len();
+            from = of.end;
+            of.into_iter().any(|at| shared.holds(at))
+        };
+        Ok(under.iter().map(any).collect())
     }
 }
 

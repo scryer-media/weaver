@@ -1052,7 +1052,7 @@ pub struct Inner {
     // The torrents whose add ended without its being known whether they are
     // stored: each is brought to join the live ones, or what was made for it
     // is taken away, once that is known (`settle_unsure`).
-    unsure: Mutex<HashMap<JobId, Arc<restore::Unsure>>>,
+    unsure: Mutex<restore::UnsureAdds>,
     // Whether a read of which of them are stored is under way.
     looking: AtomicBool,
     // Whether the file index is known to hold every torrent it is going to.
