@@ -2810,6 +2810,10 @@ export const nextJa: LocaleDictionary = {
     "トラッカー、DHT、LSD にピアを問い合わせ中",
   "next.torrents.stated.FETCH_WAITING": "トラッカーからピアなし",
   "next.torrents.stated.LINKED_FILES": "停止: 他のトレントとファイルを共有",
+  "next.torrents.stated.LISTED_FILES":
+    "停止: 他のトレントに同じファイルがあります",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "待機中: 他のトレントにファイルがあるか確認しています",
   "next.torrents.routesEmpty": "ルートはありません。",
   "next.seeding.ratioGoal": "共有比の目標",
   "next.seeding.seedTimeGoal": "シード時間の目標",

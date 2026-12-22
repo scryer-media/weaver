@@ -2830,6 +2830,10 @@ export const nextHu: LocaleDictionary = {
     "Peerek kérése a trackerektől, a DHT-tól és az LSD-től",
   "next.torrents.stated.FETCH_WAITING": "Nincs peer a trackerektől",
   "next.torrents.stated.LINKED_FILES": "Leállítva: más torrenttel közös fájlok",
+  "next.torrents.stated.LISTED_FILES":
+    "Leállítva: egy másik torrenté ugyanez a fájl",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Várakozik: más torrentnél is megvannak-e a fájlok",
   "next.torrents.routesEmpty": "Nincs útvonal.",
   "next.seeding.ratioGoal": "Aránycél",
   "next.seeding.seedTimeGoal": "Seedelési időcél",

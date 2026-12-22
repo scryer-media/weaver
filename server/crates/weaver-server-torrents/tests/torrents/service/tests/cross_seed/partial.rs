@@ -89,7 +89,7 @@ impl Held {
     }
 }
 
-async fn store_of(service: &TorrentService, job_id: JobId) -> Arc<TorrentStore> {
+pub(super) async fn store_of(service: &TorrentService, job_id: JobId) -> Arc<TorrentStore> {
     let live = service.inner.live.lock().await;
     live[&job_id].store.clone().unwrap()
 }
@@ -135,9 +135,7 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
     let (_peer, addr) = peer_with(peers.path(), &candidate, &lacking).await;
     let (url, mut heard) = hearing_tracker_naming(Some(addr)).await;
     let before = held.stamps();
-    let queue = queue();
-    let mut changes = queue.state().subscribe_job_changes();
-    service.publish_to(queue);
+    service.publish_to(queue());
 
     let added = held.partly(candidate, HARD_LINKS).await.unwrap();
     let job_id = added.job_id;
@@ -154,8 +152,13 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
         [Some("started"), Some("0"), Some("0"), Some("2000")],
         "{started}"
     );
-    let view = seeding_view(service, &mut changes, job_id).await;
-    assert_eq!((view.have_bytes, view.downloaded_bytes), (102_000, 2_000));
+    // Its state and what it has are read one after the other, so it can show
+    // as seeding a piece short of whole.
+    let view = view_once(service, job_id, |view| {
+        view.state == TorrentState::Seeding && view.have_bytes == 102_000
+    })
+    .await;
+    assert_eq!(view.downloaded_bytes, 2_000);
     let completed = heard
         .wait_for(|requests| {
             requests
@@ -196,9 +199,10 @@ async fn a_partial_cross_seed_fetches_what_it_lacks_and_completes_once() {
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
     reopen(&again).await;
     let started = heard_past(&mut heard, past).await;
+    // The peer may ask for a piece before the tracker is.
     assert_eq!(
-        COUNTERS.map(|name| said(&started, name)),
-        [Some("started"), Some("0"), Some("0"), Some("0")],
+        ["event", "downloaded", "left"].map(|name| said(&started, name)),
+        [Some("started"), Some("0"), Some("0")],
         "{started}"
     );
     announces_answered(&again, job_id).await;
@@ -219,9 +223,7 @@ async fn a_partial_cross_seed_that_lacks_too_much_waits_to_be_started() {
     let peers = tempfile::tempdir().unwrap();
     let (_peer, addr) = peer_with(peers.path(), &candidate, &lacking).await;
     let (url, mut heard) = hearing_tracker_naming(Some(addr)).await;
-    let queue = queue();
-    let mut changes = queue.state().subscribe_job_changes();
-    service.publish_to(queue);
+    service.publish_to(queue());
 
     let added = held.partly(candidate, HARD_LINKS).await.unwrap();
     let job_id = added.job_id;
@@ -243,8 +245,13 @@ async fn a_partial_cross_seed_that_lacks_too_much_waits_to_be_started() {
         [Some("started"), Some("0"), Some("0"), Some("2000")],
         "{started}"
     );
-    let view = seeding_view(service, &mut changes, job_id).await;
-    assert_eq!((view.have_bytes, view.downloaded_bytes), (102_000, 2_000));
+    // Its state and what it has are read one after the other, so it can show
+    // as seeding a piece short of whole.
+    let view = view_once(service, job_id, |view| {
+        view.state == TorrentState::Seeding && view.have_bytes == 102_000
+    })
+    .await;
+    assert_eq!(view.downloaded_bytes, 2_000);
     service.stop().await;
     held.assert_held_whole();
 }

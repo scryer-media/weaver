@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 182);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 183);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -2211,8 +2211,12 @@ mod tests {
                 "idx_torrents_added",
                 "idx_torrents_category_added",
                 "idx_torrents_category_private_added",
+                "idx_torrents_files_dir",
+                "idx_torrents_move_to",
                 "idx_torrents_private_added",
                 "idx_torrents_retiring",
+                "idx_torrents_save_path",
+                "idx_torrents_storage_dir",
                 "idx_torrents_title_key",
                 "idx_torrents_title_key_bare",
                 "idx_torrents_total_length"
@@ -3683,6 +3687,16 @@ mod tests {
             ),
             (shared::UNINDEXED_SQL.to_owned(), None),
             (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
+            (
+                shared::HISTORY_LISTED_SQL.replacen("{among}", "'a', 'b'", 1),
+                Some("idx_job_history_files_path"),
+            ),
+            (
+                shared::PLACED_SQL
+                    .replacen("{path}", "h.path", 1)
+                    .replacen("{among}", "'a', 'b'", 1),
+                Some("idx_torrent_held_paths_path"),
+            ),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;
@@ -3697,6 +3711,35 @@ mod tests {
                     "{query}: {plan:?}"
                 );
             }
+        }
+        pool.close().await;
+    }
+
+    // Whether a torrent's row names a folder is one probe of each index for
+    // each folder asked about.
+    #[tokio::test]
+    async fn the_folders_torrents_name_are_looked_up_in_their_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("folders.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for but in [&[][..], &[crate::JobId(7)]] {
+            let query = crate::torrents::protected::named_sql(2, but).replace("{}", "'a'");
+            let plan = explain(&pool, &query).await;
+            for index in [
+                "idx_torrents_storage_dir",
+                "idx_torrents_files_dir",
+                "idx_torrents_save_path",
+                "idx_torrents_move_to",
+            ] {
+                let searched =
+                    |step: &String| step.starts_with("SEARCH t ") && step.contains(index);
+                assert!(plan.iter().any(searched), "{index}: {plan:?}");
+            }
+            assert!(!plan.iter().any(|step| step.starts_with("SCAN t")));
         }
         pool.close().await;
     }

@@ -66,7 +66,7 @@ mod torrents {
         use weaver_server_base::clock::{Clock, SystemClock};
         use weaver_server_disk::operations::disk::CapacityReader;
         pub(crate) use weaver_server_pipeline::torrents::service::{
-            LiveHeld, finish_retiring, remove_history_files,
+            LiveHeld, remove_history_files,
         };
         pub(crate) use weaver_server_torrent_store::torrents::metainfo::metainfo_is_private;
         pub(crate) use weaver_server_torrent_store::torrents::storage::CHECK_EVERYTHING_FAILS;

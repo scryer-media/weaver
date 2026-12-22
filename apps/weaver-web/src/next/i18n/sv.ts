@@ -2792,6 +2792,10 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Inga jämlikar från spårarna",
   "next.torrents.stated.LINKED_FILES":
     "Stoppad: delar filer med en annan torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Stoppad: en annan torrent har samma fil",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Väntar: kontrollerar om en annan torrent har filerna",
   "next.torrents.routesEmpty": "Inga rutter.",
   "next.seeding.ratioGoal": "Kvotmål",
   "next.seeding.seedTimeGoal": "Mål för distributionstid",

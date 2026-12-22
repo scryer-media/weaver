@@ -618,6 +618,9 @@ struct Entry {
     /// `session_impl::reopen_listen_sockets` forces every tracker's request
     /// when the listen port changes).
     port: ToldPorts,
+    /// The listen ports it was told before the session changed: its news is
+    /// one that is neither these nor `port`.
+    told_before: Option<ToldPorts>,
     /// The legs over which it answered `started`.
     start_sent: Legs,
     complete_sent: bool,
@@ -635,6 +638,7 @@ impl Entry {
             held: false,
             waiting_udp: false,
             port: ToldPorts::default(),
+            told_before: None,
             start_sent: Legs::default(),
             complete_sent: false,
         }
@@ -659,7 +663,10 @@ impl Entry {
     fn ready_at(&self, seed: bool, port: ToldPorts) -> schedule::Ready {
         // WebSocket announces carry no listen port. A TCP port change
         // must not bypass this tracker's minimum interval or backoff.
-        if self.port != port && self.tracker.protocol.kind() != TrackerKind::WebSocket {
+        if self.port != port
+            && self.told_before != Some(port)
+            && self.tracker.protocol.kind() != TrackerKind::WebSocket
+        {
             return schedule::Ready::Immediately;
         }
         let at = self.next_announce - Duration::from_secs(1);
@@ -759,20 +766,53 @@ impl TrackerList {
         }
     }
 
-    /// The announces go on from a session a route move took the torrent
-    /// from: each tracker of `started` answered `started` there over the
-    /// legs named, so it is sent no other over them.
-    fn going_on(mut self, started: &HashMap<(Url, Leg), (u64, u64)>) -> Self {
+    /// The announces go on from a session a route move, or an outage, took
+    /// the torrent from. Each tracker that answered `started` there is sent
+    /// no other over the legs it answered over, and none is asked before it
+    /// would have been there: a session whose ports are now `port` tells
+    /// them at its next announce, as every new address. A WebSocket tracker
+    /// forgot the torrent with its old socket, so it is asked once its
+    /// `min interval` and its back-off are past.
+    fn going_on(mut self, going: &crate::identity::GoingOn, port: ToldPorts) -> Self {
         let mut legs: HashMap<&Url, Legs> = HashMap::new();
-        for (url, leg) in started.keys() {
+        for (url, leg) in going.started.keys() {
             legs.entry(url).or_default().add(*leg);
         }
         for entry in &mut self.entries {
             if let Some(legs) = legs.get(&entry.tracker.url) {
                 entry.start_sent |= *legs;
             }
+            if let Some(waits) = going.waits.get(&entry.tracker.url) {
+                let socket = entry.tracker.protocol.kind() == TrackerKind::WebSocket;
+                entry.fails = waits.fails;
+                entry.min_announce = waits.min_announce;
+                entry.next_announce = match socket && waits.fails == 0 {
+                    true => waits.min_announce,
+                    false => waits.next_announce,
+                };
+                entry.port = port;
+                entry.told_before = Some(waits.told);
+            }
         }
+        self.reschedule();
         self
+    }
+
+    /// What a tracker leaves to the run that goes on elsewhere. The session
+    /// ends with its announce out, whose answer never comes: it failed.
+    fn waits(&self, entry: &Entry, now: Instant) -> crate::identity::Waits {
+        let mut fails = entry.fails;
+        let mut next_announce = entry.next_announce;
+        if entry.updating {
+            fails = fails.saturating_add(1).min(127);
+            next_announce = now + entry.tracker.protocol.retry(fails, Duration::ZERO);
+        }
+        crate::identity::Waits {
+            fails,
+            next_announce,
+            min_announce: entry.min_announce,
+            told: entry.port,
+        }
     }
 
     /// The trackers become `tiers`, in the order given, a tracker named
@@ -942,6 +982,7 @@ impl TrackerList {
                 let entry = &mut self.entries[i];
                 entry.updating = true;
                 entry.port = port;
+                entry.told_before = None;
                 let tracker = entry.tracker.clone();
                 self.changed(i);
                 (tracker, event)
@@ -1950,13 +1991,33 @@ impl TrackerStatus {
 
     /// A route move takes the torrent to another session, where its
     /// announces go on. Only WebSocket registrations leave the old route.
-    /// The trackers that answered each hash's `started`, leg by leg,
-    /// or None when no hash announces any more.
-    pub(crate) fn hand_over(&self) -> Option<crate::identity::Started> {
-        let mut started = crate::identity::Started::new();
-        let mut announcing = false;
+    /// The trackers that answered each hash's `started`, leg by leg, and
+    /// when each may be asked again, are kept in `announcing` for `peer_id`,
+    /// whose announces counted from `from`. Nothing is handed over when no hash
+    /// announces any more, or when the torrent was stopped since `leave`.
+    pub(crate) fn hand_over(
+        &self,
+        announcing: &crate::identity::Announcing,
+        leave: crate::identity::Leave,
+        peer_id: Id20,
+        from: crate::TorrentTotals,
+    ) -> bool {
         let runs = self.runs();
-        for comms in &runs {
+        let handed = announcing.hand_over(leave, peer_id, from, || Self::take_going(&runs));
+        if handed {
+            self.end_rtc(&runs, crate::rtc::Unavailable::Moved);
+        }
+        handed
+    }
+
+    // The announces of `runs` end here, to go on elsewhere: what each hash's
+    // trackers answered and when each may be asked again, or None when no
+    // hash announces any more.
+    fn take_going(runs: &[Arc<TrackerComms>]) -> Option<crate::identity::Going> {
+        let mut going = crate::identity::Going::default();
+        let now = Instant::now();
+        let mut announcing = false;
+        for comms in runs {
             let mut list = comms.list.lock();
             if !list.announcing {
                 continue;
@@ -1965,20 +2026,21 @@ impl TrackerStatus {
             list.handed_over = true;
             let started_at = comms.started_at.lock();
             for entry in &list.entries {
+                going.waits.insert(
+                    (comms.info_hash, entry.tracker.url.clone()),
+                    list.waits(entry, now),
+                );
                 for leg in entry.start_sent.iter() {
                     let url = entry.tracker.url.clone();
                     let at = started_at
                         .get(&(url.clone(), leg))
                         .copied()
                         .unwrap_or_default();
-                    started.insert((comms.info_hash, url, leg), at);
+                    going.started.insert((comms.info_hash, url, leg), at);
                 }
             }
         }
-        if announcing {
-            self.end_rtc(&runs, crate::rtc::Unavailable::Moved);
-        }
-        announcing.then_some(started)
+        announcing.then_some(going)
     }
 
     /// Every hash's run stops announcing now (see [`TrackerComms::stop`]),
@@ -2926,7 +2988,8 @@ impl TrackerComms {
             .ids20()
             .map(|info_hash| {
                 // What a route move handed over under this hash goes on here.
-                let started = identity.announcing.take_started(info_hash);
+                let going = identity.announcing.take_going(identity.peer_id, info_hash);
+                let port = *listen_port.borrow();
                 Arc::new(Self {
                     info_hash,
                     identity: identity.clone(),
@@ -2942,9 +3005,9 @@ impl TrackerComms {
                             identity.shape,
                             identity.completion.clone(),
                         )
-                        .going_on(&started),
+                        .going_on(&going, port),
                     ),
-                    started_at: Mutex::new(started),
+                    started_at: Mutex::new(going.started),
                     status: status.clone(),
                     poke: tokio::sync::Notify::new(),
                     stopped: stopped.clone(),
@@ -3093,7 +3156,11 @@ impl TrackerComms {
     /// torrent: the same key, identity, counters and peer stream, in the
     /// same task, stopped with it.
     fn grow(&self, info_hash: Id20, tiers: &[Vec<SupportedTracker>]) {
-        let started = self.identity.announcing.take_started(info_hash);
+        let going = self
+            .identity
+            .announcing
+            .take_going(self.identity.peer_id, info_hash);
+        let port = *self.announce_port.lock().borrow();
         let comms = Arc::new(Self {
             info_hash,
             identity: self.identity.clone(),
@@ -3109,9 +3176,9 @@ impl TrackerComms {
                     self.identity.shape,
                     self.identity.completion.clone(),
                 )
-                .going_on(&started),
+                .going_on(&going, port),
             ),
-            started_at: Mutex::new(started),
+            started_at: Mutex::new(going.started),
             status: self.status.clone(),
             poke: tokio::sync::Notify::new(),
             stopped: self.stopped.clone(),
@@ -4286,3 +4353,6 @@ mod reach_tests;
 mod tests;
 #[cfg(test)]
 mod upkeep_tests;
+
+#[cfg(test)]
+mod handover_tests;

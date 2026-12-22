@@ -1222,6 +1222,17 @@ pub fn finish_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<()> {
 // Weaver made above it go too, each once it holds nothing else
 // (`make_under_shared_dirs`).
 pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<bool> {
+    remove_emptied_output_dir_but(dir, job_id, |_| false)
+}
+
+// `remove_emptied_output_dir`, but for a folder that `stays` answers for:
+// one that is there for something else too. The job's marks come off it, and
+// it is left with nothing in it.
+pub fn remove_emptied_output_dir_but(
+    dir: &Path,
+    job_id: JobId,
+    stays: impl Fn(&Path) -> bool,
+) -> std::io::Result<bool> {
     let (mut marker, mut unfinished) = (false, false);
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -1246,8 +1257,11 @@ pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<b
         }
         std::fs::remove_file(dir.join(OUTPUT_DIR_MARKER))?;
     }
+    if stays(dir) {
+        return Ok(false);
+    }
     std::fs::remove_dir(dir)?;
-    remove_emptied_shared_dirs(dir);
+    remove_emptied_shared_dirs(dir, stays);
     Ok(true)
 }
 
@@ -1331,27 +1345,28 @@ pub fn make_under_shared_dirs(
         Ok(own)
     })();
     if made.is_err() {
-        remove_emptied_shared(&dir);
+        remove_emptied_shared(&dir, |_| false);
     }
     made
 }
 
-fn remove_emptied_shared_dirs(gone: &Path) {
+fn remove_emptied_shared_dirs(gone: &Path, stays: impl Fn(&Path) -> bool) {
     if let Some(above) = gone.parent() {
         let _held = shared_dirs();
-        remove_emptied_shared(above);
+        remove_emptied_shared(above, stays);
     }
 }
 
 // `dir` and each folder above it, while it is a shared folder Weaver made
-// that holds nothing but its marker. Under `SHARED_DIRS`.
-fn remove_emptied_shared(dir: &Path) {
+// that holds nothing but its marker, and `stays` does not answer for it.
+// Under `SHARED_DIRS`.
+fn remove_emptied_shared(dir: &Path, stays: impl Fn(&Path) -> bool) {
     for dir in dir.ancestors() {
         let alone = is_shared_output_dir(dir)
             && std::fs::read_dir(dir).is_ok_and(|mut entries| {
                 entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == OUTPUT_DIR_MARKER))
             });
-        if !alone {
+        if !alone || stays(dir) {
             return;
         }
         let gone = std::fs::remove_file(dir.join(OUTPUT_DIR_MARKER))

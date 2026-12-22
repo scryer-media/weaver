@@ -17,9 +17,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytes::Bytes;
 use weaver_graph::holds::{HoldsAccountant, HoldsNamespace};
 
+use crate::torrents::listed::ListersUnknown;
 use crate::torrents::model::LinkedFault;
 use crate::torrents::storage::Pieces;
-use crate::torrents::writes::{Done, Paid, VolumeRoom};
+use crate::torrents::writes::{Done, GivenUp, Paid, VolumeRoom, carried};
 use tokio::sync::Notify;
 use weaver_server_disk::operations::disk::{
     CapacityReader, DiskLedger, StorageRoot, is_out_of_space, is_quota_exceeded,
@@ -306,6 +307,28 @@ impl Room {
             landed: false,
         })
     }
+
+    /// The `bytes` of a file's copy booked before it is made, as a piece's
+    /// are: landed once the copy is whole, and given back when it is not.
+    pub fn book_copy(&self, bytes: u64) -> io::Result<Booked> {
+        self.admits(bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::StorageFull, NoRoomToCopy { bytes }))
+    }
+}
+
+/// The copy of a file with another name on the disk was not begun: the disk
+/// has no room booked for it over the reserve, or is not known yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the copy of a file with another name needs {bytes} bytes the disk has no room for")]
+pub struct NoRoomToCopy {
+    pub bytes: u64,
+}
+
+impl NoRoomToCopy {
+    /// The one `error` carries.
+    pub fn of(error: &anyhow::Error) -> Option<Self> {
+        carried(error).copied()
+    }
 }
 
 // Why a piece's bytes were not booked: the disk its folder lies on is not
@@ -333,16 +356,16 @@ fn same_disk(left: &Place, place: &Place) -> bool {
     }
 }
 
-// Bytes booked for one piece: landed when its write returns, else given
-// back, whether the write failed or panicked.
-struct Booked {
+// Bytes booked for one piece or one file's copy: landed when its write
+// returns, else given back, whether the write failed or panicked.
+pub struct Booked {
     ledger: Option<Arc<DiskLedger>>,
     bytes: u64,
     landed: bool,
 }
 
 impl Booked {
-    fn none() -> Self {
+    pub fn none() -> Self {
         Self {
             ledger: None,
             bytes: 0,
@@ -350,7 +373,7 @@ impl Booked {
         }
     }
 
-    fn landed(mut self) {
+    pub fn landed(mut self) {
         if let Some(ledger) = &self.ledger {
             ledger.landed(self.bytes, 0);
         }
@@ -376,6 +399,42 @@ pub struct Holds {
     pub namespace: HoldsNamespace,
 }
 
+/// Why the store could not take a piece, as it was given: what decides on
+/// it reads what it is, and its words are made where they are shown.
+#[derive(Debug, Clone)]
+pub struct StoreFault(Arc<anyhow::Error>);
+
+impl StoreFault {
+    pub fn error(&self) -> &anyhow::Error {
+        &self.0
+    }
+
+    // The kind of the first i/o error in it.
+    fn kind(&self) -> io::ErrorKind {
+        self.0
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<io::Error>())
+            .map_or(io::ErrorKind::Other, io::Error::kind)
+    }
+}
+
+impl std::fmt::Display for StoreFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for StoreFault {}
+
+// One is another only when it is the same one.
+impl PartialEq for StoreFault {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for StoreFault {}
+
 // What the intake tells its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard {
@@ -384,10 +443,13 @@ pub enum Heard {
     Changed,
     // The store could not take a piece, and why: the torrent's failure. A
     // write that found no room is not one.
-    Refused(String),
+    Refused(StoreFault),
     // The store stopped for files it may not write: the torrent stops in
     // its session and stays, its data another torrent's too.
     Linked(LinkedFault),
+    // A write waits to know who else lists the torrent's files: the torrent
+    // waits in upload mode until that is known.
+    Unsure,
     // A piece's write found the disk full, and what it wanted: the
     // torrent waits in upload mode for a reading that shows room made.
     NoRoom(Wants),
@@ -406,12 +468,13 @@ pub type Hear = Box<dyn Fn(Heard) + Send + Sync>;
 
 pub struct Intake {
     inner: Arc<dyn Pieces>,
-    room: Room,
+    room: Arc<Room>,
     hear: Hear,
 }
 
 impl Intake {
-    pub fn new(inner: Arc<dyn Pieces>, room: Room, hear: Hear) -> Self {
+    pub fn new(inner: Arc<dyn Pieces>, room: impl Into<Arc<Room>>, hear: Hear) -> Self {
+        let room = room.into();
         Self { inner, room, hear }
     }
 
@@ -421,12 +484,24 @@ impl Intake {
     }
 
     // What an error of the store's comes to: the torrent's failure, unless
-    // it is for files it may not write, which stop the torrent and leave it.
-    fn refused(&self, error: &anyhow::Error) {
-        (self.hear)(match LinkedFault::of(error) {
-            Some(fault) => Heard::Linked(fault),
-            None => Heard::Refused(format!("{error:#}")),
-        });
+    // it is for files it may not write, which stop the torrent and leave it,
+    // or for writes given up, which are no failure. For the session, which
+    // reads its kind.
+    fn refused(&self, error: anyhow::Error) -> anyhow::Error {
+        if let Some(fault) = LinkedFault::of(&error) {
+            (self.hear)(Heard::Linked(fault));
+            return error;
+        }
+        if GivenUp::of(&error).is_some() {
+            return error;
+        }
+        if ListersUnknown::is_in(&error) {
+            (self.hear)(Heard::Unsure);
+            return error;
+        }
+        let fault = StoreFault(Arc::new(error));
+        (self.hear)(Heard::Refused(fault.clone()));
+        io::Error::new(fault.kind(), fault).into()
     }
 
     // What the store said of a piece it was told of: a change is heard, and
@@ -439,10 +514,7 @@ impl Intake {
                 }
                 Ok(changed)
             }
-            Err(error) => {
-                self.refused(&error);
-                Err(error)
-            }
+            Err(error) => Err(self.refused(error)),
         }
     }
 }
@@ -487,6 +559,11 @@ impl Intake {
             Err(error) => error,
         };
         drop(booked);
+        // The piece waits for room for the copy it needs, and its own.
+        if let Some(NoRoomToCopy { bytes: copy }) = NoRoomToCopy::of(&error) {
+            (self.hear)(Heard::NotBooked(bytes.saturating_add(copy)));
+            return Err(error);
+        }
         let causes = || {
             error
                 .chain()
@@ -498,10 +575,9 @@ impl Intake {
                 quota: causes().any(is_quota_exceeded),
                 needs: None,
             }));
-        } else {
-            self.refused(&error);
+            return Err(error);
         }
-        Err(error)
+        Err(self.refused(error))
     }
 }
 
@@ -759,7 +835,7 @@ mod tests {
             ..Wants::default()
         });
         assert_eq!(said[..3], [Heard::Changed, no_room, Heard::Changed]);
-        assert!(matches!(&said[3..], [Heard::Refused(why)] if why.contains("broken")));
+        assert!(matches!(&said[3..], [Heard::Refused(why)] if why.to_string().contains("broken")));
     }
 
     // A refusal for files the torrent may not write is heard as that, said
@@ -770,12 +846,27 @@ mod tests {
         let disk = Arc::new(Disk::default());
         let intake = Intake::new(disk, room(CapacityReader::unknown()), hear);
         let changed = LinkedFault::Changed { piece: 2 };
-        intake.refused(&changed.into());
-        intake.refused(&anyhow::Error::from(io::Error::other(LinkedFault::Write)).context("a"));
+        intake.refused(changed.into());
+        intake.refused(anyhow::Error::from(io::Error::other(LinkedFault::Write)).context("a"));
+        // Nor is one of writes given up, which is heard as nothing.
+        intake.refused(anyhow::Error::from(io::Error::from(GivenUp::Copy)).context("a"));
         assert_eq!(
             *said.lock().unwrap(),
             [Heard::Linked(changed), Heard::Linked(LinkedFault::Write)]
         );
+    }
+
+    // A piece whose file's copy found no room waits on the ledger for both.
+    #[test]
+    fn a_copy_with_no_room_is_waited_for_with_its_piece() {
+        let (said, hear) = heard();
+        let disk = Arc::new(Disk::default());
+        let intake = Intake::new(disk, room(CapacityReader::unknown()), hear);
+        let booked = intake.room().admits(4).unwrap();
+        let none = io::Error::new(io::ErrorKind::StorageFull, NoRoomToCopy { bytes: 70 });
+        let error = intake.settled(booked, 4, Err(none.into())).unwrap_err();
+        assert!(write_refused(&error));
+        assert_eq!(*said.lock().unwrap(), [Heard::NotBooked(74)]);
     }
 
     // A piece that failed its hash goes to the store, and its pieces
@@ -799,7 +890,7 @@ mod tests {
         assert!(disk.took.lock().unwrap().is_empty());
         let said = said.lock().unwrap().clone();
         assert_eq!(said[..2], [Heard::Changed, Heard::Changed]);
-        assert!(matches!(&said[2..], [Heard::Refused(why)] if why.contains("broken")));
+        assert!(matches!(&said[2..], [Heard::Refused(why)] if why.to_string().contains("broken")));
     }
 
     // A check of every piece beginning and each piece it finds change the
@@ -827,7 +918,7 @@ mod tests {
         let said = said.lock().unwrap().clone();
         assert_eq!(said[..3], [Heard::Changed, Heard::Changed, Heard::Changed]);
         assert!(
-            matches!(&said[3..], [Heard::Refused(a), Heard::Refused(b)] if a.contains("broken") && b.contains("broken"))
+            matches!(&said[3..], [Heard::Refused(a), Heard::Refused(b)] if a.to_string().contains("broken") && b.to_string().contains("broken"))
         );
     }
 
@@ -977,7 +1068,7 @@ mod tests {
         disk.read_only.store(true, Ordering::SeqCst);
         assert!(intake.verified(0, &piece(b"aaaa")).is_err());
         assert!(
-            matches!(&said.lock().unwrap()[..], [Heard::Refused(why)] if why.contains("writing a share"))
+            matches!(&said.lock().unwrap()[..], [Heard::Refused(why)] if why.to_string().contains("writing a share"))
         );
         assert_eq!(reader.ledger().promised(), SLAB_LEFT);
         drop(intake);

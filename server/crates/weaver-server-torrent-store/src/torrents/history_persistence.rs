@@ -122,7 +122,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT t.job_id, t.retiring, t.name, t.custom_name, t.infohash_v1, t.infohash_v2, \
-                        t.storage_dir, t.files_dir, t.adopted, t.added_at_ms, \
+                        t.storage_dir, t.files_dir, t.added_at_ms, \
                         CASE WHEN t.move_to IS NOT NULL THEN t.save_path END AS download_dir, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, h.total_bytes AS had_total, \
@@ -307,7 +307,6 @@ pub struct RetiringRow {
     // The names its renamed files go by, by file: its files are removed
     // under those.
     pub(crate) renamed: super::model::Renamed,
-    pub adopted: Option<super::model::Adopted>,
     // Its history row as its torrents row gives it, kept from the one its
     // job has where there is one (a failed finish's status and why).
     pub(crate) history: JobHistoryRow,
@@ -402,12 +401,6 @@ fn retiring_row(
         download_dir: row.opt_text("download_dir")?,
         outputs,
         renamed,
-        // Never written: what was there before is not known, and the
-        // start's delete takes none of the torrent's files.
-        adopted: match row.opt_text("adopted")? {
-            Some(text) => serde_json::from_str(&text).ok(),
-            None => None,
-        },
         history,
         status,
     })
@@ -608,11 +601,19 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
     }
 }
 
+// What a torrent job's history row lists: its files, and the folder it says
+// they were in as it ended, kept only of one that ended complete.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryList {
+    pub files: Vec<HistoryFile>,
+    pub root: Option<PathBuf>,
+}
+
 pub trait TorrentsPersistenceTorrentHistoryListsInternalQueries {
     fn torrent_history_lists(
         &self,
         job_ids: &[JobId],
-    ) -> Result<std::collections::BTreeMap<JobId, Vec<HistoryFile>>, StateError>;
+    ) -> Result<std::collections::BTreeMap<JobId, HistoryList>, StateError>;
     fn history_job_is_torrent(&self, job_id: JobId) -> Result<bool, StateError>;
     fn listed_history_dirs(
         &self,
@@ -629,8 +630,12 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     fn torrent_history_lists(
         &self,
         job_ids: &[JobId],
-    ) -> Result<std::collections::BTreeMap<JobId, Vec<HistoryFile>>, StateError> {
-        let mut lists = self.job_history_files(job_ids)?;
+    ) -> Result<std::collections::BTreeMap<JobId, HistoryList>, StateError> {
+        let mut lists: std::collections::BTreeMap<JobId, HistoryList> = self
+            .job_history_files(job_ids)?
+            .into_iter()
+            .map(|(job_id, files)| (job_id, HistoryList { files, root: None }))
+            .collect();
         if job_ids.is_empty() {
             return Ok(lists);
         }
@@ -638,30 +643,36 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         let ids = job_ids.iter().map(|id| id.0 as i64).collect::<Vec<_>>();
         let torrents = self.run_sql_blocking_read(async move {
             let mut torrents = Vec::new();
-            let rows_per =
-                weaver_server_db::persistence::sql_runtime::max_rows_for_engine(datastore.engine(), 1);
+            let rows_per = weaver_server_db::persistence::sql_runtime::max_rows_for_engine(
+                datastore.engine(),
+                1,
+            );
             for chunk in ids.chunks(rows_per) {
                 let placeholders = vec!["{}"; chunk.len()].join(", ");
                 let mut args = vec![SqlArg::Text(
-                    weaver_server_jobs::jobs::model::Protocol::Torrent.as_str().to_owned(),
+                    weaver_server_jobs::jobs::model::Protocol::Torrent
+                        .as_str()
+                        .to_owned(),
                 )];
                 args.extend(chunk.iter().copied().map(SqlArg::I64));
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
-                        "SELECT job_id FROM job_history WHERE protocol = {{}} AND job_id IN ({placeholders})"
+                        "SELECT job_id, completed_files_root FROM job_history \
+                          WHERE protocol = {{}} AND job_id IN ({placeholders})"
                     ),
                     &args,
                 )
                 .await?;
                 for row in rows {
-                    torrents.push(JobId(count(&row, "job_id")?));
+                    let root = row.opt_text("completed_files_root")?;
+                    torrents.push((JobId(count(&row, "job_id")?), root.map(PathBuf::from)));
                 }
             }
             Ok(torrents)
         })?;
-        for job_id in torrents {
-            lists.entry(job_id).or_default();
+        for (job_id, root) in torrents {
+            lists.entry(job_id).or_default().root = root;
         }
         Ok(lists)
     }

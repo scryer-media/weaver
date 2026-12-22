@@ -2887,6 +2887,10 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Трекеры не дали пиров",
   "next.torrents.stated.LINKED_FILES":
     "Остановлен: файлы общие с другим торрентом",
+  "next.torrents.stated.LISTED_FILES":
+    "Остановлен: этот файл есть у другого торрента",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Ожидание: проверка, есть ли файлы у другого торрента",
   "next.torrents.routesEmpty": "Маршрутов нет.",
   "next.seeding.ratioGoal": "Цель по рейтингу",
   "next.seeding.seedTimeGoal": "Цель по времени раздачи",

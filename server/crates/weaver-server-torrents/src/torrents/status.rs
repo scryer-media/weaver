@@ -35,13 +35,16 @@ pub enum Stated {
     Held(HoldOrigin),
     /// Fetching its metadata, asking for peers where this phase asks.
     Fetching(FetchPhase),
+    /// Writing nothing until it is known whether another torrent lists its
+    /// files: it fetches nothing and keeps seeding.
+    ListersUnknown,
     /// Stopped for files that are another torrent's too, which it may not
     /// write. The one reason that has words beside it: what became of them.
     Linked(LinkedFault),
 }
 
 impl Stated {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::DiskSpace,
         Self::DiskTooSmall,
         Self::DiskFull,
@@ -53,7 +56,9 @@ impl Stated {
         Self::Fetching(FetchPhase::Trackers),
         Self::Fetching(FetchPhase::Discovery),
         Self::Fetching(FetchPhase::Waiting),
+        Self::ListersUnknown,
         Self::Linked(LinkedFault::Write),
+        Self::Linked(LinkedFault::ListedByAnother { other: JobId(0) }),
     ];
 
     /// Its key in the support bundle, and the wait reason its torrent's job
@@ -69,7 +74,9 @@ impl Stated {
             Self::Fetching(FetchPhase::Trackers) => "fetch_trackers",
             Self::Fetching(FetchPhase::Discovery) => "fetch_discovery",
             Self::Fetching(FetchPhase::Waiting) => "fetch_waiting",
-            Self::Linked(_) => "linked_files",
+            Self::ListersUnknown => "listers_unknown",
+            Self::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => "linked_files",
+            Self::Linked(LinkedFault::ListedByAnother { .. }) => "listed_files",
         }
     }
 }
@@ -243,7 +250,8 @@ impl Why {
                     | Stated::DiskFull
                     | Stated::GoalMet
                     | Stated::Held(_)
-                    | Stated::Fetching(_) => None,
+                    | Stated::Fetching(_)
+                    | Stated::ListersUnknown => None,
                 },
                 stated: Some(stated),
                 ..WhyParts::default()
@@ -302,6 +310,8 @@ pub struct Observed {
     /// It waits for room on its disk, as a usenet job held for disk space
     /// does: in upload mode, seeding, until room is made.
     pub disk_space: bool,
+    /// It writes nothing until it is known who else lists its files.
+    pub listers_unknown: bool,
     /// The disk it waits on never holds what it has left to fetch.
     pub disk_too_small: bool,
     /// Its seeding goal is met, as the goal check reads it now
@@ -432,6 +442,9 @@ pub fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
         Engine::Live {
             upload_mode: true, ..
         } if seen.disk_space => (TorrentState::Stalled, Some(seen.disk_stated().into())),
+        Engine::Live {
+            upload_mode: true, ..
+        } if seen.listers_unknown => (TorrentState::Stalled, Some(Stated::ListersUnknown.into())),
         Engine::Live {
             upload_mode: true, ..
         } => (TorrentState::Stalled, Some(Stated::DiskFull.into())),
@@ -592,6 +605,7 @@ mod tests {
             restore_held: None,
             files_missing: false,
             disk_space: false,
+            listers_unknown: false,
             disk_too_small: false,
             goal_met: false,
         }
@@ -616,7 +630,9 @@ mod tests {
                 "fetch_trackers",
                 "fetch_discovery",
                 "fetch_waiting",
+                "listers_unknown",
                 "linked_files",
+                "listed_files",
             ]
         );
         assert_eq!(
@@ -1009,6 +1025,18 @@ mod tests {
                 upload_mode: true,
             })),
             (TorrentState::Stalled, Some(Stated::DiskFull.into()))
+        );
+        // Not a full disk but who else lists its files is what it waits for.
+        assert_eq!(
+            project(&Observed {
+                listers_unknown: true,
+                ..seen(Engine::Live {
+                    finished: false,
+                    peers: 3,
+                    upload_mode: true,
+                })
+            }),
+            (TorrentState::Stalled, Some(Stated::ListersUnknown.into()))
         );
         // Waiting for room on its disk, it says so as a usenet job held for
         // disk space does.

@@ -311,7 +311,9 @@ struct At {
     // Each file's path under the directory now; none for padding, which is
     // never on disk. Changed only under the write lock, by a rename.
     names: Arc<Vec<Option<PathBuf>>>,
-    reads: Vec<u64>,
+    // One changes while the files stay where they are when its file is
+    // replaced there (`Placed::renew`).
+    reads: Vec<AtomicU64>,
     // No read is made of the files: a move left one among them that is not
     // the torrent's own while the torrent still holds its pieces as had
     // (`Files::relocate`), until those are forgotten (`Files::let_read`,
@@ -325,10 +327,19 @@ impl At {
     fn new(dir: PathBuf, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
         Self {
             dir,
-            reads: (0..names.len()).map(|_| key()).collect(),
+            reads: (0..names.len()).map(|_| AtomicU64::new(key())).collect(),
             names,
             shut,
         }
+    }
+
+    // The key the file's handle to read is open under.
+    fn key(&self, file: usize) -> u64 {
+        self.reads[file].load(Ordering::Acquire)
+    }
+
+    fn keys(&self) -> Vec<u64> {
+        (0..self.reads.len()).map(|file| self.key(file)).collect()
     }
 
     // A read is refused while the files are shut.
@@ -356,8 +367,7 @@ impl At {
 
 pub struct Files {
     // Each file's path under the directory as its metainfo names it; none
-    // for padding. What was there before the torrent is kept by these
-    // (`adopted`), whatever the files are named now.
+    // for padding.
     original: Vec<Option<PathBuf>>,
     at: RwLock<At>,
     pool: &'static HandlePool,
@@ -524,7 +534,7 @@ impl Files {
         let at = self.at();
         let name = at.name(file)?;
         at.read()?;
-        let handle = self.pool.open(at.reads[file], || {
+        let handle = self.pool.open(at.key(file), || {
             beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         counted(
@@ -550,7 +560,7 @@ impl Files {
         if at.shut {
             return;
         }
-        if let Ok(handle) = self.pool.open(at.reads[file], || {
+        if let Ok(handle) = self.pool.open(at.key(file), || {
             beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         }) {
             advise_will_need(&handle, offset, len);
@@ -563,7 +573,7 @@ impl Files {
         let at = self.at();
         let name = at.name(file)?;
         at.read()?;
-        let handle = self.pool.open(at.reads[file], || {
+        let handle = self.pool.open(at.key(file), || {
             beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         let len = outs.iter().map(|out| out.len()).sum();
@@ -631,7 +641,7 @@ impl Files {
     // replaced; the next read opens them again under fresh keys.
     pub fn release(&self) {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
-        self.pool.forget(&at.reads);
+        self.pool.forget(&at.keys());
         let dir = std::mem::take(&mut at.dir);
         *at = At::new(dir, Arc::clone(&at.names), at.shut);
     }
@@ -654,7 +664,7 @@ impl Files {
         shut: impl FnOnce(Result<&T, &E>) -> bool,
     ) -> Result<T, E> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
-        self.pool.forget(&at.reads);
+        self.pool.forget(&at.keys());
         match relocate(&at.dir) {
             Ok((to, outcome)) => {
                 let shut = at.shut || shut(Ok(&outcome));
@@ -672,26 +682,25 @@ impl Files {
     // the lock no write or read gets past (libtorrent `rename_file`, for
     // each at once): `before` runs first under that lock, and `record`
     // once every file on disk is renamed, still under it, given the names
-    // the files have from then and the folders found where they went
-    // (`super::rename`); `shared` says which of the files on disk another
-    // torrent has too, and any refuses the rename. The files are read and
-    // written under their new names only once both are done: a refusal, a
-    // failure on disk, or a record that fails, leaves every file and name
-    // as it was.
+    // the files have from then (`super::rename`); `shared` says which of the
+    // files on disk another torrent has too, and any refuses the rename. The
+    // files are read and written under their new names only once both are
+    // done: a refusal, a failure on disk, or a record that fails, leaves
+    // every file and name as it was.
     pub fn rename(
         &self,
         changes: &[(usize, String)],
         outputs: &[String],
-        kept_dirs: &HashSet<PathBuf>,
         shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+        folders: &super::protected::Protected,
         before: impl FnOnce(),
         record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), super::rename::RenameRefusal>,
     ) -> Result<(), super::rename::RenameRefusal> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         before();
-        self.pool.forget(&at.reads);
+        self.pool.forget(&at.keys());
         let names = super::rename::rename(
-            &at.dir, &at.names, changes, outputs, kept_dirs, shared, record,
+            &at.dir, &at.names, changes, outputs, shared, folders, record,
         );
         // Every handle was let go: fresh keys whatever the outcome.
         let names = names.map(Arc::new);
@@ -735,6 +744,19 @@ impl Placed<'_> {
         })
     }
 
+    // The handle held to read the file by is closed, once the reads under
+    // way with it end: the next read opens one again.
+    pub fn let_go(&self, file: usize) {
+        let held = self.at.reads[file].load(Ordering::Acquire);
+        self.files.pool.forget(&[held]);
+    }
+
+    // Another file is at the file's path now: the next read opens that one.
+    pub fn renew(&self, file: usize) {
+        let old = self.at.reads[file].swap(key(), Ordering::AcqRel);
+        self.files.pool.forget(&[old]);
+    }
+
     // A write of `len` bytes at `offset` of the file, counted as it is
     // handed to its writer.
     pub fn count_write(&self, file: usize, offset: u64, len: usize) {
@@ -748,48 +770,49 @@ impl Placed<'_> {
     }
 }
 
-// What of a torrent's files, named as its metainfo names them, and of the
-// folders they go in is already under `dir`, before Weaver writes any: those
-// are never Weaver's to delete. A name that cannot be a path under `dir` is
-// never written, so it is not looked for.
-pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
-    let mut adopted = super::model::Adopted::default();
+// The folders under `dir` that torrent files named `names` go in and that
+// are there, relative to it, `""` for `dir` itself; none when it is not
+// there. A name that cannot be a path under `dir` is never written, so it is
+// not looked for.
+pub fn folders_there(dir: &Path, names: &[String]) -> Vec<String> {
     if !dir.is_dir() {
-        return adopted;
+        return Vec::new();
     }
-    adopted.dirs.push(String::new());
+    let mut there = vec![String::new()];
     let mut seen = HashSet::new();
-    for name in names {
-        let Ok(path) = relative(name) else {
-            continue;
-        };
-        if std::fs::symlink_metadata(dir.join(&path)).is_ok() {
-            adopted.files.push(name.clone());
-        }
+    for path in names.iter().filter_map(|name| relative(name).ok()) {
         for folder in path.ancestors().skip(1) {
             // The folders above one already looked at were looked at too.
             if folder.is_empty() || !seen.insert(folder.to_path_buf()) {
                 break;
             }
             if dir.join(folder).is_dir() {
-                adopted.dirs.push(folder.to_string_lossy().into_owned());
+                there.push(folder.to_string_lossy().into_owned());
             }
         }
     }
+    there
+}
+
+// What of a torrent's files, named as its metainfo names them, and of the
+// folders they go in is already under `dir`, before Weaver writes any.
+pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
+    let mut adopted = super::model::Adopted {
+        dirs: folders_there(dir, names),
+        ..super::model::Adopted::default()
+    };
+    if adopted.dirs.is_empty() {
+        return adopted;
+    }
+    let there = |name: &&String| {
+        relative(name).is_ok_and(|path| std::fs::symlink_metadata(dir.join(path)).is_ok())
+    };
+    adopted.files = names.iter().filter(there).cloned().collect();
     if !names.is_empty() && adopted.files.len() == names.len() {
         adopted.files.clear();
         adopted.all_files = true;
     }
     adopted
-}
-
-// The files [`adopted`] found, as paths under the directory.
-pub fn adopted_paths(adopted: &super::model::Adopted) -> HashSet<PathBuf> {
-    adopted
-        .files
-        .iter()
-        .filter_map(|name| relative(name).ok())
-        .collect()
 }
 
 // A file's modified time as the database keeps it, nanoseconds since the
@@ -1006,13 +1029,13 @@ mod tests {
         put(&dir.path().join("a.bin"), 0, b"abcd");
         let mut out = [0; 4];
         files.read(0, 0, &mut out).unwrap();
-        let before = files.at().reads[0];
+        let before = files.at().key(0);
         assert!(pool.is_open(before));
         files.release();
         assert!(!pool.is_open(before));
         files.read(0, 0, &mut out).unwrap();
-        assert!(pool.is_open(files.at().reads[0]));
-        assert_ne!(files.at().reads[0], before);
+        assert!(pool.is_open(files.at().key(0)));
+        assert_ne!(files.at().key(0), before);
     }
 
     // No byte is read, served or sized through a link that leads out of
@@ -1072,30 +1095,24 @@ mod tests {
 
     use super::super::rename::RenameCode;
 
-    // `files.rename` of `changes`, nothing kept and nothing unpacked, its
-    // record kept as given.
+    // `files.rename` of `changes`, with nothing unpacked, its record kept as
+    // given.
     fn rename(
         files: &Files,
         changes: &[(usize, &str)],
-    ) -> Result<Vec<PathBuf>, super::super::rename::RenameRefusal> {
+    ) -> Result<(), super::super::rename::RenameRefusal> {
         let changes: Vec<(usize, String)> = changes
             .iter()
             .map(|(file, name)| (*file, (*name).to_owned()))
             .collect();
-        let mut found = Vec::new();
-        files
-            .rename(
-                &changes,
-                &[],
-                &HashSet::new(),
-                |_, _| Ok(Shared::default()),
-                || {},
-                |done| {
-                    found = done.found_dirs.to_vec();
-                    Ok(())
-                },
-            )
-            .map(|()| found)
+        files.rename(
+            &changes,
+            &[],
+            |_, _| Ok(Shared::default()),
+            &Default::default(),
+            || {},
+            |_| Ok(()),
+        )
     }
 
     // A name given is a path under the folder, each part a name of at most
@@ -1139,10 +1156,7 @@ mod tests {
         put(&dir.path().join("a/b.bin"), 0, b"wxyz");
         let mut out = [0; 4];
         files.read(0, 0, &mut out).unwrap();
-        assert_eq!(
-            rename(&files, &[(0, "d/e.bin")]).unwrap(),
-            Vec::<PathBuf>::new()
-        );
+        rename(&files, &[(0, "d/e.bin")]).unwrap();
         assert!(!dir.path().join("a").exists());
         assert_eq!(std::fs::read(dir.path().join("d/e.bin")).unwrap(), b"wxyz");
         let mut out = [0; 4];
@@ -1205,8 +1219,8 @@ mod tests {
         let unpacked = files.rename(
             &[(0, "out/x.mkv".to_owned())],
             &["out".to_owned()],
-            &HashSet::new(),
             |_, _| Ok(Shared::default()),
+            &Default::default(),
             || {},
             |_| Ok(()),
         );
@@ -1257,8 +1271,8 @@ mod tests {
             .rename(
                 &[(0, "n/a.bin".to_owned()), (1, "n/m/b.bin".to_owned())],
                 &[],
-                &HashSet::new(),
                 |_, _| Ok(Shared::default()),
+                &Default::default(),
                 || {},
                 |_| {
                     Err(super::super::rename::RenameRefusal::new(
@@ -1279,11 +1293,11 @@ mod tests {
         assert_eq!(&out, b"bbbb");
     }
 
-    // A folder already on the way to a new name, holding none of the
-    // torrent's files, is someone else's: found, and kept when the file
-    // goes again by its caller. A folder a file left that was kept stays.
+    // A folder already on the way to a new name is used as it is. One the
+    // files leave goes when they leave it empty, whoever made it, and stays
+    // while it holds anything else.
     #[test]
-    fn a_folder_found_on_the_way_is_told_and_kept() {
+    fn a_folder_the_files_leave_goes_only_when_it_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         let files = Files::in_pool(
             &layout(&[("k/a.bin", 4)]),
@@ -1295,43 +1309,18 @@ mod tests {
         put(&dir.path().join("k/a.bin"), 0, b"aaaa");
         put(&dir.path().join("theirs/note.txt"), 0, b"n");
         std::fs::create_dir_all(dir.path().join("empty")).unwrap();
-        let mut found = Vec::new();
-        files
-            .rename(
-                &[(0, "empty/a.bin".to_owned())],
-                &[],
-                &HashSet::from([dir.path().join("k")]),
-                |_, _| Ok(Shared::default()),
-                || {},
-                |done| {
-                    found = done.found_dirs.to_vec();
-                    Ok(())
-                },
-            )
-            .unwrap();
-        assert_eq!(found, vec![PathBuf::from("empty")]);
-        assert!(dir.path().join("k").is_dir());
-        // Its caller keeps what was found with what was there before.
-        let kept = HashSet::from([dir.path().join("k"), dir.path().join("empty")]);
-        files
-            .rename(
-                &[(0, "theirs/a.bin".to_owned())],
-                &[],
-                &kept,
-                |_, _| Ok(Shared::default()),
-                || {},
-                |done| {
-                    found = done.found_dirs.to_vec();
-                    Ok(())
-                },
-            )
-            .unwrap();
-        assert_eq!(found, vec![PathBuf::from("theirs")]);
+        rename(&files, &[(0, "theirs/a.bin")]).unwrap();
+        assert!(!dir.path().join("k").exists());
         assert!(dir.path().join("empty").is_dir());
+        rename(&files, &[(0, "empty/a.bin")]).unwrap();
         assert_eq!(
-            std::fs::read(dir.path().join("theirs/a.bin")).unwrap(),
-            b"aaaa"
+            std::fs::read(dir.path().join("theirs/note.txt")).unwrap(),
+            b"n"
         );
+        rename(&files, &[(0, "a.bin")]).unwrap();
+        assert!(!dir.path().join("empty").exists());
+        assert!(dir.path().join("theirs").is_dir());
+        assert_eq!(std::fs::read(dir.path().join("a.bin")).unwrap(), b"aaaa");
     }
 
     // A rename that changes only the case of a name is made, on a volume

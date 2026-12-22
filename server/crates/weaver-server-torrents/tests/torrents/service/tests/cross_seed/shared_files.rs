@@ -54,7 +54,7 @@ impl Held {
         self.placed(metainfo, true).await
     }
 
-    async fn placed(&self, metainfo: Vec<u8>, seed_mode: bool) -> JobId {
+    pub(super) async fn placed(&self, metainfo: Vec<u8>, seed_mode: bool) -> JobId {
         self.laid(metainfo, seed_mode, ContentLayout::Original)
             .await
     }
@@ -756,7 +756,7 @@ async fn a_torrent_not_indexed_yet_keeps_every_file() {
     held.rig.service.stop().await;
 }
 
-async fn forget_paths(db: &Database, job_id: JobId) {
+pub(super) async fn forget_paths(db: &Database, job_id: JobId) {
     use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
     let datastore = db.datastore();
     SqlRuntime::execute(
@@ -946,4 +946,171 @@ async fn a_seed_add_whose_files_are_not_there_has_nothing() {
         a[..a.len() - 1]
     );
     held.rig.service.stop().await;
+}
+
+impl Held {
+    // Each of `going` is removed, with its files or not, by a start that
+    // finds it marked.
+    async fn finish_at_start(&self, going: &[(JobId, bool)]) {
+        use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+        self.rig.service.stop().await;
+        let (db, work) = (self.rig.db.clone(), self.rig.dir.path().join("work"));
+        let going = going.to_vec();
+        tokio::task::spawn_blocking(move || {
+            db.mark_torrents_retiring(&going).unwrap();
+            let finished = finish_retiring(&db, &work).unwrap();
+            assert_eq!(finished.len(), going.len());
+            let archived = db.archive_retiring_torrents(finished);
+            assert_eq!(archived.written.len(), going.len());
+        })
+        .await
+        .unwrap();
+    }
+}
+
+// How a torrent and its files go.
+#[derive(Debug, Clone, Copy)]
+enum Goes {
+    Removed,
+    Entry,
+    Archived,
+    Start,
+    // By a start, in one go with the other, whose files are kept.
+    Together,
+}
+
+// A torrent removed with its files kept lists them in history still: one
+// added over them and gone with its files, whichever way, leaves them, and
+// the folder. The first one's entry then takes both with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_history_lists_stay_when_a_torrent_over_them_goes() {
+    use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
+    for goes in [
+        Goes::Removed,
+        Goes::Entry,
+        Goes::Archived,
+        Goes::Start,
+        Goes::Together,
+    ] {
+        let held = Held::new().await;
+        let service = &held.rig.service;
+        let twin = held.twin().await;
+        if !matches!(goes, Goes::Together) {
+            service.remove(held.source, false).await.unwrap();
+        }
+        match goes {
+            Goes::Removed => held.remove(twin).await,
+            Goes::Entry => {
+                service.remove(twin, false).await.unwrap();
+                assert!(held.delete_entry_of(twin).await.is_none());
+            }
+            Goes::Archived => {
+                service.remove(twin, false).await.unwrap();
+                // The folder is the first one's: the entry is not archived,
+                // and lists the files still.
+                assert_eq!(
+                    archive(&held.rig, twin).await.outcome,
+                    crate::ArchiveHistoryOutcome::NotManaged
+                );
+            }
+            Goes::Start => held.finish_at_start(&[(twin, true)]).await,
+            Goes::Together => {
+                held.finish_at_start(&[(held.source, false), (twin, true)])
+                    .await;
+            }
+        }
+        held.assert_held_whole();
+        let listed = held.rig.db.job_history_files(&[held.source]).unwrap();
+        assert_eq!(listed[&held.source].len(), 2, "{goes:?}");
+        assert!(held.delete_entry().await.is_none());
+        if matches!(goes, Goes::Archived) {
+            held.assert_held_whole();
+            assert!(held.delete_entry_of(twin).await.is_none());
+        }
+        assert!(!held.dir.exists(), "{goes:?}: {:?}", tree(&held.dir));
+        service.stop().await;
+    }
+}
+
+// Two entries that list the same files: deleted one by one the first leaves
+// them to the other, and in one call neither keeps them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn entries_that_list_the_same_files_leave_them_to_the_last() {
+    for together in [false, true] {
+        for archived in [false, true] {
+            let held = Held::new().await;
+            let twin = held.twin().await;
+            for job_id in [held.source, twin] {
+                held.rig.service.remove(job_id, false).await.unwrap();
+            }
+            let turns: Vec<Vec<JobId>> = match together {
+                true => vec![vec![held.source, twin]],
+                false => vec![vec![held.source], vec![twin]],
+            };
+            for (turn, ids) in turns.iter().enumerate() {
+                if turn == 1 {
+                    held.assert_held_whole();
+                }
+                let (db, work) = (&held.rig.db, held.rig.dir.path().join("work"));
+                let ids = ids.iter().copied().collect();
+                if archived {
+                    crate::history::delete_files::archive_history(db, &work, &[], ids, 5, 50)
+                        .await
+                        .unwrap();
+                } else {
+                    let forget = weaver_server_composition::DuplicateIdentityOnDelete::Forget;
+                    let (_, outcome) = crate::history::delete_files::delete_history_rows(
+                        db,
+                        &work,
+                        &[],
+                        ids,
+                        true,
+                        forget,
+                    )
+                    .await;
+                    outcome.unwrap();
+                }
+            }
+            assert_eq!(files_under(&held.dir), Vec::<PathBuf>::new());
+            held.rig.service.stop().await;
+        }
+    }
+}
+
+// Another torrent lists a file in the same folder: whichever way the first
+// one goes, its own file there goes and the other's stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_beside_one_another_torrent_lists_goes_every_way() {
+    for goes in [Goes::Removed, Goes::Entry, Goes::Start] {
+        let held = Held::new().await;
+        let [a, _] = content();
+        let theirs = held.dir.join("sub/c.bin");
+        std::fs::write(&theirs, &a).unwrap();
+        let beside = metainfo("held", &[("sub/c.bin", &a)], PIECE, true);
+        held.in_place(beside).await;
+        match goes {
+            Goes::Entry => {
+                held.rig.service.remove(held.source, false).await.unwrap();
+                assert!(held.delete_entry().await.is_none());
+            }
+            Goes::Start => held.finish_at_start(&[(held.source, true)]).await,
+            _ => held.remove(held.source).await,
+        }
+        assert_eq!(files_under(&held.dir), [theirs], "{goes:?}");
+        held.rig.service.stop().await;
+    }
+}
+
+// A start that cannot say which files another torrent lists leaves them all
+// and lists them as the removed one's, as a live removal does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_lists_the_files_it_spares() {
+    use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
+    let held = Held::new().await;
+    let twin = held.twin().await;
+    forget_paths(&held.rig.db, twin).await;
+    held.finish_at_start(&[(held.source, true)]).await;
+    held.assert_held_whole();
+    let listed = held.rig.db.job_history_files(&[held.source]).unwrap();
+    assert_eq!(listed[&held.source].len(), 2);
 }

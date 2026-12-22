@@ -601,6 +601,8 @@ export const TORRENT_STATED_REASONS = [
   "FETCH_DISCOVERY",
   "FETCH_WAITING",
   "LINKED_FILES",
+  "LISTED_FILES",
+  "LISTERS_UNKNOWN",
 ] as const;
 
 export type TorrentStatedReason = (typeof TORRENT_STATED_REASONS)[number];

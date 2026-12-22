@@ -187,7 +187,7 @@ async fn a_start_with_every_path_indexed_writes_nothing() {
 }
 
 // Who else lists a path: another torrent at it, not one that lists other
-// files, nor one being removed; and not known while a torrent has no rows.
+// files, nor one being removed with its files; and not known while a torrent has no rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_path_is_another_torrents_while_one_lists_it() {
     on_each_engine("file_paths_shared", |db| {
@@ -209,9 +209,12 @@ async fn a_path_is_another_torrents_while_one_lists_it() {
         assert_eq!(by.len(), 1);
         assert_eq!((by[0].job_id, by[0].file), (JobId(2), 0));
 
+        // Going with its files kept, it lists them still.
+        db.mark_torrent_retiring(JobId(2), false).unwrap();
+        assert!(ask().unwrap().confirmed(1));
         execute(
             db,
-            "UPDATE torrents SET retiring = 'ended' WHERE job_id = 2",
+            "UPDATE torrents SET retiring = 'deleted' WHERE job_id = 2",
             vec![],
         );
         assert!(ask().unwrap().is_empty());
@@ -298,13 +301,8 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
             magnet(db, job_id);
         }
         arrives(db, 1, "/data/set", &one);
-        db.set_torrent_made(
-            JobId(1),
-            &["out/film.mkv".to_owned()],
-            Some(&Adopted::default()),
-            false,
-        )
-        .unwrap();
+        db.set_torrent_made(JobId(1), &["out/film.mkv".to_owned()], false)
+            .unwrap();
         let ask = || {
             let paths = [PathBuf::from("/data/set/a.bin")];
             shared_paths(db, JobId(1), Path::new("/data/set"), &paths).unwrap()
@@ -339,12 +337,12 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
         assert_eq!(lands(4, "/data/else", &one), PathsWritten::Written);
         // Nor does a rename or a new folder put one on them.
         assert_eq!(
-            db.record_torrent_rename(JobId(3), &[(0, Some("a.bin".to_owned()))], None, &[])
+            db.record_torrent_rename(JobId(3), &[(0, Some("a.bin".to_owned()))], &[])
                 .unwrap(),
             PathsWritten::Leaving(JobId(1))
         );
         assert_eq!(
-            db.take_up_torrent_dir(JobId(4), "/data/set", None).unwrap(),
+            db.take_up_torrent_dir(JobId(4), "/data/set").unwrap(),
             PathsWritten::Leaving(JobId(1))
         );
 

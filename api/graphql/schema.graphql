@@ -10645,6 +10645,17 @@ enum TorrentStateReason {
 	written. `stateDetail` says which.
 	"""
 	LINKED_FILES
+	"""
+	Stopped, as another torrent has a file this one has to write, with
+	what may be other content: nothing is written to it. `stateDetail`
+	names the other torrent.
+	"""
+	LISTED_FILES
+	"""
+	Writing nothing until it is known whether another torrent has its
+	files: it fetches nothing and keeps seeding.
+	"""
+	LISTERS_UNKNOWN
 }
 
 input TorrentTestInput {

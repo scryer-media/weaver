@@ -99,6 +99,13 @@ pub fn look(root: &Path, name: &Path) -> Result<Look, BeneathError> {
     })
 }
 
+// Where the file `name` under `root` is, with no link on the way: for a step
+// that works by path, as `resolves_inside` is.
+pub fn real_path(root: &Path, name: &Path) -> Result<PathBuf, BeneathError> {
+    let inside = resolved(root, name)?.ok_or_else(|| BeneathError::outside(root, name))?;
+    Ok(std::fs::canonicalize(root)?.join(inside))
+}
+
 // Whether `path`, a path under `root` by name, resolves inside `root` as far
 // as it is there: a part not there yet stays where its folder is. For a step
 // that works by path (a rename), which this cannot hold to the answer: a

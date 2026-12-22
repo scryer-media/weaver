@@ -630,21 +630,17 @@ pub enum LinkedFault {
     Write,
     #[error("a linked file no longer matches the torrent: piece {piece} failed its check")]
     Changed { piece: u32 },
+    /// A file it has to write is one the torrent `other` lists at the same
+    /// path.
+    #[error("torrent {} has one of the files to be written, and nothing is written to it", .other.0)]
+    ListedByAnother { other: JobId },
 }
 
 impl LinkedFault {
     /// The fault `error` carries, itself or as what an i/o error was made
     /// from.
     pub fn of(error: &anyhow::Error) -> Option<Self> {
-        error.chain().find_map(|cause| {
-            let made_from = cause
-                .downcast_ref::<std::io::Error>()
-                .and_then(std::io::Error::get_ref);
-            cause
-                .downcast_ref::<Self>()
-                .or_else(|| made_from?.downcast_ref())
-                .copied()
-        })
+        super::writes::carried(error).copied()
     }
 }
 

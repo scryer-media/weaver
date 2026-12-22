@@ -2850,6 +2850,10 @@ export const nextIt: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Nessun peer dai tracker",
   "next.torrents.stated.LINKED_FILES":
     "Fermato: file condivisi con un altro torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Fermato: un altro torrent ha lo stesso file",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "In attesa: verifica se un altro torrent ha i file",
   "next.torrents.routesEmpty": "Nessuna rotta.",
   "next.seeding.ratioGoal": "Obiettivo rapporto",
   "next.seeding.seedTimeGoal": "Obiettivo di tempo",

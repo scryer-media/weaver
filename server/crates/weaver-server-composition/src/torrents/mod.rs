@@ -13,6 +13,7 @@ pub use weaver_server_torrent_store::torrents::metrics;
 pub use weaver_server_torrent_store::torrents::model;
 pub mod persistence;
 pub mod queries;
+pub use weaver_server_torrent_store::torrents::protected;
 pub use weaver_server_torrent_store::torrents::rate;
 pub mod sealed;
 pub use weaver_server_net_runtime::torrents::sessions;

@@ -496,8 +496,16 @@ pub async fn recover_server_state_with(
     // the torrent service through the kept archives.
     let finishing = if torrents_available {
         let (db, work) = (db.clone(), intermediate_dir.to_path_buf());
-        tokio::task::spawn_blocking(move || crate::torrents::service::finish_retiring(&db, &work))
-            .await
+        // Where the complete folder is unless a setting names it.
+        let complete = data_dir.join("complete");
+        tokio::task::spawn_blocking(move || {
+            let roots = crate::torrents::protected::Roots {
+                complete: &complete,
+                work: &work,
+            };
+            crate::torrents::service::finish_retiring(&db, roots)
+        })
+        .await
     } else {
         // Torrents are unavailable: every stored torrent stays as it is.
         Ok(Ok(Vec::new()))

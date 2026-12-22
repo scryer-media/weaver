@@ -2784,6 +2784,10 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Ingen modparter fra trackere",
   "next.torrents.stated.LINKED_FILES":
     "Stoppet: deler filer med en anden torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Stoppet: en anden torrent har samme fil",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Venter: undersøger, om andre har filerne",
   "next.torrents.routesEmpty": "Ingen ruter.",
   "next.seeding.ratioGoal": "Mål for forhold",
   "next.seeding.seedTimeGoal": "Mål for seedingtid",

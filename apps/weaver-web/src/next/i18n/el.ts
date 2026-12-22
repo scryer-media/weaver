@@ -2891,6 +2891,10 @@ export const nextEl: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Κανένα peer από tracker",
   "next.torrents.stated.LINKED_FILES":
     "Σταμάτησε: κοινά αρχεία με άλλο torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Σταμάτησε: άλλο torrent έχει το ίδιο αρχείο",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Αναμονή: έλεγχος αν άλλο torrent έχει τα αρχεία",
   "next.torrents.routesEmpty": "Δεν υπάρχουν διαδρομές.",
   "next.seeding.ratioGoal": "Στόχος αναλογίας",
   "next.seeding.seedTimeGoal": "Στόχος χρόνου seeding",

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 #[cfg(unix)]
 use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::runtime::file_cache;
 
@@ -157,12 +159,50 @@ pub fn move_copy_name(job: u64, n: u32) -> String {
     format!(".wvr-{job}-{n:x}")
 }
 
+// The hidden copies this process is making or about to put in place, each by
+// its path with the folder as the disk spells it. A job may have two at once
+// (one of its moves, and the copy of a file with another name), and neither
+// is a copy left behind.
+static UNDER_WAY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn under_way() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn as_the_disk_spells(folder: &Path) -> PathBuf {
+    std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+}
+
+// One of them, until it is dropped.
+struct UnderWay(PathBuf);
+
+impl UnderWay {
+    // None when another copy of the job's has the name.
+    fn claim(copy: PathBuf) -> Option<Self> {
+        let claimed = under_way().insert(copy.clone());
+        // Made only for a name taken here: dropped, it gives the name up.
+        claimed.then(|| Self(copy))
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        under_way().remove(&self.0);
+    }
+}
+
 // Removes from `folder` the hidden copies `job`'s moves left there: only a
-// regular file under one of that job's own names, never another job's and
-// never a folder or a link.
+// regular file under one of that job's own names, never another job's, never
+// a folder or a link, and never a copy still under way.
 pub fn sweep_move_copies(job: u64, folder: &Path) {
+    let spelled = as_the_disk_spells(folder);
     for n in 0..MOVE_COPY_TRIES {
         let copy = folder.join(move_copy_name(job, n));
+        // Held over the removal: no copy takes the name meanwhile.
+        let under_way = under_way();
+        if under_way.contains(&spelled.join(move_copy_name(job, n))) {
+            continue;
+        }
         if std::fs::symlink_metadata(&copy).is_ok_and(|found| found.file_type().is_file())
             && let Err(error) = std::fs::remove_file(&copy)
         {
@@ -226,42 +266,108 @@ impl JobMoves {
         dst: &Path,
         rename: impl Fn(&Path, &Path) -> io::Result<()>,
     ) -> io::Result<()> {
-        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
         self.sweep(dst);
         // No copy is made for a name that is taken already.
         if std::fs::symlink_metadata(dst).is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let mut made = None;
+        let (copy, _under_way) =
+            self.hidden_copy(dst, |copy| file_cache::copy_large_file(src, copy).map(drop))?;
+        renamed_or_gone(&copy, rename(&copy, dst))
+    }
+
+    // Puts a copy of the file `src` at `dst`, over what is there: by way of
+    // the hidden copy a move between disks makes, a clone where the disk
+    // makes one, renamed over `dst` once it is whole and on the disk: the
+    // rename may take the only name of good bytes. What was at `dst`
+    // loses that name and is never written into, so another name of it, or
+    // what a link there leads to, keeps its bytes. `src` may be `dst`
+    // itself: its other names are then of another file. `go_on` is asked as
+    // the bytes are copied, and once more before the rename; its error, or
+    // any other, leaves `dst` as it was and no copy behind. `let_go` is run
+    // right before the rename, for the caller to close what it holds open
+    // of `dst`: Windows may refuse to replace a file held open.
+    pub fn copy_over(
+        &self,
+        src: &Path,
+        dst: &Path,
+        mut go_on: impl FnMut() -> io::Result<()>,
+        let_go: impl FnOnce(),
+    ) -> io::Result<()> {
+        self.sweep(dst);
+        let (copy, _under_way) = self.hidden_copy(dst, |copy| {
+            let source = std::fs::File::open(src)?;
+            match clone_exclusive(&source, copy)? {
+                Linked::Made => Ok(()),
+                Linked::Unsupported => {
+                    file_cache::copy_large_file_with_progress(src, copy, |_| go_on()).map(drop)
+                }
+            }
+        })?;
+        let over = synced(&copy)
+            .and_then(|()| go_on())
+            .and_then(|()| {
+                let mode = std::fs::metadata(src)?.permissions();
+                apply_metadata_change(&copy, "copied mode", std::fs::set_permissions(&copy, mode))
+            })
+            .and_then(|()| {
+                let_go();
+                std::fs::rename(&copy, dst)
+            });
+        renamed_or_gone(&copy, over)
+    }
+
+    // A new hidden file of this job's in `dst`'s folder, which `make` makes
+    // at the path given it, or leaves nothing there. No sweep takes it while
+    // what is returned with it is held.
+    fn hidden_copy(
+        &self,
+        dst: &Path,
+        mut make: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<(PathBuf, UnderWay)> {
+        let folder = dst.parent().unwrap_or_else(|| Path::new("."));
+        let spelled = as_the_disk_spells(folder);
+        let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
         for n in 0..MOVE_COPY_TRIES {
             let copy = folder.join(move_copy_name(self.job, n));
+            let Some(claimed) = UnderWay::claim(spelled.join(move_copy_name(self.job, n))) else {
+                continue;
+            };
             // Made new, so it is this move's own; a name something else
             // holds is passed over. The copy that failed removed what it
             // made, so a name still held is held by something else, which
             // Windows answers as denied when it is a folder.
-            match file_cache::copy_large_file(src, &copy) {
-                Ok(_) => {
-                    made = Some(Ok(copy));
-                    break;
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    made = Some(Err(error));
-                }
+            match make(&copy) {
+                Ok(()) => return Ok((copy, claimed)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = error,
                 Err(_) if std::fs::symlink_metadata(&copy).is_ok() => {
-                    made = Some(Err(io::Error::from(io::ErrorKind::AlreadyExists)));
+                    taken = io::Error::from(io::ErrorKind::AlreadyExists);
                 }
                 Err(error) => return Err(error),
             }
         }
         // Every name was taken, or the folder itself cannot be made (a file
         // holds its name): the last answer, never another try.
-        let copy = made.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::AlreadyExists)))?;
-        if let Err(error) = rename(&copy, dst) {
-            let _ = std::fs::remove_file(&copy);
-            return Err(error);
-        }
-        Ok(())
+        Err(taken)
     }
+}
+
+// The bytes of `copy` are on the disk.
+fn synced(copy: &Path) -> io::Result<()> {
+    // Windows syncs only through a handle that may write.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(copy)?
+        .sync_all()
+}
+
+// What a rename of the hidden `copy` came to: one that failed takes the
+// copy with it.
+fn renamed_or_gone(copy: &Path, renamed: io::Result<()>) -> io::Result<()> {
+    renamed.inspect_err(|_| {
+        let _ = std::fs::remove_file(copy);
+    })
 }
 
 // The one call that both moves and refuses an existing target, atomically.
@@ -951,16 +1057,39 @@ fn file_identity(path: &Path) -> io::Result<(u32, u64)> {
         .access_mode(0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
+    let info = file_information(&file)?;
+    Ok((
+        info.dwVolumeSerialNumber,
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+#[cfg(windows)]
+fn file_information(file: &std::fs::File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     let result = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
     if result == 0 {
         return Err(io::Error::last_os_error());
     }
-    let info = unsafe { info.assume_init() };
-    Ok((
-        info.dwVolumeSerialNumber,
-        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-    ))
+    Ok(unsafe { info.assume_init() })
+}
+
+/// How many names the open `file` has on its disk, every hard link one of
+/// them. One where the system does not say.
+pub fn link_count(file: &std::fs::File) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        Ok(file.metadata()?.nlink())
+    }
+    #[cfg(windows)]
+    {
+        Ok(u64::from(file_information(file)?.nNumberOfLinks))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        Ok(1)
+    }
 }
 
 fn directory_fingerprint_from_path(path: &Path) -> io::Result<DirectoryFingerprint> {
@@ -1172,6 +1301,63 @@ fn current_umask() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    // A copy under way is no copy left behind: another run of the same job's
+    // moves that sweeps its folder leaves it, takes a name of its own beside
+    // it, and still removes one a dead run left.
+    #[test]
+    fn a_sweep_leaves_a_copy_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        let moved = dir.path().join("moved");
+        let left = dir.path().join(move_copy_name(7, 9));
+        std::fs::write(&file, b"bytes").unwrap();
+        std::fs::write(&moved, b"others").unwrap();
+        let there = |n: u32| dir.path().join(move_copy_name(7, n));
+        JobMoves::of(7)
+            .copy_over(
+                &file,
+                &file,
+                || Ok(()),
+                || {
+                    assert!(there(0).exists());
+                    std::fs::write(&left, b"left").unwrap();
+                    sweep_move_copies(7, dir.path());
+                    assert!(there(0).exists());
+                    assert!(!left.exists());
+                    // By a run that has swept nothing yet.
+                    JobMoves::of(7)
+                        .copy_over(
+                            &moved,
+                            &moved,
+                            || Ok(()),
+                            || assert!(there(0).exists() && there(1).exists()),
+                        )
+                        .unwrap();
+                    assert!(there(0).exists());
+                },
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"bytes");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"others");
+        // Both names are free again.
+        std::fs::write(there(0), b"left").unwrap();
+        sweep_move_copies(7, dir.path());
+        assert!(!there(0).exists() && !there(1).exists());
+    }
+
+    #[test]
+    fn a_files_names_on_its_disk_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, b"a").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        assert_eq!(link_count(&file).unwrap(), 1);
+        std::fs::hard_link(&path, dir.path().join("b")).unwrap();
+        assert_eq!(link_count(&file).unwrap(), 2);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(link_count(&file).unwrap(), 1);
+    }
+
     #[test]
     fn two_directories_on_one_device_are_one_device_even_before_they_exist() {
         let root = tempfile::tempdir().expect("temp dir");

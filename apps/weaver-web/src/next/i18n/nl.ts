@@ -2843,6 +2843,10 @@ export const nextNl: LocaleDictionary = {
   "next.torrents.stated.FETCH_WAITING": "Geen peers van trackers",
   "next.torrents.stated.LINKED_FILES":
     "Gestopt: deelt bestanden met een andere torrent",
+  "next.torrents.stated.LISTED_FILES":
+    "Gestopt: een andere torrent heeft hetzelfde bestand",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "Wacht: controleert of een andere torrent de bestanden heeft",
   "next.torrents.routesEmpty": "Geen routes.",
   "next.seeding.ratioGoal": "Verhoudingsdoel",
   "next.seeding.seedTimeGoal": "Seedtijddoel",

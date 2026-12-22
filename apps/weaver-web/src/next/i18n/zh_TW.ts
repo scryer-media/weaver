@@ -2620,6 +2620,9 @@ export const nextZhTw: LocaleDictionary = {
     "正在向 Tracker、DHT 與 LSD 取得下載者",
   "next.torrents.stated.FETCH_WAITING": "Tracker 未提供下載者",
   "next.torrents.stated.LINKED_FILES": "已停止：與其他種子共用檔案",
+  "next.torrents.stated.LISTED_FILES": "已停止：其他種子有相同的檔案",
+  "next.torrents.stated.LISTERS_UNKNOWN":
+    "等待中：正在檢查其他種子是否有這些檔案",
   "next.torrents.routesEmpty": "沒有路由。",
   "next.seeding.ratioGoal": "分享率目標",
   "next.seeding.seedTimeGoal": "做種時間目標",

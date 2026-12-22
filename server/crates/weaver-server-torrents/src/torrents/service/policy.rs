@@ -797,7 +797,7 @@ impl TorrentService {
                 torrent.settle(cx.now);
                 // Not the operator's stop: it resumes when torrents are
                 // turned on again.
-                torrent.record.kept = KeptIntent::WoundDown;
+                torrent.keep_intent(KeptIntent::WoundDown);
                 gathered.wound_down.push(job_id);
                 if let Some(resume) = torrent.take_resume(cx.now, true) {
                     gathered.taken.push(Taken::Resume(job_id, resume));
@@ -823,7 +823,7 @@ impl TorrentService {
                 match action {
                     SeedingAction::Stop => {
                         torrent.settle(cx.now);
-                        torrent.record.kept = KeptIntent::Intent(TorrentIntent::Stopped);
+                        torrent.keep_intent(KeptIntent::Intent(TorrentIntent::Stopped));
                         gathered.met.push(job_id);
                         if let Some(resume) = torrent.take_resume(cx.now, true) {
                             gathered.taken.push(Taken::Resume(job_id, resume));
