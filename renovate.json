@@ -1,16 +1,30 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests"
+  ],
   "dependencyDashboard": true,
-  "prConcurrentLimit": 5,
+  "dependencyDashboardApproval": true,
+  "timezone": "America/Denver",
+  "schedule": ["* * * * 6"],
+  "updateNotScheduled": false,
+  "prConcurrentLimit": 1,
+  "prHourlyLimit": 1,
   "packageRules": [
     {
-      "groupName": "Rust dependencies",
-      "matchManagers": ["cargo"]
+      "matchManagers": ["cargo"],
+      "groupName": "Rust dependencies"
     },
     {
+      "matchManagers": ["npm"],
+      "groupName": "npm dependencies"
+    },
+    {
+      "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions",
-      "matchManagers": ["github-actions"]
+      "separateMajorMinor": true
     },
     {
       "matchPackageNames": ["slsa-framework/slsa-github-generator"],
@@ -22,9 +36,5 @@
       "allowedVersions": "<1.0.0",
       "description": "Keep Lucide React on the pre-1.0 API line."
     }
-  ],
-  "lockFileMaintenance": {
-    "enabled": true,
-    "schedule": ["before 5am on Monday"]
-  }
+  ]
 }
