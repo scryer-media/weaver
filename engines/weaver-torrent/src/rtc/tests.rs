@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use crate::{
     AddTorrent, AddTorrentOptions, EncryptionPolicy, Session, SessionOptions,
     listen::Accept,
-    peer_handle::PeerHandle,
+    peer_handle::{Candidate, PeerHandle, TrackerPeerId},
     peer_info_reader::tests::halves,
     peer_protocol::Handshake,
     storage::StorageFactory,
@@ -159,7 +159,7 @@ impl FakeRtc {
         );
         let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let session = self.session.get().unwrap().upgrade().unwrap();
-        let Some(reservation) = session.reserve_rtc(hash, None) else {
+        let Some(reservation) = session.reserve_rtc(hash, TrackerPeerId(Id20::new([0; 20]))) else {
             return checked;
         };
         link.rtc = Some(Offer {
@@ -279,8 +279,8 @@ async fn rtc_permits_answer_while_the_torrent_lock_is_held() {
     handle.ban_peers(&[banned.ip()]).unwrap();
     {
         let _held = handle.locked.write();
-        assert!(session.rtc_permits(hash, None, Some("192.0.2.1:5000".parse().unwrap())));
-        assert!(!session.rtc_permits(hash, None, Some(banned)));
+        assert!(session.rtc_permits(hash, Candidate::Ip("192.0.2.1:5000".parse().unwrap())));
+        assert!(!session.rtc_permits(hash, Candidate::Ip(banned)));
     }
     session.stop().await;
 }

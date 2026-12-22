@@ -14,6 +14,7 @@ use crate::{
     core::hash_id::Id20,
     listen::Accept,
     network::SocketFactory,
+    peer_handle::{Candidate, TrackerPeerId},
     rtc::{Offer, RtcEndpoint, Unavailable},
     stream_connect::{ConnectionKind, Link},
     tracker::ListenPort,
@@ -565,7 +566,11 @@ impl Endpoint {
             refusals.accept_limit.fetch_add(1, Relaxed);
             return None;
         };
-        let Some(reservation) = run.session.upgrade()?.reserve_rtc(hash, Some(peer)) else {
+        let Some(reservation) = run
+            .session
+            .upgrade()?
+            .reserve_rtc(hash, TrackerPeerId(peer))
+        else {
             refusals.peer_limit.fetch_add(1, Relaxed);
             return None;
         };
@@ -668,7 +673,7 @@ impl RtcEndpoint for Endpoint {
                 .session
                 .get()
                 .and_then(Weak::upgrade)
-                .is_some_and(|s| s.rtc_permits(hash, Some(peer), None))
+                .is_some_and(|s| s.rtc_permits(hash, Candidate::Rtc(TrackerPeerId(peer))))
     }
     fn offers(&self, hash: Id20, tracker: &Url, wanted: usize) -> anyhow::Result<Vec<LocalOffer>> {
         let hashes = self
@@ -898,7 +903,7 @@ impl Run {
     fn permitted(&self, hash: Id20, addr: SocketAddr) -> bool {
         self.session
             .upgrade()
-            .is_some_and(|s| s.rtc_permits(hash, None, Some(addr)))
+            .is_some_and(|s| s.rtc_permits(hash, Candidate::Ip(addr)))
     }
     async fn port(
         self: &Arc<Self>,

@@ -16,7 +16,7 @@ use crate::rtc::{Reservation, ReservedFor};
 use crate::tracker::Unreachable;
 use crate::{
     listen::PeerAcceptor,
-    peer_handle::PeerHandle,
+    peer_handle::{Candidate, PeerHandle, TrackerPeerId},
     read_buf::ReadBuf,
     session_stats::incoming::{EncryptionEnd, IncomingEnd},
     stream_connect::{ConnectionKind, Link},
@@ -123,26 +123,31 @@ impl Session {
     pub(crate) fn rtc_permits(
         &self,
         hash: crate::core::hash_id::Id20,
-        peer: Option<crate::core::hash_id::Id20>,
-        addr: Option<std::net::SocketAddr>,
+        candidate: Candidate,
     ) -> bool {
         use crate::peer_handle::Network;
-        if addr.is_some_and(|a| self.may_reach(a.ip()).is_err() || self.refuses_port(a.port())) {
-            return false;
-        }
         // Only a new setup needs free slots. Address checks during ICE
         // already own theirs, including when that took the last one.
-        if peer.is_some() && self.connection_slots.free() == 0 {
-            return false;
-        }
+        let new_setup = match candidate {
+            Candidate::Ip(a) => {
+                if self.may_reach(a.ip()).is_err() || self.refuses_port(a.port()) {
+                    return false;
+                }
+                false
+            }
+            Candidate::Rtc(_) if self.connection_slots.free() == 0 => return false,
+            Candidate::Rtc(_) => true,
+            // No data channel reaches a destination.
+            Candidate::I2p(_) => return false,
+        };
         let (target, fetch_permits) = {
             let db = self.db.read();
-            (db.target_of(hash), db.fetch_rtc_permits(hash, peer, addr))
+            (db.target_of(hash), db.fetch_rtc_permits(hash, candidate))
         };
         match target {
             Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
                 t.running().is_some_and(|live| {
-                    (peer.is_none() || live.peers_wanted() > 0) && live.rtc_permits(peer, addr)
+                    (!new_setup || live.peers_wanted() > 0) && live.rtc_permits(candidate)
                 })
             }
             Some(Target::Fetching(m)) => m.networks.holds(Network::Rtc) && fetch_permits,
@@ -155,18 +160,19 @@ impl Session {
     pub(crate) fn reserve_rtc(
         &self,
         hash: crate::core::hash_id::Id20,
-        peer: Option<crate::core::hash_id::Id20>,
+        peer: TrackerPeerId,
     ) -> Option<Reservation> {
         use crate::peer_handle::Network;
+        let candidate = Candidate::Rtc(peer);
         let slot = self.connection_slots.try_open()?;
         let (target, fetch_permits) = {
             let db = self.db.read();
-            (db.target_of(hash), db.fetch_rtc_permits(hash, peer, None))
+            (db.target_of(hash), db.fetch_rtc_permits(hash, candidate))
         };
         let target = match target {
             Some(Target::Torrent(_, t)) if t.networks().holds(Network::Rtc) => {
                 let live = t.running()?;
-                if !live.rtc_permits(peer, None) {
+                if !live.rtc_permits(candidate) {
                     return None;
                 }
                 ReservedFor::Live(Arc::downgrade(&live), live.reserve_rtc()?)
@@ -298,7 +304,10 @@ impl Session {
                         refused(IncomingEnd::NotAllowed);
                         bail!("torrent no longer accepts data channels");
                     }
-                    if !live.rtc_permits(None, peer.addr()) {
+                    if peer
+                        .addr()
+                        .is_some_and(|addr| !live.rtc_permits(Candidate::Ip(addr)))
+                    {
                         refused(IncomingEnd::Banned);
                         bail!("data channel's peer is banned");
                     }

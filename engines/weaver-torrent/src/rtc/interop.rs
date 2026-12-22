@@ -25,7 +25,7 @@ use crate::{
         BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, SocketFactory,
         StreamListener,
     },
-    peer_handle::Network,
+    peer_handle::{Candidate, Network, TrackerPeerId},
     storage::StorageFactory,
     tests::embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
     torrent_state::ManagedTorrentHandle,
@@ -810,7 +810,7 @@ async fn no_setup_starts_with_a_peer_that_holds_a_channel_under_its_announced_id
         .unwrap();
     wire.held.notified().await;
     // No handshake of the torrent sent this id, and the channel holds it.
-    assert!(b.rtc_permits(hash, Some(announced), None));
+    assert!(b.rtc_permits(hash, Candidate::Rtc(TrackerPeerId(announced))));
     assert!(!endpoint.permits(hash, announced));
     assert!(endpoint.permits(hash, Id20::new([8; 20])));
     a.stop().await;
