@@ -267,6 +267,7 @@ impl RssService {
                 if !response.status().is_success() {
                     if let Some(busy) = BusyHost::of(&response, self.now()).filter(|_| torrent) {
                         self.host_is_busy(busy);
+                        return Err(NotAdded::NotYet);
                     }
                     return Err(format!("failed to fetch item: HTTP {}", response.status()).into());
                 }

@@ -436,6 +436,34 @@ async fn a_host_that_asks_to_be_left_alone_is() {
     }
 }
 
+// An item accepted whose own fetch is what its tracker answers so is not
+// done with: it is fetched once the tracker may be asked. One whose tracker
+// only fails is.
+#[tokio::test]
+async fn an_accepted_item_told_to_wait_is_fetched_later() {
+    for wait in [Some(7_200), None] {
+        let fed = Fed::new().await;
+        execute(&fed.db, "UPDATE rss_rules SET action = 'accept'", vec![]);
+        *fed.after.lock().unwrap() = wait;
+        let report = fed.poll().await;
+        assert_eq!(fed.asked(), 1);
+        let Some(wait) = wait else {
+            assert_eq!(report.errors.len(), 1, "{report:?}");
+            assert_eq!(fed.seen(), [RssSeenDecision::Error]);
+            continue;
+        };
+        assert_eq!((report.errors.len(), fed.seen()), (0, vec![]), "{report:?}");
+        pass(wait - 60).await;
+        fed.poll().await;
+        assert_eq!((fed.asked(), fed.seen()), (1, vec![]));
+        pass(60 + 1).await;
+        *fed.after.lock().unwrap() = None;
+        fed.poll().await;
+        assert_eq!(fed.asked(), 2);
+        assert_eq!(fed.seen(), [RssSeenDecision::Error]);
+    }
+}
+
 // The count and the wait are the row's, so a restart changes neither; and a
 // fetch that comes in the end is the last.
 #[tokio::test]
