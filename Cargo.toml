@@ -86,6 +86,7 @@ getrandom = { version = "0.4", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["std"] }
 rayon = { version = "1.12", default-features = false }
 libc = { version = "0.2", default-features = false }
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "logging", "tls12"] }
 rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
 webpki-roots = { version = "1", default-features = false }

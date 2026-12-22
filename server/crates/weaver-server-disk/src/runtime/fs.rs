@@ -439,6 +439,79 @@ fn refused(error: &io::Error, also: &[i32]) -> bool {
         .is_some_and(|code| UNSUPPORTED.contains(&code) || also.contains(&code))
 }
 
+// What asking for a second entry of a file came to, when it did not fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linked {
+    Made,
+    // The mount makes none of this kind here, or not between these two
+    // places. Nothing was made.
+    Unsupported,
+}
+
+// A second name of the file `src` at `dst`, which must be free: an entry
+// there is `AlreadyExists`, and stays. Never a copy. `src` itself is linked
+// when it is a symbolic link, so a caller that wants a file looks first.
+pub fn hard_link_exclusive(src: &Path, dst: &Path) -> io::Result<Linked> {
+    linked(std::fs::hard_link(src, dst))
+}
+
+// A copy-on-write copy of the open file `src` at `dst`, which must be free:
+// an entry there is `AlreadyExists`, and stays. Its blocks are shared until
+// either file is written, so it takes no room and neither sees the other's
+// writes. Never a copy of the bytes: a mount with no such call, and a system
+// weaver knows none on, answers `Unsupported`.
+pub fn clone_exclusive(src: &std::fs::File, dst: &Path) -> io::Result<Linked> {
+    #[cfg(target_os = "macos")]
+    {
+        linked(
+            rustix::fs::fclonefileat(src, rustix::fs::CWD, dst, rustix::fs::CloneFlags::empty())
+                .map_err(io::Error::from),
+        )
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dst)?;
+        let cloned = linked(rustix::fs::ioctl_ficlone(&made, src).map_err(io::Error::from));
+        if !matches!(cloned, Ok(Linked::Made)) {
+            drop(made);
+            std::fs::remove_file(dst)?;
+        }
+        cloned
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = (src, dst);
+        Ok(Linked::Unsupported)
+    }
+}
+
+// "Not here" told apart from "failed", for a link or a clone.
+fn linked(made: io::Result<()>) -> io::Result<Linked> {
+    match made {
+        Ok(()) => Ok(Linked::Made),
+        Err(error) if no_link_here(&error) => Ok(Linked::Unsupported),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn no_link_here(error: &io::Error) -> bool {
+    refused(error, link_refusals(cfg!(target_os = "android")))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn no_link_here(error: &io::Error) -> bool {
+    // `ERROR_INVALID_FUNCTION`: a Windows volume with no hard links.
+    const INVALID_FUNCTION: i32 = 1;
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
+    ) || (cfg!(windows) && error.raw_os_error() == Some(INVALID_FUNCTION))
+}
+
 pub fn paths_equivalent_for_placement(left: &Path, right: &Path) -> bool {
     path_equivalence_key(left) == path_equivalence_key(right)
 }
@@ -1060,6 +1133,54 @@ mod tests {
     }
 
     use super::*;
+
+    // A clone and a hard link never replace what is there, and a clone's
+    // bytes are its own: written to, its source stays as it was.
+    #[test]
+    fn a_link_takes_a_free_name_alone_and_a_clone_is_its_own_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        std::fs::write(&src, b"bytes").unwrap();
+        let taken = temp.path().join("taken");
+        std::fs::write(&taken, b"theirs").unwrap();
+        let open = std::fs::File::open(&src).unwrap();
+
+        let cloned = temp.path().join("cloned");
+        match clone_exclusive(&open, &cloned).unwrap() {
+            Linked::Made => {
+                assert_eq!(std::fs::read(&cloned).unwrap(), b"bytes");
+                std::fs::write(&cloned, b"other").unwrap();
+                assert_eq!(std::fs::read(&src).unwrap(), b"bytes");
+                assert_eq!(
+                    clone_exclusive(&open, &taken).unwrap_err().kind(),
+                    io::ErrorKind::AlreadyExists
+                );
+            }
+            Linked::Unsupported => assert!(!cloned.exists()),
+        }
+
+        let named = temp.path().join("named");
+        assert_eq!(hard_link_exclusive(&src, &named).unwrap(), Linked::Made);
+        assert_eq!(std::fs::read(&named).unwrap(), b"bytes");
+        assert!(src.exists());
+        assert_eq!(
+            hard_link_exclusive(&src, &taken).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_link_the_mount_cannot_make_is_told_from_one_that_failed() {
+        let of = |code| linked(Err(io::Error::from_raw_os_error(code)));
+        for code in [libc::EXDEV, libc::EPERM, libc::EOPNOTSUPP, libc::EINVAL] {
+            assert_eq!(of(code).unwrap(), Linked::Unsupported);
+        }
+        for code in [libc::ENOSPC, libc::EIO, libc::EEXIST, libc::ENOENT] {
+            assert_eq!(of(code).unwrap_err().raw_os_error(), Some(code));
+        }
+    }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
