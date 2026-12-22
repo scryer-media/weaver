@@ -769,6 +769,16 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
         }
     }
 
+    fn takes_offers(&self) -> bool {
+        match self.torrent().and_then(|torrent| torrent.live()) {
+            Some(live) => self
+                .session
+                .upgrade()
+                .is_some_and(|session| session.connection_slots.free() > 0 && live.accepts_rtc()),
+            None => self.peers_wanted() > 0,
+        }
+    }
+
     fn get(&self) -> crate::tracker::TrackerCommsStats {
         let mt = match self.torrent() {
             Some(mt) => mt,

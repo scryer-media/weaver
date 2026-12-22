@@ -30,6 +30,7 @@ use crate::{
     },
     peer_handle::Network,
     peer_info_reader::KeptConnection,
+    rtc::{OfferedBy, TorrentPlace},
     session::CheckedIncomingConnection,
     session_stats::swarm,
     stream_connect::ConnectionKind,
@@ -66,12 +67,18 @@ impl TorrentStateLive {
     }
 
     /// Reserve before ICE selects an address. Check the selected address
-    /// against the ban list again before sending the torrent greeting.
-    pub(crate) fn reserve_rtc(&self) -> Option<OwnedSemaphorePermit> {
+    /// against the ban list again before sending the torrent greeting. At
+    /// the torrent's cap a peer's offer is still taken, and holds no place
+    /// until its connection is admitted; an answer to ours is not.
+    pub(crate) fn reserve_rtc(&self, offered_by: OfferedBy) -> Option<TorrentPlace> {
         if !self.accepts_rtc() {
             return None;
         }
-        self.peer_semaphore.clone().try_acquire_owned().ok()
+        match (self.peer_semaphore.clone().try_acquire_owned(), offered_by) {
+            (Ok(permit), OfferedBy::Peer | OfferedBy::Us) => Some(TorrentPlace::Held(permit)),
+            (Err(_), OfferedBy::Peer) => Some(TorrentPlace::AtAdmission),
+            (Err(_), OfferedBy::Us) => None,
+        }
     }
 
     pub(crate) async fn rtc_ended(&self) {
@@ -141,15 +148,15 @@ impl TorrentStateLive {
         let mut places = self.places.lock();
         let room = match reserved.or_else(|| self.peer_semaphore.clone().try_acquire_owned().ok()) {
             Some(permit) => Room::Free(permit),
-            None if checked_peer.kind == ConnectionKind::Rtc => {
-                return Ok(AddIncomingPeerResult::ConcurrencyLimitReached);
-            }
             None => match self.displaced_by(&places, handle) {
                 Some(displaced) => Room::Displacing(displaced),
                 None => {
                     drop(places);
-                    debug!("limit of live peers reached, keeping incoming peer for later");
-                    if opened_by_peer && handle.addr().is_none_or(|addr| self.may_connect_to(addr))
+                    debug!("limit of live peers reached, refusing incoming peer");
+                    // Kept for later, unless no connect of ours reaches it.
+                    if opened_by_peer
+                        && handle.is_redialable()
+                        && handle.addr().is_none_or(|addr| self.may_connect_to(addr))
                     {
                         self.peers.add_refused_incoming(handle, checked_peer.kind);
                     }
