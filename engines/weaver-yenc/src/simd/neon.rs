@@ -49,22 +49,7 @@ pub(super) unsafe fn decode_kernel_neon(
                 preserve_pending,
                 search_end,
             };
-            while src < input.len() {
-                if state.state == DecoderState::None {
-                    decode_plain_run(input, &mut src, output, &mut dst);
-                    if src >= input.len() {
-                        break;
-                    }
-                }
-                if !decode_scalar_step(input, &mut src, output, &mut dst, state, mode)? {
-                    break;
-                }
-            }
-            return Ok(KernelOutcome {
-                consumed: src,
-                written: dst,
-                end: state.end.into(),
-            });
+            return neon64_drain(input, output, state, mode, src, dst);
         }
     }
     let rest = unsafe {
@@ -106,9 +91,6 @@ unsafe fn neon64_dense_front<const SEARCH_END: bool>(
     mut esc: u64,
 ) -> (usize, usize, u64, DenseFront) {
     const WIDTH: usize = 64;
-    const FIRST_DECISION: isize = 64 * WIDTH as isize;
-    const DECISION: isize = 256 * WIDTH as isize;
-    const SPARSE_BELOW: usize = 37;
     // The span of whole windows, as the general kernel takes it.
     let span = (input.len() - (WIDTH - 1 + 4)).div_ceil(WIDTH) * WIDTH;
     let sp = input.as_ptr().add(span);
@@ -118,7 +100,7 @@ unsafe fn neon64_dense_front<const SEARCH_END: bool>(
     let mut out = out_base;
     let mut mark_i = i;
     let mut mark_out = out;
-    let mut decide_at = i.saturating_add(FIRST_DECISION);
+    let mut decide_at = i.saturating_add(NEON64_FIRST_DECISION);
     let left = loop {
         let stop = decide_at.min(0);
         (i, out, esc) = neon64_dense_run::<SEARCH_END>(sp, i, stop, out, esc, table);
@@ -131,12 +113,12 @@ unsafe fn neon64_dense_front<const SEARCH_END: bool>(
         // The mode decision of the general kernel.
         let seen = (i - mark_i) as usize;
         let written = out.offset_from(mark_out) as usize;
-        if (seen - written) * SPARSE_BELOW < seen {
+        if !neon64_stays_dense(seen, written) {
             break DenseFront::Sparse;
         }
         mark_i = i;
         mark_out = out;
-        decide_at = i + DECISION;
+        decide_at = i + NEON64_DECISION;
     };
     let src = (span as isize + i) as usize;
     let dst = out.offset_from(out_base) as usize;
@@ -610,20 +592,15 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
     // the branch predictor cannot learn on data it has not seen. In `dense`
     // mode there is no clean test: `neon64_dense_run` compacts every ordinary
     // window, which decodes a clean one to the same bytes, and returns at a
-    // window it leaves to the body below. The mode follows the data: after
-    // the first 64 windows of a call, and every 256 after, it is dense while
-    // at least one input byte in `SPARSE_BELOW` was removed. Line breaks
-    // alone remove 2 in 130 and article data about 1 in 32.
-    const FIRST_DECISION: isize = 64 * WIDTH as isize;
-    const DECISION: isize = 256 * WIDTH as isize;
-    const SPARSE_BELOW: usize = 37;
+    // window it leaves to the body below. The mode follows the data (see
+    // `neon64_stays_dense`).
     let mut dense = dense_first;
     let mut mark_i = i;
     let mut mark_out = out;
     let mut decide_at = i.saturating_add(if dense_first {
-        FIRST_DECISION
+        NEON64_FIRST_DECISION
     } else {
-        DECISION
+        NEON64_DECISION
     });
 
     // The general loop below holds its constants and carries in registers, so
@@ -636,10 +613,10 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
         if i == decide_at {
             let seen = (i - mark_i) as usize;
             let written = out.offset_from(mark_out) as usize;
-            dense = (seen - written) * SPARSE_BELOW >= seen;
+            dense = neon64_stays_dense(seen, written);
             mark_i = i;
             mark_out = out;
-            decide_at = i + DECISION;
+            decide_at = i + NEON64_DECISION;
         }
         if dense && !mix_live && pending_tail == 0 && i != 0 {
             // Everything goes in and comes back by value: a local whose
@@ -1228,8 +1205,22 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
         };
     }
 
-    // The scalar drain, rapidyenc's scalar tail (decoder.cc:13-146): plain
-    // bytes in a tight run, everything else one state-machine step at a time.
+    neon64_drain(input, output, state, mode, src, dst)
+}
+
+// The scalar drain, rapidyenc's scalar tail (decoder.cc:13-146): the bytes
+// from `src` to the end of the input, plain bytes in a tight run, everything
+// else one state-machine step at a time.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn neon64_drain(
+    input: &[u8],
+    output: &mut [u8],
+    state: &mut KernelState,
+    mode: DecodeStepMode,
+    mut src: usize,
+    mut dst: usize,
+) -> Result<KernelOutcome, YencError> {
     while src < input.len() {
         if state.state == DecoderState::None {
             decode_plain_run(input, &mut src, output, &mut dst);
@@ -1241,12 +1232,28 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
             break;
         }
     }
-
     Ok(KernelOutcome {
         consumed: src,
         written: dst,
         end: state.end.into(),
     })
+}
+
+// The mode decision of the raw kernel: made after the first
+// `NEON64_FIRST_DECISION` bytes of windows in a call and every
+// `NEON64_DECISION` after, dense while at least one input byte in 37 was
+// removed since the last one. Line breaks alone remove 2 in 130 and article
+// data about 1 in 32.
+#[cfg(target_arch = "aarch64")]
+const NEON64_FIRST_DECISION: isize = 64 * 64;
+#[cfg(target_arch = "aarch64")]
+const NEON64_DECISION: isize = 256 * 64;
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn neon64_stays_dense(seen: usize, written: usize) -> bool {
+    const SPARSE_BELOW: usize = 37;
+    (seen - written) * SPARSE_BELOW >= seen
 }
 
 // The dense loop of [`decode_kernel_neon64_raw`]: windows from `i` up to
