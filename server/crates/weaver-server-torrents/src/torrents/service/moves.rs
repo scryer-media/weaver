@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
 use weaver_server_disk::runtime::fs::JobMoves;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model;
 
 impl TorrentService {
@@ -395,10 +396,11 @@ impl TorrentService {
         }
         // Whether the new place is there is looked at before it is made: a
         // folder this move makes was not there before the torrent.
-        let to_made = tokio::fs::symlink_metadata(&to).await.is_err();
+        let (disk, place) = (Disk::local(), Location::local(&to));
+        let to_made = disk.stat_entry(place.clone()).await.is_err();
         // qBittorrent `TorrentsController::setLocationAction` makes the
         // location first, and answers a conflict when it cannot.
-        tokio::fs::create_dir_all(&to).await.map_err(|error| {
+        disk.create_dir_all(place).await.map_err(|error| {
             ActionError::Invalid(format!("could not make the torrent's directory: {error}"))
         })?;
         let storage = self
@@ -439,12 +441,10 @@ impl TorrentService {
         let forgot = existing == Existing::Keep && {
             let (files, at) = (Arc::clone(&store), to.clone());
             tokio::task::spawn_blocking(move || {
-                files
-                    .files()
-                    .names()
-                    .iter()
-                    .flatten()
-                    .any(|name| std::fs::symlink_metadata(at.join(name)).is_ok())
+                files.files().names().iter().flatten().any(|name| {
+                    let held = Location::local(at.join(name));
+                    disk.stat_entry_blocking(&held).is_ok()
+                })
             })
             .await
             .unwrap_or(true)

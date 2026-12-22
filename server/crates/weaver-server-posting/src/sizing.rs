@@ -11,6 +11,7 @@ use std::path::Path;
 use weaver_posting::{
     FileParts, JobPlan, Par2Shape, PostCheckpoint, par2_names, par3_names, par3_peak_bytes,
 };
+use weaver_server_disk::store::{Disk, Location, Stat};
 
 // A PAR2 packet's header.
 const PACKET_HEADER: u64 = 64;
@@ -150,13 +151,14 @@ pub fn staging_left(plan: &JobPlan, checkpoint: Option<&PostCheckpoint>, dir: &P
     let left = |names: &[String], most: u64| {
         let (mut whole, mut held) = (true, 0u64);
         for name in names {
-            let found = std::fs::symlink_metadata(dir.join(name))
+            let found = Disk::local()
+                .stat_entry_blocking(&Location::local(dir.join(name)))
                 .ok()
-                .filter(std::fs::Metadata::is_file);
+                .filter(Stat::is_plain_file);
             whole &= found.as_ref().is_some_and(|found| {
                 listed
                     .iter()
-                    .any(|file| &file.name == name && file.size == found.len())
+                    .any(|file| &file.name == name && file.size == found.len)
             });
             held = held.saturating_add(found.as_ref().map_or(0, on_disk));
         }
@@ -184,30 +186,27 @@ pub fn staging_left(plan: &JobPlan, checkpoint: Option<&PostCheckpoint>, dir: &P
 // folders' included; a folder that is not there holds none. Links are not
 // followed.
 pub(crate) fn held_on_disk(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let disk = Disk::local();
+    let Ok(entries) = disk.list_blocking(&Location::local(dir)) else {
         return 0;
     };
     entries
         .flatten()
         .filter_map(|entry| {
-            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-            if meta.is_dir() {
-                Some(held_on_disk(&entry.path()))
+            let found = disk.stat_entry_blocking(&entry.at).ok()?;
+            if found.is_folder() {
+                Some(held_on_disk(&dir.join(&entry.name)))
             } else {
-                meta.is_file().then(|| on_disk(&meta))
+                found.is_plain_file().then(|| on_disk(&found))
             }
         })
         .sum()
 }
 
-fn on_disk(meta: &std::fs::Metadata) -> u64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        meta.len().min(meta.blocks().saturating_mul(512))
-    }
-    #[cfg(not(unix))]
-    meta.len()
+fn on_disk(found: &Stat) -> u64 {
+    found
+        .allocated
+        .map_or(found.len, |allocated| found.len.min(allocated))
 }
 
 #[cfg(test)]
@@ -353,7 +352,10 @@ mod tests {
         // Not listed, the set is written again, over its own room.
         let held: u64 = names
             .iter()
-            .map(|name| on_disk(&std::fs::metadata(dir.join(name)).unwrap()))
+            .map(|name| {
+                let at = Location::local(dir.join(name));
+                on_disk(&Disk::local().stat_blocking(&at).unwrap())
+            })
             .sum();
         assert_eq!(staging_left(&plan, None, dir), whole.saturating_sub(held));
         for name in &names {

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use super::files::valid_name;
 use super::relocate::key_of;
 use super::service::Links;
+use weaver_server_disk::store::{Disk, Location, Result as DiskResult};
 
 /// Why a rename was refused, as a caller tells it apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,14 +77,29 @@ struct Undo {
 impl Undo {
     fn undo(self) {
         for (from, to) in self.renamed.into_iter().rev() {
-            if let Err(error) = std::fs::rename(&to, &from) {
+            if let Err(error) = rename_replacing(&to, &from) {
                 tracing::warn!(error = %error, "a renamed file could not be given its name back");
             }
         }
         for folder in self.made.into_iter().rev() {
-            let _ = std::fs::remove_dir(folder);
+            let _ = Disk::local().remove_dir_blocking(&Location::local(folder));
         }
     }
+}
+
+fn rename_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    Ok(Disk::local().rename_blocking(&Location::local(from), &Location::local(to))?)
+}
+
+// Whether anything holds the name `path`, a link there not followed.
+fn held(path: &Path) -> bool {
+    Disk::local()
+        .stat_entry_blocking(&Location::local(path))
+        .is_ok()
+}
+
+fn canonical(path: &Path) -> DiskResult<Location> {
+    Disk::local().canonicalize_blocking(&Location::local(path))
 }
 
 fn shown(path: &Path) -> String {
@@ -157,13 +173,13 @@ pub(crate) fn rename(
                 ),
             ));
         }
-        let present = std::fs::symlink_metadata(&source).is_ok();
+        let present = held(&source);
         // A rename that changes only the case of a name, on a volume that
         // folds case, finds the file itself at its new name.
         let itself = present
             && key_of(from) == key_of(to)
-            && std::fs::canonicalize(&source).ok() == std::fs::canonicalize(&target).ok();
-        if !itself && std::fs::symlink_metadata(&target).is_ok() {
+            && canonical(&source).ok() == canonical(&target).ok();
+        if !itself && held(&target) {
             return Err(RenameRefusal::new(
                 RenameCode::NameTaken,
                 format!("something is already at {}", shown(to)),
@@ -194,23 +210,23 @@ pub(crate) fn rename(
                 continue;
             }
             let at = dir.join(folder);
-            match std::fs::symlink_metadata(&at) {
-                Ok(_) => {
+            match held(&at) {
+                true => {
                     if !used.contains(folder) && !made.contains(folder) && seen.insert(folder) {
                         found.push(folder.to_path_buf());
                     }
                 }
                 // A file not on disk yet makes no folder: the rest of the
                 // way is made, as Weaver's, when its pieces come.
-                Err(_) if !present => break,
-                Err(_) => match std::fs::create_dir(&at) {
+                false if !present => break,
+                false => match Disk::local().create_dir_blocking(&Location::local(&at)) {
                     Ok(()) => {
                         undo.made.push(at);
                         made.insert(folder);
                     }
                     Err(error) => {
                         undo.undo();
-                        return Err(failed(from, to, &error));
+                        return Err(failed(from, to, error.io()));
                     }
                 },
             }
@@ -224,7 +240,7 @@ pub(crate) fn rename(
         // `rename_file` copies across devices: a rename under the torrent's
         // folder that fails, for whatever reason, is refused and undone.
         let renamed = if *itself {
-            std::fs::rename(source, target)
+            rename_replacing(source, target)
         } else {
             weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(source, target)
         };

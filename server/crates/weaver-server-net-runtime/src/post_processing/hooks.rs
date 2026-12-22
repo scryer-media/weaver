@@ -10,6 +10,7 @@ use weaver_server_postproc::post_processing::events::PostProcessingEventsCancelE
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::{EventContext, wake_queue};
 use weaver_server_postproc::post_processing::model::{PipelineOutcome, QueueEvent};
@@ -143,7 +144,11 @@ pub fn mark_history<D: PostprocDatabase>(
         .insert("NZBNA_MARKSTATUS".into(), mark.as_str().into());
     if let Some(path) = history.output_dir {
         context.env.insert("NZBNA_DIRECTORY".into(), path.clone());
-        if std::path::Path::new(&path).is_dir() {
+        let at = Location::local(&path);
+        if Disk::local()
+            .stat_blocking(&at)
+            .is_ok_and(|found| found.is_folder())
+        {
             context.cwd = path.into();
         }
     }

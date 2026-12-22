@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{Cause, Disk, Location};
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 use weaver_server_history::history::job_history_queries::HistoryQueries;
 use weaver_server_history::history::output_files::OutputFileListing;
@@ -261,25 +262,29 @@ async fn record_output_files(dir: &std::path::Path, keep: usize) -> Option<Outpu
 // a legacy marker when `legacy_ok` says no other job records the folder.
 async fn prove_output_dir(dir: &std::path::Path, job_id: JobId, legacy_ok: bool) -> OutputDirProof {
     let path = dir.to_path_buf();
-    let proof = tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let parent_there = path
-                .parent()
-                .is_some_and(|parent| std::fs::metadata(parent).is_ok_and(|meta| meta.is_dir()));
-            if parent_there {
-                OutputDirProof::Absent
-            } else {
-                OutputDirProof::Unreachable
+    let proof = tokio::task::spawn_blocking(move || {
+        match Disk::local().stat_entry_blocking(&Location::local(&path)) {
+            Err(error) if error.cause() == Cause::NotFound => {
+                let parent_there = path.parent().is_some_and(|parent| {
+                    Disk::local()
+                        .stat_blocking(&Location::local(parent))
+                        .is_ok_and(|stat| stat.is_folder())
+                });
+                if parent_there {
+                    OutputDirProof::Absent
+                } else {
+                    OutputDirProof::Unreachable
+                }
             }
-        }
-        Err(error) => OutputDirProof::Failed(error),
-        Ok(_) => {
-            if weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
-                .is_some_and(|owner| owner.admits(job_id, legacy_ok))
-            {
-                OutputDirProof::Owned
-            } else {
-                OutputDirProof::NotManaged
+            Err(error) => OutputDirProof::Failed(error.into()),
+            Ok(_) => {
+                if weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
+                    .is_some_and(|owner| owner.admits(job_id, legacy_ok))
+                {
+                    OutputDirProof::Owned
+                } else {
+                    OutputDirProof::NotManaged
+                }
             }
         }
     })
@@ -324,11 +329,11 @@ async fn remove_proven_output_dir(
 ) -> std::io::Result<OutputDirRemoval> {
     let path = dir.to_path_buf();
     let removal = tokio::task::spawn_blocking(move || {
-        match std::fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        match Disk::local().stat_entry_blocking(&Location::local(&path)) {
+            Err(error) if error.cause() == Cause::NotFound => {
                 return Ok(OutputDirRemoval::Absent);
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
         if !weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
@@ -454,7 +459,8 @@ async fn present_staging_dirs(staging_roots: &[PathBuf], job_id: JobId) -> Vec<P
     let mut staged = Vec::new();
     for root in staging_roots {
         let staging = weaver_server_jobs::jobs::working_dir::staging_dir_for(root, job_id);
-        if tokio::fs::symlink_metadata(&staging).await.is_ok() {
+        let at = Location::local(&staging);
+        if Disk::local().stat_entry(at).await.is_ok() {
             staged.push(staging);
         }
     }
@@ -875,9 +881,9 @@ pub async fn sweep_failed_job_files(
     };
     let (root, destinations) = (intermediate_dir.to_path_buf(), staging_roots.to_vec());
     tokio::task::spawn_blocking(move || {
-        match std::fs::symlink_metadata(&recorded) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(error),
+        match Disk::local().stat_entry_blocking(&Location::local(&recorded)) {
+            Err(error) if error.cause() == Cause::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
         // Still there. A delivery folder, or one outside the intermediate

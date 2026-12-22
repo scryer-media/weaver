@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::store::{Cause, Disk, Location, Result as DiskResult, Stat};
 
 // What a deletion of a torrent's files removes: see `written_paths`.
 #[derive(Debug, Default)]
@@ -102,7 +103,7 @@ pub fn listed_files(deletion: &Deletion) -> Vec<HistoryFile> {
         listed
             .chain(made)
             .chain(work)
-            .filter(|(path, _)| std::fs::symlink_metadata(path).is_ok())
+            .filter(|(path, _)| entry(path).is_ok())
             .map(|(path, whole)| HistoryFile {
                 path: path.to_string_lossy().into_owned(),
                 whole,
@@ -214,7 +215,7 @@ fn retiring_deletion(
 fn spare_held(deletion: &mut Deletion, held: &LiveHeld, job_id: JobId) {
     use weaver_server_jobs::jobs::working_dir::{OutputDirOwner, output_dir_owner};
     let dir = deletion.dir.clone();
-    let linked = std::fs::symlink_metadata(&dir).is_ok_and(|found| found.file_type().is_symlink());
+    let linked = entry(&dir).is_ok_and(|found| found.is_link());
     let unowned = deletion.own && output_dir_owner(&dir) != Some(OutputDirOwner::Job(job_id));
     if linked || unowned {
         deletion.paths.clear();
@@ -256,17 +257,30 @@ impl<'a> Links<'a> {
                 if let Some(linked) = seen.get(folder) {
                     return *linked;
                 }
-                let linked = std::fs::symlink_metadata(folder)
-                    .is_ok_and(|found| found.file_type().is_symlink());
+                let linked = entry(folder).is_ok_and(|found| found.is_link());
                 seen.insert(folder.to_path_buf(), linked);
                 linked
             })
     }
 }
 
+// A look at what holds the name `path`, never following a link.
+fn entry(path: &Path) -> DiskResult<Stat> {
+    Disk::local().stat_entry_blocking(&Location::local(path))
+}
+
 // Whether `path` holds a regular file, never following a link.
 fn is_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_file())
+    entry(path).is_ok_and(|found| found.is_plain_file())
+}
+
+// `path` with every link on it followed, as the filesystem spells it.
+fn canonical(path: &Path) -> Option<PathBuf> {
+    Disk::local()
+        .canonicalize_blocking(&Location::local(path))
+        .ok()?
+        .into_local()
+        .ok()
 }
 
 // `path` as the filesystem spells it, so two spellings of one place (through
@@ -275,8 +289,8 @@ fn is_file(path: &Path) -> bool {
 // end kept, not followed, under its folder resolved; and a part that is not
 // there yet as given, under the deepest folder of it that is.
 pub fn held_key(path: &Path) -> PathBuf {
-    if std::fs::symlink_metadata(path).is_ok_and(|found| !found.file_type().is_symlink())
-        && let Ok(found) = std::fs::canonicalize(path)
+    if entry(path).is_ok_and(|found| !found.is_link())
+        && let Some(found) = canonical(path)
     {
         return found;
     }
@@ -286,7 +300,7 @@ pub fn held_key(path: &Path) -> PathBuf {
 // `path` resolved, links and all, as far as it is there, and the rest as
 // given: a folder's own spelling, a link to it included.
 pub fn resolved(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| under_resolved(path))
+    canonical(path).unwrap_or_else(|| under_resolved(path))
 }
 
 // `path`'s folder resolved, links and all, as far as it is there, and the
@@ -437,7 +451,7 @@ pub fn remove_history_files(
         if !plain || path == dir || !path.starts_with(dir) {
             // Said by the folder it is in, read without climbing: a
             // relative path names no folder, and is left unsaid.
-            if path.is_absolute() && std::fs::symlink_metadata(&path).is_ok() {
+            if path.is_absolute() && entry(&path).is_ok() {
                 let mut at = PathBuf::new();
                 for part in path.components() {
                     match part {
@@ -455,11 +469,11 @@ pub fn remove_history_files(
         inside.push((path, file.whole));
     }
     removal.not_managed.extend(outside);
-    match std::fs::symlink_metadata(dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return removal,
+    match entry(dir) {
+        Err(error) if error.cause() == Cause::NotFound => return removal,
         // A recorded folder that is a link is never followed: what it
         // points at was not proven the job's where the row recorded it.
-        Ok(found) if found.file_type().is_symlink() => {
+        Ok(found) if found.is_link() => {
             tracing::warn!(job_id = job_id.0, dir = %dir.display(), "a torrent's recorded folder is a link; history leaves its files");
             removal.not_managed.push(dir.to_path_buf());
             return removal;
@@ -497,21 +511,21 @@ pub fn remove_history_files(
             swept.insert(folder.to_path_buf());
             weaver_server_disk::runtime::fs::sweep_move_copies(job_id.0, folder);
         }
-        let found = match std::fs::symlink_metadata(&path) {
-            Ok(found) => found,
-            Err(_) => continue,
+        let Ok(found) = entry(&path) else {
+            continue;
         };
-        let removed = if found.is_dir() && whole {
-            std::fs::remove_dir_all(&path)
-        } else if found.is_dir() {
+        let at = Location::local(&path);
+        let removed = if found.is_folder() && whole {
+            Disk::local().remove_dir_all_blocking(&at)
+        } else if found.is_folder() {
             tracing::warn!(file = %path.display(), "a folder is where a torrent's file was, and stays");
             continue;
         } else {
-            std::fs::remove_file(&path)
+            Disk::local().remove_file_blocking(&at)
         };
         match removed {
             Ok(()) => removal.removed += 1,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.cause() == Cause::NotFound => {}
             Err(error) => {
                 tracing::warn!(file = %path.display(), error = %error, "could not remove a torrent's listed file");
             }
@@ -526,7 +540,7 @@ pub fn remove_history_files(
     // Deepest first, so a folder emptied by the one below it goes too; one
     // that is not empty stays, as `remove_dir` leaves it.
     for (_, folder) in folders.iter().rev() {
-        let _ = std::fs::remove_dir(folder);
+        let _ = Disk::local().remove_dir_blocking(&Location::local(folder));
     }
     match weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(dir, job_id) {
         Ok(true) => removal.removed += 1,
@@ -574,21 +588,21 @@ pub fn delete_written(deletion: &Deletion) {
         {
             weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
         }
-        let removed = match std::fs::symlink_metadata(path) {
-            Ok(found) if found.is_dir() => {
+        let removed = match entry(path) {
+            Ok(found) if found.is_folder() => {
                 tracing::warn!(file = %path.display(), "a folder is where a torrent's file was, and stays");
                 Ok(())
             }
-            Ok(found) if made && !found.file_type().is_file() => {
+            Ok(found) if made && !found.is_plain_file() => {
                 tracing::warn!(file = %path.display(), "an unpacked file's name does not hold a file, and is left");
                 Ok(())
             }
-            Ok(_) => std::fs::remove_file(path),
+            Ok(_) => Disk::local().remove_file_blocking(&Location::local(path)),
             Err(error) => Err(error),
         };
         match removed {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.cause() == Cause::NotFound => {}
             Err(error) => {
                 tracing::warn!(file = %path.display(), error = %error, "could not delete a torrent's file");
             }
@@ -629,7 +643,7 @@ pub fn delete_written(deletion: &Deletion) {
                     weaver_server_jobs::jobs::working_dir::remove_emptied_output_dir(folder, owner);
             }
             None => {
-                let _ = std::fs::remove_dir(folder);
+                let _ = Disk::local().remove_dir_blocking(&Location::local(folder));
             }
         }
     }

@@ -41,6 +41,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use tokio::sync::oneshot;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::store::{Disk, DiskError, Location};
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::model::{
     completion_parent, may_place, resolve_category_config, validate_category_path_component,
@@ -1259,8 +1260,8 @@ impl TorrentService {
             .unwrap_or(ContentLayout::Original)
             .foldered(manifest.single_file);
         // Made off the async runtime: on the blocking pool where the folder
-        // is marked with it, through `tokio::fs` where it is made alone.
-        let unmade = |error: std::io::Error| {
+        // is marked with it, by the disk owner's async call where it is made alone.
+        let unmade = |error: DiskError| {
             AddError::State(format!("could not make the torrent's directory: {error}"))
         };
         match parent {
@@ -1270,8 +1271,9 @@ impl TorrentService {
                 let db = self.inner.db.clone();
                 let marked = dir.clone();
                 tokio::task::spawn_blocking(move || {
-                    let existed = std::fs::symlink_metadata(&marked).is_ok();
-                    std::fs::create_dir_all(&marked).map_err(unmade)?;
+                    let (disk, at) = (Disk::local(), Location::local(&marked));
+                    let existed = disk.stat_entry_blocking(&at).is_ok();
+                    disk.create_dir_all_blocking(&at).map_err(unmade)?;
                     mark_storage(&db, &marked, job_id, existed);
                     Ok::<_, AddError>(())
                 })
@@ -1281,7 +1283,10 @@ impl TorrentService {
             }
             Some(parent) => {
                 let adopted = found(parent.clone()).await?;
-                tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
+                Disk::local()
+                    .create_dir_all(Location::local(&parent))
+                    .await
+                    .map_err(unmade)?;
                 let dir = self.claim_dir(settings, category, manifest, job_id).await?;
                 Ok((dir, Some(parent.to_string_lossy().into_owned()), adopted))
             }
@@ -1293,7 +1298,10 @@ impl TorrentService {
             None => {
                 let parent = category_parent()?;
                 let adopted = found(parent.clone()).await?;
-                tokio::fs::create_dir_all(&parent).await.map_err(unmade)?;
+                Disk::local()
+                    .create_dir_all(Location::local(&parent))
+                    .await
+                    .map_err(unmade)?;
                 let dir = self.claim_dir(settings, category, manifest, job_id).await?;
                 Ok((dir, Some(parent.to_string_lossy().into_owned()), adopted))
             }

@@ -16,7 +16,6 @@
 // sweep that runs only while any is open.
 
 use std::collections::HashSet;
-use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +28,9 @@ use weaver_torrent::session_stats::disk::FileEnds;
 use super::layout::PieceLayout;
 use super::model::Renamed;
 use weaver_server_disk::operations::disk::beneath::{self, Access};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use weaver_server_disk::store::{CacheHint, Cause};
+use weaver_server_disk::store::{Disk, DiskFile, Location};
 
 // What every torrent's file calls and the handle pool did since the process
 // started: one relaxed add per call, read by a scrape without a lock. The
@@ -120,7 +122,7 @@ pub(crate) const IDLE: Duration = Duration::from_secs(240);
 
 struct Handle {
     key: u64,
-    file: Arc<File>,
+    file: Arc<DiskFile>,
     used: Instant,
     // When it was last used, in uses: the least recently used is the one
     // with the lowest, whatever the clock says.
@@ -156,7 +158,7 @@ fn key() -> u64 {
 
 impl Handles {
     // The handle under `key`, marked used now.
-    fn used(&mut self, key: u64, now: Instant) -> Option<Arc<File>> {
+    fn used(&mut self, key: u64, now: Instant) -> Option<Arc<DiskFile>> {
         self.turns += 1;
         let turn = self.turns;
         let handle = self.open.iter_mut().find(|handle| handle.key == key)?;
@@ -183,8 +185,8 @@ impl HandlePool {
     fn open(
         &'static self,
         key: u64,
-        open: impl FnOnce() -> io::Result<File>,
-    ) -> io::Result<Arc<File>> {
+        open: impl FnOnce() -> io::Result<DiskFile>,
+    ) -> io::Result<Arc<DiskFile>> {
         let now = Instant::now();
         if let Some(file) = self.handles().used(key, now) {
             return Ok(file);
@@ -256,50 +258,6 @@ impl HandlePool {
             };
             tokio::time::sleep_until(next).await;
         }
-    }
-}
-
-pub(crate) fn write_all_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileExt;
-        file.write_all_at(bytes, offset)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileExt;
-        let mut written = 0usize;
-        while written < bytes.len() {
-            // A zero-byte `seek_write` is no progress, and looping on it
-            // would never end.
-            let progress = file.seek_write(&bytes[written..], offset + written as u64)?;
-            if progress == 0 {
-                return Err(io::Error::from(io::ErrorKind::WriteZero));
-            }
-            written += progress;
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn read_exact_at(file: &File, offset: u64, out: &mut [u8]) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileExt;
-        file.read_exact_at(out, offset)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileExt;
-        let mut read = 0usize;
-        while read < out.len() {
-            let progress = file.seek_read(&mut out[read..], offset + read as u64)?;
-            if progress == 0 {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-            }
-            read += progress;
-        }
-        Ok(())
     }
 }
 
@@ -516,7 +474,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open(&at.dir, name, Access::Read)
+            beneath::open_file(&at.dir, name, Access::Read)
         })?;
         counted(
             &self.ends[file].read,
@@ -527,7 +485,7 @@ impl Files {
         );
         #[cfg(any(test, feature = "test-support"))]
         READS.with(|reads| reads.set(reads.get() + 1));
-        read_exact_at(&handle, offset, out)
+        Ok(handle.read_exact_at(offset, out)?)
     }
 
     // The file's `len` bytes from `offset` are about to be read in order:
@@ -542,7 +500,7 @@ impl Files {
             return;
         }
         if let Ok(handle) = self.pool.open(at.reads[file], || {
-            beneath::open(&at.dir, name, Access::Read)
+            beneath::open_file(&at.dir, name, Access::Read)
         }) {
             advise_will_need(&handle, offset, len);
         }
@@ -555,7 +513,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open(&at.dir, name, Access::Read)
+            beneath::open_file(&at.dir, name, Access::Read)
         })?;
         let len = outs.iter().map(|out| out.len()).sum();
         counted(
@@ -567,7 +525,7 @@ impl Files {
         );
         #[cfg(any(test, feature = "test-support"))]
         READS.with(|reads| reads.set(reads.get() + 1));
-        weaver_torrent::storage::filesystem::pread_exact_vectored(&handle, offset, outs)
+        Ok(handle.read_exact_vectored_at(offset, outs)?)
     }
 
     // How many bytes the file holds on disk, by its size alone: none when
@@ -740,7 +698,12 @@ impl Placed<'_> {
 // never written, so it is not looked for.
 pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
     let mut adopted = super::model::Adopted::default();
-    if !dir.is_dir() {
+    let is_folder = |path: &Path| {
+        Disk::local()
+            .stat_blocking(&Location::local(path))
+            .is_ok_and(|found| found.is_folder())
+    };
+    if !is_folder(dir) {
         return adopted;
     }
     adopted.dirs.push(String::new());
@@ -749,7 +712,8 @@ pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
         let Ok(path) = relative(name) else {
             continue;
         };
-        if std::fs::symlink_metadata(dir.join(&path)).is_ok() {
+        let at = Location::local(dir.join(&path));
+        if Disk::local().stat_entry_blocking(&at).is_ok() {
             adopted.files.push(name.clone());
         }
         for folder in path.ancestors().skip(1) {
@@ -757,7 +721,7 @@ pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
             if folder.is_empty() || !seen.insert(folder.to_path_buf()) {
                 break;
             }
-            if dir.join(folder).is_dir() {
+            if is_folder(&dir.join(folder)) {
                 adopted.dirs.push(folder.to_string_lossy().into_owned());
             }
         }
@@ -825,45 +789,33 @@ thread_local! {
     pub static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-// The advice call with offsets of 64 bits: 32-bit Android's `off_t` is 32
-// bits, and a file past 2 GiB must still be advised.
-#[cfg(target_os = "linux")]
-use libc::{off_t as advice_off_t, posix_fadvise};
-#[cfg(target_os = "android")]
-use libc::{off64_t as advice_off_t, posix_fadvise64 as posix_fadvise};
-
 // The system is told the file's `len` bytes from `offset` are about to be
 // read, and starts reading them. Advice only: a refusal changes nothing.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn advise_will_need(file: &File, offset: u64, len: u64) {
-    use std::os::fd::AsRawFd;
-
+fn advise_will_need(file: &DiskFile, offset: u64, len: u64) {
     // The system reads ahead no more per call than the device's largest
     // request, 128 KiB on many, so the range is told in steps of that.
     const STEP: u64 = 128 << 10;
     let mut at = offset;
     let end = offset.saturating_add(len);
     while at < end {
-        let (Ok(from), Ok(step)) = (
-            advice_off_t::try_from(at),
-            advice_off_t::try_from(STEP.min(end - at)),
-        ) else {
+        let told = file.hint(CacheHint::WillNeed, at, STEP.min(end - at));
+        // An offset past what the system can hold: so is every one after.
+        if told.is_err_and(|error| error.cause() == Cause::Other(io::ErrorKind::InvalidInput)) {
             return;
-        };
-        // SAFETY: the descriptor is open for as long as `file` is
-        // borrowed, and the call only advises the system about its cache.
-        let _ = unsafe { posix_fadvise(file.as_raw_fd(), from, step, libc::POSIX_FADV_WILLNEED) };
+        }
         at += STEP;
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn advise_will_need(_file: &File, _offset: u64, _len: u64) {}
+fn advise_will_need(_file: &DiskFile, _offset: u64, _len: u64) {}
 
 #[cfg(test)]
 mod tests {
     use super::super::layout::PieceFile;
     use super::*;
+    use weaver_server_disk::store::OpenMode;
 
     fn layout(names: &[(&str, u64)]) -> PieceLayout {
         PieceLayout::new(
@@ -890,13 +842,10 @@ mod tests {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
+        let file = Disk::local()
+            .open_blocking(&Location::local(path), OpenMode::ReadWrite)
             .unwrap();
-        write_all_at(&file, offset, bytes).unwrap();
+        file.write_all_at(offset, bytes).unwrap();
     }
 
     // A file reads back what was written to it where its name places it; a

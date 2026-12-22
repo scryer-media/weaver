@@ -31,6 +31,7 @@ use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 
@@ -1283,11 +1284,12 @@ impl TorrentService {
                 let more = names.len() == want;
                 let mut found = Vec::with_capacity(names.len());
                 for (at, name) in names.into_iter().enumerate() {
-                    let Ok(meta) = std::fs::metadata(dir.join(&name)) else {
+                    let at_disk = Location::local(dir.join(&name));
+                    let Ok(stat) = Disk::local().stat_blocking(&at_disk) else {
                         continue;
                     };
-                    if meta.is_file() {
-                        found.push((count + offset + at as u64, name, meta.len()));
+                    if stat.is_plain_file() {
+                        found.push((count + offset + at as u64, name, stat.len));
                     }
                 }
                 Ok::<_, ActionError>((found, more))
@@ -1339,10 +1341,11 @@ impl TorrentService {
             let files = names
                 .into_iter()
                 .filter_map(|name| {
-                    let meta = std::fs::metadata(dir.join(&name)).ok()?;
-                    meta.is_file().then_some(UnpackedFile {
+                    let at = Location::local(dir.join(&name));
+                    let stat = Disk::local().stat_blocking(&at).ok()?;
+                    stat.is_plain_file().then_some(UnpackedFile {
                         name,
-                        length: meta.len(),
+                        length: stat.len,
                     })
                 })
                 .collect();
@@ -1376,10 +1379,11 @@ impl TorrentService {
             Ok(names
                 .into_iter()
                 .filter_map(|name| {
-                    let meta = std::fs::metadata(dir.join(&name)).ok()?;
-                    meta.is_file().then_some(UnpackedFile {
+                    let at = Location::local(dir.join(&name));
+                    let stat = Disk::local().stat_blocking(&at).ok()?;
+                    stat.is_plain_file().then_some(UnpackedFile {
                         name,
-                        length: meta.len(),
+                        length: stat.len,
                     })
                 })
                 .collect())

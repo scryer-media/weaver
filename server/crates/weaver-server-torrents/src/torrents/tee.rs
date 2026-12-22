@@ -44,7 +44,7 @@ use crate::pipeline::graph::status::{
 use tokio::sync::mpsc::UnboundedSender;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::JobScope;
-use weaver_server_disk::store::Location;
+use weaver_server_disk::store::{Cause, Disk, EntryKind, Location, Result as DiskResult, Stat};
 
 #[cfg(test)]
 mod outputs_tests;
@@ -1738,9 +1738,11 @@ pub(crate) fn remove_unwanted_outputs(
         if !policy.removes(&name) {
             continue;
         }
-        std::fs::remove_file(work.join(&relative)).map_err(|error| {
-            format!("could not remove {name}, which has an unwanted extension: {error}")
-        })?;
+        Disk::local()
+            .remove_file_blocking(&Location::local(work.join(&relative)))
+            .map_err(|error| {
+                format!("could not remove {name}, which has an unwanted extension: {error}")
+            })?;
         removed.push(name);
     }
     Ok(removed)
@@ -1760,7 +1762,7 @@ pub(crate) fn place_outputs(
         names: Vec::with_capacity(found.len()),
         gone: kept
             .iter()
-            .filter(|name| std::fs::symlink_metadata(dir.join(name)).is_err())
+            .filter(|name| entry(&dir.join(name)).is_err())
             .cloned()
             .collect(),
         there: Vec::new(),
@@ -1833,8 +1835,7 @@ pub(crate) fn move_outputs(
         if !only(&source) {
             continue;
         }
-        let file =
-            std::fs::symlink_metadata(&source).is_ok_and(|found| found.file_type().is_file());
+        let file = entry(&source).is_ok_and(|found| found.is_plain_file());
         let at = match file {
             true => names.place(&source, relative, &moved),
             false => Ok(None),
@@ -1968,7 +1969,7 @@ impl Names {
         relative: &Path,
         moved: &impl Fn(&Path, &Path) -> std::io::Result<()>,
     ) -> Result<Option<(PathBuf, String)>, MoveError> {
-        if std::fs::symlink_metadata(from).is_err() {
+        if entry(from).is_err() {
             return Ok(None);
         }
         let above = relative.parent().unwrap_or(Path::new(""));
@@ -1986,7 +1987,7 @@ impl Names {
             let to = self.dir.join(&placed);
             if !self.taken.contains(&name)
                 && self.free(&above.join(&part), &placed, n)
-                && std::fs::symlink_metadata(&to).is_err()
+                && entry(&to).is_err()
             {
                 match moved(from, &to) {
                     Ok(()) => {
@@ -2003,7 +2004,7 @@ impl Names {
                             });
                         }
                     }
-                    Err(_) if std::fs::symlink_metadata(from).is_err() => return Ok(None),
+                    Err(_) if entry(from).is_err() => return Ok(None),
                     Err(source) => {
                         return Err(MoveError {
                             path: from.to_path_buf(),
@@ -2029,8 +2030,12 @@ impl Names {
             }
             let (Some(above), Some(part)) = (known.parent(), known.file_name()) else {
                 // The torrent's own folder.
-                let made = std::fs::create_dir_all(&self.dir)
-                    .and_then(|()| std::fs::canonicalize(&self.dir));
+                let (disk, at) = (Disk::local(), Location::local(&self.dir));
+                let made = disk
+                    .create_dir_all_blocking(&at)
+                    .and_then(|()| disk.canonicalize_blocking(&at))
+                    .map_err(std::io::Error::from)
+                    .and_then(Location::into_local);
                 self.root = Some(made.map_err(|source| MoveError {
                     path: self.dir.clone(),
                     source,
@@ -2068,18 +2073,25 @@ impl Names {
                 match self.held(&path) {
                     Holder::Folder => return Ok(self.found_there(placed)),
                     Holder::Other => {}
-                    Holder::Nothing => match std::fs::create_dir(&path) {
-                        Ok(()) => {
-                            self.made.insert(placed.clone());
-                            return Ok(placed);
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                            if matches!(self.held(&path), Holder::Folder) {
-                                return Ok(self.found_there(placed));
+                    Holder::Nothing => {
+                        match Disk::local().create_dir_blocking(&Location::local(&path)) {
+                            Ok(()) => {
+                                self.made.insert(placed.clone());
+                                return Ok(placed);
+                            }
+                            Err(error) if error.cause() == Cause::Exists => {
+                                if matches!(self.held(&path), Holder::Folder) {
+                                    return Ok(self.found_there(placed));
+                                }
+                            }
+                            Err(error) => {
+                                return Err(MoveError {
+                                    path,
+                                    source: error.into(),
+                                });
                             }
                         }
-                        Err(source) => return Err(MoveError { path, source }),
-                    },
+                    }
                 }
             }
             n += 1;
@@ -2105,20 +2117,23 @@ impl Names {
     // torrent's folder. Any other link holds the name as a file does, and
     // the outputs go under the next form of it.
     fn held(&self, path: &Path) -> Holder {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
+        let Ok(found) = entry(path) else {
             return Holder::Nothing;
         };
-        if meta.is_dir() {
+        if found.is_folder() {
             return Holder::Folder;
         }
-        let inside = meta.is_symlink()
-            && std::fs::canonicalize(path).is_ok_and(|target| {
-                target.is_dir()
-                    && self
-                        .root
-                        .as_deref()
-                        .is_some_and(|root| target.starts_with(root))
-            });
+        let disk = Disk::local();
+        let inside = found.is_link()
+            && disk
+                .canonicalize_blocking(&Location::local(path))
+                .is_ok_and(|target| {
+                    disk.stat_blocking(&target)
+                        .is_ok_and(|target| target.is_folder())
+                        && self.root.as_deref().is_some_and(|root| {
+                            target.local_path().is_some_and(|at| at.starts_with(root))
+                        })
+                });
         if inside {
             Holder::Folder
         } else {
@@ -2127,17 +2142,22 @@ impl Names {
     }
 }
 
+// What is at `path` itself, a link not followed.
+fn entry(path: &Path) -> DiskResult<Stat> {
+    Disk::local().stat_entry_blocking(&Location::local(path))
+}
+
 // Every file under `root`, relative to it.
 fn walk(root: &Path, under: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root.join(under)) else {
+    let Ok(entries) = Disk::local().list_blocking(&Location::local(root.join(under))) else {
         return;
     };
     for entry in entries.flatten() {
-        let relative = under.join(entry.file_name());
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => walk(root, &relative, found),
-            Ok(kind) if kind.is_file() => found.push(relative),
-            _ => {}
+        let relative = under.join(&entry.name);
+        match entry.kind_blocking() {
+            Ok(EntryKind::Folder) => walk(root, &relative, found),
+            Ok(EntryKind::File) => found.push(relative),
+            Ok(EntryKind::Link | EntryKind::Other) | Err(_) => {}
         }
     }
 }

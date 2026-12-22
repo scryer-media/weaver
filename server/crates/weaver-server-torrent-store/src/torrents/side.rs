@@ -20,12 +20,11 @@
 // one, a piece or two for each such file's ends, so the file stays small.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::files::{read_exact_at, write_all_at};
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
 
 const MAGIC: u32 = 0x5744_5353;
 const HEAD_MAGIC: u32 = 0x5744_5348;
@@ -97,24 +96,22 @@ fn untag(tag: [u8; TAG as usize]) -> Option<u32> {
     (magic == MAGIC && piece > 0).then(|| piece - 1)
 }
 
-fn open_for_write(path: &Path) -> io::Result<File> {
-    let open = || {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-    };
-    match open() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+fn open_for_write(path: &Path) -> io::Result<DiskFile> {
+    let (disk, at) = (Disk::local(), Location::local(path));
+    match disk.open_blocking(&at, OpenMode::ReadWrite) {
+        Err(error) if error.cause() == Cause::NotFound => {
+            if let Some(parent) = at.parent() {
+                disk.create_dir_all_blocking(&parent)?;
             }
-            open()
+            Ok(disk.open_blocking(&at, OpenMode::ReadWrite)?)
         }
-        opened => opened,
+        opened => Ok(opened?),
     }
+}
+
+// The store's file, which is there: never made.
+fn open_existing(path: &Path) -> io::Result<DiskFile> {
+    Ok(Disk::local().open_blocking(&Location::local(path), OpenMode::Existing)?)
 }
 
 impl Side {
@@ -157,7 +154,7 @@ impl Side {
     // that cannot be opened or read is an error.
     pub fn open(path: PathBuf, piece_length: u64, files: usize) -> io::Result<Self> {
         let mut side = Self::empty(piece_length, files);
-        match File::open(&path) {
+        match Disk::local().open_blocking(&Location::local(&path), OpenMode::Read) {
             Ok(file) => {
                 if let Some(reason) = side.load(&file)? {
                     drop(file);
@@ -166,8 +163,8 @@ impl Side {
                     side.reset = Some(reason);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) if error.cause() == Cause::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         side.path = Some(path);
         Ok(side)
@@ -175,15 +172,15 @@ impl Side {
 
     // The head and slots of `file`, or why it is not this torrent's side
     // store; nothing is taken from it then.
-    fn load(&mut self, file: &File) -> io::Result<Option<&'static str>> {
-        let len = file.metadata()?.len();
+    fn load(&mut self, file: &DiskFile) -> io::Result<Option<&'static str>> {
+        let len = file.len()?;
         let mut found = vec![0; self.base as usize];
-        match read_exact_at(file, 0, &mut found) {
+        match file.read_exact_at(0, &mut found) {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            Err(error) if error.cause() == Cause::Other(io::ErrorKind::UnexpectedEof) => {
                 return Ok(Some("its head is short"));
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
         let magic = u32::from_le_bytes(found[..4].try_into().unwrap_or_default());
         let count = u32::from_le_bytes(found[4..8].try_into().unwrap_or_default());
@@ -201,10 +198,10 @@ impl Side {
         for slot in 0..slots {
             let mut found = [0; TAG as usize];
             let at = self.base + u64::from(slot) * self.slot_len;
-            let piece = match read_exact_at(file, at, &mut found) {
+            let piece = match file.read_exact_at(at, &mut found) {
                 Ok(()) => untag(found),
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => None,
-                Err(error) => return Err(error),
+                Err(error) if error.cause() == Cause::Other(io::ErrorKind::UnexpectedEof) => None,
+                Err(error) => return Err(error.into()),
             };
             match piece {
                 Some(piece) if !self.slots.contains_key(&piece) => {
@@ -262,8 +259,8 @@ impl Side {
             return Ok(());
         }
         if self.made {
-            let file = OpenOptions::new().write(true).open(self.file_path()?)?;
-            write_all_at(&file, 0, &head(aside))?;
+            let file = open_existing(self.file_path()?)?;
+            file.write_all_at(0, &head(aside))?;
         }
         self.recorded = aside.to_vec();
         self.covered = None;
@@ -277,8 +274,8 @@ impl Side {
     pub fn keep(&mut self, piece: u32, held: &[u8], aside: &Arc<Vec<bool>>) -> io::Result<()> {
         let (file, slot) = self.open_slot(piece, aside)?;
         let at = self.at(slot);
-        write_all_at(&file, at + TAG, held)?;
-        write_all_at(&file, at, &tag(Some(piece)))?;
+        file.write_all_at(at + TAG, held)?;
+        file.write_all_at(at, &tag(Some(piece)))?;
         let arriving = self.pending.remove(&piece).is_some();
         if self.slots.insert(piece, slot).is_none() && !arriving {
             self.taken(slot);
@@ -301,13 +298,13 @@ impl Side {
         let start = self.at(slot);
         if let std::collections::hash_map::Entry::Vacant(pending) = self.pending.entry(piece) {
             // A free slot may still carry the tag of a piece it held.
-            write_all_at(&file, start, &tag(None))?;
+            file.write_all_at(start, &tag(None))?;
             pending.insert(slot);
             if !self.slots.contains_key(&piece) {
                 self.taken(slot);
             }
         }
-        write_all_at(&file, start + TAG + at, bytes)
+        Ok(file.write_all_at(start + TAG + at, bytes)?)
     }
 
     // The piece still arriving verified: its slot is tagged, and it is
@@ -316,8 +313,8 @@ impl Side {
         let Some(slot) = self.pending.get(&piece).copied() else {
             return Ok(());
         };
-        let file = OpenOptions::new().write(true).open(self.file_path()?)?;
-        write_all_at(&file, self.at(slot), &tag(Some(piece)))?;
+        let file = open_existing(self.file_path()?)?;
+        file.write_all_at(self.at(slot), &tag(Some(piece)))?;
         self.pending.remove(&piece);
         self.slots.insert(piece, slot);
         Ok(())
@@ -340,7 +337,7 @@ impl Side {
     // The store's file open for writing, its head naming every file
     // `aside` sets aside, and the slot the piece goes in: the one it is
     // in, or the next free one. The files are scanned once per selection.
-    fn open_slot(&mut self, piece: u32, aside: &Arc<Vec<bool>>) -> io::Result<(File, u32)> {
+    fn open_slot(&mut self, piece: u32, aside: &Arc<Vec<bool>>) -> io::Result<(DiskFile, u32)> {
         let file = open_for_write(self.file_path()?)?;
         let covered = self.made
             && self
@@ -367,7 +364,7 @@ impl Side {
                     .zip(aside.iter())
                     .map(|(was, is)| *was || *is)
                     .collect();
-                write_all_at(&file, 0, &head(&named))?;
+                file.write_all_at(0, &head(&named))?;
                 self.recorded = named;
                 self.made = true;
             }
@@ -395,12 +392,9 @@ impl Side {
                     "the piece is not in the side store",
                 )
             })?;
-        let file = File::open(self.file_path()?)?;
-        read_exact_at(
-            &file,
-            self.base + u64::from(*slot) * self.slot_len + TAG + at,
-            out,
-        )
+        let file =
+            Disk::local().open_blocking(&Location::local(self.file_path()?), OpenMode::Read)?;
+        Ok(file.read_exact_at(self.base + u64::from(*slot) * self.slot_len + TAG + at, out)?)
     }
 
     // The piece kept here no longer: its slot's tag is cleared, and the slot
@@ -414,12 +408,8 @@ impl Side {
         let Some(slot) = self.slots.get(&piece).copied() else {
             return Ok(());
         };
-        let file = OpenOptions::new().write(true).open(self.file_path()?)?;
-        write_all_at(
-            &file,
-            self.base + u64::from(slot) * self.slot_len,
-            &tag(None),
-        )?;
+        let file = open_existing(self.file_path()?)?;
+        file.write_all_at(self.base + u64::from(slot) * self.slot_len, &tag(None))?;
         self.slots.remove(&piece);
         self.free.push(slot);
         Ok(())
@@ -427,8 +417,8 @@ impl Side {
 
     // The side store gone with its torrent; none there is nothing to do.
     pub fn remove(path: &Path) -> io::Result<()> {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        match Disk::local().remove_file_blocking(&Location::local(path)) {
+            Err(error) if error.cause() != Cause::NotFound => Err(error.into()),
             _ => Ok(()),
         }
     }
