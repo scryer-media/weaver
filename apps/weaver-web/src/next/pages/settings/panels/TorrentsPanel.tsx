@@ -18,6 +18,7 @@ import {
   UPDATE_TORRENT_SETTINGS_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { crossSeedMatchOptions, type CrossSeedMatch } from "@/lib/cross-seeds";
 import {
   UNPACK_CHOICES,
   contentLayoutOptions,
@@ -2062,6 +2063,8 @@ interface TorrentConnection {
   dontCountSlowTorrents: boolean;
   slowDownloadRateKib: number;
   slowInactiveSecs: number;
+  /** How closely a cross-seed's files must be named as those here. */
+  crossSeedMatch: CrossSeedMatch;
 }
 
 /** The torrent settings as read: the form's, and what the daemon reports. */
@@ -2125,6 +2128,7 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   dontCountSlowTorrents: false,
   slowDownloadRateKib: 2,
   slowInactiveSecs: 60,
+  crossSeedMatch: "FLEXIBLE",
 };
 
 /** The SSL port an operator's own starts from. */
@@ -2845,6 +2849,20 @@ export function TorrentsPanel() {
                     ),
                     onChange: (choice) =>
                       patchTorrent({ contentLayout: layoutOf(choice) }),
+                  },
+                },
+                {
+                  id: "crossSeedMatch",
+                  label: t("next.crossSeed.matchMode"),
+                  keywords: "cross seed match strict flexible",
+                  control: {
+                    kind: "select",
+                    value: values.torrent.crossSeedMatch,
+                    options: crossSeedMatchOptions(t),
+                    onChange: (choice) =>
+                      patchTorrent({
+                        crossSeedMatch: choice as CrossSeedMatch,
+                      }),
                   },
                 },
                 {

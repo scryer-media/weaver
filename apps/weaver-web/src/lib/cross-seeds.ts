@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import type { Translate } from "@/lib/context/translate-context";
+import { statusI18nKey } from "./status-tokens.ts";
+import { torrentStateLabelKey, type TorrentState } from "./torrents.ts";
+
+/** How closely a torrent's files must be named as those it is cross-seeded from. */
+export type CrossSeedMatch = "STRICT" | "FLEXIBLE";
+
+const CROSS_SEED_MATCHES: { value: CrossSeedMatch; label: string }[] = [
+  { value: "STRICT", label: "next.crossSeed.match.STRICT" },
+  { value: "FLEXIBLE", label: "next.crossSeed.match.FLEXIBLE" },
+];
+
+export const crossSeedMatchOptions = (t: Translate) =>
+  CROSS_SEED_MATCHES.map((match) => ({ ...match, label: t(match.label) }));
+
+/** What asked for a cross-seed. */
+export type CrossSeedOrigin = "OPERATOR" | "FEED";
+
+const ORIGIN_LABELS: Record<CrossSeedOrigin, string> = {
+  OPERATOR: "next.backup.triggerManual",
+  FEED: "next.rss.feed",
+};
+
+export const crossSeedOriginKey = (origin: CrossSeedOrigin): string =>
+  ORIGIN_LABELS[origin];
+
+/** How a cross-seed's files were made from its source's. */
+export type CrossSeedLink = "CLONED" | "HARD_LINKED" | "COPIED";
+
+const LINK_LABELS: Record<CrossSeedLink, string> = {
+  CLONED: "next.crossSeed.link.CLONED",
+  HARD_LINKED: "next.crossSeed.link.HARD_LINKED",
+  COPIED: "next.crossSeed.link.COPIED",
+};
+
+export const crossSeedLinkKey = (link: CrossSeedLink): string =>
+  LINK_LABELS[link];
+
+/** One torrent made from another, as its source lists it. */
+export interface CrossSeedRow {
+  id: number;
+  name: string;
+  state: TorrentState;
+  trackers: { url: string }[];
+}
+
+/** The label key of a state in a source's list, as the queue names it. */
+export const crossSeedStateKey = (state: TorrentState): string =>
+  torrentStateLabelKey(state) ??
+  (state === "STOPPED" ? "next.quota.stopped" : statusI18nKey(state));
+
+export interface CrossSeedPage {
+  items: CrossSeedRow[];
+  nextCursor: string | null;
+  totalCount: number;
+}
+
+/** What came of an item a cross-seed was asked for. */
+export type SnatchDecision =
+  | "ADDED"
+  | "ALREADY_HELD"
+  | "NO_SIZE_ALIKE"
+  | "NOTHING_ALIKE"
+  | "NO_MATCH"
+  | "NOT_PROVEN"
+  | "NOT_PLACED"
+  | "NOT_ADMITTED"
+  | "FETCH_FAILED"
+  | "NOT_A_TORRENT"
+  | "TOO_LARGE"
+  | "NO_SIZE"
+  | "UNKNOWN";
+
+const DECISION_LABELS: Record<SnatchDecision, string> = {
+  ADDED: "next.crossSeed.decision.ADDED",
+  ALREADY_HELD: "next.crossSeed.decision.ALREADY_HELD",
+  NO_SIZE_ALIKE: "next.crossSeed.decision.NO_SIZE_ALIKE",
+  NOTHING_ALIKE: "next.crossSeed.decision.NOTHING_ALIKE",
+  NO_MATCH: "next.crossSeed.decision.NO_MATCH",
+  NOT_PROVEN: "next.crossSeed.decision.NOT_PROVEN",
+  NOT_PLACED: "next.crossSeed.decision.NOT_PLACED",
+  NOT_ADMITTED: "next.crossSeed.decision.NOT_ADMITTED",
+  FETCH_FAILED: "next.crossSeed.decision.FETCH_FAILED",
+  NOT_A_TORRENT: "next.crossSeed.decision.NOT_A_TORRENT",
+  TOO_LARGE: "next.crossSeed.decision.TOO_LARGE",
+  NO_SIZE: "next.crossSeed.decision.NO_SIZE",
+  UNKNOWN: "next.networking.state.unknown",
+};
+
+export const snatchDecisionKey = (decision: SnatchDecision): string =>
+  DECISION_LABELS[decision];
+
+/** How far the fetch of an item's .torrent is. */
+export type SnatchState =
+  "FETCHING" | "FETCHED" | "FAILED" | "GAVE_UP" | "SKIPPED" | "UNKNOWN";
+
+const STATE_LABELS: Record<SnatchState, string> = {
+  FETCHING: "next.crossSeed.state.FETCHING",
+  FETCHED: "next.crossSeed.state.FETCHED",
+  FAILED: "status.failed",
+  GAVE_UP: "next.download.gaveUp",
+  SKIPPED: "next.scriptRuns.status.skipped",
+  UNKNOWN: "next.networking.state.unknown",
+};
+
+export const snatchStateKey = (state: SnatchState): string =>
+  STATE_LABELS[state];
+
+/** An item a cross-seed was asked for, as the activity page lists it. */
+export interface CrossSeedSnatch {
+  state: SnatchState;
+  /** Null until it is known. */
+  decision: SnatchDecision | null;
+  at: string;
+  origin: CrossSeedOrigin | null;
+  attempts: number;
+}
+
+export interface CrossSeedSnatchPage {
+  items: CrossSeedSnatch[];
+  nextCursor: string | null;
+}
+
+export type CrossSeedRefusalCode =
+  | "ALREADY_HELD"
+  | "TORRENTS_OFF"
+  | "INVALID"
+  | "NOT_ADMITTED"
+  | "NOTHING_ALIKE"
+  | "NO_MATCH"
+  | "NOT_PROVEN"
+  | "NOT_PLACED";
+
+const CODE_LABELS: Record<CrossSeedRefusalCode, string> = {
+  ALREADY_HELD: "next.crossSeed.decision.ALREADY_HELD",
+  TORRENTS_OFF: "next.crossSeed.torrentsOff",
+  INVALID: "next.crossSeed.decision.NOT_A_TORRENT",
+  NOT_ADMITTED: "next.crossSeed.decision.NOT_ADMITTED",
+  NOTHING_ALIKE: "next.crossSeed.decision.NOTHING_ALIKE",
+  NO_MATCH: "next.crossSeed.decision.NO_MATCH",
+  NOT_PROVEN: "next.crossSeed.decision.NOT_PROVEN",
+  NOT_PLACED: "next.crossSeed.decision.NOT_PLACED",
+};
+
+/** Why, for each code; the first four say no more than their code does. */
+const REASON_LABELS = {
+  ALREADY_HELD: null,
+  TORRENTS_OFF: null,
+  NOT_A_TORRENT: null,
+  NO_FILE_ALIKE: null,
+  EXECUTABLE_FILE: "next.crossSeed.reason.EXECUTABLE_FILE",
+  UNNAMED: "next.crossSeed.reason.UNNAMED",
+  BEING_REMOVED: "next.crossSeed.reason.BEING_REMOVED",
+  HELD_BY_OTHER_HASH: "next.crossSeed.reason.HELD_BY_OTHER_HASH",
+  NO_NETWORK: "next.crossSeed.reason.NO_NETWORK",
+  FOLDER_NOT_ALLOWED: "next.crossSeed.reason.FOLDER_NOT_ALLOWED",
+  FILE_UNMATCHED: "next.crossSeed.reason.FILE_UNMATCHED",
+  SAME_TORRENT: "next.crossSeed.reason.SAME_TORRENT",
+  NO_FILES: "next.crossSeed.reason.NO_FILES",
+  SOURCE_UNCHECKED: "next.crossSeed.reason.SOURCE_UNCHECKED",
+  SOURCE_INCOMPLETE: "next.crossSeed.reason.SOURCE_INCOMPLETE",
+  PIECE_MISMATCH: "next.crossSeed.reason.PIECE_MISMATCH",
+  FILE_HASH_MISMATCH: "next.crossSeed.reason.FILE_HASH_MISMATCH",
+  CANNOT_PROVE: "next.crossSeed.reason.CANNOT_PROVE",
+  SOURCE_FILE_MISSING: "next.crossSeed.reason.SOURCE_FILE_MISSING",
+  SOURCE_FILE_TRUNCATED: "next.crossSeed.reason.SOURCE_FILE_TRUNCATED",
+  SOURCE_FILE_OUTSIDE: "next.crossSeed.reason.SOURCE_FILE_OUTSIDE",
+  SOURCE_FILES_CLOSED: "next.crossSeed.reason.SOURCE_FILES_CLOSED",
+  READ_STOPPED: "next.crossSeed.reason.READ_STOPPED",
+  READ_FAILED: "next.crossSeed.reason.READ_FAILED",
+  DESTINATION_EXISTS: "next.crossSeed.reason.DESTINATION_EXISTS",
+  FOLDER_NOT_MADE: "next.crossSeed.reason.FOLDER_NOT_MADE",
+  LINKS_NOT_SUPPORTED: "next.crossSeed.reason.LINKS_NOT_SUPPORTED",
+  SOURCE_FILE_CHANGED: "next.crossSeed.reason.SOURCE_FILE_CHANGED",
+  PATH_NOT_USABLE: "next.crossSeed.reason.PATH_NOT_USABLE",
+  FILE_NOT_LINKED: "next.crossSeed.reason.FILE_NOT_LINKED",
+} as const satisfies Record<string, string | null>;
+
+export type CrossSeedRefusalReason = keyof typeof REASON_LABELS;
+
+export interface CrossSeedRefusal {
+  code: CrossSeedRefusalCode;
+  reason: CrossSeedRefusalReason;
+  /** The torrent it names, if any. */
+  torrentId: number | null;
+}
+
+/** A refusal in words: its code, its reason and the torrent it names. */
+export function crossSeedRefusalText(
+  t: Translate,
+  refusal: CrossSeedRefusal,
+): string {
+  const reason = REASON_LABELS[refusal.reason];
+  return [
+    t(CODE_LABELS[refusal.code]),
+    reason === null ? null : t(reason),
+    refusal.torrentId === null ? null : `#${refusal.torrentId}`,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
+}
+
+/** What `submitCrossSeed` answers: one of the three is set. */
+export interface CrossSeedAnswer {
+  added: { sourceId: number } | null;
+  trackersAdded: { id: number; count: number } | null;
+  refusal: CrossSeedRefusal | null;
+}

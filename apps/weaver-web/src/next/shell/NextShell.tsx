@@ -31,6 +31,7 @@ import { useApplicationUpgradeStatus } from "@/next/features/updates/use-applica
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import {
   useTorrentsEnabled,
+  useTorrentsShown,
   useTorrentsState,
 } from "../data/use-torrents-shown";
 import { torrentsAvailable } from "../data/torrents-shown";
@@ -539,6 +540,7 @@ const RailHead = memo(function RailHead({
   onSettings?: () => void;
 }) {
   const t = useTranslate();
+  const torrents = useTorrentsShown();
 
   // The prototypes each wire up only their own screens, so their rails show
   // different subsets. In the product the list is always whole — otherwise
@@ -560,6 +562,15 @@ const RailHead = memo(function RailHead({
     },
     { to: "/monitoring", label: t("next.nav.monitoring"), icon: "monitoring" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
+    ...(torrents
+      ? [
+          {
+            to: "/cross-seeds",
+            label: t("next.nav.crossSeeds"),
+            icon: "compare" as const,
+          },
+        ]
+      : []),
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
     {
       to: "/tools/analyzer",
