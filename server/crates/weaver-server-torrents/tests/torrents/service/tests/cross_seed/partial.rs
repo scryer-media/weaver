@@ -18,7 +18,7 @@ use crate::torrents::store::TorrentStore;
 const SMALL: usize = 1_000;
 
 // The file not held, of two pieces.
-fn lacking() -> Vec<u8> {
+pub(super) fn lacking() -> Vec<u8> {
     bytes(2_000, 13)
 }
 
@@ -53,7 +53,7 @@ impl Held {
         ["a.bin", "sub/b.bin"].map(|file| stamped(&self.dir.join(file)))
     }
 
-    async fn partly(
+    pub(super) async fn partly(
         &self,
         metainfo: Vec<u8>,
         links: impl Links + 'static,
@@ -72,7 +72,7 @@ impl Held {
 
     // The torrent's check ended, and what it does next was decided. A wait
     // that ends paused shows nothing new, and is told of apart.
-    async fn decided(&self, job_id: JobId) {
+    pub(super) async fn decided(&self, job_id: JobId) {
         let inner = &self.rig.service.inner;
         loop {
             let mut left_running = std::pin::pin!(inner.left_running.notified());

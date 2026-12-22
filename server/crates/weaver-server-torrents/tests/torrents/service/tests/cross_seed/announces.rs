@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// What the trackers of a cross-seed that holds every byte hear of it, read
+// from their side: when it pauses, moves to another route, loses its route,
+// restarts and leaves, and when the torrent it is of leaves. One that lacks
+// files and waits says nothing until it is resumed.
+
+use weaver_server_torrents::torrents::service::cross_seed::CrossSeedStart;
+
+use super::partial::{lacking, with_one_more};
+use super::*;
+
+const WHOLE: u64 = 100_000;
+
+// What an announce says: its event, then uploaded, downloaded and left.
+type Said = (String, u64, u64, u64);
+
+fn told(request: &str) -> Said {
+    let count = |name| said(request, name).unwrap().parse().unwrap();
+    (
+        event(request),
+        count("uploaded"),
+        count("downloaded"),
+        count("left"),
+    )
+}
+
+fn event(request: &str) -> String {
+    said(request, "event").unwrap_or_default().to_owned()
+}
+
+fn as_seed(event: &str, uploaded: u64) -> Said {
+    (event.to_owned(), uploaded, 0, 0)
+}
+
+// Who an announce is from: its peer id, key and torrent.
+fn from(request: &str) -> [String; 3] {
+    ["peer_id", "key", "info_hash"].map(|name| said(request, name).unwrap().to_owned())
+}
+
+fn events(heard: &watch::Receiver<Vec<String>>) -> Vec<String> {
+    heard
+        .borrow()
+        .iter()
+        .map(|request| event(request))
+        .collect()
+}
+
+// A tracker that answers every announce with `body` once it is kept.
+async fn tracker_answering(body: Vec<u8>) -> (String, watch::Receiver<Vec<String>>) {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/announce", listener.local_addr().unwrap());
+    let (tell, heard) = watch::channel(Vec::new());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, request) = heard_request(&listener).await;
+            tell.send_modify(|heard| heard.push(request));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream
+                .write_all(&[head.as_bytes(), &body].concat())
+                .await
+                .unwrap();
+        }
+    });
+    (url, heard)
+}
+
+// A cross-seed that has sent its tracker's one peer every byte.
+struct Announced {
+    held: Held,
+    job_id: JobId,
+    // What its tracker hears, the `started` it began with first.
+    heard: watch::Receiver<Vec<String>>,
+    started: String,
+    // Payload bytes sent since that `started`.
+    sent: u64,
+    peer: Arc<Session>,
+    _peer_dir: tempfile::TempDir,
+}
+
+impl Announced {
+    async fn new(private: bool) -> Self {
+        Self::beside(private, None).await
+    }
+
+    // The same, `other` a tracker of an earlier tier than its own.
+    async fn beside(
+        private: bool,
+        other: Option<(&str, &mut watch::Receiver<Vec<String>>)>,
+    ) -> Self {
+        let held = Held::new().await;
+        let service = &held.rig.service;
+        let [a, b] = content();
+        let peer_dir = tempfile::tempdir().unwrap();
+        // The tracker's address is no part of what a peer is asked for.
+        let same = renamed(&a, &b, private, None);
+        let (peer, fetched) = sharing(peer_dir.path(), &same, &[]).await;
+        let std::net::SocketAddr::V4(at) = peer.listen_addr().unwrap() else {
+            panic!("the peer listens on IPv4 loopback");
+        };
+        let mut body = b"d8:intervali1800e5:peers6:".to_vec();
+        body.extend_from_slice(&at.ip().octets());
+        body.extend_from_slice(&at.port().to_be_bytes());
+        body.push(b'e');
+        let (url, mut heard) = tracker_answering(body).await;
+
+        let candidate = renamed(&a, &b, private, Some(&url));
+        let added = service
+            .cross_seed(candidate, Mode::default())
+            .await
+            .unwrap();
+        let job_id = added.job_id;
+        if let Some((other, others)) = other {
+            let tier = vec![vec![other.to_owned()]];
+            service.add_trackers(job_id, tier).await.unwrap();
+            heard_past(others, 0).await;
+        }
+        tracked(service, job_id, &url).await;
+        let started = heard_past(&mut heard, 0).await;
+        fetched.wait_until_completed().await.unwrap();
+        announces_answered(service, job_id).await;
+        // The peer may have the last block before its sender counts it.
+        let handle = handle_of(service, job_id).await;
+        while handle.totals().uploaded_bytes < WHOLE {
+            tokio::task::yield_now().await;
+        }
+        let sent = handle.totals().uploaded_bytes;
+        assert_eq!(events(&heard), ["started"]);
+        assert_eq!(told(&started), as_seed("started", 0), "{started}");
+        Self {
+            job_id,
+            heard,
+            started,
+            sent,
+            peer,
+            _peer_dir: peer_dir,
+            held,
+        }
+    }
+
+    fn service(&self) -> &TorrentService {
+        &self.held.rig.service
+    }
+
+    // The announce its tracker hears after the first `count`.
+    async fn after(&mut self, count: usize) -> String {
+        heard_past(&mut self.heard, count).await
+    }
+
+    // The service stopped, which waits for every `stopped` owed: the events
+    // the cross-seed's tracker heard in all, and the last announce of them.
+    async fn stop(self) -> (Vec<String>, String) {
+        self.held.rig.service.stop().await;
+        self.peer.stop().await;
+        self.held.assert_held_whole();
+        let last = self.heard.borrow().last().unwrap().clone();
+        (events(&self.heard), last)
+    }
+}
+
+// A pause is told to the tracker that accepted `started`, with what this run
+// sent, and not to the one that refused it. The next run is a start of its
+// own: `started` with nothing sent, and no `completed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_paused_and_resumed() {
+    let refusal = b"d14:failure reason2:noe".to_vec();
+    let (refusing, mut refused) = tracker_answering(refusal).await;
+    let mut seed = Announced::beside(false, Some((&refusing, &mut refused))).await;
+    seed.service().pause(seed.job_id).await.unwrap();
+    let stopped = seed.after(1).await;
+    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+    assert_eq!(from(&stopped), from(&seed.started));
+
+    seed.service().resume(seed.job_id).await.unwrap();
+    let again = seed.after(2).await;
+    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(from(&again), from(&seed.started));
+    announces_answered(seed.service(), seed.job_id).await;
+    let (events_heard, last) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "stopped", "started", "stopped"]);
+    assert_eq!(told(&last), as_seed("stopped", 0), "{last}");
+    assert!(
+        events(&refused).iter().all(|event| event == "started"),
+        "{refused:?}"
+    );
+}
+
+// A move to another route is no start: no `stopped`, no second `started`,
+// and the counters go on under the same peer id and key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_moved_to_another_route() {
+    let mut seed = Announced::new(false).await;
+    let before = session_of(seed.service(), seed.job_id).await;
+    let routes = &seed.held.rig.routes;
+    routes.route(TorrentScope::Category(1), 2);
+    seed.service().follow_routes().await;
+    let now = session_of(seed.service(), seed.job_id).await;
+    assert!(!Arc::ptr_eq(&now, &before));
+
+    let next = seed.after(1).await;
+    assert_eq!(told(&next), as_seed("", seed.sent), "{next}");
+    assert_eq!(from(&next), from(&seed.started));
+    announces_answered(seed.service(), seed.job_id).await;
+    let (started, sent) = (seed.started.clone(), seed.sent);
+    let (events_heard, last) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "", "stopped"]);
+    assert_eq!(told(&last), as_seed("stopped", sent), "{last}");
+    assert_eq!(from(&last), from(&started));
+}
+
+// A route that goes down carries no `stopped`. Once it is up again the
+// cross-seed starts anew over it, by the same peer id and key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_whose_route_went_down() {
+    let mut seed = Announced::new(false).await;
+    let before = session_of(seed.service(), seed.job_id).await;
+    seed.held.rig.routes.set_down(Some("tunnel gone"));
+    seed.service().follow_routes().await;
+    // The session has ended once it cancels, past any `stopped` of its own.
+    before.cancellation_token().cancelled().await;
+    assert_eq!(events(&seed.heard), ["started"]);
+
+    seed.held.rig.routes.set_down(None);
+    seed.service().follow_routes().await;
+    let again = seed.after(1).await;
+    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(from(&again), from(&seed.started));
+    announces_answered(seed.service(), seed.job_id).await;
+    let (events_heard, _) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "started", "stopped"]);
+}
+
+// A cross-seed removed tells its own tracker as a pause does. The tracker of
+// the torrent it is of hears nothing of it, and goes on hearing that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_removed() {
+    let mut seed = Announced::new(false).await;
+    let source = seed.held.source;
+    let (source_url, mut source_heard) = hearing_tracker().await;
+    tracked(seed.service(), source, &source_url).await;
+    let of_source = heard_past(&mut source_heard, 0).await;
+    announces_answered(seed.service(), source).await;
+    let count = source_heard.borrow().len();
+
+    seed.service().remove(seed.job_id, true).await.unwrap();
+    let stopped = seed.after(1).await;
+    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+    assert_eq!(from(&stopped), from(&seed.started));
+
+    // The next its source's tracker hears is what is asked for here.
+    seed.service().reannounce(source).await.unwrap();
+    let next = heard_past(&mut source_heard, count).await;
+    assert_eq!(from(&next), from(&of_source));
+    announces_answered(seed.service(), source).await;
+    let (events_heard, _) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "stopped"]);
+    assert_eq!(events(&source_heard), ["started", "", "stopped"]);
+    for request in source_heard.borrow().iter() {
+        assert_eq!(from(request), from(&of_source), "{request}");
+    }
+}
+
+// The torrent a cross-seed is of leaves: its own tracker alone hears so, and
+// the cross-seed announces on, its counters, peer id and key as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_whose_source_is_removed() {
+    let mut seed = Announced::new(false).await;
+    let source = seed.held.source;
+    let (source_url, mut source_heard) = hearing_tracker().await;
+    tracked(seed.service(), source, &source_url).await;
+    heard_past(&mut source_heard, 0).await;
+    announces_answered(seed.service(), source).await;
+    let count = source_heard.borrow().len();
+
+    seed.service().remove(source, false).await.unwrap();
+    let left = heard_past(&mut source_heard, count).await;
+    assert_eq!(event(&left), "stopped");
+    seed.service().reannounce(seed.job_id).await.unwrap();
+    let next = seed.after(1).await;
+    assert_eq!(told(&next), as_seed("", seed.sent), "{next}");
+    assert_eq!(from(&next), from(&seed.started));
+    announces_answered(seed.service(), seed.job_id).await;
+    let (started, sent) = (seed.started.clone(), seed.sent);
+    let (events_heard, last) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "", "stopped"]);
+    assert_eq!(told(&last), as_seed("stopped", sent), "{last}");
+    assert_eq!(from(&last), from(&started));
+    assert_eq!(events(&source_heard), ["started", "stopped"]);
+}
+
+// A private cross-seed starts as a seed, never completes, and stops with the
+// service. It is on no DHT, local discovery or peer exchange.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_private_cross_seed() {
+    let seed = Announced::new(true).await;
+    let handle = handle_of(seed.service(), seed.job_id).await;
+    assert!(handle.is_private());
+    assert!(!handle.speaks_pex());
+    assert_eq!(
+        handle.discovery(),
+        weaver_torrent::Discovery {
+            dht: false,
+            lsd: false,
+            i2p_dht: false,
+        }
+    );
+    drop(handle);
+    let (started, sent) = (seed.started.clone(), seed.sent);
+    let (events_heard, last) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "stopped"]);
+    assert_eq!(told(&last), as_seed("stopped", sent), "{last}");
+    assert_eq!(from(&last), from(&started));
+}
+
+// A cross-seed the next run of the service restores starts from nothing
+// sent, as another peer, and says no `completed`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_after_a_restart() {
+    let mut seed = Announced::new(false).await;
+    seed.service().stop().await;
+    let stopped = seed.after(1).await;
+    assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
+
+    let rig = &seed.held.rig;
+    let restarted = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    reopen(&restarted).await;
+    let again = seed.after(2).await;
+    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    let [peer_id, key, hash] = from(&again);
+    let [old_peer_id, old_key, old_hash] = from(&seed.started);
+    assert_eq!(hash, old_hash);
+    assert_ne!((peer_id, key), (old_peer_id, old_key));
+    announces_answered(&restarted, seed.job_id).await;
+    restarted.stop().await;
+    assert_eq!(
+        events(&seed.heard),
+        ["started", "stopped", "started", "stopped"]
+    );
+    seed.peer.stop().await;
+}
+
+// A private cross-seed that lacks more than one fetches unasked says nothing
+// to its tracker while it is checked and while it waits. Its first resume is
+// its start, with what it lacks left, and it never completes meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_private_partial_cross_seed_that_waits() {
+    let held = Held::new().await;
+    held.starts_with(1_999);
+    let service = &held.rig.service;
+    let (url, mut heard) = hearing_tracker().await;
+    let candidate = with_one_more("Waits", &lacking(), true, Some(&url));
+    let added = held.partly(candidate, HARD_LINKS).await.unwrap();
+    let job_id = added.job_id;
+    assert_eq!(added.start, CrossSeedStart::Waits { left: 2_000 });
+    tracked(service, job_id, &url).await;
+    held.decided(job_id).await;
+    view_once(service, job_id, |view| view.state == TorrentState::Paused).await;
+    assert!(heard.borrow().is_empty(), "{heard:?}");
+
+    // What it says first is what is heard first, whatever it was kept from
+    // saying before.
+    service.resume(job_id).await.unwrap();
+    let started = heard_past(&mut heard, 0).await;
+    let lacks = |event: &str| -> Said { (event.to_owned(), 0, 0, 2_000) };
+    assert_eq!(told(&started), lacks("started"), "{started}");
+    announces_answered(service, job_id).await;
+    service.pause(job_id).await.unwrap();
+    let stopped = heard_past(&mut heard, 1).await;
+    assert_eq!(told(&stopped), lacks("stopped"), "{stopped}");
+    assert_eq!(from(&stopped), from(&started));
+    service.stop().await;
+    assert_eq!(events(&heard), ["started", "stopped"]);
+    held.assert_held_whole();
+}
