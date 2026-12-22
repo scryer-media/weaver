@@ -786,9 +786,19 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
         Err(error) => return (BTreeSet::new(), Err(error)),
     };
 
+    // What stays in a job's folder is kept once nothing here knows the job,
+    // so its folder says that before its row goes.
+    let kept: Vec<(JobId, PathBuf)> = delete_ids
+        .iter()
+        .filter(|id| !live.contains(id))
+        .filter_map(|id| Some((*id, PathBuf::from(rows.get(id)?.as_ref()?))))
+        .collect();
     let delete_db = db.clone();
     let delete_set = delete_ids.clone();
     match tokio::task::spawn_blocking(move || {
+        for (job_id, dir) in &kept {
+            crate::torrents::service::finish_dir(dir, *job_id);
+        }
         delete_db.delete_job_histories(&delete_set, duplicate_identity)
     })
     .await

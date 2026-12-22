@@ -698,6 +698,8 @@ fn a_torrent_and_its_item_are_stored_as_one() {
             },
         )
         .unwrap()
+        .confirmed()
+        .unwrap()
     };
     assert_eq!(add(5, first), TorrentInsert::Inserted);
     let row = db.snatch(first).unwrap().unwrap();

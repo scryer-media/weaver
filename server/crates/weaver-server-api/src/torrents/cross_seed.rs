@@ -854,7 +854,9 @@ impl From<PlaceRefusal> for Why {
         use CrossSeedRefusalReasonGql as Reason;
         match refusal {
             PlaceRefusal::DestinationExists => Self::of(Reason::DestinationExists),
-            PlaceRefusal::OwnerUnread => Self::of(Reason::DestinationUnread),
+            PlaceRefusal::BeingPlaced | PlaceRefusal::OwnerUnread => {
+                Self::of(Reason::DestinationUnread)
+            }
             PlaceRefusal::Folder(_) => Self::of(Reason::FolderNotMade),
             PlaceRefusal::NoLink => Self::of(Reason::LinksNotSupported),
             PlaceRefusal::SourceClosed => Self::of(Reason::SourceFilesClosed),

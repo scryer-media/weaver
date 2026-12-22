@@ -50,6 +50,27 @@ pub struct Deletion {
     pub spared: Vec<PathBuf>,
 }
 
+impl Deletion {
+    // The torrent is going, and what is left in its folders is kept: none
+    // reads as left by a placement that never ended.
+    pub fn finish_dirs(&self) {
+        let Some(owner) = self.owner else {
+            return;
+        };
+        for dir in self.claimed.iter().chain(self.own.then_some(&self.dir)) {
+            finish_dir(dir, owner);
+        }
+    }
+}
+
+// The mark of an unfinished folder taken off `dir`, one of `job_id`'s
+// (`finish_output_dir`).
+pub(crate) fn finish_dir(dir: &Path, job_id: JobId) {
+    if let Err(error) = weaver_server_jobs::jobs::working_dir::finish_output_dir(dir, job_id) {
+        tracing::warn!(job_id = job_id.0, dir = %dir.display(), %error, "a kept folder still has the mark of an unfinished one");
+    }
+}
+
 // What a deletion of the files takes: each listed file not among those
 // adopted, and each of `outputs`, in the directory the files are in. With a
 // folder `claimed` beside it, that directory is a shared one, and stays.
@@ -162,6 +183,7 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
             super::shared::spare_shared(db, row.job_id, &mut deletion);
             delete_written(&deletion);
         }
+        deletion.finish_dirs();
         finished.push((row.job_id, row.history, row.status, listed_files(&deletion)));
     }
     Ok(finished)

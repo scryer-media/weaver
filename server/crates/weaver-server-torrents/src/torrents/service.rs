@@ -4,6 +4,10 @@
 //! The torrent client: torrents become graph jobs fed by a session on their
 //! route, are read back as one state with its reason, and leave as history.
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::persistence::sql_runtime::Commit;
+#[cfg(any(test, feature = "test-support"))]
+use crate::torrents::TorrentInsert;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -1045,6 +1049,10 @@ pub struct Inner {
     pub ready: tokio::sync::broadcast::Sender<JobId>,
     // The cross-seeds whose files are being placed.
     placing: Arc<weaver_server_torrent_store::torrents::cross_place::Placing>,
+    // The torrents whose add ended without its being known whether they are
+    // stored: each that is found to be is brought to join the live ones, by
+    // one asker at a time (`bring_unsure`).
+    unsure: Mutex<HashMap<JobId, Arc<tokio::sync::Mutex<()>>>>,
     // Whether the file index is known to hold every torrent it is going to.
     files_indexed: AtomicBool,
     // How many views were built.
@@ -1188,6 +1196,7 @@ impl TorrentService {
                 finished: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 ready: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 placing: Arc::default(),
+                unsure: Mutex::default(),
                 files_indexed: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
@@ -2011,7 +2020,11 @@ pub type Tiers = Vec<Vec<String>>;
 pub struct Seams {
     // Lose the acknowledgement of the next committed tracker transaction.
     pub tracker_ack_lost: std::sync::atomic::AtomicBool,
-    // Lose the acknowledgement of the next torrent added.
+    // How many placements of a cross-seed waited for another to end.
+    pub placements_waited: watch::Sender<usize>,
+    // The next write of a torrent added is refused, and nothing of it made.
+    pub insert_refused: std::sync::atomic::AtomicBool,
+    // Lose the acknowledgement of the commit of the next torrent added.
     pub insert_ack_lost: std::sync::atomic::AtomicBool,
     // The next add that is not acknowledged is not committed either.
     pub insert_undone: std::sync::atomic::AtomicBool,
@@ -2073,19 +2086,25 @@ pub struct Seams {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Seams {
-    // `insert`, with its answer lost when a test asks for that.
+    // `insert`, refused, or with its answer lost, when a test asks for that.
     pub(crate) fn inserted(
         &self,
-        insert: impl FnOnce() -> Result<crate::torrents::TorrentInsert, crate::StateError>,
-    ) -> Result<crate::torrents::TorrentInsert, crate::StateError> {
+        insert: impl FnOnce() -> Result<Commit<TorrentInsert>, crate::StateError>,
+    ) -> Result<Commit<TorrentInsert>, crate::StateError> {
         use std::sync::atomic::Ordering::SeqCst;
+        if self.insert_refused.swap(false, SeqCst) {
+            return Err(crate::StateError::Database("refused".into()));
+        }
         if !self.insert_ack_lost.swap(false, SeqCst) {
             return insert();
         }
         if !self.insert_undone.swap(false, SeqCst) {
-            insert()?;
+            insert()?.confirmed()?;
         }
-        Err(crate::StateError::Database("lost acknowledgement".into()))
+        Ok(Commit::Unknown(
+            TorrentInsert::Inserted,
+            crate::StateError::Database("lost acknowledgement".into()),
+        ))
     }
 
     pub(crate) fn insert_read(&self) -> Result<(), crate::StateError> {

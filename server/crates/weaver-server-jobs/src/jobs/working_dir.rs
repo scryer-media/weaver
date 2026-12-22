@@ -9,7 +9,7 @@ use cap_std::fs::{Dir, OpenOptions};
 
 use weaver_server_base::jobs::ids::JobId;
 
-pub use crate::jobs::dir_markers::{OUTPUT_DIR_MARKER, WORKING_DIR_MARKER};
+pub use crate::jobs::dir_markers::{OUTPUT_DIR_MARKER, UNFINISHED_DIR_MARK, WORKING_DIR_MARKER};
 // The folder under a destination that holds each job's staging directory,
 // named by the job's id.
 pub const STAGING_DIR_NAME: &str = ".weaver-staging";
@@ -1185,23 +1185,64 @@ pub fn mark_legacy_output_dir(dir: &Path) -> std::io::Result<()> {
     )
 }
 
+// Marks `dir`, whose marker was just made, as one whose files are yet to be
+// placed and their torrent stored (`UNFINISHED_DIR_MARK`).
+pub fn mark_unfinished_output_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::create_new(dir.join(UNFINISHED_DIR_MARK)).map(drop)
+}
+
+// Whether `dir` has that mark: a file of its own, whatever is in it, and not
+// a link.
+pub fn is_unfinished_output_dir(dir: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(dir.join(UNFINISHED_DIR_MARK)) {
+        Ok(found) => Ok(found.is_file()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+// Takes that mark off `dir`, a folder of `job_id`'s by its marker: what is in
+// it stays, whatever becomes of the job.
+pub fn finish_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<()> {
+    if !is_unfinished_output_dir(dir)? || output_dir_owner(dir) != Some(OutputDirOwner::Job(job_id))
+    {
+        return Ok(());
+    }
+    match std::fs::remove_file(dir.join(UNFINISHED_DIR_MARK)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 // Removes `dir` once it holds nothing but, at most, the marker naming
-// `job_id`: the folder a torrent's job made for its files, which goes once
-// they have, as an empty one did before it was marked. One holding anything
+// `job_id` and the mark of a folder unfinished: the folder a torrent's job
+// made for its files, which goes once they have, as an empty one did before
+// it was marked. One holding anything
 // else, or another job's marker, stays. Whether it went. The shared folders
 // Weaver made above it go too, each once it holds nothing else
 // (`make_under_shared_dirs`).
 pub fn remove_emptied_output_dir(dir: &Path, job_id: JobId) -> std::io::Result<bool> {
-    let mut marker = false;
+    let (mut marker, mut unfinished) = (false, false);
     for entry in std::fs::read_dir(dir)? {
-        if entry?.file_name() != OUTPUT_DIR_MARKER || marker {
+        let entry = entry?;
+        if entry.file_name() == OUTPUT_DIR_MARKER {
+            marker = true;
+        } else if entry.file_name() == UNFINISHED_DIR_MARK && entry.file_type()?.is_file() {
+            unfinished = true;
+        } else {
             return Ok(false);
         }
-        marker = true;
+    }
+    if unfinished && !marker {
+        return Ok(false);
     }
     if marker {
         if output_dir_owner(dir) != Some(OutputDirOwner::Job(job_id)) {
             return Ok(false);
+        }
+        // Before the marker, which alone says whose the folder is.
+        if unfinished {
+            std::fs::remove_file(dir.join(UNFINISHED_DIR_MARK))?;
         }
         std::fs::remove_file(dir.join(OUTPUT_DIR_MARKER))?;
     }

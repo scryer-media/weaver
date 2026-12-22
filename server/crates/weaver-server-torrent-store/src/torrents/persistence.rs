@@ -1469,7 +1469,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             &super::model::Adopted::default(),
             None,
             BeginsWith::default(),
-        )
+        )?
+        .confirmed()
     }
 
     // What the operator asked of the torrent, and no other column: its
@@ -2333,7 +2334,7 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
         with: BeginsWith<'_>,
-    ) -> Result<TorrentInsert, StateError>;
+    ) -> Result<Commit<TorrentInsert>, StateError>;
     fn write_torrent_seed_modes(&self, writes: TorrentSeedWrites) -> Result<(), StateError>;
     fn update_torrent_intents(&self, groups: &[(KeptIntent, &[JobId])]) -> Result<(), StateError>;
     fn save_torrent_checkpoints(
@@ -2535,7 +2536,9 @@ fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 5], Stat
 
 impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries for T {
     // [`Self::insert_torrent`], with what was already on disk where its
-    // files go, in the same transaction.
+    // files go, in the same transaction. A caller that is told its commit is
+    // unknown reads whether the torrent is there, and takes a torrent that is
+    // not for one that may yet be.
     fn insert_placed_torrent(
         &self,
         torrent: &TorrentRecord,
@@ -2543,7 +2546,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
         with: BeginsWith<'_>,
-    ) -> Result<TorrentInsert, StateError> {
+    ) -> Result<Commit<TorrentInsert>, StateError> {
         let BeginsWith {
             peers,
             pending,
@@ -2637,7 +2640,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             .transpose()?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_torrent", |tx| {
+            SqlRuntime::run_observed_transaction(&datastore, "insert_torrent", |tx| {
                 let cross_seed = cross_seed.clone();
                 let attributes = attributes.clone();
                 let infohashes = infohashes.clone();

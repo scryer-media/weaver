@@ -12,6 +12,7 @@ use super::{
 use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
 use crate::persistence::Database;
+use crate::persistence::sql_runtime::Commit;
 use crate::pipeline::claim_complete_destination_path;
 use crate::post_processing::model::QueueEvent;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -299,11 +300,13 @@ pub(super) struct Begins {
     pub(super) renamed: Renamed,
 }
 
-// Why a torrent is not in the database.
+// Why a torrent is not known to be in the database.
 pub(super) enum NotInserted {
+    // It is not there, and will not be.
     Refused(AddError),
     // Its write was answered with this error, and whether it is there could
-    // not be read either.
+    // not be read either, or it is not and its commit may still land. What
+    // was made for it stays.
     Unsure(crate::StateError),
 }
 
@@ -756,16 +759,16 @@ impl TorrentService {
                         Begins::default(),
                     )
                     .await
-                    .map_err(AddError::from)
                 {
                     Ok(torrent) => torrent,
-                    Err(error) => {
+                    Err(NotInserted::Refused(error)) => {
                         give_back(&dir, job_id).await;
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
                         return Err(error);
                     }
+                    Err(unsure @ NotInserted::Unsure(_)) => return Err(unsure.into()),
                 };
                 self.begin_added(torrent, &parsed, &left_out, &request.tags)
                     .await;
@@ -863,15 +866,15 @@ impl TorrentService {
                 let mut torrent = match self
                     .insert(record, &trackers, &Adopted::default(), None, begins)
                     .await
-                    .map_err(AddError::from)
                 {
                     Ok(torrent) => torrent,
-                    Err(error) => {
+                    Err(NotInserted::Refused(error)) => {
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
                         return Err(error);
                     }
+                    Err(unsure @ NotInserted::Unsure(_)) => return Err(unsure.into()),
                 };
                 self.tag_added(job_id, &request.tags).await;
                 let listed = Arc::clone(&torrent.trackers);
@@ -1145,11 +1148,15 @@ impl TorrentService {
 
     // Why an add of a torrent that is already `job_id` is refused: still
     // being removed when a removal has marked it, a duplicate otherwise.
-    // The add never waits on that removal.
+    // The add never waits on that removal. A duplicate is named here, and
+    // shown, however the add of it ended.
     async fn already(&self, job_id: JobId) -> AddError {
         match self.db(move |db| db.torrent_is_retiring(job_id)).await {
             Ok(true) => AddError::Refused(Refusal::Removing(job_id)),
-            Ok(false) => AddError::Duplicate(job_id),
+            Ok(false) => {
+                self.bring_unsure(job_id).await;
+                AddError::Duplicate(job_id)
+            }
             Err(error) => AddError::State(state_error(error)),
         }
     }
@@ -1459,6 +1466,7 @@ impl TorrentService {
             snatch,
             renamed,
         } = begins;
+        let job_id = record.job_id;
         let renamed = Arc::new(renamed);
         let named = Arc::clone(&renamed);
         // The table keeps a URL once in a tier, the first that names it:
@@ -1494,28 +1502,51 @@ impl TorrentService {
                     db.torrent_job_ids_among(&[record.job_id])
                 };
                 // An error may be of the answer alone: whether its row is
-                // there says what became of the add.
+                // there says what became of the add, but for a commit that
+                // may land after that was read.
+                let read = |error: crate::StateError, may_land: bool| match committed() {
+                    Ok(stored) if stored.contains(&job_id) => {
+                        tracing::warn!(job_id = job_id.0, %error, "a torrent was stored though its write was answered with an error");
+                        Ok(TorrentInsert::Inserted)
+                    }
+                    Ok(_) if !may_land => Err(AddError::State(state_error(error)).into()),
+                    Ok(_) => {
+                        tracing::warn!(job_id = job_id.0, %error, "a torrent is not stored, and may be yet");
+                        Err(NotInserted::Unsure(error))
+                    }
+                    Err(unread) => {
+                        tracing::warn!(job_id = job_id.0, %error, %unread, "whether a torrent was stored could not be read");
+                        Err(NotInserted::Unsure(error))
+                    }
+                };
                 let inserted = match insert() {
-                    Ok(inserted) => Ok(inserted),
-                    Err(error) => match committed() {
-                        Ok(stored) if stored.contains(&record.job_id) => {
-                            tracing::warn!(job_id = record.job_id.0, %error, "a torrent was stored though its write was answered with an error");
-                            Ok(TorrentInsert::Inserted)
-                        }
-                        Ok(_) => Err(AddError::State(state_error(error)).into()),
-                        Err(unread) => {
-                            tracing::warn!(job_id = record.job_id.0, %error, %unread, "whether a torrent was stored could not be read");
-                            Err(NotInserted::Unsure(error))
-                        }
-                    },
+                    Ok(Commit::Confirmed(inserted)) => Ok(inserted),
+                    Ok(Commit::Unknown(TorrentInsert::Inserted, error)) => read(error, true),
+                    // Told before the commit, which had nothing to write.
+                    Ok(Commit::Unknown(
+                        refused @ (TorrentInsert::Duplicate(_) | TorrentInsert::FilesLeaving(_)),
+                        _,
+                    )) => Ok(refused),
+                    Err(error) => read(error, false),
                 };
                 Ok((inserted, record, trackers, pending))
             })
             .await
-            .map_err(NotInserted::Unsure)?;
-        let (inserted, record, trackers, pending) = inserted;
+            .map_err(NotInserted::Unsure)
+            .and_then(|(inserted, record, trackers, pending)| {
+                Ok((inserted?, record, trackers, pending))
+            });
+        let (inserted, record, trackers, pending) = match inserted {
+            Ok(inserted) => inserted,
+            Err(why) => {
+                if matches!(why, NotInserted::Unsure(_)) {
+                    locked(&self.inner.unsure).insert(job_id, Arc::default());
+                }
+                return Err(why);
+            }
+        };
         match inserted {
-            Ok(TorrentInsert::Inserted) => {
+            TorrentInsert::Inserted => {
                 self.drop_gone(&record, there, &renamed).await;
                 let now = self.inner.clock.unix_ms();
                 let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
@@ -1525,11 +1556,10 @@ impl TorrentService {
                 torrent.renamed = renamed;
                 Ok(torrent)
             }
-            Ok(TorrentInsert::Duplicate(existing)) => Err(self.already(existing).await.into()),
-            Ok(TorrentInsert::FilesLeaving(other)) => {
+            TorrentInsert::Duplicate(existing) => Err(self.already(existing).await.into()),
+            TorrentInsert::FilesLeaving(other) => {
                 Err(AddError::Refused(Refusal::FilesLeaving(other)).into())
             }
-            Err(error) => Err(error),
         }
     }
 

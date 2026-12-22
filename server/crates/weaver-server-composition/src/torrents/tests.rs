@@ -120,6 +120,8 @@ fn what_was_on_disk_before_a_torrent_is_kept_with_it() {
         None,
         BeginsWith::default(),
     )
+    .unwrap()
+    .confirmed()
     .unwrap();
     assert_eq!(db.torrent_adopted(JobId(5)).unwrap(), Some(found));
 
@@ -572,6 +574,8 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             ..BeginsWith::default()
         },
     )
+    .unwrap()
+    .confirmed()
     .unwrap();
     assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), seeds);
     assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 2);
@@ -654,6 +658,8 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             ..BeginsWith::default()
         },
     )
+    .unwrap()
+    .confirmed()
     .unwrap();
     assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 6), 2);
     assert!(db.delete_torrent(JobId(6)).unwrap());

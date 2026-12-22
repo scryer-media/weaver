@@ -639,6 +639,7 @@ fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
             PlaceRefusal::SharedPiece { .. } => SnatchDecision::SharedPiece,
             PlaceRefusal::PathTaken { .. } => SnatchDecision::PathTaken,
             PlaceRefusal::DestinationExists
+            | PlaceRefusal::BeingPlaced
             | PlaceRefusal::OwnerUnread
             | PlaceRefusal::Folder(_)
             | PlaceRefusal::NoLink

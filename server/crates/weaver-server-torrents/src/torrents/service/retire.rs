@@ -1008,15 +1008,19 @@ fn completed_list(torrent: &Live, outputs: &[String], deleted: bool) -> Complete
 // its job made, each to go only as a file, and its unpacking directory, to
 // go whole, while it carries the job's marker, as an NZB job's row records
 // the working directory it kept. Only what is on disk as the row is written:
-// never a path a removal of the torrent with its files just took. Read off
+// never a path a removal of the torrent with its files just took. Its
+// folders are finished with what they hold (`Deletion::finish_dirs`). Off
 // the runtime.
 async fn history_files(deletion: Deletion) -> Vec<HistoryFile> {
-    tokio::task::spawn_blocking(move || listed_files(&deletion))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(error = %error, "could not list what a torrent wrote");
-            Vec::new()
-        })
+    tokio::task::spawn_blocking(move || {
+        deletion.finish_dirs();
+        listed_files(&deletion)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "could not list what a torrent wrote");
+        Vec::new()
+    })
 }
 
 // [`held_of`] for `record` as placed, off the runtime; its whole folder, as

@@ -742,3 +742,36 @@ fn a_folder_taken_under_shared_ones_is_refused_and_leaves_nothing_made() {
     assert_eq!(blocked.kind(), std::io::ErrorKind::NotADirectory);
     assert!(!root.join("new").exists());
 }
+
+// The mark of a folder unfinished goes with its marker, and comes off only
+// for the job the marker names; alone, it says nothing of whose it is.
+#[test]
+fn the_mark_of_an_unfinished_folder_is_its_jobs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = make_under_shared_dirs(temp.path(), &["shared"], "a", JobId(1)).unwrap();
+    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    finish_output_dir(&dir, JobId(1)).unwrap();
+    mark_unfinished_output_dir(&dir).unwrap();
+    assert!(mark_unfinished_output_dir(&dir).is_err());
+    finish_output_dir(&dir, JobId(2)).unwrap();
+    assert!(is_unfinished_output_dir(&dir).unwrap());
+    finish_output_dir(&dir, JobId(1)).unwrap();
+    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    assert_eq!(output_dir_owner(&dir), Some(OutputDirOwner::Job(JobId(1))));
+
+    mark_unfinished_output_dir(&dir).unwrap();
+    std::fs::write(dir.join("theirs"), b"x").unwrap();
+    assert!(!remove_emptied_output_dir(&dir, JobId(1)).unwrap());
+    assert!(is_unfinished_output_dir(&dir).unwrap());
+    std::fs::remove_file(dir.join("theirs")).unwrap();
+    assert!(!remove_emptied_output_dir(&dir, JobId(2)).unwrap());
+    assert!(is_unfinished_output_dir(&dir).unwrap());
+    assert!(remove_emptied_output_dir(&dir, JobId(1)).unwrap());
+    assert!(!dir.exists());
+
+    let alone = temp.path().join("alone");
+    std::fs::create_dir(&alone).unwrap();
+    mark_unfinished_output_dir(&alone).unwrap();
+    assert!(!remove_emptied_output_dir(&alone, JobId(1)).unwrap());
+    assert!(is_unfinished_output_dir(&alone).unwrap());
+}

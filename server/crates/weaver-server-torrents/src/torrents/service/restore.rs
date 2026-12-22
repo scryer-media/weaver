@@ -2465,6 +2465,62 @@ impl TorrentService {
         }
     }
 
+    // The torrent `job_id`, stored by an add that ended without knowing it,
+    // brought to join the live ones as a start brings it, now that it was
+    // found. Nothing is done for any other: one its add is still about to
+    // hand in is not brought by another.
+    //
+    // Named, as `ensure` is: what a torrent brought goes on to do adds
+    // torrents in turn.
+    pub(super) fn bring_unsure(
+        &self,
+        job_id: JobId,
+    ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let Some(turn) = locked(&self.inner.unsure).get(&job_id).cloned() else {
+            return Box::pin(std::future::ready(()));
+        };
+        Box::pin(async move {
+            let _turn = turn.lock().await;
+            if !locked(&self.inner.unsure).contains_key(&job_id) {
+                return;
+            }
+            let sized = self.db(move |db| db.torrent_sizes_of(&[job_id])).await;
+            let brought = match sized {
+                Ok(sized) => self.bring(sized).await,
+                Err(error) => Err(state_error(error)),
+            };
+            if let Err(error) = brought {
+                tracing::warn!(job_id = job_id.0, %error, "a torrent stored by an add that did not know it could not be read; the next add of it reads it again");
+                return;
+            }
+            locked(&self.inner.unsure).remove(&job_id);
+            let dir = {
+                let live = self.inner.live.lock().await;
+                live.get(&job_id)
+                    .and_then(|torrent| torrent.record.storage_dir.clone())
+            };
+            if let Some(dir) = dir {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(error) =
+                        crate::jobs::working_dir::finish_output_dir(Path::new(&dir), job_id)
+                    {
+                        tracing::warn!(job_id = job_id.0, dir, %error, "a stored torrent's folder still has the mark of an unfinished one");
+                    }
+                })
+                .await;
+            }
+            tracing::info!(
+                job_id = job_id.0,
+                "a torrent stored by an add that did not know it is here"
+            );
+            self.apply_queue().await;
+            if self.restore_job(job_id).await {
+                self.spawn_attach(job_id).await;
+            }
+            self.publish().await;
+        })
+    }
+
     // Of `wanted`, the torrents no asker is reading are left in it and
     // claimed, this asker's to read until the claim is dropped; the others
     // are given with what tells that their read has ended.

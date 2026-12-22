@@ -239,6 +239,7 @@ impl CrossSeedRefusal {
                 | PlaceRefusal::SourceOutside { .. }
                 | PlaceRefusal::SourceChanged { .. } => Some(CrossSeedWait::SourceUnread),
                 PlaceRefusal::DestinationExists
+                | PlaceRefusal::BeingPlaced
                 | PlaceRefusal::Folder(_)
                 | PlaceRefusal::NoLink
                 | PlaceRefusal::SharedPiece { .. }
@@ -925,7 +926,7 @@ impl TorrentService {
             tracing::warn!(%error, "a cross-seed has no folder to go in");
             CrossSeedRefusal::Failed(CrossSeedFailure::Folder)
         })?;
-        let to_place = ToPlace {
+        let to_place = Arc::new(ToPlace {
             job_id,
             parent,
             tracker_dir: tracker_dir(&parsed.trackers),
@@ -935,16 +936,38 @@ impl TorrentService {
             missing: proven.pairing.missing().to_vec(),
             source: Arc::clone(&proven.files),
             placing: Arc::clone(&self.inner.placing),
+        });
+        let placement = loop {
+            // Heard from before the attempt, so none that ends meanwhile is
+            // missed.
+            let ended = self.inner.placing.ended();
+            let (to_place, links) = (Arc::clone(&to_place), Arc::clone(&links));
+            let placed = self
+                .db(move |db| Ok(to_place.run(&*links, &StoredTorrents(db))))
+                .await
+                .map_err(CrossSeedFailure::store)?;
+            match placed {
+                Ok(placement) => break placement,
+                // It ends by itself, and may be this very torrent's.
+                Err(PlaceRefusal::BeingPlaced) => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    self.inner
+                        .holds
+                        .seams
+                        .placements_waited
+                        .send_modify(|waited| *waited += 1);
+                    ended.await;
+                    self.duplicate(parsed.hashes).await?;
+                }
+                Err(refusal) => {
+                    return Err(CrossSeedRefusal::NotPlaced {
+                        source_job: proven.source,
+                        refusal,
+                        more: false,
+                    });
+                }
+            }
         };
-        let placement = self
-            .db(move |db| Ok(to_place.run(&*links, &StoredTorrents(db))))
-            .await
-            .map_err(CrossSeedFailure::store)?
-            .map_err(|refusal| CrossSeedRefusal::NotPlaced {
-                source_job: proven.source,
-                refusal,
-                more: false,
-            })?;
         let link = placement.link;
         let record = TorrentRecord {
             storage_dir: Some(placement.dir.to_string_lossy().into_owned()),
@@ -955,14 +978,6 @@ impl TorrentService {
             held_tops(parsed.manifest.paths.iter().map(String::as_str)),
         )
         .await;
-        let placement =
-            finished(placement)
-                .await?
-                .map_err(|refusal| CrossSeedRefusal::NotPlaced {
-                    source_job: proven.source,
-                    refusal,
-                    more: false,
-                })?;
         let inserted = self
             .insert(
                 record,
@@ -978,13 +993,19 @@ impl TorrentService {
                 undo(placement).await;
                 return Err(error.into());
             }
-            // Its row may be there, and then its files are its own.
+            // Its row may be there, or come to be, and then its files are
+            // its own. Its folder keeps the mark by which the next placement
+            // takes it when no row is.
             Err(NotInserted::Unsure(error)) => {
                 tracing::warn!(job_id = job_id.0, dir = %placement.dir.display(), %error, "whether a cross-seed was added is not known, so its files stay");
                 return Err(CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
             }
         };
-        Ok(self.cross_seeded(torrent, &adding, link).await)
+        let placement = stored(placement).await;
+        let added = self.cross_seeded(torrent, &adding, link).await;
+        // One waiting for the folder finds the torrent here, and shown.
+        drop(placement);
+        Ok(added)
     }
 
     // The row of a cross-seed whose files are its source's by `link`, but
@@ -1333,19 +1354,17 @@ impl TorrentService {
     }
 }
 
-// All of `placement` is made. What cannot be said to be is taken away.
-async fn finished(
-    placement: Placement,
-) -> Result<Result<Placement, cross_place::Refusal>, CrossSeedRefusal> {
-    tokio::task::spawn_blocking(move || match placement.finish() {
-        Ok(()) => Ok(placement),
-        Err(refusal) => {
-            placement.undo();
-            Err(refusal)
-        }
-    })
-    .await
-    .map_err(CrossSeedFailure::stopped)
+// `placement` is of a torrent known to be stored. None when the work on that
+// ended early: its folder may keep its mark, and is let go of.
+async fn stored(placement: Placement) -> Option<Placement> {
+    let marked = tokio::task::spawn_blocking(move || {
+        placement.stored();
+        placement
+    });
+    marked
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "the folder of a cross-seed was not finished"))
+        .ok()
 }
 
 async fn undo(placement: Placement) {
