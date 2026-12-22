@@ -58,6 +58,7 @@ pub use scripts::ScriptDirs;
 pub mod batch;
 mod checkpoints;
 mod completion;
+pub mod cross_seed;
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use completion::placing_end;

@@ -298,7 +298,7 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, AddError> {
 
 // `parse` off the runtime: a large metainfo's decode and hashing are work
 // for a blocking thread, not for the task that awaits it.
-async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
+pub(super) async fn parse_off(bytes: &Bytes) -> Result<Parsed, AddError> {
     let bytes = bytes.clone();
     tokio::task::spawn_blocking(move || parse(&bytes))
         .await
@@ -694,7 +694,7 @@ impl TorrentService {
                     held_tops(parsed.manifest.paths.iter().map(String::as_str)),
                 )
                 .await;
-                let mut torrent = match self
+                let torrent = match self
                     .insert(
                         record,
                         &parsed.trackers,
@@ -714,25 +714,8 @@ impl TorrentService {
                         return Err(error);
                     }
                 };
-                self.tag_added(job_id, &request.tags).await;
-                let made = self.give_metainfo(&mut torrent, &parsed, &left_out).await;
-                // Raised for an add, never for a restore (qBittorrent emits
-                // `torrentAdded` from `addTorrent_impl` alone).
-                self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
-                self.enqueue(torrent).await;
-                // Answered without waiting on its route: it reads as opening
-                // until its route's session is open, then goes on by itself.
-                match made {
-                    Ok(whole) => {
-                        if whole {
-                            self.inner.signal.look(job_id);
-                        }
-                        self.spawn_attach(job_id).await;
-                    }
-                    Err(error) => self.fail(job_id, error).await,
-                }
-                self.inner.counters.event(TorrentEvent::Added);
-                self.publish_added(job_id).await;
+                self.begin_added(torrent, &parsed, &left_out, &request.tags)
+                    .await;
                 Ok(job_id)
             }
             AddSource::Magnet(uri) => {
@@ -847,6 +830,38 @@ impl TorrentService {
         }
     }
 
+    // A torrent just written, whose metainfo is `parsed`, begins: tagged,
+    // its metainfo given to it but for the files `left_out`, in the queue
+    // and on its way to its route's session.
+    pub(super) async fn begin_added(
+        &self,
+        mut torrent: Live,
+        parsed: &Parsed,
+        left_out: &[usize],
+        tags: &[String],
+    ) {
+        let job_id = torrent.record.job_id;
+        self.tag_added(job_id, tags).await;
+        let made = self.give_metainfo(&mut torrent, parsed, left_out).await;
+        // Raised for an add, never for a restore (qBittorrent emits
+        // `torrentAdded` from `addTorrent_impl` alone).
+        self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+        self.enqueue(torrent).await;
+        // Answered without waiting on its route: it reads as opening
+        // until its route's session is open, then goes on by itself.
+        match made {
+            Ok(whole) => {
+                if whole {
+                    self.inner.signal.look(job_id);
+                }
+                self.spawn_attach(job_id).await;
+            }
+            Err(error) => self.fail(job_id, error).await,
+        }
+        self.inner.counters.event(TorrentEvent::Added);
+        self.publish_added(job_id).await;
+    }
+
     // A torrent just added takes the tags it was added with. It is in the
     // store already, so a tag that cannot be written leaves it untagged
     // rather than undoing the add.
@@ -928,7 +943,7 @@ impl TorrentService {
     }
 
     // The files of `manifest.paths`, by index, that admission leaves out.
-    async fn admit(&self, manifest: &Manifest) -> Result<Vec<usize>, AddError> {
+    pub(super) async fn admit(&self, manifest: &Manifest) -> Result<Vec<usize>, AddError> {
         let policy = self
             .db(|db| db.post_processing_settings())
             .await
@@ -936,7 +951,7 @@ impl TorrentService {
         Ok(admission::admit(&policy, manifest)?)
     }
 
-    async fn duplicate(&self, hashes: InfoHashes) -> Result<(), AddError> {
+    pub(super) async fn duplicate(&self, hashes: InfoHashes) -> Result<(), AddError> {
         let hashes = infohashes(hashes);
         match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
             Ok(Some(existing)) => Err(self.already(existing).await),
@@ -1088,7 +1103,7 @@ impl TorrentService {
             .map_err(|error| AddError::State(state_error(error)))
     }
 
-    async fn reserve(&self) -> Result<JobId, AddError> {
+    pub(super) async fn reserve(&self) -> Result<JobId, AddError> {
         self.db(|db| db.reserve_next_job_id())
             .await
             .map_err(|error| AddError::State(state_error(error)))
@@ -1301,7 +1316,7 @@ impl TorrentService {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record(
+    pub(super) fn record(
         &self,
         job_id: JobId,
         request: &AddRequest,
@@ -1369,7 +1384,7 @@ impl TorrentService {
     // Keep `record` with its trackers: a torrent new to the database, under
     // the rule its trackers match, and forced when that rule admits its
     // torrents so.
-    async fn insert(
+    pub(super) async fn insert(
         &self,
         mut record: TorrentRecord,
         trackers: &[TrackerEntry],

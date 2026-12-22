@@ -7619,6 +7619,7 @@ dependencies = [
  "weaver-server-auth",
  "weaver-server-base",
  "weaver-server-composition",
+ "weaver-server-cross-seed",
  "weaver-server-disk",
  "weaver-server-orchestration",
  "weaver-server-pipeline",

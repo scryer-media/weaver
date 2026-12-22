@@ -51,6 +51,7 @@ use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
 mod batch_intents;
 mod checkpoints;
 mod completion;
+mod cross_seed;
 mod disk_room;
 mod intake;
 mod listing;

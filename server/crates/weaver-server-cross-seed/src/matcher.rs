@@ -12,11 +12,12 @@ use weaver_torrent::core::Id32;
 use crate::torrent::{Torrent, TorrentFile};
 
 // What makes two files a pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     // The same path inside the torrent, and the same length.
     Strict,
     // The same length.
+    #[default]
     Flexible,
 }
 
