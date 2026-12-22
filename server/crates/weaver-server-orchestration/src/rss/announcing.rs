@@ -7,12 +7,13 @@
 // it is fetched. From there it goes the way of a feed's item. Its link and
 // cookie are held in memory until the fetch, and are in no text here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::Url;
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use super::matching::{BodyFailure, FetchFault, Unmatched, wait_after};
 use super::service::RssService;
@@ -24,7 +25,7 @@ use crate::rss::model::MATCHED_METAINFO_RETENTION_SECS;
 use crate::rss::persistence::announce_hash;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
-    CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
+    CrossSeedSnatches, FETCH_WAITS_SECS, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
 use crate::torrents::title_key::TorrentTitleQueries;
 
@@ -34,9 +35,12 @@ pub(super) const MAX_WAITING: usize = 64;
 // other.
 const FETCHES: usize = 4;
 // Those held until they are fetched again. With as many, another announced is
-// refused; those taken by then are held all the same, so there are never more
-// than these, the waiting and the fetched at once.
+// refused; those taken by then are held all the same.
 pub(super) const MAX_PARKED: usize = 64;
+// The most of those places the releases of one host hold, so that a tracker
+// that does not answer leaves room for the others. With as many, another of
+// its releases is refused; those taken by then are held without a place.
+pub(super) const MAX_PARKED_OF_HOST: usize = 16;
 
 /// A release announced.
 pub struct Announcement {
@@ -114,13 +118,14 @@ struct Waiting {
     link: Url,
     cookie: Option<String>,
     // When it was announced, and how often its fetch has not left since.
-    announced_at: i64,
+    announced: Instant,
     unsent: u32,
 }
 
-// One to be fetched again, and when.
+// One to be fetched again, and when, on the clock that only goes on: one set
+// back or forward neither holds it nor brings it at once.
 struct Parked {
-    due: i64,
+    due: Instant,
     why: Again,
     next: Waiting,
 }
@@ -132,8 +137,20 @@ enum Again {
     Unsent,
     // It failed: its row says when the next may be.
     Failed,
-    // Its row could not be read or written.
+    // Its row could not be read or written, or what came of its fetch not be
+    // kept.
     Store,
+}
+
+fn secs(wait: i64) -> Duration {
+    Duration::from_secs(wait.max(0).unsigned_abs())
+}
+
+// The wait from `now` to `next_at`, a row's time: never longer than a row
+// ever says, whatever became of the clock it goes by.
+fn until(next_at: i64, now: i64) -> i64 {
+    let longest = FETCH_WAITS_SECS.into_iter().max().unwrap_or_default();
+    next_at.saturating_sub(now).clamp(0, longest)
 }
 
 // How long one waits for a store that does not answer.
@@ -163,6 +180,19 @@ impl Announcing {
     fn parked(&self) -> std::sync::MutexGuard<'_, Vec<Parked>> {
         self.parked.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    // Whether one more of `link`'s host has no place among those held.
+    fn full(&self, link: &Url) -> bool {
+        let mut held = HashMap::new();
+        for one in self.parked().iter() {
+            if let Some(host) = one.next.link.host_str() {
+                *held.entry(host.to_owned()).or_insert(0) += 1;
+            }
+        }
+        let of_host = link.host_str().and_then(|host| held.get(host)).copied();
+        let places: usize = held.values().map(|of| MAX_PARKED_OF_HOST.min(*of)).sum();
+        places >= MAX_PARKED || of_host.is_some_and(|of| of >= MAX_PARKED_OF_HOST)
+    }
 }
 
 impl RssService {
@@ -180,7 +210,8 @@ impl RssService {
         let at = self.now();
         let queue = self.inner.announcing.queue.clone();
         let keys = Arc::clone(&self.inner.announcing.held);
-        let full = self.inner.announcing.parked().len() >= MAX_PARKED;
+        let full = self.inner.announcing.full(&release.link);
+        let announced = Instant::now();
         // One task to its end, whether or not the caller waits for it: a row
         // that says it is being fetched is one that is, in this process.
         self.ask(move |db| {
@@ -218,7 +249,7 @@ impl RssService {
                 at,
                 link: release.link,
                 cookie: release.cookie,
-                announced_at: at,
+                announced,
                 unsent: 0,
             });
             Ok(Ok(Announced::Taken))
@@ -265,10 +296,7 @@ impl RssService {
                 () = super::searching::rung(&mut taking) => self.announced_routes_changed(),
                 () = async {
                     match due {
-                        Some(due) => {
-                            let wait = due.saturating_sub(self.now()).max(1).unsigned_abs();
-                            tokio::time::sleep(Duration::from_secs(wait)).await;
-                        }
+                        Some(due) => tokio::time::sleep_until(due).await,
                         None => std::future::pending().await,
                     }
                 } => {}
@@ -279,12 +307,12 @@ impl RssService {
     // Queues those parked that are due. One that may not be begun now is let
     // go: its row says why.
     pub(super) async fn unpark(&self) {
-        let now = self.now();
+        let (now, at) = (self.now(), Instant::now());
         let due: Vec<_> = self
             .inner
             .announcing
             .parked()
-            .extract_if(.., |parked| parked.due <= now)
+            .extract_if(.., |parked| parked.due <= at)
             .collect();
         for Parked { mut next, .. } in due {
             let Ok(place) = self.inner.announcing.queue.reserve().await else {
@@ -295,9 +323,16 @@ impl RssService {
             let begun = self.ask(move |db| {
                 match db.begin_snatch(key, now)? {
                     None => Ok(true),
-                    // Begun before by a write whose answer was lost: nobody
-                    // else fetches what is held here.
+                    // Begun before by a write whose answer was lost, or
+                    // fetched and not kept: nobody else fetches what is held
+                    // here.
                     Some(was) if was.state == SnatchState::Fetching => db.retake_snatch(key, now),
+                    // Its wait is over, and the clock its row goes by was
+                    // set back since.
+                    Some(was) if was.state == SnatchState::Failed => match was.next_attempt_at {
+                        Some(next_at) => Ok(db.begin_snatch(key, next_at)?.is_none()),
+                        None => Ok(false),
+                    },
                     Some(_) => Ok(false),
                 }
             });
@@ -306,16 +341,17 @@ impl RssService {
                 Ok(false) => {}
                 Err(error) => {
                     tracing::warn!(from = %origin_of(&next.link), %error, "an announced release could not be taken up again yet");
-                    self.park(next, now + STORE_WAIT_SECS, Again::Store);
+                    self.park(next, STORE_WAIT_SECS, Again::Store);
                 }
             }
         }
     }
 
-    // Holds one until it is fetched again; one announced so long ago that
-    // what it gives would not be kept is let go.
-    fn park(&self, next: Waiting, due: i64, why: Again) {
-        if due - next.announced_at > MATCHED_METAINFO_RETENTION_SECS {
+    // Holds one until it is fetched again, after `wait` seconds; one
+    // announced so long ago that what it gives would not be kept is let go.
+    fn park(&self, next: Waiting, wait: i64, why: Again) {
+        let due = Instant::now() + secs(wait);
+        if due - next.announced > secs(MATCHED_METAINFO_RETENTION_SECS) {
             tracing::warn!(from = %origin_of(&next.link), "an announced release is not asked for any more until it is announced again");
             return;
         }
@@ -326,9 +362,10 @@ impl RssService {
 
     // What waits for a route is fetched now.
     pub(super) fn announced_routes_changed(&self) {
+        let now = Instant::now();
         let mut parked = self.inner.announcing.parked();
         for parked in parked.iter_mut().filter(|one| one.why == Again::Unsent) {
-            parked.due = i64::MIN;
+            parked.due = parked.due.min(now);
         }
         drop(parked);
         self.inner.announcing.rung.send_replace(());
@@ -368,13 +405,16 @@ impl RssService {
             Err(why) => {
                 match why {
                     Unmatched::Unsent(_) => {
-                        let due = self.now() + wait_after(next.unsent);
+                        let wait = wait_after(next.unsent);
                         next.unsent = next.unsent.saturating_add(1);
-                        self.park(next, due, Again::Unsent);
+                        self.park(next, wait, Again::Unsent);
                     }
                     Unmatched::Unfetched { next_at, .. } => {
-                        self.park(next, next_at, Again::Failed);
+                        self.park(next, until(next_at, self.now()), Again::Failed);
                     }
+                    // Its row says it is being fetched still. It is asked
+                    // for again as if it had been cut short: that counts.
+                    Unmatched::Store(_) => self.park(next, STORE_WAIT_SECS, Again::Store),
                     Unmatched::Cancelled
                     | Unmatched::Refused(_)
                     | Unmatched::NoTorrent
@@ -384,8 +424,7 @@ impl RssService {
                     | Unmatched::NoSizeAlike
                     | Unmatched::AskedBefore
                     | Unmatched::NotYet
-                    | Unmatched::GaveUp(_)
-                    | Unmatched::Store(_) => {}
+                    | Unmatched::GaveUp(_) => {}
                 }
                 Err(why)
             }

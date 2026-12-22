@@ -17,7 +17,7 @@ use crate::jobs::class::{CrossSeedAnswer, CrossSeedAsker, CrossSeedCame, JobClas
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
 use crate::proxies::ProxyRuntime;
-use crate::rss::announcing::{MAX_PARKED, MAX_WAITING, STORE_WAIT_SECS};
+use crate::rss::announcing::{MAX_PARKED, MAX_PARKED_OF_HOST, MAX_WAITING, STORE_WAIT_SECS};
 use crate::rss::matching::WAITS_SECS;
 use crate::rss::persistence::announce_hash;
 use crate::rss::{AnnounceRefusal, Announced, Announcement};
@@ -209,6 +209,15 @@ fn release(guid: &str) -> Announcement {
     }
 }
 
+// The same of another tracker's host.
+fn release_of(host: usize, guid: &str) -> Announcement {
+    let link = format!("http://tracker-{host}.test/a.torrent");
+    Announcement {
+        link: reqwest::Url::parse(&link).unwrap(),
+        ..release(guid)
+    }
+}
+
 // Announced once or as often as it likes, a release whose .torrent does not
 // come is asked for three times, as each wait is over and no sooner.
 #[tokio::test]
@@ -370,8 +379,8 @@ async fn a_release_is_taken_up_three_times_in_all() {
 }
 
 // Announced while it is being fetched, or its answer kept, it is not fetched
-// twice; and one whose answer could not be kept is fetched when it is
-// announced again.
+// twice; and one whose answer could not be kept is fetched again a while
+// later, announced again or not.
 #[tokio::test]
 async fn an_answer_that_was_not_kept_is_asked_for_again() {
     let told = Told::new();
@@ -394,6 +403,10 @@ async fn an_answer_that_was_not_kept_is_asked_for_again() {
     assert_eq!((left.state, left.attempts), (SnatchState::Fetching, 1));
     sql("DROP TRIGGER broken");
     assert_eq!(told.told(release("a")).await, Announced::Taken);
+    told.service.unpark().await;
+    assert_eq!(told.snatch("a").unwrap(), left);
+    pass(STORE_WAIT_SECS).await;
+    told.service.unpark().await;
     told.service.fetch_announced().await;
     let came = told.snatch("a").unwrap();
     assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 2));
@@ -438,7 +451,8 @@ async fn a_release_whose_fetch_never_left_waits_for_its_route() {
 async fn a_release_past_the_most_held_is_refused() {
     let told = Told::new();
     for at in 0..MAX_PARKED {
-        assert_eq!(told.told(release(&at.to_string())).await, Announced::Taken);
+        let next = release_of(at % 5, &at.to_string());
+        assert_eq!(told.told(next).await, Announced::Taken);
         // Taken before there were as many, it is held as well.
         if at + 1 == MAX_PARKED {
             assert_eq!(told.told(release("over")).await, Announced::Taken);
@@ -461,6 +475,59 @@ async fn a_release_past_the_most_held_is_refused() {
         assert_eq!(told.snatch(guid).unwrap().state, SnatchState::Fetched);
     }
     assert_eq!(told.told(release("late")).await, Announced::Taken);
+}
+
+// The releases of a tracker that does not answer take up so many of those
+// places and no more, however many there are: the others keep theirs.
+#[tokio::test]
+async fn one_trackers_releases_leave_places_for_the_others() {
+    let told = Told::new();
+    let taken = async |release| assert_eq!(told.told(release).await, Announced::Taken);
+    for at in 0..MAX_WAITING - 1 {
+        taken(release_of(0, &at.to_string())).await;
+    }
+    for _ in 0..MAX_WAITING - 1 {
+        told.service.fetch_announced().await;
+    }
+    let refused = told.service.announce(release_of(0, "late")).await;
+    assert!(matches!(refused, Err(AnnounceRefusal::Full)), "{refused:?}");
+    assert_eq!(told.snatch("late"), None);
+    for host in 1..=3 {
+        for at in 0..MAX_PARKED_OF_HOST {
+            taken(release_of(host, &format!("{host}-{at}"))).await;
+            told.service.fetch_announced().await;
+        }
+    }
+    // None of those taken was let go.
+    told.comes(Comes::Body);
+    pass(FETCH_WAITS_SECS[0] + 60).await;
+    let held = MAX_WAITING - 1 + 3 * MAX_PARKED_OF_HOST;
+    tokio::join!(told.service.unpark(), async {
+        for _ in 0..held {
+            told.service.fetch_announced().await;
+        }
+    });
+    for guid in [&(MAX_WAITING - 2).to_string(), "3-15"] {
+        assert_eq!(told.snatch(guid).unwrap().state, SnatchState::Fetched);
+    }
+}
+
+// Its wait is as long as it is, wherever the clock on the wall is put.
+#[tokio::test]
+async fn a_clock_set_back_or_on_moves_no_release() {
+    let told = Told::new();
+    assert_eq!(told.told(release("a")).await, Announced::Taken);
+    told.service.fetch_announced().await;
+    let wall = &told.service.inner.clock_epoch;
+    wall.fetch_add(2 * 86_400, Ordering::SeqCst);
+    told.service.unpark().await;
+    assert_eq!(told.snatch("a").unwrap().state, SnatchState::Failed);
+    wall.fetch_sub(4 * 86_400, Ordering::SeqCst);
+    pass(FETCH_WAITS_SECS[0]).await;
+    told.service.unpark().await;
+    assert_eq!(told.snatch("a").unwrap().state, SnatchState::Fetching);
+    told.service.fetch_announced().await;
+    assert_eq!(told.asked(), 2);
 }
 
 // A store that does not answer as a release is taken up again costs it
