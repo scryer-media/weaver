@@ -12,7 +12,13 @@ import {
 import { useQuery } from "urql";
 import { authHeaders, fetchWithSessionRetry } from "@/graphql/client";
 import { CATEGORIES_QUERY } from "@/graphql/queries";
-import { useTranslate } from "@/lib/context/translate-context";
+import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import {
+  crossSeedRefusalText,
+  type CrossSeedAnswer,
+  type CrossSeedMatch,
+} from "@/lib/cross-seeds";
+import { countLabel } from "@/next/i18n/labels";
 import { splitTags } from "@/next/data/tags";
 import { shouldCloseAfterSubmit } from "@/next/features/upload/close-decision";
 import {
@@ -82,6 +88,25 @@ const SUBMIT_OPERATION = `
   }
 `;
 
+const SUBMIT_CROSS_SEED_OPERATION = `
+  mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
+    submitCrossSeed(input: $input) {
+      added {
+        sourceId
+      }
+      trackersAdded {
+        id
+        count
+      }
+      refusal {
+        code
+        reason
+        torrentId
+      }
+    }
+  }
+`;
+
 const DISCARD_STAGED_NZBS_OPERATION = `
   mutation DiscardStagedNzbs($ids: [String!]!) {
     discardStagedNzbs(ids: $ids)
@@ -106,6 +131,8 @@ export type UploadNzbEntry = {
   kind?: SubmissionKind;
   stagedUploadId?: string;
   error?: string;
+  /** What came of a torrent sent as a cross-seed, once it was taken. */
+  outcome?: string;
   displayName?: string;
   totalFiles?: number;
   totalBytes?: number;
@@ -359,6 +386,60 @@ async function submitOne(input: {
   return result.accepted ? null : (result.message ?? result.status);
 }
 
+/**
+ * Sends one .torrent as a cross-seed. Resolves to what came of it, or to why
+ * it was refused.
+ */
+async function submitCrossSeed(
+  t: Translate,
+  file: File,
+  /** Null leaves it to the setting. */
+  matchMode: CrossSeedMatch | null,
+): Promise<{ outcome: string } | { refusal: string }> {
+  const form = new FormData();
+  form.append(
+    "operations",
+    JSON.stringify({
+      query: SUBMIT_CROSS_SEED_OPERATION,
+      variables: { input: { source: { metainfoUpload: null }, matchMode } },
+    }),
+  );
+  form.append(
+    "map",
+    JSON.stringify({ "0": ["variables.input.source.metainfoUpload"] }),
+  );
+  form.append("0", file, file.name);
+  const response = await fetchWithSessionRetry(graphqlUrl(), {
+    method: "POST",
+    headers: authHeaders(),
+    body: form,
+    credentials: "same-origin",
+  });
+  const payload = await parseJsonResponse<{
+    data?: { submitCrossSeed?: CrossSeedAnswer | null } | null;
+    errors?: Array<{ message: string }>;
+  }>(response);
+  const failure = graphqlErrorMessage(payload);
+  if (failure) return { refusal: failure };
+  const answer = payload?.data?.submitCrossSeed;
+  if (answer?.added) {
+    return {
+      outcome: t("next.crossSeed.added", { id: answer.added.sourceId }),
+    };
+  }
+  if (answer?.trackersAdded) {
+    const { id, count } = answer.trackersAdded;
+    return {
+      outcome: countLabel(t, "next.crossSeed.trackersAdded", count, { id }),
+    };
+  }
+  return {
+    refusal: answer?.refusal
+      ? crossSeedRefusalText(t, answer.refusal)
+      : `Submit failed with status ${response.status}`,
+  };
+}
+
 async function discardStagedNzbs(
   ids: string[],
   options?: { keepalive?: boolean },
@@ -417,6 +498,10 @@ export function useUploadNzb(options: {
   const [password, setPassword] = useState("");
   const [category, setCategory] = useState(NO_CATEGORY_VALUE);
   const [tags, setTags] = useState("");
+  const [crossSeed, setCrossSeed] = useState(false);
+  const [crossSeedMatch, setCrossSeedMatch] = useState<CrossSeedMatch | null>(
+    null,
+  );
   const [priority, setPriority] = useState("NORMAL");
   const [paused, setPaused] = useState(false);
   const [unpack, setUnpack] = useState<boolean | null>(null);
@@ -722,6 +807,8 @@ export function useUploadNzb(options: {
       setPassword("");
       setCategory(NO_CATEGORY_VALUE);
       setTags("");
+      setCrossSeed(false);
+      setCrossSeedMatch(null);
       setPriority("NORMAL");
       setPaused(false);
       setUnpack(null);
@@ -907,17 +994,34 @@ export function useUploadNzb(options: {
         textOutcome.push(refusal === null ? "submitted" : "failed");
       }
       for (const entry of torrentEntries) {
-        const refusal = await submitOne({ ...shared, file: entry.file }).catch(
-          (cause: unknown) =>
-            cause instanceof Error ? cause.message : t("upload.rejected"),
-        );
-        anyAccepted ||= refusal === null;
+        let outcome: string | undefined;
+        let refusal: string | null = null;
+        try {
+          if (crossSeed) {
+            const answer = await submitCrossSeed(t, entry.file, crossSeedMatch);
+            if ("outcome" in answer) outcome = answer.outcome;
+            else refusal = answer.refusal;
+          } else {
+            refusal = await submitOne({ ...shared, file: entry.file });
+          }
+        } catch (cause) {
+          refusal =
+            cause instanceof Error ? cause.message : t("upload.rejected");
+        }
+        const refused = refusal;
+        const taken = outcome;
+        anyAccepted ||= refused === null;
         setEntriesState((current) =>
           current.map((candidate) =>
             candidate.localId === entry.localId
-              ? refusal === null
-                ? { ...candidate, status: "submitted", error: undefined }
-                : { ...candidate, status: "staged", error: refusal }
+              ? refused === null
+                ? {
+                    ...candidate,
+                    status: "submitted",
+                    error: undefined,
+                    outcome: taken,
+                  }
+                : { ...candidate, status: "staged", error: refused }
               : candidate,
           ),
         );
@@ -929,7 +1033,11 @@ export function useUploadNzb(options: {
           ...entriesRef.current.map((entry) => entry.status),
           ...textOutcome,
         ];
-        if (shouldCloseAfterSubmit(statuses)) {
+        // What came of a cross-seed is shown, so the dialog stays for it.
+        const told = entriesRef.current.some(
+          (entry) => entry.outcome !== undefined,
+        );
+        if (!told && shouldCloseAfterSubmit(statuses)) {
           if (fileInputRef.current) {
             fileInputRef.current.value = "";
           }
@@ -1080,6 +1188,8 @@ export function useUploadNzb(options: {
     },
     [
       category,
+      crossSeed,
+      crossSeedMatch,
       duplicateKey,
       duplicateMode,
       duplicateScore,
@@ -1142,6 +1252,10 @@ export function useUploadNzb(options: {
     setCategory,
     tags,
     setTags,
+    crossSeed,
+    setCrossSeed,
+    crossSeedMatch,
+    setCrossSeedMatch,
     setDragging,
     setPassword,
     setPriority,
