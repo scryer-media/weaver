@@ -18,6 +18,18 @@ const FOCUSABLE =
 const SCROLL_MARK = "data-remote-scroll";
 const AREA = `[${SCROLL_MARK}]`;
 
+const REGION = "data-remote-region";
+
+/** The two parts of the shell a remote goes between with left and right. */
+export type RemoteRegion = "rail" | "page";
+
+/** Marks a part of the shell for the remote; nothing outside the TV app. */
+export function remoteRegion(region: RemoteRegion): {
+  [REGION]?: RemoteRegion;
+} {
+  return androidApp() === "tv" ? { [REGION]: region } : {};
+}
+
 const OVERLAY =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
@@ -89,6 +101,8 @@ function nextIn(
     const box = element.getBoundingClientRect();
     // What is inside a focused area counts from the side it is entered by.
     const inside = from.contains(element);
+    // Left leads out of a row or an area, not to the far end inside it.
+    if (inside && direction === "left") continue;
     const gap =
       direction === "down"
         ? box.top - (inside ? origin.top : origin.bottom)
@@ -119,31 +133,113 @@ function nextIn(
   ).element;
 }
 
+/** The control in `scope` nearest `from` that `accept` takes, whatever line it is on. */
+function nearestControl(
+  scope: HTMLElement,
+  from: HTMLElement,
+  accept: (box: DOMRect) => boolean,
+): HTMLElement | null {
+  const origin = from.getBoundingClientRect();
+  let best: HTMLElement | null = null;
+  let bestDistance = Infinity;
+  for (const element of scope.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+    if (
+      element.hasAttribute(SCROLL_MARK) ||
+      element.contains(from) ||
+      !shown(element)
+    )
+      continue;
+    const box = element.getBoundingClientRect();
+    if (!accept(box) || clippedAway(element, from, box)) continue;
+    const dx = Math.max(box.left - origin.right, 0, origin.left - box.right);
+    const dy = Math.max(box.top - origin.bottom, 0, origin.top - box.bottom);
+    const distance = dx * dx + dy * dy;
+    if (distance < bestDistance) {
+      best = element;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/** The rail's entry for the page that is open, else its first control. */
+function railEntry(rail: HTMLElement): HTMLElement | null {
+  const entries = [...rail.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    (element) => shown(element) && !element.hasAttribute(SCROLL_MARK),
+  );
+  return (
+    entries.find((element) => element.matches('[aria-current="page"]')) ??
+    entries[0] ??
+    null
+  );
+}
+
+/**
+ * Where left and right go once no control is left on the line: right from the
+ * rail into the page; left in the page to whatever is further left on another
+ * line, and from its left-most column to the rail.
+ */
+function acrossRegions(
+  region: HTMLElement,
+  from: HTMLElement,
+  direction: Direction,
+): HTMLElement | null {
+  const other = (name: RemoteRegion) =>
+    document.querySelector<HTMLElement>(`[${REGION}="${name}"]`);
+  const at = region.getAttribute(REGION);
+  if (at === "rail" && direction === "right") {
+    const page = other("page");
+    return page && nearestControl(page, from, () => true);
+  }
+  if (at === "page" && direction === "left") {
+    const edge = from.getBoundingClientRect().left;
+    const rail = other("rail");
+    return (
+      nearestControl(region, from, (box) => box.right <= edge + 1) ??
+      (rail && railEntry(rail))
+    );
+  }
+  return null;
+}
+
+function goTo(control: HTMLElement) {
+  // Held before it has focus, so that no keyboard starts to open.
+  const field = typedField(control);
+  if (field !== null) hold(field);
+  control.focus();
+}
+
 /**
  * Moves focus from `from` to the next control in `direction`, on screen or
  * scrolled out of sight: first within the scrolling area it is in, then in
- * the areas around that. True when the arrow has been used.
+ * the areas around that, and no further than the rail or the page it is in
+ * unless left or right leads out of it. True when the arrow has been used.
  */
 function moveFocus(from: HTMLElement, direction: Direction): boolean {
   // Inside a dialog or a menu only its own controls are in reach.
   const limit = from.closest<HTMLElement>(OVERLAY);
+  const region =
+    limit === null ? from.closest<HTMLElement>(`[${REGION}]`) : null;
   let scope: HTMLElement | null = from.hasAttribute(SCROLL_MARK)
     ? from
     : (from.parentElement?.closest<HTMLElement>(AREA) ?? null);
   for (;;) {
     if (limit !== null && (scope === null || !limit.contains(scope)))
       scope = limit;
-    const next = nextIn(scope ?? document, from, direction);
+    const next = nextIn(scope ?? region ?? document, from, direction);
     if (next !== null) {
-      // Held before it has focus, so that no keyboard starts to open.
-      const field = typedField(next);
-      if (field !== null) hold(field);
-      next.focus();
+      goTo(next);
       return true;
     }
     // Text after the last control of an area is read before leaving it.
     if (scope !== null && scope !== limit && readsOn(scope, direction)) {
       scope.scrollBy(scrollStep(scope, direction));
+      return true;
+    }
+    if (scope === null && region !== null) {
+      const beyond = acrossRegions(region, from, direction);
+      if (beyond !== null) goTo(beyond);
+      // At an edge the WebView would go across by itself, so the arrow is kept.
       return true;
     }
     if (scope === null || scope === limit) return false;
@@ -468,6 +564,25 @@ export function keepFocusOnRemoval(target: Document = document) {
   );
 }
 
+/** Whether the shell has been up since the app loaded the page. */
+let started = false;
+
+/**
+ * Inside the TV app, the first shell drawn after the app opens puts focus on
+ * the rail's entry for the current page, unless something in it already has
+ * focus. Later screens leave focus where the person has it.
+ */
+export function useRemoteStart(rail: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    if (started || androidApp() !== "tv") return;
+    started = true;
+    const focused = document.activeElement;
+    if (focused !== null && focused !== document.body) return;
+    if (rail.current !== null)
+      railEntry(rail.current)?.focus({ preventScroll: true });
+  }, [rail]);
+}
+
 /**
  * Inside the TV app, focus moves into `container` as it opens, and back to
  * whatever had it before once it closes.
@@ -484,8 +599,8 @@ export function useRemoteFocusScope(
         : null;
     const node = container.current;
     if (node && !node.contains(document.activeElement)) {
-      // A menu starts on its current choice, the drawer on the current
-      // page, anything else on its first control.
+      // A menu starts on its current choice, a list of screens on the current
+      // one, anything else on its first control.
       const candidates = Array.from(
         node.querySelectorAll<HTMLElement>(FOCUSABLE),
       ).filter(

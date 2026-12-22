@@ -24,6 +24,7 @@ import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { isDeviceSession } from "@/lib/login-required";
+import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { Eyebrow, Square } from "../components/chrome";
 import {
@@ -250,7 +251,12 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
 
   return (
     // The Next interface locks page scrolling, so the walk scrolls itself.
-    <div className="relative h-dvh overflow-y-auto bg-wv-app text-wv-fg">
+    <div
+      className={cn(
+        "relative h-dvh overflow-y-auto bg-wv-app text-wv-fg",
+        tvSafe("screen"),
+      )}
+    >
       <div className="mx-auto flex w-full max-w-[600px] flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16">
         {/* Above the lockup on a phone; in the page's corner once there is room. */}
         <div className="-mt-6 -mb-4 self-end sm:absolute sm:top-4 sm:right-6 sm:m-0">

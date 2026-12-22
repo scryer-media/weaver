@@ -20,10 +20,11 @@ import {
 } from "@/lib/android-bridge";
 import { announceDesktopReady } from "@/lib/desktop-bridge";
 import { useBackDismiss } from "@/lib/android-back";
-import { useRemoteFocusScope } from "@/lib/android-focus";
+import { remoteRegion, useRemoteStart } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useCanSignOut } from "@/lib/login-required";
+import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
@@ -52,6 +53,7 @@ import { PanelListBlock } from "./rail-blocks";
 import { settingsIds } from "@/next/testids";
 import { RailShortcuts } from "./RailShortcuts";
 import { PhoneShell } from "./PhoneShell";
+import { ShellLayout, useShellLayout } from "./shell-layout";
 import { useSignOut } from "./use-sign-out";
 
 export { useSignOut };
@@ -70,6 +72,9 @@ import { useTouchLayout } from "../components/use-touch-layout";
  * the same blocks, and the top bar grows the button that opens it. The button
  * lives here rather than in the header markup so a screen that replaces the
  * whole title bar (job detail) keeps it without knowing the drawer exists.
+ * `ShellLayout` says which of the two it is; the TV app has the rail at any
+ * width, and there the shell keeps its text and controls inside the TV's safe
+ * area while its grounds run to the edges.
  *
  * Throughput is the one rail block that is not the screen's to choose: it is
  * pinned to the foot of the rail, outside the part that scrolls, so the download
@@ -219,9 +224,13 @@ function WideShell({
   // In the Android app Back closes the drawer and the actions panel first.
   useBackDismiss(navOpen, closeNav);
   useBackDismiss(controlsOpen, closeControls);
-  // A remote's focus goes into the drawer as it opens and back as it shuts.
-  const drawer = useRef<HTMLElement>(null);
-  useRemoteFocusScope(navOpen, drawer);
+  // The TV app opens with the remote on the current page's entry in the rail.
+  const rail = useRef<HTMLElement>(null);
+  useRemoteStart(rail);
+  const layout = useShellLayout();
+  useEffect(() => {
+    if (layout === ShellLayout.Rail) setNavOpen(false);
+  }, [layout]);
 
   useEffect(() => {
     if (!navOpen) {
@@ -232,16 +241,8 @@ function WideShell({
         setNavOpen(false);
       }
     };
-    const desktop = window.matchMedia("(min-width: 64rem)");
-    const onDesktop = (event: MediaQueryListEvent) => {
-      if (event.matches) setNavOpen(false);
-    };
     document.addEventListener("keydown", onKeyDown);
-    desktop.addEventListener("change", onDesktop);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      desktop.removeEventListener("change", onDesktop);
-    };
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [navOpen]);
 
   useEffect(() => {
@@ -307,26 +308,33 @@ function WideShell({
 
   return (
     <div className="flex h-dvh overflow-hidden bg-wv-app text-wv-fg">
-      <aside className="hidden min-h-0 w-[236px] flex-none flex-col border-r border-wv-line-strong bg-wv-rail lg:flex">
+      <aside
+        ref={rail}
+        {...remoteRegion("rail")}
+        className={cn(
+          "hidden min-h-0 w-[236px] flex-none flex-col border-r border-wv-line-strong bg-wv-rail wv-rail:flex",
+          tvSafe("rail"),
+        )}
+      >
         {renderRail()}
       </aside>
 
       {navOpen ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
+        <div className="fixed inset-0 z-40 wv-rail:hidden">
           <div
             className="absolute inset-0 bg-[rgb(0_0_0_/_0.55)]"
             onPointerDown={() => setNavOpen(false)}
           />
-          <aside
-            ref={drawer}
-            className="absolute inset-y-0 left-0 flex w-[264px] max-w-[86vw] flex-col border-r border-wv-line-strong bg-wv-rail"
-          >
+          <aside className="absolute inset-y-0 left-0 flex w-[264px] max-w-[86vw] flex-col border-r border-wv-line-strong bg-wv-rail">
             {renderRail(closeNav)}
           </aside>
         </div>
       ) : null}
 
-      <div className="relative flex min-w-0 flex-1 flex-col">
+      <div
+        {...remoteRegion("page")}
+        className={cn("relative flex min-w-0 flex-1 flex-col", tvSafe("page"))}
+      >
         <button
           type="button"
           onClick={() => {
@@ -336,7 +344,7 @@ function WideShell({
           data-testid={testIds.shellOpenNavigation}
           aria-label={t("next.shell.openNavigation")}
           aria-expanded={navOpen}
-          className="absolute top-0 left-0 z-20 flex h-14 w-12 cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg lg:hidden"
+          className="absolute top-0 left-0 z-20 flex h-14 w-12 cursor-pointer items-center justify-center text-wv-muted hover:text-wv-fg wv-rail:hidden"
         >
           <Icon name="menu" size={17} />
           {update === undefined ? null : (
@@ -349,7 +357,7 @@ function WideShell({
         </button>
 
         {/* Below `sm` sign out is in the drawer, not beside the title bar. */}
-        <div className="relative flex flex-none">
+        <div className={cn("relative flex flex-none", tvSafe("header"))}>
           <div className="min-w-0 flex-1">
             {header ?? (
               /*
@@ -362,7 +370,7 @@ function WideShell({
                * the controls take a full-width row of their own, or wait in the
                * panel when the screen gives one.
                */
-              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 lg:pl-6">
+              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 wv-rail:pl-6">
                 <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8">
                   <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:min-w-0 max-sm:flex-initial max-sm:truncate">
                     {title}
@@ -463,7 +471,10 @@ function WideShell({
 
         <footer
           data-testid={testIds.shellFooter}
-          className="flex h-[34px] flex-none items-center gap-3 border-t border-wv-line-strong bg-wv-chrome px-4 font-wv-mono text-[11px] text-wv-muted sm:gap-4 sm:px-6"
+          className={cn(
+            "flex h-[34px] flex-none items-center gap-3 border-t border-wv-line-strong bg-wv-chrome px-4 font-wv-mono text-[11px] text-wv-muted sm:gap-4 sm:px-6",
+            tvSafe("footer"),
+          )}
         >
           <span
             data-testid={testIds.shellConnection}

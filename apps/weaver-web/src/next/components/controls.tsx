@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { usePasswordManagerIgnore } from "@/lib/password-manager";
+import { menuMargin } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "./icons";
 import { Menu, MenuCheckItem, MenuItem } from "./Menu";
@@ -723,8 +724,9 @@ function placeMenu(trigger: HTMLElement): MenuPlacement {
   const rect = trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   const right = viewport.clientWidth - rect.right;
-  const below = viewport.clientHeight - rect.bottom - MENU_GAP - MENU_MARGIN;
-  const above = rect.top - MENU_GAP - MENU_MARGIN;
+  const margin = menuMargin(MENU_MARGIN);
+  const below = viewport.clientHeight - rect.bottom - MENU_GAP - margin;
+  const above = rect.top - MENU_GAP - margin;
   if (below < 160 && above > below) {
     return {
       bottom: viewport.clientHeight - rect.top + MENU_GAP,

@@ -212,21 +212,15 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     }
 
     private fun applyInsets() {
-        val tv = app.isTv
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            // A TV may crop its edges: keep everything inside the 5% safe area.
-            val overscanX = if (tv) dp(48) else 0
-            val overscanY = if (tv) dp(27) else 0
-            view.setPadding(
-                bars.left + overscanX,
-                bars.top + overscanY,
-                bars.right + overscanX,
-                maxOf(bars.bottom, ime.bottom) + overscanY,
-            )
+            view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
             WindowInsetsCompat.CONSUMED
         }
+        // A TV may crop its edges: the native screens stay inside the 5% safe
+        // area. The page runs to the edges and keeps to the safe area itself.
+        if (app.isTv) nativeHost.setPadding(dp(48), dp(27), dp(48), dp(27))
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()

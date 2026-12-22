@@ -13,6 +13,8 @@ import {
   sendPairCode,
   type PairProblem,
 } from "@/lib/pairing";
+import { tvSafe } from "@/lib/tv-safe-area";
+import { cn } from "@/lib/utils";
 import { useNow } from "../data/clock";
 import { settingsIds } from "../testids";
 
@@ -70,7 +72,12 @@ export default function PairPage({ onSignIn }: { onSignIn?: () => void }) {
   };
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-wv-app p-6 text-[18px] text-wv-fg">
+    <div
+      className={cn(
+        "flex min-h-dvh items-center justify-center bg-wv-app p-6 text-[18px] text-wv-fg",
+        tvSafe("screen"),
+      )}
+    >
       <form
         onSubmit={submit}
         className="flex w-full max-w-[528px] flex-col gap-7 font-wv-ui"

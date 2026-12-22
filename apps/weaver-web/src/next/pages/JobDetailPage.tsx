@@ -1791,7 +1791,7 @@ export function JobDetail({
       }
       afterContent={phone ? phoneStrip : undefined}
       header={
-        <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome pt-2 pr-4 pb-[11px] pl-4 sm:py-[11px] sm:pr-[22px] sm:pl-12 lg:pl-[22px]">
+        <header className="flex flex-none flex-wrap items-center gap-[14px] border-b border-wv-line-strong bg-wv-chrome pt-2 pr-4 pb-[11px] pl-4 sm:py-[11px] sm:pr-[22px] sm:pl-12 wv-rail:pl-[22px]">
           {/* Below sm the back link and the state share the drawer button's
               row and the title takes the whole line under them. */}
           <div className="flex min-w-0 flex-[1_1_260px] items-center gap-[11px] max-sm:basis-full max-sm:flex-wrap max-sm:gap-y-1">
