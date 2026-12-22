@@ -42,6 +42,7 @@ mod datagrams;
 mod pump;
 mod records;
 mod sessions;
+mod spent;
 pub(crate) use pump::DIAL_BYTES;
 pub(crate) use records::PEER_BYTES;
 pub(crate) mod transport;

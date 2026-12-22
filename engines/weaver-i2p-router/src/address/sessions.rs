@@ -19,6 +19,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::num::NonZeroU32;
 
 mod openings;
+use super::spent::Spent;
 use crate::tunnels::replay::Replay;
 use openings::Openings;
 use weaver_i2p_proto::{
@@ -69,6 +70,11 @@ const STALLED: u32 = 20;
 /// opener may drop a tagset for replies after three minutes (ECIES-X25519
 /// "Parameters"; both routers do), so the shorter of the two bounds it.
 const OPENING_LIFE: u32 = 120;
+/// The reply tags an address keeps, without their keys, of openings of ours
+/// that were answered: every tag of the last 128, each until its opening's
+/// `OPENING_LIFE` ends. One client with five torrents had 39 answered in
+/// its first two minutes.
+const SPENT_TAGS: usize = 128 * ratchet::REPLY_TAGS;
 /// While an opening is unanswered no other is sent to its peer for this
 /// long: a new session message always takes a new ephemeral key, and the
 /// specification lets the higher layer's messages queue instead ("Multiple
@@ -135,7 +141,10 @@ pub(super) struct Crypto {
     extra: Option<Charge>,
     peak: usize,
     peers: HashMap<Slot, State>,
-    // When garlic no session could open last reached this address.
+    // Reply tags of our openings that were answered, until the opening's
+    // own time: a far end may answer more than one copy of it.
+    spent: Spent<u32>,
+    // When garlic for no session we hold last reached this address.
     unreadable: Option<NonZeroU32>,
     by_peer: HashMap<DestHash, VecDeque<Slot>>,
     timers: BTreeSet<(u32, Slot)>,
@@ -354,6 +363,7 @@ impl Crypto {
             tags: HashMap::new(),
             owners: Vec::new(),
             holes: Storage::default(),
+            spent: Spent::default(),
             free: Vec::new(),
             held: 0,
             extra: None,
@@ -1114,6 +1124,7 @@ impl Crypto {
             self.timers.first().map(|v| v.0),
             self.retirement.first().map(|v| v.0),
             self.windows.first().map(|v| v.0),
+            self.spent.deadline(),
             self.updates.first().map(|v| v.0),
             self.quiet.first().map(|v| v.0),
             // Due from the publish until it has run.
@@ -1128,6 +1139,7 @@ impl Crypto {
 
     pub fn expire(&mut self, now: u32) {
         self.cache.expire(now);
+        self.spent.expire(&self.budget, now);
         if self.openings.deadline().is_some_and(|due| due <= now) {
             let before = self.openings.bytes();
             self.openings.expire(now);
@@ -1342,6 +1354,8 @@ impl Crypto {
         if let Phase::Opening(init) = &state.phase {
             for tag in init.tags() {
                 self.tags.remove(&tag);
+                self.spent
+                    .keep(&self.budget, SPENT_TAGS, tag, state.expires);
             }
         }
         let owner = state.owner;
@@ -1694,8 +1708,10 @@ impl Crypto {
             Phase::Opening(init) => {
                 let (active, plain) = init.finish(self.keys.secret(state.remote), wire)?;
                 state.received = now;
+                let ends = state.expires;
                 self.tags.remove(&tag);
                 self.activate(slot, active, now)?;
+                self.spent.keep(&self.budget, SPENT_TAGS, tag, ends);
                 Ok(plain)
             }
             Phase::Active(session) => {
@@ -1742,6 +1758,8 @@ impl Crypto {
         let plain = if let Some(peer) = known {
             self.tagged(peer, tag, wire, now)
                 .because(Discard::SessionFailed)?
+        } else if self.spent.holds(&tag) {
+            return Err(Dropped::new(Discard::LaterReply));
         } else {
             let Ok(mut unknown) = ratchet::Opening::new(wire) else {
                 self.unreadable = NonZeroU32::new(now);
@@ -3630,6 +3648,78 @@ mod tests {
             ]
         );
         assert!(b.receive(parse(&open), now).is_ok());
+    }
+
+    // The far end replies to our opening more than once before it reads
+    // from us. Each reply after the first is known for one until the
+    // opening's own time ends, and does not make the session look
+    // unreadable: only garlic for no session we hold does.
+    #[test]
+    fn a_later_reply_to_an_answered_opening_is_known_and_restarts_nothing() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(84);
+        let mut a = party(&mut env, 1);
+        let mut b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        know(&mut a, &b);
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        let Phase::Opening(init) = &a.peers[&a.primary(right).unwrap()].phase else {
+            panic!()
+        };
+        let tags: Vec<_> = init.tags().collect();
+        assert_eq!(tags.len(), ratchet::REPLY_TAGS);
+        b.receive(parse(&open), NOW).unwrap();
+        let reply = b.send(&mut env, left, None, NOW).unwrap();
+        a.receive(parse(&reply), NOW).unwrap();
+        a.pin(right);
+        let old = a.primary(right).unwrap();
+        let first = NOW + STALLED;
+        a.send(&mut env, right, None, first).unwrap();
+        let reason = |a: &mut Crypto, tag: [u8; 8], now: u32| {
+            let mut body = 48u32.to_be_bytes().to_vec();
+            body.extend(tag);
+            body.extend([7; 40]);
+            let later = Message {
+                kind: MessageType::Garlic,
+                id: 1,
+                expiration_ms: u64::from(now) * 1000,
+                payload: &body,
+            };
+            a.receive(later, now).err().map(|d| d.reason)
+        };
+        // The tag the first reply used is among them.
+        for &tag in &tags {
+            assert_eq!(reason(&mut a, tag, first + 1), Some(Discard::LaterReply));
+        }
+        assert_eq!(a.unreadable, None);
+        a.send(&mut env, right, None, first + 2).unwrap();
+        assert_eq!(a.primary(right), Some(old));
+        // A tag of no session or opening we know still marks the address.
+        let ends = NOW + OPENING_LIFE;
+        assert_eq!(reason(&mut a, tags[5], ends - 1), Some(Discard::LaterReply));
+        assert_eq!(a.unreadable, None);
+        assert_eq!(reason(&mut a, tags[5], ends), Some(Discard::NoSession));
+        assert_eq!(a.unreadable, NonZeroU32::new(ends));
+        assert_eq!(a.spent.bytes(), 0);
+    }
+
+    // An address keeps the tags of the last answered openings only, and
+    // each is charged.
+    #[test]
+    fn the_tags_of_answered_openings_are_bounded_and_charged() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(85);
+        let budget = Budget::configured(64).unwrap();
+        let mut a = party_on(&mut env, 1, budget.clone());
+        for answered in 1..=130 {
+            let mut other = party(&mut env, (answered % 90) as u8 + 2);
+            establish(&mut env, &mut a, &mut other);
+            assert_eq!(a.spent.len(), answered.min(128) * ratchet::REPLY_TAGS);
+        }
+        let bytes = a.spent.bytes();
+        assert_eq!(bytes, SPENT_TAGS * Spent::<u32>::ENTRY_BYTES);
+        let used = budget.used(Class::Directory);
+        a.spent.expire(&budget, NOW + OPENING_LIFE);
+        assert_eq!((a.spent.len(), a.spent.bytes()), (0, 0));
+        assert_eq!(budget.used(Class::Directory), used - bytes);
     }
 
     // Unanswered sends and unreadable garlic restart nothing early for a

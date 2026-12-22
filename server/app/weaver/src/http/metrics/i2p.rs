@@ -223,6 +223,8 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
             Discard::EndedTunnel => "ended_tunnel",
             Discard::NotForUs => "not_for_us",
             Discard::NoSession => "no_session",
+            Discard::LateAnswer => "late_answer",
+            Discard::LaterReply => "later_reply",
             Discard::SessionFailed => "session_failed",
             Discard::Replayed => "replayed",
             Discard::UnknownSender => "unknown_sender",
