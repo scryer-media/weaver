@@ -219,14 +219,14 @@ tracker rule says. `exposure.dht` says whether a route runs the DHT.
 
 ### Cross-seeds
 
-A cross-seed is a torrent whose files were linked from a complete torrent
-held here instead of downloaded. One added by a `PARTIAL` match lacks a
+A cross-seed is a torrent whose files are those of a complete torrent held
+here, linked or read where they are, instead of downloaded. One added by a `PARTIAL` match lacks a
 little of its content: it is checked whole while `PAUSED`, then downloads the
 rest by itself, or stays paused until resumed when over 50 MiB is left.
 `crossSeedOrigin` is `OPERATOR` (added by
 the operator or an app), `FEED` (an RSS rule with the `MATCH` action),
 `INDEXER` (a search of an indexer) or `ANNOUNCE` (another program announced
-it); null on any other torrent. `crossSeedOf` is the torrent it was linked
+it); null on any other torrent. `crossSeedOf` is the torrent it was made
 from, null once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
 blocks), `HARD_LINKED` (the same files under other names), `IN_PLACE` (the
 very files of the other torrent, where they are), `COPIED` (either of the

@@ -1,0 +1,12 @@
+# Write. Sets where the files of cross-seeds added from now on are.
+# LINK: links in a folder of their own. IN_PLACE: the files of the torrent
+# matched, where they are; one that lacks a file is linked all the same.
+# Those added before stay as they are. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"placement": "IN_PLACE"}
+mutation SetCrossSeedPlacement($placement: TorrentCrossSeedPlacement!) {
+  updateSettings(input: { torrent: { crossSeedPlacement: $placement } }) {
+    torrent {
+      crossSeedPlacement
+    }
+  }
+}

@@ -35,6 +35,8 @@ is shown to the operator first and waits for a yes.
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
 | `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
+| `CrossSeedSettings` | `settings` | ADMIN |
+| `SetCrossSeedPlacement` | `updateSettings` | ADMIN |
 | `CrossSeedIndexers` | `crossSeedIndexers`, `settings` | ADMIN |
 | `AddCrossSeedIndexer` | `addCrossSeedIndexer` | ADMIN |
 | `UpdateCrossSeedIndexer` | `updateCrossSeedIndexer` | ADMIN |
@@ -127,9 +129,8 @@ Each file's leading comment gives its purpose and a variables example.
 ## Add a cross-seed
 
 `SubmitCrossSeed` adds a .torrent whose files are those of a complete torrent
-held here, linked from it and not downloaded, but for what a `PARTIAL` match
-lacks. It takes the .torrent file, not
-a magnet.
+held here: it seeds them and downloads nothing, but for what a `PARTIAL` match
+lacks. It takes the .torrent file, not a magnet.
 
 1. Name the file and the match mode, and wait for a yes: a cross-seed
    announces to its trackers once added. `STRICT` pairs files by path, name
@@ -146,7 +147,7 @@ a magnet.
    jq '.data.submitCrossSeed' result.json
    ```
 
-3. `added` gives its id, the torrent it was linked from (`sourceId`), the
+3. `added` gives its id, the torrent it was made from (`sourceId`), the
    `proof` and the `link`. `start` is what it does first: `SEEDS`;
    `DOWNLOADS`, checked whole, then downloading `bytesLeft` by itself; or
    `WAITS`, checked, then paused, for `bytesLeft` is over 50 MiB: tell the
@@ -157,6 +158,23 @@ a magnet.
    was left out for that, so it gained none. Otherwise
    `refusal.code` says why, and nothing was added:
    `references/refusal-codes.md`, "Cross-seeds".
+
+### Where its files are
+
+`crossSeedPlacement` (`CrossSeedSettings`) is `LINK` unless changed: a
+cross-seed gets links to the files held, in a folder of its own. With
+`IN_PLACE` one that lacks nothing gets no folder and no links: it seeds the
+files held where they are, under the names they have, and its `link` says
+`IN_PLACE`. It is linked all the same when it lacks a file, when a file is not
+there at its length or has a name that cannot be kept, or while the torrent it
+matched is being moved or renamed.
+
+Weaver writes to no file of one in place. Either of the two torrents removed
+with its files leaves those the other lists; the last one takes them. One
+moved gets copies. A file both list is not renamed (`SHARED_FILE`).
+
+`SetCrossSeedPlacement` changes it for cross-seeds added from then on, after a
+yes naming the choice.
 
 ## Search indexers for cross-seeds
 
