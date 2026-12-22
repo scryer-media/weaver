@@ -641,6 +641,7 @@ impl TorrentService {
         }
         torrent.store = Some(store);
         torrent.intake = Some(intake);
+        self.inner.raise_ready(job_id);
     }
 
     // Where a torrent's bytes in memory are counted: the accountant every

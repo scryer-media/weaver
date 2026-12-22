@@ -1978,8 +1978,10 @@ impl NetworkingMutation {
                 .await
                 .map_err(|error| crate::auth::graphql_error("INTERNAL", error.to_string()))?;
         }
+        let rss = ctx.data::<crate::rss::RssService>()?;
+        rss.routes_changed();
         if consumer == core::Consumer::CrossSeedSearch {
-            ctx.data::<crate::rss::RssService>()?.search_changed();
+            rss.search_changed();
         }
         Ok(NetworkRoute {
             consumer: consumer.key(),

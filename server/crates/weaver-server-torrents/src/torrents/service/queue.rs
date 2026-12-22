@@ -13,14 +13,15 @@ use crate::SchedulerError;
 use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
-    AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker, CrossSeedMade,
-    CrossSeedRefused, FinishedTorrent, JobClass, RefusalReason, Submission,
+    AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker, CrossSeedCame,
+    CrossSeedMade, FinishedTorrent, JobClass, RefusalReason, Submission,
 };
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::Protocol;
 use crate::jobs::model::{FieldUpdate, JobUpdate, PRIORITY_ATTRIBUTE_KEY};
 use crate::proxies::ProxyRuntime;
 use crate::torrents::admission::Refusal;
+use crate::torrents::cross_seed::Reached;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -514,6 +515,10 @@ impl ClassIntake for TorrentClass {
         self.service().map(|service| service.subscribe_finished())
     }
 
+    fn ready(&self) -> Option<broadcast::Receiver<JobId>> {
+        self.service().map(|service| service.subscribe_ready())
+    }
+
     async fn add(&self, submission: Submission) -> Result<JobId, AddRefusal> {
         let service = self
             .service()
@@ -538,13 +543,16 @@ impl ClassIntake for TorrentClass {
         &self,
         metainfo: Vec<u8>,
         asker: CrossSeedAsker,
+        reached: Reached,
     ) -> Result<CrossSeedAnswer, AddRefusal> {
         let service = self
             .service()
             .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
-        let (hashes, added) = service.cross_seed_asked(metainfo, None, asker).await;
-        let added = match added {
-            Ok(CrossSeedOutcome::Added(added)) => Ok(CrossSeedMade {
+        let asked = service
+            .cross_seed_asked(metainfo, None, asker, reached)
+            .await;
+        let came = match asked.came {
+            Ok(CrossSeedOutcome::Added(added)) => CrossSeedCame::Made(CrossSeedMade {
                 job_id: added.job_id,
                 decision: match added.start {
                     CrossSeedStart::Seeds => SnatchDecision::Added,
@@ -552,52 +560,71 @@ impl ClassIntake for TorrentClass {
                     CrossSeedStart::Waits { .. } => SnatchDecision::AddedWaiting,
                 },
             }),
-            // It is what was here, whatever it gained.
-            Ok(CrossSeedOutcome::TrackersAdded { job_id, .. }) => Err(CrossSeedRefused {
-                text: CrossSeedRefusal::AlreadyHeld(job_id).to_string(),
-                decision: SnatchDecision::AlreadyHeld,
-            }),
-            Err(refused) => Err(CrossSeedRefused {
-                text: refused.to_string(),
-                decision: match refused {
-                    CrossSeedRefusal::AlreadyHeld(_) => SnatchDecision::AlreadyHeld,
-                    CrossSeedRefusal::Add(error) => match error {
-                        // Nothing was decided of it.
-                        AddError::Off | AddError::State(_) => return Err(refusal(error)),
-                        AddError::Invalid(_) => SnatchDecision::NotATorrent,
-                        AddError::Refused(_)
-                        | AddError::Duplicate(_)
-                        | AddError::EndedFor(_)
-                        | AddError::NoNetwork(_)
-                        | AddError::Forbidden(_) => SnatchDecision::NotAdmitted,
+            // An automatic one adds no tracker.
+            Ok(CrossSeedOutcome::TrackersAdded { .. }) => {
+                CrossSeedCame::Refused(SnatchDecision::AlreadyHeld)
+            }
+            Err(CrossSeedRefusal::Add(AddError::Off)) => return Err(refusal(AddError::Off)),
+            Err(refused) => {
+                tracing::debug!(asker = ?asker, refusal = %refused, "a cross-seed was not made");
+                match refused.wait() {
+                    Some(cause) => CrossSeedCame::Waits {
+                        cause,
+                        on: asked.waits_on,
                     },
-                    CrossSeedRefusal::NothingAlike { .. } => SnatchDecision::NothingAlike,
-                    CrossSeedRefusal::NoMatch { refusal, .. } => match refusal {
-                        MatchRefusal::TooMuchMissing { .. } => SnatchDecision::TooMuchMissing,
-                        MatchRefusal::NoPartner { .. }
-                        | MatchRefusal::SameInfoHash
-                        | MatchRefusal::NoFiles
-                        | MatchRefusal::NothingPaired => SnatchDecision::NoMatch,
-                    },
-                    CrossSeedRefusal::NotProven { .. } => SnatchDecision::NotProven,
-                    CrossSeedRefusal::NotPlaced { refusal, .. } => match refusal {
-                        PlaceRefusal::SharedPiece { .. } => SnatchDecision::SharedPiece,
-                        PlaceRefusal::PathTaken { .. } => SnatchDecision::PathTaken,
-                        PlaceRefusal::DestinationExists
-                        | PlaceRefusal::OwnerUnread
-                        | PlaceRefusal::Folder(_)
-                        | PlaceRefusal::NoLink
-                        | PlaceRefusal::SourceClosed
-                        | PlaceRefusal::SourceMissing { .. }
-                        | PlaceRefusal::SourceOutside { .. }
-                        | PlaceRefusal::SourceChanged { .. }
-                        | PlaceRefusal::Path { .. }
-                        | PlaceRefusal::File { .. } => SnatchDecision::NotPlaced,
-                    },
-                },
-            }),
+                    None => CrossSeedCame::Refused(decision_of(&refused)),
+                }
+            }
         };
-        Ok(CrossSeedAnswer { hashes, added })
+        Ok(CrossSeedAnswer {
+            hashes: asked.hashes,
+            came,
+            reached: asked.reached,
+        })
+    }
+}
+
+// What a refusal decides of the item it was asked for by. One that decides
+// nothing yet (`CrossSeedRefusal::wait`) is what it would be were it final.
+fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
+    match refused {
+        CrossSeedRefusal::AlreadyHeld(_) => SnatchDecision::AlreadyHeld,
+        CrossSeedRefusal::Add(error) => match error {
+            AddError::Invalid(_) => SnatchDecision::NotATorrent,
+            AddError::Refused(_)
+            | AddError::Duplicate(_)
+            | AddError::EndedFor(_)
+            | AddError::NoNetwork(_)
+            | AddError::Off
+            | AddError::State(_)
+            | AddError::Forbidden(_) => SnatchDecision::NotAdmitted,
+        },
+        CrossSeedRefusal::NothingAlike { .. } => SnatchDecision::NothingAlike,
+        CrossSeedRefusal::NoMatch { refusal, .. } => match refusal {
+            MatchRefusal::TooMuchMissing { .. } => SnatchDecision::TooMuchMissing,
+            MatchRefusal::NoPartner { .. }
+            | MatchRefusal::SameInfoHash
+            | MatchRefusal::NoFiles
+            | MatchRefusal::NothingPaired => SnatchDecision::NoMatch,
+        },
+        CrossSeedRefusal::NotProven { .. } | CrossSeedRefusal::NotRestored { .. } => {
+            SnatchDecision::NotProven
+        }
+        CrossSeedRefusal::NotPlaced { refusal, .. } => match refusal {
+            PlaceRefusal::SharedPiece { .. } => SnatchDecision::SharedPiece,
+            PlaceRefusal::PathTaken { .. } => SnatchDecision::PathTaken,
+            PlaceRefusal::DestinationExists
+            | PlaceRefusal::OwnerUnread
+            | PlaceRefusal::Folder(_)
+            | PlaceRefusal::NoLink
+            | PlaceRefusal::SourceClosed
+            | PlaceRefusal::SourceMissing { .. }
+            | PlaceRefusal::SourceOutside { .. }
+            | PlaceRefusal::SourceChanged { .. }
+            | PlaceRefusal::Path { .. }
+            | PlaceRefusal::File { .. } => SnatchDecision::NotPlaced,
+        },
+        CrossSeedRefusal::Failed(_) => SnatchDecision::NotPlaced,
     }
 }
 

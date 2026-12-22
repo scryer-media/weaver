@@ -241,7 +241,6 @@ impl RssService {
         cancellation: crate::bandwidth::schedule::ScheduleCancellation,
     ) -> Result<RssSyncReport, RssServiceError> {
         self.take_up_waiting_items().await;
-        self.ring_matched();
         let service = self.clone();
         let feeds =
             tokio::task::spawn_blocking(move || service.load_target_feeds(target, due_only))
@@ -542,7 +541,8 @@ impl RssService {
                         RssRuleAction::Match => self
                             .match_item_cancellable(feed, &item, cancellation)
                             .await
-                            .map(|()| None),
+                            .map(|()| None)
+                            .map_err(NotAdded::from),
                     };
                     report.items_accepted += 1;
                     match added {

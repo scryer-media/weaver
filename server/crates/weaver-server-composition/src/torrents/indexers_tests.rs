@@ -6,11 +6,11 @@ use weaver_torrent::TorrentFormat;
 
 use super::file_index_tests::{add, execute, made};
 use super::indexers::{
-    ApiKey, CrossSeedIndexers, IndexerCaps, IndexerEdit, IndexerState, KeyEdit, MAX_INDEXERS,
-    SearchAgain, SearchIds, SearchedPlace,
+    ApiKey, AskedIndexer, CrossSeedIndexers, IndexerCaps, IndexerEdit, IndexerState, KeyEdit,
+    MAX_INDEXERS, SearchAgain, SearchIds, SearchedPlace,
 };
 use super::model::CrossSeedOrigin;
-use super::snatches::{CrossSeedSnatches, SnatchKey};
+use super::snatches::{BegunSnatch, CrossSeedSnatches, SnatchKey, SnatchState};
 use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::persistence::Database;
 use crate::persistence::encryption::EncryptionKey;
@@ -26,6 +26,11 @@ fn edit(url: &str, api_key: KeyEdit) -> IndexerEdit {
         enabled: true,
         categories: vec![5000, 2000, 5000],
     }
+}
+
+// Indexer `id` as it is asked now.
+fn asks(db: &Database, id: u32) -> AskedIndexer {
+    db.cross_seed_indexer(id).unwrap().unwrap().asked()
 }
 
 fn count(db: &Database, table: &str) -> i64 {
@@ -91,9 +96,9 @@ fn an_indexers_key_is_sealed() {
         swept_at: Some(50),
         caps: Some((40, caps)),
     };
-    db.snooze_cross_seed_indexer(id, 90).unwrap();
-    db.begin_cross_seed_sweep(id, 50).unwrap();
-    db.keep_cross_seed_caps(id, caps, 40).unwrap();
+    db.snooze_cross_seed_indexer(asks(&db, id), 90).unwrap();
+    db.begin_cross_seed_sweep(asks(&db, id), 50).unwrap();
+    db.keep_cross_seed_caps(asks(&db, id), caps, 40).unwrap();
     assert!(
         db.edit_cross_seed_indexer(id, edit(url, KeyEdit::Keep))
             .unwrap()
@@ -105,8 +110,8 @@ fn an_indexers_key_is_sealed() {
         ("https://indexer.test/other", KeyEdit::Keep),
         ("https://indexer.test/other", KeyEdit::Clear),
     ] {
-        db.snooze_cross_seed_indexer(id, 90).unwrap();
-        db.keep_cross_seed_caps(id, caps, 40).unwrap();
+        db.snooze_cross_seed_indexer(asks(&db, id), 90).unwrap();
+        db.keep_cross_seed_caps(asks(&db, id), caps, 40).unwrap();
         assert!(db.edit_cross_seed_indexer(id, edit(url, key)).unwrap());
         let state = db.cross_seed_indexer_state(id).unwrap();
         let anew = IndexerState {
@@ -149,9 +154,10 @@ fn an_indexers_rows_go_with_it() {
     for id in [1, 2] {
         let added = db.add_cross_seed_indexer(edit("https://indexer.test/", KeyEdit::Clear));
         assert_eq!(added.unwrap(), Some(id));
-        db.begin_cross_seed_sweep(id, 1).unwrap();
+        db.begin_cross_seed_sweep(asks(&db, id), 1).unwrap();
         for torrent in [1, 2] {
-            db.note_cross_seed_search(id, JobId(torrent), 5).unwrap();
+            db.note_cross_seed_search(asks(&db, id), JobId(torrent), 5)
+                .unwrap();
         }
         assert_eq!(db.begin_snatch(key(id), 1).unwrap(), None);
     }
@@ -168,17 +174,122 @@ fn an_indexers_rows_go_with_it() {
     assert_eq!(rows(), [2, 4, 2, 4, 2]);
     execute(&db, "DELETE FROM torrents WHERE job_id = 1", vec![]);
     assert_eq!(rows(), [2, 4, 2, 2, 2]);
+    let gone = asks(&db, 1);
     assert!(db.delete_cross_seed_indexer(1).unwrap());
     assert!(!db.delete_cross_seed_indexer(1).unwrap());
-    db.snooze_cross_seed_indexer(1, 9).unwrap();
-    db.begin_cross_seed_sweep(1, 9).unwrap();
-    db.keep_cross_seed_caps(1, IndexerCaps::default(), 9)
+    db.snooze_cross_seed_indexer(gone, 9).unwrap();
+    db.begin_cross_seed_sweep(gone, 9).unwrap();
+    db.keep_cross_seed_caps(gone, IndexerCaps::default(), 9)
         .unwrap();
-    db.note_cross_seed_search(1, JobId(2), 9).unwrap();
-    db.note_cross_seed_search(2, JobId(1), 9).unwrap();
+    db.note_cross_seed_search(gone, JobId(2), 9).unwrap();
+    db.note_cross_seed_search(asks(&db, 2), JobId(1), 9)
+        .unwrap();
     assert_eq!(rows(), [1, 2, 1, 1, 1]);
     assert_eq!(db.snatch(key(1)).unwrap(), None);
     assert!(db.snatch(key(2)).unwrap().is_some());
+}
+
+// What an indexer answered at one address, or with one key, is written on it
+// for no other.
+#[test]
+fn nothing_is_written_of_an_indexer_asked_elsewhere() {
+    let db = Database::open_in_memory().unwrap();
+    hold(&db, 1);
+    let url = "https://indexer.test/api";
+    let id = db.add_cross_seed_indexer(edit(url, KeyEdit::Set(KEY.to_owned())));
+    let id = id.unwrap().unwrap();
+    let other = "https://indexer.test/other";
+    for (url, key, anew) in [
+        (url, KeyEdit::Keep, false),
+        (other, KeyEdit::Keep, true),
+        (other, KeyEdit::Set("another".to_owned()), true),
+        (other, KeyEdit::Clear, true),
+    ] {
+        let was = asks(&db, id);
+        assert!(db.edit_cross_seed_indexer(id, edit(url, key)).unwrap());
+        assert_eq!(asks(&db, id) != was, anew);
+        if !anew {
+            continue;
+        }
+        db.snooze_cross_seed_indexer(was, 90).unwrap();
+        db.begin_cross_seed_sweep(was, 90).unwrap();
+        db.keep_cross_seed_caps(was, IndexerCaps::default(), 90)
+            .unwrap();
+        db.note_cross_seed_search(was, JobId(1), 90).unwrap();
+        let begun = db.begin_indexer_snatch(was, [7; 32], 90).unwrap();
+        assert_eq!(begun, BegunSnatch::Changed);
+        assert_eq!(
+            db.cross_seed_indexer_state(id).unwrap(),
+            IndexerState::default()
+        );
+        assert_eq!(count(&db, "cross_seed_searches"), 0);
+        assert_eq!(count(&db, "cross_seed_snatches"), 0);
+    }
+    let now = asks(&db, id);
+    let begun = db.begin_indexer_snatch(now, [7; 32], 90).unwrap();
+    assert_eq!(begun, BegunSnatch::Begun);
+    let key = SnatchKey {
+        origin: CrossSeedOrigin::Indexer,
+        origin_id: id,
+        guid_hash: [7; 32],
+    };
+    assert_eq!(
+        db.snatch(key).unwrap().unwrap().state,
+        SnatchState::Fetching
+    );
+    let begun = db.begin_indexer_snatch(now, [7; 32], 90).unwrap();
+    assert_eq!(begun, BegunSnatch::Not);
+}
+
+// The id of an indexer removed is no other's, the last one's included.
+#[test]
+fn the_id_of_an_indexer_is_given_once() {
+    let db = Database::open_in_memory().unwrap();
+    let add = || {
+        let added = db.add_cross_seed_indexer(edit("https://indexer.test/", KeyEdit::Clear));
+        added.unwrap().unwrap()
+    };
+    for id in 1..=3 {
+        assert_eq!(add(), id);
+        assert!(db.delete_cross_seed_indexer(id).unwrap());
+    }
+    // Those of a database that kept no count are not given again either.
+    assert_eq!(add(), 4);
+    execute(
+        &db,
+        "DELETE FROM settings WHERE key = 'cross_seed_last_indexer_id'",
+        vec![],
+    );
+    assert_eq!(add(), 5);
+}
+
+// A search noted at a time to come is one of now once a sweep begins, for
+// that indexer alone.
+#[test]
+fn a_search_of_a_time_to_come_is_one_of_now() {
+    let db = Database::open_in_memory().unwrap();
+    hold(&db, 2);
+    for id in [1, 2] {
+        let added = db.add_cross_seed_indexer(edit("https://indexer.test/", KeyEdit::Clear));
+        assert_eq!(added.unwrap(), Some(id));
+        for (torrent, at) in [(1, 5), (2, 900)] {
+            db.note_cross_seed_search(asks(&db, id), JobId(torrent), at)
+                .unwrap();
+        }
+    }
+    db.begin_cross_seed_sweep(asks(&db, 1), 50).unwrap();
+    let again = SearchAgain {
+        last_by: 1000,
+        first_from: 0,
+    };
+    let read = |id| -> Vec<(i64, u64)> {
+        let page = db.cross_seed_search_again(id, again, None, 9).unwrap();
+        page.into_iter()
+            .map(|(place, _)| (place.last_at, place.job_id.0))
+            .collect()
+    };
+    assert_eq!(read(1), [(5, 1), (50, 2)]);
+    assert_eq!(read(2), [(5, 1), (900, 2)]);
 }
 
 // A torrent is read to be searched for while it has not been, or not for
@@ -200,9 +311,11 @@ fn the_torrents_to_search_for_are_read_by_page() {
     let id = added.unwrap().unwrap();
     // Searched for at 10, and 4 again at 20.
     for torrent in [2, 3, 4] {
-        db.note_cross_seed_search(id, JobId(torrent), 10).unwrap();
+        db.note_cross_seed_search(asks(&db, id), JobId(torrent), 10)
+            .unwrap();
     }
-    db.note_cross_seed_search(id, JobId(4), 20).unwrap();
+    db.note_cross_seed_search(asks(&db, id), JobId(4), 20)
+        .unwrap();
     assert_eq!(db.last_cross_seed_search(id).unwrap(), Some(20));
     let never = |after, limit| -> Vec<u64> {
         let page = db.cross_seed_never_searched(id, after, limit).unwrap();

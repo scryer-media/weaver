@@ -1041,6 +1041,9 @@ pub struct Inner {
     // Each torrent whose download ended, for whoever follows that. Sent
     // only while one listens.
     pub finished: tokio::sync::broadcast::Sender<FinishedTorrent>,
+    // Each torrent that may have become what a cross-seed is made of, as it
+    // does: brought back, complete, or checked.
+    pub ready: tokio::sync::broadcast::Sender<JobId>,
     // The cross-seeds whose files are being placed.
     placing: Arc<weaver_server_torrent_store::torrents::cross_place::Placing>,
     // How many views were built.
@@ -1182,6 +1185,7 @@ impl TorrentService {
                 pass_counts: watch::channel(policy::PassCounts::default()).0,
                 snapshot: snapshot::Snapshot::default(),
                 finished: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
+                ready: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 placing: Arc::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
@@ -1426,6 +1430,12 @@ impl TorrentService {
     /// behind loses the oldest.
     pub fn subscribe_finished(&self) -> tokio::sync::broadcast::Receiver<FinishedTorrent> {
         self.inner.finished.subscribe()
+    }
+
+    /// The torrents that from now on may become what a cross-seed is made
+    /// of, each as it is brought back, completes or has been checked.
+    pub fn subscribe_ready(&self) -> tokio::sync::broadcast::Receiver<JobId> {
+        self.inner.ready.subscribe()
     }
 
     /// The time on the service's clock, in milliseconds since the epoch:

@@ -399,9 +399,11 @@ async fn a_result_of_a_search_is_added_and_seeds() {
         ..IndexerCaps::default()
     };
     let now = chrono::Utc::now().timestamp();
-    db.keep_cross_seed_caps(indexer, caps, now).unwrap();
+    let asked = db.cross_seed_indexer(indexer).unwrap().unwrap().asked();
+    db.keep_cross_seed_caps(asked, caps, now).unwrap();
     fed.served.put("/a.torrent", StatusCode::OK, matching(None));
-    let link = format!("{}/a.torrent", fed.base);
+    // On another host than the indexer's, so it waits for no turn there.
+    let link = format!("{}/a.torrent", fed.base).replace("127.0.0.1", "localhost");
     let found = format!(
         r#"<?xml version="1.0"?><rss version="2.0"><channel><item><guid>{link}</guid>
            <title>An item</title><size>100000</size>

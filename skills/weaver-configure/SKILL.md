@@ -163,7 +163,8 @@ its download ends, and in a pass once a day. What is found is added as a
 cross-seed only if it is of about the size of the torrent searched for and
 its files match and are proven, as for a `MATCH` rule below.
 
-An indexer is asked at most one search every 30 seconds and 400 a pass. A
+An indexer is asked for one thing every 30 seconds, be it a search, a test or
+a .torrent from its own host, and for at most 400 searches a pass. A
 torrent is searched for again on one after 3 days, and no more 2 weeks after
 the first time. An indexer that answers with a rate limit is left alone for as
 long as it says, or 1 hour (`snoozedUntil`).
@@ -216,7 +217,10 @@ only if its files match and are proven. The answer waits for none of that:
 The same `tracker` and `guid` announced again is answered from what came of it
 and not asked for again, but for one whose .torrent did not come: that is
 asked for at an announce 1 hour or more after the first request and 6 hours or
-more after the second, and no more after the third.
+more after the second, and no more after the third. One Weaver stopped before
+it had is asked for again at the next announce, three times at most in all. A
+request that never left, as with no route, does not count, and is made once
+there is a route.
 
 The operator sets the other program up; this skill does not post to it.
 

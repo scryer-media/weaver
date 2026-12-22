@@ -14,6 +14,7 @@ use weaver_server_db::persistence::sql_runtime::{
 };
 use weaver_torrent::core::hash_id::InfoHashes;
 
+use super::indexers::AskedIndexer;
 use super::model::CrossSeedOrigin;
 use super::queries::{TorrentDatabase, corrupt, hash};
 use super::sealed::{open_metainfo, seal_metainfo};
@@ -313,6 +314,16 @@ pub struct ListedSnatch {
     pub snatch: Snatch,
 }
 
+/// Whether the .torrent of an indexer's result is the caller's to fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BegunSnatch {
+    Begun,
+    /// Its row says it is not.
+    Not,
+    /// The indexer was edited, or is gone.
+    Changed,
+}
+
 const AT_KEY: &str = "origin = {} AND origin_id = {} AND guid_hash = {}";
 const SNATCH_SQL: &str = "SELECT state, decision, info_hash_v1, info_hash_v2, at, \
             attempts, next_attempt_at \
@@ -424,6 +435,14 @@ pub trait CrossSeedSnatches {
     /// None when it is the caller's to fetch; else the row that says it is
     /// not.
     fn begin_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<Snatch>, StateError>;
+    /// The same for a result of an indexer, while it is still asked where it
+    /// gave it.
+    fn begin_indexer_snatch(
+        &self,
+        indexer: AskedIndexer,
+        guid_hash: [u8; 32],
+        at: i64,
+    ) -> Result<BegunSnatch, StateError>;
     /// Records an item that is not fetched, and why.
     fn skip_snatch(
         &self,
@@ -491,6 +510,48 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
                         return Ok(None);
                     }
                     snatch_tx(tx, &key).await
+                })
+            })
+            .await
+        })
+    }
+
+    fn begin_indexer_snatch(
+        &self,
+        indexer: AskedIndexer,
+        guid_hash: [u8; 32],
+        at: i64,
+    ) -> Result<BegunSnatch, StateError> {
+        let key = SnatchKey {
+            origin: CrossSeedOrigin::Indexer,
+            origin_id: indexer.id,
+            guid_hash,
+        };
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "begin_indexer_snatch", |tx| {
+                Box::pin(async move {
+                    // Holds the indexer's row to the end of the transaction:
+                    // no edit of it comes between.
+                    let asked = tx
+                        .execute(
+                            "UPDATE cross_seed_indexers SET generation = generation \
+                              WHERE id = {} AND generation = {}",
+                            &[
+                                SqlArg::I64(i64::from(indexer.id)),
+                                SqlArg::I64(indexer.generation),
+                            ],
+                        )
+                        .await?;
+                    if asked == 0 {
+                        return Ok(BegunSnatch::Changed);
+                    }
+                    let begun = put_tx(tx, &key, SnatchState::Fetching, None, true, at).await?;
+                    Ok(if begun {
+                        BegunSnatch::Begun
+                    } else {
+                        BegunSnatch::Not
+                    })
                 })
             })
             .await

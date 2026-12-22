@@ -16,7 +16,8 @@ use weaver_server_core::settings::model::CrossSeedMatch;
 use weaver_server_core::torrents::model::{CrossSeedOrigin, LinkKind};
 use weaver_server_core::torrents::service::cross_seed::{
     CrossSeedOutcome, CrossSeedRefusal, CrossSeedStart, CrossSeeded, ListedSnatch, MatchRefusal,
-    PlaceRefusal, Proof, ProofRefusal, ReadCause, SnatchDecision, SnatchPlace, SnatchState,
+    PlaceRefusal, Proof, ProofRefusal, Reached, ReadCause, SnatchDecision, SnatchPlace,
+    SnatchState,
 };
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource};
@@ -567,6 +568,9 @@ pub enum CrossSeedRefusalReasonGql {
     SourceUnchecked,
     /// `NOT_PROVEN`: `torrentId` is not complete.
     SourceIncomplete,
+    /// `NOT_PROVEN`: `torrentId` is not brought back yet since Weaver
+    /// started, or could not be: resuming it may let this one be added.
+    SourceNotRestored,
     /// `NOT_PROVEN`: piece `piece` does not match its hash.
     PieceMismatch,
     /// `NOT_PROVEN`: the two torrents give `file` different hashes.
@@ -715,6 +719,12 @@ impl CrossSeedRefusalGql {
                 source_job,
                 refusal,
             } => Self::new(Code::NotPlaced, refusal.into()).about(source_job),
+            CrossSeedRefusal::NotRestored { source_job, .. } => {
+                Self::new(Code::NotProven, Why::of(Reason::SourceNotRestored)).about(source_job)
+            }
+            CrossSeedRefusal::Failed(cause) => {
+                return Err(add_error(AddError::State(cause.to_string())));
+            }
         })
     }
 }
@@ -845,15 +855,20 @@ pub(super) async fn submit(
         return Err(invalid_input("a cross-seed is added from a torrent file"));
     };
     let matched = input.match_mode.map(CrossSeedMatch::from);
-    let (_, asked) = service
-        .cross_seed_asked(metainfo, matched, CrossSeedAsker::OPERATOR)
+    let asked = service
+        .cross_seed_asked(
+            metainfo,
+            matched,
+            CrossSeedAsker::OPERATOR,
+            Reached::default(),
+        )
         .await;
     let mut result = SubmitCrossSeedResultGql {
         added: None,
         trackers_added: None,
         refusal: None,
     };
-    match asked {
+    match asked.came {
         Ok(CrossSeedOutcome::Added(added)) => result.added = Some(added.into()),
         Ok(CrossSeedOutcome::TrackersAdded { job_id, count }) => {
             result.trackers_added = Some(CrossSeedTrackersAddedGql {

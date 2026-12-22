@@ -304,8 +304,9 @@ async fn releases_with_secrets(lines: Lines) {
     for release in releases.into_iter().chain([unreached]) {
         assert_eq!(fed.announced(release).await, Announced::Taken);
         fed.rss.fetch_announced().await;
+        // Each before the next, which may wait for one added by then.
+        fed.rss.decide_matched().await;
     }
-    fed.rss.decide_matched().await;
     let came = sites.map(|site| fed.announce_came_to(site, &path).unwrap().1);
     assert_eq!(
         came,

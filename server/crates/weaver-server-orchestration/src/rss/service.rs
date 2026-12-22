@@ -16,6 +16,7 @@ use crate::ingest::{Kind, SubmissionOptions, classify, submit_nzb_bytes_with_opt
 use crate::jobs::class::{AddRefusal, ClassIntake, RefusalReason, Route, Submission};
 use crate::jobs::{CallerScopedIdempotency, SubmissionOrigin};
 use crate::proxies::{Consumer, FetchOptions, read_body, routed_fetch};
+use crate::rss::matching::FetchFault;
 use crate::rss::model::{FeedItem, apply_basic_auth, build_submission_metadata, unix_now_secs};
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
@@ -379,14 +380,42 @@ impl RssService {
         url: &str,
         conditional: bool,
     ) -> Result<reqwest::Response, RssServiceError> {
-        let feed_url =
-            reqwest::Url::parse(&feed.url).map_err(|e| RssServiceError::Http(e.to_string()))?;
-        let url = reqwest::Url::parse(url).map_err(|e| RssServiceError::Http(e.to_string()))?;
+        for url in [&feed.url, url] {
+            reqwest::Url::parse(url).map_err(|e| RssServiceError::Http(e.to_string()))?;
+        }
+        self.request_on_feed_route(feed, url, conditional)
+            .await
+            .map_err(|fault| match fault {
+                FetchFault::NoRoute => RssServiceError::Http("RSS request has no route".into()),
+                FetchFault::Transport(failure)
+                    if failure.kind == crate::proxies::FetchFailureKind::RoutesChanging =>
+                {
+                    RssServiceError::RoutesChanging
+                }
+                FetchFault::Transport(failure) => RssServiceError::Http(failure.message),
+                fault @ (FetchFault::Url
+                | FetchFault::Refused(_)
+                | FetchFault::Status(_)
+                | FetchFault::Broken(_)
+                | FetchFault::Torrent(_)
+                | FetchFault::Indexer(_)) => RssServiceError::Http(fault.to_string()),
+            })
+    }
+
+    // One request on the route of `feed`, by what it came to.
+    pub(super) async fn request_on_feed_route(
+        &self,
+        feed: &RssFeedRow,
+        url: &str,
+        conditional: bool,
+    ) -> Result<reqwest::Response, FetchFault> {
+        let feed_url = reqwest::Url::parse(&feed.url).map_err(|_| FetchFault::Url)?;
+        let url = reqwest::Url::parse(url).map_err(|_| FetchFault::Url)?;
         let runtime = self
             .inner
             .handle
             .proxy_runtime()
-            .ok_or_else(|| RssServiceError::Http("RSS request has no route".into()))?;
+            .ok_or(FetchFault::NoRoute)?;
         let options = FetchOptions {
             label: "RSS",
             timeout: Duration::from_secs(120),
@@ -416,13 +445,7 @@ impl RssService {
             },
         )
         .await
-        .map_err(|failure| {
-            if failure.kind == crate::proxies::FetchFailureKind::RoutesChanging {
-                RssServiceError::RoutesChanging
-            } else {
-                RssServiceError::Http(failure.message)
-            }
-        })
+        .map_err(FetchFault::Transport)
     }
 
     // The seen row of `item`, written with the rest of its poll's.

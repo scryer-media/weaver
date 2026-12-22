@@ -1060,6 +1060,11 @@ enum CrossSeedRefusalReason {
 	"""
 	SOURCE_INCOMPLETE
 	"""
+	`NOT_PROVEN`: `torrentId` is not brought back yet since Weaver
+	started, or could not be: resuming it may let this one be added.
+	"""
+	SOURCE_NOT_RESTORED
+	"""
 	`NOT_PROVEN`: piece `piece` does not match its hash.
 	"""
 	PIECE_MISMATCH

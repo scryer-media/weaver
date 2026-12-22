@@ -216,6 +216,9 @@ impl CrossSeedIndexerTestGql {
             Err(IndexerFault::Store) => {
                 return Err(crate::auth::internal_error("the database did not answer"));
             }
+            Err(fault @ IndexerFault::Unread) => {
+                return Err(crate::auth::internal_error(fault.to_string()));
+            }
             Err(IndexerFault::KeySealed) => Status::KeySealed,
             Err(IndexerFault::Snoozed(until)) => {
                 snoozed_until = Some(secs_to_datetime(until));

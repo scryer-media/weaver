@@ -24,6 +24,7 @@ use super::*;
 use crate::jobs::class::CrossSeedAsker;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use crate::settings::TorrentEncryption;
+use crate::torrents::cross_seed::Reached;
 use crate::torrents::net::LegKind;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 
@@ -911,10 +912,10 @@ async fn a_source_whose_restore_is_held_decides_nothing() {
     };
     let [a, b] = content();
     let asked = renamed(&a, &b, false, None);
-    let not_yet = CrossSeedRefusal::Add(AddError::State(format!(
-        "the files of torrent {} could not be looked at yet",
-        held.source
-    )));
+    let not_yet = |tried| CrossSeedRefusal::NotRestored {
+        source_job: held.source,
+        held: tried,
+    };
     let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
     again.hold_load(true);
     again.start_loading().await.unwrap();
@@ -922,7 +923,7 @@ async fn a_source_whose_restore_is_held_decides_nothing() {
     // Its rows do not read, so it is not brought back at all.
     rename("torrent_counters", "torrent_counters_away");
     let refused = again.cross_seed(asked.clone(), Mode::default()).await;
-    assert_eq!(refused, Err(not_yet.clone()));
+    assert_eq!(refused, Err(not_yet(false)));
     assert!(!again.inner.live.lock().await.contains_key(&held.source));
     rename("torrent_counters_away", "torrent_counters");
 
@@ -936,7 +937,7 @@ async fn a_source_whose_restore_is_held_decides_nothing() {
     }
     rename("torrent_counters", "torrent_counters_away");
     let refused = again.cross_seed(asked.clone(), Mode::default()).await;
-    assert_eq!(refused, Err(not_yet));
+    assert_eq!(refused, Err(not_yet(true)));
     assert!(
         again.inner.live.lock().await[&held.source]
             .restore_held
@@ -958,7 +959,10 @@ async fn asked_for(
     metainfo: Vec<u8>,
     asker: CrossSeedAsker,
 ) -> Result<CrossSeedOutcome, CrossSeedRefusal> {
-    service.cross_seed_asked(metainfo, None, asker).await.1
+    service
+        .cross_seed_asked(metainfo, None, asker, Reached::default())
+        .await
+        .came
 }
 
 async fn listed(service: &TorrentService, job_id: JobId) -> Vec<(u32, String)> {
@@ -1048,3 +1052,4 @@ async fn a_private_torrent_held_gains_no_tracker() {
 
 mod feeds;
 mod partial;
+mod waits;

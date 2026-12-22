@@ -53,6 +53,19 @@ impl std::fmt::Display for TorrentFetchError {
 
 impl std::error::Error for TorrentFetchError {}
 
+impl TorrentFetchError {
+    /// Whether the fetch ended for its route or its dial, with nothing sent.
+    pub fn never_left(&self) -> bool {
+        match self {
+            Self::RouteDown(_) => true,
+            Self::Fetch(failure) => failure.never_left(),
+            Self::Scheme | Self::Status(_) | Self::TooLarge(_) | Self::Broken(_) | Self::Empty => {
+                false
+            }
+        }
+    }
+}
+
 /// The bytes at `url`, fetched on the torrent route of `scope` as `client`,
 /// with `cookie` sent to the host named, and only to it, when one is given;
 /// a fetch begun over https never sends it over http.

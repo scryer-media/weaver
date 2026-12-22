@@ -247,15 +247,16 @@ item, against the torrent it searched for alone.
 A release announced to `POST /api/announce` (`weaver-configure`) is asked for
 only when its name says the same title, and the same season and episode, day
 or year, as a complete torrent held here; from there it goes the same way.
-One nothing here is like leaves no row. One accepted and not yet asked for
-when Weaver stopped stays `FETCHING` and is not asked for.
+One nothing here is like leaves no row. One accepted whose .torrent had not
+come when Weaver stopped stays `FETCHING` until it is announced again, and is
+then asked for again, three times at most in all.
 
 `crossSeedSnatches` lists what came of each item, by `origin`. `state`:
 
 | State | Meaning |
 |---|---|
 | `FETCHING` | Asked for, or about to be |
-| `FETCHED` | Its .torrent came; never asked for again |
+| `FETCHED` | Its .torrent came; never asked for again. With no `decision`: the torrent that may have its files is not ready, or something else stands in the way for now. Looked at again when that torrent changes, or after 15 minutes, 1 hour, 6 hours, then daily |
 | `FAILED` | It did not come; asked for again 1 hour after the first request and 6 hours after the second |
 | `GAVE_UP` | Three requests failed; not asked for again |
 | `SKIPPED` | Never asked for; `decision` says why |

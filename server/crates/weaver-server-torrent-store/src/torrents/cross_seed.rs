@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::lookup::Searchees;
-use weaver_server_cross_seed::matcher::Pairing;
+use weaver_server_cross_seed::matcher::{Mode, Pairing};
+pub use weaver_server_cross_seed::prover::Refusal;
 use weaver_server_cross_seed::prover::{
-    Checked, Proof, ReadCause, Refusal, SearcheeFiles, SearcheeState, prove,
+    Checked, Proof, ReadCause, SearcheeFiles, SearcheeState, prove,
 };
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_db::persistence::StateError;
@@ -125,6 +126,55 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
                 .await?
                 .map_or(Ok(0), |row| count(&row, "made"))
         })
+    }
+}
+
+// The most a candidate is remembered to be refused of: as many torrents as
+// one look at it examines.
+const MOST_REACHED: usize = weaver_server_cross_seed::lookup::DEFAULT_EXAMINED;
+
+/// The torrents a candidate was found not to have the files of, for good
+/// while each stays as it is: what was read to find out is not read again
+/// when the candidate is looked at again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reached {
+    mode: Mode,
+    refused: Vec<(JobId, Refusal)>,
+}
+
+impl Reached {
+    /// What was reached stands for the pairings of one mode.
+    pub fn in_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            *self = Self {
+                mode,
+                refused: Vec::new(),
+            };
+        }
+    }
+
+    pub fn of(&self, source: JobId) -> Option<Refusal> {
+        self.refused
+            .iter()
+            .find(|(job_id, _)| *job_id == source)
+            .map(|(_, refusal)| *refusal)
+    }
+
+    /// Kept when it is final, and while there is room.
+    pub fn keep(&mut self, source: JobId, refusal: Refusal) {
+        if refusal.is_final() && self.of(source).is_none() && self.refused.len() < MOST_REACHED {
+            self.refused.push((source, refusal));
+        }
+    }
+
+    /// The torrents it was refused of.
+    pub fn sources(&self) -> impl Iterator<Item = JobId> + '_ {
+        self.refused.iter().map(|(job_id, _)| *job_id)
+    }
+
+    /// `source` is no longer as it was.
+    pub fn forget(&mut self, source: JobId) {
+        self.refused.retain(|(job_id, _)| *job_id != source);
     }
 }
 

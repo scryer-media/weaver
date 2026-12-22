@@ -3,7 +3,10 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use weaver_tunnel::{
@@ -422,6 +425,9 @@ pub async fn read_bounded_body(
 pub struct FetchFailure {
     pub kind: FetchFailureKind,
     pub message: String,
+    // Whether the destination may have been asked, on any path: false only
+    // where no request left on one.
+    pub asked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,11 +459,33 @@ impl FetchFailure {
         Self {
             kind,
             message: message.into(),
+            asked: true,
         }
     }
 
     fn no_route(message: impl Into<String>) -> Self {
-        Self::new(FetchFailureKind::NoRoute, message)
+        Self {
+            asked: false,
+            ..Self::new(FetchFailureKind::NoRoute, message)
+        }
+    }
+
+    // Whether the fetch ended for its route or its dial, with nothing sent:
+    // made again, it is the first request the destination has of it. What
+    // is wrong with the URL or with who answered is that however often.
+    pub fn never_left(&self) -> bool {
+        match self.kind {
+            FetchFailureKind::NoRoute
+            | FetchFailureKind::RoutesChanging
+            | FetchFailureKind::Resolve
+            | FetchFailureKind::TimedOut
+            | FetchFailureKind::Refused => !self.asked,
+            FetchFailureKind::AddressRefused
+            | FetchFailureKind::Tls
+            | FetchFailureKind::Connection
+            | FetchFailureKind::Url
+            | FetchFailureKind::Redirect => false,
+        }
     }
 
     // The kind a failed dial or lookup of the path stands for.
@@ -484,7 +512,10 @@ impl From<super::RouteError> for FetchFailure {
             super::RouteError::Changing => FetchFailureKind::RoutesChanging,
             _ => FetchFailureKind::NoRoute,
         };
-        Self::new(kind, error.to_string())
+        Self {
+            asked: false,
+            ..Self::new(kind, error.to_string())
+        }
     }
 }
 
@@ -554,6 +585,15 @@ where
     // The rest of its rung, such as the other members of a pool, would only
     // ask the same destination again from another exit.
     let mut spent: Option<Arc<FetchAttempt>> = None;
+    // Whether an attempt connected, or went on from an answer to another
+    // hop: either may have asked something of the destination.
+    let asked = AtomicBool::new(false);
+    let request = |builder: reqwest::RequestBuilder, current: &reqwest::Url, hop: usize| {
+        if hop > 0 {
+            asked.store(true, Ordering::Relaxed);
+        }
+        request(builder, current, hop)
+    };
     for attempt in attempts {
         // A leg the route stopped running carries nothing more.
         if !attempt.leg_current()
@@ -568,9 +608,13 @@ where
         // out on a rung leaves the next rung its own.
         let result = tokio::select! {
             biased;
-            _ = attempt.cancelled() => continue,
+            _ = attempt.cancelled() => {
+                asked.fetch_or(attempt.carried(), Ordering::Relaxed);
+                continue;
+            }
             result = fetch_on(&path, url, options, &request) => result,
         };
+        asked.fetch_or(attempt.carried(), Ordering::Relaxed);
         let verdict = judge(
             result,
             attempt.take_transport_error(),
@@ -591,10 +635,17 @@ where
             }
         }
         if let Some(end) = verdict.end {
-            return end;
+            return end.map_err(|error| FetchFailure {
+                asked: asked.load(Ordering::Relaxed),
+                ..error
+            });
         }
     }
-    Err(refused.unwrap_or_else(|| FetchFailure::exhausted(failed, label)))
+    let error = refused.unwrap_or_else(|| FetchFailure::exhausted(failed, label));
+    Err(FetchFailure {
+        asked: asked.load(Ordering::Relaxed),
+        ..error
+    })
 }
 
 // The address the internet sees one leg's traffic come from.

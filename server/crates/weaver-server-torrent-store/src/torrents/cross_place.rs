@@ -125,6 +125,31 @@ pub enum Refusal {
     File { file: u32, cause: io::ErrorKind },
 }
 
+impl Refusal {
+    // Whether another attempt would end the same: it is about what the
+    // torrents and the disk are. Any other is how they stand now.
+    pub fn is_final(self) -> bool {
+        match self {
+            Self::DestinationExists
+            | Self::NoLink
+            | Self::SharedPiece { .. }
+            | Self::SourceOutside { .. }
+            | Self::Path { .. }
+            | Self::PathTaken { .. } => true,
+            Self::OwnerUnread
+            | Self::SourceClosed
+            | Self::SourceMissing { .. }
+            | Self::SourceChanged { .. } => false,
+            // The disk is full, gone or refuses for now, unless what it
+            // refuses is the name.
+            Self::Folder(cause) | Self::File { cause, .. } => matches!(
+                cause,
+                io::ErrorKind::InvalidFilename | io::ErrorKind::InvalidInput
+            ),
+        }
+    }
+}
+
 // The folder a torrent of `trackers` is placed in under `cross-seed`: the
 // host of the first, and no other part of it, since a tracker's path or
 // query may hold the account's key.

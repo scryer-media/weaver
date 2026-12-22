@@ -111,6 +111,18 @@ pub enum ReadCause {
     Io(io::ErrorKind),
 }
 
+impl ReadCause {
+    // Whether it stays so while the torrents are what they are.
+    pub const fn is_final(self) -> bool {
+        match self {
+            Self::Outside => true,
+            // A disk comes back, files are put back, and one that was stopped
+            // is started again.
+            Self::Missing | Self::Truncated | Self::Shut | Self::Stopped | Self::Io(_) => false,
+        }
+    }
+}
+
 // What proved a pairing: the most any one of its files needed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proof {
@@ -138,6 +150,18 @@ pub enum Refusal {
     FileMissing { file: u32 },
     #[error("file {file} of the torrent matched could not be read: {cause}")]
     Read { file: u32, cause: ReadCause },
+}
+
+impl Refusal {
+    // Whether it is about what the two torrents are, and stays so. Any other
+    // is how the searchee stands now.
+    pub const fn is_final(self) -> bool {
+        match self {
+            Self::Mismatch { .. } | Self::RootsDiffer { .. } | Self::Unproven => true,
+            Self::SeedModeUnchecked | Self::Incomplete | Self::FileMissing { .. } => false,
+            Self::Read { cause, .. } => cause.is_final(),
+        }
+    }
 }
 
 // Whether the files `pairing` pairs are the same, and the pairing they are

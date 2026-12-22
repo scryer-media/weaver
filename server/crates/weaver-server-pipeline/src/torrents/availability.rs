@@ -16,6 +16,7 @@ use crate::jobs::class::{
 use crate::jobs::handle::{QueueAction, SchedulerHandle};
 use crate::jobs::model::Protocol;
 use crate::proxies::ProxyRuntime;
+use crate::torrents::cross_seed::Reached;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -80,6 +81,7 @@ impl ClassIntake for Unavailable {
         &self,
         _metainfo: Vec<u8>,
         _asker: CrossSeedAsker,
+        _reached: Reached,
     ) -> Result<CrossSeedAnswer, AddRefusal> {
         Err(unavailable())
     }

@@ -2802,3 +2802,20 @@ kind = "sql"
 file = "migrations/0179_cross_seed_undecided/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 180
+description = "Where an indexer is asked, counted by its changes"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0180_cross_seed_indexer_generation/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0180_cross_seed_indexer_generation/postgres.sql"
+engine = "postgres"
+scope = "all"

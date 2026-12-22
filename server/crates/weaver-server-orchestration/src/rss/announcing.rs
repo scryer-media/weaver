@@ -7,15 +7,20 @@
 // it is fetched. From there it goes the way of a feed's item. Its link and
 // cookie are held in memory until the fetch, and are in no text here.
 
-use reqwest::Url;
-use tokio::sync::mpsc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use super::matching::BodyFailure;
-use super::service::{NotAdded, RssService};
+use reqwest::Url;
+use tokio::sync::{mpsc, watch};
+
+use super::matching::{BodyFailure, FetchFault, Unmatched, wait_after};
+use super::service::RssService;
 use crate::StateError;
 use crate::ingest::TorrentFetchError;
-use crate::jobs::class::{ClassIntake, Route};
+use crate::jobs::class::{AddRefusal, ClassIntake, Route};
 use crate::jobs::model::Protocol;
+use crate::rss::model::MATCHED_METAINFO_RETENTION_SECS;
 use crate::rss::persistence::announce_hash;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
@@ -28,6 +33,9 @@ pub(super) const MAX_WAITING: usize = 64;
 // The most fetched at once: one tracker that does not answer holds up no
 // other.
 const FETCHES: usize = 4;
+// Those whose fetch never left that are held until it may. One past them is
+// fetched when it is announced again.
+pub(super) const MAX_PARKED: usize = 64;
 
 /// A release announced.
 pub struct Announcement {
@@ -64,18 +72,64 @@ pub enum AnnounceRefusal {
     State(#[from] StateError),
 }
 
+// The releases this process has the link of. A row that says one is being
+// fetched, of one not among them, is of a fetch an earlier run began.
+type HeldKeys = Arc<Mutex<HashSet<SnatchKey>>>;
+
+// Holds a release for as long as it lives.
+struct Holding {
+    key: SnatchKey,
+    keys: HeldKeys,
+}
+
+impl Holding {
+    // None for one held already.
+    fn take(keys: &HeldKeys, key: SnatchKey) -> Option<Self> {
+        let new = keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key);
+        new.then(|| Self {
+            key,
+            keys: Arc::clone(keys),
+        })
+    }
+}
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
 // One whose row says it is being fetched.
 struct Waiting {
-    key: SnatchKey,
+    held: Holding,
     // The time of its row.
     at: i64,
     link: Url,
     cookie: Option<String>,
+    // When it was announced, and how often its fetch has not left since.
+    announced_at: i64,
+    unsent: u32,
+}
+
+// One whose fetch did not leave, and when it is made again.
+struct Parked {
+    due: i64,
+    next: Waiting,
 }
 
 pub(super) struct Announcing {
     queue: mpsc::Sender<Waiting>,
     waiting: tokio::sync::Mutex<mpsc::Receiver<Waiting>>,
+    held: HeldKeys,
+    parked: Mutex<Vec<Parked>>,
+    // Rung when one is parked, or a route was saved.
+    rung: watch::Sender<()>,
 }
 
 impl Announcing {
@@ -84,7 +138,14 @@ impl Announcing {
         Self {
             queue,
             waiting: tokio::sync::Mutex::new(waiting),
+            held: HeldKeys::default(),
+            parked: Mutex::default(),
+            rung: watch::Sender::new(()),
         }
+    }
+
+    fn parked(&self) -> std::sync::MutexGuard<'_, Vec<Parked>> {
+        self.parked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -102,8 +163,9 @@ impl RssService {
         };
         let at = self.now();
         let queue = self.inner.announcing.queue.clone();
+        let keys = Arc::clone(&self.inner.announcing.held);
         // One task to its end, whether or not the caller waits for it: a row
-        // that says it is being fetched is one that is.
+        // that says it is being fetched is one that is, in this process.
         self.ask(move |db| {
             if db
                 .torrents_titled(&release.name, release.size, 1)?
@@ -111,21 +173,36 @@ impl RssService {
             {
                 return Ok(Ok(Announced::Nothing));
             }
-            if let Some(was) = db.snatch(key)?.filter(|was| !was.due(at)) {
+            let Some(held) = Holding::take(&keys, key) else {
+                return Ok(Ok(Announced::Taken));
+            };
+            let was = db.snatch(key)?;
+            // Nobody has the link of one an earlier run was to fetch, or
+            // whose answer could not be kept, but who announces it now.
+            let left = was
+                .as_ref()
+                .is_some_and(|was| was.state == SnatchState::Fetching);
+            if let Some(was) = was.filter(|was| !left && !was.due(at)) {
                 return Ok(Ok(answer_of(&was)));
             }
             let Ok(place) = queue.try_reserve_owned() else {
                 return Ok(Err(AnnounceRefusal::Full));
             };
-            // Begun by the same announce made twice at once.
-            if let Some(was) = db.begin_snatch(key, at)? {
+            if left {
+                // It may have been asked for: this counts as once more.
+                if !db.retake_snatch(key, at)? {
+                    return Ok(Ok(Announced::Nothing));
+                }
+            } else if let Some(was) = db.begin_snatch(key, at)? {
                 return Ok(Ok(answer_of(&was)));
             }
             place.send(Waiting {
-                key,
+                held,
                 at,
                 link: release.link,
                 cookie: release.cookie,
+                announced_at: at,
+                unsent: 0,
             });
             Ok(Ok(Announced::Taken))
         })
@@ -142,7 +219,93 @@ impl RssService {
         };
         let lanes: [_; FETCHES] = std::array::from_fn(|_| lane());
         let [a, b, c, d] = lanes;
-        tokio::join!(a, b, c, d);
+        tokio::join!(a, b, c, d, self.run_parked());
+    }
+
+    // Queues again those whose fetch did not leave, once a route is saved,
+    // torrents are on again, or their wait is over.
+    async fn run_parked(&self) {
+        let mut rung = self.inner.announcing.rung.subscribe();
+        let mut taking = None;
+        loop {
+            rung.borrow_and_update();
+            if taking.is_none() {
+                taking = self.torrent_intake(|intake| intake.taking());
+            }
+            if let Some(taking) = &mut taking {
+                taking.borrow_and_update();
+            }
+            let due = if self.torrents_take_new() {
+                self.unpark().await;
+                let parked = self.inner.announcing.parked();
+                parked.iter().map(|parked| parked.due).min()
+            } else {
+                None
+            };
+            tokio::select! {
+                _ = rung.changed() => {}
+                () = super::searching::rung(&mut taking) => self.announced_routes_changed(),
+                () = async {
+                    match due {
+                        Some(due) => {
+                            let wait = due.saturating_sub(self.now()).max(1).unsigned_abs();
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                        }
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+        }
+    }
+
+    // Queues those parked that are due. One that may not be begun now is let
+    // go: its row says why.
+    pub(super) async fn unpark(&self) {
+        let now = self.now();
+        let due: Vec<_> = self
+            .inner
+            .announcing
+            .parked()
+            .extract_if(.., |parked| parked.due <= now)
+            .collect();
+        for Parked { mut next, .. } in due {
+            let Ok(place) = self.inner.announcing.queue.reserve().await else {
+                return;
+            };
+            let key = next.held.key;
+            next.at = now;
+            match self.ask(move |db| db.begin_snatch(key, now)).await {
+                Ok(None) => place.send(next),
+                Ok(Some(_)) => {}
+                Err(error) => {
+                    tracing::warn!(from = %origin_of(&next.link), %error, "an announced release could not be taken up again");
+                }
+            }
+        }
+    }
+
+    // Holds one whose fetch did not leave until it may.
+    fn park(&self, mut next: Waiting) {
+        let now = self.now();
+        let due = now + wait_after(next.unsent);
+        next.unsent = next.unsent.saturating_add(1);
+        if due - next.announced_at > MATCHED_METAINFO_RETENTION_SECS {
+            return;
+        }
+        let mut parked = self.inner.announcing.parked();
+        if parked.len() < MAX_PARKED {
+            parked.push(Parked { due, next });
+            drop(parked);
+            self.inner.announcing.rung.send_replace(());
+        }
+    }
+
+    // What waits for a route is fetched now.
+    pub(super) fn announced_routes_changed(&self) {
+        for parked in self.inner.announcing.parked().iter_mut() {
+            parked.due = i64::MIN;
+        }
+        self.inner.announcing.rung.send_replace(());
     }
 
     /// Fetches the next one announced, once there is any, and leaves it for
@@ -157,13 +320,8 @@ impl RssService {
         let service = self.clone();
         // A task of its own: one that panics costs its release alone.
         match tokio::spawn(async move { service.fetch_waiting(next).await }).await {
-            Ok(Ok(()) | Err(NotAdded::NotYet)) => {}
-            Ok(Err(
-                NotAdded::Ignored(why)
-                | NotAdded::Waiting(why)
-                | NotAdded::Unfetched(why)
-                | NotAdded::Failed(why),
-            )) => {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => {
                 tracing::warn!(from = %place, %why, "no .torrent came of an announced release");
             }
             Err(error) => {
@@ -172,13 +330,22 @@ impl RssService {
         }
     }
 
-    async fn fetch_waiting(&self, next: Waiting) -> Result<(), NotAdded> {
+    async fn fetch_waiting(&self, next: Waiting) -> Result<(), Unmatched> {
         let fetched = self
             .announced_torrent(&next.link, next.cookie.as_deref())
             .await;
-        self.keep_fetched(next.key, fetched).await?;
-        self.hand_over(next.at);
-        Ok(())
+        match self.keep_fetched(next.held.key, fetched).await {
+            Ok(()) => {
+                self.hand_over(next.at);
+                Ok(())
+            }
+            Err(why) => {
+                if matches!(why, Unmatched::Unsent(_)) {
+                    self.park(next);
+                }
+                Err(why)
+            }
+        }
     }
 
     // Fetched as the torrent would be were its link added.
@@ -187,17 +354,19 @@ impl RssService {
         link: &Url,
         cookie: Option<&str>,
     ) -> Result<Vec<u8>, BodyFailure> {
-        let failed = |why: &str| BodyFailure::Fetch(why.to_owned());
+        let refused = |refusal| BodyFailure::from(FetchFault::Refused(refusal));
         let proxies = self
             .inner
             .handle
             .proxy_runtime()
-            .ok_or_else(|| failed("it has no route"))?;
+            .ok_or(FetchFault::NoRoute)?;
         let classes = self.inner.handle.state().classes();
         let intake: &dyn ClassIntake = match classes.route_to(Some(Protocol::Torrent)) {
             Ok(Route::Class(intake)) => intake,
-            Ok(Route::Pipeline) => return Err(failed("torrents are not running")),
-            Err(refusal) => return Err(BodyFailure::Fetch(refusal.text)),
+            Ok(Route::Pipeline) => {
+                return Err(refused(AddRefusal::not_running(Protocol::Torrent)));
+            }
+            Err(refusal) => return Err(refused(refusal)),
         };
         match intake.fetch(&proxies, link, cookie).await {
             Ok(Ok(body)) => Ok(body),
@@ -209,8 +378,8 @@ impl RssService {
                 | TorrentFetchError::Status(_)
                 | TorrentFetchError::Broken(_)
                 | TorrentFetchError::Empty),
-            )) => Err(BodyFailure::Fetch(error.to_string())),
-            Err(refusal) => Err(BodyFailure::Fetch(refusal.text)),
+            )) => Err(FetchFault::Torrent(error).into()),
+            Err(refusal) => Err(refused(refusal)),
         }
     }
 }

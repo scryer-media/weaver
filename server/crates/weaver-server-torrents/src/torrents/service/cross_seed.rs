@@ -35,9 +35,10 @@ use super::views::TorrentView;
 use super::{ActionError, TorrentService};
 use crate::StateError;
 use crate::jobs::JobId;
-use crate::jobs::class::CrossSeedAsker;
+use crate::jobs::class::{CrossSeedAsker, CrossSeedWait};
 use crate::persistence::Database;
 use crate::settings::model::CrossSeedMatch;
+use crate::torrents::admission;
 use crate::torrents::model::{
     Adopted, CrossSeed, CrossSeedOrigin, KeptIntent, LinkKind, LinkedFiles, TorrentIntent,
     TrackerEntry,
@@ -49,6 +50,7 @@ use crate::torrents::{TorrentRecord, TorrentSource};
 pub use weaver_server_cross_seed::matcher::Refusal as MatchRefusal;
 pub use weaver_server_cross_seed::prover::{Proof, ReadCause, Refusal as ProofRefusal};
 pub use weaver_server_torrent_store::torrents::cross_place::Refusal as PlaceRefusal;
+pub use weaver_server_torrent_store::torrents::cross_seed::Reached;
 pub use weaver_server_torrent_store::torrents::snatches::{
     ListedSnatch, SnatchDecision, SnatchPlace, SnatchState,
 };
@@ -135,6 +137,120 @@ pub enum CrossSeedRefusal {
         source_job: JobId,
         refusal: cross_place::Refusal,
     },
+    /// A torrent that may have its files is here, and is yet to be brought
+    /// back; one `held` was tried, and is not until its torrent is resumed
+    /// or tried again.
+    #[error("job {} is not brought back yet", .source_job.0)]
+    NotRestored { source_job: JobId, held: bool },
+    #[error("{0}")]
+    Failed(CrossSeedFailure),
+}
+
+/// What of Weaver's own stood in the way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CrossSeedFailure {
+    #[error("the database could not be read or written")]
+    Store,
+    #[error("the work on it was stopped")]
+    Stopped,
+    #[error("the folder its files would go in could not be told")]
+    Folder,
+    #[error("the trackers of the torrent already here could not be changed")]
+    Trackers,
+}
+
+impl CrossSeedFailure {
+    // The failure `error` is, logged where it is met.
+    fn store(error: StateError) -> CrossSeedRefusal {
+        tracing::warn!(%error, "a cross-seed was not looked at to its end");
+        CrossSeedRefusal::Failed(Self::Store)
+    }
+
+    fn stopped(error: tokio::task::JoinError) -> CrossSeedRefusal {
+        tracing::warn!(%error, "the work on a cross-seed ended early");
+        CrossSeedRefusal::Failed(Self::Stopped)
+    }
+}
+
+impl CrossSeedRefusal {
+    /// Why nothing is decided by it yet; None for one that would be the
+    /// same at any time.
+    pub fn wait(&self) -> Option<CrossSeedWait> {
+        match self {
+            Self::AlreadyHeld(_) | Self::NothingAlike { .. } | Self::NoMatch { .. } => None,
+            Self::Add(error) => match error {
+                AddError::NoNetwork(_) => Some(CrossSeedWait::NoNetwork),
+                AddError::Refused(admission::Refusal::Removing(_)) => Some(CrossSeedWait::Removing),
+                AddError::Off => Some(CrossSeedWait::Stopped),
+                AddError::State(_) => Some(CrossSeedWait::Store),
+                AddError::Invalid(_)
+                | AddError::Refused(
+                    admission::Refusal::Executable(_) | admission::Refusal::Unnamed,
+                )
+                | AddError::Duplicate(_)
+                | AddError::EndedFor(_)
+                | AddError::Forbidden(_) => None,
+            },
+            Self::NotProven { refusal, .. } => wait_of(*refusal),
+            Self::NotPlaced { refusal, .. } => match refusal {
+                _ if refusal.is_final() => None,
+                PlaceRefusal::OwnerUnread => Some(CrossSeedWait::Store),
+                PlaceRefusal::SourceClosed
+                | PlaceRefusal::SourceMissing { .. }
+                | PlaceRefusal::SourceOutside { .. }
+                | PlaceRefusal::SourceChanged { .. } => Some(CrossSeedWait::SourceUnread),
+                PlaceRefusal::DestinationExists
+                | PlaceRefusal::Folder(_)
+                | PlaceRefusal::NoLink
+                | PlaceRefusal::SharedPiece { .. }
+                | PlaceRefusal::Path { .. }
+                | PlaceRefusal::PathTaken { .. }
+                | PlaceRefusal::File { .. } => Some(CrossSeedWait::NotPlaced),
+            },
+            Self::NotRestored { held: true, .. } => Some(CrossSeedWait::SourceHeld),
+            Self::NotRestored { held: false, .. } => Some(CrossSeedWait::SourceNotRestored),
+            Self::Failed(failure) => Some(match failure {
+                CrossSeedFailure::Store | CrossSeedFailure::Trackers => CrossSeedWait::Store,
+                CrossSeedFailure::Stopped => CrossSeedWait::Stopped,
+                CrossSeedFailure::Folder => CrossSeedWait::NotPlaced,
+            }),
+        }
+    }
+}
+
+// Why a torrent that could not be proven to have the files may be later.
+const fn wait_of(refusal: ProofRefusal) -> Option<CrossSeedWait> {
+    if refusal.is_final() {
+        return None;
+    }
+    Some(match refusal {
+        ProofRefusal::SeedModeUnchecked => CrossSeedWait::SourceUnchecked,
+        ProofRefusal::Incomplete => CrossSeedWait::SourceIncomplete,
+        ProofRefusal::FileMissing { .. }
+        | ProofRefusal::Read { .. }
+        | ProofRefusal::Mismatch { .. }
+        | ProofRefusal::RootsDiffer { .. }
+        | ProofRefusal::Unproven => CrossSeedWait::SourceUnread,
+    })
+}
+
+/// What came of a .torrent asked for as a cross-seed, and what is known for
+/// another time it is.
+#[derive(Debug)]
+pub struct CrossSeedAsked {
+    /// The torrent's, once its metainfo is read.
+    pub hashes: Option<InfoHashes>,
+    pub came: Result<CrossSeedOutcome, CrossSeedRefusal>,
+    /// The torrents that may have its files once they change.
+    pub waits_on: Vec<JobId>,
+    pub reached: Reached,
+}
+
+// What was learned of the torrents looked at for one candidate.
+#[derive(Default)]
+struct Looked {
+    reached: Reached,
+    waits_on: Vec<JobId>,
 }
 
 impl From<AddError> for CrossSeedRefusal {
@@ -144,10 +260,6 @@ impl From<AddError> for CrossSeedRefusal {
             other => Self::Add(other),
         }
     }
-}
-
-fn state(error: impl std::fmt::Display) -> CrossSeedRefusal {
-    CrossSeedRefusal::Add(AddError::State(error.to_string()))
 }
 
 // A torrent here proven to have a candidate's files.
@@ -232,23 +344,33 @@ impl TorrentService {
         links: Arc<dyn Links>,
     ) -> Result<CrossSeeded, CrossSeedRefusal> {
         let (metainfo, parsed) = self.cross_seed_read(metainfo).await?;
-        self.cross_seed_parsed(metainfo, parsed, mode, CrossSeedAsker::OPERATOR, links)
-            .await
+        self.cross_seed_parsed(
+            metainfo,
+            parsed,
+            mode,
+            CrossSeedAsker::OPERATOR,
+            links,
+            &mut Looked::default(),
+        )
+        .await
     }
 
     /// [`Self::cross_seed`] as `asker` asks for it, matched as `matched`
     /// says or else as the settings do, with the torrent's hashes once its
     /// metainfo is read. One the operator asks for that is here already
-    /// gives the torrent here its trackers, unless it is private.
+    /// gives the torrent here its trackers, unless it is private. What
+    /// `reached` says of a torrent here is not read again.
     pub async fn cross_seed_asked(
         &self,
         metainfo: Vec<u8>,
         matched: Option<CrossSeedMatch>,
         asker: CrossSeedAsker,
-    ) -> (
-        Option<InfoHashes>,
-        Result<CrossSeedOutcome, CrossSeedRefusal>,
-    ) {
+        reached: Reached,
+    ) -> CrossSeedAsked {
+        let mut looked = Looked {
+            reached,
+            waits_on: Vec::new(),
+        };
         let mode = match matched.unwrap_or_else(|| self.settings().torrent.cross_seed_match) {
             CrossSeedMatch::Strict => Mode::Strict,
             CrossSeedMatch::Flexible => Mode::Flexible,
@@ -256,7 +378,14 @@ impl TorrentService {
         };
         let (metainfo, parsed) = match self.cross_seed_read(metainfo).await {
             Ok(read) => read,
-            Err(refusal) => return (None, Err(refusal)),
+            Err(refusal) => {
+                return CrossSeedAsked {
+                    hashes: None,
+                    came: Err(refusal),
+                    waits_on: looked.waits_on,
+                    reached: looked.reached,
+                };
+            }
         };
         let hashes = parsed.hashes;
         // An automatic one adds no tracker to a torrent here.
@@ -268,8 +397,8 @@ impl TorrentService {
             | CrossSeedOrigin::Announce => Vec::new(),
         };
         let links = Arc::new(OnMount);
-        let asked = match self
-            .cross_seed_parsed(metainfo, parsed, mode, asker, links)
+        let came = match self
+            .cross_seed_parsed(metainfo, parsed, mode, asker, links, &mut looked)
             .await
         {
             Ok(added) => Ok(CrossSeedOutcome::Added(added)),
@@ -278,7 +407,12 @@ impl TorrentService {
             }
             Err(refusal) => Err(refusal),
         };
-        (Some(hashes), asked)
+        CrossSeedAsked {
+            hashes: Some(hashes),
+            came,
+            waits_on: looked.waits_on,
+            reached: looked.reached,
+        }
     }
 
     // The trackers a .torrent of the torrent `held` names, given to it.
@@ -288,12 +422,17 @@ impl TorrentService {
         trackers: Vec<TrackerEntry>,
     ) -> Result<CrossSeedOutcome, CrossSeedRefusal> {
         match self.merge_trackers(held, trackers).await {
-            Ok(0) | Err(ActionError::NotFound(_)) => Err(CrossSeedRefusal::AlreadyHeld(held)),
+            Ok(0) | Err(ActionError::NotFound(_)) => {
+                Err(CrossSeedRefusal::AlreadyHeld(held))
+            }
             Ok(count) => Ok(CrossSeedOutcome::TrackersAdded {
                 job_id: held,
                 count,
             }),
-            Err(error) => Err(state(error)),
+            Err(error) => {
+                tracing::warn!(job_id = held.0, %error, "the trackers of a cross-seed were not added");
+                Err(CrossSeedRefusal::Failed(CrossSeedFailure::Trackers))
+            }
         }
     }
 
@@ -316,40 +455,62 @@ impl TorrentService {
         mode: Mode,
         asker: CrossSeedAsker,
         links: Arc<dyn Links>,
+        looked: &mut Looked,
     ) -> Result<CrossSeeded, CrossSeedRefusal> {
         // Refused where an ordinary add is. The files it would leave out
         // are here already, and seeded with the rest.
         self.admit(&parsed.manifest).await?;
         self.duplicate(parsed.hashes).await?;
-        let proven = self.proven(&metainfo, mode).await?;
+        let proven = self.proven(&metainfo, mode, looked).await?;
+        let source = proven.source;
         // To its end whatever becomes of the caller, so files are never
         // left placed for no torrent.
         let service = self.clone();
-        tokio::spawn(async move {
+        let added = tokio::spawn(async move {
             service
                 .place_and_add(metainfo, parsed, proven, asker, links)
                 .await
         })
         .await
-        .map_err(state)?
+        .map_err(CrossSeedFailure::stopped)?;
+        if let Err(CrossSeedRefusal::NotPlaced { refusal, .. }) = &added
+            && !refusal.is_final()
+        {
+            looked.waits_on.push(source);
+        }
+        added
     }
 
     // The first torrent here, in the lookup's order, proven to have the
-    // files of `metainfo`.
-    async fn proven(&self, metainfo: &Bytes, mode: Mode) -> Result<Proven, CrossSeedRefusal> {
+    // files of `metainfo`. When none is, one that may be later says so
+    // before any that never will: one not brought back that could not be is
+    // the last of those.
+    async fn proven(
+        &self,
+        metainfo: &Bytes,
+        mode: Mode,
+        looked: &mut Looked,
+    ) -> Result<Proven, CrossSeedRefusal> {
+        looked.reached.in_mode(mode);
         let bytes = metainfo.clone();
         let candidate = tokio::task::spawn_blocking(move || Torrent::parse(&bytes))
             .await
-            .map_err(state)?
+            .map_err(CrossSeedFailure::stopped)?
             .map_err(|error| AddError::Invalid(error.to_string()))?;
         let candidate = Arc::new(candidate);
-        let looked = Arc::clone(&candidate);
+        let alike = Arc::clone(&candidate);
         let found = self
-            .db(move |db| find(&StoredTorrents(db), &looked, mode, None))
+            .db(move |db| find(&StoredTorrents(db), &alike, mode, None))
             .await
-            .map_err(state)?;
+            .map_err(CrossSeedFailure::store)?;
         let more = found.more;
         let (mut unmatched, mut unproven) = (None, None);
+        let (mut waiting, mut held) = (None, None);
+        let not_proven = |source_job, refusal| CrossSeedRefusal::NotProven {
+            source_job,
+            refusal,
+            more,
+        };
         for examined in found.examined {
             let source_job = examined.id;
             let pairing = match examined.decision {
@@ -361,40 +522,56 @@ impl TorrentService {
                     continue;
                 }
             };
+            if let Some(refusal) = looked.reached.of(source_job) {
+                unproven.get_or_insert((source_job, refusal));
+                continue;
+            }
             // Early in a start its files may not be looked at yet.
             if self.restore_job(source_job).await {
                 self.attach(source_job).await;
             }
-            let (standing, waits) = {
+            let (standing, away) = {
                 let live = self.inner.live.lock().await;
                 match live.get(&source_job) {
-                    Some(source) => (standing(source), Some(source.awaits_restore())),
+                    Some(source) => (
+                        standing(source),
+                        Some(
+                            source
+                                .awaits_restore()
+                                .then_some(source.restore_held.is_some()),
+                        ),
+                    ),
                     None => (None, None),
                 }
             };
-            let waits = match waits {
-                Some(waits) => waits,
+            let away = match away {
+                Some(away) => away,
                 // One on its way out is not named, and is of no use. One that
                 // is has yet to be brought back.
                 None => {
                     let named = self
                         .db(move |db| db.torrent_sizes_of(&[source_job]))
                         .await
-                        .map_err(state)?;
+                        .map_err(CrossSeedFailure::store)?;
                     if named.is_empty() {
                         continue;
                     }
-                    true
+                    Some(false)
                 }
             };
-            if waits {
-                // Nothing can be said of it: that decides nothing.
-                return Err(state(format!(
-                    "the files of torrent {source_job} could not be looked at yet"
-                )));
+            // Nothing can be said of it: another may still be proven.
+            if let Some(tried) = away {
+                looked.waits_on.push(source_job);
+                let first = if tried { &mut held } else { &mut waiting };
+                first.get_or_insert(CrossSeedRefusal::NotRestored {
+                    source_job,
+                    held: tried,
+                });
+                continue;
             }
             let Some(standing) = standing else {
-                unproven.get_or_insert((source_job, prover::Refusal::Incomplete));
+                looked.waits_on.push(source_job);
+                waiting.get_or_insert(not_proven(source_job, prover::Refusal::Incomplete));
                 continue;
             };
             let searchee = self
@@ -403,7 +580,7 @@ impl TorrentService {
                     StoredTorrents(db).torrent(source_job)
                 })
                 .await
-                .map_err(state)?;
+                .map_err(CrossSeedFailure::store)?;
             // Removed since it was matched.
             let Some(searchee) = searchee else { continue };
             let proof = ToProve {
@@ -416,7 +593,7 @@ impl TorrentService {
             }
             .run()
             .await
-            .map_err(state)?;
+            .map_err(CrossSeedFailure::stopped)?;
             match proof {
                 Ok((proof, pairing)) => {
                     let left = pairing.left(&candidate);
@@ -433,17 +610,21 @@ impl TorrentService {
                         proof,
                     });
                 }
-                Err(refusal) => {
+                Err(refusal) if refusal.is_final() => {
+                    looked.reached.keep(source_job, refusal);
                     unproven.get_or_insert((source_job, refusal));
+                }
+                Err(refusal) => {
+                    looked.waits_on.push(source_job);
+                    waiting.get_or_insert(not_proven(source_job, refusal));
                 }
             }
         }
+        if let Some(waiting) = waiting.or(held) {
+            return Err(waiting);
+        }
         Err(match (unproven, unmatched) {
-            (Some((source_job, refusal)), _) => CrossSeedRefusal::NotProven {
-                source_job,
-                refusal,
-                more,
-            },
+            (Some((source_job, refusal)), _) => not_proven(source_job, refusal),
             (None, Some((source_job, refusal))) => CrossSeedRefusal::NoMatch {
                 source_job,
                 refusal,
@@ -473,7 +654,10 @@ impl TorrentService {
             &settings.categories,
             category.map(|category| category.name.as_str()),
         )
-        .map_err(state)?;
+        .map_err(|error| {
+            tracing::warn!(%error, "a cross-seed has no folder to go in");
+            CrossSeedRefusal::Failed(CrossSeedFailure::Folder)
+        })?;
         let job_id = self.reserve().await?;
         let to_place = ToPlace {
             job_id,
@@ -489,7 +673,7 @@ impl TorrentService {
         let placement = self
             .db(move |db| Ok(to_place.run(&*links, &StoredTorrents(db))))
             .await
-            .map_err(state)?
+            .map_err(CrossSeedFailure::store)?
             .map_err(|refusal| CrossSeedRefusal::NotPlaced {
                 source_job: proven.source,
                 refusal,
@@ -650,6 +834,7 @@ impl TorrentService {
             drop(live);
             tracing::info!(job_id = job_id.0, checked, ?left, ?intent, "a cross-seed was checked");
             let _ = service.landed(landing).await;
+            service.inner.raise_ready(job_id);
             if intent == TorrentIntent::Resumed {
                 service.apply_queue().await;
             }

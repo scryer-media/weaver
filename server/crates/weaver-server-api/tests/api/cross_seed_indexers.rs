@@ -63,8 +63,10 @@ async fn an_indexer_is_set_up_and_its_key_is_not_shown() {
     assert_eq!(key(), ApiKey::None);
 
     // A pass begun and a snooze over are told apart from none.
-    h.db.begin_cross_seed_sweep(1, 1_700_000_000).unwrap();
-    h.db.snooze_cross_seed_indexer(1, 1_700_000_000).unwrap();
+    let asked = h.db.cross_seed_indexer(1).unwrap().unwrap().asked();
+    h.db.begin_cross_seed_sweep(asked, 1_700_000_000).unwrap();
+    h.db.snooze_cross_seed_indexer(asked, 1_700_000_000)
+        .unwrap();
     let listed = h
         .execute(&format!("{{ crossSeedIndexers {{ {FIELDS} }} }}"))
         .await;
@@ -152,7 +154,9 @@ async fn a_test_says_what_is_in_the_way() {
             "searchesTv": false, "searchesMovies": false,
         })
     );
-    h.db.snooze_cross_seed_indexer(1, 4_000_000_000).unwrap();
+    let asked = h.db.cross_seed_indexer(1).unwrap().unwrap().asked();
+    h.db.snooze_cross_seed_indexer(asked, 4_000_000_000)
+        .unwrap();
     let said = h.execute(test).await;
     assert_no_errors(&said);
     let said = &response_data(&said)["testCrossSeedIndexer"];

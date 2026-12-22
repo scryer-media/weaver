@@ -742,6 +742,7 @@ impl TorrentService {
                 });
                 torrent.record.seed_mode = false;
                 torrent.seed_verified = 0;
+                self.inner.raise_ready(job_id);
                 // Seeding no more, it may be queued again.
                 self.inner.signal.want_pass();
                 gathered.seed.left.push(job_id);
@@ -756,6 +757,10 @@ impl TorrentService {
                 });
                 // Kept now, and undone should the row not be.
                 torrent.seed_verified = count;
+                let pieces_of = torrent.layout.as_ref().map(|layout| layout.piece_count());
+                if pieces_of.is_some_and(|all| count >= all as usize) {
+                    self.inner.raise_ready(job_id);
+                }
                 gathered.seed.verified.push((job_id, pieces));
             }
             Intent::EndSuperSeeding => {

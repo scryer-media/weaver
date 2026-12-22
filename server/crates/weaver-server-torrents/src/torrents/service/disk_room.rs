@@ -558,6 +558,7 @@ impl TorrentService {
                     .await;
             }
             service.rejudge_start(torrent);
+            service.inner.raise_ready(job_id);
             let moved = torrent.disk_held != was;
             drop(live);
             // A hold the judgement began or ended is a wait moved, heard as

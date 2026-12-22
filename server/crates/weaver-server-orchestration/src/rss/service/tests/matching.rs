@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 
 use super::*;
@@ -13,14 +13,15 @@ use crate::SchedulerError;
 use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
-    CrossSeedAnswer, CrossSeedAsker, CrossSeedRefused, JobClass, RefusalReason,
+    CrossSeedAnswer, CrossSeedAsker, CrossSeedCame, CrossSeedWait, JobClass, RefusalReason,
 };
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
-use crate::proxies::ProxyRuntime;
-use crate::rss::matching::UNDECIDED_WAIT_SECS;
-use crate::rss::model::RSS_SEEN_RETENTION_SECS;
+use crate::proxies::{Consumer, ProxiesPersistenceQueries, ProxyRuntime, RoutingPolicy};
+use crate::rss::matching::{Unmatched, WAITS_SECS};
+use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
+use crate::torrents::cross_seed::{Reached, Refusal};
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Snatch, SnatchDecision, SnatchKey, SnatchState,
@@ -35,12 +36,18 @@ enum Says {
     Nothing,
     NothingAlike,
     Refused(RefusalReason),
+    // That nothing is decided yet: for the cause, of these torrents; and the
+    // torrents it was refused of, for good, on the way.
+    Waits(CrossSeedWait, Vec<u64>, Vec<u64>),
 }
 
-// Torrents that take new ones, and how often one was handed to them.
+// Torrents that take new ones, how often one was handed to them, and those
+// it had been refused of by then.
 struct Torrents {
     handed: watch::Sender<usize>,
     says: watch::Sender<Says>,
+    refused: StdMutex<Vec<Vec<u64>>>,
+    ready: broadcast::Sender<JobId>,
 }
 
 impl Torrents {
@@ -48,6 +55,8 @@ impl Torrents {
         Arc::new(Self {
             handed: watch::Sender::new(0),
             says: watch::Sender::new(says),
+            refused: StdMutex::default(),
+            ready: broadcast::channel(16).0,
         })
     }
 
@@ -58,6 +67,11 @@ impl Torrents {
     async fn handed_one(&self) {
         let mut handed = self.handed.subscribe();
         handed.wait_for(|handed| *handed > 0).await.unwrap();
+    }
+
+    fn waits(&self, cause: CrossSeedWait, on: &[u64], refused: &[u64]) {
+        let says = Says::Waits(cause, on.to_vec(), refused.to_vec());
+        self.says.send_replace(says);
     }
 }
 
@@ -102,23 +116,43 @@ impl ClassIntake for Torrents {
         &self,
         _: Vec<u8>,
         _: CrossSeedAsker,
+        mut reached: Reached,
     ) -> Result<CrossSeedAnswer, AddRefusal> {
+        let refused = reached.sources().map(|source| source.0).collect();
+        self.refused.lock().unwrap().push(refused);
         self.handed.send_modify(|handed| *handed += 1);
         let mut says = self.says.subscribe();
         let said = says.wait_for(|says| !matches!(says, Says::Nothing)).await;
-        match said.unwrap().clone() {
-            Says::Refused(reason) => Err(AddRefusal {
-                reason,
-                text: "not now".to_owned(),
-            }),
-            Says::Nothing | Says::NothingAlike => Ok(CrossSeedAnswer {
-                hashes: None,
-                added: Err(CrossSeedRefused {
-                    decision: SnatchDecision::NothingAlike,
-                    text: "nothing alike".to_owned(),
-                }),
-            }),
-        }
+        let said = said.unwrap().clone();
+        let came = match said {
+            Says::Refused(reason) => {
+                return Err(AddRefusal {
+                    reason,
+                    text: "not now".to_owned(),
+                });
+            }
+            Says::Nothing | Says::NothingAlike => {
+                CrossSeedCame::Refused(SnatchDecision::NothingAlike)
+            }
+            Says::Waits(cause, on, refused) => {
+                for source in refused {
+                    reached.keep(JobId(source), Refusal::Unproven);
+                }
+                CrossSeedCame::Waits {
+                    cause,
+                    on: on.into_iter().map(JobId).collect(),
+                }
+            }
+        };
+        Ok(CrossSeedAnswer {
+            hashes: None,
+            came,
+            reached,
+        })
+    }
+
+    fn ready(&self) -> Option<broadcast::Receiver<JobId>> {
+        Some(self.ready.subscribe())
     }
 }
 
@@ -484,28 +518,191 @@ async fn a_restart_goes_on_with_an_item_not_decided() {
     running.abort();
 }
 
-// An item that could not be decided is handed over again only once its wait
-// is over, by the first poll after it; one that torrents turned away because
-// they are off, by the first poll with them on.
+// An item nothing came of is handed over again only once its wait is over,
+// and each wait is longer, to a day; one that torrents turned away because
+// they are off, by the first look with them on.
 #[tokio::test]
 async fn an_item_not_decided_waits_to_be_handed_over_again() {
     let mut fed = Fed::new().await;
     fed.kept();
     fed.restart(Says::Refused(RefusalReason::State));
     fed.service.decide_matched().await;
-    for wait in [0, UNDECIDED_WAIT_SECS - 60] {
-        pass(wait).await;
+    let daily = WAITS_SECS[WAITS_SECS.len() - 1];
+    assert_eq!((WAITS_SECS[0], daily), (15 * 60, 86_400));
+    for (handed, wait) in (1..).zip(WAITS_SECS.into_iter().chain([daily, daily])) {
         fed.poll().await;
-        assert_eq!((fed.torrents.handed(), fed.decided()), (1, None));
+        assert_eq!((fed.torrents.handed(), fed.decided()), (handed, None));
+        pass(wait - 60).await;
+        fed.poll().await;
+        assert_eq!((fed.torrents.handed(), fed.decided()), (handed, None));
+        pass(60).await;
     }
     let says = &fed.torrents.says;
     says.send_replace(Says::Refused(RefusalReason::Off));
-    pass(60).await;
-    fed.poll().await;
-    assert_eq!((fed.torrents.handed(), fed.decided()), (2, None));
+    for handed in [7, 8] {
+        fed.poll().await;
+        assert_eq!((fed.torrents.handed(), fed.decided()), (handed, None));
+    }
     fed.torrents.says.send_replace(Says::NothingAlike);
     fed.poll().await;
-    assert_eq!(fed.torrents.handed(), 3);
+    assert_eq!(fed.torrents.handed(), 9);
     assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
     assert_eq!(fed.asked(), 0);
+}
+
+// Nothing that passes is a decision, whatever it is: the item stays fetched,
+// and is decided once it passed.
+#[tokio::test]
+async fn what_passes_decides_nothing() {
+    for cause in [
+        CrossSeedWait::NoNetwork,
+        CrossSeedWait::Removing,
+        CrossSeedWait::SourceNotRestored,
+        CrossSeedWait::SourceHeld,
+        CrossSeedWait::SourceIncomplete,
+        CrossSeedWait::SourceUnchecked,
+        CrossSeedWait::SourceUnread,
+        CrossSeedWait::NotPlaced,
+        CrossSeedWait::Store,
+        CrossSeedWait::Stopped,
+    ] {
+        let fed = Fed::new().await;
+        fed.kept();
+        fed.torrents.waits(cause, &[], &[]);
+        fed.service.decide_matched().await;
+        let kept = fed.snatch().unwrap();
+        assert_eq!(
+            (kept.state, kept.decision),
+            (SnatchState::Fetched, None),
+            "{cause:?}"
+        );
+        fed.torrents.says.send_replace(Says::NothingAlike);
+        pass(WAITS_SECS[0]).await;
+        fed.service.decide_matched().await;
+        assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+    }
+}
+
+// A torrent that changes has only those looked at that wait for it, or were
+// refused of it; and only that refusal is forgotten.
+#[tokio::test]
+async fn an_item_is_looked_at_when_what_it_waits_for_changes() {
+    let fed = Fed::new().await;
+    fed.kept();
+    fed.torrents
+        .waits(CrossSeedWait::SourceIncomplete, &[7], &[8, 9]);
+    fed.service.decide_matched().await;
+    for (changed, handed) in [(Some(6), 1), (Some(7), 2), (Some(8), 3), (None, 4)] {
+        let changed = changed.map(|source| [JobId(source)].into());
+        fed.service.sources_changed(changed.as_ref());
+        fed.service.decide_matched().await;
+        assert_eq!(fed.torrents.handed(), handed, "{changed:?}");
+    }
+    assert_eq!(
+        *fed.torrents.refused.lock().unwrap(),
+        [vec![], vec![8, 9], vec![9], vec![]]
+    );
+    assert_eq!(fed.decided(), None);
+}
+
+// The worker hears of it from the torrents, with no time passing.
+#[tokio::test]
+async fn the_worker_is_woken_by_a_torrent_that_is_ready() {
+    let fed = Fed::new().await;
+    fed.kept();
+    fed.torrents
+        .waits(CrossSeedWait::SourceUnchecked, &[7], &[]);
+    let service = fed.service.clone();
+    let running = tokio::spawn(async move { service.run_matched_worker().await });
+    fed.torrents.handed_one().await;
+    // Of one it does not wait for nothing comes.
+    fed.torrents.ready.send(JobId(6)).unwrap();
+    fed.torrents.ready.send(JobId(7)).unwrap();
+    let mut handed = fed.torrents.handed.subscribe();
+    handed.wait_for(|handed| *handed == 2).await.unwrap();
+    running.abort();
+}
+
+// Once a route is saved, one that waits for its route is looked at, and no
+// other is.
+#[tokio::test]
+async fn a_route_saved_wakes_what_waits_for_one() {
+    for (cause, handed) in [
+        (CrossSeedWait::NoNetwork, 2),
+        (CrossSeedWait::SourceIncomplete, 1),
+    ] {
+        let fed = Fed::new().await;
+        fed.kept();
+        fed.torrents.waits(cause, &[7], &[]);
+        fed.service.decide_matched().await;
+        fed.service.routes_changed();
+        fed.service.decide_matched().await;
+        assert_eq!(fed.torrents.handed(), handed, "{cause:?}");
+    }
+}
+
+// Not decided for as long as its .torrent is kept, it ends with it.
+#[tokio::test]
+async fn an_item_never_decided_ends_with_its_torrent_file() {
+    let fed = Fed::new().await;
+    fed.kept();
+    fed.torrents
+        .waits(CrossSeedWait::SourceIncomplete, &[7], &[]);
+    fed.service.decide_matched().await;
+    pass(MATCHED_METAINFO_RETENTION_SECS - 60).await;
+    fed.service.prune_matched().await;
+    assert_eq!(fed.decided(), None);
+    pass(120).await;
+    fed.service.prune_matched().await;
+    let ended = fed.snatch().unwrap();
+    assert_eq!(
+        (ended.state, ended.decision),
+        (SnatchState::Fetched, Some(SnatchDecision::Expired))
+    );
+    assert_eq!(fed.db.snatch_metainfo(fed.key()).unwrap(), None);
+    fed.service.decide_matched().await;
+    assert_eq!(fed.torrents.handed(), 1);
+}
+
+// With its route closed nothing is asked for and nothing counted, however
+// often; opened, all three fetches are left.
+#[tokio::test]
+async fn a_fetch_that_never_left_counts_as_none() {
+    let fed = Fed::new().await;
+    let feed = fed.db.get_rss_feed(1).unwrap().unwrap();
+    let item = FeedItem {
+        item_id: fed.guid.clone(),
+        title: "An item".to_owned(),
+        published_at: None,
+        size_bytes: Some(SIZE),
+        categories: vec![],
+        download_url: Some(fed.guid.clone()),
+        display_url: None,
+        declared: Some(Protocol::Torrent),
+    };
+    let runtime = fed.service.inner.handle.proxy_runtime().unwrap();
+    let route = async |allow_direct| {
+        let policy = RoutingPolicy {
+            allow_direct,
+            ..RoutingPolicy::default()
+        };
+        fed.db
+            .save_proxy_routing_policy(Consumer::Rss(1), &policy)
+            .unwrap();
+        runtime.reload().await.unwrap();
+    };
+    let stays = crate::bandwidth::schedule::ScheduleCancellation::new();
+    route(false).await;
+    for _ in 0..5 {
+        let came = fed.service.match_item_cancellable(&feed, &item, &stays);
+        let came = came.await;
+        assert!(matches!(came, Err(Unmatched::Unsent(_))), "{came:?}");
+        assert_eq!(fed.snatch().unwrap().attempts, 0);
+    }
+    assert_eq!(fed.asked(), 0);
+    route(true).await;
+    let came = fed.service.match_item_cancellable(&feed, &item, &stays);
+    let came = came.await;
+    assert!(matches!(came, Err(Unmatched::Unfetched(_))), "{came:?}");
+    assert_eq!((fed.asked(), fed.snatch().unwrap().attempts), (1, 1));
 }

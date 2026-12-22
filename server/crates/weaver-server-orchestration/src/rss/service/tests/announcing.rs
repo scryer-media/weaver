@@ -13,16 +13,17 @@ use super::*;
 use crate::SchedulerError;
 use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
-use crate::jobs::class::{
-    CrossSeedAnswer, CrossSeedAsker, CrossSeedRefused, JobClass, RefusalReason,
-};
+use crate::jobs::class::{CrossSeedAnswer, CrossSeedAsker, CrossSeedCame, JobClass, RefusalReason};
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
 use crate::proxies::ProxyRuntime;
 use crate::rss::announcing::MAX_WAITING;
+use crate::rss::matching::WAITS_SECS;
 use crate::rss::persistence::announce_hash;
 use crate::rss::{AnnounceRefusal, Announced, Announcement};
+use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
 use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
@@ -31,11 +32,20 @@ use crate::torrents::title_key::TorrentTitleQueries;
 const SIZE: u64 = 100_000;
 const LINK: &str = "http://tracker.test/a.torrent";
 
+// What comes of the fetch of a .torrent.
+#[derive(Clone, Copy)]
+enum Comes {
+    Fails,
+    Body,
+    // Its route is down.
+    NeverLeaves,
+}
+
 // Torrents that find nothing alike in any, and what each .torrent was asked
 // for with.
 struct Torrents {
     taking: AtomicBool,
-    comes: AtomicBool,
+    comes: StdMutex<Comes>,
     asked: StdMutex<Vec<(String, Option<String>)>>,
     askers: StdMutex<Vec<CrossSeedAsker>>,
 }
@@ -82,12 +92,15 @@ impl ClassIntake for Torrents {
     ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal> {
         let asked = (link.to_string(), cookie.map(str::to_owned));
         self.asked.lock().unwrap().push(asked);
-        Ok(if self.comes.load(Ordering::SeqCst) {
-            Ok(b"d4:infodee".to_vec())
-        } else {
-            Err(TorrentFetchError::Status(
+        Ok(match *self.comes.lock().unwrap() {
+            Comes::Body => Ok(b"d4:infodee".to_vec()),
+            Comes::Fails => Err(TorrentFetchError::Status(
                 reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            ))
+            )),
+            Comes::NeverLeaves => Err(TorrentFetchError::RouteDown(RouteFailure {
+                reason: TorrentRouteReason::LegDown,
+                detail: None,
+            })),
         })
     }
 
@@ -95,14 +108,13 @@ impl ClassIntake for Torrents {
         &self,
         _: Vec<u8>,
         asker: CrossSeedAsker,
+        reached: Reached,
     ) -> Result<CrossSeedAnswer, AddRefusal> {
         self.askers.lock().unwrap().push(asker);
         Ok(CrossSeedAnswer {
             hashes: None,
-            added: Err(CrossSeedRefused {
-                decision: SnatchDecision::NothingAlike,
-                text: "nothing alike".to_owned(),
-            }),
+            came: CrossSeedCame::Refused(SnatchDecision::NothingAlike),
+            reached,
         })
     }
 }
@@ -135,7 +147,7 @@ impl Told {
         while db.key_stored_titles(&mut unkeyed).unwrap() {}
         let torrents = Arc::new(Torrents {
             taking: AtomicBool::new(true),
-            comes: AtomicBool::new(false),
+            comes: StdMutex::new(Comes::Fails),
             asked: StdMutex::default(),
             askers: StdMutex::default(),
         });
@@ -162,6 +174,10 @@ impl Told {
 
     async fn told(&self, release: Announcement) -> Announced {
         self.service.announce(release).await.unwrap()
+    }
+
+    fn comes(&self, comes: Comes) {
+        *self.torrents.comes.lock().unwrap() = comes;
     }
 
     fn asked(&self) -> usize {
@@ -262,7 +278,7 @@ async fn a_release_like_nothing_held_is_not_asked_for() {
 #[tokio::test]
 async fn a_release_is_fetched_with_its_cookie_and_decided() {
     let told = Told::new();
-    told.torrents.comes.store(true, Ordering::SeqCst);
+    told.comes(Comes::Body);
     let mut with_cookie = release("a");
     with_cookie.cookie = Some("uid=1".to_owned());
     assert_eq!(told.told(with_cookie).await, Announced::Taken);
@@ -303,24 +319,114 @@ async fn a_release_past_the_most_that_wait_is_refused() {
     assert_eq!(told.told(release("late")).await, Announced::Taken);
 }
 
-// Its link went with the process: the release is not asked for again, and is
-// answered from its row.
+// Its link went with the process: whoever announces it again has it fetched,
+// and it is a cross-seed or none as if nothing had been.
 #[tokio::test]
-async fn a_release_not_fetched_before_a_restart_is_left() {
+async fn a_release_not_fetched_before_a_restart_is_taken_up_again() {
     let mut told = Told::new();
+    told.comes(Comes::Body);
     assert_eq!(told.told(release("a")).await, Announced::Taken);
     told.restart();
+    assert_eq!(told.told(release("a")).await, Announced::Taken);
+    // This process holds it now: another is no second fetch.
     assert_eq!(told.told(release("a")).await, Announced::Taken);
     let mut next = release("b");
     next.link = reqwest::Url::parse("http://tracker.test/b.torrent").unwrap();
     assert_eq!(told.told(next).await, Announced::Taken);
-    // The first there is to fetch.
-    told.service.fetch_announced().await;
+    for _ in 0..2 {
+        told.service.fetch_announced().await;
+    }
+    let asked = told.torrents.asked.lock().unwrap().clone();
+    let links: Vec<_> = asked.iter().map(|(link, _)| link.as_str()).collect();
+    assert_eq!(links, [LINK, "http://tracker.test/b.torrent"]);
+    told.service.decide_matched().await;
+    let taken = told.snatch("a").unwrap();
     assert_eq!(
-        *told.torrents.asked.lock().unwrap(),
-        [("http://tracker.test/b.torrent".to_owned(), None)]
+        (taken.state, taken.decision, taken.attempts),
+        (SnatchState::Fetched, Some(SnatchDecision::NothingAlike), 2)
     );
-    assert_eq!(told.snatch("a").unwrap().state, SnatchState::Fetching);
+}
+
+// The fetch an earlier run began may have left: it counts, and the third is
+// the last.
+#[tokio::test]
+async fn a_release_is_taken_up_three_times_in_all() {
+    let mut told = Told::new();
+    for attempts in 1..=3 {
+        assert_eq!(told.told(release("a")).await, Announced::Taken);
+        let was = told.snatch("a").unwrap();
+        assert_eq!((was.state, was.attempts), (SnatchState::Fetching, attempts));
+        told.restart();
+    }
+    for _ in 0..2 {
+        assert_eq!(told.told(release("a")).await, Announced::Nothing);
+        let was = told.snatch("a").unwrap();
+        assert_eq!((was.state, was.attempts), (SnatchState::GaveUp, 3));
+    }
+    assert_eq!(told.asked(), 0);
+}
+
+// Announced while it is being fetched, or its answer kept, it is not fetched
+// twice; and one whose answer could not be kept is fetched when it is
+// announced again.
+#[tokio::test]
+async fn an_answer_that_was_not_kept_is_asked_for_again() {
+    let told = Told::new();
+    told.comes(Comes::Body);
+    let sql = |sql: &'static str| {
+        let datastore = told.db.datastore();
+        told.db
+            .run_sql_blocking(
+                async move { SqlRuntime::execute(datastore.write_exec(), sql, &[]).await },
+            )
+            .unwrap();
+    };
+    assert_eq!(told.told(release("a")).await, Announced::Taken);
+    sql(
+        "CREATE TRIGGER broken BEFORE UPDATE ON cross_seed_snatches \
+         BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    );
+    told.service.fetch_announced().await;
+    let left = told.snatch("a").unwrap();
+    assert_eq!((left.state, left.attempts), (SnatchState::Fetching, 1));
+    sql("DROP TRIGGER broken");
+    assert_eq!(told.told(release("a")).await, Announced::Taken);
+    told.service.fetch_announced().await;
+    let came = told.snatch("a").unwrap();
+    assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 2));
+    assert_eq!(told.asked(), 2);
+}
+
+// One whose route is down is held with its link, at no cost to its count,
+// until a route is saved or its wait is over.
+#[tokio::test]
+async fn a_release_whose_fetch_never_left_waits_for_its_route() {
+    for saved in [true, false] {
+        let told = Told::new();
+        told.comes(Comes::NeverLeaves);
+        assert_eq!(told.told(release("a")).await, Announced::Taken);
+        for (made, wait) in (1..).zip(WAITS_SECS) {
+            told.service.fetch_announced().await;
+            assert_eq!(told.asked(), made);
+            assert_eq!(told.snatch("a").unwrap().attempts, 0);
+            // Held already, it is not taken twice.
+            assert_eq!(told.told(release("a")).await, Announced::Taken);
+            if saved {
+                told.service.routes_changed();
+            } else {
+                pass(wait - 60).await;
+                told.service.unpark().await;
+                assert_eq!(told.snatch("a").unwrap().state, SnatchState::Failed);
+                pass(60).await;
+            }
+            told.service.unpark().await;
+            assert_eq!(told.snatch("a").unwrap().state, SnatchState::Fetching);
+        }
+        told.comes(Comes::Body);
+        told.service.fetch_announced().await;
+        let came = told.snatch("a").unwrap();
+        assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 1));
+    }
 }
 
 #[tokio::test]

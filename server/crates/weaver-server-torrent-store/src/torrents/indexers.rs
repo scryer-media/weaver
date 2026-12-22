@@ -23,6 +23,9 @@ use super::snatches::{forget_origin, forget_origin_tx};
 
 /// The most indexers kept.
 pub const MAX_INDEXERS: usize = 100;
+// The id last given to an indexer, in the settings table: one that is
+// deleted leaves its id to no other.
+const LAST_ID_KEY: &str = "cross_seed_last_indexer_id";
 /// The most categories one is limited to.
 pub const MAX_INDEXER_CATEGORIES: usize = 200;
 
@@ -51,6 +54,8 @@ impl std::fmt::Debug for ApiKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Indexer {
     pub id: u32,
+    /// Another once it is asked elsewhere, or with another key.
+    pub generation: i64,
     pub name: String,
     /// Where it is asked: scheme, host, port and path. Never its key.
     pub url: String,
@@ -58,6 +63,32 @@ pub struct Indexer {
     pub enabled: bool,
     /// The categories a search of it is limited to, in order; none for all.
     pub categories: Vec<u32>,
+}
+
+impl Indexer {
+    pub fn asked(&self) -> AskedIndexer {
+        AskedIndexer {
+            id: self.id,
+            generation: self.generation,
+        }
+    }
+}
+
+/// An indexer as it was when it was asked. What it answered is written only
+/// while it is still asked there: nothing is, of one edited or gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AskedIndexer {
+    pub id: u32,
+    pub generation: i64,
+}
+
+impl AskedIndexer {
+    fn args(self) -> [SqlArg; 2] {
+        [
+            SqlArg::I64(i64::from(self.id)),
+            SqlArg::I64(self.generation),
+        ]
+    }
 }
 
 /// What an edit makes of an indexer's key.
@@ -193,7 +224,8 @@ pub fn searchee_sql() -> String {
 pub const LAST_SEARCH_SQL: &str =
     "SELECT MAX(last_at) AS last_at FROM cross_seed_searches WHERE indexer_id = {}";
 
-const INDEXERS_SQL: &str = "SELECT id, name, url, api_key, enabled FROM cross_seed_indexers";
+const INDEXERS_SQL: &str =
+    "SELECT id, generation, name, url, api_key, enabled FROM cross_seed_indexers";
 const STATE_SQL: &str = "SELECT indexer_id, snoozed_until, swept_at, caps_at, searches_any, \
             searches_tv, searches_movie, tv_tvdbid, tv_tmdbid, tv_imdbid, tv_tvmazeid, \
             movie_tmdbid, movie_imdbid \
@@ -291,11 +323,21 @@ pub trait CrossSeedIndexers {
     fn cross_seed_indexer_states(&self) -> Result<BTreeMap<u32, IndexerState>, StateError>;
     fn cross_seed_indexer_state(&self, id: u32) -> Result<IndexerState, StateError>;
     /// It is not to be asked anything before `until`.
-    fn snooze_cross_seed_indexer(&self, id: u32, until: i64) -> Result<(), StateError>;
-    /// A pass over the torrents began at `at`.
-    fn begin_cross_seed_sweep(&self, id: u32, at: i64) -> Result<(), StateError>;
+    fn snooze_cross_seed_indexer(
+        &self,
+        indexer: AskedIndexer,
+        until: i64,
+    ) -> Result<(), StateError>;
+    /// A pass over the torrents began at `at`. A search made later than that
+    /// was made by a clock since set back: it counts as made at `at`.
+    fn begin_cross_seed_sweep(&self, indexer: AskedIndexer, at: i64) -> Result<(), StateError>;
     /// It said at `at` that it answers `caps`.
-    fn keep_cross_seed_caps(&self, id: u32, caps: IndexerCaps, at: i64) -> Result<(), StateError>;
+    fn keep_cross_seed_caps(
+        &self,
+        indexer: AskedIndexer,
+        caps: IndexerCaps,
+        at: i64,
+    ) -> Result<(), StateError>;
 
     /// `job_id`, when it is to be searched for on `indexer`.
     fn cross_seed_searchee(
@@ -325,7 +367,7 @@ pub trait CrossSeedIndexers {
     /// a torrent or an indexer that is gone.
     fn note_cross_seed_search(
         &self,
-        indexer: u32,
+        indexer: AskedIndexer,
         job_id: JobId,
         at: i64,
     ) -> Result<(), StateError>;
@@ -337,24 +379,26 @@ pub trait CrossSeedIndexers {
     fn held_v1_hashes(&self, hashes: &[[u8; 20]]) -> Result<HashSet<[u8; 20]>, StateError>;
 }
 
-// Sets `column` of indexer `id`'s state, making its row; nothing is written
-// of an indexer that is gone.
+// Sets `column` of the state of `indexer`, making its row; nothing is
+// written of one edited or gone.
 fn set_state<T: TorrentDatabase + ?Sized>(
     db: &T,
-    id: u32,
+    indexer: AskedIndexer,
     column: &'static str,
     value: i64,
 ) -> Result<(), StateError> {
     let datastore = db.borrow().datastore();
+    let [id, generation] = indexer.args();
     db.borrow().run_sql_blocking(async move {
         SqlRuntime::execute(
             datastore.write_exec(),
             &format!(
                 "INSERT INTO cross_seed_indexer_state (indexer_id, {column}) \
-                 SELECT id, CAST({{}} AS BIGINT) FROM cross_seed_indexers WHERE id = {{}} \
+                 SELECT id, CAST({{}} AS BIGINT) FROM cross_seed_indexers \
+                  WHERE id = {{}} AND generation = {{}} \
                  ON CONFLICT (indexer_id) DO UPDATE SET {column} = excluded.{column}"
             ),
-            &[SqlArg::I64(value), SqlArg::I64(i64::from(id))],
+            &[SqlArg::I64(value), id, generation],
         )
         .await
         .map(drop)
@@ -403,6 +447,7 @@ fn read_indexers<T: TorrentDatabase + ?Sized>(
                 let id = id_of(row, "id")?;
                 Ok(Indexer {
                     id,
+                    generation: row.i64("generation")?,
                     name: row.text("name")?,
                     url: row.text("url")?,
                     api_key: key_from(key.as_ref(), id, row.opt_text("api_key")?),
@@ -443,11 +488,32 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
                         Some(row) => (row.i64("kept")?, row.opt_i64("last")?.unwrap_or(0)),
                         None => (0, 0),
                     };
-                    let id = last.saturating_add(1);
-                    let id = u32::try_from(id).map_err(|_| corrupt("indexer id", id))?;
                     if kept >= MAX_INDEXERS as i64 {
                         return Ok(None);
                     }
+                    let given = tx
+                        .fetch_optional(
+                            "SELECT value FROM settings WHERE key = {}",
+                            &[SqlArg::Text(LAST_ID_KEY.to_owned())],
+                        )
+                        .await?
+                        .map(|row| {
+                            let value = row.text("value")?;
+                            value.parse().map_err(|_| corrupt(LAST_ID_KEY, value))
+                        })
+                        .transpose()?
+                        .unwrap_or(0);
+                    let id = last.max(given).saturating_add(1);
+                    let id = u32::try_from(id).map_err(|_| corrupt("indexer id", id))?;
+                    tx.execute(
+                        "INSERT INTO settings (key, value) VALUES ({}, {}) \
+                         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                        &[
+                            SqlArg::Text(LAST_ID_KEY.to_owned()),
+                            SqlArg::Text(id.to_string()),
+                        ],
+                    )
+                    .await?;
                     tx.execute(
                         "INSERT INTO cross_seed_indexers (id, name, url, api_key, enabled) \
                          VALUES ({}, {}, {}, {}, {})",
@@ -510,6 +576,12 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
                         .await?;
                     }
                     if elsewhere || rekeyed {
+                        tx.execute(
+                            "UPDATE cross_seed_indexers SET generation = generation + 1 \
+                              WHERE id = {}",
+                            &[id_arg()],
+                        )
+                        .await?;
                         tx.execute(
                             "UPDATE cross_seed_indexer_state \
                                 SET caps_at = NULL, snoozed_until = NULL WHERE indexer_id = {}",
@@ -577,15 +649,44 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
         })
     }
 
-    fn snooze_cross_seed_indexer(&self, id: u32, until: i64) -> Result<(), StateError> {
-        set_state(self, id, "snoozed_until", until)
+    fn snooze_cross_seed_indexer(
+        &self,
+        indexer: AskedIndexer,
+        until: i64,
+    ) -> Result<(), StateError> {
+        set_state(self, indexer, "snoozed_until", until)
     }
 
-    fn begin_cross_seed_sweep(&self, id: u32, at: i64) -> Result<(), StateError> {
-        set_state(self, id, "swept_at", at)
+    fn begin_cross_seed_sweep(&self, indexer: AskedIndexer, at: i64) -> Result<(), StateError> {
+        set_state(self, indexer, "swept_at", at)?;
+        let at = SqlArg::I64(at);
+        let args = [
+            at.clone(),
+            at.clone(),
+            at.clone(),
+            SqlArg::I64(i64::from(indexer.id)),
+            at,
+        ];
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::execute(
+                datastore.write_exec(),
+                "UPDATE cross_seed_searches \
+                    SET last_at = {}, first_at = CASE WHEN first_at > {} THEN {} ELSE first_at END \
+                  WHERE indexer_id = {} AND last_at > {}",
+                &args,
+            )
+            .await
+            .map(drop)
+        })
     }
 
-    fn keep_cross_seed_caps(&self, id: u32, caps: IndexerCaps, at: i64) -> Result<(), StateError> {
+    fn keep_cross_seed_caps(
+        &self,
+        indexer: AskedIndexer,
+        caps: IndexerCaps,
+        at: i64,
+    ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             let flags = [
@@ -606,13 +707,13 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
                 .join(", ");
             let mut args = vec![SqlArg::I64(at)];
             args.extend(flags.map(|(_, has)| SqlArg::I64(i64::from(has))));
-            args.push(SqlArg::I64(i64::from(id)));
+            args.extend(indexer.args());
             SqlRuntime::execute(
                 datastore.write_exec(),
                 &format!(
                     "INSERT INTO cross_seed_indexer_state (indexer_id, caps_at, {columns}) \
                      SELECT id, CAST({{}} AS BIGINT), {values} \
-                       FROM cross_seed_indexers WHERE id = {{}} \
+                       FROM cross_seed_indexers WHERE id = {{}} AND generation = {{}} \
                      ON CONFLICT (indexer_id) DO UPDATE SET caps_at = excluded.caps_at, {sets}"
                 ),
                 &args,
@@ -705,15 +806,17 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
 
     fn note_cross_seed_search(
         &self,
-        indexer: u32,
+        indexer: AskedIndexer,
         job_id: JobId,
         at: i64,
     ) -> Result<(), StateError> {
+        let [id, generation] = indexer.args();
         let args = [
             SqlArg::I64(at),
             SqlArg::I64(at),
             SqlArg::I64(stored(job_id.0)?),
-            SqlArg::I64(i64::from(indexer)),
+            id,
+            generation,
         ];
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
@@ -721,7 +824,8 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
                 datastore.write_exec(),
                 "INSERT INTO cross_seed_searches (job_id, indexer_id, first_at, last_at) \
                  SELECT t.job_id, i.id, CAST({} AS BIGINT), CAST({} AS BIGINT) \
-                   FROM torrents t, cross_seed_indexers i WHERE t.job_id = {} AND i.id = {} \
+                   FROM torrents t, cross_seed_indexers i \
+                  WHERE t.job_id = {} AND i.id = {} AND i.generation = {} \
                  ON CONFLICT (job_id, indexer_id) DO UPDATE SET last_at = excluded.last_at",
                 &args,
             )
