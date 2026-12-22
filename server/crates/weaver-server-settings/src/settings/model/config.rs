@@ -997,6 +997,7 @@ name = "tv"
             dont_count_slow_torrents: true,
             slow_download_rate_kib: 5,
             slow_inactive_secs: 90,
+            cross_seed_match: CrossSeedMatch::Strict,
         };
 
         let reparsed: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();

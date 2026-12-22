@@ -969,6 +969,9 @@ pub struct TorrentConfig {
     // How long, in seconds, it stays under that rate before it is slow
     // (libtorrent `auto_manage_startup`'s inactivity timer).
     pub slow_inactive_secs: u32,
+    // How the files of a torrent made from one held here are matched to that
+    // one's, when what asked for it does not say.
+    pub cross_seed_match: CrossSeedMatch,
 }
 
 impl TorrentConfig {
@@ -1161,6 +1164,7 @@ impl Default for TorrentConfig {
             dont_count_slow_torrents: false,
             slow_download_rate_kib: 2,
             slow_inactive_secs: 60,
+            cross_seed_match: CrossSeedMatch::default(),
         }
     }
 }
@@ -1503,6 +1507,32 @@ impl TorrentEncryption {
             "disabled" => Some(Self::Disabled),
             _ => None,
         }
+    }
+}
+
+// How the files of a torrent are matched to those of one held here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossSeedMatch {
+    // Every file has a partner of its size at its own path.
+    Strict,
+    // Files may be named and laid out otherwise.
+    #[default]
+    Flexible,
+}
+
+impl CrossSeedMatch {
+    pub const ALL: [Self; 2] = [Self::Strict, Self::Flexible];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Flexible => "flexible",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.as_str() == value)
     }
 }
 

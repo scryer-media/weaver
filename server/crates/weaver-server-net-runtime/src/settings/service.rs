@@ -13,9 +13,10 @@ use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, ContentLayout, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig,
-    PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting,
-    SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
+    Config, ContentLayout, CrossSeedMatch, DeliveryNamingOverrides, DirectStoreOverrides, Leaf,
+    MetricsConfig, PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides,
+    SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig,
+    TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -201,6 +202,10 @@ impl SettingsEdit {
             (
                 "torrent.slow_inactive_secs",
                 torrent.slow_inactive_secs.to_string(),
+            ),
+            (
+                "torrent.cross_seed_match",
+                torrent.cross_seed_match.as_str().to_owned(),
             ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
@@ -871,6 +876,10 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.slow_download_rate_kib),
         slow_inactive_secs: parsed_setting(settings, "torrent.slow_inactive_secs")
             .unwrap_or(defaults.slow_inactive_secs),
+        cross_seed_match: settings
+            .get("torrent.cross_seed_match")
+            .and_then(|v| CrossSeedMatch::parse(v))
+            .unwrap_or(defaults.cross_seed_match),
     }
 }
 
