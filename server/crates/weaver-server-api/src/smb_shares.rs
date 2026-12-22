@@ -26,6 +26,8 @@ pub(crate) enum ShareRefusal {
     PasswordNotSealed,
     PasswordUnreadable,
     FolderInvalid(NameRefused),
+    // Both a saved share and a server of its own were named.
+    HostAmbiguous,
 }
 
 impl ShareRefusal {
@@ -48,6 +50,7 @@ impl ShareRefusal {
             Self::PasswordNotSealed => "SMB_SHARE_PASSWORD_NOT_SAVED",
             Self::PasswordUnreadable => "SMB_SHARE_PASSWORD_UNREADABLE",
             Self::FolderInvalid(_) => "SMB_SHARE_FOLDER_INVALID",
+            Self::HostAmbiguous => "SMB_SHARE_HOST_AMBIGUOUS",
         }
     }
 }
@@ -66,6 +69,9 @@ impl std::fmt::Display for ShareRefusal {
             Self::PasswordNotSealed => f.write_str("the password could not be encrypted"),
             Self::PasswordUnreadable => f.write_str("the saved password could not be decrypted"),
             Self::FolderInvalid(why) => write!(f, "the folder on the share is not valid: {why}"),
+            Self::HostAmbiguous => {
+                f.write_str("name either a saved SMB share or a server, not both")
+            }
         }
     }
 }
@@ -86,7 +92,7 @@ impl From<ShareRefusal> for Refusal {
 
 // Runs a store call off the async runtime. A refusal is answered under its
 // own code and anything else as the fault it is.
-async fn stored<T: Send + 'static>(
+pub(crate) async fn stored<T: Send + 'static>(
     ctx: &Context<'_>,
     operation: &'static str,
     call: impl FnOnce(&Database) -> std::result::Result<T, ShareStoreError> + Send + 'static,

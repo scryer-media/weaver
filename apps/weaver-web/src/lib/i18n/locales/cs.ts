@@ -57,7 +57,7 @@ const cs: LocaleDictionary = {
   "status.postProcessing": "Následné zpracování",
   "status.awaitingQueueScripts": "Čeká na skripty fronty",
   "status.moving": "Přesouvání",
-  "status.sending": "Sending to share",
+  "status.sending": "Odesílání do sdílené složky",
   "status.complete": "Dokončeno",
   "status.failed": "Selhalo",
   "status.paused": "Pozastaveno",
@@ -67,7 +67,7 @@ const cs: LocaleDictionary = {
   "phase.repairing": "Oprava",
   "phase.extracting": "Rozbalování",
   "phase.moving": "Přesouvání",
-  "phase.sending": "Sending to share",
+  "phase.sending": "Odesílání do sdílené složky",
 
   // Actions
   "action.pause": "Pozastavit",

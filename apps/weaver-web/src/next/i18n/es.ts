@@ -140,7 +140,8 @@ export const nextEs: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} de la reparación",
   "next.status.percentOf.EXTRACTING": "{{percent}} de la extracción",
   "next.status.percentOf.MOVING": "{{percent}} del traslado",
-  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
+  "next.status.percentOf.SENDING":
+    "{{percent}} del envío al recurso compartido",
   "next.status.wait.propagation_delay": "retraso de propagación",
   "next.downloads.search": "Buscar descargas",
   "next.downloads.resumeAll": "Reanudar Weaver",
@@ -514,7 +515,7 @@ export const nextEs: LocaleDictionary = {
   "next.job.while.REPAIRING": "mientras repara",
   "next.job.while.EXTRACTING": "mientras extrae",
   "next.job.while.MOVING": "mientras mueve",
-  "next.job.while.SENDING": "while sending to share",
+  "next.job.while.SENDING": "mientras envía al recurso compartido",
   "next.job.thisPhase": "esta fase",
   "next.job.overDownloading": "en {{span}} de descarga",
   "next.job.recovery": "Recuperación",
@@ -747,6 +748,7 @@ export const nextEs: LocaleDictionary = {
   "next.settings.panel.general": "General",
   "next.settings.panel.servers": "Proveedores",
   "next.settings.panel.serversNote": "se prueban por orden de prioridad",
+  "next.settings.panel.shares": "Recursos compartidos SMB",
   "next.settings.panel.security": "Seguridad",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Categorías",
@@ -899,9 +901,9 @@ export const nextEs: LocaleDictionary = {
     "Poco espacio en disco: necesita {{need}}, {{free}} libres",
   "next.status.wait.disk_space_unread":
     "Esperando una lectura del disco: necesita {{need}}",
-  "next.status.wait.share_unreachable": "Waiting for the share",
-  "next.status.wait.share_full": "Share is full",
-  "next.status.wait.share_busy": "Share is busy",
+  "next.status.wait.share_unreachable": "Esperando el recurso compartido",
+  "next.status.wait.share_full": "El recurso compartido está lleno",
+  "next.status.wait.share_busy": "El recurso compartido está ocupado",
   "next.status.wait.disk_too_small": "Disco demasiado pequeño",
   "next.status.wait.disk_too_small_need":
     "Disco demasiado pequeño: necesita {{need}}, admite {{most}}",
@@ -2878,6 +2880,7 @@ export const nextEs: LocaleDictionary = {
   "next.categories.torrentRoute": "Ruta de red de torrents propia",
   "next.categories.routeOwn": "Editar en Rutas",
   "next.networking.defaultTorrent": "Torrent predeterminado",
+  "next.networking.shareDiscovery": "Búsqueda de servidores SMB",
   "next.networking.deletedRoute": "una ruta eliminada",
   "next.networking.torrentCategory": "[Categoría] {{name}}",
   "next.networking.torrentTracker": "[Regla de tracker] {{name}}",
@@ -3155,6 +3158,7 @@ export const nextEs: LocaleDictionary = {
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Publicación Usenet",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Igual que la descarga",
   "next.networking.postingRoute": "{{name}} (publicación)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -3988,4 +3992,43 @@ export const nextEs: LocaleDictionary = {
   "next.menu.nameCopied": "Nombre copiado",
   "next.menu.copyFailed": "No se pudo copiar",
   "next.menu.actionsFor": "Acciones para {{name}}",
+
+  // SMB shares
+  "next.shares.smbShare": "Recurso compartido SMB",
+  "next.shares.add": "Añadir recurso compartido",
+  "next.shares.remove": "Quitar recurso compartido",
+  "next.shares.removeBody": "¿Quitar {{name}}?",
+  "next.shares.empty": "No hay recursos compartidos SMB",
+  "next.shares.share": "Recurso compartido",
+  "next.shares.encryption": "Exigir cifrado",
+  "next.shares.verify": "Verificar subidas",
+  "next.shares.domain": "Dominio",
+  "next.shares.findServers": "Buscar servidores",
+  "next.shares.chooseShare": "Elegir recurso compartido",
+  "next.shares.searching": "Buscando…",
+  "next.shares.noServers": "No se encontraron servidores",
+  "next.shares.noShares": "No se encontraron recursos compartidos",
+  "next.shares.dropped": "{{count}} más sin mostrar",
+  "next.shares.room": "{{free}} libres de {{total}}",
+  "next.shares.outcome.OK": "El recurso compartido respondió",
+  "next.shares.outcome.ROUTE_DOWN": "La ruta está caída",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "La ruta sale por un proxy, que no puede buscar en la red local",
+  "next.shares.outcome.SOCKET_REFUSED":
+    "El sistema negó un socket a la búsqueda",
+  "next.shares.outcome.SHARE_UNREACHABLE": "El servidor no responde",
+  "next.shares.outcome.SHARE_FULL": "El recurso compartido está lleno",
+  "next.shares.outcome.QUOTA_FULL": "La cuota de la cuenta está agotada",
+  "next.shares.outcome.SHARE_BUSY": "El recurso compartido está ocupado",
+  "next.shares.outcome.SIGN_IN_REFUSED":
+    "El servidor rechazó el inicio de sesión",
+  "next.shares.outcome.ACCESS_DENIED":
+    "La cuenta no puede usar el recurso compartido",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE": "El servidor no ofrece cifrado",
+  "next.shares.outcome.SHARE_NOT_FOUND":
+    "El servidor no tiene ese recurso compartido",
+  "next.shares.outcome.TAMPERED":
+    "Las respuestas del servidor no superan la comprobación de firma",
+  "next.shares.outcome.PROTOCOL_ERROR":
+    "El servidor incumplió el protocolo SMB",
 };

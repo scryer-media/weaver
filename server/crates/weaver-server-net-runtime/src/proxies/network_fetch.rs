@@ -356,7 +356,8 @@ impl NetworkRuntime {
     ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
-            Consumer::Outbound => Purpose::Outbound,
+            // The search for SMB servers asks each one that answers what it is.
+            Consumer::Outbound | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Server(_) | Consumer::Post(_) => {
                 return Err("a server's route does not carry fetches".into());
             }
@@ -379,9 +380,11 @@ impl NetworkRuntime {
     ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
-            Consumer::Outbound | Consumer::Server(_) | Consumer::Post(_) | Consumer::Share(_) => {
-                Purpose::Outbound
-            }
+            Consumer::Outbound
+            | Consumer::Server(_)
+            | Consumer::Post(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self

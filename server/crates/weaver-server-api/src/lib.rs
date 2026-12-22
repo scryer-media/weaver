@@ -21,6 +21,7 @@ pub mod scalars;
 pub mod schema;
 pub mod servers;
 pub mod settings;
+pub mod smb_discovery;
 pub mod smb_shares;
 pub mod speed_test;
 pub mod system;

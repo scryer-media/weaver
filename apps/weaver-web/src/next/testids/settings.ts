@@ -145,6 +145,17 @@ export const settingsIds = {
   providerConnections: "provider-connections",
   providerTransport: (kind: "tls" | "plain") => `provider-transport-${kind}`,
 
+  // SMB shares: the editor's checks and pickers.
+  shareTest: "share-test",
+  /** The line a test ends in; it carries its outcome in `data-outcome`. */
+  shareTestResult: "share-test-result",
+  shareFindServers: "share-find-servers",
+  shareChoose: "share-choose",
+  /** One server found, by its id in the search. */
+  shareServer: (id: number) => `share-server-${id}`,
+  /** One share of a server, by its name. */
+  shareListed: (name: string) => `share-listed-${name}`,
+
   // Schedules.
   scheduleEnabled: "schedule-enabled",
   // Watch folder: the Scan now button and the last scan's report.

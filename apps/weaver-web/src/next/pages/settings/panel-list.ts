@@ -55,6 +55,11 @@ export const PANEL_ENTRIES = [
     icon: "providers",
   },
   {
+    slug: "shares",
+    label: "next.settings.panel.shares",
+    icon: "shares",
+  },
+  {
     slug: "security",
     label: "next.settings.panel.security",
     icon: "security",

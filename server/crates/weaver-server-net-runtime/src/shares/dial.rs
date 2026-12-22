@@ -26,16 +26,29 @@ pub const SHARE_CONNECTIONS: u16 = 4;
 // first.
 const ROUTE_BUDGET_BACKSTOP: Duration = Duration::from_secs(1);
 
-// Opens a share's connection on the share's saved route, and nowhere else:
-// a route that is down, or gone, gives no stream.
+// Opens an SMB connection on the saved route of the consumer it is for, and
+// nowhere else: a route that is down, or gone, gives no stream.
 pub struct ShareRouteDial {
     network: Arc<NetworkRuntime>,
-    share: u32,
+    consumer: Consumer,
 }
 
 impl ShareRouteDial {
-    pub fn new(network: Arc<NetworkRuntime>, share: u32) -> Self {
-        Self { network, share }
+    pub fn new(network: Arc<NetworkRuntime>, consumer: Consumer) -> Self {
+        Self { network, consumer }
+    }
+}
+
+// What a tunnel on the route is told the connection is for.
+fn purpose(consumer: Consumer) -> Purpose {
+    match consumer {
+        Consumer::Share(share) => Purpose::Share { share },
+        Consumer::ShareDiscovery
+        | Consumer::Server(_)
+        | Consumer::Post(_)
+        | Consumer::Rss(_)
+        | Consumer::Outbound
+        | Consumer::Torrent(_) => Purpose::ShareHost,
     }
 }
 
@@ -44,16 +57,12 @@ impl ShareDial for ShareRouteDial {
     async fn dial(&self, target: &ShareTarget) -> Result<Box<dyn smb_share::Stream>, DialRefused> {
         let route = self
             .network
-            .route(
-                Consumer::Share(self.share),
-                SHARE_CONNECTIONS,
-                SERVER_CONNECT_TIMEOUT,
-            )
+            .route(self.consumer, SHARE_CONNECTIONS, SERVER_CONNECT_TIMEOUT)
             .map_err(|_| DialRefused::RouteDown)?;
         let target = Target {
             host: target.host.clone(),
             port: target.port,
-            purpose: Purpose::Share { share: self.share },
+            purpose: purpose(self.consumer),
             addresses: Vec::new(),
         };
         let dialed = tokio::time::timeout(
@@ -206,7 +215,7 @@ pub async fn connect_share(
         return Err(ShareError::SignInRefused);
     };
     Share::connect(
-        Arc::new(ShareRouteDial::new(network, share.id)),
+        Arc::new(ShareRouteDial::new(network, Consumer::Share(share.id))),
         ShareTarget {
             host: share.host.clone(),
             port: share.port,

@@ -1010,6 +1010,8 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
         Consumer::Post(3),
         Consumer::Rss(4),
         Consumer::Outbound,
+        Consumer::Share(5),
+        Consumer::ShareDiscovery,
     ];
     for rung in &reaching {
         let route = chain_route(rung.clone());

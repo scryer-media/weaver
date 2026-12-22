@@ -1064,6 +1064,11 @@ pub enum NetworkConsumerKind {
     TorrentTracker,
     // A server's posting route; the id is the server's.
     ServerPosting,
+    // A saved SMB share's route; the id is the share's.
+    Share,
+    // The route of the search for SMB servers. There is one, so its id is
+    // ignored.
+    ShareDiscovery,
 }
 impl NetworkConsumerKind {
     pub(crate) fn consumer(self, id: u32) -> core::Consumer {
@@ -1075,12 +1080,13 @@ impl NetworkConsumerKind {
             Self::TorrentDefault => core::Consumer::Torrent(core::TorrentScope::Default),
             Self::TorrentCategory => core::Consumer::Torrent(core::TorrentScope::Category(id)),
             Self::TorrentTracker => core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)),
+            Self::Share => core::Consumer::Share(id),
+            Self::ShareDiscovery => core::Consumer::ShareDiscovery,
         }
     }
-    // The kind and id the schema names a consumer by, or `None` for an SMB
-    // share, which the schema has no kind for.
-    fn of(consumer: core::Consumer) -> Option<(Self, u32)> {
-        Some(match consumer {
+    // The kind and id the schema names a consumer by.
+    fn of(consumer: core::Consumer) -> (Self, u32) {
+        match consumer {
             core::Consumer::Server(id) => (Self::Server, id),
             core::Consumer::Post(id) => (Self::ServerPosting, id),
             core::Consumer::Rss(id) => (Self::Rss, id),
@@ -1092,8 +1098,9 @@ impl NetworkConsumerKind {
             core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)) => {
                 (Self::TorrentTracker, id)
             }
-            core::Consumer::Share(_) => return None,
-        })
+            core::Consumer::Share(id) => (Self::Share, id),
+            core::Consumer::ShareDiscovery => (Self::ShareDiscovery, 0),
+        }
     }
 }
 #[derive(SimpleObject)]
@@ -1346,12 +1353,7 @@ fn pool_flow(
 }
 pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     let mut legs = Vec::new();
-    // A leg is listed only beside its consumer.
-    let listed = |consumer| NetworkConsumerKind::of(consumer).is_some();
     for route in runtime.network.live_routes() {
-        if !listed(route.consumer) {
-            continue;
-        }
         // A leg whose path cannot be used, a proxy or pool on it gone or
         // disabled, is down for that reason, as its route reads. Read off
         // the legs' lock: a reload takes the configuration before the legs.
@@ -1442,9 +1444,6 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     // inactive server, are part of the picture too: the operator configured
     // them, and an egress they depend on may already be missing.
     for leg in runtime.network.dormant_legs() {
-        if !listed(leg.consumer) {
-            continue;
-        }
         let unusable = runtime.network.path_unusable(&leg.definition.path);
         let (state, reason) = match leg.health {
             core::LegHealthState::Up | core::LegHealthState::Probing if unusable.is_some() => {
@@ -1559,16 +1558,16 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
         .network
         .consumer_snapshot()
         .into_iter()
-        .filter_map(|(consumer, name, cap, route)| {
-            let (kind, id) = NetworkConsumerKind::of(consumer)?;
-            Some(NetworkConsumerFlow {
+        .map(|(consumer, name, cap, route)| {
+            let (kind, id) = NetworkConsumerKind::of(consumer);
+            NetworkConsumerFlow {
                 key: consumer.key(),
                 id,
                 name,
                 kind,
                 cap,
                 route: route.into(),
-            })
+            }
         })
         .collect();
     consumers.sort_by(|a, b| a.key.cmp(&b.key));
@@ -1954,9 +1953,9 @@ impl NetworkingMutation {
                     db.list_servers()?.iter().any(|server| server.id == id)
                 }
                 core::Consumer::Rss(id) => db.get_rss_feed(id)?.is_some(),
-                core::Consumer::Outbound | core::Consumer::Torrent(core::TorrentScope::Default) => {
-                    true
-                }
+                core::Consumer::Outbound
+                | core::Consumer::Torrent(core::TorrentScope::Default)
+                | core::Consumer::ShareDiscovery => true,
                 core::Consumer::Torrent(core::TorrentScope::Category(id)) => db
                     .list_categories()?
                     .iter()

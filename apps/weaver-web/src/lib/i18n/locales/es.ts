@@ -57,7 +57,7 @@ const es: LocaleDictionary = {
   "status.postProcessing": "Posprocesamiento",
   "status.awaitingQueueScripts": "Esperando los scripts de cola",
   "status.moving": "Moviendo",
-  "status.sending": "Sending to share",
+  "status.sending": "Enviando al recurso compartido",
   "status.complete": "Completado",
   "status.failed": "Fallido",
   "status.paused": "Pausado",
@@ -67,7 +67,7 @@ const es: LocaleDictionary = {
   "phase.repairing": "Reparando",
   "phase.extracting": "Extrayendo",
   "phase.moving": "Moviendo",
-  "phase.sending": "Sending to share",
+  "phase.sending": "Enviando al recurso compartido",
 
   // Actions
   "action.pause": "Pausar",

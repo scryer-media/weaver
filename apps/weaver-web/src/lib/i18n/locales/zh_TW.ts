@@ -53,7 +53,7 @@ const zhTw: LocaleDictionary = {
   "status.postProcessing": "後處理中",
   "status.awaitingQueueScripts": "正在等待佇列指令碼",
   "status.moving": "移動中",
-  "status.sending": "Sending to share",
+  "status.sending": "正在傳送到共用",
   "status.complete": "已完成",
   "status.failed": "失敗",
   "status.paused": "已暫停",
@@ -63,7 +63,7 @@ const zhTw: LocaleDictionary = {
   "phase.repairing": "修復中",
   "phase.extracting": "解壓縮中",
   "phase.moving": "移動中",
-  "phase.sending": "Sending to share",
+  "phase.sending": "正在傳送到共用",
 
   // Actions
   "action.pause": "暫停",

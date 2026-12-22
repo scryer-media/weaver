@@ -6,4 +6,6 @@
 pub use weaver_server_net_runtime::shares::*;
 
 #[cfg(test)]
+mod discovery_tests;
+#[cfg(test)]
 mod tests;

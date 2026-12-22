@@ -3334,6 +3334,18 @@ type MutationRoot {
 	has.
 	"""
 	testSmbShare(id: Int!): SmbShareTestResult!
+	"""
+	Search the local network for SMB servers, for 4 seconds, on the route
+	saved for the search. Answers at once with the search it started, or
+	with the one already running.
+	"""
+	findSmbServers: SmbServerSearch!
+	"""
+	Sign in to a server and list its shares. A saved share's server is
+	reached on that share's route, any other on the route of the search
+	for servers. The password given is not stored.
+	"""
+	smbHostShares(input: SmbHostSharesInput!): SmbHostSharesResult!
 	updateBackupSettings(customBackupPath: String): BackupSettings!
 	updateAutoBackupSettings(input: AutoBackupSettingsInput!): AutoBackupSettings!
 	deleteBackup(filename: String!): Boolean!
@@ -4002,6 +4014,8 @@ enum NetworkConsumerKind {
 	TORRENT_CATEGORY
 	TORRENT_TRACKER
 	SERVER_POSTING
+	SHARE
+	SHARE_DISCOVERY
 }
 
 """
@@ -5533,6 +5547,11 @@ type QueryRoot {
 	Every saved SMB share, by id.
 	"""
 	smbShares: [SmbShare!]!
+	"""
+	The search for SMB servers that is running, or the last one while
+	what it found is kept.
+	"""
+	smbServerSearch: SmbServerSearch!
 }
 
 type QueueAttention {
@@ -7525,6 +7544,119 @@ input ShareDestinationInput {
 	Relative to the share and "/"-separated; empty is the share's root.
 	"""
 	folder: String! = ""
+}
+
+"""
+The server to list the shares of: a saved share's, with the account saved
+for it, or one that is not saved, with the account given.
+"""
+input SmbHostSharesInput {
+	"""
+	A saved share. No other field goes with it.
+	"""
+	shareId: Int
+	host: String
+	"""
+	445 when left out.
+	"""
+	port: Int
+	username: String
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+}
+
+"""
+The shares a server has.
+"""
+type SmbHostSharesResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The names of the server's disk shares, hidden ones left out; at most
+	1000. Empty unless the outcome is OK.
+	"""
+	shares: [String!]!
+}
+
+"""
+A server that answered a search. What it says of itself is not proven.
+"""
+type SmbServerFound {
+	"""
+	Names the server within its search.
+	"""
+	id: Int!
+	addresses: [String!]!
+	port: Int!
+	name: String
+	workgroup: String
+	domain: String
+	via: [SmbServerFoundVia!]!
+}
+
+"""
+How a server answered.
+"""
+enum SmbServerFoundVia {
+	MDNS
+	WS_DISCOVERY
+}
+
+"""
+The search for SMB servers on the local network. What it found is kept in
+memory for 10 minutes.
+"""
+type SmbServerSearch {
+	state: SmbServerSearchState!
+	"""
+	Null until the search is done.
+	"""
+	outcome: SmbServerSearchOutcome
+	"""
+	In the order they first answered.
+	"""
+	servers: [SmbServerFound!]!
+	"""
+	Answers of servers past the most a search holds.
+	"""
+	dropped: Int!
+}
+
+"""
+What a finished search for SMB servers came to.
+"""
+enum SmbServerSearchOutcome {
+	"""
+	The search asked and listened. It may have found nothing.
+	"""
+	OK
+	"""
+	The route of the search is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The route of the search leaves through a proxy, which reaches no
+	server by asking the local network.
+	"""
+	ROUTE_CANNOT_DISCOVER
+	"""
+	The system opened no socket for the search, or let none send.
+	"""
+	SOCKET_REFUSED
+}
+
+"""
+Where the search for SMB servers stands.
+"""
+enum SmbServerSearchState {
+	"""
+	No search was made, or what it found is no longer kept.
+	"""
+	IDLE
+	RUNNING
+	DONE
 }
 
 """

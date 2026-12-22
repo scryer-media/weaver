@@ -103,6 +103,48 @@ impl Drop for RouterSocket {
     }
 }
 
+// The most host sockets one search for SMB servers holds at once.
+const SEARCH_SOCKETS: u32 = 32;
+
+// The host sockets the search for SMB servers holds. A rebuilt route keeps
+// the count, as its sockets may still be closing.
+#[derive(Clone, Default)]
+pub struct SearchSocketLedger(Arc<Mutex<SearchSocketCount>>);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchSocketCount {
+    pub open: u32,
+    // How many were ever charged.
+    pub opened: u64,
+}
+
+impl SearchSocketLedger {
+    // The charge for one more socket, or none once the search holds all it
+    // may.
+    pub fn take(&self) -> Option<SearchSocket> {
+        let mut count = self.0.lock().expect("search socket ledger");
+        if count.open >= SEARCH_SOCKETS {
+            return None;
+        }
+        count.open += 1;
+        count.opened += 1;
+        Some(SearchSocket(self.clone()))
+    }
+
+    pub fn count(&self) -> SearchSocketCount {
+        *self.0.lock().expect("search socket ledger")
+    }
+}
+
+#[must_use]
+pub struct SearchSocket(SearchSocketLedger);
+
+impl Drop for SearchSocket {
+    fn drop(&mut self) {
+        self.0.0.lock().expect("search socket ledger").open -= 1;
+    }
+}
+
 // The tunnel's own TCP sockets kept for name lookups and probes.
 pub const SOCKET_CORE_BASE: usize = 8;
 
@@ -372,7 +414,10 @@ pub fn socket_ledger(
                                 *asks.entry((key, *id)).or_default() += usize::from(ask);
                             }
                         }
-                        Consumer::Rss(_) | Consumer::Outbound | Consumer::Share(_) => {}
+                        Consumer::Rss(_)
+                        | Consumer::Outbound
+                        | Consumer::Share(_)
+                        | Consumer::ShareDiscovery => {}
                     }
                 }
             }

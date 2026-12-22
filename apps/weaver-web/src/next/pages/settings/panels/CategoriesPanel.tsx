@@ -11,7 +11,15 @@ import {
   SETTINGS_QUERY,
   UPDATE_CATEGORY_MUTATION,
 } from "@/graphql/queries";
+import { SMB_SHARE_NAMES_QUERY } from "@/graphql/shares";
 import { useTranslate } from "@/lib/context/translate-context";
+import { refusalMessage } from "@/lib/refusal";
+import {
+  shareDestInput,
+  shareDestText,
+  type ShareDestination,
+  type SmbShare,
+} from "@/lib/smb-shares";
 import {
   UNPACK_CHOICES,
   contentLayoutOptions,
@@ -74,6 +82,8 @@ interface Category {
   incompleteDir?: string | null;
   /** Whether its torrents download in no incomplete folder; wins over a folder. */
   incompleteOff?: boolean;
+  /** Where on an SMB share its finished jobs are sent; null keeps them on this machine. */
+  shareDest?: ShareDestination | null;
 }
 
 /**
@@ -93,6 +103,9 @@ interface CategoryForm {
   contentLayout: TorrentContentLayout | null;
   incompleteChoice: IncompleteChoice;
   incompleteDir: string;
+  /** The share's id as the select holds it; empty for this machine. */
+  shareId: string;
+  shareFolder: string;
 }
 
 const NEW_CATEGORY: CategoryForm = {
@@ -106,6 +119,8 @@ const NEW_CATEGORY: CategoryForm = {
   contentLayout: null,
   incompleteChoice: "inherit",
   incompleteDir: "",
+  shareId: "",
+  shareFolder: "",
 };
 
 const formOf = (category: Category): CategoryForm => ({
@@ -123,6 +138,8 @@ const formOf = (category: Category): CategoryForm => ({
       ? "folder"
       : "inherit",
   incompleteDir: category.incompleteDir ?? "",
+  shareId: String(category.shareDest?.shareId ?? ""),
+  shareFolder: category.shareDest?.folder ?? "",
 });
 
 /** The terms as the input takes them, comparable with others; terms that all inherit are none. */
@@ -144,6 +161,10 @@ export function CategoriesPanel() {
   }>({
     query: SETTINGS_QUERY,
   });
+  const [{ data: shareData }] = useQuery<{
+    smbShares: Pick<SmbShare, "id" | "name">[];
+  }>({ query: SMB_SHARE_NAMES_QUERY, requestPolicy: "cache-and-network" });
+  const shares = shareData?.smbShares ?? [];
   const [, addCategory] = useMutation(ADD_CATEGORY_MUTATION);
   const [, updateCategory] = useMutation(UPDATE_CATEGORY_MUTATION);
   const [, removeCategory] = useMutation(REMOVE_CATEGORY_MUTATION);
@@ -174,6 +195,12 @@ export function CategoriesPanel() {
       ? categories.find((c) => c.id === editingId)
       : null;
 
+  /** Where its jobs end: on its share, else in its folder on this machine. */
+  const destination = (category: Category) =>
+    category.shareDest
+      ? shareDestText(category.shareDest, shares)
+      : category.destDir || `${completeDir}/${category.name}`;
+
   const open = (category: Category | null) => {
     setError(null);
     const start = category ? formOf(category) : NEW_CATEGORY;
@@ -190,6 +217,7 @@ export function CategoriesPanel() {
     }
     setBusy(true);
     const seeding = seedingValue(form.seeding);
+    const shareDest = shareDestInput(form.shareId, form.shareFolder);
     const input = {
       name,
       destDir: form.destDir.trim() || null,
@@ -218,6 +246,10 @@ export function CategoriesPanel() {
       ...(JSON.stringify(form.uploadCap) !== JSON.stringify(opened.uploadCap)
         ? { uploadCap: leafInput(form.uploadCap) }
         : {}),
+      ...(JSON.stringify(shareDest) !==
+      JSON.stringify(shareDestInput(opened.shareId, opened.shareFolder))
+        ? { shareDest }
+        : {}),
     };
     const result =
       editingId === "new"
@@ -225,7 +257,7 @@ export function CategoriesPanel() {
         : await updateCategory({ id: editingId, input });
     setBusy(false);
     if (result.error) {
-      setError(result.error.graphQLErrors[0]?.message ?? result.error.message);
+      setError(refusalMessage(t, result.error));
       return;
     }
     setEditingId(null);
@@ -269,7 +301,7 @@ export function CategoriesPanel() {
       },
       rows: categories.map((category) => ({
         id: String(category.id),
-        searchText: `${category.name} ${category.destDir ?? ""} ${category.aliases ?? ""}`,
+        searchText: `${category.name} ${destination(category)} ${category.aliases ?? ""}`,
         touch: {
           name: category.name,
           title: (
@@ -279,7 +311,7 @@ export function CategoriesPanel() {
             </span>
           ),
           lines: [
-            category.destDir || `${completeDir}/${category.name}`,
+            destination(category),
             ...(category.aliases ? [category.aliases] : []),
           ],
         },
@@ -292,9 +324,9 @@ export function CategoriesPanel() {
             key="dest"
             mono
             className="text-wv-secondary"
-            title={category.destDir ?? ""}
+            title={destination(category)}
           >
-            {category.destDir || `${completeDir}/${category.name}`}
+            {destination(category)}
           </Cell>,
           <Cell key="aliases" mono className="text-wv-muted">
             {category.aliases || "—"}
@@ -368,6 +400,37 @@ export function CategoriesPanel() {
                     setForm((current) => ({ ...current, aliases: next })),
                 },
               },
+              {
+                id: "shareDest",
+                label: t("next.shares.smbShare"),
+                control: {
+                  kind: "select",
+                  value: form.shareId,
+                  options: [
+                    { value: "", label: t("next.common.off") },
+                    ...shares.map((share) => ({
+                      value: String(share.id),
+                      label: share.name,
+                    })),
+                  ],
+                  onChange: (shareId) =>
+                    setForm((current) => ({ ...current, shareId })),
+                },
+              },
+              ...(form.shareId === ""
+                ? []
+                : [
+                    {
+                      id: "shareFolder",
+                      label: t("next.folders.folder"),
+                      control: {
+                        kind: "text" as const,
+                        value: form.shareFolder,
+                        onChange: (shareFolder: string) =>
+                          setForm((current) => ({ ...current, shareFolder })),
+                      },
+                    },
+                  ]),
             ],
           },
           ...(torrentsOn

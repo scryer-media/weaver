@@ -52,6 +52,7 @@ import {
   canCheck,
   heldPublicCheck,
   DNS_PAGE,
+  endpointIcon,
   EGRESS_PAGE,
   hopState,
   legKey,
@@ -318,6 +319,10 @@ type EndpointCard = {
   anchor: number;
 };
 
+/** Whether a route's card is a small one: a feed's or a share's, which counts no connections. */
+const brief = (consumer: string) =>
+  consumer !== OUTBOUND_CONSUMER && !sustained(consumer);
+
 /**
  * Where each route card sits, and where its legs meet it: halfway down, or on
  * a server's card halfway down its first row of connection boxes. A server's
@@ -337,7 +342,7 @@ function endpointCards(
     const height =
       consumer.key === OUTBOUND_CONSUMER
         ? OUTBOUND_HEIGHT
-        : consumer.key.startsWith("rss:")
+        : brief(consumer.key)
           ? FEED_HEIGHT
           : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
     cards.set(consumer.key, {
@@ -3017,11 +3022,13 @@ export const NetworkFlow = memo(function NetworkFlow({
                 Math.max(1, Math.min(cells, CELLS_PER_ROW)),
                 188,
               );
+              // A feed or a share says under its name what it is.
+              const small = brief(consumer.key);
               const rss = consumer.key.startsWith("rss:");
               // Default outbound's name already says what it is.
               const outbound = consumer.key === OUTBOUND_CONSUMER;
               // Only a server's card counts its connections.
-              const server = !rss && !outbound;
+              const server = !small && !outbound;
               const x = endpoints.x + 14;
               return (
                 <g
@@ -3057,21 +3064,28 @@ export const NetworkFlow = memo(function NetworkFlow({
                         fontFamily={TITLE_FONT}
                         fontWeight="600"
                       >
-                        {rss
+                        {small
                           ? fit(consumer.name, endpoints.width - 50, 12.5)
                           : consumer.name.slice(0, 24)}
                       </text>
-                      {rss ? (
+                      {small ? (
                         <g
                           transform={`translate(${endpoints.end - 26} ${y + 12})`}
                           color={INK.muted}
                         >
-                          <Icon name="rss" size={12} />
+                          <Icon
+                            name={endpointIcon(rss ? "RSS" : "SHARE")}
+                            size={12}
+                          />
                         </g>
                       ) : null}
-                      {rss ? (
+                      {small ? (
                         <text x={x} y={y + 41} fill={INK.muted} fontSize="9.5">
-                          {t("next.networking.routes.rssFeed")}
+                          {t(
+                            rss
+                              ? "next.networking.routes.rssFeed"
+                              : "next.networking.routes.typeSmb",
+                          )}
                         </text>
                       ) : null}
                       {server ? (

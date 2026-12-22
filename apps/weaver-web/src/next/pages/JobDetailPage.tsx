@@ -56,6 +56,7 @@ import {
   type GraphqlJobData,
   type JobData,
 } from "@/lib/job-types";
+import { shareLocation } from "@/lib/smb-shares";
 import { statusToken } from "@/lib/status-tokens";
 import { cn } from "@/lib/utils";
 import { torrentStateLabelKey } from "@/lib/torrents";
@@ -759,7 +760,9 @@ export function JobDetail({
     : (firstFiles?.nextCursor ?? null);
   const fileTotal = Math.max(firstFiles?.totalCount ?? 0, files.length);
   const entryArchived = firstFiles?.archived ?? false;
-  const outputDir = firstFiles?.outputDir || job?.outputDir || null;
+  const outputDir = job?.outputShare
+    ? shareLocation(job.outputShare)
+    : firstFiles?.outputDir || job?.outputDir || null;
   const duplicate = duplicateData?.duplicateSnapshot ?? null;
 
   // A tablet's Back: none beside the list, the pane's own where it covers

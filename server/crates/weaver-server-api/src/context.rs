@@ -207,7 +207,8 @@ pub fn build_schema_with_backup(
     .data(replay)
     .data(history_delete_manager)
     .data(staged_upload_manager)
-    .data(speed_test);
+    .data(speed_test)
+    .data(crate::smb_discovery::SearchSlot::default());
     let mut schema = schema.data(post_processing_executor);
     if let Some(torrents) = context.torrents {
         schema = schema.data(torrents);

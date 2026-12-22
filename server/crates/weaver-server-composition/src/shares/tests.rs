@@ -259,6 +259,12 @@ fn every_saved_share_is_a_routing_consumer() {
     assert_eq!(shares, [(Consumer::Share(id), "nas".to_string(), 4)]);
 }
 
+#[test]
+fn the_search_for_servers_is_a_routing_consumer() {
+    let labels = ProxyRuntime::consumer_labels(&database()).unwrap();
+    assert!(labels.contains(&(Consumer::ShareDiscovery, "SMB server search".to_string(), 4)));
+}
+
 fn listener() -> std::net::TcpListener {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -288,7 +294,10 @@ async fn network(db: &Database) -> Arc<NetworkRuntime> {
 
 // The kind of refusal, for a stream that has no `Debug`.
 async fn refusal(network: &Arc<NetworkRuntime>, share: u32, to: &ShareTarget) -> DialRefused {
-    match ShareRouteDial::new(network.clone(), share).dial(to).await {
+    match ShareRouteDial::new(network.clone(), Consumer::Share(share))
+        .dial(to)
+        .await
+    {
         Ok(_) => panic!("the dial was carried"),
         Err(refused) => refused,
     }
@@ -307,7 +316,7 @@ async fn a_share_is_dialled_on_its_route_until_it_is_deleted() {
         port: listener.local_addr().unwrap().port(),
         share: "media".into(),
     };
-    let mut stream = ShareRouteDial::new(network.clone(), id)
+    let mut stream = ShareRouteDial::new(network.clone(), Consumer::Share(id))
         .dial(&to)
         .await
         .unwrap();
@@ -361,6 +370,59 @@ async fn a_share_whose_route_is_down_is_not_dialled() {
     network.shutdown().await;
 }
 
+// A server that is not saved is reached on the route of the search, and by
+// no other way when that is down.
+#[tokio::test]
+async fn an_unsaved_server_is_dialled_on_the_searchs_route() {
+    let db = database();
+    let direct = network(&db).await;
+    let listener = listener();
+    let to = target(&listener);
+    let dialled = ShareRouteDial::new(direct.clone(), Consumer::ShareDiscovery)
+        .dial(&to)
+        .await;
+    assert!(dialled.is_ok());
+    assert!(!nothing_waits(&listener));
+    direct.shutdown().await;
+
+    let down = db
+        .save_proxy_profile(&ProxyProfile {
+            enabled: false,
+            ..proxy()
+        })
+        .unwrap();
+    let policy = RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: 0,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id: down.id }],
+                direct_fallback: false,
+            },
+        }],
+        ..RoutingPolicy::default()
+    };
+    db.save_proxy_routing_policy(Consumer::ShareDiscovery, &policy)
+        .unwrap();
+    let network = network(&db).await;
+    let host = ShareHost {
+        consumer: Consumer::ShareDiscovery,
+        host: to.host.clone(),
+        port: to.port,
+        username: "media-writer".into(),
+        domain: String::new(),
+        password: PASSWORD.into(),
+        require_encryption: false,
+    };
+    let listed = list_host_shares(&RoutedLister(network.clone()), &host).await;
+    assert!(
+        matches!(listed, Err(ShareError::Dial(DialRefused::RouteDown))),
+        "{listed:?}"
+    );
+    assert!(nothing_waits(&listener));
+    network.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_share_without_a_password_is_refused_before_any_dial() {
     let db = database();
@@ -382,7 +444,7 @@ async fn a_share_without_a_password_is_refused_before_any_dial() {
     network.shutdown().await;
 }
 
-fn proxy() -> ProxyProfile {
+pub(super) fn proxy() -> ProxyProfile {
     ProxyProfile {
         dns_profile_id: 0,
         id: 1,

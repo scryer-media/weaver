@@ -2,9 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod dial;
+pub mod discovery;
+pub mod listing;
 pub mod outcome;
 pub mod persistence;
 pub use dial::{SHARE_CONNECTIONS, ShareRouteDial, connect_share};
+pub use listing::{MAX_LISTED_SHARES, RoutedLister, ShareHost, ShareLister, list_host_shares};
 pub use outcome::{ProtocolFault, SendFailure, SendOutcome};
 pub use persistence::{SavedShare, ShareStoreError, SharesPersistenceQueries};
 // The library's names a caller of `connect_share` meets.

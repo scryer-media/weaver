@@ -282,7 +282,8 @@ impl ProxyRuntime {
     // Everyone who owns a route, each with its name and how many connections
     // it holds: every server and feed, each server's posting route when one
     // is saved, default outbound, the default torrent route, each category and
-    // tracker rule that routes its torrents itself, and each SMB share. A category
+    // tracker rule that routes its torrents itself, each SMB share, and
+    // the search for SMB servers. A category
     // or rule without its own route is no consumer, nor is a server's
     // posting without one.
     pub fn consumer_labels(
@@ -340,6 +341,11 @@ impl ProxyRuntime {
                     .into_iter()
                     .map(|(id, name)| (Consumer::Share(id), name, SHARE_CONNECTIONS)),
             )
+            .chain(std::iter::once((
+                Consumer::ShareDiscovery,
+                "SMB server search".to_owned(),
+                SHARE_CONNECTIONS,
+            )))
             .collect())
     }
     pub(super) fn load_consumers(

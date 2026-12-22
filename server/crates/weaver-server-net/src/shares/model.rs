@@ -129,7 +129,7 @@ impl ShareConfig {
     }
 }
 
-fn validate_host(host: &str) -> Result<(), ShareInvalid> {
+pub fn validate_host(host: &str) -> Result<(), ShareInvalid> {
     if host.trim().is_empty() {
         return Err(ShareInvalid::HostEmpty);
     }

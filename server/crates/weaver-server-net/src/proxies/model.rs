@@ -588,6 +588,9 @@ pub enum Consumer {
     Torrent(TorrentScope),
     // A saved SMB share.
     Share(u32),
+    // The search for SMB servers on the local network, and a connection to a
+    // server found or typed in before a share on it is saved. There is one.
+    ShareDiscovery,
 }
 impl Consumer {
     pub fn key(self) -> String {
@@ -600,6 +603,7 @@ impl Consumer {
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
             Self::Torrent(TorrentScope::TrackerRule(id)) => format!("torrent:tracker:{id}"),
             Self::Share(id) => format!("share:{id}"),
+            Self::ShareDiscovery => "share-discovery".into(),
         }
     }
 
@@ -774,6 +778,9 @@ impl Consumer {
         let id = |rest: &str| rest.parse().ok();
         if key == "outbound" {
             return Some(Self::Outbound);
+        }
+        if key == "share-discovery" {
+            return Some(Self::ShareDiscovery);
         }
         if key == "torrent:default" {
             return Some(Self::Torrent(TorrentScope::Default));

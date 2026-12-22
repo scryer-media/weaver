@@ -225,7 +225,8 @@ impl SocketClass {
             | Purpose::TorrentHttp
             | Purpose::Feed { .. }
             | Purpose::Outbound
-            | Purpose::Share { .. } => Self::Reserve,
+            | Purpose::Share { .. }
+            | Purpose::ShareHost => Self::Reserve,
         }
     }
 

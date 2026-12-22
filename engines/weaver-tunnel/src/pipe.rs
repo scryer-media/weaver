@@ -126,6 +126,8 @@ pub enum Purpose {
     Share {
         share: u32,
     },
+    // A connection to an SMB server no share is saved for.
+    ShareHost,
     // A torrent session's peers over TCP.
     Torrent,
     // A torrent session's trackers and metainfo downloads over HTTP.

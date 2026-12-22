@@ -58,7 +58,7 @@ const hu: LocaleDictionary = {
   "status.postProcessing": "Utófeldolgozás",
   "status.awaitingQueueScripts": "Várakozás a sorszkriptekre",
   "status.moving": "Áthelyezés",
-  "status.sending": "Sending to share",
+  "status.sending": "Küldés a megosztásra",
   "status.complete": "Kész",
   "status.failed": "Sikertelen",
   "status.paused": "Szüneteltetve",
@@ -68,7 +68,7 @@ const hu: LocaleDictionary = {
   "phase.repairing": "Javítás",
   "phase.extracting": "Kicsomagolás",
   "phase.moving": "Áthelyezés",
-  "phase.sending": "Sending to share",
+  "phase.sending": "Küldés a megosztásra",
 
   // Actions
   "action.pause": "Szüneteltetés",

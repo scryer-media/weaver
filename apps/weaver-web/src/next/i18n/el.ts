@@ -139,7 +139,8 @@ export const nextEl: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} της επιδιόρθωσης",
   "next.status.percentOf.EXTRACTING": "{{percent}} της αποσυμπίεσης",
   "next.status.percentOf.MOVING": "{{percent}} της μετακίνησης",
-  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
+  "next.status.percentOf.SENDING":
+    "{{percent}} της αποστολής στον κοινόχρηστο φάκελο",
   "next.status.wait.propagation_delay": "καθυστέρηση διάδοσης",
   "next.downloads.search": "Αναζήτηση λήψεων",
   "next.downloads.resumeAll": "Συνέχιση Weaver",
@@ -519,7 +520,7 @@ export const nextEl: LocaleDictionary = {
   "next.job.while.REPAIRING": "κατά την επιδιόρθωση",
   "next.job.while.EXTRACTING": "κατά την αποσυμπίεση",
   "next.job.while.MOVING": "κατά τη μετακίνηση",
-  "next.job.while.SENDING": "while sending to share",
+  "next.job.while.SENDING": "κατά την αποστολή στον κοινόχρηστο φάκελο",
   "next.job.thisPhase": "αυτή η φάση",
   "next.job.overDownloading": "σε {{span}} λήψης",
   "next.job.recovery": "Ανάκτηση",
@@ -759,6 +760,7 @@ export const nextEl: LocaleDictionary = {
   "next.settings.panel.general": "Γενικά",
   "next.settings.panel.servers": "Πάροχοι",
   "next.settings.panel.serversNote": "δοκιμάζονται με σειρά προτεραιότητας",
+  "next.settings.panel.shares": "Κοινόχρηστοι φάκελοι SMB",
   "next.settings.panel.security": "Ασφάλεια",
   "next.settings.panel.rss": "RSS",
   "next.settings.panel.categories": "Κατηγορίες",
@@ -911,9 +913,9 @@ export const nextEl: LocaleDictionary = {
     "Χαμηλός ελεύθερος χώρος: χρειάζονται {{need}}, ελεύθερα {{free}}",
   "next.status.wait.disk_space_unread":
     "Αναμονή για μέτρηση του δίσκου: χρειάζονται {{need}}",
-  "next.status.wait.share_unreachable": "Waiting for the share",
-  "next.status.wait.share_full": "Share is full",
-  "next.status.wait.share_busy": "Share is busy",
+  "next.status.wait.share_unreachable": "Αναμονή για τον κοινόχρηστο φάκελο",
+  "next.status.wait.share_full": "Ο κοινόχρηστος φάκελος είναι γεμάτος",
+  "next.status.wait.share_busy": "Ο κοινόχρηστος φάκελος είναι απασχολημένος",
   "next.status.wait.disk_too_small": "Πολύ μικρός δίσκος",
   "next.status.wait.disk_too_small_need":
     "Πολύ μικρός δίσκος: χρειάζονται {{need}}, χωράει {{most}}",
@@ -2919,6 +2921,7 @@ export const nextEl: LocaleDictionary = {
   "next.categories.torrentRoute": "Προσαρμοσμένη διαδρομή δικτύου torrent",
   "next.categories.routeOwn": "Επεξεργασία στις Διαδρομές",
   "next.networking.defaultTorrent": "Προεπιλογή torrent",
+  "next.networking.shareDiscovery": "Αναζήτηση διακομιστών SMB",
   "next.networking.deletedRoute": "μια διαγραμμένη διαδρομή",
   "next.networking.torrentCategory": "[Κατηγορία] {{name}}",
   "next.networking.torrentTracker": "[Κανόνας tracker] {{name}}",
@@ -3203,6 +3206,7 @@ export const nextEl: LocaleDictionary = {
   "next.networking.routes.typeHttp": "HTTP",
   "next.networking.routes.typeUsenet": "Usenet",
   "next.networking.routes.typePosting": "Δημοσίευση Usenet",
+  "next.networking.routes.typeSmb": "SMB",
   "next.networking.routes.sameAsDownload": "Ίδια με τη λήψη",
   "next.networking.postingRoute": "{{name}} (δημοσίευση)",
   "next.networking.routes.typeTorrent": "Torrent",
@@ -4047,4 +4051,44 @@ export const nextEl: LocaleDictionary = {
   "next.menu.nameCopied": "Το όνομα αντιγράφηκε",
   "next.menu.copyFailed": "Δεν ήταν δυνατή η αντιγραφή",
   "next.menu.actionsFor": "Ενέργειες για: {{name}}",
+
+  // SMB shares
+  "next.shares.smbShare": "Κοινόχρηστος φάκελος SMB",
+  "next.shares.add": "Προσθήκη κοινόχρηστου φακέλου",
+  "next.shares.remove": "Αφαίρεση κοινόχρηστου φακέλου",
+  "next.shares.removeBody": "Αφαίρεση του {{name}};",
+  "next.shares.empty": "Κανένας κοινόχρηστος φάκελος SMB",
+  "next.shares.share": "Κοινόχρηστος φάκελος",
+  "next.shares.encryption": "Απαίτηση κρυπτογράφησης",
+  "next.shares.verify": "Επαλήθευση μεταφορτώσεων",
+  "next.shares.domain": "Τομέας",
+  "next.shares.findServers": "Εύρεση διακομιστών",
+  "next.shares.chooseShare": "Επιλογή κοινόχρηστου φακέλου",
+  "next.shares.searching": "Αναζήτηση…",
+  "next.shares.noServers": "Δεν βρέθηκαν διακομιστές",
+  "next.shares.noShares": "Δεν βρέθηκαν κοινόχρηστοι φάκελοι",
+  "next.shares.dropped": "{{count}} ακόμη δεν εμφανίζονται",
+  "next.shares.room": "{{free}} ελεύθερα από {{total}}",
+  "next.shares.outcome.OK": "Ο κοινόχρηστος φάκελος απάντησε",
+  "next.shares.outcome.ROUTE_DOWN": "Η διαδρομή είναι εκτός λειτουργίας",
+  "next.shares.outcome.ROUTE_CANNOT_DISCOVER":
+    "Η διαδρομή περνά από διακομιστή μεσολάβησης, ο οποίος δεν μπορεί να ψάξει στο τοπικό δίκτυο",
+  "next.shares.outcome.SOCKET_REFUSED":
+    "Το σύστημα αρνήθηκε socket στην αναζήτηση",
+  "next.shares.outcome.SHARE_UNREACHABLE": "Ο διακομιστής δεν απαντά",
+  "next.shares.outcome.SHARE_FULL": "Ο κοινόχρηστος φάκελος είναι γεμάτος",
+  "next.shares.outcome.QUOTA_FULL": "Το όριο του λογαριασμού εξαντλήθηκε",
+  "next.shares.outcome.SHARE_BUSY":
+    "Ο κοινόχρηστος φάκελος είναι απασχολημένος",
+  "next.shares.outcome.SIGN_IN_REFUSED": "Ο διακομιστής απέρριψε τη σύνδεση",
+  "next.shares.outcome.ACCESS_DENIED":
+    "Ο λογαριασμός δεν επιτρέπεται να χρησιμοποιήσει τον κοινόχρηστο φάκελο",
+  "next.shares.outcome.ENCRYPTION_UNAVAILABLE":
+    "Ο διακομιστής δεν προσφέρει κρυπτογράφηση",
+  "next.shares.outcome.SHARE_NOT_FOUND":
+    "Ο διακομιστής δεν έχει τέτοιον κοινόχρηστο φάκελο",
+  "next.shares.outcome.TAMPERED":
+    "Οι απαντήσεις του διακομιστή δεν περνούν τον έλεγχο υπογραφής",
+  "next.shares.outcome.PROTOCOL_ERROR":
+    "Ο διακομιστής παραβίασε το πρωτόκολλο SMB",
 };

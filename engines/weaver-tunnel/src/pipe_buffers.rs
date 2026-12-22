@@ -58,6 +58,7 @@ pub fn socket_buffers(purpose: &Purpose) -> Option<TcpBuffers> {
         | Purpose::Feed { .. }
         | Purpose::Outbound
         | Purpose::Share { .. }
+        | Purpose::ShareHost
         | Purpose::Torrent
         | Purpose::TorrentHttp
         | Purpose::TorrentWebSeed

@@ -716,6 +716,7 @@ impl GiveBackTask {
 pub struct NetworkRuntime {
     embedded: embedded::Registry,
     router_sockets: RouterSocketLedger,
+    search_sockets: super::socket_ledger::SearchSocketLedger,
     pub egress_controls: Arc<weaver_nntp::transfer::ServerTransferRegistry>,
     // The long-lived download policies. With one, the egress controls are
     // its egress registry, so counters outlive this runtime's rebuilds and
@@ -826,6 +827,7 @@ impl NetworkRuntime {
         let runtime = Arc::new(Self {
             embedded: Default::default(),
             router_sockets: Default::default(),
+            search_sockets: Default::default(),
             egress_controls,
             quota_policy,
             #[cfg(any(test, feature = "test-support"))]
@@ -980,6 +982,10 @@ impl NetworkRuntime {
     }
     pub fn interfaces(&self) -> InterfaceSnapshot {
         self.interfaces.snapshot()
+    }
+    // The host sockets the search for SMB servers holds.
+    pub fn search_sockets(&self) -> super::socket_ledger::SearchSocketLedger {
+        self.search_sockets.clone()
     }
     /// Rings as the host's interfaces change as multicast sees them.
     pub fn interface_changes(&self) -> tokio::sync::watch::Receiver<MulticastInterfaces> {
@@ -2049,6 +2055,7 @@ impl NetworkRuntime {
         let mut staging = Self {
             embedded: self.embedded.clone(),
             router_sockets: self.router_sockets.clone(),
+            search_sockets: self.search_sockets.clone(),
             db: self.db.clone(),
             handle: self.handle.clone(),
             configuration: RwLock::new(next.clone()),

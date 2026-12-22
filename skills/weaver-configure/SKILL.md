@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, and adds or edits a category's name, folder and aliases - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, or add or edit a download category, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers, categories and SMB shares through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder, aliases and the SMB share its finished jobs are sent to, and adds, edits, tests or deletes an SMB share - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, or send finished downloads to a NAS or other SMB share, on their own Weaver server.
 ---
 
-# Configure news servers and categories
+# Configure news servers, categories and SMB shares
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -33,6 +33,11 @@ is shown to the operator first and waits for a yes.
 | `ListCategories` | `categories` | ADMIN |
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
+| `ListSmbShares` | `smbShares` | ADMIN |
+| `AddSmbShare` | `addSmbShare` | ADMIN |
+| `UpdateSmbShare` | `updateSmbShare` | ADMIN |
+| `DeleteSmbShare` | `deleteSmbShare` | ADMIN |
+| `TestSmbShare` | `testSmbShare` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -45,13 +50,15 @@ Each file's leading comment gives its purpose and a variables example.
   password or username.
 - A connection test contacts the operator's news provider. `AddServer` and
   `UpdateServer` on an active server test before saving, and
-  `TestServerConnection` always does. Each needs a yes that names the host.
+  `TestServerConnection` always does. `TestSmbShare` contacts the share's
+  server; saving a share contacts nothing. Each needs a yes that names the
+  host.
 - Logins only from a file or environment variable the operator set, via
   `scripts/add-secret.sh`. Never ask for one in the conversation, never print
   one, never put one on a command line.
 - Updates replace the record. Build the input from the stored state, change
   only the agreed fields (`references/servers.md`,
-  `references/categories.md`).
+  `references/categories.md`, `references/shares.md`).
 - Never send `route`, `routing`, `postingRouting` or a category's torrent
   fields, never set a new adopted certificate, never reset quota usage.
   Give the web UI area instead. `postingAllowed` and `postingRoute` are
@@ -69,10 +76,11 @@ Each file's leading comment gives its purpose and a variables example.
    - news servers, quota, connection tests, the posting switch, posting
      allows and posting routes: `references/servers.md`
    - categories: `references/categories.md`
+   - SMB shares, and sending a category's jobs to one: `references/shares.md`
 
 2. **Read current state**, save it:
    `sh "$G" "$S"/operations/ListServers.graphql > servers.json` (or
-   `ListCategories`). Show one line per item, not raw JSON:
+   `ListCategories`, `ListSmbShares`). Show one line per item, not raw JSON:
 
    ```sh
    jq -r '.data.servers[] | "\(.id) \(.host):\(.port) tls=\(.tls) conns=\(.connections) active=\(.active) prio=\(.priority) backfill=\(.backfill)"' servers.json
@@ -88,11 +96,13 @@ Each file's leading comment gives its purpose and a variables example.
    - Server add: write `{"input": {...}}` with jq.
    - Login: `sh "$S"/scripts/add-secret.sh vars.json username vars.json --env NNTP_USER`
      (same for `password`). Leave both out of an update to keep them.
-   - Category: `{id, input: {name, destDir, aliases}}` from the list entry.
+   - Category: `{id, input: {name, destDir, aliases}}` from the list entry;
+     `shareDest` only when it changes.
+   - SMB share: from the list entry (`references/shares.md`).
 
 5. **Show the change**:
    `sh "$S"/scripts/show-change.sh before.json vars.json`, where `before.json`
-   is `.data.server` from `server.json`, the category's list entry, or `{}`
+   is `.data.server` from `server.json`, the category's or share's list entry, or `{}`
    for an add. Present its lines as before/after. Add a plain note when:
    - the server is active: saving tests it against `<host>` first;
    - a field shows as cleared or reset (`tlsCaCert`, the adopted
@@ -109,7 +119,8 @@ Each file's leading comment gives its purpose and a variables example.
 
 8. **Test on request**: `TestServerConnection` with `{"id": N}`, after a yes
    naming the host. Report `success`, `message`, `latencyMs`; for a
-   certificate that names another host, see `references/servers.md`.
+   certificate that names another host, see `references/servers.md`. A share:
+   `TestSmbShare`, whose outcomes are in `references/shares.md`.
 
 9. **Hand back login files.** Tell the operator which local files hold a
    login (their file and any `vars.json` built by `add-secret.sh`) so they

@@ -56,7 +56,7 @@ const nb: LocaleDictionary = {
   "status.postProcessing": "Etterbehandling",
   "status.awaitingQueueScripts": "Venter på køskript",
   "status.moving": "Flytter",
-  "status.sending": "Sending to share",
+  "status.sending": "Sender til deling",
   "status.complete": "Ferdig",
   "status.failed": "Mislyktes",
   "status.paused": "Pauset",
@@ -66,7 +66,7 @@ const nb: LocaleDictionary = {
   "phase.repairing": "Reparerer",
   "phase.extracting": "Pakker ut",
   "phase.moving": "Flytter",
-  "phase.sending": "Sending to share",
+  "phase.sending": "Sender til deling",
 
   // Actions
   "action.pause": "Pause",

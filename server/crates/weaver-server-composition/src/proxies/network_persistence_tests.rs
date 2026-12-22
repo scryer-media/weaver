@@ -316,6 +316,8 @@ fn a_refused_delete_names_what_holds_the_item() {
         (Consumer::Server(7), "server 7"),
         (Consumer::Rss(8), "RSS feed 8"),
         (Consumer::Outbound, "the default outbound route"),
+        (Consumer::Share(9), "SMB share 9"),
+        (Consumer::ShareDiscovery, "the SMB server search route"),
         (
             Consumer::Torrent(TorrentScope::Default),
             "the default torrent route",

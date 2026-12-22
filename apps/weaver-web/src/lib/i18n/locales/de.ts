@@ -58,7 +58,7 @@ const de: LocaleDictionary = {
   "status.postProcessing": "Nachbearbeitung",
   "status.awaitingQueueScripts": "Warte auf Warteschlangenskripte",
   "status.moving": "Wird verschoben",
-  "status.sending": "Sending to share",
+  "status.sending": "Wird an Freigabe gesendet",
   "status.complete": "Abgeschlossen",
   "status.failed": "Fehlgeschlagen",
   "status.paused": "Pausiert",
@@ -68,7 +68,7 @@ const de: LocaleDictionary = {
   "phase.repairing": "Wird repariert",
   "phase.extracting": "Wird entpackt",
   "phase.moving": "Wird verschoben",
-  "phase.sending": "Sending to share",
+  "phase.sending": "Wird an Freigabe gesendet",
 
   // Actions
   "action.pause": "Pause",
