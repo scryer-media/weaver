@@ -536,8 +536,11 @@ impl Receive {
         self.bitmap.nth(false, self.next, self.highest, LISTED)
     }
 
+    /// A full reader names its holes too, beside its choke, as i2pd
+    /// (Streaming.cpp:1295-1370) and Java (MessageInputStream.java:222-232)
+    /// do: a sender resends what it is not told arrived.
     pub fn has_gaps(&self) -> bool {
-        !self.blocked && !self.closed && self.next <= self.highest
+        !self.closed && self.next <= self.highest
     }
 
     /// The sequence next in order.

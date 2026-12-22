@@ -1416,6 +1416,47 @@ async fn a_dropped_packet_chokes_with_nothing_held_and_is_lifted_on_seven_packet
     assert!(delays[7..].iter().all(Option::is_none));
 }
 
+// A choked sender repairs from its oldest unacknowledged packet, so it is
+// told what a full reader holds past a hole. Data sent meanwhile carries no
+// ACK: a lower one without the list would take the report back.
+#[tokio::test]
+async fn a_full_reader_chokes_and_still_names_its_hole() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let now = pair.env.now();
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    let first = flow.rx.next();
+    let hole = first + 505;
+    let held = hole + 1..hole + 11;
+    let early = first..first + 100;
+    for seq in early.chain(held.clone()).chain(first + 100..hole) {
+        let packet = Packet {
+            seq,
+            payload: vec![0; MTU].into(),
+            ..Packet::default()
+        };
+        flow.input(packet, now, &pair.budget).unwrap();
+    }
+    assert!(flow.rx.blocked);
+    left.write_all(b"reverse").await.unwrap();
+    pair.a.ready.push(pair.a.flows.values().next().unwrap().id);
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    let mut sent = Vec::new();
+    while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+        let decoded = Decoded::standalone(&out.data, a, b, 1).unwrap();
+        sent.push(decoded.received.packet);
+    }
+    let [ack, data] = &sent[..] else {
+        panic!("{} packets sent", sent.len());
+    };
+    assert_eq!((ack.seq, ack.ack), (0, Some(held.end - 1)));
+    assert_eq!(missing(ack), [hole]);
+    assert_eq!(ack.delay, Some(60_001));
+    assert_eq!(&data.payload[..], b"reverse");
+    assert_eq!((data.ack, data.delay), (None, Some(60_001)));
+    assert!(data.nacks.is_empty());
+}
+
 // Reads that leave the receiver holding no more than half its bound.
 fn reads_to_reopen(sent: usize) -> usize {
     let cost = MTU + window::RECEIVE_OVERHEAD;
