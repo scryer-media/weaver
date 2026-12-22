@@ -36,6 +36,7 @@ mod small_window;
 mod stream_api;
 mod tail_probe;
 mod timeouts;
+mod unacknowledged_fin;
 
 use std::{
     num::{NonZero, NonZeroUsize},
