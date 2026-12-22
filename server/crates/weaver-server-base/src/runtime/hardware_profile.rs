@@ -115,9 +115,8 @@ impl AndroidMemory {
     pub const WEBRTC_UNIT_BYTES: u64 = MIB;
     /// What extraction may reserve in the repeated-article ledger.
     pub const EXTRACTION_LEDGER_BYTES: u64 = 64 * MIB;
-    /// The SQLite file pool's connections, and each one's page cache.
+    /// The SQLite file pool's connections.
     pub const SQLITE_CONNECTIONS: u32 = 8;
-    pub const SQLITE_CACHE_KIB: u32 = 2 * 1024;
 
     const LIMIT_DIVISOR: u64 = 6;
     const LIMIT_MAX_BYTES: u64 = GIB;
