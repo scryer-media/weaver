@@ -813,16 +813,20 @@ async fn the_hosts_asked_too_much_are_bounded() {
 // searched for again: the next sweep finds it.
 #[tokio::test]
 async fn a_result_a_busy_host_keeps_is_found_by_the_next_sweep() {
-    // With a result of the indexer's own among them, and with none.
+    // With a result of the indexer's own among them, and with none; one at a
+    // host that may be asked comes after them.
     for own in [0, 1] {
         let searched = Searched::known().await;
+        let other = Searched::known().await;
         searched.swept();
         searched.holds(7, NAME);
         let elsewhere = ["a", "b", "c"]
             .map(|name| searched.item(name, SIZE))
             .concat();
         let elsewhere = elsewhere.replace(&searched.base, &searched.elsewhere());
-        let found = elsewhere + &searched.item("d", SIZE).repeat(own);
+        let last = other.item("e", SIZE);
+        let last = last.replace(&other.base, &other.elsewhere());
+        let found = elsewhere + &last + &searched.item("d", SIZE).repeat(own);
         searched.served.set_search(Answer::ok(results(&found)));
         let until = tokio::time::Instant::now() + Duration::from_secs(3_600);
         let busy = host_at(&searched.elsewhere());
@@ -832,12 +836,14 @@ async fn a_result_a_busy_host_keeps_is_found_by_the_next_sweep() {
         searched.run(2 * 3_600).await;
         assert_eq!((searched.served.searches(), searched.last()), (1, None));
         assert_eq!(searched.served.fetched(), own);
+        assert_eq!(other.served.fetched(), 1);
 
         searched.run(SWEEP_EVERY_SECS).await;
         assert_eq!(searched.served.searches(), 2);
         assert_eq!(searched.served.fetched(), own + 3);
         assert!(searched.last().is_some());
-        assert_eq!(count(&searched.db, "cross_seed_snatches"), own as i64 + 3);
+        assert_eq!(other.served.fetched(), 1);
+        assert_eq!(count(&searched.db, "cross_seed_snatches"), own as i64 + 4);
     }
 }
 
