@@ -41,6 +41,48 @@ use weaver_server_disk::runtime::fs::{JobMoves, link_count};
 // it ended on. Dropped untold when the writes were given up.
 pub type Done = Box<dyn FnOnce(anyhow::Result<()>) + Send>;
 
+/// A write of a torrent's that ended with its writes given up, not for
+/// anything a disk said: what was under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GivenUp {
+    /// A file made its full length.
+    #[error("the torrent's writes were given up before its file was made whole")]
+    Grow,
+    /// The copy of a file with another name on the disk.
+    #[error("the torrent's writes were given up while its file was copied")]
+    Copy,
+    /// The copy of a file's bytes out of the side store.
+    #[error("the copy out of the side store was not written to the torrent's files")]
+    Side,
+}
+
+impl GivenUp {
+    /// The one `error` carries, itself or as what an i/o error was made
+    /// from.
+    pub fn of(error: &anyhow::Error) -> Option<Self> {
+        carried(error).copied()
+    }
+}
+
+impl From<GivenUp> for io::Error {
+    fn from(given_up: GivenUp) -> Self {
+        Self::other(given_up)
+    }
+}
+
+/// The first `E` in `error`: a cause itself, or what an i/o error among them
+/// was made from.
+pub fn carried<E: std::error::Error + Send + Sync + 'static>(error: &anyhow::Error) -> Option<&E> {
+    error.chain().find_map(|cause| {
+        let made_from = cause
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref);
+        cause
+            .downcast_ref::<E>()
+            .or_else(|| made_from?.downcast_ref())
+    })
+}
+
 // The files one torrent keeps open for writing at once: the least recently
 // written is let go past this. The writer bounds no key's open files.
 const OPEN_FILES: usize = 16;
@@ -655,9 +697,7 @@ impl Writes {
     // may wait on a disk.
     pub fn grow(&self, place: Place, length: u64) -> io::Result<()> {
         let Some(generation) = self.generation() else {
-            return Err(io::Error::other(
-                "the torrent's writes were given up before its file was made whole",
-            ));
+            return Err(GivenUp::Grow.into());
         };
         let (told, grown) = mpsc::sync_channel(1);
         let path = place.path.clone();
@@ -665,11 +705,7 @@ impl Writes {
             let _ = told.send(grow_file(&place, length));
         });
         drop(generation);
-        grown.recv().unwrap_or_else(|_| {
-            Err(io::Error::other(
-                "the torrent's writes were given up before its file was made whole",
-            ))
-        })
+        grown.recv().unwrap_or_else(|_| Err(GivenUp::Grow.into()))
     }
 
     // Before the first write to `file`, which is at `place`: a file with

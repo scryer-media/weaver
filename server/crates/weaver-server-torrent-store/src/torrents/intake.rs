@@ -19,7 +19,7 @@ use weaver_graph::holds::{HoldsAccountant, HoldsNamespace};
 
 use crate::torrents::model::LinkedFault;
 use crate::torrents::storage::Pieces;
-use crate::torrents::writes::{Done, Paid, VolumeRoom};
+use crate::torrents::writes::{Done, GivenUp, Paid, VolumeRoom};
 use tokio::sync::Notify;
 use weaver_server_disk::operations::disk::{
     CapacityReader, DiskLedger, StorageRoot, is_out_of_space, is_quota_exceeded,
@@ -376,6 +376,42 @@ pub struct Holds {
     pub namespace: HoldsNamespace,
 }
 
+/// Why the store could not take a piece, as it was given: what decides on
+/// it reads what it is, and its words are made where they are shown.
+#[derive(Debug, Clone)]
+pub struct StoreFault(Arc<anyhow::Error>);
+
+impl StoreFault {
+    pub fn error(&self) -> &anyhow::Error {
+        &self.0
+    }
+
+    // The kind of the first i/o error in it.
+    fn kind(&self) -> io::ErrorKind {
+        self.0
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<io::Error>())
+            .map_or(io::ErrorKind::Other, io::Error::kind)
+    }
+}
+
+impl std::fmt::Display for StoreFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for StoreFault {}
+
+// One is another only when it is the same one.
+impl PartialEq for StoreFault {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for StoreFault {}
+
 // What the intake tells its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard {
@@ -384,7 +420,7 @@ pub enum Heard {
     Changed,
     // The store could not take a piece, and why: the torrent's failure. A
     // write that found no room is not one.
-    Refused(String),
+    Refused(StoreFault),
     // The store stopped for files it may not write: the torrent stops in
     // its session and stays, its data another torrent's too.
     Linked(LinkedFault),
@@ -421,12 +457,20 @@ impl Intake {
     }
 
     // What an error of the store's comes to: the torrent's failure, unless
-    // it is for files it may not write, which stop the torrent and leave it.
-    fn refused(&self, error: &anyhow::Error) {
-        (self.hear)(match LinkedFault::of(error) {
-            Some(fault) => Heard::Linked(fault),
-            None => Heard::Refused(format!("{error:#}")),
-        });
+    // it is for files it may not write, which stop the torrent and leave it,
+    // or for writes given up, which are no failure. For the session, which
+    // reads its kind.
+    fn refused(&self, error: anyhow::Error) -> anyhow::Error {
+        if let Some(fault) = LinkedFault::of(&error) {
+            (self.hear)(Heard::Linked(fault));
+            return error;
+        }
+        if GivenUp::of(&error).is_some() {
+            return error;
+        }
+        let fault = StoreFault(Arc::new(error));
+        (self.hear)(Heard::Refused(fault.clone()));
+        io::Error::new(fault.kind(), fault).into()
     }
 
     // What the store said of a piece it was told of: a change is heard, and
@@ -439,10 +483,7 @@ impl Intake {
                 }
                 Ok(changed)
             }
-            Err(error) => {
-                self.refused(&error);
-                Err(error)
-            }
+            Err(error) => Err(self.refused(error)),
         }
     }
 }
@@ -498,10 +539,9 @@ impl Intake {
                 quota: causes().any(is_quota_exceeded),
                 needs: None,
             }));
-        } else {
-            self.refused(&error);
+            return Err(error);
         }
-        Err(error)
+        Err(self.refused(error))
     }
 }
 
@@ -759,7 +799,7 @@ mod tests {
             ..Wants::default()
         });
         assert_eq!(said[..3], [Heard::Changed, no_room, Heard::Changed]);
-        assert!(matches!(&said[3..], [Heard::Refused(why)] if why.contains("broken")));
+        assert!(matches!(&said[3..], [Heard::Refused(why)] if why.to_string().contains("broken")));
     }
 
     // A refusal for files the torrent may not write is heard as that, said
@@ -770,8 +810,10 @@ mod tests {
         let disk = Arc::new(Disk::default());
         let intake = Intake::new(disk, room(CapacityReader::unknown()), hear);
         let changed = LinkedFault::Changed { piece: 2 };
-        intake.refused(&changed.into());
-        intake.refused(&anyhow::Error::from(io::Error::other(LinkedFault::Write)).context("a"));
+        intake.refused(changed.into());
+        intake.refused(anyhow::Error::from(io::Error::other(LinkedFault::Write)).context("a"));
+        // Nor is one of writes given up, which is heard as nothing.
+        intake.refused(anyhow::Error::from(io::Error::from(GivenUp::Copy)).context("a"));
         assert_eq!(
             *said.lock().unwrap(),
             [Heard::Linked(changed), Heard::Linked(LinkedFault::Write)]
@@ -799,7 +841,7 @@ mod tests {
         assert!(disk.took.lock().unwrap().is_empty());
         let said = said.lock().unwrap().clone();
         assert_eq!(said[..2], [Heard::Changed, Heard::Changed]);
-        assert!(matches!(&said[2..], [Heard::Refused(why)] if why.contains("broken")));
+        assert!(matches!(&said[2..], [Heard::Refused(why)] if why.to_string().contains("broken")));
     }
 
     // A check of every piece beginning and each piece it finds change the
@@ -827,7 +869,7 @@ mod tests {
         let said = said.lock().unwrap().clone();
         assert_eq!(said[..3], [Heard::Changed, Heard::Changed, Heard::Changed]);
         assert!(
-            matches!(&said[3..], [Heard::Refused(a), Heard::Refused(b)] if a.contains("broken") && b.contains("broken"))
+            matches!(&said[3..], [Heard::Refused(a), Heard::Refused(b)] if a.to_string().contains("broken") && b.to_string().contains("broken"))
         );
     }
 
@@ -977,7 +1019,7 @@ mod tests {
         disk.read_only.store(true, Ordering::SeqCst);
         assert!(intake.verified(0, &piece(b"aaaa")).is_err());
         assert!(
-            matches!(&said.lock().unwrap()[..], [Heard::Refused(why)] if why.contains("writing a share"))
+            matches!(&said.lock().unwrap()[..], [Heard::Refused(why)] if why.to_string().contains("writing a share"))
         );
         assert_eq!(reader.ledger().promised(), SLAB_LEFT);
         drop(intake);

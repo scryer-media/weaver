@@ -10,6 +10,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::mpsc;
 
 use super::*;
+use crate::torrents::writes::GivenUp;
 
 const FILES: [(&str, usize, usize); 3] = [
     ("a.bin", 0, 1000),
@@ -313,7 +314,9 @@ fn nothing_is_copied_for_a_torrent_gone() {
         .unwrap();
     let was = inode(&b);
     drop(shim.store.writes().retire());
-    assert!(shim.store.grow(1, 2500).is_err());
+    let given_up = shim.store.grow(1, 2500).unwrap_err();
+    let given_up = anyhow::Error::from(given_up);
+    assert_eq!(GivenUp::of(&given_up), Some(GivenUp::Copy));
     assert_eq!(inode(&b), was);
     assert_eq!(names_in(shim.dir.path()), ["a.bin", "b.bin", "c.bin"]);
 }

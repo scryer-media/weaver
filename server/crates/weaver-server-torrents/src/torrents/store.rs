@@ -30,7 +30,7 @@ use super::shared::{Doubt, Shared};
 use super::side::Side;
 use super::storage::Pieces;
 use super::tee::{ReadsBack, Tee};
-use super::writes::{Done, Names, Paid, Paying, Place, VolumeRoom, Writes};
+use super::writes::{Done, GivenUp, Names, Paid, Paying, Place, VolumeRoom, Writes};
 use tokio::sync::Notify;
 use weaver_torrent::Checkpoint;
 use weaver_torrent::core::lengths::Lengths;
@@ -43,12 +43,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 // The tee a store holds now, if it holds one.
 fn held_tee(tee: &RwLock<Option<Arc<Tee>>>) -> Option<Arc<Tee>> {
     tee.read().unwrap_or_else(PoisonError::into_inner).clone()
-}
-
-// A copy out of the side store that its writer did not write: nothing of
-// the side store changes for it.
-fn unwritten() -> io::Error {
-    io::Error::other("the copy out of the side store was not written to the torrent's files")
 }
 
 pub use weaver_server_torrent_store::torrents::model::LinkedFault;
@@ -413,11 +407,11 @@ impl TorrentStore {
                 io::Result::Ok(batch.barrier())
             })?;
             let Some(barrier) = barrier else {
-                return Err(unwritten());
+                return Err(GivenUp::Side.into());
             };
             barrier.wait_aside();
             if barrier.unwritten() {
-                return Err(unwritten());
+                return Err(GivenUp::Side.into());
             }
         }
         self.have().wrote(wrote);
@@ -569,11 +563,11 @@ impl TorrentStore {
                 io::Result::Ok(batch.barrier())
             })?;
             let Some(barrier) = barrier else {
-                return Err(unwritten());
+                return Err(GivenUp::Side.into());
             };
             barrier.wait_aside();
             if barrier.unwritten() {
-                return Err(unwritten());
+                return Err(GivenUp::Side.into());
             }
             // The files written: their times are taken again.
             self.have().wrote(
@@ -1301,13 +1295,9 @@ impl TorrentStore {
         if self.own[file].load(Ordering::Acquire) {
             return Ok(Names::One);
         }
-        let go_on = || {
-            if self.gave_up(given_up) || self.writes.retired() {
-                return Err(io::Error::other(
-                    "the torrent's writes were given up while its file was copied",
-                ));
-            }
-            Ok(())
+        let go_on = || match self.gave_up(given_up) || self.writes.retired() {
+            true => Err(GivenUp::Copy.into()),
+            false => Ok(()),
         };
         let names = self
             .writes

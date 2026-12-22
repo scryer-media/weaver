@@ -249,7 +249,7 @@ pub struct Live {
     pub leveling: Option<Leveling>,
     // Why its files' bytes did not copy out of its side store, until it is
     // started again: it is in error, stopped.
-    pub(super) copy_error: Option<String>,
+    pub(super) copy_error: Option<Arc<std::io::Error>>,
     // How many pieces had passed their check in seed mode when they were
     // last kept.
     pub seed_verified: usize,
@@ -1034,7 +1034,12 @@ impl Live {
             None => self
                 .run_error
                 .clone()
-                .or_else(|| self.copy_error.clone())
+                .or_else(|| {
+                    let error = self.copy_error.as_ref()?;
+                    Some(format!(
+                        "could not copy a file's bytes out of the side store: {error}"
+                    ))
+                })
                 .or_else(|| self.restore_held.clone())
                 .map_or(engine, Engine::Error),
         };

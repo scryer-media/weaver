@@ -338,9 +338,10 @@ impl TorrentService {
                 self.inner.signal.forget_writes(job_id);
                 continue;
             };
-            if let Some(error) = self.inner.signal.take_refused(job_id) {
+            if let Some(fault) = self.inner.signal.take_refused(job_id) {
                 self.inner.signal.forget_writes(job_id);
-                self.fail(job_id, error).await;
+                // Its history entry keeps the words.
+                self.fail(job_id, fault.to_string()).await;
                 continue;
             }
             if self.inner.signal.take_landed(job_id) {
@@ -1168,9 +1169,7 @@ impl TorrentService {
                         // memory still holds are stored back.
                         self.store_back(torrent, reopened.is_some()).await;
                         landing = self.stop_torrent(torrent, now).await;
-                        torrent.copy_error = Some(format!(
-                            "could not copy a file's bytes out of the side store: {error}"
-                        ));
+                        torrent.copy_error = Some(Arc::new(error));
                     }
                 }
                 if next.is_none() {

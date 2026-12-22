@@ -616,7 +616,7 @@ pub struct Reading {
 pub struct Signal {
     pub dirty: Mutex<BTreeSet<JobId>>,
     pub unsaved: Mutex<BTreeMap<JobId, u32>>,
-    refused: Mutex<BTreeMap<JobId, String>>,
+    refused: Mutex<BTreeMap<JobId, crate::torrents::intake::StoreFault>>,
     // What the first write that found no room wanted, of the torrents
     // whose writes found none since the last settle.
     no_room: Mutex<BTreeMap<JobId, NoRoom>>,
@@ -756,7 +756,7 @@ impl Signal {
         self.pass_wanted.swap(false, Ordering::AcqRel)
     }
 
-    fn take_refused(&self, job_id: JobId) -> Option<String> {
+    fn take_refused(&self, job_id: JobId) -> Option<crate::torrents::intake::StoreFault> {
         locked(&self.refused).remove(&job_id)
     }
 
