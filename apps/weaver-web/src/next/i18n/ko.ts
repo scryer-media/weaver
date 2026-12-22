@@ -137,6 +137,7 @@ export const nextKo: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "복구 {{percent}}",
   "next.status.percentOf.EXTRACTING": "압축 해제 {{percent}}",
   "next.status.percentOf.MOVING": "이동 {{percent}}",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "전파 대기",
   "next.downloads.search": "다운로드 검색",
   "next.downloads.resumeAll": "Weaver 재개",
@@ -497,6 +498,7 @@ export const nextKo: LocaleDictionary = {
   "next.job.while.REPAIRING": "복구 중",
   "next.job.while.EXTRACTING": "압축 해제 중",
   "next.job.while.MOVING": "이동 중",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "이 단계",
   "next.job.overDownloading": "다운로드 시간 {{span}}",
   "next.job.recovery": "복구 세트",
@@ -867,6 +869,9 @@ export const nextKo: LocaleDictionary = {
   "next.status.wait.disk_space_need":
     "디스크 공간 부족: {{need}} 필요, {{free}} 남음",
   "next.status.wait.disk_space_unread": "디스크 측정 대기 중: {{need}} 필요",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "디스크가 너무 작음",
   "next.status.wait.disk_too_small_need":
     "디스크가 너무 작음: {{need}} 필요, 최대 {{most}}",

@@ -1782,17 +1782,18 @@ fn complete_destination_candidate(
     job_id: JobId,
     attempt: u32,
 ) -> PathBuf {
-    match attempt {
-        0 => parent.join(dir_name),
-        1 => parent.join(weaver_model::files::path_component_with_suffix(
-            dir_name,
-            &format!(".#{}", job_id.0),
-        )),
-        _ => parent.join(weaver_model::files::path_component_with_suffix(
-            dir_name,
-            &format!(".#{}.{}", job_id.0, attempt - 1),
-        )),
-    }
+    parent.join(complete_destination_name(dir_name, job_id, attempt))
+}
+
+// The name a delivered folder is claimed under at the given attempt: its own,
+// then its own with the job's number, then with a count after that.
+pub(crate) fn complete_destination_name(dir_name: &str, job_id: JobId, attempt: u32) -> String {
+    let suffix = match attempt {
+        0 => return dir_name.to_string(),
+        1 => format!(".#{}", job_id.0),
+        _ => format!(".#{}.{}", job_id.0, attempt - 1),
+    };
+    weaver_model::files::path_component_with_suffix(dir_name, &suffix)
 }
 
 pub async fn claim_complete_destination_path(
@@ -3421,6 +3422,12 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
     ) {
+        self.send_or_complete_job(job_id);
+    }
+
+    // The job's files are where they stay: it leaves the queue for the
+    // history.
+    pub(in crate::pipeline) fn complete_delivered_job(&mut self, job_id: JobId) {
         self.transition_completed_runtime(job_id);
         // The job's graph may rule it failed here; it is announced as it
         // ended, as its history row says.
@@ -3431,6 +3438,18 @@ impl Pipeline {
             },
             _ => PipelineEvent::JobCompleted { job_id },
         };
+        self.close_download_pass(job_id);
+        self.job_order.retain(|id| *id != job_id);
+        info!(
+            job_id = job_id.0,
+            "job completed after terminal post-processing"
+        );
+        self.record_job_history(job_id, Some(terminal_event));
+        self.report_job(job_id);
+    }
+
+    // Nothing more is downloaded for the job, and its finalization is over.
+    pub(in crate::pipeline) fn close_download_pass(&mut self, job_id: JobId) {
         if self.active_download_passes.remove(&job_id) {
             self.phase_end(job_id, JobPhase::Downloading);
             self.emit_job_event(PipelineEvent::DownloadFinished {
@@ -3439,13 +3458,6 @@ impl Pipeline {
             });
         }
         self.jobs_finalizing_download.remove(&job_id);
-        self.job_order.retain(|id| *id != job_id);
-        info!(
-            job_id = job_id.0,
-            "job completed after terminal post-processing"
-        );
-        self.record_job_history(job_id, Some(terminal_event));
-        self.report_job(job_id);
     }
 }
 

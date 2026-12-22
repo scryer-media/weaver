@@ -129,6 +129,7 @@ fn an_outline_leaves_with_its_job() {
     db.archive_job(
         JobId(2),
         &crate::JobHistoryRow {
+            output_share: None,
             job_id: 2,
             job_hash: None,
             name: "job-2".into(),

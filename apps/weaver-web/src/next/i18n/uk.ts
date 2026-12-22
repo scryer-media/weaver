@@ -139,6 +139,7 @@ export const nextUk: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} відновлення",
   "next.status.percentOf.EXTRACTING": "{{percent}} розпакування",
   "next.status.percentOf.MOVING": "{{percent}} переміщення",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "затримка поширення",
   "next.downloads.search": "Пошук завантажень",
   "next.downloads.resumeAll": "Продовжити Weaver",
@@ -564,6 +565,7 @@ export const nextUk: LocaleDictionary = {
   "next.job.while.REPAIRING": "під час відновлення",
   "next.job.while.EXTRACTING": "під час розпакування",
   "next.job.while.MOVING": "під час переміщення",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "ця фаза",
   "next.job.overDownloading": "за {{span}} завантаження",
   "next.job.recovery": "Відновлення",
@@ -957,6 +959,9 @@ export const nextUk: LocaleDictionary = {
     "Мало місця на диску: потрібно {{need}}, вільно {{free}}",
   "next.status.wait.disk_space_unread":
     "Очікування даних про диск: потрібно {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Диск замалий",
   "next.status.wait.disk_too_small_need":
     "Диск замалий: потрібно {{need}}, вміщує {{most}}",

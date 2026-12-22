@@ -60,6 +60,7 @@ fn category(
     dest_dir: Option<&Path>,
 ) -> weaver_server_settings::categories::CategoryConfig {
     weaver_server_settings::categories::CategoryConfig {
+        share_dest: None,
         incomplete: Default::default(),
         content_layout: None,
         id: 1,

@@ -141,6 +141,7 @@ export const nextRu: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} восстановления",
   "next.status.percentOf.EXTRACTING": "{{percent}} распаковки",
   "next.status.percentOf.MOVING": "{{percent}} перемещения",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "задержка распространения",
   "next.downloads.search": "Поиск загрузок",
   "next.downloads.resumeAll": "Возобновить Weaver",
@@ -535,6 +536,7 @@ export const nextRu: LocaleDictionary = {
   "next.job.while.REPAIRING": "во время восстановления",
   "next.job.while.EXTRACTING": "во время распаковки",
   "next.job.while.MOVING": "во время перемещения",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "этот этап",
   "next.job.overDownloading": "за {{span}} загрузки",
   "next.job.recovery": "Восстановление",
@@ -927,6 +929,9 @@ export const nextRu: LocaleDictionary = {
     "Мало места на диске: нужно {{need}}, свободно {{free}}",
   "next.status.wait.disk_space_unread":
     "Ожидание данных о диске: нужно {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Диск слишком мал",
   "next.status.wait.disk_too_small_need":
     "Диск слишком мал: нужно {{need}}, вмещает {{most}}",

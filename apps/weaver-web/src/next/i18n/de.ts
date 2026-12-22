@@ -142,6 +142,7 @@ export const nextDe: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} der Reparatur",
   "next.status.percentOf.EXTRACTING": "{{percent}} des Entpackens",
   "next.status.percentOf.MOVING": "{{percent}} des Verschiebens",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "Verbreitungsverzögerung",
   "next.downloads.search": "Downloads durchsuchen",
   "next.downloads.resumeAll": "Weaver fortsetzen",
@@ -522,6 +523,7 @@ export const nextDe: LocaleDictionary = {
   "next.job.while.REPAIRING": "beim Reparieren",
   "next.job.while.EXTRACTING": "beim Entpacken",
   "next.job.while.MOVING": "beim Verschieben",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "diese Phase",
   "next.job.overDownloading": "über {{span}} Download",
   "next.job.recovery": "Wiederherstellung",
@@ -915,6 +917,9 @@ export const nextDe: LocaleDictionary = {
     "Wenig Speicherplatz: braucht {{need}}, {{free}} frei",
   "next.status.wait.disk_space_unread":
     "Wartet auf eine Datenträgermessung: braucht {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Datenträger zu klein",
   "next.status.wait.disk_too_small_need":
     "Datenträger zu klein: braucht {{need}}, fasst {{most}}",

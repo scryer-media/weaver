@@ -134,6 +134,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "修復已完成 {{percent}}",
   "next.status.percentOf.EXTRACTING": "解壓縮已完成 {{percent}}",
   "next.status.percentOf.MOVING": "移動已完成 {{percent}}",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "等待傳播",
   "next.downloads.search": "搜尋下載",
   "next.downloads.resumeAll": "繼續 Weaver",
@@ -484,6 +485,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.job.while.REPAIRING": "修復期間",
   "next.job.while.EXTRACTING": "解壓縮期間",
   "next.job.while.MOVING": "移動期間",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "此階段",
   "next.job.overDownloading": "下載耗時 {{span}}",
   "next.job.recovery": "復原",
@@ -840,6 +842,9 @@ export const nextZhTw: LocaleDictionary = {
   "next.status.wait.disk_space_need":
     "磁碟空間不足：需要 {{need}}，可用 {{free}}",
   "next.status.wait.disk_space_unread": "正在等待讀取磁碟容量：需要 {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "磁碟太小",
   "next.status.wait.disk_too_small_need":
     "磁碟太小：需要 {{need}}，最多可容納 {{most}}",

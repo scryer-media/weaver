@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
+use async_graphql::{Context, MaybeUndefined, Object, Result};
 use tracing::info;
 use weaver_server_core::categories::persistence::CategoriesPersistenceQueries;
 
 use crate::auth::{AdminGuard, graphql_error};
 use crate::categories::types::{Category, CategoryInput};
 use crate::observability::{
-    spawn_blocking_db, state_error, watch_folder_error, with_timed_config_read,
+    refusal_error, spawn_blocking_db, state_error, watch_folder_error, with_timed_config_read,
     with_timed_config_write,
 };
+use crate::smb_shares::{require_share, share_folder};
 use weaver_server_core::Database;
 use weaver_server_core::categories::{
-    CategoryConfig, Made, category_writes, make_category, remove_categories,
+    CategoryConfig, Made, ShareDestination, category_writes, make_category, remove_categories,
 };
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::watch_folder::WatchFolderService;
@@ -27,6 +28,27 @@ fn validate_category_name(name: &str, dest_dir: Option<&str>) -> Result<()> {
             .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
     }
     Ok(())
+}
+
+// Where the input sends the category's jobs, `None` when it leaves that as
+// it is. Asked under the hold on the categories, so the share named is not
+// deleted before the category is saved.
+async fn share_destination(
+    ctx: &Context<'_>,
+    input: &CategoryInput,
+) -> Result<Option<Option<ShareDestination>>> {
+    Ok(match &input.share_dest {
+        MaybeUndefined::Undefined => None,
+        MaybeUndefined::Null => Some(None),
+        MaybeUndefined::Value(dest) => {
+            let folder = share_folder(&dest.folder).map_err(refusal_error)?;
+            require_share(ctx, dest.share_id).await?;
+            Some(Some(ShareDestination {
+                share_id: dest.share_id,
+                folder,
+            }))
+        }
+    })
 }
 
 #[Object]
@@ -48,6 +70,7 @@ impl CategoriesMutation {
         let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
         validate_category_name(&name, dest_dir.as_deref())?;
         let fields = input.torrent_fields(&name, None)?;
+        let share_dest = share_destination(ctx, &input).await?.unwrap_or(None);
 
         // Made by the one owner of making a category, which a torrent add
         // that names a new one makes it through too.
@@ -60,6 +83,7 @@ impl CategoriesMutation {
             upload_cap: fields.upload_cap,
             content_layout: fields.content_layout,
             incomplete: fields.incomplete,
+            share_dest,
             ..CategoryConfig::named(name.clone())
         };
         let added = match make_category(&held, config, db, category)
@@ -106,6 +130,7 @@ impl CategoriesMutation {
         }
         let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
         validate_category_name(&name, dest_dir.as_deref())?;
+        let share_dest = share_destination(ctx, &input).await?;
 
         let updated = with_timed_config_read(
             config,
@@ -133,6 +158,9 @@ impl CategoriesMutation {
 
                 let fields = input.torrent_fields(&name, Some(current))?;
                 Ok(weaver_server_core::categories::CategoryConfig {
+                    share_dest: share_dest
+                        .clone()
+                        .unwrap_or_else(|| current.share_dest.clone()),
                     id,
                     name: name.clone(),
                     dest_dir: dest_dir.clone(),
@@ -276,6 +304,7 @@ mod tests {
                     |cfg| {
                         cfg.categories
                             .push(weaver_server_core::categories::CategoryConfig {
+                                share_dest: None,
                                 incomplete: Default::default(),
                                 seeding: None,
                                 upload_cap: Default::default(),

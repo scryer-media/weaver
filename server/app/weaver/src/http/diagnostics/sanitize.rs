@@ -795,7 +795,8 @@ const NAME_HEADS: &[&str] = &[
 ];
 
 // Whole field names that carry names without saying so: a recovery record's
-// `as`, `over` and the member lists of a repair verdict.
+// `as`, `over` and the member lists of a repair verdict; and the name of the
+// SMB share a job was sent to, which may be deleted since.
 const NAME_KEYS: &[&str] = &[
     "as",
     "over",
@@ -806,6 +807,7 @@ const NAME_KEYS: &[&str] = &[
     "unrepaired",
     "withheld",
     "normalizedkey",
+    "share",
 ];
 
 const HOST_HEADS: &[&str] = &["host", "hostname", "address", "addr", "peer", "server"];
@@ -1261,6 +1263,9 @@ impl StandIns {
             }
             if let Some(dest_dir) = &category.dest_dir {
                 table.numbered_dir(Path::new(dest_dir));
+            }
+            if let Some(dest) = &category.share_dest {
+                table.name(&dest.folder, &format!("{stand_in}/folder"));
             }
         }
 
@@ -3333,6 +3338,32 @@ mod json_log_spellings {
             ),
             "INFO share-3: share-3/domain share-3/account signed in to share-3, share-3/folder"
         );
+    }
+
+    // Where a job was sent outlives the share it was sent to, and a
+    // category's folder on a share is as private as its folder here.
+    #[test]
+    fn a_sent_jobs_share_is_named_nowhere_once_the_share_is_deleted() {
+        let stored = StoredNames {
+            categories: vec![CategoryConfig {
+                share_dest: Some(weaver_server_core::categories::ShareDestination {
+                    share_id: 3,
+                    folder: "Family/Holidays".into(),
+                }),
+                ..CategoryConfig::named("tv".into())
+            }],
+            ..StoredNames::default()
+        };
+        let table = StandIns::build(&[], &local_unix(), &stored).expect("table");
+        let document = table
+            .sanitize_json(
+                br#"{"outputShare":{"shareId":3,"host":"vault.home.example","share":"family-media","path":"Family/Holidays/Lake.2024"}}"#,
+            )
+            .expect("json");
+        let text = String::from_utf8(document).expect("text");
+        for value in ["vault", "family-media", "Family/Holidays", "Lake.2024"] {
+            assert!(!text.contains(value), "{value} in {text}");
+        }
     }
 
     #[test]

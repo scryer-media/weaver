@@ -145,6 +145,7 @@ export const nextEn: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} of repairing",
   "next.status.percentOf.EXTRACTING": "{{percent}} of extracting",
   "next.status.percentOf.MOVING": "{{percent}} of moving",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "propagation delay",
   "next.downloads.search": "Search downloads",
   "next.downloads.resumeAll": "Resume Weaver",
@@ -505,6 +506,7 @@ export const nextEn: LocaleDictionary = {
   "next.job.while.REPAIRING": "while repairing",
   "next.job.while.EXTRACTING": "while extracting",
   "next.job.while.MOVING": "while moving",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "this phase",
   "next.job.overDownloading": "over {{span}} of downloading",
   "next.job.recovery": "Recovery",
@@ -880,6 +882,9 @@ export const nextEn: LocaleDictionary = {
     "Low disk space: needs {{need}}, {{free}} free",
   "next.status.wait.disk_space_unread":
     "Waiting for a disk reading: needs {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Disk too small",
   "next.status.wait.disk_too_small_need":
     "Disk too small: needs {{need}}, holds {{most}}",

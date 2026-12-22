@@ -140,6 +140,7 @@ export const nextRo: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} din reparare",
   "next.status.percentOf.EXTRACTING": "{{percent}} din dezarhivare",
   "next.status.percentOf.MOVING": "{{percent}} din mutare",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "întârziere de propagare",
   "next.downloads.search": "Caută în descărcări",
   "next.downloads.resumeAll": "Reia Weaver",
@@ -537,6 +538,7 @@ export const nextRo: LocaleDictionary = {
   "next.job.while.REPAIRING": "în timpul reparării",
   "next.job.while.EXTRACTING": "în timpul dezarhivării",
   "next.job.while.MOVING": "în timpul mutării",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "această fază",
   "next.job.overDownloading": "pe parcursul a {{span}} de descărcare",
   "next.job.recovery": "Recuperare",
@@ -930,6 +932,9 @@ export const nextRo: LocaleDictionary = {
     "Spațiu pe disc redus: necesar {{need}}, liber {{free}}",
   "next.status.wait.disk_space_unread":
     "Se așteaptă citirea discului: necesar {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Disc prea mic",
   "next.status.wait.disk_too_small_need":
     "Disc prea mic: necesar {{need}}, încap {{most}}",

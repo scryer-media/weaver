@@ -18,6 +18,7 @@ test-support = [
     "weaver-server-speedtest/test-support",
     "weaver-server-torrent-store/test-support",
     "weaver-tunnel/test-support",
+    "smb-share/test-support",
     "weaver-nntp/test-support",
 ]
 
@@ -64,3 +65,4 @@ zeroize = { workspace = true }
 # `test-util` for the paused clock.
 tokio = { workspace = true, features = ["test-util"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }
+smb-share = { workspace = true, features = ["test-support"] }

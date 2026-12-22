@@ -58,6 +58,7 @@ const sr: LocaleDictionary = {
   "status.postProcessing": "Накнадна обрада",
   "status.awaitingQueueScripts": "Чекање на скрипте реда",
   "status.moving": "Премештање",
+  "status.sending": "Sending to share",
   "status.complete": "Завршено",
   "status.failed": "Неуспешно",
   "status.paused": "Паузирано",
@@ -67,6 +68,7 @@ const sr: LocaleDictionary = {
   "phase.repairing": "Поправка",
   "phase.extracting": "Распакивање",
   "phase.moving": "Премештање",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "Паузирај",

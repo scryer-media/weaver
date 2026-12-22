@@ -138,6 +138,7 @@ export const nextJa: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "修復の {{percent}}",
   "next.status.percentOf.EXTRACTING": "展開の {{percent}}",
   "next.status.percentOf.MOVING": "移動の {{percent}}",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "伝播待ち",
   "next.downloads.search": "ダウンロードを検索",
   "next.downloads.resumeAll": "Weaver を再開",
@@ -512,6 +513,7 @@ export const nextJa: LocaleDictionary = {
   "next.job.while.REPAIRING": "修復中",
   "next.job.while.EXTRACTING": "展開中",
   "next.job.while.MOVING": "移動中",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "このフェーズ",
   "next.job.overDownloading": "ダウンロード時間 {{span}}",
   "next.job.recovery": "リカバリ",
@@ -888,6 +890,9 @@ export const nextJa: LocaleDictionary = {
   "next.status.wait.disk_space_need":
     "ディスク容量不足: {{need}} 必要、空き {{free}}",
   "next.status.wait.disk_space_unread": "ディスクの計測待ち: {{need}} 必要",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "ディスクが小さすぎます",
   "next.status.wait.disk_too_small_need":
     "ディスクが小さすぎます: {{need}} 必要、容量 {{most}}",

@@ -279,6 +279,7 @@ fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<Vec<(Stri
     db.archive_job(
         weaver_server_core::jobs::JobId(id),
         &weaver_server_core::JobHistoryRow {
+            output_share: None,
             job_id: id,
             protocol: Default::default(),
             job_hash: Some(vec![u8::try_from(id % 256).expect("byte"); 32]),
@@ -385,6 +386,7 @@ async fn a_package_takes_its_names_from_one_read() {
         Some(vec![("request".to_string(), HISTORY_ATTRIBUTE.to_string())]),
     );
     db.insert_category(&CategoryConfig {
+        share_dest: None,
         incomplete: Default::default(),
         content_layout: None,
         id: 5,
@@ -754,6 +756,7 @@ async fn a_database_that_never_answers_still_ships_every_file_and_no_name() {
                 "username": null, "password": null, "connections": 8
             }))],
             categories: vec![weaver_server_core::categories::CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 id: 5,
@@ -888,6 +891,8 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
         _ => (DownloadState::Queued, PostState::Idle, RunState::Active),
     };
     weaver_server_core::JobInfo {
+        send_wait: None,
+        output_share: None,
         job_id: JobId(id),
         protocol: weaver_server_core::Protocol::Nzb,
         job_hash: None,
@@ -2001,6 +2006,7 @@ fn seeded_instance(active: u64, history: u64, files: u64) -> Database {
     })))
     .expect("server");
     db.insert_category(&weaver_server_core::categories::CategoryConfig {
+        share_dest: None,
         incomplete: Default::default(),
         content_layout: None,
         id: 5,

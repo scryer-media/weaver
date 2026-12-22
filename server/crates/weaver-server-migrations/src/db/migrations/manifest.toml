@@ -2666,3 +2666,20 @@ kind = "sql"
 file = "migrations/0171_smb_shares/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 172
+description = "Share sends"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0172_share_sends/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0172_share_sends/postgres.sql"
+engine = "postgres"
+scope = "all"

@@ -858,6 +858,7 @@ mod tests {
     #[test]
     fn history_snapshot_preserves_repairing_and_moving_status_shapes() {
         let repairing = job_info_from_history(crate::JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 1,
             job_hash: None,
@@ -884,6 +885,7 @@ mod tests {
         assert_eq!(repairing.post_state, crate::PostState::Repairing);
 
         let moving = job_info_from_history(crate::JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 2,
             job_hash: None,

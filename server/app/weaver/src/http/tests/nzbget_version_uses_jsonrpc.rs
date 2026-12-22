@@ -863,6 +863,7 @@ fn tv_category_config() -> SharedConfig {
         .unwrap()
         .categories
         .push(weaver_server_core::categories::CategoryConfig {
+            share_dest: None,
             incomplete: Default::default(),
             content_layout: None,
             upload_cap: Default::default(),
@@ -1477,6 +1478,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
         ),
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
         job_hash: None,
@@ -1500,6 +1502,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
     })
     .unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 101,
         job_hash: None,
@@ -1590,6 +1593,7 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
         ("rss.feed_name".to_string(), "feed".to_string()),
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
         job_hash: None,
@@ -1679,6 +1683,7 @@ async fn nzbget_history_reports_the_folder_named_after_the_original_title() {
     let folder = weaver_server_core::ingest::completed_folder_name(&display, &metadata);
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 110,
         job_hash: None,
@@ -2113,6 +2118,7 @@ async fn nzbget_config_exposes_real_categories_and_keep_history() {
         config_write
             .categories
             .push(weaver_server_core::categories::CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
@@ -2181,6 +2187,7 @@ async fn nzbget_config_emits_virtual_literal_alias_categories_for_arr_test() {
         config_write
             .categories
             .push(weaver_server_core::categories::CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
@@ -4767,6 +4774,7 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
     db.archive_job(
         JobId(10_000),
         &weaver_server_core::JobHistoryRow {
+            output_share: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id: 10_000,
             job_hash: None,
@@ -4847,6 +4855,7 @@ async fn job_output_file_download_handler_streams_history_file() {
     let file_path = output_dir.join("episode-01.mkv");
     std::fs::write(&file_path, b"video-bytes").unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_share: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 10_001,
         job_hash: None,
@@ -6757,6 +6766,7 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
         ),
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_share: None,
         job_id: 44,
         job_hash: None,
         name: "Locked.Release".into(),

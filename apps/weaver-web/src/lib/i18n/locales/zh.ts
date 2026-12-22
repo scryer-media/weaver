@@ -52,6 +52,7 @@ const zh: LocaleDictionary = {
   "status.postProcessing": "后处理中",
   "status.awaitingQueueScripts": "等待队列脚本",
   "status.moving": "移动中",
+  "status.sending": "Sending to share",
   "status.complete": "已完成",
   "status.failed": "失败",
   "status.paused": "已暂停",
@@ -61,6 +62,7 @@ const zh: LocaleDictionary = {
   "phase.repairing": "修复中",
   "phase.extracting": "解压中",
   "phase.moving": "移动中",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "暂停",

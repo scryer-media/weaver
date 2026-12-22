@@ -21,6 +21,8 @@ pub enum ShareStoreError {
     PasswordUnreadable { share: u32 },
     // The password could not be sealed, so nothing was written.
     PasswordNotSealed,
+    // A category sends its finished jobs to the share, so it is not deleted.
+    InUse { category: String },
     Store(StateError),
 }
 
@@ -32,6 +34,12 @@ impl std::fmt::Display for ShareStoreError {
                 write!(f, "cannot decrypt the password of SMB share {share}")
             }
             Self::PasswordNotSealed => f.write_str("cannot encrypt the password of the SMB share"),
+            Self::InUse { category } => {
+                write!(
+                    f,
+                    "the category {category} sends its jobs to this SMB share"
+                )
+            }
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -42,7 +50,7 @@ impl std::error::Error for ShareStoreError {
         match self {
             Self::Invalid(why) => Some(why),
             Self::Store(error) => Some(error),
-            Self::PasswordUnreadable { .. } | Self::PasswordNotSealed => None,
+            Self::PasswordUnreadable { .. } | Self::PasswordNotSealed | Self::InUse { .. } => None,
         }
     }
 }
@@ -64,6 +72,10 @@ pub trait SharesPersistenceQueries {
     // the read; its ciphertext is never answered as the password.
     fn list_shares(&self) -> Result<Vec<ShareConfig>, ShareStoreError>;
     fn share(&self, id: u32) -> Result<Option<ShareConfig>, ShareStoreError>;
+    // Every saved share as its settings read, in id order, and one of them.
+    // No password is opened, so one that cannot be is no failure.
+    fn list_share_settings(&self) -> Result<Vec<SavedShare>, ShareStoreError>;
+    fn share_settings(&self, id: u32) -> Result<Option<SavedShare>, ShareStoreError>;
     // Each saved share's id and name, in id order. Reads no password.
     fn share_names(&self) -> Result<Vec<(u32, String)>, StateError>;
     fn share_exists(&self, id: u32) -> Result<bool, StateError>;
@@ -74,7 +86,24 @@ pub trait SharesPersistenceQueries {
     // stored password. Answers whether the share exists.
     fn update_share(&self, share: &ShareConfig) -> Result<bool, ShareStoreError>;
     // Deletes the share and its route together. Answers whether it existed.
-    fn delete_share(&self, id: u32) -> Result<bool, StateError>;
+    // Refused while a category sends its jobs there.
+    fn delete_share(&self, id: u32) -> Result<bool, ShareStoreError>;
+}
+
+// A share's settings without its password, and whether it has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedShare {
+    pub share: ShareConfig,
+    pub has_password: bool,
+}
+
+impl From<StoredShare> for SavedShare {
+    fn from(stored: StoredShare) -> Self {
+        Self {
+            has_password: stored.sealed.is_some(),
+            share: stored.share,
+        }
+    }
 }
 
 // A share as its row holds it, the password still sealed.
@@ -98,6 +127,7 @@ impl StoredShare {
                 domain: row.text("domain")?,
                 password: None,
                 require_encryption: row.bool("require_encryption")?,
+                verify_uploads: row.bool("verify_uploads")?,
             },
             sealed: row.opt_text("password")?,
         })
@@ -132,6 +162,7 @@ fn setting_args(share: &ShareConfig) -> Vec<SqlArg> {
         SqlArg::Text(share.username.clone()),
         SqlArg::Text(share.domain.clone()),
         SqlArg::Bool(share.require_encryption),
+        SqlArg::Bool(share.verify_uploads),
     ]
 }
 
@@ -154,7 +185,8 @@ impl SharesPersistenceQueries for SqlDatabase {
         let stored = self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                "SELECT id, name, host, port, share, username, domain, password, require_encryption
+                "SELECT id, name, host, port, share, username, domain, password,
+                        require_encryption, verify_uploads
                    FROM smb_shares ORDER BY id",
                 &[],
             )
@@ -174,7 +206,8 @@ impl SharesPersistenceQueries for SqlDatabase {
         let stored = self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
-                "SELECT id, name, host, port, share, username, domain, password, require_encryption
+                "SELECT id, name, host, port, share, username, domain, password,
+                        require_encryption, verify_uploads
                    FROM smb_shares WHERE id = {}",
                 &[SqlArg::I64(i64::from(id))],
             )
@@ -186,6 +219,40 @@ impl SharesPersistenceQueries for SqlDatabase {
         stored
             .map(|stored| stored.open(self.encryption_key()))
             .transpose()
+    }
+
+    fn list_share_settings(&self) -> Result<Vec<SavedShare>, ShareStoreError> {
+        let datastore = self.datastore();
+        Ok(self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT id, name, host, port, share, username, domain, password,
+                        require_encryption, verify_uploads
+                   FROM smb_shares ORDER BY id",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|row| StoredShare::from_row(row).map(SavedShare::from))
+            .collect::<Result<Vec<_>, _>>()
+        })?)
+    }
+
+    fn share_settings(&self, id: u32) -> Result<Option<SavedShare>, ShareStoreError> {
+        let datastore = self.datastore();
+        Ok(self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT id, name, host, port, share, username, domain, password,
+                        require_encryption, verify_uploads
+                   FROM smb_shares WHERE id = {}",
+                &[SqlArg::I64(i64::from(id))],
+            )
+            .await?
+            .as_ref()
+            .map(|row| StoredShare::from_row(row).map(SavedShare::from))
+            .transpose()
+        })?)
     }
 
     fn share_names(&self) -> Result<Vec<(u32, String)>, StateError> {
@@ -251,8 +318,8 @@ impl SharesPersistenceQueries for SqlDatabase {
                     tx.execute(
                         "INSERT INTO smb_shares
                             (name, host, port, share, username, domain, require_encryption,
-                             password, id)
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})",
+                             verify_uploads, password, id)
+                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                         &args,
                     )
                     .await?;
@@ -288,6 +355,7 @@ impl SharesPersistenceQueries for SqlDatabase {
                             "UPDATE smb_shares
                                 SET name = {}, host = {}, port = {}, share = {}, username = {},
                                     domain = {}, require_encryption = {},
+                                    verify_uploads = {},
                                     password = COALESCE({}, password)
                               WHERE id = {}",
                             &args,
@@ -301,12 +369,21 @@ impl SharesPersistenceQueries for SqlDatabase {
         Ok(saved?)
     }
 
-    fn delete_share(&self, id: u32) -> Result<bool, StateError> {
+    fn delete_share(&self, id: u32) -> Result<bool, ShareStoreError> {
         let datastore = self.datastore();
-        self.run_sql_blocking(async move {
+        let deleted: Result<bool, String> = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "delete_smb_share", |tx| {
                 Box::pin(async move {
                     crate::proxies::lock_network(tx).await?;
+                    if let Some(row) = tx
+                        .fetch_optional(
+                            "SELECT name FROM categories WHERE share_id = {} ORDER BY id LIMIT 1",
+                            &[SqlArg::I64(i64::from(id))],
+                        )
+                        .await?
+                    {
+                        return Ok(Err(row.text("name")?));
+                    }
                     let deleted = tx
                         .execute(
                             "DELETE FROM smb_shares WHERE id = {}",
@@ -318,10 +395,11 @@ impl SharesPersistenceQueries for SqlDatabase {
                         &[SqlArg::Text(Consumer::Share(id).key())],
                     )
                     .await?;
-                    Ok(deleted > 0)
+                    Ok(Ok(deleted > 0))
                 })
             })
             .await
-        })
+        })?;
+        deleted.map_err(|category| ShareStoreError::InUse { category })
     }
 }

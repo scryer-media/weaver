@@ -138,6 +138,7 @@ export const nextNb: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} av reparasjonen",
   "next.status.percentOf.EXTRACTING": "{{percent}} av utpakkingen",
   "next.status.percentOf.MOVING": "{{percent}} av flyttingen",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "spredningsforsinkelse",
   "next.downloads.search": "Søk i nedlastinger",
   "next.downloads.resumeAll": "Gjenoppta Weaver",
@@ -506,6 +507,7 @@ export const nextNb: LocaleDictionary = {
   "next.job.while.REPAIRING": "under reparasjon",
   "next.job.while.EXTRACTING": "under utpakking",
   "next.job.while.MOVING": "under flytting",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "denne fasen",
   "next.job.overDownloading": "over {{span}} med nedlasting",
   "next.job.recovery": "Gjenoppretting",
@@ -885,6 +887,9 @@ export const nextNb: LocaleDictionary = {
     "Lite diskplass: trenger {{need}}, {{free}} ledig",
   "next.status.wait.disk_space_unread":
     "Venter på en diskavlesning: trenger {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Disken er for liten",
   "next.status.wait.disk_too_small_need":
     "Disken er for liten: trenger {{need}}, rommer {{most}}",

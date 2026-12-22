@@ -139,6 +139,7 @@ export const nextCs: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} fáze opravy",
   "next.status.percentOf.EXTRACTING": "{{percent}} fáze rozbalování",
   "next.status.percentOf.MOVING": "{{percent}} fáze přesunu",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "zpoždění šíření",
   "next.downloads.search": "Hledat ve stahování",
   "next.downloads.resumeAll": "Obnovit Weaver",
@@ -524,6 +525,7 @@ export const nextCs: LocaleDictionary = {
   "next.job.while.REPAIRING": "během opravy",
   "next.job.while.EXTRACTING": "během rozbalování",
   "next.job.while.MOVING": "během přesunu",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "tato fáze",
   "next.job.overDownloading": "za {{span}} stahování",
   "next.job.recovery": "Obnova",
@@ -910,6 +912,9 @@ export const nextCs: LocaleDictionary = {
     "Málo místa na disku: potřeba {{need}}, volno {{free}}",
   "next.status.wait.disk_space_unread":
     "Čeká na zjištění stavu disku: potřeba {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Disk je příliš malý",
   "next.status.wait.disk_too_small_need":
     "Disk je příliš malý: potřeba {{need}}, pojme {{most}}",

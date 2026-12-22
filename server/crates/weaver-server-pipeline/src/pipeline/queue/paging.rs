@@ -118,6 +118,8 @@ impl JobRow {
 // stand.
 pub fn state_only(job: &JobInfo) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
         job_id: job.job_id,
         protocol: job.protocol,
         job_hash: None,
@@ -206,6 +208,8 @@ impl JobView<'_> {
     pub fn list_info(&self) -> JobInfo {
         let job = self.job();
         JobInfo {
+            send_wait: job.send_wait,
+            output_share: job.output_share.clone(),
             job_id: job.job_id,
             protocol: job.protocol,
             job_hash: job.job_hash,

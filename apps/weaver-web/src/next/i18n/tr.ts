@@ -139,6 +139,7 @@ export const nextTr: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "Onarım: {{percent}}",
   "next.status.percentOf.EXTRACTING": "Çıkarma: {{percent}}",
   "next.status.percentOf.MOVING": "Taşıma: {{percent}}",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "yayılma gecikmesi",
   "next.downloads.search": "İndirmelerde ara",
   "next.downloads.resumeAll": "Weaver'ı sürdür",
@@ -511,6 +512,7 @@ export const nextTr: LocaleDictionary = {
   "next.job.while.REPAIRING": "onarım sırasında",
   "next.job.while.EXTRACTING": "çıkarma sırasında",
   "next.job.while.MOVING": "taşıma sırasında",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "bu aşama",
   "next.job.overDownloading": "{{span}} süren indirme boyunca",
   "next.job.recovery": "Kurtarma",
@@ -884,6 +886,9 @@ export const nextTr: LocaleDictionary = {
     "Disk alanı az: {{need}} gerekiyor, {{free}} boş",
   "next.status.wait.disk_space_unread":
     "Disk ölçümü bekleniyor: {{need}} gerekiyor",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Disk çok küçük",
   "next.status.wait.disk_too_small_need":
     "Disk çok küçük: {{need}} gerekiyor, en fazla {{most}} alıyor",

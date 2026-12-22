@@ -57,6 +57,7 @@ const ko: LocaleDictionary = {
   "status.postProcessing": "후처리 중",
   "status.awaitingQueueScripts": "대기열 스크립트 대기 중",
   "status.moving": "이동 중",
+  "status.sending": "Sending to share",
   "status.complete": "완료",
   "status.failed": "실패",
   "status.paused": "일시정지",
@@ -66,6 +67,7 @@ const ko: LocaleDictionary = {
   "phase.repairing": "복구 중",
   "phase.extracting": "추출 중",
   "phase.moving": "이동 중",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "일시정지",

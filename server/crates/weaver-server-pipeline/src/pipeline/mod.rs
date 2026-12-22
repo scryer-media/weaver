@@ -34,6 +34,7 @@ mod queue_window;
 pub(crate) use queue_window::waits_its_turn;
 mod scan_inputs;
 mod server_attribution;
+pub mod share_send;
 mod support_facts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -2040,6 +2041,10 @@ pub struct Pipeline {
     // Jobs installed mid-move, whose move resumes once their install batch
     // is in place.
     pub(crate) moves_to_resume: Vec<JobId>,
+    // Jobs installed mid-send, whose send goes on once their install batch
+    // is in place.
+    pub(crate) sends_to_resume: Vec<JobId>,
+    pub(crate) share_sends: share_send::ShareSends,
     // Channels for pipeline stage results. Every article now arrives as a
     // download lane event; the sender is held so the receiver stays open,
     // and tests still feed results through it.

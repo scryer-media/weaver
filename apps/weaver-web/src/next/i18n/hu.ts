@@ -137,6 +137,7 @@ export const nextHu: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "a javítás {{percent}}-a",
   "next.status.percentOf.EXTRACTING": "a kicsomagolás {{percent}}-a",
   "next.status.percentOf.MOVING": "az áthelyezés {{percent}}-a",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "terjedési késleltetés",
   "next.downloads.search": "Keresés a letöltésekben",
   "next.downloads.resumeAll": "A Weaver folytatása",
@@ -515,6 +516,7 @@ export const nextHu: LocaleDictionary = {
   "next.job.while.REPAIRING": "javítás közben",
   "next.job.while.EXTRACTING": "kicsomagolás közben",
   "next.job.while.MOVING": "áthelyezés közben",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "ez a fázis",
   "next.job.overDownloading": "{{span}} letöltési idő alatt",
   "next.job.recovery": "Helyreállítás",
@@ -893,6 +895,9 @@ export const nextHu: LocaleDictionary = {
   "next.status.wait.disk_space_need":
     "Kevés a lemezterület: {{need}} kell, {{free}} szabad",
   "next.status.wait.disk_space_unread": "Várakozás lemezmérésre: {{need}} kell",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Túl kicsi a lemez",
   "next.status.wait.disk_too_small_need":
     "Túl kicsi a lemez: {{need}} kell, legfeljebb {{most}} fér el",

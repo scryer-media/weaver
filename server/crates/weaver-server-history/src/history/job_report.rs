@@ -57,6 +57,8 @@ impl JobReport {
         let (download_state, post_state, run_state) =
             runtime_lanes_from_status_snapshot(&self.status);
         JobInfo {
+            send_wait: None,
+            output_share: None,
             job_id: self.job_id,
             protocol: self.protocol,
             job_hash: None,
@@ -105,6 +107,7 @@ impl JobReport {
         completed_at_ms: i64,
     ) -> JobHistoryRow {
         JobHistoryRow {
+            output_share: None,
             job_id: self.job_id.0,
             job_hash,
             name: self.name.clone(),

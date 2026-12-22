@@ -56,6 +56,7 @@ const fi: LocaleDictionary = {
   "status.postProcessing": "Jälkikäsittely",
   "status.awaitingQueueScripts": "Odotetaan jonoskriptejä",
   "status.moving": "Siirretään",
+  "status.sending": "Sending to share",
   "status.complete": "Valmis",
   "status.failed": "Epäonnistui",
   "status.paused": "Keskeytetty",
@@ -65,6 +66,7 @@ const fi: LocaleDictionary = {
   "phase.repairing": "Korjaus",
   "phase.extracting": "Purku",
   "phase.moving": "Siirto",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "Keskeytä",

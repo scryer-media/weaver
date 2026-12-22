@@ -533,6 +533,11 @@ type Category {
 	global one; it wins over a folder.
 	"""
 	incompleteOff: Boolean!
+	"""
+	Where its finished Usenet jobs are sent; null keeps them on this
+	machine.
+	"""
+	shareDest: ShareDestination
 }
 
 input CategoryInput {
@@ -561,6 +566,11 @@ input CategoryInput {
 	keeps the category's choice; true wins over a folder.
 	"""
 	incompleteOff: Boolean
+	"""
+	Left out keeps where the category's jobs are sent; null keeps them on
+	this machine.
+	"""
+	shareDest: ShareDestinationInput
 }
 
 """
@@ -1761,6 +1771,11 @@ type HistoryItem {
 	category: String
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
 	createdAt: DateTime!
 	completedAt: DateTime!
 	attention: QueueAttention
@@ -2403,6 +2418,11 @@ type Job {
 	hasPassword: Boolean!
 	category: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
 	createdAt: Float
 	"""
 	The job's metadata. An RSS job's item link and id are in it for an
@@ -2545,6 +2565,7 @@ enum JobStatusGql {
 	QUEUED_EXTRACT
 	EXTRACTING
 	MOVING
+	SENDING
 	QUEUED_POST_PROCESSING
 	POST_PROCESSING
 	COMPLETE
@@ -3295,6 +3316,24 @@ type MutationRoot {
 	Makes one WireGuard proxy per chosen server of the account.
 	"""
 	createProxiesFromVpnServers(accountId: Int!, endpoints: [String!]!): [ProxyProfile!]!
+	"""
+	Save a new SMB share.
+	"""
+	addSmbShare(input: SmbShareInput!): SmbShare!
+	"""
+	Change a saved SMB share. A password left out keeps the saved one.
+	"""
+	updateSmbShare(id: Int!, input: SmbShareInput!): SmbShare!
+	"""
+	Delete a saved SMB share and its route. Refused while a category
+	sends its jobs there.
+	"""
+	deleteSmbShare(id: Int!): Boolean!
+	"""
+	Sign in to a saved SMB share over its route and ask how much room it
+	has.
+	"""
+	testSmbShare(id: Int!): SmbShareTestResult!
 	updateBackupSettings(customBackupPath: String): BackupSettings!
 	updateAutoBackupSettings(input: AutoBackupSettingsInput!): AutoBackupSettings!
 	deleteBackup(filename: String!): Boolean!
@@ -4059,6 +4098,22 @@ enum OperatingSystemGql {
 	UNKNOWN
 }
 
+"""
+Where on an SMB share a job's files were sent.
+"""
+type OutputShare {
+	shareId: Int!
+	host: String!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	"""
+	The job's folder on the share, "/"-separated.
+	"""
+	path: String!
+}
+
 type P2pRung {
 	step: P2pStep!
 	outcome: P2pRungOutcome!
@@ -4262,6 +4317,19 @@ input PostingJobInput {
 	and the job waits for one of its servers.
 	"""
 	servers: [Int!]
+	"""
+	The password its 7z archive is encrypted with, file names included.
+	At most 128 characters, none a control character. Refused with
+	`POSTING_PASSWORD_INVALID` (reason `EMPTY`, `TOO_LONG`,
+	`CONTROL_CHARACTER`, or `NEEDS_7Z` when the job posts its files as
+	they are).
+	"""
+	archivePassword: String
+	"""
+	The NZB's head carries the archive password. Read only with
+	`archivePassword`.
+	"""
+	passwordInNzb: Boolean! = true
 }
 
 """
@@ -5386,6 +5454,11 @@ type QueryRoot {
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
 	"""
+	A fresh archive password: 32 letters and digits from the system's
+	randomness. Nothing is kept.
+	"""
+	newArchivePassword: String!
+	"""
 	Whether the creator can offer I2P without exposing proxy settings.
 	"""
 	i2pTorrentAvailable: Boolean!
@@ -5456,6 +5529,10 @@ type QueryRoot {
 	The proxies made from an account's servers, or from any account's.
 	"""
 	vpnProxyLinks(accountId: Int): [VpnProxyLink!]!
+	"""
+	Every saved SMB share, by id.
+	"""
+	smbShares: [SmbShare!]!
 }
 
 type QueueAttention {
@@ -5661,6 +5738,11 @@ type QueueItem {
 	category: String
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files are being sent; null until the
+	send has made its folder there.
+	"""
+	outputShare: OutputShare
 	createdAt: DateTime!
 	attention: QueueAttention
 	"""
@@ -5787,6 +5869,7 @@ enum QueuePhase {
 	REPAIRING
 	EXTRACTING
 	MOVING
+	SENDING
 }
 
 type QueuePhaseProgress {
@@ -5911,6 +5994,9 @@ enum QueueWaitReason {
 	POST_PROCESSING_CAPACITY
 	DISK_SPACE
 	DISK_TOO_SMALL
+	SHARE_UNREACHABLE
+	SHARE_FULL
+	SHARE_BUSY
 }
 
 type QuotaDirectionUsage {
@@ -7420,6 +7506,148 @@ enum SettingLevel {
 	TRACKER_RULE
 	CATEGORY
 	GLOBAL
+}
+
+"""
+A folder on a saved SMB share.
+"""
+type ShareDestination {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String!
+}
+
+input ShareDestinationInput {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String! = ""
+}
+
+"""
+A saved SMB share. Its password is never answered, only whether there is
+one.
+"""
+type SmbShare {
+	id: Int!
+	name: String!
+	host: String!
+	port: Int!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String!
+	hasPassword: Boolean!
+	"""
+	Whether a connection the server does not encrypt is refused.
+	"""
+	requireEncryption: Boolean!
+	"""
+	Whether every file sent is read back and compared before its local
+	copy goes; otherwise only its size is compared.
+	"""
+	verifyUploads: Boolean!
+}
+
+"""
+An SMB share to save. On an update, an optional field left out keeps what
+is saved.
+"""
+input SmbShareInput {
+	name: String!
+	host: String!
+	"""
+	445 for a new share when left out.
+	"""
+	port: Int
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+	"""
+	Refuse a connection the server does not encrypt. Off for a new share
+	when left out.
+	"""
+	requireEncryption: Boolean
+	"""
+	Read every file sent back and compare it before its local copy goes.
+	On for a new share when left out.
+	"""
+	verifyUploads: Boolean
+}
+
+"""
+What a test of an SMB share came to.
+"""
+enum SmbShareTestOutcome {
+	"""
+	Signed in, and the share answered how much room it has.
+	"""
+	OK
+	"""
+	The route the share is reached on is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The server does not answer.
+	"""
+	SHARE_UNREACHABLE
+	"""
+	The share answered that it is full.
+	"""
+	SHARE_FULL
+	"""
+	The account's quota on the share is used up.
+	"""
+	QUOTA_FULL
+	SHARE_BUSY
+	"""
+	The user name or password was refused, or none is saved.
+	"""
+	SIGN_IN_REFUSED
+	ACCESS_DENIED
+	"""
+	Encryption is required and the server does not offer it.
+	"""
+	ENCRYPTION_UNAVAILABLE
+	"""
+	The server has no share of that name.
+	"""
+	SHARE_NOT_FOUND
+	"""
+	A reply failed its integrity check.
+	"""
+	TAMPERED
+	"""
+	The server's answer has no meaning here.
+	"""
+	PROTOCOL_ERROR
+}
+
+type SmbShareTestResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The room the account has on the share; null unless the outcome is OK.
+	"""
+	freeBytes: Int
+	"""
+	The size of the share; null unless the outcome is OK.
+	"""
+	totalBytes: Int
 }
 
 type SpeedTestFailure {
@@ -10468,6 +10696,14 @@ type UploadJob {
 	"""
 	servers: [Int!]!
 	"""
+	Its 7z archive is encrypted with a password.
+	"""
+	hasArchivePassword: Boolean!
+	"""
+	Its NZB carries the archive password; null when it has none.
+	"""
+	passwordInNzb: Boolean
+	"""
 	Its progress while a run is under way for it; null otherwise.
 	"""
 	progress: PostingProgress
@@ -10475,6 +10711,11 @@ type UploadJob {
 	A torrent job's options and what it made; null for a usenet job.
 	"""
 	torrent: UploadTorrent
+	"""
+	The password its 7z archive is encrypted with; null when it has none,
+	and in a page of jobs: read the job on its own. An Admin key only.
+	"""
+	archivePassword: String
 	"""
 	Its tags, in tag order.
 	"""

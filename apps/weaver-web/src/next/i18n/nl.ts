@@ -140,6 +140,7 @@ export const nextNl: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} van het repareren",
   "next.status.percentOf.EXTRACTING": "{{percent}} van het uitpakken",
   "next.status.percentOf.MOVING": "{{percent}} van het verplaatsen",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "verspreidingswachttijd",
   "next.downloads.search": "Downloads zoeken",
   "next.downloads.resumeAll": "Weaver hervatten",
@@ -517,6 +518,7 @@ export const nextNl: LocaleDictionary = {
   "next.job.while.REPAIRING": "tijdens repareren",
   "next.job.while.EXTRACTING": "tijdens uitpakken",
   "next.job.while.MOVING": "tijdens verplaatsen",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "deze fase",
   "next.job.overDownloading": "over {{span}} downloaden",
   "next.job.recovery": "Herstel",
@@ -903,6 +905,9 @@ export const nextNl: LocaleDictionary = {
     "Weinig schijfruimte: {{need}} nodig, {{free}} vrij",
   "next.status.wait.disk_space_unread":
     "Wachten op een schijfmeting: {{need}} nodig",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Schijf te klein",
   "next.status.wait.disk_too_small_need":
     "Schijf te klein: {{need}} nodig, biedt {{most}}",

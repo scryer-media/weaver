@@ -56,6 +56,7 @@ const uk: LocaleDictionary = {
   "status.postProcessing": "Постобробка",
   "status.awaitingQueueScripts": "Очікування скриптів черги",
   "status.moving": "Переміщення",
+  "status.sending": "Sending to share",
   "status.complete": "Завершено",
   "status.failed": "Не вдалося",
   "status.paused": "Призупинено",
@@ -65,6 +66,7 @@ const uk: LocaleDictionary = {
   "phase.repairing": "Відновлення",
   "phase.extracting": "Розпакування",
   "phase.moving": "Переміщення",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "Призупинити",

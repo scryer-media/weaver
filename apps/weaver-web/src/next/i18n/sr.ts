@@ -137,6 +137,7 @@ export const nextSr: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} поправке",
   "next.status.percentOf.EXTRACTING": "{{percent}} распакивања",
   "next.status.percentOf.MOVING": "{{percent}} премештања",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "кашњење пропагације",
   "next.downloads.search": "Претражи преузимања",
   "next.downloads.resumeAll": "Настави Weaver",
@@ -523,6 +524,7 @@ export const nextSr: LocaleDictionary = {
   "next.job.while.REPAIRING": "током поправке",
   "next.job.while.EXTRACTING": "током распакивања",
   "next.job.while.MOVING": "током премештања",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "ова фаза",
   "next.job.overDownloading": "током {{span}} преузимања",
   "next.job.recovery": "Опоравак",
@@ -907,6 +909,9 @@ export const nextSr: LocaleDictionary = {
     "Мало простора на диску: потребно {{need}}, слободно {{free}}",
   "next.status.wait.disk_space_unread":
     "Чека се очитавање диска: потребно {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Диск је премали",
   "next.status.wait.disk_too_small_need":
     "Диск је премали: потребно {{need}}, капацитет {{most}}",

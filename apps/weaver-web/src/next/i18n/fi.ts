@@ -139,6 +139,7 @@ export const nextFi: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} korjauksesta",
   "next.status.percentOf.EXTRACTING": "{{percent}} purusta",
   "next.status.percentOf.MOVING": "{{percent}} siirrosta",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "levitysviive",
   "next.downloads.search": "Hae latauksista",
   "next.downloads.resumeAll": "Jatka Weaveria",
@@ -507,6 +508,7 @@ export const nextFi: LocaleDictionary = {
   "next.job.while.REPAIRING": "korjauksen aikana",
   "next.job.while.EXTRACTING": "purun aikana",
   "next.job.while.MOVING": "siirron aikana",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "tämä vaihe",
   "next.job.overDownloading": "{{span}} latauksen aikana",
   "next.job.recovery": "Korjaus",
@@ -892,6 +894,9 @@ export const nextFi: LocaleDictionary = {
     "Levytila vähissä: tarvitaan {{need}}, vapaana {{free}}",
   "next.status.wait.disk_space_unread":
     "Odotetaan levytilan lukemaa: tarvitaan {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Levy liian pieni",
   "next.status.wait.disk_too_small_need":
     "Levy liian pieni: tarvitaan {{need}}, mahtuu {{most}}",

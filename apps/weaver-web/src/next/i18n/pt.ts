@@ -139,6 +139,7 @@ export const nextPt: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} do reparo",
   "next.status.percentOf.EXTRACTING": "{{percent}} da extração",
   "next.status.percentOf.MOVING": "{{percent}} da movimentação",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "atraso de propagação",
   "next.downloads.search": "Buscar downloads",
   "next.downloads.resumeAll": "Retomar Weaver",
@@ -515,6 +516,7 @@ export const nextPt: LocaleDictionary = {
   "next.job.while.REPAIRING": "durante o reparo",
   "next.job.while.EXTRACTING": "durante a extração",
   "next.job.while.MOVING": "durante a movimentação",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "esta fase",
   "next.job.overDownloading": "em {{span}} de download",
   "next.job.recovery": "Recuperação",
@@ -900,6 +902,9 @@ export const nextPt: LocaleDictionary = {
     "Pouco espaço em disco: precisa de {{need}}, {{free}} livres",
   "next.status.wait.disk_space_unread":
     "Aguardando uma leitura do disco: precisa de {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Disco pequeno demais",
   "next.status.wait.disk_too_small_need":
     "Disco pequeno demais: precisa de {{need}}, comporta {{most}}",

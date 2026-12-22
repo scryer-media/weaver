@@ -19,7 +19,8 @@ export interface DeleteOperationData {
     | null;
 }
 
-export type JobPhase = "DOWNLOADING" | "REPAIRING" | "EXTRACTING" | "MOVING";
+export type JobPhase =
+  "DOWNLOADING" | "REPAIRING" | "EXTRACTING" | "MOVING" | "SENDING";
 
 export interface JobPhaseProgressData {
   phase: JobPhase;

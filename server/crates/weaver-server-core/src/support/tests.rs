@@ -124,6 +124,7 @@ fn history_report_carries_the_outcome_and_no_names() {
     db.archive_job(
         JobId(7),
         &JobHistoryRow {
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 7,
             job_hash: None,
@@ -175,6 +176,8 @@ fn history_report_carries_the_outcome_and_no_names() {
 
 fn live_info(id: u64) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(id),
         job_hash: None,
@@ -295,6 +298,7 @@ fn failure_messages_reduce_to_a_cause() {
 
 fn history_row(id: u64, status: &str) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: id,
         job_hash: None,

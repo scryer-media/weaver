@@ -14,6 +14,8 @@ use crate::proxies::{
     Consumer, LegPath, NetworkRuntime, ProxiesPersistenceQueries, ProxyKind, ProxyProfile,
     ProxyRuntime, RouteLeg, RoutingPolicy, Rung,
 };
+use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
+use weaver_server_settings::categories::queries::CategoriesQueries;
 
 const PASSWORD: &str = "private-password";
 
@@ -34,6 +36,7 @@ fn nas(name: &str) -> ShareConfig {
         domain: "HOME".into(),
         password: Some(PASSWORD.into()),
         require_encryption: true,
+        verify_uploads: true,
     }
 }
 
@@ -203,6 +206,45 @@ fn a_plain_text_password_is_sealed_at_start_up() {
         db.share(id).unwrap().unwrap().password.as_deref(),
         Some("legacy")
     );
+}
+
+#[test]
+fn a_share_a_category_sends_to_is_not_deleted() {
+    let db = database();
+    let id = db.insert_share(&nas("nas")).unwrap();
+    let mut films = weaver_server_settings::categories::CategoryConfig::named("Films".into());
+    films.id = 1;
+    films.share_dest = Some(weaver_server_settings::categories::ShareDestination {
+        share_id: id,
+        folder: "Media/Films".into(),
+    });
+    db.insert_category(&films).unwrap();
+    assert_eq!(
+        db.list_categories().unwrap()[0].share_dest,
+        films.share_dest
+    );
+
+    assert!(matches!(
+        db.delete_share(id),
+        Err(ShareStoreError::InUse { category }) if category == "Films"
+    ));
+    assert!(db.share_exists(id).unwrap());
+
+    films.share_dest = None;
+    db.update_category(&films).unwrap();
+    assert_eq!(db.list_categories().unwrap()[0].share_dest, None);
+    assert!(db.delete_share(id).unwrap());
+}
+
+#[test]
+fn the_verify_setting_is_saved() {
+    let db = database();
+    let share = ShareConfig {
+        verify_uploads: false,
+        ..nas("nas")
+    };
+    let id = db.insert_share(&share).unwrap();
+    assert!(!db.share(id).unwrap().unwrap().verify_uploads);
 }
 
 #[test]

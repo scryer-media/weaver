@@ -17,6 +17,9 @@ pub struct ShareConfig {
     pub password: Option<String>,
     // Refuse a connection the server does not encrypt.
     pub require_encryption: bool,
+    // Read every file sent to the share back and compare it before its local
+    // copy goes; otherwise only its size is compared.
+    pub verify_uploads: bool,
 }
 
 impl Default for ShareConfig {
@@ -31,6 +34,7 @@ impl Default for ShareConfig {
             domain: String::new(),
             password: None,
             require_encryption: false,
+            verify_uploads: true,
         }
     }
 }
@@ -48,6 +52,7 @@ impl std::fmt::Debug for ShareConfig {
             domain,
             password,
             require_encryption,
+            verify_uploads,
         } = self;
         f.debug_struct("ShareConfig")
             .field("id", id)
@@ -59,6 +64,7 @@ impl std::fmt::Debug for ShareConfig {
             .field("domain", domain)
             .field("password", &password.as_ref().map(|_| "[REDACTED]"))
             .field("require_encryption", require_encryption)
+            .field("verify_uploads", verify_uploads)
             .finish()
     }
 }

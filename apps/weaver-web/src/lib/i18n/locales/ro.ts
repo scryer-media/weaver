@@ -58,6 +58,7 @@ const ro: LocaleDictionary = {
   "status.postProcessing": "Post-procesare",
   "status.awaitingQueueScripts": "Se așteaptă scripturile de coadă",
   "status.moving": "Se mută",
+  "status.sending": "Sending to share",
   "status.complete": "Finalizat",
   "status.failed": "Eșuat",
   "status.paused": "Întrerupt",
@@ -67,6 +68,7 @@ const ro: LocaleDictionary = {
   "phase.repairing": "Reparare",
   "phase.extracting": "Dezarhivare",
   "phase.moving": "Mutare",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "Întrerupe",

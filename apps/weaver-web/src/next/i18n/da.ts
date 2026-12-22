@@ -137,6 +137,7 @@ export const nextDa: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} af reparation",
   "next.status.percentOf.EXTRACTING": "{{percent}} af udpakning",
   "next.status.percentOf.MOVING": "{{percent}} af flytning",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "udbredelsesforsinkelse",
   "next.downloads.search": "Søg i downloads",
   "next.downloads.resumeAll": "Genoptag Weaver",
@@ -503,6 +504,7 @@ export const nextDa: LocaleDictionary = {
   "next.job.while.REPAIRING": "under reparation",
   "next.job.while.EXTRACTING": "under udpakning",
   "next.job.while.MOVING": "under flytning",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "denne fase",
   "next.job.overDownloading": "over {{span}} med download",
   "next.job.recovery": "Gendannelse",
@@ -881,6 +883,9 @@ export const nextDa: LocaleDictionary = {
     "Lidt diskplads: kræver {{need}}, {{free}} ledig",
   "next.status.wait.disk_space_unread":
     "Venter på en diskmåling: kræver {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Disken er for lille",
   "next.status.wait.disk_too_small_need":
     "Disken er for lille: kræver {{need}}, rummer {{most}}",

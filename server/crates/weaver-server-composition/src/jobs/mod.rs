@@ -28,6 +28,8 @@ pub mod repository;
 pub use support_facts_persistence::JobsSupportFactsPersistenceQueries;
 pub use weaver_server_jobs::jobs::JobsServerAttributionPersistenceInternalQueries;
 pub use weaver_server_jobs::jobs::server_attribution;
+pub use weaver_server_jobs::jobs::share_send;
+pub use weaver_server_jobs::jobs::share_send_persistence::JobsShareSendPersistenceQueries;
 pub use weaver_server_jobs::jobs::support_facts;
 use weaver_server_jobs::jobs::support_facts_persistence;
 pub mod working_dir;

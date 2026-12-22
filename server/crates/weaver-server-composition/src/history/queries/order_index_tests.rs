@@ -119,6 +119,7 @@ fn the_status_id_read_matches_the_full_row_read() {
         (6, "failed", 5),
     ] {
         db.insert_job_history(&JobHistoryRow {
+            output_share: None,
             job_id,
             job_hash: None,
             name: format!("status-{job_id}"),
@@ -248,6 +249,7 @@ fn sort_history_rows_matches_the_database_order() {
     for job_id in 1..=48u64 {
         // As stored: no writer uses most of these words.
         db.insert_stored_job_history(&JobHistoryRow {
+            output_share: None,
             job_id,
             job_hash: None,
             name: names[(job_id % 8) as usize].to_string(),

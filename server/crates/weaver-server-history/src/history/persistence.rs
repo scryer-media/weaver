@@ -15,6 +15,7 @@ use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_tx,
 };
 use weaver_server_jobs::jobs::model::{CopiedHistoryStatus, HistoryStatus, KeptHistoryWord};
+use weaver_server_jobs::jobs::share_send::OutputShare;
 
 fn build_integration_events_pg_sql(row_count: usize) -> String {
     let mut values = String::new();
@@ -155,11 +156,11 @@ const HISTORY_INSERT: &str = "INSERT INTO job_history
      optional_recovery_bytes, optional_recovery_downloaded_bytes,
      failed_bytes, health, category, output_dir, nzb_path,
      created_at, completed_at, server_attribution, protocol,
-     release_name, search_key, archived_at)
+     release_name, search_key, archived_at,
+     output_share_id, output_share_host, output_share_name, output_share_path)
  VALUES ";
-const HISTORY_ROW: &str =
-    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
-const HISTORY_ARGS: usize = 21;
+const HISTORY_ROW: &str = "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
+const HISTORY_ARGS: usize = 25;
 const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     job_hash = excluded.job_hash,
     name = excluded.name,
@@ -186,6 +187,10 @@ const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     -- A rewritten entry is swept again.
     files_swept_at = NULL,
     server_attribution = COALESCE(excluded.server_attribution, job_history.server_attribution),
+    output_share_id = excluded.output_share_id,
+    output_share_host = excluded.output_share_host,
+    output_share_name = excluded.output_share_name,
+    output_share_path = excluded.output_share_path,
     protocol = excluded.protocol";
 
 // The job's history row, its attributes and its duplicate identity's move
@@ -899,10 +904,21 @@ pub async fn replace_job_history_incomplete_files_tx(
     Ok(())
 }
 
+// The four columns a row's share location is stored in, in the order every
+// write names them.
+pub fn output_share_args(share: Option<&OutputShare>) -> [SqlArg; 4] {
+    [
+        SqlArg::OptI64(share.map(|share| i64::from(share.share_id))),
+        SqlArg::OptText(share.map(|share| share.host.clone())),
+        SqlArg::OptText(share.map(|share| share.share.clone())),
+        SqlArg::OptText(share.map(|share| share.path.clone())),
+    ]
+}
+
 fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
     let (release_name, search_key) =
         crate::history::attributes::history_search_columns(&entry.name, &entry.metadata);
-    vec![
+    let mut args = vec![
         SqlArg::I64(entry.job_id as i64),
         SqlArg::OptBytes(entry.job_hash.clone()),
         SqlArg::Text(entry.name.clone()),
@@ -924,5 +940,7 @@ fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
         SqlArg::Text(release_name),
         SqlArg::Text(search_key),
         SqlArg::OptI64(entry.archived_at),
-    ]
+    ];
+    args.extend(output_share_args(entry.output_share.as_ref()));
+    args
 }

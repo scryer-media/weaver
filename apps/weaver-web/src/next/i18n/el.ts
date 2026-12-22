@@ -139,6 +139,7 @@ export const nextEl: LocaleDictionary = {
   "next.status.percentOf.REPAIRING": "{{percent}} της επιδιόρθωσης",
   "next.status.percentOf.EXTRACTING": "{{percent}} της αποσυμπίεσης",
   "next.status.percentOf.MOVING": "{{percent}} της μετακίνησης",
+  "next.status.percentOf.SENDING": "{{percent}} of sending to share",
   "next.status.wait.propagation_delay": "καθυστέρηση διάδοσης",
   "next.downloads.search": "Αναζήτηση λήψεων",
   "next.downloads.resumeAll": "Συνέχιση Weaver",
@@ -518,6 +519,7 @@ export const nextEl: LocaleDictionary = {
   "next.job.while.REPAIRING": "κατά την επιδιόρθωση",
   "next.job.while.EXTRACTING": "κατά την αποσυμπίεση",
   "next.job.while.MOVING": "κατά τη μετακίνηση",
+  "next.job.while.SENDING": "while sending to share",
   "next.job.thisPhase": "αυτή η φάση",
   "next.job.overDownloading": "σε {{span}} λήψης",
   "next.job.recovery": "Ανάκτηση",
@@ -909,6 +911,9 @@ export const nextEl: LocaleDictionary = {
     "Χαμηλός ελεύθερος χώρος: χρειάζονται {{need}}, ελεύθερα {{free}}",
   "next.status.wait.disk_space_unread":
     "Αναμονή για μέτρηση του δίσκου: χρειάζονται {{need}}",
+  "next.status.wait.share_unreachable": "Waiting for the share",
+  "next.status.wait.share_full": "Share is full",
+  "next.status.wait.share_busy": "Share is busy",
   "next.status.wait.disk_too_small": "Πολύ μικρός δίσκος",
   "next.status.wait.disk_too_small_need":
     "Πολύ μικρός δίσκος: χρειάζονται {{need}}, χωράει {{most}}",

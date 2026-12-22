@@ -272,6 +272,8 @@ pub fn initial_info(
 ) -> JobInfo {
     let figures = LeanFigures::of(spec, summaries);
     JobInfo {
+        send_wait: None,
+        output_share: None,
         job_id: id,
         protocol: crate::jobs::Protocol::Nzb,
         job_hash: Some(hash),

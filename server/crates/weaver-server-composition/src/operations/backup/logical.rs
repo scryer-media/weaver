@@ -3377,6 +3377,7 @@ mod logical_reader_tests {
         let source = Database::open_in_memory().unwrap();
         source
             .insert_job_history(&JobHistoryRow {
+                output_share: None,
                 job_id: 77,
                 job_hash: None,
                 name: "lantern".into(),
