@@ -720,12 +720,11 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
     // The folder it downloaded in goes last, once the files under it went,
     // and only while its marker names the torrent's job: never a folder the
     // marker does not prove, and never through a link.
-    if let (Some(dir), Some(owner)) = (&deletion.download_dir, deletion.owner) {
-        if output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
-            && let Err(error) = remove_emptied_output_dir_but(dir, owner, |at| protected.keeps(at))
-        {
-            tracing::debug!(dir = %dir.display(), error = %error, "a torrent's download folder stays");
-        }
+    if let (Some(dir), Some(owner)) = (&deletion.download_dir, deletion.owner)
+        && output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
+        && let Err(error) = remove_emptied_output_dir_but(dir, owner, |at| protected.keeps(at))
+    {
+        tracing::debug!(dir = %dir.display(), error = %error, "a torrent's download folder stays");
     }
 }
 
