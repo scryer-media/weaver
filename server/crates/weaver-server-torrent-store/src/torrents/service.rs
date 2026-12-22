@@ -136,7 +136,7 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let planned: Vec<_> = rows
+    let mut planned: Vec<_> = rows
         .into_iter()
         .map(|row| {
             let deletion = retiring_deletion(&row, work);
@@ -153,20 +153,39 @@ pub fn finish_retiring<D: TorrentDatabase + 'static>(
     if let Err(error) = &held {
         tracing::warn!(error = %error, "could not read what live torrents hold; removed torrents whose files go stay retiring");
     }
+    let Ok(held) = held else {
+        planned.retain(|(row, _)| !row.delete_files);
+        return Ok(finish_planned(planned));
+    };
+    // What another torrent or history lists is asked for all of them
+    // before any file goes; one whose question failed stays retiring too.
+    let mut going: Vec<(JobId, &mut Deletion)> = planned
+        .iter_mut()
+        .filter(|(row, _)| row.delete_files)
+        .map(|(row, deletion)| (row.job_id, deletion))
+        .collect();
+    for (_, deletion) in &mut going {
+        spare_held(deletion, &held);
+    }
+    let mut read = super::shared::spare_shared_all(db, &mut going).into_iter();
+    planned.retain(|(row, _)| !row.delete_files || read.next().unwrap_or(false));
+    Ok(finish_planned(planned))
+}
+
+// Each of `planned` ended: its files deleted where its removal asked for
+// that, and what it leaves listed.
+fn finish_planned(
+    planned: Vec<(crate::torrents::history_persistence::RetiringRow, Deletion)>,
+) -> Vec<crate::torrents::history_persistence::RetiringHistory> {
     let mut finished = Vec::with_capacity(planned.len());
-    for (row, mut deletion) in planned {
+    for (row, deletion) in planned {
         if row.delete_files {
-            let Ok(held) = &held else {
-                continue;
-            };
-            spare_held(&mut deletion, held);
-            super::shared::spare_shared(db, row.job_id, &mut deletion);
             delete_written(&deletion);
         }
         deletion.finish_dirs();
         finished.push((row.job_id, row.history, row.status, listed_files(&deletion)));
     }
-    Ok(finished)
+    finished
 }
 
 // What a retiring torrent's removal takes, from its row (`written_paths`

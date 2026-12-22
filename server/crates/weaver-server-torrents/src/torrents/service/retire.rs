@@ -654,15 +654,16 @@ impl TorrentService {
         shown: Shown,
         made: Option<MadeRead>,
     ) -> Result<(), ActionError> {
-        let retired = self
+        let taken = self
             .take_out(job_id, delete_files, ending, shown, made)
             .await?;
-        self.to_history(vec![retired]).await;
+        let retired = self.delete_taken(vec![taken]).await;
+        self.to_history(retired).await;
         Ok(())
     }
 
-    // `remove_marked` up to its history row: out of the live torrents, its
-    // files gone when they go, and readied for history (`to_history`).
+    // The first part of `remove_marked`: out of the live torrents, with
+    // nothing of it running, its files still there (`delete_taken`).
     pub(super) async fn take_out(
         &self,
         job_id: JobId,
@@ -670,7 +671,7 @@ impl TorrentService {
         ending: Ending,
         shown: Shown,
         made: Option<MadeRead>,
-    ) -> Result<Retired, ActionError> {
+    ) -> Result<Taken, ActionError> {
         let (mut torrent, leaving) = self
             .unlive(&mut *self.inner.live.lock().await, job_id)
             .ok_or(ActionError::NotFound(job_id))?;
@@ -716,40 +717,74 @@ impl TorrentService {
         // Nothing of its unpacking writes, and nothing holds its files
         // open, as they go.
         self.leave_for_good(&mut torrent).await;
-        let written = if delete_files {
+        Ok(Taken {
+            torrent: Box::new(torrent),
+            leaving,
+            status,
+            written,
+            download_dir: download_dir.filter(|_| delete_files),
+            delete_files,
+            shown,
+            ended,
+        })
+    }
+
+    // The files of those of `taken` whose files go, deleted, then each
+    // readied for history (`to_history`). Who else lists the files is asked
+    // once for all of them, once nothing of them runs, so it is read as
+    // late as it can be.
+    pub(super) async fn delete_taken(&self, mut taken: Vec<Taken>) -> Vec<Retired> {
+        let mut going: Vec<(JobId, Wrote)> = taken
+            .iter_mut()
+            .filter(|one| one.delete_files)
+            .map(|one| {
+                let job_id = one.torrent.record.job_id;
+                (job_id, std::mem::take(&mut one.written))
+            })
+            .collect();
+        if !going.is_empty() {
             let db = self.inner.db.clone();
             let deleted = tokio::task::spawn_blocking(move || {
-                let mut written = written;
-                // Asked once nothing of the torrent runs, so what another
-                // lists is read as late as it can be.
-                spare_shared(&db, job_id, &mut written.deletion);
-                delete_written(&written.deletion);
-                written
+                let mut deletions: Vec<_> = going
+                    .iter_mut()
+                    .map(|(job_id, written)| (*job_id, &mut written.deletion))
+                    .collect();
+                spare_shared(&db, &mut deletions);
+                for (_, deletion) in &deletions {
+                    delete_written(deletion);
+                }
+                going
             });
-            let written = deleted.await.unwrap_or_else(|error| {
-                tracing::warn!(job_id = job_id.0, error = %error, "could not delete a torrent's files");
-                Wrote::default()
+            let deleted = deleted.await.unwrap_or_else(|error| {
+                tracing::warn!(error = %error, "could not delete the files of the torrents removed");
+                Vec::new()
             });
-            if let Some(dir) = download_dir {
-                super::drop_download_dir(dir, job_id).await;
+            let went = taken.iter_mut().filter(|one| one.delete_files);
+            for (one, (_, written)) in went.zip(deleted) {
+                one.written = written;
             }
-            written
-        } else {
-            written
-        };
-        self.inner.counters.event(TorrentEvent::Removed);
-        Ok(self
-            .ready_history(
-                torrent,
-                leaving,
-                status,
-                None,
-                written,
-                delete_files,
-                shown,
-                ended,
-            )
-            .await)
+        }
+        let mut retired = Vec::with_capacity(taken.len());
+        for one in taken {
+            if let Some(dir) = one.download_dir {
+                super::drop_download_dir(dir, one.torrent.record.job_id).await;
+            }
+            self.inner.counters.event(TorrentEvent::Removed);
+            retired.push(
+                self.ready_history(
+                    *one.torrent,
+                    one.leaving,
+                    one.status,
+                    None,
+                    one.written,
+                    one.delete_files,
+                    one.shown,
+                    one.ended,
+                )
+                .await,
+            );
+        }
+        retired
     }
 
     // A removal's mark on the torrent's row, written off the runtime.
@@ -856,6 +891,20 @@ impl TorrentService {
         .await
         .map_err(|error| StateError::Database(error.to_string()))?
     }
+}
+
+// A torrent removed that left the live ones, its files not yet deleted
+// (`TorrentService::take_out`, `TorrentService::delete_taken`).
+pub(super) struct Taken {
+    torrent: Box<Live>,
+    leaving: Leaving,
+    status: HistoryEnd,
+    written: Wrote,
+    // The folder it downloaded in before it moved, when it goes too.
+    download_dir: Option<String>,
+    delete_files: bool,
+    shown: Shown,
+    ended: Option<EventContext>,
 }
 
 // A torrent that left the live ones, its history row not yet written
