@@ -148,7 +148,7 @@ impl Path {
     }
 }
 
-// Queued or already retried chunks no longer count missing reports.
+// Suspected, queued or already retried chunks no longer count missing reports.
 // Use the TSN as a circular index so a cumulative ACK never shifts the
 // bitmap. At most MAX_PIECES consecutive TSNs are outstanding.
 struct Retries([u64; MAX_PIECES / 64]);
@@ -245,14 +245,16 @@ pub(super) struct Sender {
     cumulative: Tsn,
     gaps: Gaps,
     retries: Retries,
-    // One-based start of the sole live gap block if all earlier chunks
-    // are queued for retry or retransmitted. Zero disables prefix reuse.
+    // One-based start of the sole live gap block if all earlier chunks are
+    // suspected, queued for retry or retransmitted. Zero disables prefix reuse.
     settled_from: u16,
     #[cfg(test)]
     hole_visits: usize,
     #[cfg(test)]
     word_visits: usize,
     queued: VecDeque<Tsn>,
+    // How many at the end of `queued` have three misses but no decision yet.
+    suspects: usize,
     held: usize,
     acked_prefix: usize,
     flight: usize,
@@ -315,6 +317,7 @@ impl Sender {
             #[cfg(test)]
             word_visits: 0,
             queued: VecDeque::new(),
+            suspects: 0,
             held: 0,
             acked_prefix: 0,
             flight: 0,
@@ -428,6 +431,9 @@ impl Sender {
         limit: usize,
         queue: DatagramQueue,
     ) -> Option<usize> {
+        if self.suspects != 0 {
+            self.judge();
+        }
         while let Some(tsn) = self.queued.pop_front() {
             let index = tsn.offset(self.cumulative.next());
             let Some(piece) = self.pieces.get_mut(index) else {
@@ -608,7 +614,7 @@ impl Sender {
                 .pieces
                 .pop_front()
                 .expect("bounded by outstanding TSNs");
-            if piece.resend || piece.retries != 0 {
+            if piece.resend || piece.retries != 0 || piece.missing >= 3 {
                 self.retries.set(self.cumulative.plus(i + 1), false);
             }
             // Every fragment references the original message allocation.
@@ -753,11 +759,10 @@ impl Sender {
                 debug_assert!(!piece.resend && piece.retries == 0);
                 piece.missing = piece.missing.saturating_add(1);
                 if piece.missing >= 3 {
-                    piece.resend = true;
                     let tsn = self.cumulative.plus(i + 1);
                     self.retries.set(tsn, true);
                     self.queued.push_back(tsn);
-                    self.path.lost(self.last, false);
+                    self.suspects += 1;
                 } else {
                     settled = 0;
                 }
@@ -765,6 +770,39 @@ impl Sender {
         }
         self.settled_from = settled;
         acked
+    }
+
+    /// RFC 9260 section 7.2.4 counts miss indications per SACK and acts on the
+    /// third. It says "SHOULD wait for two further miss indications ... before
+    /// taking action", not at what moment to act. Here SACKs only count, and
+    /// this decides just before the next packet leaves, when every SACK taken
+    /// since the last one has been heard. Nothing is sent in between, so no
+    /// retransmission leaves later for it, and a gap that a later SACK of the
+    /// same batch fills costs neither a retransmission nor half the window.
+    ///
+    /// usrsctp and Pion decide inside each SACK. If a later one fills the gap,
+    /// both drop the retransmission but keep the reduced window: usrsctp
+    /// c8aebc9 sctp_indata.c:5120 (cut) and 3110-3130 (unmark), Pion sctp
+    /// 7f97184 association.go:3231-3236 (cut) and 1557 (skip).
+    fn judge(&mut self) {
+        let start = self.queued.len() - std::mem::take(&mut self.suspects);
+        let mut kept = start;
+        for at in start..self.queued.len() {
+            let tsn = self.queued[at];
+            let index = tsn.offset(self.cumulative.next());
+            let Some(piece) = self.pieces.get_mut(index) else {
+                continue;
+            };
+            if self.gaps.contains(index) {
+                self.retries.set(tsn, false);
+                continue;
+            }
+            piece.resend = true;
+            self.path.lost(self.last, false);
+            self.queued[kept] = tsn;
+            kept += 1;
+        }
+        self.queued.truncate(kept);
     }
 
     pub fn timeout(&mut self, now: Instant) -> Result<(), super::Reason> {
@@ -790,6 +828,7 @@ impl Sender {
         // T3 declares the outstanding flight lost. Rebuild in TSN order,
         // charging each retransmission only when it actually leaves.
         self.queued.clear();
+        self.suspects = 0;
         self.flight = 0;
         self.stopped(false);
         for (index, chunk) in self.pieces.iter_mut().enumerate() {
@@ -853,6 +892,7 @@ mod tests {
             assert!(tx.queued.is_empty());
         }
         report(&mut tx, 0, &[0, 2, 0, 4]);
+        tx.judge();
         assert_eq!(tx.flight, 1);
         assert_eq!(tx.queued, [tx.cumulative.next()]);
         assert_eq!(tx.retries.word(tx.cumulative.next()) & 1, 1);
@@ -1015,6 +1055,7 @@ mod tests {
             };
             for _ in 0..2 {
                 tx.sack(ack, now).unwrap();
+                tx.judge();
                 assert_eq!(tx.flight, present.iter().filter(|&&p| !p).count());
                 assert_eq!(tx.queued, queued);
                 for (i, piece) in tx.pieces.iter().enumerate() {

@@ -12,6 +12,7 @@
 //! | 9260 §7 | initial burst and reduction after loss | retransmit_and_backoff |
 //! | 9260 §7.2.1 | growth only while the window is full | slow_start_doubles_each_round_trip, an_unfilled_window_does_not_grow |
 //! | 9260 §7.2.2 | one packet per window | avoidance_adds_one_packet_each_round_trip |
+//! | 9260 §7.2.4 | a loss is decided once per send pass | a_gap_filled_later_in_the_same_batch_is_not_a_loss, a_gap_that_outlives_its_batch_is_one_loss |
 //! | 9260 §§3, 8 | heartbeat, unknown action bits, ABORT | controls_and_limits |
 //! | 9260 §9 | ordered shutdown, timer guard | reset_then_shutdown |
 //! | 8261 | one DTLS association, no address negotiation | pion_init_and_checksum |
@@ -1893,6 +1894,11 @@ struct Bulk {
     sacks: VecDeque<Vec<u8>>,
 }
 
+fn data_tsn(packet: &[u8]) -> Tsn {
+    assert_eq!(packet[12], DATA);
+    Tsn(u32_at(packet, 16))
+}
+
 impl Bulk {
     fn new() -> Self {
         let now = Instant::now();
@@ -2032,4 +2038,59 @@ fn an_unfilled_window_does_not_grow() {
     bulk.acknowledged(usize::MAX);
     let after = bulk.send(usize::MAX).len();
     assert!(after <= 3 * window, "{window} grew to {after}");
+}
+
+#[test]
+fn a_gap_filled_later_in_the_same_batch_is_not_a_loss() {
+    let mut bulk = Bulk::new();
+    for _ in 0..4 {
+        bulk.round();
+    }
+    bulk.acknowledged(usize::MAX);
+    let mut sent = bulk.send(usize::MAX);
+    let window = sent.len();
+    let last = data_tsn(sent.last().unwrap());
+    // Two packets arrive ten places late. Every packet is acknowledged, so
+    // each of the two is reported missing far more than three times.
+    let late: Vec<_> = sent.drain(..2).collect();
+    sent.splice(10..10, late);
+    bulk.deliver(sent, true);
+    assert_eq!(bulk.sacks.len(), window);
+    bulk.acknowledged(usize::MAX);
+    let next = bulk.send(usize::MAX);
+    assert!(
+        next.iter().all(|p| data_tsn(p).after(last)),
+        "retransmitted"
+    );
+    assert!(next.len() >= window, "{window} cut to {}", next.len());
+    assert_eq!(bulk.a.retransmissions(), 0);
+}
+
+#[test]
+fn a_gap_that_outlives_its_batch_is_one_loss() {
+    let mut bulk = Bulk::new();
+    for _ in 0..4 {
+        bulk.round();
+    }
+    bulk.acknowledged(usize::MAX);
+    let mut sent = bulk.send(usize::MAX);
+    let window = sent.len();
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    let next = bulk.send(usize::MAX);
+    assert_eq!(data_tsn(&next[0]), lost);
+    assert!(next[1..].iter().all(|p| data_tsn(p).after(lost)));
+    // One cut, to half of the window it was lost from.
+    let half = window / 2;
+    assert!(
+        (half - 2..=half + 2).contains(&next.len()),
+        "{window} to {}",
+        next.len()
+    );
+    bulk.deliver(next, true);
+    for _ in 0..3 {
+        bulk.round();
+    }
+    assert_eq!(bulk.a.retransmissions(), 1);
 }
