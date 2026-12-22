@@ -14,7 +14,8 @@ use weaver_torrent::TorrentFormat;
 use super::cross_seed::StoredTorrents;
 use super::file_index_tests::{add, execute, made};
 use super::persistence::{
-    TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
+    FilesMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
+    TorrentsPersistenceInsertTorrentQueries,
 };
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::snatches::{
@@ -141,8 +142,12 @@ fn a_move_that_copied_hard_links_says_so_on_the_row() {
             .unwrap()
     };
     let files = |job_id, carried| {
-        db.record_torrent_files_move(JobId(job_id), "/files", &[], None, &[], false, carried)
-            .unwrap()
+        let moved = FilesMove {
+            to: "/files",
+            carried,
+            ..FilesMove::default()
+        };
+        db.record_torrent_files_move(JobId(job_id), moved).unwrap()
     };
     assert!(dir(1, Carried::Renamed));
     files(2, Carried::Renamed);

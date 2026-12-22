@@ -2169,6 +2169,25 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     }
 }
 
+// A move of a torrent's placed files, as its rows take it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FilesMove<'a> {
+    // The folder its files are in from now on, and its save path.
+    pub to: &'a str,
+    // The files unpacking placed, under the names the move left them at.
+    pub outputs: &'a [String],
+    // What was there before the torrent, with the files the move found at
+    // `to` and kept; None when it is not known.
+    pub adopted: Option<&'a super::model::Adopted>,
+    // What the torrent holds from now on, in place of what it held.
+    pub held: &'a [String],
+    // The mark the saved pieces carry from then (`set_torrent_made`): set
+    // when the move kept a file at `to`, so a start that comes before those
+    // pieces are forgotten checks them all.
+    pub checking: bool,
+    pub carried: Carried,
+}
+
 pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
     fn insert_placed_torrent(
         &self,
@@ -2205,12 +2224,7 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
     fn record_torrent_files_move(
         &self,
         job_id: JobId,
-        to: &str,
-        outputs: &[String],
-        adopted: Option<&super::model::Adopted>,
-        held: &[String],
-        checking: bool,
-        carried: Carried,
+        moved: FilesMove<'_>,
     ) -> Result<(), StateError>;
     fn record_torrent_rename(
         &self,
@@ -2768,26 +2782,22 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         })
     }
 
-    // A move of a torrent's placed files, recorded whole: the folder its
-    // files are in and its save path are `to`; `outputs` are the files
-    // unpacking placed, under the names the move left them at; `adopted`
-    // is what was there before the torrent with the files the move found
-    // at `to` and kept, None when it is not known; and `held` is what the
-    // torrent holds from now on, in place of what it held. One transaction,
+    // A move of a torrent's placed files, recorded whole. One transaction,
     // so a restart never finds the new folder beside the names of the old
-    // one. `checking` is the mark the saved pieces carry from then
-    // (`set_torrent_made`): set when the move kept a file at `to`, so a
-    // start that comes before those pieces are forgotten checks them all.
+    // one.
     fn record_torrent_files_move(
         &self,
         job_id: JobId,
-        to: &str,
-        outputs: &[String],
-        adopted: Option<&super::model::Adopted>,
-        held: &[String],
-        checking: bool,
-        carried: Carried,
+        moved: FilesMove<'_>,
     ) -> Result<(), StateError> {
+        let FilesMove {
+            to,
+            outputs,
+            adopted,
+            held,
+            checking,
+            carried,
+        } = moved;
         let id = stored(job_id.0)?;
         let to = to.to_owned();
         let outputs = outputs.to_vec();

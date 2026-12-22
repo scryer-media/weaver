@@ -9,8 +9,10 @@ use crate::jobs::JobId;
 use crate::pipeline::claim_complete_destination_path;
 use crate::torrents::files;
 use crate::torrents::model::{Adopted, LinkKind, WritePolicy};
-use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
-use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
+use crate::torrents::persistence::{
+    FilesMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
+    TorrentsPersistenceInsertTorrentQueries,
+};
 use crate::torrents::relocate;
 use crate::torrents::relocate::{Carried, Existing, MoveError};
 use crate::torrents::storage::Pieces;
@@ -580,12 +582,14 @@ impl TorrentService {
                 });
                 let recorded = db.record_torrent_files_move(
                     job_id,
-                    &moved.to.to_string_lossy(),
-                    &moved.outputs,
-                    adopted.as_ref(),
-                    &moved.held,
-                    store.unvouched(),
-                    moved.carried,
+                    FilesMove {
+                        to: &moved.to.to_string_lossy(),
+                        outputs: &moved.outputs,
+                        adopted: adopted.as_ref(),
+                        held: &moved.held,
+                        checking: store.unvouched(),
+                        carried: moved.carried,
+                    },
                 );
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(meets) = super::locked(&seams.move_recorded_meets).take() {

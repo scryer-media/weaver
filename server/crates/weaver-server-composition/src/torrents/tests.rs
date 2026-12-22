@@ -7,11 +7,11 @@ use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::persistence::Database;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::{Leaf, SeedingAction, SeedingGoalMode, SeedingPolicy};
-use crate::torrents::persistence::TorrentSettingRows;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+use crate::torrents::persistence::{FilesMove, TorrentSettingRows};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
@@ -473,12 +473,11 @@ fn a_torrents_placed_files_are_added_dropped_replaced_and_paged() {
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["x", "y"]);
     db.record_torrent_files_move(
         JobId(1),
-        "/data/moved",
-        &names(&["z"]),
-        None,
-        &[],
-        false,
-        weaver_server_torrent_store::torrents::relocate::Carried::Renamed,
+        FilesMove {
+            to: "/data/moved",
+            outputs: &names(&["z"]),
+            ..FilesMove::default()
+        },
     )
     .unwrap();
     assert_eq!(db.torrent_outputs(JobId(1)).unwrap(), ["z"]);
