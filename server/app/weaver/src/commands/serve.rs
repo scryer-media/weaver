@@ -95,6 +95,11 @@ pub(crate) async fn run(
     );
     #[cfg(target_os = "android")]
     crate::android_host::open_device_session(&mut security);
+    security.apply_stored_other_devices(
+        db.get_setting(weaver_server_core::security::SETTING_OTHER_DEVICES)?
+            .as_deref(),
+    );
+    security.listen_for_other_devices();
     if let Some(reason) = security.bind_fallback.as_deref() {
         warn!(reason, "stored bind address could not be honored");
     }
@@ -513,10 +518,7 @@ pub(crate) async fn run(
         // `::ffff:127.0.0.1` that this host cannot bind should degrade to plain
         // loopback, which canonicalizing here would turn into a fatal start.
         Err(error) if !security.http_bind_address.is_loopback() => {
-            let fallback_addr = SocketAddr::new(
-                weaver_server_core::security::DEFAULT_HTTP_BIND_ADDRESS,
-                port,
-            );
+            let fallback_addr = SocketAddr::new(security.fallback_bind_address(), port);
             warn!(
                 %desired_addr,
                 %error,

@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   canSignOut,
   isDeviceSession,
+  isPairingOffered,
   noteAuthStatus,
   recheckLoginRequired,
   watchForSignOut,
@@ -96,4 +97,13 @@ test("browser refusals recheck sign-in without replaying the refused request", a
     if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument);
     else Reflect.deleteProperty(globalThis, "document");
   }
+});
+
+test("a browser is offered pairing only while it has no access", () => {
+  noteAuthStatus({ enabled: false, authenticated: false, pairing: false });
+  assert.equal(isPairingOffered(), false);
+  noteAuthStatus({ enabled: false, authenticated: true, pairing: true });
+  assert.equal(isPairingOffered(), false);
+  noteAuthStatus({ enabled: false, authenticated: false, pairing: true });
+  assert.equal(isPairingOffered(), true);
 });

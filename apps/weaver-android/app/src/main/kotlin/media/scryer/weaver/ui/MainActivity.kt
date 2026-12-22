@@ -43,6 +43,7 @@ import media.scryer.weaver.core.FilePickers
 import media.scryer.weaver.core.Palette
 import media.scryer.weaver.core.WebComponent
 import media.scryer.weaver.core.WebMessage
+import media.scryer.weaver.server.LanAddresses
 import media.scryer.weaver.server.Phase
 import media.scryer.weaver.server.ServerModel
 import media.scryer.weaver.server.ServerState
@@ -272,7 +273,13 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         val scroll = nativeHost.findViewWithTag<ScrollView>("scroll")?.scrollY ?: 0
         val kit = kit()
         val view = when (screen) {
-            Screen.FIRST_RUN -> FirstRunScreen.build(kit, storageLabel(), onStart = { start() }, onDevice = {
+            Screen.FIRST_RUN -> if (app.isTv) TvFirstRunScreen.build(
+                kit,
+                storage,
+                storage?.let { Storage.roomiest(it, app.settings.storageRoot) },
+                onPick = ::pickStorage,
+                onStart = ::startOnTv,
+            ) else FirstRunScreen.build(kit, storageLabel(), onStart = { start() }, onDevice = {
                 app.settings.firstRunDone = true
                 deviceRequested = true
                 render()
@@ -383,6 +390,25 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         render()
     }
 
+    /** Starts with the volume the TV's first screen shows as the one in use. */
+    private fun startOnTv() {
+        val known = storage
+        if (known != null) {
+            startWith(known)
+            return
+        }
+        // Pressed before the volumes were read.
+        background.execute {
+            val options = Storage.options(this)
+            main.post { if (!isDestroyed) startWith(options) }
+        }
+    }
+
+    private fun startWith(options: List<StorageOption>) {
+        Storage.roomiest(options, app.settings.storageRoot)?.let { app.settings.storageRoot = it.root.path }
+        start()
+    }
+
     override fun stop() {
         WeaverService.stop(this)
     }
@@ -487,6 +513,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             }
             is WebMessage.OpenFile -> openFromPage(message)
             is WebMessage.Save -> saveFromPage(message)
+            is WebMessage.LanAddress -> web.post(Bridge.lanAddressAnswer(message.id, LanAddresses.current(this)))
             WebMessage.Hello -> Unit
         }
     }

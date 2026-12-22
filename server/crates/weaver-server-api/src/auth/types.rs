@@ -467,4 +467,6 @@ pub enum CallerIdentity {
     OauthGrant(i64),
     // The Android app this server runs in, by the token drawn at this start.
     Device,
+    // A device paired with that app, named by its row.
+    PairedDevice(i64),
 }

@@ -231,6 +231,7 @@ async fn caller_sign_in(ctx: &Context<'_>) -> Result<Option<SignInMethod>> {
     let hash = match ctx.data_opt::<CallerIdentity>() {
         Some(CallerIdentity::Jwt(hash)) => hash,
         Some(CallerIdentity::Device) => return Ok(Some(SignInMethod::Device)),
+        Some(CallerIdentity::PairedDevice(_)) => return Ok(Some(SignInMethod::Paired)),
         Some(
             CallerIdentity::Local(_)
             | CallerIdentity::ApiKey(_)

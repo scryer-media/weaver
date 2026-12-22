@@ -19,8 +19,10 @@ import { applyAppearance, type Appearance } from "./lib/appearance";
 import { PwaProvider } from "@/lib/context/pwa-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import {
+  isPairingOffered,
   noteAuthStatus,
   useLoginRequired,
+  usePairingOffered,
   type AuthStatus,
 } from "@/lib/login-required";
 import { AppRoot } from "./next/AppRoot";
@@ -28,6 +30,7 @@ import { AppRoot } from "./next/AppRoot";
 /// The pages a browser sees before the app itself are loaded on their own, so
 /// a signed-out or not-yet-set-up browser downloads nothing it cannot use yet.
 const LoginPage = lazy(() => import("./next/pages/LoginPage"));
+const PairPage = lazy(() => import("./next/pages/PairPage"));
 const SetupPage = lazy(() => import("./next/pages/SetupPage"));
 const SecurityUpgradePage = lazy(
   () => import("./next/pages/SecurityUpgradePage"),
@@ -52,6 +55,8 @@ function AppProviders() {
     useLanguage();
   const client = useGraphqlClient();
   const loginRequired = useLoginRequired();
+  const pairingOffered = usePairingOffered();
+  const [signingIn, setSigningIn] = useState(false);
   const wasBackgroundedRef = useRef(false);
 
   useEffect(() => {
@@ -100,6 +105,20 @@ function AppProviders() {
 
   if (!isReady) {
     return <GatePlaceholder />;
+  }
+
+  // A browser on another device is let in with the app's code, or by signing
+  // in where there is a login.
+  if (pairingOffered && !signingIn) {
+    return (
+      <TranslateContext.Provider value={contextValue}>
+        <Suspense fallback={<GatePlaceholder />}>
+          <PairPage
+            onSignIn={loginRequired ? () => setSigningIn(true) : undefined}
+          />
+        </Suspense>
+      </TranslateContext.Provider>
+    );
   }
 
   // Nothing below can load for a browser that has to sign in first, so the
@@ -246,7 +265,9 @@ function SetupGate({ children }: { children: React.ReactNode }) {
               });
             noteAuthStatus(payload);
             setSetupRequired(
-              Boolean(payload.setupRequired) && !payload.deviceSession,
+              Boolean(payload.setupRequired) &&
+                !payload.deviceSession &&
+                !isPairingOffered(),
             );
             setSetupEnvironment(
               payload.setup

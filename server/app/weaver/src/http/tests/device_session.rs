@@ -38,6 +38,7 @@ fn server(device_session: DeviceSession, bind: &str, peer: &str, login: bool) ->
         security: security(device_session, bind),
         login,
         random: Box::new(OsRandom),
+        pairing_random: Box::new(OsRandom),
         peer: peer.parse().unwrap(),
         host: HOST,
     })
@@ -130,6 +131,12 @@ async fn the_cookie_counts_only_over_a_loopback_socket_with_the_whole_token() {
     assert!(is_device(&app(false), TOKEN, &[]).await);
     let same = server(open(), "127.87.86.1", "127.87.86.1:49152", false);
     assert!(is_device(&same, TOKEN, &[]).await);
+    // What the server listens on is no part of it: the app's own connection
+    // still comes from this device.
+    for bind in ["0.0.0.0", "192.0.2.1"] {
+        let wide = server(open(), bind, "127.0.0.1:49152", false);
+        assert!(is_device(&wide, TOKEN, &[]).await, "{bind}");
+    }
 
     let other = format!("{}8", &TOKEN[..63]);
     for wrong in ["", &TOKEN[..63], other.as_str()] {
@@ -141,10 +148,20 @@ async fn the_cookie_counts_only_over_a_loopback_socket_with_the_whole_token() {
     for (bind, peer) in [
         ("127.87.86.1", "192.0.2.7:49152"),
         ("127.87.86.1", "[2001:db8::7]:49152"),
-        ("0.0.0.0", "127.0.0.1:49152"),
-        ("192.0.2.1", "127.0.0.1:49152"),
+        ("0.0.0.0", "192.0.2.7:49152"),
+        ("0.0.0.0", "[2001:db8::7]:49152"),
+        ("192.0.2.1", "192.0.2.1:49152"),
     ] {
-        let server = server(open(), bind, peer, false);
+        let security = security(open(), bind);
+        security.apply_stored_other_devices(Some("true"));
+        let server = Server::with(Setting {
+            security,
+            login: false,
+            random: Box::new(OsRandom),
+            pairing_random: Box::new(OsRandom),
+            peer: peer.parse().unwrap(),
+            host: HOST,
+        });
         assert!(!is_device(&server, TOKEN, &[]).await, "{bind} {peer}");
     }
     for state in [DeviceSession::Off, DeviceSession::Unavailable] {
@@ -274,8 +291,8 @@ fn only_an_open_device_session_leaves_nothing_to_set_up() {
         FirstSetup::Code
     );
     assert_eq!(
-        first_setup(&security(open(), "192.0.2.1")),
-        FirstSetup::Code
+        first_setup(&security(open(), "0.0.0.0")),
+        FirstSetup::NotOffered
     );
     assert_eq!(
         first_setup(&security(DeviceSession::Off, "127.0.0.1")),

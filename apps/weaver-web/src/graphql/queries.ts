@@ -2754,6 +2754,49 @@ export const REVOKE_OAUTH_APP_MUTATION = gql`
   }
 `;
 
+export const OTHER_DEVICES_QUERY = gql`
+  query OtherDevices {
+    otherDevices {
+      enabled
+      devices {
+        id
+        platform
+        lastSeenAt
+      }
+    }
+  }
+`;
+
+export const SET_OTHER_DEVICES_MUTATION = gql`
+  mutation SetOtherDevices($enabled: Boolean!) {
+    setOtherDevices(enabled: $enabled) {
+      enabled
+    }
+  }
+`;
+
+export const REMOVE_PAIRED_DEVICE_MUTATION = gql`
+  mutation RemovePairedDevice($id: Int!) {
+    removePairedDevice(id: $id)
+  }
+`;
+
+export const OPEN_PAIRING_MUTATION = gql`
+  mutation OpenPairing {
+    openPairing {
+      code
+      expiresAt
+      pausedUntil
+    }
+  }
+`;
+
+export const CLOSE_PAIRING_MUTATION = gql`
+  mutation ClosePairing {
+    closePairing
+  }
+`;
+
 export const OAUTH_CLIENT_QUERY = gql`
   query OauthClient($clientId: String!, $redirectUri: String!) {
     oauthClient(clientId: $clientId, redirectUri: $redirectUri) {

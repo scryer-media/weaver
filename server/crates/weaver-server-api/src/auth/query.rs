@@ -45,6 +45,15 @@ impl AuthQuery {
         crate::auth::oauth::connected_apps(ctx, limit, offset).await
     }
 
+    /// Whether other devices may use this server, and the ones paired with it.
+    #[graphql(guard = "AdminGuard")]
+    async fn other_devices(
+        &self,
+        ctx: &Context<'_>,
+    ) -> Result<crate::auth::other_devices::OtherDevices> {
+        crate::auth::other_devices::list(ctx).await
+    }
+
     /// The registered app that asks to be linked. Refused unless
     /// `redirectUri` is one the app registered.
     #[graphql(guard = "AdminGuard")]

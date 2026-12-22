@@ -14,9 +14,11 @@ use weaver_server_core::auth::oauth_server::{
     REFRESH_TOKEN_TTL_SECS, TokenRequest,
 };
 use weaver_server_core::auth::oidc_sign_in::Clock;
+use weaver_server_core::auth::pairing::PairingService;
 use weaver_server_core::auth::{
     MAX_UNLINKED_CLIENTS, OauthQueries, OauthScope, UNLINKED_CLIENT_TTL_SECS,
 };
+use weaver_server_core::runtime::restart::{RestartCapability, RestartController};
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_oidc::{OsRandom, RandomSource, RandomUnavailable};
 
@@ -41,7 +43,7 @@ impl Clock for SetClock {
     }
 }
 
-struct NoRandom;
+pub(super) struct NoRandom;
 
 impl RandomSource for NoRandom {
     fn fill(&self, _: &mut [u8]) -> Result<(), RandomUnavailable> {
@@ -54,6 +56,7 @@ pub(super) struct Server {
     now: Arc<AtomicI64>,
     app: Router,
     host: &'static str,
+    peer: SocketAddr,
 }
 
 // What a test chooses about the server it runs.
@@ -61,13 +64,14 @@ pub(super) struct Setting {
     pub(super) security: RuntimeSecurityConfig,
     pub(super) login: bool,
     pub(super) random: Box<dyn RandomSource>,
+    pub(super) pairing_random: Box<dyn RandomSource>,
     pub(super) peer: SocketAddr,
     pub(super) host: &'static str,
 }
 
 pub(super) struct Answer {
     pub(super) status: StatusCode,
-    headers: HeaderMap,
+    pub(super) headers: HeaderMap,
     pub(super) body: Value,
 }
 
@@ -109,6 +113,7 @@ impl Server {
             security,
             login,
             random,
+            pairing_random: Box::new(OsRandom),
             peer: "127.0.0.1:49152".parse().unwrap(),
             host: HOST,
         })
@@ -119,6 +124,7 @@ impl Server {
             security,
             login,
             random,
+            pairing_random,
             peer,
             host,
         } = setting;
@@ -132,6 +138,8 @@ impl Server {
                 &jwt::SigningKeys::for_database(&db).unwrap(),
             )));
         }
+        let pairing =
+            PairingService::with_parts(Box::new(SetClock(Arc::clone(&now))), pairing_random);
         let schema: weaver_server_api::WeaverSchema = async_graphql::Schema::build(
             weaver_server_api::QueryRoot::default(),
             weaver_server_api::MutationRoot::default(),
@@ -141,42 +149,65 @@ impl Server {
         .data(security.clone())
         .data(auth_cache.clone())
         .data(ApiKeyCache::default())
+        .data(pairing.clone())
         .finish();
         let session_token = SessionToken(Arc::new(PROCESS_SESSION.to_owned()));
+        let request_auth = RequestAuthContext {
+            db: db.clone(),
+            auth_cache: auth_cache.clone(),
+            api_key_cache: ApiKeyCache::default(),
+            session_token: session_token.clone(),
+            security: Arc::new(security.clone()),
+            oauth: OauthServer::with_parts(Box::new(SetClock(Arc::clone(&now))), random),
+        };
+        let gate_auth = Arc::new(request_auth.clone());
+        let base_url = assets::BaseUrl(Arc::new(BASE.to_owned()));
+        let gate_base_url = base_url.clone();
         let inner = Router::new()
             .merge(oauth::routes())
             .route("/graphql", post(super::super::graphql::graphql_handler))
             .route("/api/login", post(auth::login_handler))
+            .route("/api/logout", post(auth::logout_handler))
+            .route("/api/pair", super::super::pairing::pair_route())
+            .route(
+                "/api/system/restart",
+                post(super::super::system::restart_handler),
+            )
+            .fallback(|| async { "a page" })
             .route("/api/auth/csrf", get(auth::csrf_handler))
             .route("/api/auth/status", get(auth::auth_status_handler))
             .layer(axum::middleware::from_fn(auth::enforce_browser_csrf))
-            .layer(Extension(schema))
-            .layer(Extension(RequestAuthContext {
-                db: db.clone(),
-                auth_cache: auth_cache.clone(),
-                api_key_cache: ApiKeyCache::default(),
-                session_token: session_token.clone(),
-                security: Arc::new(security.clone()),
-                oauth: OauthServer::with_parts(Box::new(SetClock(Arc::clone(&now))), random),
+            .layer(axum::middleware::from_fn(move |request, next| {
+                super::super::pairing::refuse_other_devices(
+                    Arc::clone(&gate_auth),
+                    gate_base_url.clone(),
+                    request,
+                    next,
+                )
             }))
+            .layer(Extension(RestartController::with_capability_source(
+                RestartCapability::supported,
+            )))
+            .layer(Extension(Some(pairing)))
+            .layer(Extension(schema))
+            .layer(Extension(request_auth))
             .layer(Extension(db.clone()))
             .layer(Extension(security))
             .layer(Extension(auth::LoginRateLimiter::default()))
             .layer(Extension(ApiKeyCache::default()))
-            .layer(Extension(assets::BaseUrl(Arc::new(BASE.to_owned()))))
+            .layer(Extension(base_url))
             .layer(Extension(session_token))
             .layer(Extension(auth_cache));
         Self {
             db,
             now,
             host,
-            app: Router::new()
-                .nest(BASE, inner)
-                .layer(Extension(axum::extract::ConnectInfo(peer))),
+            peer,
+            app: Router::new().nest(BASE, inner),
         }
     }
 
-    fn pass(&self, seconds: i64) {
+    pub(super) fn pass(&self, seconds: i64) {
         self.now.fetch_add(seconds, Ordering::SeqCst);
     }
 
@@ -187,9 +218,21 @@ impl Server {
         headers: &[(&str, &str)],
         body: String,
     ) -> Answer {
+        self.send_from(self.peer, method, path, headers, body).await
+    }
+
+    pub(super) async fn send_from(
+        &self,
+        peer: SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> Answer {
         let mut request = Request::builder()
             .method(method)
             .uri(format!("{BASE}{path}"))
+            .extension(axum::extract::ConnectInfo(peer))
             .header(header::HOST, self.host);
         for (name, value) in headers {
             request = request.header(*name, *value);

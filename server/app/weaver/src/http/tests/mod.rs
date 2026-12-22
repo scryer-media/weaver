@@ -2250,6 +2250,7 @@ mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;
 pub(in crate::http) mod oauth_linking;
 mod oidc_sign_in;
+mod other_devices;
 mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;

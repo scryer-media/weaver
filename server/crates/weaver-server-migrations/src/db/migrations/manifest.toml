@@ -2683,3 +2683,20 @@ kind = "sql"
 file = "migrations/0172_oauth_server/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 173
+description = "Devices paired with the Android app"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_paired_devices/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_paired_devices/postgres.sql"
+engine = "postgres"
+scope = "all"

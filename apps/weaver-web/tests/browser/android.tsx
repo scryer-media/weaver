@@ -18,6 +18,8 @@ import {
 import { applyAppearance, readEntryAppearance } from "@/lib/appearance";
 import { TranslateContext } from "@/lib/context/translate-context";
 import { translateDictionary } from "@/lib/i18n";
+import { noteAuthStatus } from "@/lib/login-required";
+import type { PairedDevicePlatform, PairingAnswer } from "@/lib/pairing";
 import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
@@ -29,6 +31,7 @@ import { HistoryPage } from "@/next/pages/HistoryPage";
 import { JobDetailPage } from "@/next/pages/JobDetailPage";
 import { LogsPage } from "@/next/pages/LogsPage";
 import { MorePage } from "@/next/pages/MorePage";
+import PairPage from "@/next/pages/PairPage";
 import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import { SettingsPage } from "@/next/pages/settings/SettingsPage";
 import SetupPage from "@/next/pages/SetupPage";
@@ -70,6 +73,59 @@ if (androidApp() === "tv") {
   holdKeyboardUntilEnter();
 }
 fixture.form = androidApp();
+
+// The app's own window, as the daemon tells it, with `device` set.
+if (query.has("device"))
+  noteAuthStatus({ enabled: false, authenticated: true, deviceSession: true });
+
+// Pairing as the daemon holds it, for the test to change.
+const devices = {
+  enabled: query.has("allowed"),
+  paired: [
+    {
+      id: 7,
+      platform: "ANDROID_PHONE" as PairedDevicePlatform,
+      lastSeenAt: Date.now(),
+    },
+    {
+      id: 8,
+      platform: "MAC" as PairedDevicePlatform,
+      lastSeenAt: Date.now() - 86_400_000,
+    },
+  ],
+  apps: [
+    {
+      grantId: 3,
+      clientName: "Scryer",
+      redirectHost: "scryer.lan",
+      scope: "control",
+      linkedAt: 0,
+      lastUsedAt: 0,
+    },
+  ],
+  pairing: {
+    code: "K7P2XQ",
+    expiresAt: Date.now() + 232_000,
+    pausedUntil: null,
+  } as PairingAnswer,
+};
+Object.assign(fixture, { devices });
+const deviceMutations: Record<string, (variables: never) => unknown> = {
+  SetOtherDevices: ({ enabled }: { enabled: boolean }) => {
+    devices.enabled = enabled;
+    return { setOtherDevices: { enabled } };
+  },
+  RemovePairedDevice: ({ id }: { id: number }) => {
+    devices.paired = devices.paired.filter((device) => device.id !== id);
+    return { removePairedDevice: true };
+  },
+  RevokeOauthApp: ({ grantId }: { grantId: number }) => {
+    devices.apps = devices.apps.filter((app) => app.grantId !== grantId);
+    return { revokeOauthApp: true };
+  },
+  OpenPairing: () => ({ openPairing: { ...devices.pairing } }),
+  ClosePairing: () => ({ closePairing: true }),
+};
 
 const JOB_COUNT = Number(query.get("jobs") ?? "6");
 const jobs: GraphqlJobData[] = Array.from(
@@ -224,6 +280,14 @@ const answers: Record<string, unknown> = {
     },
   },
   FirstRunSetup: { firstRunSetup: { pending: true } },
+  get OtherDevices() {
+    return {
+      otherDevices: { enabled: devices.enabled, devices: devices.paired },
+    };
+  },
+  get OauthConnectedApps() {
+    return { oauthConnectedApps: devices.apps };
+  },
   Servers: { servers: [] },
   UnacceptableExtensions: {
     postProcessingSettings: {
@@ -267,7 +331,9 @@ const client = new Client({
             fixture.sent.push({ name, variables: operation.variables });
           return fromValue({
             operation,
-            data: answers[name],
+            data:
+              deviceMutations[name]?.(operation.variables as never) ??
+              answers[name],
             stale: false,
             hasNext: false,
           } as OperationResult);
@@ -394,8 +460,18 @@ function Root() {
   if (query.get("screen") === "first-run")
     return (
       <FirstRunGate>
-        <span />
+        <span data-testid="fixture-app" />
       </FirstRunGate>
+    );
+  if (query.get("screen") === "pair")
+    return (
+      <PairPage
+        onSignIn={
+          query.has("login")
+            ? () => Object.assign(fixture, { signingIn: true })
+            : undefined
+        }
+      />
     );
   return (
     <NextDataContext.Provider

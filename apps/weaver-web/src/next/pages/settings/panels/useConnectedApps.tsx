@@ -2,11 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useState, type ReactNode } from "react";
-import { useClient, useMutation, useQuery } from "urql";
-import {
-  OAUTH_CONNECTED_APPS_QUERY,
-  REVOKE_OAUTH_APP_MUTATION,
-} from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { accessLabel } from "@/lib/oauth";
 import { TouchFact } from "../../../components/cards";
@@ -20,68 +15,29 @@ import {
 } from "../../../features/PasswordCheckDialog";
 import { settingsIds, testIds } from "../../../testids";
 import type { SettingsBlock } from "../framework";
+import { useOauthApps, type ConnectedApp } from "./oauth-apps";
 
 /** The apps linked with OAuth, in the security settings, each with its Revoke. */
-
-interface ConnectedApp {
-  grantId: number;
-  clientName: string;
-  redirectHost: string;
-  scope: string;
-  linkedAt: number;
-  lastUsedAt: number;
-}
-
-type Apps = { oauthConnectedApps: ConnectedApp[] };
-
-const PAGE = 50;
 
 export function useConnectedApps(
   runChecked: (attempt: () => Promise<CheckedOutcome>) => Promise<void>,
 ): { block: SettingsBlock; problem: string | null; dialogs: ReactNode } {
   const t = useTranslate();
-  const client = useClient();
-  const [{ data, error }, refetch] = useQuery<Apps>({
-    query: OAUTH_CONNECTED_APPS_QUERY,
-    variables: { limit: PAGE, offset: 0 },
-    requestPolicy: "network-only",
-  });
-  const [, revokeApp] = useMutation(REVOKE_OAUTH_APP_MUTATION);
-  // The pages after the first, as they were asked for.
-  const [later, setLater] = useState<ConnectedApp[][]>([]);
+  const { apps, more, error, busy, ...list } = useOauthApps();
   const [revoking, setRevoking] = useState<ConnectedApp | null>(null);
-  const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-
-  const pages = [data?.oauthConnectedApps ?? [], ...later];
-  const apps = pages.flat();
-  const more = pages.at(-1)?.length === PAGE;
 
   const showMore = async () => {
     if (busy) return;
-    setBusy(true);
-    const result = await client
-      .query<Apps>(
-        OAUTH_CONNECTED_APPS_QUERY,
-        { limit: PAGE, offset: apps.length },
-        { requestPolicy: "network-only" },
-      )
-      .toPromise();
-    setBusy(false);
-    setProblem(result.error?.message ?? null);
-    const page = result.data?.oauthConnectedApps;
-    if (page) setLater((current) => [...current, page]);
+    setProblem((await list.showMore())?.message ?? null);
   };
 
   const revoke = async (app: ConnectedApp): Promise<CheckedOutcome> => {
-    setBusy(true);
-    const result = await revokeApp({ grantId: app.grantId });
-    setBusy(false);
-    if (needsPasswordCheck(result.error)) return "password";
+    const refused = await list.revoke(app);
+    if (needsPasswordCheck(refused)) return "password";
     setRevoking(null);
-    setProblem(result.error?.message ?? null);
-    setLater([]);
-    refetch({ requestPolicy: "network-only" });
+    setProblem(refused?.message ?? null);
+    list.restart();
     return "done";
   };
 
@@ -116,7 +72,7 @@ export function useConnectedApps(
           message: error.message,
           retry: {
             label: t("next.errorPage.retry"),
-            onClick: () => refetch({ requestPolicy: "network-only" }),
+            onClick: list.reload,
           },
         }
       : undefined,

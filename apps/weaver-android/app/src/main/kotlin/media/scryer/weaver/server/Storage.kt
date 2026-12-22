@@ -57,6 +57,10 @@ object Storage {
             ?: appMedia(context)
     }
 
+    /** The picked volume, else the one with the most room: what a TV's first screen starts with. */
+    fun roomiest(options: List<StorageOption>, picked: String?): StorageOption? =
+        options.firstOrNull { it.root.path == picked } ?: options.maxByOrNull { it.freeBytes }
+
     /** Where downloads go when no volume is mounted. */
     fun appMedia(context: Context) = File(context.filesDir, "media")
 }

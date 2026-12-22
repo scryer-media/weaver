@@ -23,6 +23,8 @@ export interface AuthStatus {
   /** This is the Android app's own window, which has nothing to sign in to. */
   deviceSession?: boolean;
   setupRequired?: boolean;
+  /** This browser can be let in with the code the Android app shows. */
+  pairing?: boolean;
   oidc?: { displayName: string } | null;
   passwordLogin?: boolean;
 }
@@ -52,6 +54,10 @@ function loginUrl(): string {
   return new URL("api/login", document.baseURI).href;
 }
 
+function pairUrl(): string {
+  return new URL("api/pair", document.baseURI).href;
+}
+
 function noteSignInWays(next: SignInWays) {
   if (next.provider === ways.provider && next.password === ways.password) {
     return;
@@ -62,8 +68,33 @@ function noteSignInWays(next: SignInWays) {
   }
 }
 
-/** Record a status answer; only a login this browser lacks changes anything. */
+/**
+ * Whether this browser is one to pair with the Android app rather than to sign
+ * in or set up. Nothing clears it: pairing reloads the page.
+ */
+let pairingOffered = false;
+
+export function isPairingOffered(): boolean {
+  return pairingOffered;
+}
+
+export function usePairingOffered(): boolean {
+  return useSyncExternalStore(subscribe, isPairingOffered, isPairingOffered);
+}
+
+function notePairing(status: AuthStatus) {
+  if (pairingOffered || !status.pairing || status.authenticated) {
+    return;
+  }
+  pairingOffered = true;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+/** Record a status answer; only access this browser lacks changes anything. */
 export function noteAuthStatus(status: AuthStatus) {
+  notePairing(status);
   if (typeof status.deviceSession === "boolean") {
     noteDeviceSession(status.deviceSession);
   }
@@ -109,7 +140,7 @@ export function recheckLoginRequired(): Promise<void> {
  */
 export function watchForSignOut() {
   const origin = new URL(document.baseURI).origin;
-  const ownEndpoints = new Set([authStatusUrl(), loginUrl()]);
+  const ownEndpoints = new Set([authStatusUrl(), loginUrl(), pairUrl()]);
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const response = await nativeFetch(input, init);

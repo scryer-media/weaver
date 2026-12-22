@@ -96,6 +96,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("oauth_grants", ResetOnRestore, Replace),
     table!("oauth_codes", ResetOnRestore, Replace),
     table!("oauth_tokens", ResetOnRestore, Replace),
+    // Nor a paired device's, which would bring back a removed one.
+    table!("paired_devices", ResetOnRestore, Replace),
     table!("bandwidth_usage_minute_buckets", Export, RequireEmpty),
     table!("rss_feeds", Export, RequireEmpty),
     table!("rss_rules", Export, RequireEmpty),

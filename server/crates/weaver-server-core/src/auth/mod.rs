@@ -6,6 +6,7 @@ pub mod api_keys;
 pub mod oauth_server;
 pub mod oidc_reason;
 pub mod oidc_sign_in;
+pub mod pairing;
 pub mod repository;
 
 pub use weaver_server_oidc::{OsRandom, RandomSource, RandomUnavailable, Secret};

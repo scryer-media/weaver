@@ -39,6 +39,8 @@ export interface PanelEntry {
   icon: IconName;
   /** A torrents' panel: there only while the server has torrents. */
   torrentOnly?: true;
+  /** A screen of the TV app, which no other browser has. */
+  tvOnly?: true;
 }
 
 export const PANEL_ENTRIES = [
@@ -58,6 +60,12 @@ export const PANEL_ENTRIES = [
     slug: "security",
     label: "next.settings.panel.security",
     icon: "security",
+  },
+  {
+    slug: "devices",
+    label: "next.settings.panel.devices",
+    icon: "devices",
+    tvOnly: true,
   },
   {
     slug: "rss",
@@ -187,14 +195,16 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
  * The panels there are: every one while the server has torrents, and all
  * but the torrents' own while it lacks them or has not said. The rail, the
  * search and a direct visit all go by this list, so a panel left out of it
- * is, to each of them, a panel that does not exist.
+ * is, to each of them, a panel that does not exist. The TV app's own are
+ * there only in it (`tv`).
  */
 export function availablePanels<T extends PanelEntry>(
   panels: readonly T[],
   torrentsAvailable: boolean,
+  tv = false,
 ): T[] {
   return withoutTorrentOnly(
-    panels,
+    tv ? panels : panels.filter((panel) => panel.tvOnly !== true),
     torrentsAvailable,
     (panel) => panel.torrentOnly === true,
   );

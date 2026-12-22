@@ -18,7 +18,9 @@ use tower::ServiceExt;
 use weaver_server_core::Database;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
-use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache, hash_api_key};
+use weaver_server_core::auth::{
+    ApiKeyCache, DevicePlatform, LoginAuthCache, PairedDeviceQueries, hash_api_key,
+};
 use weaver_server_core::runtime::log_buffer::LogRingBuffer;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
@@ -526,6 +528,35 @@ async fn mcp_refuses_the_android_apps_own_window() {
             "127.0.0.1:49152".parse().unwrap(),
         ));
     let (status, headers, body) = send(&router_with(db_with_keys(), security), request).await;
+    assert_refused(
+        status,
+        &headers,
+        &body,
+        StatusCode::UNAUTHORIZED,
+        refusal::MCP_API_KEY_REQUIRED,
+    );
+}
+
+#[tokio::test]
+async fn mcp_refuses_a_paired_device() {
+    let (_, security) = device_security();
+    security.apply_stored_other_devices(Some("true"));
+    let db = db_with_keys();
+    let token = "a-paired-devices-token";
+    db.insert_paired_device(&hash_api_key(token), DevicePlatform::Mac, 1)
+        .unwrap()
+        .unwrap();
+    let mut request = rpc_request(None, Some(&format!("http://{HOST}")), initialize());
+    request.headers_mut().insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("weaver_paired={token}")).unwrap(),
+    );
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+            "192.0.2.7:49152".parse().unwrap(),
+        ));
+    let (status, headers, body) = send(&router_with(db, security), request).await;
     assert_refused(
         status,
         &headers,

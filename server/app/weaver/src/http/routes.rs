@@ -230,17 +230,23 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         },
     );
 
+    let gate_auth = Arc::new(request_auth.clone());
+    let gate_base_url = base_url_ext.clone();
+    let other_devices_gate = middleware::from_fn(move |req: Request, next: Next| {
+        super::pairing::refuse_other_devices(
+            Arc::clone(&gate_auth),
+            gate_base_url.clone(),
+            req,
+            next,
+        )
+    });
+
     let inner = Router::new()
         .route("/metrics", get(super::metrics::metrics_handler))
         // Probes live on the same router as everything else, so they inherit
         // the Host allowlist rather than opening an unguarded side door.
         .route("/healthz", get(super::health::healthz_handler))
         .route("/readyz", get(super::health::readyz_handler))
-        .merge(nzbget_rpc_routes)
-        .merge(super::torrent_facade::build_torrent_facade_routes(
-            torrent_availability,
-            torrent_facade,
-        ))
         .route("/graphql", post(super::graphql::graphql_handler))
         .route("/mcp", post(super::mcp::mcp_handler))
         .route(
@@ -272,6 +278,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         )
         .route("/api/auth/setup", post(super::auth::setup_handler))
         .route("/api/login", post(super::auth::login_handler))
+        .route("/api/pair", super::pairing::pair_route())
         .route(
             "/api/auth/verify",
             post(super::auth::verify_password_handler),
@@ -288,6 +295,17 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/", get(super::assets::static_handler))
         .fallback(get(super::assets::static_handler))
         .layer(middleware::from_fn(super::auth::enforce_browser_csrf))
+        .layer(other_devices_gate.clone())
+        // The download-client APIs take an API key and nothing else, whoever
+        // is asking.
+        .merge(
+            nzbget_rpc_routes
+                .merge(super::torrent_facade::build_torrent_facade_routes(
+                    torrent_availability,
+                    torrent_facade,
+                ))
+                .layer(middleware::from_fn(super::auth::enforce_browser_csrf)),
+        )
         .layer(Extension(handle))
         .layer(Extension(pipeline_state))
         .layer(Extension(mcp_state))
@@ -300,6 +318,11 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .layer(Extension(
             schema
                 .data::<weaver_server_core::auth::oidc_sign_in::OidcSignIn>()
+                .cloned(),
+        ))
+        .layer(Extension(
+            schema
+                .data::<weaver_server_core::auth::pairing::PairingService>()
                 .cloned(),
         ))
         .layer(Extension(schema))
@@ -345,7 +368,8 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         Router::new()
             .route(
                 &format!("{base_url}/"),
-                get(move || async move { axum::response::Redirect::permanent(&bare) }),
+                get(move || async move { axum::response::Redirect::permanent(&bare) })
+                    .layer(other_devices_gate),
             )
             .nest(&base_url, inner)
             .merge(script_callbacks.expect("nonempty base URL has script callback routes"))

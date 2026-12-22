@@ -5,6 +5,7 @@ pub mod api_keys;
 pub mod model;
 pub mod oauth;
 pub mod oidc;
+pub mod paired_devices;
 pub mod password;
 pub mod repository;
 pub mod service;
@@ -19,6 +20,9 @@ pub use oauth::{
 };
 pub use oidc::{
     MAX_CA_PEM_BYTES, OidcProviderNames, OidcProviderQueries, OidcSignInPage, StoredOidcProvider,
+};
+pub use paired_devices::{
+    DevicePlatform, LAST_SEEN_INTERVAL_SECS, MAX_PAIRED_DEVICES, PairedDevice, PairedDeviceQueries,
 };
 pub use password::{MIN_PASSWORD_CHARS, check_password_length, hash_password, verify_password};
 pub use repository::{AuthCredentials, BrowserSession, SignInMethod};

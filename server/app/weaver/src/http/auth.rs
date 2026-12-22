@@ -19,9 +19,10 @@ use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::Database;
 use weaver_server_core::auth::{self as jwt, JWT_TTL_SECS};
 use weaver_server_core::auth::{
-    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, LoginAuthCache, OidcProviderQueries,
-    OidcSignInPage, SignInMethod, derive_browser_csrf_token, generate_browser_session_secret,
-    hash_api_key, verify_password,
+    ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, LAST_SEEN_INTERVAL_SECS,
+    LoginAuthCache, OidcProviderQueries, OidcSignInPage, PairedDevice, PairedDeviceQueries,
+    SignInMethod, derive_browser_csrf_token, generate_browser_session_secret, hash_api_key,
+    verify_password,
 };
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
@@ -29,6 +30,8 @@ pub(super) const JWT_COOKIE_NAME: &str = "weaver_jwt";
 pub(super) const SESSION_COOKIE_NAME: &str = "weaver_session";
 // Set by the Android app on its own web view, never by the server.
 pub(super) const DEVICE_COOKIE_NAME: &str = "weaver_device";
+// Handed to a device when it is paired, and good until it is removed.
+pub(super) const PAIRED_COOKIE_NAME: &str = "weaver_paired";
 pub(super) const LOGIN_MAX_FAILURES: usize = 5;
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_LIMITER_MAX_KEYS: usize = 1024;
@@ -303,9 +306,44 @@ fn is_device_request(
     security.admits_device_from(peer, headers) && device_token(security, headers).is_some()
 }
 
-// Whether a request with the device cookie comes from a page of this
-// listener. There is no stored session to name an origin, so an Origin is
-// held to the host the request was sent to.
+// The paired device a request's cookie names, and that cookie, while other
+// devices are allowed.
+async fn paired_device(
+    db: &Database,
+    security: &RuntimeSecurityConfig,
+    headers: &HeaderMap,
+) -> Option<(String, PairedDevice)> {
+    if !security.other_devices_allowed() {
+        return None;
+    }
+    let token = extract_cookie(headers, PAIRED_COOKIE_NAME)?;
+    let token_hash = hash_api_key(&token);
+    let db = db.clone();
+    let device = tokio::task::spawn_blocking(move || db.paired_device(&token_hash))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()?;
+    Some((token, device))
+}
+
+// Records that a paired device is in use, at most once per interval.
+fn queue_touch_paired_device(db: &Database, device: &PairedDevice) {
+    let now = epoch_seconds();
+    if now - device.last_seen_at < LAST_SEEN_INTERVAL_SECS {
+        return;
+    }
+    let (db, id) = (db.clone(), device.id);
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = db.touch_paired_device(id, now) {
+            tracing::warn!(%error, "a paired device's last use could not be stored");
+        }
+    });
+}
+
+// Whether a request with the device cookie, or a paired device's, comes from
+// a page of this listener. There is no stored session to name an origin, so an
+// Origin is held to the host the request was sent to.
 fn device_origin_matches(headers: &HeaderMap) -> bool {
     if headers.contains_key(header::ORIGIN) {
         return device_write_origin_matches(headers);
@@ -314,7 +352,7 @@ fn device_origin_matches(headers: &HeaderMap) -> bool {
 }
 
 // The same for a change, which has to name its Origin.
-fn device_write_origin_matches(headers: &HeaderMap) -> bool {
+pub(super) fn device_write_origin_matches(headers: &HeaderMap) -> bool {
     let host = super::routes::host_header_authority(headers).ok().flatten();
     host.is_some_and(|host| {
         canonical_browser_origin(headers).is_ok_and(|origin| origin_host_matches(&origin, &host))
@@ -325,6 +363,11 @@ fn device_write_origin_matches(headers: &HeaderMap) -> bool {
 // token away.
 fn device_csrf_token(token: &str) -> String {
     derive_browser_csrf_token(token, &hash_api_key("weaver-device-csrf-v1"))
+}
+
+// The same for a paired device.
+pub(super) fn paired_csrf_token(token: &str) -> String {
+    derive_browser_csrf_token(token, &hash_api_key("weaver-paired-csrf-v1"))
 }
 
 fn explicit_api_key(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
@@ -485,6 +528,24 @@ pub(super) async fn resolve_caller(
         });
     }
 
+    if let BrowserSessionPolicy::TrustedPeer(peer) = browser_session {
+        // Nothing a browser can hold counts for another device while the app
+        // takes none.
+        if security.refuses_other_device(peer) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        if let Some((_, device)) = paired_device(db, security, headers).await {
+            if !device_origin_matches(headers) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            queue_touch_paired_device(db, &device);
+            return Ok(ResolvedCaller {
+                scope: CallerScope::Admin,
+                identity: CallerIdentity::PairedDevice(device.id),
+            });
+        }
+    }
+
     // The authenticated policy uses an opaque, persisted browser credential;
     // never accept the legacy JWT as a compatibility fallback in this mode.
     if security.authenticated_access_mode()
@@ -640,7 +701,7 @@ pub(super) async fn enforce_browser_csrf(
     if !request.method().is_safe()
         && !matches!(
             path,
-            "/api/login" | "/api/auth/setup" | "/auth/oidc/backchannel-logout"
+            "/api/login" | "/api/pair" | "/api/auth/setup" | "/auth/oidc/backchannel-logout"
         )
         && !matches!(explicit_api_key(request.headers()), Ok(Some(_)))
         && let Err(status) = validate_browser_csrf(&db, &security, request.headers()).await
@@ -664,9 +725,16 @@ pub(super) async fn validate_browser_csrf(
     if !security.authenticated_access_mode() {
         return Ok(());
     }
-    let device = device_token(security, headers);
+    // The proof of a caller with no stored session: the app, or a device
+    // paired with it.
+    let unstored = match device_token(security, headers) {
+        Some(token) => Some(device_csrf_token(&token)),
+        None => paired_device(db, security, headers)
+            .await
+            .map(|(token, _)| paired_csrf_token(&token)),
+    };
     let session = extract_session_cookie(headers);
-    if device.is_none() && session.is_none() {
+    if unstored.is_none() && session.is_none() {
         return Ok(());
     }
     let mut csrf_headers = headers.get_all("x-weaver-csrf").iter();
@@ -678,8 +746,8 @@ pub(super) async fn validate_browser_csrf(
     if csrf_headers.next().is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
-    if let Some(device) = device {
-        let expected = hash_to_hex(hash_api_key(&device_csrf_token(&device)));
+    if let Some(proof) = unstored {
+        let expected = hash_to_hex(hash_api_key(&proof));
         return (device_write_origin_matches(headers)
             && jwt::service::verify_browser_csrf_token(csrf, &expected))
         .then_some(())
@@ -767,8 +835,9 @@ pub(super) async fn open_browser_session(
                 }
                 Ok::<_, weaver_server_core::StateError>(kept)
             }
-            // The app's session is the token it holds, never a stored one.
-            SignInMethod::Device => {
+            // The app's session is the token it holds, and a paired device's
+            // its own row: neither is a stored session.
+            SignInMethod::Device | SignInMethod::Paired => {
                 db.revoke_browser_session(&session.token_hash, now)?;
                 Ok(false)
             }
@@ -1656,12 +1725,22 @@ pub(super) async fn logout_handler(
         && let Some(token) = extract_session_cookie(&headers)
     {
         let token_hash = hash_to_hex(hash_api_key(&token));
+        let db = db.clone();
         revoked = matches!(
             tokio::task::spawn_blocking(move || {
                 db.revoke_browser_session(&token_hash, epoch_seconds())
             })
             .await,
             Ok(Ok(()))
+        );
+    }
+    // A paired device that signs out is a paired device no more.
+    let paired = paired_device(&db, &security, &headers).await;
+    let was_paired = paired.is_some();
+    if let Some((_, device)) = paired {
+        revoked &= matches!(
+            tokio::task::spawn_blocking(move || db.delete_paired_device(device.id)).await,
+            Ok(Ok(_))
         );
     }
     let secure = if security.secure_cookies
@@ -1700,6 +1779,15 @@ pub(super) async fn logout_handler(
             .parse()
             .expect("session expiry cookie is valid"),
     );
+    if was_paired {
+        let expired = format!(
+            "{PAIRED_COOKIE_NAME}=; Path={path}; HttpOnly; SameSite=Strict; Max-Age=0{secure}"
+        );
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            expired.parse().expect("paired expiry cookie is valid"),
+        );
+    }
     response
 }
 
@@ -1732,7 +1820,10 @@ pub(super) async fn require_fresh_admin(
     }
     match &caller.identity {
         // The app this server runs in has no password to have typed.
-        CallerIdentity::ApiKey(_) | CallerIdentity::Device => return Ok(caller),
+        // Nor has a device paired with it.
+        CallerIdentity::ApiKey(_) | CallerIdentity::Device | CallerIdentity::PairedDevice(_) => {
+            return Ok(caller);
+        }
         CallerIdentity::Jwt(_)
         | CallerIdentity::Local(_)
         | CallerIdentity::ScriptRun(_)
@@ -1884,9 +1975,14 @@ pub(super) async fn csrf_handler(
     if !security.authenticated_access_mode() {
         return super::status_error_response(StatusCode::NOT_FOUND, "not available");
     }
-    if is_device_request(&security, Some(peer_addr), &headers)
-        && let Some(token) = device_token(&security, &headers)
-    {
+    let unstored = if is_device_request(&security, Some(peer_addr), &headers) {
+        device_token(&security, &headers).map(|token| device_csrf_token(&token))
+    } else {
+        paired_device(&db, &security, &headers)
+            .await
+            .map(|(token, _)| paired_csrf_token(&token))
+    };
+    if let Some(proof) = unstored {
         if !device_origin_matches(&headers) {
             return super::coded_error_response(
                 StatusCode::FORBIDDEN,
@@ -1896,7 +1992,7 @@ pub(super) async fn csrf_handler(
         }
         return (
             [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({ "csrfToken": device_csrf_token(&token) })),
+            Json(serde_json::json!({ "csrfToken": proof })),
         )
             .into_response();
     }
@@ -2673,6 +2769,8 @@ pub(super) async fn auth_status_handler(
         // The Android app's own window, which has nothing to sign in to or
         // out of.
         "deviceSession": device_session,
+        // A browser with no access is shown where to enter the app's code.
+        "pairing": !login_authenticated && security.other_devices_allowed(),
         "setupRequired": setup_required,
         "appearance": appearance.map_or_default(|Extension(store)| store.current()),
         "oidc": provider.map(|name| serde_json::json!({ "displayName": name })),

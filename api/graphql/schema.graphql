@@ -3128,6 +3128,26 @@ type MutationRoot {
 	"""
 	revokeOauthApp(grantId: Int!): Boolean!
 	"""
+	Allow other devices to use the server the Android app runs, or refuse
+	them. Refusing applies at once; the server listens for them, or stops,
+	at the next start. Paired devices are kept either way.
+	"""
+	setOtherDevices(enabled: Boolean!): OtherDevices!
+	"""
+	Remove a paired device. Its access ends at once. False when there was
+	no such device.
+	"""
+	removePairedDevice(id: Int!): Boolean!
+	"""
+	Show a pairing code: the one that still works, or a new one. Only the
+	app that runs Weaver may ask, and only while other devices are allowed.
+	"""
+	openPairing: PairingState!
+	"""
+	Discard the pairing code on show.
+	"""
+	closePairing: Boolean!
+	"""
 	Remove the sign-in provider and end every session it signed in. False
 	when there was none.
 	"""
@@ -4244,6 +4264,17 @@ enum OperatingSystemGql {
 	UNKNOWN
 }
 
+"""
+Whether other devices may use this server, and the ones paired with it.
+"""
+type OtherDevices {
+	enabled: Boolean!
+	"""
+	The paired devices, newest first: at most 32.
+	"""
+	devices: [PairedDevice!]!
+}
+
 type P2pRung {
 	step: P2pStep!
 	outcome: P2pRungOutcome!
@@ -4268,6 +4299,56 @@ type P2pTestResult {
 	rungs: [P2pRung!]!
 	mappedPort: Int
 	exposure: TorrentExposure
+}
+
+"""
+A device paired with the Android app that runs this server.
+"""
+type PairedDevice {
+	id: Int!
+	platform: PairedDevicePlatform!
+	"""
+	When the device was paired, in milliseconds since 1970.
+	"""
+	pairedAt: Float!
+	"""
+	When the device last used Weaver, to about ten minutes, in
+	milliseconds since 1970.
+	"""
+	lastSeenAt: Float!
+}
+
+"""
+What kind of device is paired.
+"""
+enum PairedDevicePlatform {
+	ANDROID_PHONE
+	ANDROID_TABLET
+	IPHONE
+	IPAD
+	MAC
+	WINDOWS
+	LINUX
+	OTHER
+}
+
+"""
+The pairing code on show, or how long pairing stays paused.
+"""
+type PairingState {
+	"""
+	Six characters. Null while pairing is paused.
+	"""
+	code: String
+	"""
+	When the code stops working, in milliseconds since 1970.
+	"""
+	expiresAt: Float
+	"""
+	When pairing starts again after too many wrong codes, in milliseconds
+	since 1970.
+	"""
+	pausedUntil: Float
 }
 
 type PathOverride {
@@ -5190,6 +5271,10 @@ type QueryRoot {
 		"""
 		offset: Int
 	): [OauthConnectedApp!]!
+	"""
+	Whether other devices may use this server, and the ones paired with it.
+	"""
+	otherDevices: OtherDevices!
 	"""
 	The registered app that asks to be linked. Refused unless
 	`redirectUri` is one the app registered.

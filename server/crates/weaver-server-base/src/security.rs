@@ -113,6 +113,8 @@ pub const SETTING_TRUSTED_PROXIES: &str = "trusted_proxies";
 // Settings-table key holding the operator's MCP switch, `true` or `false`.
 // Absent means on.
 pub const SETTING_MCP_ENABLED: &str = "mcp_enabled";
+// Whether devices other than the one the app runs on may be paired with it.
+pub const SETTING_OTHER_DEVICES: &str = "other_devices";
 type NetworkPolicySnapshot = (Vec<IpNet>, Vec<IpNet>);
 
 // How browsers are admitted, chosen in the first-run wizard and editable in
@@ -469,6 +471,13 @@ pub struct RuntimeSecurityConfig {
     // memory is always the one saved last.
     mcp_enabled_save: Arc<Mutex<()>>,
     pub device_session: DeviceSession,
+    // The stored "Allow other devices" switch, shared and saved as the MCP
+    // switch is. Read through [`Self::other_devices_allowed`].
+    other_devices_stored: Arc<AtomicBool>,
+    other_devices_save: Arc<Mutex<()>>,
+    // The app's own address, while the listener is open to other devices in
+    // place of it.
+    app_bind_address: Option<IpAddr>,
 }
 
 impl RuntimeSecurityConfig {
@@ -533,6 +542,9 @@ impl RuntimeSecurityConfig {
             } else {
                 DeviceSession::Off
             },
+            other_devices_stored: Arc::new(AtomicBool::new(false)),
+            other_devices_save: Arc::new(Mutex::new(())),
+            app_bind_address: None,
         })
     }
 
@@ -842,8 +854,90 @@ impl RuntimeSecurityConfig {
     // Record that the configured address could not be bound and the process
     // is serving on loopback instead.
     pub fn note_bind_fallback(&mut self, reason: String) {
-        self.http_bind_address = DEFAULT_HTTP_BIND_ADDRESS;
+        self.http_bind_address = self.fallback_bind_address();
         self.bind_fallback = Some(reason);
+    }
+
+    // Where to listen when the configured address cannot be bound: loopback,
+    // at the app's own address where there is one, as the app opens no other.
+    pub fn fallback_bind_address(&self) -> IpAddr {
+        self.app_bind_address.unwrap_or(DEFAULT_HTTP_BIND_ADDRESS)
+    }
+
+    // The address the app opens on this device, given the one bound.
+    pub fn app_address(&self, bound: SocketAddr) -> SocketAddr {
+        match self.app_bind_address {
+            Some(address) if bound.ip().is_unspecified() => SocketAddr::new(address, bound.port()),
+            Some(_) | None => bound,
+        }
+    }
+
+    // Settle the stored "Allow other devices" switch. Absent is off, and so
+    // is a value only damage could have left.
+    pub fn apply_stored_other_devices(&self, stored: Option<&str>) {
+        let enabled = match stored.map(str::trim) {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(_) => {
+                tracing::warn!(
+                    "stored {SETTING_OTHER_DEVICES} is not true or false; other devices are refused"
+                );
+                false
+            }
+        };
+        self.set_stored_other_devices(enabled);
+    }
+
+    fn set_stored_other_devices(&self, enabled: bool) {
+        self.other_devices_stored.store(enabled, Ordering::Relaxed);
+        // Open sockets of the devices just refused end on this.
+        self.trust_changes.send_replace(());
+    }
+
+    // Save the switch with `write` and publish it, as
+    // [`Self::save_stored_mcp_enabled`] does. `write` blocks.
+    pub fn save_stored_other_devices<E>(
+        &self,
+        enabled: bool,
+        write: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        let _saving = self
+            .other_devices_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        write()?;
+        self.set_stored_other_devices(enabled);
+        Ok(())
+    }
+
+    // Whether paired devices are admitted: the operator said so, and the app
+    // that shows the pairing code holds the device session.
+    pub fn other_devices_allowed(&self) -> bool {
+        self.device_session_open() && self.other_devices_stored.load(Ordering::Relaxed)
+    }
+
+    // Listen on every interface instead of the app's own address when other
+    // devices are allowed. Call once the device session is settled and before
+    // the listener is bound: a later change of the switch opens or narrows the
+    // listener at the next start.
+    pub fn listen_for_other_devices(&mut self) {
+        if self.other_devices_allowed() && self.app_bind_address.is_none() {
+            self.app_bind_address = Some(self.http_bind_address);
+            self.http_bind_address = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        }
+    }
+
+    // Whether this connection comes from another device while the app's server
+    // takes none. The listener narrows only at the next start, so until then
+    // this is what turns the others away.
+    pub fn refuses_other_device(&self, peer: Option<SocketAddr>) -> bool {
+        let for_an_app = match self.device_session {
+            DeviceSession::Off => false,
+            DeviceSession::Unavailable | DeviceSession::Open { .. } => true,
+        };
+        for_an_app
+            && !self.other_devices_allowed()
+            && !peer.is_some_and(|peer| ip_is_loopback(peer.ip()))
     }
 
     pub fn exposes_admin_without_login(&self, login_enabled: bool) -> bool {
@@ -1030,17 +1124,16 @@ impl RuntimeSecurityConfig {
     }
 
     // Whether the app this server runs in can use it as its owner: a token is
-    // out, every other caller has to sign in, and only this device can reach
-    // the listener.
+    // out, and every other caller has to sign in. Who may present the token is
+    // [`Self::admits_device_from`]'s to say, whatever the listener is bound to.
     pub fn device_session_open(&self) -> bool {
         matches!(self.device_session, DeviceSession::Open { .. })
             && self.authenticated_access_mode()
-            && ip_is_loopback(self.http_bind_address)
     }
 
     // Whether the device cookie may be judged on this connection at all: it
-    // comes from this device to a loopback listener, by the socket's own
-    // address, and nothing in it says it was forwarded.
+    // comes from this device by the socket's own address, and nothing in it
+    // says it was forwarded.
     pub fn admits_device_from(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> bool {
         self.device_session_open()
             && peer.is_some_and(|peer| ip_is_loopback(peer.ip()))
@@ -1248,6 +1341,9 @@ impl Default for RuntimeSecurityConfig {
             mcp_enabled_stored: Arc::new(AtomicBool::new(true)),
             mcp_enabled_save: Arc::new(Mutex::new(())),
             device_session: DeviceSession::Off,
+            other_devices_stored: Arc::new(AtomicBool::new(false)),
+            other_devices_save: Arc::new(Mutex::new(())),
+            app_bind_address: None,
         }
     }
 }
@@ -1526,6 +1622,78 @@ mod tests {
         assert!(clone.mcp_enabled(), "absent is on");
         security.apply_stored_mcp_enabled(Some("maybe"));
         assert!(!clone.mcp_enabled(), "damage turns it off");
+    }
+
+    fn app_security(stored: Option<&str>) -> RuntimeSecurityConfig {
+        let mut security = RuntimeSecurityConfig::default();
+        security.http_bind_address = "127.87.86.1".parse().unwrap();
+        security.bind_address_source = BindAddressSource::Environment;
+        security.device_session = DeviceSession::Open {
+            verifier: "00".repeat(32),
+        };
+        security.apply_stored_access_policy_revision(None, None, false);
+        security.apply_stored_other_devices(stored);
+        security.listen_for_other_devices();
+        security
+    }
+
+    #[test]
+    fn the_listener_is_wide_only_when_other_devices_were_allowed() {
+        for stored in [None, Some("false"), Some("yes"), Some("")] {
+            let security = app_security(stored);
+            assert!(!security.other_devices_allowed(), "{stored:?}");
+            assert_eq!(security.http_bind_address.to_string(), "127.87.86.1");
+        }
+        let mut security = app_security(Some("true"));
+        assert_eq!(security.http_bind_address.to_string(), "0.0.0.0");
+        // The app keeps its own address, whichever way the bind went.
+        for (bound, app) in [
+            ("0.0.0.0:9090", "127.87.86.1:9090"),
+            ("127.87.86.1:9090", "127.87.86.1:9090"),
+        ] {
+            let bound = bound.parse().unwrap();
+            assert_eq!(security.app_address(bound).to_string(), app);
+        }
+        security.note_bind_fallback("in use".to_owned());
+        assert_eq!(security.http_bind_address.to_string(), "127.87.86.1");
+    }
+
+    #[test]
+    fn other_devices_need_an_open_device_session() {
+        for state in [DeviceSession::Off, DeviceSession::Unavailable] {
+            let mut security = RuntimeSecurityConfig::default();
+            security.apply_stored_access_policy_revision(None, None, false);
+            security.device_session = state;
+            security.apply_stored_other_devices(Some("true"));
+            security.listen_for_other_devices();
+            assert!(!security.other_devices_allowed());
+            assert_eq!(security.http_bind_address, DEFAULT_HTTP_BIND_ADDRESS);
+        }
+        // An install with no app around it is not this switch's business.
+        let peer = Some("192.0.2.7:49152".parse().unwrap());
+        assert!(!RuntimeSecurityConfig::default().refuses_other_device(peer));
+    }
+
+    #[test]
+    fn the_switch_refuses_other_devices_at_once_and_wakes_open_sockets() {
+        let security = app_security(Some("true"));
+        let clone = security.clone();
+        let changes = clone.subscribe_trust_changes();
+        let other = Some("192.0.2.7:49152".parse().unwrap());
+        let own = Some("127.0.0.1:49152".parse().unwrap());
+        assert!(!clone.refuses_other_device(other));
+        assert_eq!(
+            security.save_stored_other_devices(false, || Err("no disk")),
+            Err("no disk")
+        );
+        assert!(clone.other_devices_allowed());
+        security
+            .save_stored_other_devices(false, || Ok::<(), ()>(()))
+            .unwrap();
+        assert!(clone.refuses_other_device(other));
+        assert!(clone.refuses_other_device(None));
+        assert!(!clone.refuses_other_device(own));
+        assert!(changes.has_changed().unwrap());
     }
 
     #[test]

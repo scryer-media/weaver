@@ -13,6 +13,7 @@ mod metrics;
 mod nzbget;
 mod oauth;
 mod oidc;
+mod pairing;
 mod request_metrics;
 mod routes;
 mod setup_code;
@@ -301,6 +302,8 @@ pub async fn run_server(
     let base_url = runtime.base_url.clone();
     let cors = cors_layer(&runtime.security, &base_url)?;
     let host_security = runtime.security.clone();
+    #[cfg(target_os = "android")]
+    let app_security = runtime.security.clone();
     let app = routes::build_router(runtime)
         .layer(compression_layer())
         .layer(
@@ -317,7 +320,7 @@ pub async fn run_server(
     let addr = listener.local_addr()?;
     // Tell the Android app when this process owns the listening socket.
     #[cfg(target_os = "android")]
-    crate::android_host::ready(addr);
+    crate::android_host::ready(app_security.app_address(addr));
     // The version is on the start line so each run's span of the log, rotated
     // files included, says which build wrote it.
     info!(

@@ -23,6 +23,7 @@ import {
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
+import { isDeviceSession } from "@/lib/login-required";
 import { cn } from "@/lib/utils";
 import { Eyebrow, Square } from "../components/chrome";
 import {
@@ -166,17 +167,20 @@ export function FirstRunGate({ children }: { children: ReactNode }) {
     requestPolicy: "network-only",
   });
 
+  const [, finishSetup] = useMutation(FINISH_FIRST_RUN_SETUP_MUTATION);
+
   useEffect(() => {
-    if (fetching || (!data && !error)) {
+    if (decision !== "pending" || fetching || (!data && !error)) {
       return;
     }
-    setDecision((current) => {
-      if (current !== "pending") {
-        return current;
-      }
-      return !error && data?.firstRunSetup.pending ? "wizard" : "app";
-    });
-  }, [data, error, fetching]);
+    const owed = !error && data?.firstRunSetup.pending === true;
+    // The Android app has its own first screen, so its window records the
+    // setup as skipped and goes to the queue.
+    if (owed && isDeviceSession()) {
+      void finishSetup({});
+    }
+    setDecision(owed && !isDeviceSession() ? "wizard" : "app");
+  }, [data, decision, error, fetching, finishSetup]);
 
   if (decision === "pending") {
     return (

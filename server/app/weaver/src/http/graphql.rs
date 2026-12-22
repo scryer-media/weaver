@@ -987,6 +987,57 @@ mod tests {
         );
     }
 
+    // A socket a paired device opened ends when the device is removed, and when
+    // the app stops allowing other devices.
+    #[tokio::test]
+    async fn an_open_paired_device_subscription_loses_access_with_the_device() {
+        use weaver_server_core::auth::{DevicePlatform, PairedDeviceQueries, hash_api_key};
+        use weaver_server_core::security::DeviceSession;
+
+        let db = Database::open_in_memory().unwrap();
+        let mut security = RuntimeSecurityConfig::default();
+        security.device_session = DeviceSession::Open {
+            verifier: hash_to_hex("the app's own token"),
+        };
+        security.apply_stored_access_policy_revision(None, None, false);
+        security.apply_stored_other_devices(Some("true"));
+        let token = "a-paired-devices-token";
+        let id = db
+            .insert_paired_device(
+                &hash_api_key(token),
+                DevicePlatform::Iphone,
+                epoch_seconds(),
+            )
+            .unwrap()
+            .unwrap();
+        let request_auth = request_auth(db.clone(), security.clone());
+        let peer = Some("192.0.2.7:49152".parse().unwrap());
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "192.0.2.1:9090".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://192.0.2.1:9090".parse().unwrap());
+        headers.insert(
+            header::COOKIE,
+            format!("weaver_paired={token}").parse().unwrap(),
+        );
+        let csrf = super::super::auth::paired_csrf_token(token);
+        let authorization = WebSocketAuthorization::from_connection_init(
+            &request_auth,
+            peer,
+            &headers,
+            &serde_json::json!({ "csrf": csrf }),
+        )
+        .await
+        .unwrap();
+        assert!(authorization.remains_active(&request_auth, peer).await);
+
+        security.apply_stored_other_devices(Some("false"));
+        assert!(!authorization.remains_active(&request_auth, peer).await);
+        security.apply_stored_other_devices(Some("true"));
+        assert!(authorization.remains_active(&request_auth, peer).await);
+        db.delete_paired_device(id).unwrap();
+        assert!(!authorization.remains_active(&request_auth, peer).await);
+    }
+
     #[tokio::test]
     async fn already_open_browser_subscription_loses_access_after_expiry() {
         let db = Database::open_in_memory().unwrap();

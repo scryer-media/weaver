@@ -87,6 +87,30 @@ impl Guard for AdminGuard {
     }
 }
 
+// The app this server runs in, and nobody else.
+pub struct DeviceGuard;
+
+impl Guard for DeviceGuard {
+    async fn check(&self, ctx: &Context<'_>) -> Result<()> {
+        AdminGuard.check(ctx).await?;
+        match ctx.data_opt::<CallerIdentity>() {
+            Some(CallerIdentity::Device) => Ok(()),
+            Some(
+                CallerIdentity::Local(_)
+                | CallerIdentity::Jwt(_)
+                | CallerIdentity::ApiKey(_)
+                | CallerIdentity::ScriptRun(_)
+                | CallerIdentity::OauthGrant(_)
+                | CallerIdentity::PairedDevice(_),
+            )
+            | None => Err(graphql_error(
+                "FORBIDDEN",
+                "only the app that runs Weaver can do this",
+            )),
+        }
+    }
+}
+
 pub struct ControlGuard;
 
 pub struct FreshAdminGuard;
@@ -105,8 +129,11 @@ impl Guard for FreshAdminGuard {
             .map_err(|_| internal_error("missing caller identity"))?;
         let hash = match identity {
             // A machine credential, and the app this server runs in, have no
-            // password to have typed recently.
-            CallerIdentity::ApiKey(_) | CallerIdentity::Device => return Ok(()),
+            // password to have typed recently. Nor does a device paired with
+            // that app.
+            CallerIdentity::ApiKey(_)
+            | CallerIdentity::Device
+            | CallerIdentity::PairedDevice(_) => return Ok(()),
             // A linked app never passes: what it made here, an API key above
             // all, would outlive the removal of its link.
             CallerIdentity::OauthGrant(_) => {
