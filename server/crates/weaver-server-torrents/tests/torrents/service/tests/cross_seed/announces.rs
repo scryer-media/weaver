@@ -10,6 +10,7 @@ use weaver_server_torrents::torrents::service::cross_seed::CrossSeedStart;
 
 use super::partial::{lacking, with_one_more};
 use super::*;
+use crate::settings::model::CrossSeedPlacement;
 
 const WHOLE: u64 = 100_000;
 
@@ -86,15 +87,21 @@ struct Announced {
 
 impl Announced {
     async fn new(private: bool) -> Self {
-        Self::beside(private, None).await
+        Self::beside(private, CrossSeedPlacement::Link, None).await
+    }
+
+    // The same, its files placed as `placement` says.
+    async fn placed(placement: CrossSeedPlacement) -> Self {
+        Self::beside(false, placement, None).await
     }
 
     // The same, `other` a tracker of an earlier tier than its own.
     async fn beside(
         private: bool,
+        placement: CrossSeedPlacement,
         other: Option<(&str, &mut watch::Receiver<Vec<String>>)>,
     ) -> Self {
-        let held = Held::new().await;
+        let held = Held::with(|settings| settings.torrent.cross_seed_placement = placement).await;
         let service = &held.rig.service;
         let [a, b] = content();
         let peer_dir = tempfile::tempdir().unwrap();
@@ -115,6 +122,10 @@ impl Announced {
             .cross_seed(candidate, Mode::default())
             .await
             .unwrap();
+        assert_eq!(
+            added.link == LinkKind::InPlace,
+            placement == CrossSeedPlacement::InPlace
+        );
         let job_id = added.job_id;
         if let Some((other, others)) = other {
             let tier = vec![vec![other.to_owned()]];
@@ -169,9 +180,18 @@ impl Announced {
 // own: `started` with nothing sent, and no `completed`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announces_of_a_cross_seed_paused_and_resumed() {
+    paused_and_resumed(CrossSeedPlacement::Link).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_in_place_paused_and_resumed() {
+    paused_and_resumed(CrossSeedPlacement::InPlace).await;
+}
+
+async fn paused_and_resumed(placement: CrossSeedPlacement) {
     let refusal = b"d14:failure reason2:noe".to_vec();
     let (refusing, mut refused) = tracker_answering(refusal).await;
-    let mut seed = Announced::beside(false, Some((&refusing, &mut refused))).await;
+    let mut seed = Announced::beside(false, placement, Some((&refusing, &mut refused))).await;
     seed.service().pause(seed.job_id).await.unwrap();
     let stopped = seed.after(1).await;
     assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
@@ -240,7 +260,16 @@ async fn announces_of_a_cross_seed_whose_route_went_down() {
 // the torrent it is of hears nothing of it, and goes on hearing that one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announces_of_a_cross_seed_removed() {
-    let mut seed = Announced::new(false).await;
+    removed(CrossSeedPlacement::Link).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_in_place_removed() {
+    removed(CrossSeedPlacement::InPlace).await;
+}
+
+async fn removed(placement: CrossSeedPlacement) {
+    let mut seed = Announced::placed(placement).await;
     let source = seed.held.source;
     let (source_url, mut source_heard) = hearing_tracker().await;
     tracked(seed.service(), source, &source_url).await;
@@ -270,7 +299,16 @@ async fn announces_of_a_cross_seed_removed() {
 // the cross-seed announces on, its counters, peer id and key as they were.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announces_of_a_cross_seed_whose_source_is_removed() {
-    let mut seed = Announced::new(false).await;
+    source_removed(CrossSeedPlacement::Link).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_in_place_whose_source_is_removed() {
+    source_removed(CrossSeedPlacement::InPlace).await;
+}
+
+async fn source_removed(placement: CrossSeedPlacement) {
+    let mut seed = Announced::placed(placement).await;
     let source = seed.held.source;
     let (source_url, mut source_heard) = hearing_tracker().await;
     tracked(seed.service(), source, &source_url).await;
@@ -278,7 +316,9 @@ async fn announces_of_a_cross_seed_whose_source_is_removed() {
     announces_answered(seed.service(), source).await;
     let count = source_heard.borrow().len();
 
-    seed.service().remove(source, false).await.unwrap();
+    // The files in place are the cross-seed's too, and stay for it.
+    let files = placement == CrossSeedPlacement::InPlace;
+    seed.service().remove(source, files).await.unwrap();
     let left = heard_past(&mut source_heard, count).await;
     assert_eq!(event(&left), "stopped");
     seed.service().reannounce(seed.job_id).await.unwrap();
@@ -322,7 +362,16 @@ async fn announces_of_a_private_cross_seed() {
 // sent, as another peer, and says no `completed`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn announces_of_a_cross_seed_after_a_restart() {
-    let mut seed = Announced::new(false).await;
+    after_a_restart(CrossSeedPlacement::Link).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_in_place_after_a_restart() {
+    after_a_restart(CrossSeedPlacement::InPlace).await;
+}
+
+async fn after_a_restart(placement: CrossSeedPlacement) {
+    let mut seed = Announced::placed(placement).await;
     seed.service().stop().await;
     let stopped = seed.after(1).await;
     assert_eq!(told(&stopped), as_seed("stopped", seed.sent), "{stopped}");
