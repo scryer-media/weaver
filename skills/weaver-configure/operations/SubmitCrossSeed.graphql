@@ -1,0 +1,23 @@
+# Write. Adds a .torrent as a cross-seed of a complete torrent held here.
+# Its files are linked from that torrent's, never downloaded. Left out,
+# matchMode is the setting's. Needs the operator's yes. Scope: CONTROL.
+# Variables: {"input": {"source": {"metainfoBase64": "<base64>"}, "matchMode": "STRICT"}}
+# A refusal is an answer: added is null, refusal has code and reason.
+mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
+  submitCrossSeed(input: $input) {
+    added {
+      id
+      sourceId
+      proof
+      link
+    }
+    refusal {
+      code
+      reason
+      torrentId
+      file
+      piece
+      more
+    }
+  }
+}

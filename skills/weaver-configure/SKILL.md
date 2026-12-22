@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, and adds or edits a category's name, folder and aliases - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, or add or edit a download category, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, and adds a .torrent as a cross-seed of a torrent held there - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, or cross-seed a .torrent, on their own Weaver server.
 ---
 
-# Configure news servers and categories
+# Configure news servers and categories, add cross-seeds
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -16,7 +16,8 @@ is shown to the operator first and waits for a yes.
 - `S` = this skill's directory (absolute). Work in a separate directory the
   operator agrees to, so output never lands inside the skill. Files that hold
   a login go in a private subdirectory of it.
-- Scope: `ADMIN` (**Full administration**) for every operation, reads too.
+- Scope: `ADMIN` (**Full administration**) for every operation, reads too,
+  except `SubmitCrossSeed`: `CONTROL` is enough.
 - Local tools: `jq`.
 
 ## Operations
@@ -33,6 +34,7 @@ is shown to the operator first and waits for a yes.
 | `ListCategories` | `categories` | ADMIN |
 | `AddCategory` | `addCategory` | ADMIN |
 | `UpdateCategory` | `updateCategory` | ADMIN |
+| `SubmitCrossSeed` | `submitCrossSeed` | CONTROL |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -114,6 +116,38 @@ Each file's leading comment gives its purpose and a variables example.
 9. **Hand back login files.** Tell the operator which local files hold a
    login (their file and any `vars.json` built by `add-secret.sh`) so they
    can dispose of them. Do not remove them yourself.
+
+## Add a cross-seed
+
+`SubmitCrossSeed` adds a .torrent whose files are those of a complete torrent
+held here, linked from it and not downloaded. It takes the .torrent file, not
+a magnet.
+
+1. Name the file and the match mode, and wait for a yes: a cross-seed
+   announces to its trackers once added. `STRICT` pairs files by path, name
+   and length; `FLEXIBLE` by length, whatever their names. Left out,
+   `matchMode` is the server's `crossSeedMatch` setting, `FLEXIBLE` unless
+   changed. Under either, the files are proven to be the torrent's own
+   before it is added.
+2. Build the variables from the file and send them:
+
+   ```sh
+   base64 < file.torrent | tr -d '\n' | jq -Rs '{input: {source: {metainfoBase64: .}}}' > vars.json
+   sh "$G" "$S"/operations/SubmitCrossSeed.graphql vars.json > result.json
+   jq '.data.submitCrossSeed' result.json
+   ```
+
+3. `added` gives its id, the torrent it was linked from (`sourceId`), the
+   `proof` and the `link`. Otherwise `refusal.code` says why, and nothing was
+   added: `references/refusal-codes.md`, "Cross-seeds".
+
+RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
+item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
+only when a complete torrent held here is of about its size, and is added
+only if its files match and are proven; it is never downloaded). A cross-seed
+made by a `MATCH` rule in category `tv` is reported in `tv.cross-seed` by the
+qBittorrent API and in the queue; one added with `SubmitCrossSeed` stays in
+`tv`.
 
 ## Stop and ask
 

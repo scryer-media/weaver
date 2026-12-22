@@ -1,0 +1,25 @@
+# What a torrent was cross-seeded from, and a page of the cross-seeds of it.
+# Scope: READ.
+# Variables: {"id": 42, "first": 25, "after": null}
+# first at most 500. Next page: "after" = nextCursor; null on the last page.
+query TorrentCrossSeeds($id: Int!, $first: Int = 25, $after: String) {
+  torrent(id: $id) {
+    id
+    crossSeedOf
+    crossSeedOrigin
+    crossSeedLink
+    crossSeeds(first: $first, after: $after) {
+      totalCount
+      nextCursor
+      items {
+        id
+        name
+        state
+        stateReason
+        category
+        crossSeedOrigin
+        crossSeedLink
+      }
+    }
+  }
+}

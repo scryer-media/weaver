@@ -171,7 +171,8 @@ was over the memory profile's ceiling.
 
 `stateReason` (`TorrentStateReason`): `DISK_SPACE`, `DISK_TOO_SMALL`,
 `DISK_FULL` (a write found no room; fetches nothing, keeps seeding),
-`GOAL_MET`, `HELD_MANUAL`, `HELD_SCHEDULED`, `HELD_SPEED_TEST`,
+`LINKED_FILES` (a cross-seed's files are no longer as they were linked;
+`stateDetail` says how), `GOAL_MET`, `HELD_MANUAL`, `HELD_SCHEDULED`, `HELD_SPEED_TEST`,
 `HELD_WIFI`, `FETCH_TRACKERS` (metadata from trackers only), `FETCH_DISCOVERY` (trackers,
 DHT and local discovery), `FETCH_WAITING` (no peer named that may serve it).
 
@@ -215,6 +216,43 @@ A private torrent uses its trackers only: no DHT, no peer exchange, no local
 discovery. For the others, Settings → Torrents → General has a **DHT**, **PEX** and
 **LSD** switch; one that is off is off for every torrent, whatever its
 tracker rule says. `exposure.dht` says whether a route runs the DHT.
+
+### Cross-seeds
+
+A cross-seed is a torrent whose files were linked from a complete torrent
+held here instead of downloaded. `crossSeedOrigin` is `OPERATOR` (added by
+the operator or an app) or `FEED` (an RSS rule with the `MATCH` action); null
+on any other torrent. `crossSeedOf` is the torrent it was linked from, null
+once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
+blocks), `HARD_LINKED` (the same files under other names), `COPIED` (hard
+links once, copied since by a move to another disk).
+
+One from a feed in category `tv` is reported in `tv.cross-seed` by the
+qBittorrent API and in the queue, so an app that watches `tv` does not import
+it. `category` on a torrent here is still `tv`, and its folder, route and
+seeding goals are that category's. One in no category is reported in none.
+
+A `MATCH` rule adds no download: it asks for an item's .torrent only when the
+item says a size within 2 percent of a complete torrent held here, then adds
+it as a cross-seed if its files match and are proven.
+
+`crossSeedSnatches` lists what came of each item. `state`:
+
+| State | Meaning |
+|---|---|
+| `FETCHING` | Asked for, or about to be |
+| `FETCHED` | Its .torrent came; never asked for again |
+| `FAILED` | It did not come; asked for again 1 hour after the first request and 6 hours after the second |
+| `GAVE_UP` | Three requests failed; not asked for again |
+| `SKIPPED` | Never asked for; `decision` says why |
+
+`decision`, null until it is known: `ADDED`, `ALREADY_HELD`, `NO_SIZE` (the
+item says no size), `NO_SIZE_ALIKE` (no complete torrent here of about that
+size), `NOTHING_ALIKE` (none has a file like its largest), `NO_MATCH` (none
+has all its files), `NOT_PROVEN` (files paired but not shown to be the same;
+rechecking the torrent held may help), `NOT_PLACED` (its files could not be
+linked), `NOT_ADMITTED` (an ordinary add would be refused), `FETCH_FAILED`,
+`NOT_A_TORRENT`, `TOO_LARGE`. `UNKNOWN`: written by a newer version.
 
 Route `reason` (`TorrentRouteReason`, on a torrent as `routeReason`):
 

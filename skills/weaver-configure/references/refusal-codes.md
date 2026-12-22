@@ -18,3 +18,20 @@ operator, and never retry the same input.
 
 A wrong variable type or a missing required field is refused before any
 resolver runs: fix the variables file against the operation's comment.
+
+## Cross-seeds
+
+`SubmitCrossSeed` answers a refusal as data (`submitCrossSeed.refusal`), with
+exit 0. `torrentId` is the torrent it is about, `file` the first file of the
+.torrent it is about, by position, and `reason` the exact cause.
+
+| `refusal.code` | Meaning | Do |
+|---|---|---|
+| `ALREADY_HELD` | The same torrent is `torrentId` | Nothing to add. |
+| `TORRENTS_OFF` | Torrents are off | The operator turns them on in the web UI. |
+| `INVALID` | The file is no torrent file | Ask for the right file. |
+| `NOT_ADMITTED` | An ordinary add of it would be refused | Report `reason`. |
+| `NOTHING_ALIKE` | No torrent held has a file as long as its largest | It is not held here; an ordinary add would download it. |
+| `NO_MATCH` | No torrent held has all its files | Under `STRICT`, offer `FLEXIBLE`. |
+| `NOT_PROVEN` | Its files were paired, but not shown to be the same | `SOURCE_UNCHECKED`: the operator rechecks `torrentId`, then try again. Else report `reason`. |
+| `NOT_PLACED` | Its files could not be linked | Report `reason`; `LINKS_NOT_SUPPORTED`: the disk can make no link there. |
