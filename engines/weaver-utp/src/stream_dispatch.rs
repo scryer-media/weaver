@@ -26,9 +26,9 @@ use crate::{
     DatagramSend, Error,
     congestion::{DelaySample, ledbat::Ledbat},
     constants::{
-        ACK_DELAY, FAST_RESENDS_PER_ACK, MAX_UDP_PAYLOAD, RECOVERY_TRACING_LOG_LEVEL,
-        RTTE_TRACING_LOG_LEVEL, SACK_DUP_THRESH, SEQUENCE_HALF_SPACE, SYNACK_RESEND_INTERNAL,
-        UTP_HEADER, calc_pipe_expiry,
+        ACK_DELAY, FAST_RESENDS_PER_ACK, LOSS_PROBE_MIN_TIMEOUT, MAX_UDP_PAYLOAD,
+        RECOVERY_TRACING_LOG_LEVEL, RTTE_TRACING_LOG_LEVEL, SACK_DUP_THRESH, SEQUENCE_HALF_SPACE,
+        SYNACK_RESEND_INTERNAL, UTP_HEADER, calc_pipe_expiry,
     },
     delay::DelayTracker,
     ingress::{Event as IngressEvent, Receiver as IngressReceiver, Stop},
@@ -362,7 +362,6 @@ pub(crate) enum ExpiryCause {
     TailNoProbeTimerResending,
     TailNoProbeRecovering,
     TailNoProbeRewound,
-    TailNoProbeNewDataWaits,
     TailNoProbeTailIsMtuProbe,
     TailNoProbeNoRttSample,
     TailNoProbeTimerFirst,
@@ -918,22 +917,47 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             return Ok(());
         }
 
-        // The flight's tail, unacknowledged for two round trips with
-        // nothing new to send, is resent once so the ACK it draws shows
-        // what was lost (RFC 8985 section 7). The probe is no judgement of
-        // loss: the window and the count toward giving up stay as they are.
+        // Nothing acknowledged for two round trips after the last send: one
+        // packet goes so the ACK it draws shows what was lost (RFC 8985
+        // section 7.3). It is the next new packet when one waits and the
+        // peer has room for it, whatever the congestion window says, else
+        // the highest one out again. The probe is no judgement of loss: the
+        // window and the count toward giving up stay as they are.
         if self.timers.tail_probe.expired(self.this_poll.now) {
             if self.tail_probe_due() {
-                let tail = self.highest_sent_seq_nr;
-                if let Some(mut seg) = self
+                let in_flight = self
                     .user_tx_segments
-                    .iter_mut_for_sending(Some(tail))
-                    .next()
+                    .calc_flight_size(self.last_sent_seq_nr);
+                let room = (self.last_remote_window as usize).saturating_sub(in_flight);
+                let new_data = self
+                    .user_tx_segments
+                    .next_unsent_data(self.highest_sent_seq_nr)
+                    .is_some_and(|payload| payload <= room);
+                let probe = if new_data {
+                    Some(self.highest_sent_seq_nr + 1)
+                } else {
+                    self.user_tx_segments
+                        .highest_outstanding_data(self.highest_sent_seq_nr)
+                };
+                if let Some(tail) = probe
+                    && let Some(mut seg) = self
+                        .user_tx_segments
+                        .iter_mut_for_sending(Some(tail))
+                        .next()
                 {
                     if !send_data!(self, cx, header, seg)? {
                         return Ok(());
                     }
-                    seg.on_resent_as_probe();
+                    seg.on_sent_into(if new_data {
+                        in_flight + seg.payload_size()
+                    } else {
+                        in_flight
+                    });
+                    if !new_data {
+                        seg.on_resent_as_probe();
+                        #[cfg(test)]
+                        self.socket.probe_resends.fetch_add(1, Ordering::Relaxed);
+                    }
                     self.totals.tail_probes += 1;
                     self.pacer.charge(seg.payload_size());
                     self.tail_probe_seq_nr = Some(tail);
@@ -2530,10 +2554,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
     }
 
     // When do we need to poll next time based on timers expiring
-    // Whether the flight's tail may be probed: it is outstanding, nothing
-    // new waits behind it, no probe went out for this flight, neither
-    // recovery nor the retransmission timer is resending, and every packet
-    // queued for the socket's I/O task is known to have left.
+    // Whether a loss probe may go: data is outstanding, no probe went out
+    // for this flight, neither recovery nor the retransmission timer is
+    // resending, and every packet queued for the socket's I/O task is known
+    // to have left.
     fn tail_probe_due(&self) -> bool {
         self.departing.awaiting.is_empty() && self.tail_probe_due_once_sent()
     }
@@ -2546,8 +2570,19 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             && self.tail_probe_seq_nr.is_none()
             && !self.recovery.is_recovering()
             && self.last_sent_seq_nr == self.highest_sent_seq_nr
-            && self.user_tx_segments.next_seq_nr() - 1 == self.highest_sent_seq_nr
-            && self.user_tx_segments.tail_is_outstanding_data()
+            && self.user_tx_segments.any_outstanding()
+            && (self.new_data_waits()
+                || self
+                    .user_tx_segments
+                    .highest_outstanding_data(self.highest_sent_seq_nr)
+                    .is_some())
+    }
+
+    // Whether the next packet to send is cut and never sent.
+    fn new_data_waits(&self) -> bool {
+        self.user_tx_segments
+            .next_unsent_data(self.highest_sent_seq_nr)
+            .is_some()
     }
 
     #[cfg(test)]
@@ -2580,11 +2615,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             ExpiryCause::TailNoProbeRecovering
         } else if self.last_sent_seq_nr != self.highest_sent_seq_nr {
             ExpiryCause::TailNoProbeRewound
-        } else if self.user_tx_segments.next_seq_nr() - 1 != self.highest_sent_seq_nr {
-            ExpiryCause::TailNoProbeNewDataWaits
-        } else if !self.user_tx_segments.tail_is_outstanding_data() {
+        } else if !self.tail_probe_due_once_sent() {
             // Nothing after the head arrived, so the tail is out: it is an
-            // MTU probe.
+            // MTU probe, with nothing new behind it.
             ExpiryCause::TailNoProbeTailIsMtuProbe
         } else if !self.rtte.has_sample() {
             ExpiryCause::TailNoProbeNoRttSample
@@ -2593,12 +2626,15 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         }
     }
 
-    // Two measured round trips after the tail went out or the last ACK
-    // came, and the time a receiver may hold back an ACK, unless the
-    // retransmission timer comes first (RFC 8985 section 7.2: 2 ms more,
-    // 200 ms when one packet is out, which a receiver may ACK late).
+    // Two measured round trips after the last new packet went out or the
+    // last ACK came, never under the floor, unless the retransmission timer
+    // comes first (RFC 8985 section 7.2: 200 ms more when one packet is out,
+    // which a receiver may ACK late). While new data waits, the ACKs that
+    // make room for it wake the stream, not the sends, so the wait runs from
+    // the pass that queued the last one.
     fn update_tail_probe_timer(&mut self) {
-        if !self.rtte.has_sample() || !self.tail_probe_due() {
+        let departed = self.departing.awaiting.is_empty() || self.new_data_waits();
+        if !self.rtte.has_sample() || !departed || !self.tail_probe_due_once_sent() {
             self.timers.tail_probe.turn_off("no tail to probe");
             return;
         }
@@ -2606,11 +2642,11 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             return;
         }
         let one_out = self.user_tx_segments.acked_seq_nr() + 1 == self.highest_sent_seq_nr;
-        let wait = self.rtte.roundtrip_time() * 2
+        let wait = (self.rtte.roundtrip_time() * 2).max(LOSS_PROBE_MIN_TIMEOUT)
             + if one_out {
                 TAIL_PROBE_LATE_ACK
             } else {
-                TAIL_PROBE_SLACK
+                Duration::ZERO
             };
         if self
             .timers
@@ -2736,7 +2772,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         // for each batch of departures, and none while more data follows,
         // whose ACKs wake the stream anyway; the retransmission timer is
         // moved to the send on the next poll whatever wakes it.
-        if !self.departing.awaiting.is_empty() && self.tail_probe_due_once_sent() {
+        if !self.departing.awaiting.is_empty()
+            && !self.new_data_waits()
+            && self.tail_probe_due_once_sent()
+        {
             self.send_gate.wake_on_departure(cx.waker());
         }
         if let Some(instant) = self.next_timer_to_poll() {
@@ -3231,8 +3270,7 @@ const IDLE_DECAYS_MAX: u128 = 64;
 const TIMER_SYN_ACK_RESEND: u8 = 4;
 const TIMER_PACE: u8 = 5;
 const TIMER_TAIL_PROBE: u8 = 6;
-// What a tail probe waits past two round trips: RFC 8985 section 7.2.
-const TAIL_PROBE_SLACK: Duration = Duration::from_millis(2);
+// What a loss probe waits more with one packet out: RFC 8985 section 7.2.
 const TAIL_PROBE_LATE_ACK: Duration = Duration::from_millis(200);
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]

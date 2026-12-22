@@ -60,9 +60,11 @@ struct Counters {
     // Drain intervals that passed before the receiver had everything.
     drains: u64,
     // The sender's retransmission timeouts, packets it resent on SACK
-    // evidence, and times it entered recovery.
+    // evidence, packets it resent as a loss probe, and times it entered
+    // recovery.
     rtos: u64,
     fast_resends: u64,
+    probe_resends: u64,
     // Sends the sender's own socket refused.
     refused: u64,
     recoveries: u64,
@@ -637,6 +639,7 @@ async fn transfer_with(
         fast_resends: stats
             .recovery_retransmitted_segments_count
             .load(Ordering::Relaxed),
+        probe_resends: sender.state.probe_resends.load(Ordering::Relaxed),
         recoveries: stats.packets_lost.load(Ordering::Relaxed),
         max_cwnd: stats.max_congestion_window_bytes.load(Ordering::Relaxed),
         ..network.counters()
@@ -694,31 +697,40 @@ fn report(case: &str, (counters, causes): &(Counters, Causes)) {
 // The same receiver 1 ms and 0.1 ms away. The window overflows the queue
 // and packets are lost, as they are for libtorrent there. A hole followed
 // by enough delivered packets to show it lost is resent on SACK evidence,
-// never by the retransmission timer. Only a hole in the transfer's last
-// packets may wait for the timer: nothing after it arrived, or only one, two
-// or three packets, fewer than the SACK rule needs. libtorrent resends a hole
-// only once more than three later packets are acked (utp_stream.cpp
-// v2.0.15:140, 1288-1318) and sends no tail-loss probe, so its timer finds
-// such a tail too (utp_stream.cpp v2.0.15:3389, 3553). Whether the last
+// never by the retransmission timer. A hole in the transfer's last packets,
+// with nothing after it that arrived, or only one, two or three packets,
+// fewer than the SACK rule needs, is found by the loss probe, and the timer
+// still backs it. libtorrent resends a hole only once more than three later
+// packets are acked (utp_stream.cpp v2.0.15:140, 1288-1318) and sends no
+// tail-loss probe, so its timer finds such a tail
+// (utp_stream.cpp v2.0.15:3389, 3553). Whether the last
 // flight meets an overflow depends on where the transfer ends, so lengths
-// from 3.4 MB to 5.3 MB run 41 kB apart, some ending in one and most not;
-// any change of timing moves which. A run the timer did not
-// touch also resends every lost packet on SACK evidence. The receiver
-// acknowledges once per drain, as libtorrent does (utp_socket_manager.cpp
+// from 3.4 MB to 5.3 MB run 41 kB apart; any change of timing moves which
+// of them end in one. A run the timer did not touch also resends every lost
+// packet on SACK evidence or as the probe. The receiver acknowledges once
+// per drain, as libtorrent does (utp_socket_manager.cpp
 // v2.0.15:255-271, utp_stream.cpp v2.0.15:3026-3033), and each SACK resends
 // at most five holes, as libtorrent's does (utp_stream.cpp v2.0.15:1228,
 // 1269-1272): a drain that overflows costs a millisecond of recovery for
 // every five packets it lost. The receiver still gets 13 full packets for
 // every millisecond it reads.
 #[tokio::test(start_paused = true)]
-async fn a_short_path_resends_on_sack_evidence_and_times_out_only_on_its_tail() {
+async fn a_short_path_resends_on_sack_evidence_and_probes_or_times_out_only_on_its_tail() {
     let shallow = Shallow {
         queue_packets: 48,
         drain_every: Duration::from_millis(1),
     };
-    let mut tail_timeouts = 0;
-    // 5_165_000, and 4_876_000 and 5_163_000 of the spaced lengths, end in
-    // an overflow.
+    // This length ends in its first overflow, which takes the last packet:
+    // no earlier hole's resend can show it lost, so the probe finds it.
+    for one_way in [Duration::from_micros(500), Duration::from_micros(50)] {
+        let (counters, _) = transfer(318_456, one_way, Some(shallow)).await;
+        assert!(!counters.died, "{one_way:?}: {counters:?}");
+        assert_eq!(
+            (counters.dropped, counters.probe_resends, counters.rtos),
+            (1, 1, 0),
+            "{one_way:?}: {counters:?}"
+        );
+    }
     let lengths = [
         3_477_000,
         4_110_000,
@@ -756,6 +768,9 @@ async fn a_short_path_resends_on_sack_evidence_and_times_out_only_on_its_tail() 
                     matches!(
                         cause,
                         ExpiryCause::TailNoProbeRecovering
+                            // The tail's resend was lost, and nothing sent
+                            // after it arrived.
+                            | ExpiryCause::ResendLost(0)
                             | ExpiryCause::OneLaterArrived
                             | ExpiryCause::TwoLaterArrived
                             | ExpiryCause::ThreeLaterArrived
@@ -763,9 +778,11 @@ async fn a_short_path_resends_on_sack_evidence_and_times_out_only_on_its_tail() 
                     "{bytes}, {one_way:?}: a timeout not on the tail: {causes:?}"
                 );
             }
-            tail_timeouts += counters.rtos;
             if counters.rtos == 0 {
-                assert!(counters.fast_resends >= counters.dropped, "{counters:?}");
+                assert!(
+                    counters.fast_resends + counters.probe_resends >= counters.dropped,
+                    "{counters:?}"
+                );
                 assert!(
                     bytes / PACKET_PAYLOAD >= 13 * counters.drains as usize,
                     "{bytes}, {one_way:?}: {counters:?}"
@@ -773,8 +790,6 @@ async fn a_short_path_resends_on_sack_evidence_and_times_out_only_on_its_tail() 
             }
         }
     }
-    // The lengths include ends that meet an overflow, so the tail case runs.
-    assert!(tail_timeouts > 0, "no run lost its tail");
 }
 
 // An upload capped at 5 MB/s, 1 ms away: each half-second round hands the

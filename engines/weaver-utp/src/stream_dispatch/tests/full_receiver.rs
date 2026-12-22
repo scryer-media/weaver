@@ -414,25 +414,35 @@ async fn a_lost_tail_is_resent_by_one_probe() {
     );
 }
 
-// The third packet from the end is lost once. The two after it arrive, so
-// the peer's ACKs show it missing, but two later packets are not the three
-// the SACK rule needs, and nothing new is left to send. The probe is not
-// due: the tail itself arrived. The retransmission timer resends the hole.
-// libtorrent waits for the timer here too: it resends from a SACK only when
-// more than three packets after the hole are acknowledged
-// (utp_stream.cpp:1290-1355), from duplicate ACKs only after three
-// (2814-2834), and has no tail probe.
+// The third packet from the end is lost. The two after it arrive, so the
+// peer's ACKs show it missing, but two later packets are not the three the
+// SACK rule needs, and nothing new is left to send. The probe resends the
+// hole, as the highest packet the peer has not reported. When the probe is
+// lost too, the retransmission timer resends it. libtorrent waits for the
+// timer in both cases: it resends from a SACK only when more than three
+// packets after the hole are acknowledged (utp_stream.cpp:1290-1355), from
+// duplicate ACKs only after three (2814-2834), and has no tail probe.
 #[tokio::test]
-async fn a_hole_with_two_packets_behind_it_waits_for_the_timer() {
-    let mut peer = Peer::new(64 * 1024);
-    peer.drop = (FIRST + 5, 1);
-    let run = stream_to(&mut peer, 8 * MSS, Duration::from_millis(1)).await;
-    eprintln!("third from last lost once: {run:?}");
-    assert!(run.error.is_none(), "{run:?}");
-    assert_eq!(run.peer.delivered, 8 * MSS, "{run:?}");
-    assert_eq!(run.totals.tail_probes, 0, "{run:?}");
-    assert_eq!(run.totals.fast_resends, 0, "{run:?}");
-    assert_eq!(run.totals.timer_expiries, 1, "{run:?}");
+async fn a_hole_with_two_packets_behind_it_is_probed_and_the_timer_backs_the_probe() {
+    for (times_lost, timer_expiries) in [(1, 0), (2, 1)] {
+        let mut peer = Peer::new(64 * 1024);
+        peer.drop = (FIRST + 5, times_lost);
+        let run = stream_to(&mut peer, 8 * MSS, Duration::from_millis(1)).await;
+        eprintln!("third from last lost {times_lost} times: {run:?}");
+        assert!(run.error.is_none(), "{run:?}");
+        assert_eq!(run.peer.delivered, 8 * MSS, "{run:?}");
+        // Eight first sends, the probe, and the timer's when that is lost.
+        assert_eq!(
+            run.totals,
+            SendTotals {
+                packets_sent: 9 + timer_expiries,
+                fast_resends: 0,
+                tail_probes: 1,
+                timer_expiries,
+            },
+            "{run:?}"
+        );
+    }
 }
 
 // The first packet is lost on the way, and so is its fast resend. The peer

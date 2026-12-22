@@ -15,6 +15,7 @@ mod full_receiver;
 mod guards;
 mod inactivity_timeout;
 mod ingress_limits;
+mod loss_probe;
 mod mtu_ceiling;
 mod mtu_probing;
 mod nagle;

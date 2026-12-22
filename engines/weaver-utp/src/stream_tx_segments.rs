@@ -36,6 +36,10 @@ use crate::{
     stats::{Counter, UtpStats},
 };
 
+// Linux keeps the least round trip of the last five minutes
+// (tcp_min_rtt_wlen).
+const MIN_RTT_WINDOW: Duration = Duration::from_secs(300);
+
 #[derive(Clone, Copy)]
 enum SentStatus {
     NotSent,
@@ -113,6 +117,42 @@ impl Segment {
     }
 }
 
+// The least round trip of the last one to two windows of `MIN_RTT_WINDOW`,
+// so a path that grew longer is seen (RFC 8985 section 6.2 step 1).
+#[derive(Clone, Copy, Default)]
+struct MinRtt {
+    // When this window began, and its least.
+    current: Option<(Instant, Duration)>,
+    previous: Option<Duration>,
+}
+
+impl MinRtt {
+    fn sample(&mut self, now: Instant, rtt: Duration) {
+        self.current = Some(match self.current {
+            Some((since, least)) if now.saturating_duration_since(since) < MIN_RTT_WINDOW => {
+                (since, least.min(rtt))
+            }
+            ended => {
+                self.previous = ended.map(|(_, least)| least);
+                (now, rtt)
+            }
+        });
+    }
+
+    fn get(&self) -> Option<Duration> {
+        rtt_min(self.previous, self.current.map(|(_, least)| least))
+    }
+}
+
+// The SACK that reached furthest, the latest of equals: it said of every
+// packet up to `reach` whether the peer held it. The newest packet delivered
+// by then was sent at `newest`.
+#[derive(Clone, Copy)]
+struct Reported {
+    reach: SeqNr,
+    newest: Instant,
+}
+
 pub struct Segments {
     segments: VecDeque<Segment>,
     // This is including unsent. So it's not FlightSize
@@ -147,6 +187,12 @@ pub struct Segments {
     // cut after it may sit behind it, as libtorrent sends floor packets
     // behind its probe (utp_stream.cpp v2.0.15:1528-1532).
     probe_seq_nr: Option<SeqNr>,
+
+    min_rtt: MinRtt,
+    // The latest send time among the packets delivered (RFC 8985 section
+    // 6.2 step 2, RACK.xmit_ts).
+    newest_delivered: Option<Instant>,
+    reported: Option<Reported>,
 }
 
 pub struct SegmentForSending<'a> {
@@ -336,6 +382,27 @@ pub enum ExpiredProbe {
     Empty,
 }
 
+fn lost_by_time(
+    offset: usize,
+    snd_una: SeqNr,
+    segment: &Segment,
+    newest_delivered: Option<Instant>,
+    reported: Option<Reported>,
+    reorder_window: Duration,
+) -> bool {
+    let newest = if offset == 0 {
+        newest_delivered
+    } else {
+        reported
+            .filter(|r| (snd_una + offset as u16).is_at_or_before(r.reach))
+            .map(|r| r.newest)
+    };
+    match (newest, segment.last_sent()) {
+        (Some(newest), Some(sent)) => newest > sent + reorder_window,
+        _ => false,
+    }
+}
+
 impl Segments {
     pub fn new(snd_una: SeqNr) -> Self {
         Segments {
@@ -349,6 +416,9 @@ impl Segments {
             flight_bytes: 0,
             delivered_bytes: 0,
             probe_seq_nr: None,
+            min_rtt: MinRtt::default(),
+            newest_delivered: None,
+            reported: None,
         }
     }
 
@@ -457,12 +527,65 @@ impl Segments {
         self.segments.front().is_some_and(|s| s.is_mtu_probe())
     }
 
-    // Whether the last segment is data sent and not yet delivered: no
-    // unsent segment waits behind it, and it is no MTU probe.
-    pub fn tail_is_outstanding_data(&self) -> bool {
+    // Whether any segment is sent and not acknowledged: the front one is
+    // never a delivered one.
+    pub fn any_outstanding(&self) -> bool {
+        self.segments.front().is_some_and(|s| s.send_count() > 0)
+    }
+
+    // The highest segment up to `highest_sent` not yet delivered, which a
+    // loss probe resends, unless it is an MTU probe. RFC 8985 section 7.3
+    // resends the highest one sent; when a SACK showed that one delivered,
+    // the peer would only drop the copy, while the highest one missing may
+    // fill its hole, and its ACK shows as much of what went before.
+    pub fn highest_outstanding_data(&self, highest_sent: SeqNr) -> Option<SeqNr> {
+        let sent = self.flight_take(highest_sent);
+        let (offset, segment) = self
+            .segments
+            .range(..sent)
+            .enumerate()
+            .rev()
+            .find(|(_, s)| !s.is_delivered)?;
+        (segment.send_count() > 0 && !segment.is_mtu_probe).then(|| self.snd_una + offset as u16)
+    }
+
+    // The payload of the segment after `highest_sent`, when it waits unsent
+    // and is no MTU probe.
+    pub fn next_unsent_data(&self, highest_sent: SeqNr) -> Option<usize> {
         self.segments
-            .back()
-            .is_some_and(|s| s.send_count() > 0 && !s.is_delivered && !s.is_mtu_probe)
+            .get(self.flight_take(highest_sent))
+            .filter(|s| s.send_count() == 0 && !s.is_mtu_probe)
+            .map(|s| s.payload_size)
+    }
+
+    // Lost by time: a packet sent later than this one by more than the
+    // reordering window, a quarter of the least round trip, was delivered
+    // (RFC 8985 section 6.2 steps 4 and 5). Every ACK says the oldest packet
+    // is missing. Of the others only a SACK says so, and only as far as it
+    // reaches: a receiver may hold packets its SACK has no room for.
+    fn is_lost_by_time(&self, offset: usize, segment: &Segment, rtt: Duration) -> bool {
+        lost_by_time(
+            offset,
+            self.snd_una,
+            segment,
+            self.newest_delivered,
+            self.reported,
+            self.min_rtt.get().unwrap_or(rtt) / 4,
+        )
+    }
+
+    // Whether any packet out is lost by time. Walks only as far as a SACK
+    // reached past the cumulative ACK.
+    pub fn any_lost_by_time(&self, rtt: Duration) -> bool {
+        let reach = self
+            .reported
+            .and_then(|r| r.reach.signed_offset_from(self.snd_una))
+            .map_or(0, |offset| offset.max(0) as usize);
+        self.segments
+            .iter()
+            .take(reach + 1)
+            .enumerate()
+            .any(|(offset, s)| !s.is_delivered && self.is_lost_by_time(offset, s, rtt))
     }
 
     pub fn sole_outstanding_is_mtu_probe(&self) -> bool {
@@ -629,6 +752,21 @@ impl Segments {
         // ago: such an ACK times nothing (Karn). Otherwise a packet sent once
         // and not reported before is a sample.
         let mut covers_resend = false;
+        // RFC 8985 section 6.2 step 2: a resent packet acknowledged sooner
+        // than the least round trip after its resend was delivered by an
+        // earlier send, and says nothing of when that send left.
+        let min_rtt = self.min_rtt.get();
+        let mut newest_delivered = self.newest_delivered;
+        let mut on_newly_delivered = |segment: &Segment| {
+            let Some(sent) = segment.last_sent() else {
+                return;
+            };
+            let too_soon = segment.retransmit_count() > 0
+                && min_rtt.is_some_and(|least| now.saturating_duration_since(sent) < least);
+            if !too_soon {
+                newest_delivered = newest_delivered.max(Some(sent));
+            }
+        };
 
         if let Some(offset) = ack_header
             .ack_nr
@@ -649,6 +787,7 @@ impl Segments {
                 if !segment.is_delivered {
                     covers_resend |= segment.retransmit_count() > 0;
                     segment.update_rtt(now, &mut new_rtt);
+                    on_newly_delivered(&segment);
                 }
                 removed += 1;
                 payload_size += segment.payload_size;
@@ -674,6 +813,7 @@ impl Segments {
                         segment.is_delivered = true;
                         covers_resend |= segment.retransmit_count() > 0;
                         segment.update_rtt(now, &mut new_rtt);
+                        on_newly_delivered(segment);
                         if !segment.size_given_up {
                             max_acked_payload_size =
                                 max_acked_payload_size.max(segment.payload_size);
@@ -717,6 +857,20 @@ impl Segments {
             _ => {}
         };
 
+        self.newest_delivered = newest_delivered;
+        // A SACK that reaches less far than one before it, as on a DATA
+        // packet the peer built earlier, takes nothing back.
+        if let (Some(sack), Some(newest)) = (ack_header.extensions.selective_ack, newest_delivered)
+        {
+            let reach = ack_header.ack_nr + 1 + sack.len() as u16;
+            if self
+                .reported
+                .is_none_or(|r| r.reach.is_before(self.snd_una) || reach.is_at_or_after(r.reach))
+            {
+                self.reported = Some(Reported { reach, newest });
+            }
+        }
+
         // Cleanup the beginning of the queue if an older ACK ends up marking it delivered.
         while let Some(segment) = self.segments.front() {
             if !segment.is_delivered {
@@ -731,11 +885,18 @@ impl Segments {
             self.snd_una += 1;
             self.segments.pop_front().unwrap();
         }
+        // What a SACK said ends with the last packet it spoke for. Kept
+        // longer, its reach would compare as ahead of the window once half
+        // the sequence space has gone by, and hold back every later SACK's.
+        self.reported = self.reported.filter(|r| !r.reach.is_before(self.snd_una));
         self.check_running_totals();
 
         self.removed_offset += payload_size as u64;
         if covers_resend {
             new_rtt = None;
+        }
+        if let Some(rtt) = new_rtt {
+            self.min_rtt.sample(now, rtt);
         }
 
         OnAckResult {
@@ -824,6 +985,10 @@ impl Segments {
         // After this we don't consider the packet being in the network.
         // rtt/2 might be a bit too aggressive.
         let expiry_threshold = calc_pipe_expiry(rtt);
+        let snd_una = self.snd_una;
+        let newest_delivered = self.newest_delivered;
+        let reported = self.reported;
+        let reorder_window = self.min_rtt.get().unwrap_or(rtt) / 4;
 
         for (offset, seq_nr, segment, last_sent) in self
             .segments
@@ -876,7 +1041,15 @@ impl Segments {
             } else {
                 delivered_segs > SACK_DUP_THRESH as usize
             };
-            segment.is_lost = offset <= self.sack_depth + 1 && evidence;
+            segment.is_lost = (offset <= self.sack_depth + 1 && evidence)
+                || lost_by_time(
+                    offset,
+                    snd_una,
+                    segment,
+                    newest_delivered,
+                    reported,
+                    reorder_window,
+                );
             if !counted {
                 continue;
             }
@@ -1297,9 +1470,9 @@ mod tests {
             item.on_sent(t0, &stats);
         }
         // 11-14 SACKed: 10 is lost and resent.
-        ftx.remove_up_to_ack(t0, &make_sack_header(9, [0, 1, 2, 3]));
-        ftx.calc_pipe(9.into(), 15.into(), 15.into(), rtt, t0);
         let t1 = t0 + rtt;
+        ftx.remove_up_to_ack(t1, &make_sack_header(9, [0, 1, 2, 3]));
+        ftx.calc_pipe(9.into(), 15.into(), 15.into(), rtt, t1);
         {
             let mut head = ftx.iter_mut_for_sending(None).next().unwrap();
             assert!(head.is_lost());
@@ -1311,17 +1484,18 @@ mod tests {
         ftx.calc_pipe(10.into(), 15.into(), 15.into(), rtt, t1);
         assert!(!ftx.iter_mut_for_sending(None).next().unwrap().is_lost());
 
-        // 16-21 go out after the resend; three SACKed are not enough, four
-        // are.
-        let t2 = t1 + rtt;
+        // 16-21 go out after the resend, too soon after it for their send
+        // times to show it lost; three SACKed are not enough, four are.
+        let t2 = t1 + rtt / 8;
         for mut item in ftx.iter_mut_for_sending(Some(16.into())) {
             item.on_sent(t2, &stats);
         }
-        ftx.remove_up_to_ack(t2, &make_sack_header(9, [0, 1, 2, 3, 4, 5, 6, 7]));
-        ftx.calc_pipe(10.into(), 21.into(), 21.into(), rtt, t2);
+        let t3 = t2 + rtt;
+        ftx.remove_up_to_ack(t3, &make_sack_header(9, [0, 1, 2, 3, 4, 5, 6, 7]));
+        ftx.calc_pipe(10.into(), 21.into(), 21.into(), rtt, t3);
         assert!(!ftx.iter_mut_for_sending(None).next().unwrap().is_lost());
-        ftx.remove_up_to_ack(t2, &make_sack_header(9, [8]));
-        ftx.calc_pipe(10.into(), 21.into(), 21.into(), rtt, t2);
+        ftx.remove_up_to_ack(t3, &make_sack_header(9, [8]));
+        ftx.calc_pipe(10.into(), 21.into(), 21.into(), rtt, t3);
         let head = ftx.iter_mut_for_sending(None).next().unwrap();
         assert_eq!(head.seq_nr(), 10.into());
         assert!(head.is_lost());
