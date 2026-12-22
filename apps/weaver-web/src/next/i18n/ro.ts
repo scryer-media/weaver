@@ -3151,6 +3151,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Clonă",
   "next.crossSeed.link.HARD_LINKED": "Legătură fizică",
   "next.crossSeed.link.COPIED": "Copie",
+  "next.crossSeed.link.IN_PLACE": "Pe loc",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} de cross-seeduri",
   "next.crossSeed.state.FETCHING": "Se preia",

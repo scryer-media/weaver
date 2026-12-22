@@ -897,7 +897,7 @@ impl TorrentService {
                     }
                     if carried == Carried::Copied
                         && let Some(placed) = &mut torrent.record.cross_seed
-                        && placed.link == Some(LinkKind::HardLinked)
+                        && matches!(placed.link, Some(LinkKind::HardLinked | LinkKind::InPlace))
                     {
                         placed.link = Some(LinkKind::Copied);
                         if let Some(store) = &torrent.store {

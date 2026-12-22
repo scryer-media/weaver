@@ -2810,6 +2810,7 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "克隆",
   "next.crossSeed.link.HARD_LINKED": "硬链接",
   "next.crossSeed.link.COPIED": "副本",
+  "next.crossSeed.link.IN_PLACE": "原位",
   "next.crossSeed.count.one": "{{count}} 个辅种",
   "next.crossSeed.count.other": "{{count}} 个辅种",
   "next.crossSeed.state.FETCHING": "获取中",

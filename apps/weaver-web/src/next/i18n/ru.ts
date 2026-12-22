@@ -3133,6 +3133,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Клон",
   "next.crossSeed.link.HARD_LINKED": "Жёсткая ссылка",
   "next.crossSeed.link.COPIED": "Копия",
+  "next.crossSeed.link.IN_PLACE": "На месте",
   "next.crossSeed.count.one": "{{count}} кросс-сид",
   "next.crossSeed.count.other": "{{count}} кросс-сидов",
   "next.crossSeed.state.FETCHING": "Загружается",

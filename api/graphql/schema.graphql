@@ -837,9 +837,14 @@ enum CrossSeedLink {
 	"""
 	HARD_LINKED
 	"""
-	Hard links once, copied since by a move to another disk.
+	The other torrent's files, or hard links of them, once; copied since
+	by a move.
 	"""
 	COPIED
+	"""
+	The other torrent's files, where they are and as they are named.
+	"""
+	IN_PLACE
 }
 
 """

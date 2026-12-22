@@ -3120,6 +3120,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Klon",
   "next.crossSeed.link.HARD_LINKED": "Hardlink",
   "next.crossSeed.link.COPIED": "Kopie",
+  "next.crossSeed.link.IN_PLACE": "An Ort und Stelle",
   "next.crossSeed.count.one": "{{count}} Cross-Seed",
   "next.crossSeed.count.other": "{{count}} Cross-Seeds",
   "next.crossSeed.state.FETCHING": "Wird abgerufen",
@@ -3190,6 +3191,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Enthält einen abgelehnten Dateityp",
   "next.crossSeed.reason.UNNAMED": "Er hat keinen Namen",
   "next.crossSeed.reason.BEING_REMOVED": "Wird noch entfernt",
+    "Seine Dateien werden gerade entfernt",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH":
     "Unter seinem anderen Hash vorhanden",
   "next.crossSeed.reason.NO_NETWORK": "Keine Netzwerkroute",

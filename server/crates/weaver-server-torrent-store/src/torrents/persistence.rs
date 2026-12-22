@@ -2316,11 +2316,12 @@ async fn carried_tx(tx: &mut SqlTx<'_>, id: i64, carried: Carried) -> Result<(),
         Carried::Copied => tx
             .execute(
                 "UPDATE torrent_cross_seeds SET link_kind = {} \
-                  WHERE job_id = {} AND link_kind = {}",
+                  WHERE job_id = {} AND link_kind IN ({}, {})",
                 &[
                     SqlArg::Text(LinkKind::Copied.code().to_owned()),
                     SqlArg::I64(id),
                     SqlArg::Text(LinkKind::HardLinked.code().to_owned()),
+                    SqlArg::Text(LinkKind::InPlace.code().to_owned()),
                 ],
             )
             .await

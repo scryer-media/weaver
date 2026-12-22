@@ -228,8 +228,9 @@ the operator or an app), `FEED` (an RSS rule with the `MATCH` action),
 `INDEXER` (a search of an indexer) or `ANNOUNCE` (another program announced
 it); null on any other torrent. `crossSeedOf` is the torrent it was linked
 from, null once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
-blocks), `HARD_LINKED` (the same files under other names), `COPIED` (hard
-links once, copied since by a move to another disk).
+blocks), `HARD_LINKED` (the same files under other names), `IN_PLACE` (the
+very files of the other torrent, where they are), `COPIED` (either of the
+last two once, copied since by a move).
 
 One from a feed, a search or an announce in category `tv` is reported in
 `tv.cross-seed`, so an app that watches `tv` does not import it: by the

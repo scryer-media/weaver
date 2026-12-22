@@ -3185,6 +3185,7 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Klon",
   "next.crossSeed.link.HARD_LINKED": "Twarde dowiązanie",
   "next.crossSeed.link.COPIED": "Kopia",
+  "next.crossSeed.link.IN_PLACE": "W miejscu",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} cross-seedów",
   "next.crossSeed.state.FETCHING": "Pobieranie",

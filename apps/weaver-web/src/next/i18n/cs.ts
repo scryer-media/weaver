@@ -3067,6 +3067,7 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Klon",
   "next.crossSeed.link.HARD_LINKED": "Pevný odkaz",
   "next.crossSeed.link.COPIED": "Kopie",
+  "next.crossSeed.link.IN_PLACE": "Na místě",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} cross-seedů",
   "next.crossSeed.state.FETCHING": "Stahuje se",

@@ -3072,6 +3072,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Клон",
   "next.crossSeed.link.HARD_LINKED": "Чврста веза",
   "next.crossSeed.link.COPIED": "Копија",
+  "next.crossSeed.link.IN_PLACE": "На месту",
   "next.crossSeed.count.one": "{{count}} крос-сид",
   "next.crossSeed.count.other": "{{count}} крос-сидова",
   "next.crossSeed.state.FETCHING": "Преузима се",

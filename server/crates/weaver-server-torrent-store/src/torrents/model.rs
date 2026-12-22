@@ -392,19 +392,22 @@ pub enum LinkKind {
     Cloned,
     /// The source's very files under other names.
     HardLinked,
-    /// Hard links once, copied since by a move to another disk: files of
-    /// their own.
+    /// Hard links, or files listed in place, once; copied since by a move:
+    /// files of their own.
     Copied,
+    /// The source's very files, listed where they are.
+    InPlace,
 }
 
 impl LinkKind {
-    pub const ALL: [Self; 3] = [Self::Cloned, Self::HardLinked, Self::Copied];
+    pub const ALL: [Self; 4] = [Self::Cloned, Self::HardLinked, Self::Copied, Self::InPlace];
 
     pub const fn code(self) -> &'static str {
         match self {
             Self::Cloned => "cloned",
             Self::HardLinked => "hard_linked",
             Self::Copied => "copied",
+            Self::InPlace => "in_place",
         }
     }
 
@@ -584,6 +587,8 @@ impl WritePolicy {
         };
         match (placed.link, &placed.linked_files) {
             (Some(LinkKind::Cloned | LinkKind::Copied), _) => Self::Writable,
+            // Files in place are the source's whole, whatever is kept.
+            (Some(LinkKind::InPlace), _) => Self::Linked,
             (Some(LinkKind::HardLinked) | None, None) => Self::Linked,
             (Some(LinkKind::HardLinked) | None, Some(files)) => Self::PartlyLinked(files.clone()),
         }
@@ -1049,4 +1054,7 @@ pub enum TorrentInsert {
     Inserted,
     // A torrent with the same infohash is already this job.
     Duplicate(JobId),
+    // A file of it is one this job, going with its files, is about to
+    // delete: nothing was written.
+    FilesLeaving(JobId),
 }

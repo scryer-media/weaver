@@ -2849,6 +2849,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "複製體",
   "next.crossSeed.link.HARD_LINKED": "硬連結",
   "next.crossSeed.link.COPIED": "副本",
+  "next.crossSeed.link.IN_PLACE": "原位",
   "next.crossSeed.count.one": "{{count}} 個輔種",
   "next.crossSeed.count.other": "{{count}} 個輔種",
   "next.crossSeed.state.FETCHING": "擷取中",

@@ -3140,6 +3140,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Κλώνος",
   "next.crossSeed.link.HARD_LINKED": "Σκληρός σύνδεσμος",
   "next.crossSeed.link.COPIED": "Αντίγραφο",
+  "next.crossSeed.link.IN_PLACE": "Επιτόπου",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} cross-seed",
   "next.crossSeed.state.FETCHING": "Λήψη",

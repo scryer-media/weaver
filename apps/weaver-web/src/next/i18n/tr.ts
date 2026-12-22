@@ -3034,6 +3034,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Klon",
   "next.crossSeed.link.HARD_LINKED": "Sabit bağlantı",
   "next.crossSeed.link.COPIED": "Kopya",
+  "next.crossSeed.link.IN_PLACE": "Yerinde",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} cross-seed",
   "next.crossSeed.state.FETCHING": "Alınıyor",

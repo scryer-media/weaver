@@ -3080,6 +3080,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Klooni",
   "next.crossSeed.link.HARD_LINKED": "Kova linkki",
   "next.crossSeed.link.COPIED": "Kopio",
+  "next.crossSeed.link.IN_PLACE": "Paikallaan",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} cross-seediä",
   "next.crossSeed.state.FETCHING": "Haetaan",

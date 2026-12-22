@@ -3175,6 +3175,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Клон",
   "next.crossSeed.link.HARD_LINKED": "Жорстке посилання",
   "next.crossSeed.link.COPIED": "Копія",
+  "next.crossSeed.link.IN_PLACE": "На місці",
   "next.crossSeed.count.one": "{{count}} крос-сид",
   "next.crossSeed.count.other": "{{count}} крос-сидів",
   "next.crossSeed.state.FETCHING": "Отримується",

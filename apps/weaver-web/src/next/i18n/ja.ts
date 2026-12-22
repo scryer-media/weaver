@@ -3055,6 +3055,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "クローン",
   "next.crossSeed.link.HARD_LINKED": "ハードリンク",
   "next.crossSeed.link.COPIED": "コピー",
+  "next.crossSeed.link.IN_PLACE": "元の場所のまま",
   "next.crossSeed.count.one": "{{count}} 件のクロスシード",
   "next.crossSeed.count.other": "{{count}} 件のクロスシード",
   "next.crossSeed.state.FETCHING": "取得中",

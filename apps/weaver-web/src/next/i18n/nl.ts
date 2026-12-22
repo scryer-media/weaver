@@ -3084,6 +3084,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Kloon",
   "next.crossSeed.link.HARD_LINKED": "Harde koppeling",
   "next.crossSeed.link.COPIED": "Kopie",
+  "next.crossSeed.link.IN_PLACE": "Ter plaatse",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} cross-seeds",
   "next.crossSeed.state.FETCHING": "Ophalen",

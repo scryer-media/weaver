@@ -31,12 +31,13 @@ export const crossSeedOriginKey = (origin: CrossSeedOrigin): string =>
   ORIGIN_LABELS[origin];
 
 /** How a cross-seed's files were made from its source's. */
-export type CrossSeedLink = "CLONED" | "HARD_LINKED" | "COPIED";
+export type CrossSeedLink = "CLONED" | "HARD_LINKED" | "COPIED" | "IN_PLACE";
 
 const LINK_LABELS: Record<CrossSeedLink, string> = {
   CLONED: "next.crossSeed.link.CLONED",
   HARD_LINKED: "next.crossSeed.link.HARD_LINKED",
   COPIED: "next.crossSeed.link.COPIED",
+  IN_PLACE: "next.crossSeed.link.IN_PLACE",
 };
 
 export const crossSeedLinkKey = (link: CrossSeedLink): string =>

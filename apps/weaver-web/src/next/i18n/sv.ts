@@ -3029,6 +3029,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "Klon",
   "next.crossSeed.link.HARD_LINKED": "Hård länk",
   "next.crossSeed.link.COPIED": "Kopia",
+  "next.crossSeed.link.IN_PLACE": "På plats",
   "next.crossSeed.count.one": "{{count}} cross-seed",
   "next.crossSeed.count.other": "{{count}} cross-seeds",
   "next.crossSeed.state.FETCHING": "Hämtar",

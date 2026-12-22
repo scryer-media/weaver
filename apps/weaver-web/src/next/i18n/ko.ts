@@ -2981,6 +2981,7 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.link.CLONED": "클론",
   "next.crossSeed.link.HARD_LINKED": "하드 링크",
   "next.crossSeed.link.COPIED": "복사본",
+  "next.crossSeed.link.IN_PLACE": "제자리",
   "next.crossSeed.count.one": "크로스 시드 {{count}}개",
   "next.crossSeed.count.other": "크로스 시드 {{count}}개",
   "next.crossSeed.state.FETCHING": "가져오는 중",

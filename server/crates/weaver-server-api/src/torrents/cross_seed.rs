@@ -64,8 +64,11 @@ pub enum CrossSeedLinkGql {
     Cloned,
     /// The other torrent's very files under other names.
     HardLinked,
-    /// Hard links once, copied since by a move to another disk.
+    /// The other torrent's files, or hard links of them, once; copied since
+    /// by a move.
     Copied,
+    /// The other torrent's files, where they are and as they are named.
+    InPlace,
 }
 
 impl From<LinkKind> for CrossSeedLinkGql {
@@ -74,6 +77,7 @@ impl From<LinkKind> for CrossSeedLinkGql {
             LinkKind::Cloned => Self::Cloned,
             LinkKind::HardLinked => Self::HardLinked,
             LinkKind::Copied => Self::Copied,
+            LinkKind::InPlace => Self::InPlace,
         }
     }
 }
