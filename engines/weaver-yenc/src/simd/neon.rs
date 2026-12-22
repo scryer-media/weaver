@@ -376,8 +376,34 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
         }
     }
 
+    // Window mode. A window with no `=`, CR or LF can be stored without
+    // compaction, but on article data whether a window is that clean depends
+    // on where the escapes fall: about one window in five, at random, which
+    // the branch predictor cannot learn on data it has not seen. In `dense`
+    // mode the clean test is skipped and every window takes the compaction
+    // path, which decodes a clean window to the same bytes. The mode follows
+    // the data: after the first 64 windows of a call, and every 256 after, it
+    // is dense while at least one input byte in `SPARSE_BELOW` was removed.
+    // Line breaks alone remove 2 in 130 and article data about 1 in 32.
+    const FIRST_DECISION: isize = 64 * WIDTH as isize;
+    const DECISION: isize = 256 * WIDTH as isize;
+    const SPARSE_BELOW: usize = 37;
+    let mut dense = true;
+    let mut mark_i = i;
+    let mut mark_out = out;
+    let mut decide_at = i.saturating_add(FIRST_DECISION);
+
     if !broke {
         while i != 0 {
+            if i == decide_at {
+                let seen = (i - mark_i) as usize;
+                let written = out.offset_from(mark_out) as usize;
+                dense = (seen - written) * SPARSE_BELOW >= seen;
+                mark_i = i;
+                mark_out = out;
+                decide_at = i + DECISION;
+            }
+
             // Straddle resolution for the previous window's tail classification.
             // `src + 2 < input.len()` holds by the loop bound (src + 131 <=
             // input.len()). Everything before `src` is already consumed and
@@ -444,7 +470,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
             // loop-carried through this path (see the `yencOffset` note above).
             // The `| esc_first` is one scalar `orr` off the vector dependency
             // chain; `esc_first` is already 0 here, so it needs no reset.
-            if (any_bits | esc_first) == 0 {
+            if !dense && (any_bits | esc_first) == 0 {
                 vst1q_u8_x4(
                     out,
                     uint8x16x4_t(
@@ -455,7 +481,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                     ),
                 );
                 out = out.add(WIDTH);
-            } else if any_bits != 0 {
+            } else if dense || any_bits != 0 {
                 // Fused bit-weight reduction: lane 0 → specials mask, lane 1 →
                 // `=` mask (oracle lines 102-125).
                 let merged = neon64_addp(
