@@ -15,6 +15,7 @@ pub mod dns;
 pub mod egress;
 pub mod endpoint_names;
 pub mod fault;
+mod hyper_io;
 pub mod i2p;
 pub mod metrics;
 pub mod pipe;

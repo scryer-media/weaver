@@ -1576,7 +1576,7 @@ pub enum AnnounceErrorKind {
     /// this part, for this cause: a bound ran out, the route below the
     /// router failed, or the answer or its stream did. What the router
     /// answered is [`Self::I2p`].
-    I2pGet(crate::i2p::http::I2pGetEnd),
+    I2pGet(weaver_tunnel::i2p::http::I2pGetEnd),
 }
 
 /// An announce that was not accepted.
@@ -1597,24 +1597,27 @@ impl From<&anyhow::Error> for AnnounceError {
         let refused = e.chain().find_map(|c| c.downcast_ref::<Refused>());
         let http = e
             .chain()
-            .find_map(|c| c.downcast_ref::<crate::i2p::http::HttpFault>());
+            .find_map(|c| c.downcast_ref::<weaver_tunnel::i2p::http::HttpFault>());
         let skipped = e.chain().any(|c| {
             c.downcast_ref::<Unreachable>() == Some(&Unreachable::Family)
                 || c.is::<crate::core::net::OffI2p>()
-        }) || matches!(http, Some(crate::i2p::http::HttpFault::OffI2p));
+        }) || matches!(http, Some(weaver_tunnel::i2p::http::HttpFault::OffI2p));
         let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
         let udp = e
             .chain()
             .find_map(|c| c.downcast_ref::<crate::i2p::udp::UdpFault>())
             .and_then(crate::i2p::udp::UdpFault::router);
-        if let Some(fault) = http.and_then(crate::i2p::http::HttpFault::router).or(udp) {
+        if let Some(fault) = http
+            .and_then(weaver_tunnel::i2p::http::HttpFault::router)
+            .or(udp)
+        {
             return Self {
                 kind: AnnounceErrorKind::I2p(fault),
                 message: format!("{e:#}"),
             };
         }
         // The end is context on the fault: read off the error, not its chain.
-        if let Some(end) = e.downcast_ref::<crate::i2p::http::I2pGetEnd>() {
+        if let Some(end) = e.downcast_ref::<weaver_tunnel::i2p::http::I2pGetEnd>() {
             return Self {
                 kind: AnnounceErrorKind::I2pGet(*end),
                 message: format!("{e:#}"),

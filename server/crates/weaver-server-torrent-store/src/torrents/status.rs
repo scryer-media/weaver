@@ -5,8 +5,8 @@ use super::model::{TorrentCounters, TorrentTracker, TrackerEntry, TrackerI2pCaus
 use std::collections::HashMap;
 use weaver_server_net::proxies::ResolvedBy;
 use weaver_server_settings::settings::model::{Seeding, SeedingGoalMode};
-use weaver_torrent::tracker::{I2pAnswer, I2pEndCause, I2pGetEnd};
 use weaver_torrent::{AnnounceError, AnnounceErrorKind, NamedBy, TrackerAnnounce, Unannounced};
+use weaver_tunnel::i2p::http::{Answer as I2pAnswer, I2pEndCause, I2pGetEnd};
 use weaver_tunnel::i2p::session::{
     Blocked, Fault, Lost, Missed, NameFault, NoSessionCause, Refusal, RouterDownCause, RouterFault,
     Table, Unreached, Unsupported,
@@ -1185,7 +1185,7 @@ mod tests {
     // answered in a form not read names no cause.
     #[test]
     fn an_i2p_get_that_ended_short_names_the_cause_the_operator_acts_on() {
-        use weaver_torrent::tracker::{Framed, Framing, I2pPhase};
+        use weaver_tunnel::i2p::http::{Framed, Framing, I2pPhase};
         let body = I2pPhase::Body(Framed {
             status: 200,
             framing: Framing::Close,

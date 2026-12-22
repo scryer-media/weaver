@@ -8,10 +8,9 @@
 use crate::EncryptionPolicy;
 use crate::buffers::ByteBuf;
 use crate::core::net::{
-    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, NoI2p, Opened, Resolved, Resolver,
-    is_i2p_name, is_idna, is_public,
+    ClientShape, ClientUse, HttpClients, HttpTarget, NamedBy, NoI2p, Resolved, Resolver,
+    is_i2p_name, is_idna, is_public, stamped_in,
 };
-use crate::i2p::http::{HttpFault, I2pGetEnd, Progress};
 use crate::reply::Reply;
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms::{NotPublic, Reachable, Unanswered, only_reachable};
@@ -26,6 +25,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
+use weaver_tunnel::i2p::http::{HttpFault, I2pGetEnd, Opened, Progress};
 
 use crate::core::{
     compact_ip::{CompactListInBuffer, CompactSerialize, CompactSerializeFixedLen},
@@ -715,7 +715,7 @@ pub(crate) async fn get(
             let connecting = phases.connecting(began, Instant::now());
             let progress = Progress::default();
             let reply = headers(phases, connecting, progress.opened(), async {
-                crate::i2p::http::get(
+                crate::i2p::reply::get(
                     &*leg,
                     &url,
                     headers_set,
@@ -1000,7 +1000,7 @@ async fn headers<R, E: From<Unanswered>>(
 ) -> Result<R, E> {
     by(
         || phases.headers(connecting, opened.at()),
-        opened.during(send),
+        stamped_in(opened, send),
     )
     .await
 }
@@ -2212,7 +2212,7 @@ mod tests {
                 crate::test_support::client(reqwest::Client::builder().no_proxy(), None, &shape)
                     .unwrap();
             let opened = Opened::default();
-            let response = opened.during(client.get(&url).send()).await.unwrap();
+            let response = stamped_in(&opened, client.get(&url).send()).await.unwrap();
             assert!(response.status().is_success());
             assert_eq!(opened.at().is_some(), stamped, "{shape:?}");
         }

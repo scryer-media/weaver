@@ -31,6 +31,8 @@ use std::{
 /// transport abstraction this trait is adapted to.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + Sync + 'a>>;
 
+use weaver_tunnel::i2p::http::Opened;
+pub use weaver_tunnel::i2p::is_i2p_name;
 pub use weaver_utp::{DatagramSend, Departure, DepartureSlot, Fragmenting, RecordsDeparture};
 
 // Windows fails recv_from on a UDP socket with these for a single datagram, and the socket keeps
@@ -417,16 +419,6 @@ pub trait Resolver: Send + Sync + 'static {
     fn resolve<'a>(&'a self, host: &'a str, port: u16) -> BoxFuture<'a, io::Result<Resolved>>;
 }
 
-/// Whether `host` is a name only I2P resolves: `i2p`, or a name under it.
-/// Case is ignored, and so is one trailing dot; libtorrent's `is_i2p_url`
-/// (src/string_util.cpp:446-454 at v2.0.15) takes a host that ends `.i2p`.
-pub fn is_i2p_name(host: &str) -> bool {
-    let host = host.trim_suffix('.');
-    host.rsplit('.')
-        .next()
-        .is_some_and(|tld| tld.eq_ignore_ascii_case("i2p"))
-}
-
 /// `raw` as a tracker's URL. A host that is a whole I2P destination,
 /// `<base64>.i2p` or bare, is put as that destination's
 /// `<base32 hash>.b32.i2p` name before it is parsed: a URL's host is case
@@ -705,29 +697,13 @@ tokio::task_local! {
     static OPENING: Opened;
 }
 
-/// When the connection one tracker request rides was opened, as the
-/// connector of a client of [`ClientUse::Tracker`] stamps it. A tracker's
-/// client is shared by every request to its target, so the slot is the
-/// request's, not the client's: it is handed to the connector through the
-/// task the request is sent in.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Opened(Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>);
-
-impl Opened {
-    /// When the connection was opened; None until it is.
-    pub(crate) fn at(&self) -> Option<tokio::time::Instant> {
-        *self.0.lock()
-    }
-
-    /// Stamps the connection open now.
-    pub(crate) fn stamp(&self) {
-        *self.0.lock() = Some(tokio::time::Instant::now());
-    }
-
-    /// `send`, with the connection it opens stamped here.
-    pub(crate) async fn during<F: Future>(&self, send: F) -> F::Output {
-        OPENING.scope(self.clone(), send).await
-    }
+/// `send`, with the connection it opens stamped in `opened`, by the
+/// connector of a client of [`ClientUse::Tracker`]. A tracker's client is
+/// shared by every request to its target, so the slot is the request's, not
+/// the client's: it is handed to the connector through the task the request
+/// is sent in.
+pub(crate) async fn stamped_in<F: Future>(opened: &Opened, send: F) -> F::Output {
+    OPENING.scope(opened.clone(), send).await
 }
 
 /// The layer a tracker client's connector carries. It stamps when each
@@ -767,7 +743,7 @@ where
         Box::pin(async move {
             let connection = connecting.await?;
             if let Some(opening) = opening {
-                *opening.0.lock() = Some(tokio::time::Instant::now());
+                opening.stamp();
             }
             Ok(connection)
         })
