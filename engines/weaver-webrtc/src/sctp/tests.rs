@@ -10,6 +10,8 @@
 //! | 9260 §§6-8 | TSN wrap, SACK gaps, duplicate removal, T3 | loss_and_reordering, retransmit_and_backoff |
 //! | 9260 §6.2 | window exhaustion, partial delivery | larger_than_window, tiny_pieces |
 //! | 9260 §7 | initial burst and reduction after loss | retransmit_and_backoff |
+//! | 9260 §7.2.1 | growth only while the window is full | slow_start_doubles_each_round_trip, an_unfilled_window_does_not_grow |
+//! | 9260 §7.2.2 | one packet per window | avoidance_adds_one_packet_each_round_trip |
 //! | 9260 §§3, 8 | heartbeat, unknown action bits, ABORT | controls_and_limits |
 //! | 9260 §9 | ordered shutdown, timer guard | reset_then_shutdown |
 //! | 8261 | one DTLS association, no address negotiation | pion_init_and_checksum |
@@ -1880,4 +1882,154 @@ fn loss_and_reordering() {
 #[ignore = "explicit, streaming 1 GiB SCTP acceptance run"]
 fn gigabyte_echo() {
     echo(1024 * 1024 * 1024);
+}
+
+/// One way bulk transfer. Packets and SACKs each cross whole flights at a
+/// time, as they reach a caller that takes all input before it sends.
+struct Bulk {
+    a: Association,
+    b: Association,
+    now: Instant,
+    sacks: VecDeque<Vec<u8>>,
+}
+
+impl Bulk {
+    fn new() -> Self {
+        let now = Instant::now();
+        let (mut a, mut b) = pair(now, true);
+        a.grant(2 * MAX_WINDOW, MAX_WINDOW);
+        b.grant(2 * MAX_WINDOW, MAX_WINDOW);
+        // Each states its larger window.
+        while let Some(mut update) = next_packet(&mut a, now) {
+            b.receive(&mut update, now);
+        }
+        let sacks = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+        let mut bulk = Self { a, b, now, sacks };
+        bulk.acknowledged(usize::MAX);
+        bulk
+    }
+
+    /// The sender takes up to `most` of the SACKs that have arrived.
+    fn acknowledged(&mut self, most: usize) {
+        for mut sack in self.sacks.drain(..most.min(self.sacks.len())) {
+            assert_eq!(sack[12], SACK);
+            self.a.receive(&mut sack, self.now);
+        }
+    }
+
+    /// The sender, never short of data, sends at most `most` packets.
+    fn send(&mut self, most: usize) -> Vec<Vec<u8>> {
+        let mut sent = Vec::new();
+        while sent.len() < most {
+            // Whole chunks only, so that packets measure the window.
+            while self.a.tx.write_room() >= 8 * (MTU - 28) {
+                assert!(self.a.write(Bytes::from(vec![7; 8 * (MTU - 28)])).is_none());
+            }
+            let Some(p) = next_packet(&mut self.a, self.now) else {
+                break;
+            };
+            assert_eq!(p[12], DATA);
+            sent.push(p);
+        }
+        sent
+    }
+
+    /// They all arrive and are read, and the receiver's SACKs start back.
+    fn deliver(&mut self, sent: Vec<Vec<u8>>, each: bool) {
+        self.now += Duration::from_millis(10);
+        for mut p in sent {
+            self.b.receive(&mut p, self.now);
+            if each {
+                self.b.rx.acknowledge(self.now);
+            }
+        }
+        while self.b.read().is_some() {}
+        self.now += Duration::from_millis(10);
+        self.b.timeout(self.now);
+        while let Some(sack) = next_packet(&mut self.b, self.now) {
+            self.sacks.push_back(sack);
+        }
+    }
+
+    /// One round trip. Returns the packets of its flight.
+    fn round(&mut self) -> usize {
+        self.acknowledged(usize::MAX);
+        let sent = self.send(usize::MAX);
+        let n = sent.len();
+        self.deliver(sent, false);
+        n
+    }
+}
+
+#[test]
+fn slow_start_doubles_each_round_trip() {
+    // All SACKs before the first send, or some between turns of sending.
+    for (acks, turn) in [(usize::MAX, usize::MAX), (3, 4), (20, 16)] {
+        let mut bulk = Bulk::new();
+        let mut flights = Vec::new();
+        for _ in 0..4 {
+            let mut flight = Vec::new();
+            loop {
+                bulk.acknowledged(acks);
+                let sent = bulk.send(turn);
+                if sent.is_empty() && bulk.sacks.is_empty() {
+                    break;
+                }
+                flight.extend(sent);
+            }
+            flights.push(flight.len());
+            bulk.deliver(flight, true);
+        }
+        assert_eq!(flights, [10, 20, 40, 80], "{acks} SACKs, {turn} packets");
+    }
+}
+
+#[test]
+fn avoidance_adds_one_packet_each_round_trip() {
+    let mut bulk = Bulk::new();
+    for _ in 0..4 {
+        bulk.round();
+    }
+    // A loss halves the window and ends slow start.
+    bulk.acknowledged(usize::MAX);
+    let mut sent = bulk.send(usize::MAX);
+    let before = sent.len();
+    sent.remove(0);
+    bulk.deliver(sent, false);
+    for _ in 0..3 {
+        bulk.round();
+    }
+    let first = bulk.round();
+    assert!(first < before * 2 / 3, "{first} after {before}");
+    let mut last = first;
+    // Each window comes back as many SACKs of two packets, all at once.
+    for _ in 0..16 {
+        let next = bulk.round();
+        assert!((last..=last + 2).contains(&next), "{last} then {next}");
+        last = next;
+    }
+    assert!((15..=17).contains(&(last - first)), "{first} to {last}");
+}
+
+#[test]
+fn an_unfilled_window_does_not_grow() {
+    let mut bulk = Bulk::new();
+    for _ in 0..3 {
+        bulk.round();
+    }
+    bulk.acknowledged(usize::MAX);
+    let full = bulk.send(usize::MAX);
+    let window = full.len();
+    bulk.deliver(full, true);
+    // Every few packets are acknowledged before the next few leave, so the
+    // sender never reaches the end of its window again.
+    for _ in 0..200 {
+        bulk.acknowledged(usize::MAX);
+        let sent = bulk.send(4);
+        assert_eq!(sent.len(), 4);
+        bulk.deliver(sent, true);
+    }
+    bulk.acknowledged(usize::MAX);
+    let after = bulk.send(usize::MAX).len();
+    assert!(after <= 3 * window, "{window} grew to {after}");
 }

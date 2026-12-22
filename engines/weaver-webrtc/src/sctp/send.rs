@@ -110,20 +110,31 @@ impl Path {
             (srtt + (4 * self.variation).max(Duration::from_millis(1))).clamp(RTO_MIN, RTO_MAX);
     }
 
-    fn delivered(&mut self, acked: usize, flight: usize) {
-        if self.recovery.is_some() || flight + PAYLOAD < self.cwnd {
+    /// Grow for one SACK. `advanced` means it moved the cumulative
+    /// acknowledgement. `full` means the window it acknowledges had filled
+    /// cwnd. All sizes here count payload, as cwnd does.
+    fn delivered(&mut self, acked: usize, advanced: bool, full: bool) {
+        if self.cwnd <= self.threshold {
+            // RFC 9260 section 7.2.1: slow start grows only while the window
+            // is fully utilized and the sender is not in Fast Recovery.
+            if advanced && full && self.recovery.is_none() {
+                self.cwnd = (self.cwnd + acked.min(MTU)).min(MAX_WINDOW);
+            }
             return;
         }
-        if self.cwnd <= self.threshold {
-            self.cwnd += acked.min(MTU);
-        } else {
-            self.partial += acked;
-            if self.partial >= self.cwnd {
-                self.partial -= self.cwnd;
-                self.cwnd += MTU;
-            }
+        // RFC 9260 section 7.2.2: count all newly acknowledged bytes, by the
+        // cumulative acknowledgement or a gap block. A window of them earns
+        // one packet if the sender had a full window outstanding.
+        self.partial += acked;
+        if self.partial < self.cwnd {
+            return;
         }
-        self.cwnd = self.cwnd.min(MAX_WINDOW);
+        if full {
+            self.partial -= self.cwnd;
+            self.cwnd = (self.cwnd + MTU).min(MAX_WINDOW);
+        } else {
+            self.partial = self.cwnd;
+        }
     }
 
     fn lost(&mut self, end: Tsn, timeout: bool) {
@@ -245,6 +256,11 @@ pub(super) struct Sender {
     held: usize,
     acked_prefix: usize,
     flight: usize,
+    // The last TSN out when the window last filled, if the latest run of
+    // sends ended that way. SACKs taken together before the next run all
+    // acknowledge that full window, though each leaves less of it
+    // outstanding for the one after.
+    filled: Option<Tsn>,
     probe: bool,
     // Window probe timeouts in a row with no SACK from the peer.
     unanswered: u8,
@@ -302,6 +318,7 @@ impl Sender {
             held: 0,
             acked_prefix: 0,
             flight: 0,
+            filled: None,
             probe: false,
             unanswered: 0,
             path: Path::new(),
@@ -311,6 +328,7 @@ impl Sender {
     pub fn new_path(&mut self) {
         self.path = Path::new();
         self.old_path = self.pieces.len();
+        self.stopped(false);
     }
 
     /// Until a non-retransmitted chunk is measured, sample one short burst.
@@ -426,6 +444,7 @@ impl Sender {
                 if self.flight != 0 && self.flight + piece.bytes.len() > self.path.cwnd {
                     piece.resend = true;
                     self.queued.push_front(tsn);
+                    self.stopped(true);
                     return None;
                 }
                 piece.in_flight = true;
@@ -448,7 +467,11 @@ impl Sender {
         }
 
         let bulk = self.unsent >= 4 * MTU;
-        let mut n = 12 + self.fresh(&mut out[12..MTU.min(limit)], now, queue)?;
+        let Some(n) = self.fresh(&mut out[12..MTU.min(limit)], now, queue) else {
+            self.stopped(self.flight >= self.path.cwnd);
+            return None;
+        };
+        let mut n = 12 + n;
         // Probe using two independently recoverable DATA chunks. A
         // cumulative ACK covering the second proves the whole packet arrived.
         // A narrow path can always take each retransmission on its own.
@@ -461,6 +484,10 @@ impl Sender {
         }
         header.finish_packet(&mut out[..n]);
         Some(n)
+    }
+
+    fn stopped(&mut self, full: bool) {
+        self.filled = full.then_some(self.last);
     }
 
     fn fresh(&mut self, out: &mut [u8], now: Instant, queue: DatagramQueue) -> Option<usize> {
@@ -543,6 +570,7 @@ impl Sender {
             self.path.size = PacketSize::Large;
         }
         self.window = ack.window.min(MAX_WINDOW);
+        let full = self.filled.is_some_and(|last| last.after(self.cumulative));
         if count == 0 {
             // Probes can repeat indefinitely while the receiver advertises no
             // room. They are not evidence of path failure. On reopening, send
@@ -559,16 +587,20 @@ impl Sender {
                     self.queued.push_front(self.cumulative.next());
                 }
             }
-            if self.gaps.end == 0 && high == 2 && self.adjacent_gap() {
+            if self.gaps.end == 0
+                && high == 2
+                && let Some(acked) = self.adjacent_gap()
+            {
+                self.path.delivered(acked, false, full);
                 return Ok(());
             }
             let covered = high.max(self.gaps.end);
             if covered != 0 {
-                self.selective(ack.gaps, 0, high, covered);
+                let acked = self.selective(ack.gaps, 0, high, covered);
+                self.path.delivered(acked, false, full);
             }
             return Ok(());
         }
-        let before = self.flight;
         let mut acked = 0;
         let mut sample = None;
         for i in 0..count {
@@ -616,25 +648,31 @@ impl Sender {
         } else {
             self.gaps.end = 0;
         }
-        self.path.delivered(acked, before);
+        self.path.delivered(acked, true, full);
+        if self.pieces.is_empty() {
+            // RFC 9260 section 7.2.2: all sent data is acknowledged.
+            self.path.partial = 0;
+        }
         Ok(())
     }
 
     // A validated gap ending at offset two acknowledges only the second
-    // chunk. Keep the first miss and bitmap for the next SACK.
-    fn adjacent_gap(&mut self) -> bool {
+    // chunk. Keep the first miss and bitmap for the next SACK. Returns the
+    // bytes newly acknowledged on the current path.
+    fn adjacent_gap(&mut self) -> Option<usize> {
         let first = &self.pieces[0];
         if first.missing == 0 && first.retries == 0 && !first.resend && self.pieces[1].in_flight {
             self.pieces[0].missing = 1;
             let second = &mut self.pieces[1];
             second.in_flight = false;
-            self.flight -= second.bytes.len();
+            let len = second.bytes.len();
+            self.flight -= len;
             self.gaps.bits[0] = 0b10;
             self.gaps.end = 2;
             self.settled_from = 0;
-            return true;
+            return Some(if self.old_path <= 1 { len } else { 0 });
         }
-        false
+        None
     }
 
     // Gap blocks are ordered, disjoint and bounded by outstanding TSNs.
@@ -753,6 +791,7 @@ impl Sender {
         // charging each retransmission only when it actually leaves.
         self.queued.clear();
         self.flight = 0;
+        self.stopped(false);
         for (index, chunk) in self.pieces.iter_mut().enumerate() {
             chunk.in_flight = false;
             chunk.missing = 0;
@@ -1114,27 +1153,42 @@ mod tests {
     #[test]
     fn congestion_growth_and_recovery_boundaries() {
         let mut path = Path::new();
-        path.delivered(2 * MTU, 0);
+        path.delivered(2 * MTU, true, false);
         assert_eq!(path.cwnd, INITIAL_CWND);
-        path.delivered(2 * MTU, INITIAL_CWND);
+        path.delivered(2 * MTU, false, true);
+        assert_eq!(path.cwnd, INITIAL_CWND, "gap blocks grow only avoidance");
+        path.delivered(2 * MTU, true, true);
         assert_eq!(path.cwnd, INITIAL_CWND + MTU);
         let half = path.cwnd / 2;
         path.lost(Tsn(10), false);
         path.lost(Tsn(11), false);
-        path.delivered(MTU, half);
+        path.delivered(MTU, true, true);
         assert_eq!(path.recovery, Some(Tsn(10)));
         assert_eq!((path.cwnd, path.threshold), (half, half));
         path.recovery = None;
-        path.delivered(MTU, half);
+        path.delivered(MTU, true, true);
         let window = half + MTU;
         assert_eq!(path.cwnd, window);
-        path.delivered(window - 1, window);
+        path.delivered(window - 1, true, true);
         assert_eq!(path.cwnd, window);
-        path.delivered(1, window);
+        path.delivered(1, false, true);
         assert_eq!(path.cwnd, window + MTU);
         path.lost(Tsn(12), true);
         assert_eq!(path.cwnd, MTU);
         assert_eq!(path.threshold, 4 * MTU);
         assert_eq!(path.partial, 0);
+    }
+
+    // RFC 9260 section 7.2.2: with less than a window outstanding, credit
+    // stops at one window and growth waits.
+    #[test]
+    fn avoidance_credit_stops_at_one_window_while_it_is_not_full() {
+        let mut path = Path::new();
+        path.threshold = 10 * MTU;
+        path.cwnd = 11 * MTU;
+        path.delivered(40 * MTU, true, false);
+        assert_eq!((path.cwnd, path.partial), (11 * MTU, 11 * MTU));
+        path.delivered(MTU, true, true);
+        assert_eq!((path.cwnd, path.partial), (12 * MTU, MTU));
     }
 }
