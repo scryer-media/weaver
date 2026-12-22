@@ -49,16 +49,26 @@ impl RandomSource for NoRandom {
     }
 }
 
-struct Server {
-    db: Database,
+pub(super) struct Server {
+    pub(super) db: Database,
     now: Arc<AtomicI64>,
     app: Router,
+    host: &'static str,
 }
 
-struct Answer {
-    status: StatusCode,
+// What a test chooses about the server it runs.
+pub(super) struct Setting {
+    pub(super) security: RuntimeSecurityConfig,
+    pub(super) login: bool,
+    pub(super) random: Box<dyn RandomSource>,
+    pub(super) peer: SocketAddr,
+    pub(super) host: &'static str,
+}
+
+pub(super) struct Answer {
+    pub(super) status: StatusCode,
     headers: HeaderMap,
-    body: Value,
+    pub(super) body: Value,
 }
 
 impl Answer {
@@ -68,7 +78,7 @@ impl Answer {
         assert!(self.body["error_description"].is_string());
     }
 
-    fn text(&self, field: &str) -> String {
+    pub(super) fn text(&self, field: &str) -> String {
         self.body[field]
             .as_str()
             .unwrap_or_else(|| panic!("no {field} in {}", self.body))
@@ -89,19 +99,38 @@ impl Server {
     }
 
     fn build(login: bool, random: Box<dyn RandomSource>) -> Self {
-        let db = Database::open_in_memory().unwrap();
-        let now = Arc::new(AtomicI64::new(START));
         let security = RuntimeSecurityConfig::default();
-        let auth_cache = LoginAuthCache::default();
         if login {
             security.apply_stored_access_policy_revision(None, None, false);
+        } else {
+            security.set_trusted_cidrs(vec!["127.0.0.0/8".parse().unwrap()]);
+        }
+        Self::with(Setting {
+            security,
+            login,
+            random,
+            peer: "127.0.0.1:49152".parse().unwrap(),
+            host: HOST,
+        })
+    }
+
+    pub(super) fn with(setting: Setting) -> Self {
+        let Setting {
+            security,
+            login,
+            random,
+            peer,
+            host,
+        } = setting;
+        let db = Database::open_in_memory().unwrap();
+        let now = Arc::new(AtomicI64::new(START));
+        let auth_cache = LoginAuthCache::default();
+        if login {
             auth_cache.replace(Some(CachedLoginAuth::new(
                 "admin",
                 hash_password(&test_password()).unwrap(),
                 &jwt::SigningKeys::for_database(&db).unwrap(),
             )));
-        } else {
-            security.set_trusted_cidrs(vec!["127.0.0.0/8".parse().unwrap()]);
         }
         let schema: weaver_server_api::WeaverSchema = async_graphql::Schema::build(
             weaver_server_api::QueryRoot::default(),
@@ -111,14 +140,15 @@ impl Server {
         .data(db.clone())
         .data(security.clone())
         .data(auth_cache.clone())
+        .data(ApiKeyCache::default())
         .finish();
         let session_token = SessionToken(Arc::new(PROCESS_SESSION.to_owned()));
-        let peer: SocketAddr = "127.0.0.1:49152".parse().unwrap();
         let inner = Router::new()
             .merge(oauth::routes())
             .route("/graphql", post(super::super::graphql::graphql_handler))
             .route("/api/login", post(auth::login_handler))
             .route("/api/auth/csrf", get(auth::csrf_handler))
+            .route("/api/auth/status", get(auth::auth_status_handler))
             .layer(axum::middleware::from_fn(auth::enforce_browser_csrf))
             .layer(Extension(schema))
             .layer(Extension(RequestAuthContext {
@@ -139,9 +169,10 @@ impl Server {
         Self {
             db,
             now,
+            host,
             app: Router::new()
                 .nest(BASE, inner)
-                .layer(axum::extract::connect_info::MockConnectInfo(peer)),
+                .layer(Extension(axum::extract::ConnectInfo(peer))),
         }
     }
 
@@ -149,7 +180,7 @@ impl Server {
         self.now.fetch_add(seconds, Ordering::SeqCst);
     }
 
-    async fn send(
+    pub(super) async fn send(
         &self,
         method: &str,
         path: &str,
@@ -159,7 +190,7 @@ impl Server {
         let mut request = Request::builder()
             .method(method)
             .uri(format!("{BASE}{path}"))
-            .header(header::HOST, HOST);
+            .header(header::HOST, self.host);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -201,7 +232,7 @@ impl Server {
         .await
     }
 
-    async fn register(&self) -> String {
+    pub(super) async fn register(&self) -> String {
         let answer = self
             .post_json(
                 "/oauth/register",
@@ -268,7 +299,7 @@ impl Server {
         returned(&back, "code").unwrap()
     }
 
-    async fn exchange(&self, client_id: &str, code: &str) -> Answer {
+    pub(super) async fn exchange(&self, client_id: &str, code: &str) -> Answer {
         self.post_form(
             "/oauth/token",
             &[
@@ -303,7 +334,7 @@ impl Server {
         (client_id, tokens)
     }
 
-    async fn graphql(&self, bearer: &str, query: &str) -> Answer {
+    pub(super) async fn graphql(&self, bearer: &str, query: &str) -> Answer {
         self.send(
             "POST",
             "/graphql",
@@ -330,7 +361,7 @@ impl Server {
     }
 }
 
-fn question(client_id: &str, scope: &str) -> Value {
+pub(super) fn question(client_id: &str, scope: &str) -> Value {
     json!({
         "approved": true,
         "responseType": "code",
@@ -343,7 +374,7 @@ fn question(client_id: &str, scope: &str) -> Value {
     })
 }
 
-fn returned(address: &str, name: &str) -> Option<String> {
+pub(super) fn returned(address: &str, name: &str) -> Option<String> {
     reqwest::Url::parse(address)
         .unwrap()
         .query_pairs()

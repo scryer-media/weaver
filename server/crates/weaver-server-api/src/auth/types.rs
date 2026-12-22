@@ -465,4 +465,6 @@ pub enum CallerIdentity {
     ScriptRun(String),
     // An app the operator linked, named by its link.
     OauthGrant(i64),
+    // The Android app this server runs in, by the token drawn at this start.
+    Device,
 }

@@ -15,6 +15,8 @@ use tower_http::limit::RequestBodyLimitLayer;
 use weaver_server_core::auth::generate_api_key;
 use weaver_server_core::security::{HttpAuthority, RuntimeSecurityConfig};
 
+use super::setup_code::FirstSetup;
+
 pub(super) const NZBGET_RPC_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,21 +144,22 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             .as_deref()
             == Some("pending")
     {
-        if super::setup_code::setup_code_required(
-            security.http_bind_address,
-            !security.trusted_proxies.is_empty(),
-        ) {
-            let (challenge, code) = super::setup_code::SetupChallenge::generate();
-            crate::logging::announce_setup_code(&code);
-            #[cfg(target_os = "android")]
-            crate::android_host::setup_code(&code);
-            tracing::warn!(
-                "first-time setup is waiting for the one-time setup code printed on the console (stderr)"
-            );
-            Some(challenge)
-        } else {
-            tracing::info!("first-time setup is open to a browser on this machine");
-            Some(super::setup_code::SetupChallenge::open())
+        match super::setup_code::first_setup(&security) {
+            FirstSetup::Code => {
+                let (challenge, code) = super::setup_code::SetupChallenge::generate();
+                crate::logging::announce_setup_code(&code);
+                #[cfg(target_os = "android")]
+                crate::android_host::setup_code(&code);
+                tracing::warn!(
+                    "first-time setup is waiting for the one-time setup code printed on the console (stderr)"
+                );
+                Some(challenge)
+            }
+            FirstSetup::Open => {
+                tracing::info!("first-time setup is open to a browser on this machine");
+                Some(super::setup_code::SetupChallenge::open())
+            }
+            FirstSetup::NotOffered => None,
         }
     } else {
         None

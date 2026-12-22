@@ -20,6 +20,8 @@ const listeners = new Set<() => void>();
 export interface AuthStatus {
   enabled?: boolean;
   authenticated?: boolean;
+  /** This is the Android app's own window, which has nothing to sign in to. */
+  deviceSession?: boolean;
   setupRequired?: boolean;
   oidc?: { displayName: string } | null;
   passwordLogin?: boolean;
@@ -62,6 +64,9 @@ function noteSignInWays(next: SignInWays) {
 
 /** Record a status answer; only a login this browser lacks changes anything. */
 export function noteAuthStatus(status: AuthStatus) {
+  if (typeof status.deviceSession === "boolean") {
+    noteDeviceSession(status.deviceSession);
+  }
   if (typeof status.enabled === "boolean") {
     noteLoginEnabled(status.enabled);
     noteSignInWays({
@@ -137,9 +142,36 @@ export function useLoginRequired(): boolean {
 }
 
 /**
- * Whether this server has a login at all, which is when there is something to
- * sign out of. Known before the interface mounts, from the same status answer
- * as `required`, and kept current by the security settings, which turn the
+ * Whether this page is the Android app's own window: the owner of the server
+ * on its device, with no session to sign out of and no password to be asked.
+ */
+let deviceSession = false;
+
+function noteDeviceSession(next: boolean) {
+  if (deviceSession === next) {
+    return;
+  }
+  deviceSession = next;
+  for (const listener of loginEnabledListeners) {
+    listener();
+  }
+}
+
+export function isDeviceSession(): boolean {
+  return deviceSession;
+}
+
+export function useDeviceSession(): boolean {
+  return useSyncExternalStore(
+    subscribeLoginEnabled,
+    isDeviceSession,
+    isDeviceSession,
+  );
+}
+
+/**
+ * Whether this server has a login at all. Known before the interface mounts,
+ * from the same status answer as `required`, and kept current by the security settings, which turn the
  * login on and off from inside the running page.
  */
 let loginEnabled = false;
@@ -162,12 +194,13 @@ function subscribeLoginEnabled(listener: () => void) {
   };
 }
 
-export function useLoginEnabled(): boolean {
-  return useSyncExternalStore(
-    subscribeLoginEnabled,
-    () => loginEnabled,
-    () => loginEnabled,
-  );
+/** Whether this page has something to sign out of. */
+export function canSignOut(): boolean {
+  return loginEnabled && !deviceSession;
+}
+
+export function useCanSignOut(): boolean {
+  return useSyncExternalStore(subscribeLoginEnabled, canSignOut, canSignOut);
 }
 
 /** The answer to a password sign-in while only the provider signs people in. */

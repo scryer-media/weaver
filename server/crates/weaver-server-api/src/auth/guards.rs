@@ -103,23 +103,25 @@ impl Guard for FreshAdminGuard {
         let identity = ctx
             .data::<CallerIdentity>()
             .map_err(|_| internal_error("missing caller identity"))?;
-        // A machine credential has no password to have typed recently.
-        if matches!(identity, CallerIdentity::ApiKey(_)) {
-            return Ok(());
-        }
-        // A linked app never passes: what it made here, an API key above
-        // all, would outlive the removal of its link.
-        if matches!(identity, CallerIdentity::OauthGrant(_)) {
-            return Err(graphql_error(
-                "FORBIDDEN",
-                "a linked app cannot make this change",
-            ));
-        }
-        let CallerIdentity::Jwt(hash) = identity else {
-            return Err(graphql_error(
-                "REAUTH_REQUIRED",
-                "recent password verification required",
-            ));
+        let hash = match identity {
+            // A machine credential, and the app this server runs in, have no
+            // password to have typed recently.
+            CallerIdentity::ApiKey(_) | CallerIdentity::Device => return Ok(()),
+            // A linked app never passes: what it made here, an API key above
+            // all, would outlive the removal of its link.
+            CallerIdentity::OauthGrant(_) => {
+                return Err(graphql_error(
+                    "FORBIDDEN",
+                    "a linked app cannot make this change",
+                ));
+            }
+            CallerIdentity::Local(_) | CallerIdentity::ScriptRun(_) => {
+                return Err(graphql_error(
+                    "REAUTH_REQUIRED",
+                    "recent password verification required",
+                ));
+            }
+            CallerIdentity::Jwt(hash) => hash,
         };
         let token_hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
         let db = ctx

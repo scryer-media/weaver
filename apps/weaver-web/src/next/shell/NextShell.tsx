@@ -23,7 +23,7 @@ import { useBackDismiss } from "@/lib/android-back";
 import { useRemoteFocusScope } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
-import { useLoginEnabled } from "@/lib/login-required";
+import { useCanSignOut } from "@/lib/login-required";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
@@ -210,7 +210,7 @@ function WideShell({
   const [controlsOpen, setControlsOpen] = useState(false);
   const closeControls = useCallback(() => setControlsOpen(false), []);
   const { pathname } = useLocation();
-  const loginEnabled = useLoginEnabled();
+  const canSignOut = useCanSignOut();
 
   // Following a link out of the drawer should leave the drawer behind.
   useEffect(() => {
@@ -299,7 +299,7 @@ function WideShell({
       <ThroughputBlock />
       {!navOpen || onDismiss ? <RailShortcuts onNavigate={onDismiss} /> : null}
       {/* A screen that draws its own header has no panel on a phone, so its sign out is here. */}
-      {onDismiss && loginEnabled && header !== undefined ? (
+      {onDismiss && canSignOut && header !== undefined ? (
         <PhoneSignOut variant="drawer" />
       ) : null}
     </>
@@ -373,8 +373,7 @@ function WideShell({
                       {note}
                     </span>
                   )}
-                  {(controls !== undefined && controlsFlyout) ||
-                  loginEnabled ? (
+                  {(controls !== undefined && controlsFlyout) || canSignOut ? (
                     <button
                       type="button"
                       onClick={() => setControlsOpen(true)}
@@ -416,7 +415,7 @@ function WideShell({
               </header>
             )}
           </div>
-          {loginEnabled ? <SignOutControl /> : null}
+          {canSignOut ? <SignOutControl /> : null}
         </div>
 
         {controlsOpen ? (
@@ -445,7 +444,7 @@ function WideShell({
               <div className="flex min-h-0 flex-1 flex-col">
                 {controlsFlyout?.content(closeControls)}
               </div>
-              {loginEnabled ? (
+              {canSignOut ? (
                 <div className="flex-none border-t border-wv-line-strong px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                   <PhoneSignOut variant="panel" />
                 </div>

@@ -23,10 +23,12 @@ use weaver_server_core::auth::{
     OidcSignInPage, SignInMethod, derive_browser_csrf_token, generate_browser_session_secret,
     hash_api_key, verify_password,
 };
-use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
 pub(super) const JWT_COOKIE_NAME: &str = "weaver_jwt";
 pub(super) const SESSION_COOKIE_NAME: &str = "weaver_session";
+// Set by the Android app on its own web view, never by the server.
+pub(super) const DEVICE_COOKIE_NAME: &str = "weaver_device";
 pub(super) const LOGIN_MAX_FAILURES: usize = 5;
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const LOGIN_LIMITER_MAX_KEYS: usize = 1024;
@@ -251,7 +253,7 @@ pub(super) fn epoch_seconds() -> i64 {
         .as_secs() as i64
 }
 
-pub(super) fn hash_to_hex(hash: [u8; 32]) -> String {
+pub(crate) fn hash_to_hex(hash: [u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(64);
     for byte in hash {
@@ -279,6 +281,50 @@ pub(super) fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> 
         .flat_map(|value| value.split(';'))
         .map(str::trim)
         .find_map(|cookie| cookie.strip_prefix(&prefix).map(|value| value.to_string()))
+}
+
+// The device cookie of a request, when it is the token this server drew at
+// this start.
+fn device_token(security: &RuntimeSecurityConfig, headers: &HeaderMap) -> Option<String> {
+    let verifier = match &security.device_session {
+        DeviceSession::Off | DeviceSession::Unavailable => return None,
+        DeviceSession::Open { verifier } => verifier,
+    };
+    extract_cookie(headers, DEVICE_COOKIE_NAME)
+        .filter(|cookie| jwt::service::verify_browser_csrf_token(cookie, verifier))
+}
+
+// Whether a request comes from the Android app this server runs in.
+fn is_device_request(
+    security: &RuntimeSecurityConfig,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> bool {
+    security.admits_device_from(peer, headers) && device_token(security, headers).is_some()
+}
+
+// Whether a request with the device cookie comes from a page of this
+// listener. There is no stored session to name an origin, so an Origin is
+// held to the host the request was sent to.
+fn device_origin_matches(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::ORIGIN) {
+        return device_write_origin_matches(headers);
+    }
+    same_origin_request(headers)
+}
+
+// The same for a change, which has to name its Origin.
+fn device_write_origin_matches(headers: &HeaderMap) -> bool {
+    let host = super::routes::host_header_authority(headers).ok().flatten();
+    host.is_some_and(|host| {
+        canonical_browser_origin(headers).is_ok_and(|origin| origin_host_matches(&origin, &host))
+    })
+}
+
+// The device session's proof for changes. One-way, so it does not give the
+// token away.
+fn device_csrf_token(token: &str) -> String {
+    derive_browser_csrf_token(token, &hash_api_key("weaver-device-csrf-v1"))
 }
 
 fn explicit_api_key(headers: &HeaderMap) -> Result<Option<String>, StatusCode> {
@@ -425,6 +471,18 @@ pub(super) async fn resolve_caller(
             });
         }
         return Err(StatusCode::UNAUTHORIZED);
+    }
+
+    if let BrowserSessionPolicy::TrustedPeer(peer) = browser_session
+        && is_device_request(security, peer, headers)
+    {
+        if !device_origin_matches(headers) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return Ok(ResolvedCaller {
+            scope: CallerScope::Admin,
+            identity: CallerIdentity::Device,
+        });
     }
 
     // The authenticated policy uses an opaque, persisted browser credential;
@@ -603,10 +661,14 @@ pub(super) async fn validate_browser_csrf(
     security: &RuntimeSecurityConfig,
     headers: &HeaderMap,
 ) -> Result<(), StatusCode> {
-    if !security.authenticated_access_mode() || extract_session_cookie(headers).is_none() {
+    if !security.authenticated_access_mode() {
         return Ok(());
     }
-    let token = extract_session_cookie(headers).ok_or(StatusCode::FORBIDDEN)?;
+    let device = device_token(security, headers);
+    let session = extract_session_cookie(headers);
+    if device.is_none() && session.is_none() {
+        return Ok(());
+    }
     let mut csrf_headers = headers.get_all("x-weaver-csrf").iter();
     let csrf = csrf_headers
         .next()
@@ -616,6 +678,14 @@ pub(super) async fn validate_browser_csrf(
     if csrf_headers.next().is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
+    if let Some(device) = device {
+        let expected = hash_to_hex(hash_api_key(&device_csrf_token(&device)));
+        return (device_write_origin_matches(headers)
+            && jwt::service::verify_browser_csrf_token(csrf, &expected))
+        .then_some(())
+        .ok_or(StatusCode::FORBIDDEN);
+    }
+    let token = session.ok_or(StatusCode::FORBIDDEN)?;
     let hash = hash_to_hex(hash_api_key(&token));
     let db = db.clone();
     let session =
@@ -696,6 +766,11 @@ pub(super) async fn open_browser_session(
                     db.revoke_browser_session(&session.token_hash, now)?;
                 }
                 Ok::<_, weaver_server_core::StateError>(kept)
+            }
+            // The app's session is the token it holds, never a stored one.
+            SignInMethod::Device => {
+                db.revoke_browser_session(&session.token_hash, now)?;
+                Ok(false)
             }
         }
     })
@@ -1652,10 +1727,16 @@ pub(super) async fn require_fresh_admin(
     if !caller.scope.is_admin() {
         return Err(super::Refused::Scope);
     }
-    if !request_auth.security.authenticated_access_mode()
-        || matches!(&caller.identity, CallerIdentity::ApiKey(_))
-    {
+    if !request_auth.security.authenticated_access_mode() {
         return Ok(caller);
+    }
+    match &caller.identity {
+        // The app this server runs in has no password to have typed.
+        CallerIdentity::ApiKey(_) | CallerIdentity::Device => return Ok(caller),
+        CallerIdentity::Jwt(_)
+        | CallerIdentity::Local(_)
+        | CallerIdentity::ScriptRun(_)
+        | CallerIdentity::OauthGrant(_) => {}
     }
     let Some(token) = extract_session_cookie(headers) else {
         return Err(super::Refused::Caller(StatusCode::UNAUTHORIZED));
@@ -1802,6 +1883,22 @@ pub(super) async fn csrf_handler(
 ) -> Response {
     if !security.authenticated_access_mode() {
         return super::status_error_response(StatusCode::NOT_FOUND, "not available");
+    }
+    if is_device_request(&security, Some(peer_addr), &headers)
+        && let Some(token) = device_token(&security, &headers)
+    {
+        if !device_origin_matches(&headers) {
+            return super::coded_error_response(
+                StatusCode::FORBIDDEN,
+                super::graphql::refusal::BROWSER_VERIFICATION_REQUIRED,
+                "browser verification required",
+            );
+        }
+        return (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "csrfToken": device_csrf_token(&token) })),
+        )
+            .into_response();
     }
     let Some(token) = extract_session_cookie(&headers) else {
         return super::coded_error_response(
@@ -2509,8 +2606,9 @@ pub(super) async fn auth_status_handler(
 ) -> Response {
     let creds = auth_cache.snapshot();
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    let mut device_session = false;
     let login_authenticated = if security.authenticated_access_mode() {
-        resolve_caller(
+        let caller = resolve_caller(
             &db,
             &auth_cache,
             &api_key_cache,
@@ -2519,8 +2617,11 @@ pub(super) async fn auth_status_handler(
             BrowserSessionPolicy::TrustedPeer(peer),
             &headers,
         )
-        .await
-        .is_ok()
+        .await;
+        device_session = caller
+            .as_ref()
+            .is_ok_and(|caller| caller.identity == CallerIdentity::Device);
+        caller.is_ok()
     } else if let Some(creds) = creds.as_ref() {
         if let Some(token) = extract_jwt_cookie(&headers) {
             jwt::verify_jwt(&token, &creds.jwt_secret).is_ok()
@@ -2569,6 +2670,9 @@ pub(super) async fn auth_status_handler(
         "enabled": creds.is_some(),
         "authenticatedAccess": security.authenticated_access_mode(),
         "authenticated": login_authenticated || trusted_peer,
+        // The Android app's own window, which has nothing to sign in to or
+        // out of.
+        "deviceSession": device_session,
         "setupRequired": setup_required,
         "appearance": appearance.map_or_default(|Extension(store)| store.current()),
         "oidc": provider.map(|name| serde_json::json!({ "displayName": name })),

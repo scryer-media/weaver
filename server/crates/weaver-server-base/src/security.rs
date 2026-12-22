@@ -58,6 +58,8 @@ pub const ENV_TRUSTED_PROXIES: &str = "WEAVER_TRUSTED_PROXIES";
 pub const ENV_ACCESS_MODE: &str = "WEAVER_ACCESS_MODE";
 // Forces the MCP endpoint on or off while set, over the stored switch.
 pub const ENV_MCP_ENABLED: &str = "WEAVER_MCP_ENABLED";
+// Set by the Android app: its own window is the owner. Carries no secret.
+pub const ENV_DEVICE_SESSION: &str = "WEAVER_DEVICE_SESSION";
 
 pub const DEFAULT_HTTP_BIND_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -383,6 +385,20 @@ impl fmt::Display for HttpAuthorityError {
 
 impl std::error::Error for HttpAuthorityError {}
 
+// Whether the Android app this server runs in is its owner with no password.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DeviceSession {
+    // Not asked for: every install but the Android app's.
+    #[default]
+    Off,
+    // Asked for by `WEAVER_DEVICE_SESSION`, with no token drawn. Admits nobody.
+    Unavailable,
+    // The app holds the token; this is the hex of its SHA-256.
+    Open {
+        verifier: String,
+    },
+}
+
 // No PartialEq: the trusted-network list lives behind a shared lock, and no
 // caller compared configs anyway (verified before dropping the derive).
 #[derive(Debug, Clone)]
@@ -452,6 +468,7 @@ pub struct RuntimeSecurityConfig {
     // Held across a save of the switch and its publication, so the value in
     // memory is always the one saved last.
     mcp_enabled_save: Arc<Mutex<()>>,
+    pub device_session: DeviceSession,
 }
 
 impl RuntimeSecurityConfig {
@@ -511,6 +528,11 @@ impl RuntimeSecurityConfig {
             )?,
             mcp_enabled_stored: Arc::new(AtomicBool::new(true)),
             mcp_enabled_save: Arc::new(Mutex::new(())),
+            device_session: if parse_bool_env(ENV_DEVICE_SESSION, false)? {
+                DeviceSession::Unavailable
+            } else {
+                DeviceSession::Off
+            },
         })
     }
 
@@ -1007,6 +1029,24 @@ impl RuntimeSecurityConfig {
         }
     }
 
+    // Whether the app this server runs in can use it as its owner: a token is
+    // out, every other caller has to sign in, and only this device can reach
+    // the listener.
+    pub fn device_session_open(&self) -> bool {
+        matches!(self.device_session, DeviceSession::Open { .. })
+            && self.authenticated_access_mode()
+            && ip_is_loopback(self.http_bind_address)
+    }
+
+    // Whether the device cookie may be judged on this connection at all: it
+    // comes from this device to a loopback listener, by the socket's own
+    // address, and nothing in it says it was forwarded.
+    pub fn admits_device_from(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> bool {
+        self.device_session_open()
+            && peer.is_some_and(|peer| ip_is_loopback(peer.ip()))
+            && !has_forwarding_headers(headers)
+    }
+
     // Returns whether this request carried forwarding headers that were
     // deliberately not believed, because its socket peer is not a configured
     // proxy.
@@ -1207,6 +1247,7 @@ impl Default for RuntimeSecurityConfig {
             mcp_enabled_env: None,
             mcp_enabled_stored: Arc::new(AtomicBool::new(true)),
             mcp_enabled_save: Arc::new(Mutex::new(())),
+            device_session: DeviceSession::Off,
         }
     }
 }

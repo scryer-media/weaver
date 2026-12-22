@@ -2241,6 +2241,7 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
     }
 }
 
+mod device_session;
 mod graphql_handler_tests;
 mod graphql_socket_tests;
 mod i2p_router_metrics;

@@ -20,7 +20,7 @@ use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache, hash_api_key};
 use weaver_server_core::runtime::log_buffer::LogRingBuffer;
-use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
 
 use super::catalog::{Catalog, SkillOperationFile};
 use super::server::{self, ResultCap};
@@ -498,6 +498,74 @@ async fn mcp_refuses_a_browser_session() {
         refusal::MCP_API_KEY_REQUIRED,
     );
     assert_eq!(headers[header::WWW_AUTHENTICATE], "Bearer");
+}
+
+// The token of an Android app's own window, and the settings that admit it.
+fn device_security() -> (&'static str, Arc<RuntimeSecurityConfig>) {
+    let token = "0707070707070707070707070707070707070707070707070707070707070707";
+    let mut security = RuntimeSecurityConfig::default();
+    security.device_session = DeviceSession::Open {
+        verifier: crate::http::hash_to_hex(hash_api_key(token)),
+    };
+    security.apply_stored_access_policy_revision(None, None, false);
+    assert!(security.device_session_open());
+    (token, Arc::new(security))
+}
+
+#[tokio::test]
+async fn mcp_refuses_the_android_apps_own_window() {
+    let (token, security) = device_security();
+    let mut request = rpc_request(None, Some(&format!("http://{HOST}")), initialize());
+    request.headers_mut().insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("weaver_device={token}")).unwrap(),
+    );
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+            "127.0.0.1:49152".parse().unwrap(),
+        ));
+    let (status, headers, body) = send(&router_with(db_with_keys(), security), request).await;
+    assert_refused(
+        status,
+        &headers,
+        &body,
+        StatusCode::UNAUTHORIZED,
+        refusal::MCP_API_KEY_REQUIRED,
+    );
+}
+
+#[tokio::test]
+async fn no_diagnostics_section_holds_the_device_token() {
+    let (token, security) = device_security();
+    let verifier = crate::http::hash_to_hex(hash_api_key(token));
+    let router = router_with(db_with_keys(), security);
+    for section in [
+        "system_info",
+        "pipeline_metrics",
+        "server_health",
+        "queue",
+        "servers",
+        "settings",
+        "schedules",
+        "database",
+        "host",
+        "config",
+    ] {
+        let body = call(
+            &router,
+            ADMIN_KEY,
+            "read_diagnostics_section",
+            json!({ "section": section }),
+        )
+        .await
+        .to_string();
+        assert!(!body.contains("INVALID"), "{section}: {body}");
+        assert!(
+            !body.contains(token) && !body.contains(&verifier),
+            "{section}"
+        );
+    }
 }
 
 #[tokio::test]

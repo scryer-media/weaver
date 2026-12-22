@@ -42,6 +42,8 @@ class WebScreen(
     private val host: FrameLayout,
     private val isTv: Boolean,
     private val events: Events,
+    /** Sees every main-frame navigation first; true keeps it from loading. */
+    private val takeNavigation: (String) -> Boolean = { false },
 ) {
     interface Events {
         fun onMessage(message: WebMessage)
@@ -119,9 +121,11 @@ class WebScreen(
             bindBridge(view, origin)
         }
         lastUrl = origin + path
-        LocalOnly.apply(context) {
-            // A later load, or the end of this WebView, may have come first.
-            if (webView === view) lastUrl?.let(view::loadUrl)
+        DeviceCookie.prepare {
+            LocalOnly.apply(context) {
+                // A later load, or the end of this WebView, may have come first.
+                if (webView === view) lastUrl?.let(view::loadUrl)
+            }
         }
     }
 
@@ -196,6 +200,7 @@ class WebScreen(
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
+            if (request.isForMainFrame && takeNavigation(url)) return true
             return when (val target = Origins.classify(url, origin)) {
                 LinkTarget.Local -> false
                 is LinkTarget.External -> {

@@ -228,8 +228,16 @@ fn service<'a>(ctx: &Context<'a>) -> Result<&'a OidcSignIn> {
 // How the caller's own browser session was signed in; `None` for a caller
 // that has no session.
 async fn caller_sign_in(ctx: &Context<'_>) -> Result<Option<SignInMethod>> {
-    let Some(CallerIdentity::Jwt(hash)) = ctx.data_opt::<CallerIdentity>() else {
-        return Ok(None);
+    let hash = match ctx.data_opt::<CallerIdentity>() {
+        Some(CallerIdentity::Jwt(hash)) => hash,
+        Some(CallerIdentity::Device) => return Ok(Some(SignInMethod::Device)),
+        Some(
+            CallerIdentity::Local(_)
+            | CallerIdentity::ApiKey(_)
+            | CallerIdentity::ScriptRun(_)
+            | CallerIdentity::OauthGrant(_),
+        )
+        | None => return Ok(None),
     };
     let token_hash = hex::encode(hash);
     let now = service(ctx)?.now();

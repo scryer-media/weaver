@@ -245,7 +245,9 @@ function SetupGate({ children }: { children: React.ReactNode }) {
                 progressColors: payload.appearance.progressColors ?? [],
               });
             noteAuthStatus(payload);
-            setSetupRequired(Boolean(payload.setupRequired));
+            setSetupRequired(
+              Boolean(payload.setupRequired) && !payload.deviceSession,
+            );
             setSetupEnvironment(
               payload.setup
                 ? {

@@ -93,6 +93,8 @@ pub(crate) async fn run(
         db.get_setting(weaver_server_core::security::SETTING_MCP_ENABLED)?
             .as_deref(),
     );
+    #[cfg(target_os = "android")]
+    crate::android_host::open_device_session(&mut security);
     if let Some(reason) = security.bind_fallback.as_deref() {
         warn!(reason, "stored bind address could not be honored");
     }

@@ -23,7 +23,8 @@ import {
 } from "@/graphql/queries";
 import { authHeaders } from "@/graphql/client";
 import { useTranslate } from "@/lib/context/translate-context";
-import { noteLoginEnabled } from "@/lib/login-required";
+import { noteLoginEnabled, useDeviceSession } from "@/lib/login-required";
+import { signInActions } from "@/lib/sign-in-actions";
 import { mintsOnArrival, takeApiKeyLink } from "@/lib/api-key-link";
 import { copyText } from "@/lib/clipboard";
 import { Square } from "../../../components/chrome";
@@ -220,6 +221,7 @@ function SecurityPanelBody({
   const t = useTranslate();
   const client = useClient();
   const authenticated = network.authenticatedAccess;
+  const deviceSession = useDeviceSession();
   const passwordCheck = usePasswordCheck();
   const singleSignOn = useSingleSignOn(passwordCheck.run);
   const connectedApps = useConnectedApps(passwordCheck.run);
@@ -1017,6 +1019,7 @@ function SecurityPanelBody({
     return entry ? t(entry.label) : scope;
   };
 
+  const actions = signInActions(deviceSession, login?.enabled ?? false);
   const signInField: FieldSpec = authenticated
     ? {
         id: "password",
@@ -1035,16 +1038,18 @@ function SecurityPanelBody({
               >
                 {t("next.security.changePassword")}
               </SecondaryButton>
-              <DangerButton
-                icon="signOut"
-                testId={settingsIds.signOutEverywhere}
-                onClick={() => {
-                  setSignOutAllError(null);
-                  setSignOutAllOpen(true);
-                }}
-              >
-                {t("next.security.signOutEverywhere")}
-              </DangerButton>
+              {actions.signOutEverywhere ? (
+                <DangerButton
+                  icon="signOut"
+                  testId={settingsIds.signOutEverywhere}
+                  onClick={() => {
+                    setSignOutAllError(null);
+                    setSignOutAllOpen(true);
+                  }}
+                >
+                  {t("next.security.signOutEverywhere")}
+                </DangerButton>
+              ) : null}
             </div>
           ),
         },
@@ -1088,15 +1093,21 @@ function SecurityPanelBody({
       };
 
   const blocks: SettingsBlock[] = [
-    {
-      kind: "section",
-      id: "sign-in",
-      title: t("next.security.signIn"),
-      note: login?.enabled
-        ? t("next.security.signedInAs", { name: login.username ?? "admin" })
-        : t("next.security.notConfigured"),
-      fields: [signInField],
-    },
+    ...(actions.password
+      ? [
+          {
+            kind: "section" as const,
+            id: "sign-in",
+            title: t("next.security.signIn"),
+            note: login?.enabled
+              ? t("next.security.signedInAs", {
+                  name: login.username ?? "admin",
+                })
+              : t("next.security.notConfigured"),
+            fields: [signInField],
+          },
+        ]
+      : []),
     singleSignOn.block,
     {
       kind: "section",

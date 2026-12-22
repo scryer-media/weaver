@@ -82,5 +82,6 @@ fn caller_kind(identity: &CallerIdentity) -> &'static str {
         CallerIdentity::ApiKey(_) => "api_key",
         CallerIdentity::ScriptRun(_) => "script_run",
         CallerIdentity::OauthGrant(_) => "oauth_app",
+        CallerIdentity::Device => "device",
     }
 }

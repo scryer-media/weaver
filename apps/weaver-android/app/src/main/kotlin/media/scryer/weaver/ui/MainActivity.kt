@@ -397,7 +397,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     }
 
     override fun shareLog() {
-        val secrets = listOfNotNull(model.state.setupCode)
+        val secrets = listOfNotNull(model.state.setupCode, model.state.deviceToken?.value)
         background.execute {
             val uri = LogShare.prepare(this, secrets)
             main.post {

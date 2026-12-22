@@ -8,4 +8,4 @@ pub mod oidc_reason;
 pub mod oidc_sign_in;
 pub mod repository;
 
-pub use weaver_server_oidc::Secret;
+pub use weaver_server_oidc::{OsRandom, RandomSource, RandomUnavailable, Secret};
