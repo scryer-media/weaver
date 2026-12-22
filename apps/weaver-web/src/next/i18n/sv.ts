@@ -3038,6 +3038,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.search": "Sök på indexerare",
   "next.crossSeed.indexers": "Indexerare",
   "next.crossSeed.indexer": "Indexerare",
+  "next.crossSeed.announce": "Annonsering",
   "next.crossSeed.addIndexer": "Lägg till indexerare",
   "next.crossSeed.removeIndexer": "Ta bort indexerare",
   "next.crossSeed.indexersEmpty": "Inga indexerare.",

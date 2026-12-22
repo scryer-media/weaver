@@ -3036,6 +3036,7 @@ export const nextNb: LocaleDictionary = {
   "next.crossSeed.search": "Søk på indekserere",
   "next.crossSeed.indexers": "Indekserere",
   "next.crossSeed.indexer": "Indekserer",
+  "next.crossSeed.announce": "Kunngjøring",
   "next.crossSeed.addIndexer": "Legg til indekserer",
   "next.crossSeed.removeIndexer": "Fjern indekserer",
   "next.crossSeed.indexersEmpty": "Ingen indekserere.",

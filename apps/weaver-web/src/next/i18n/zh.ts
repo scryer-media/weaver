@@ -2819,6 +2819,7 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.search": "搜索索引器",
   "next.crossSeed.indexers": "索引器",
   "next.crossSeed.indexer": "索引器",
+  "next.crossSeed.announce": "发布通知",
   "next.crossSeed.addIndexer": "添加索引器",
   "next.crossSeed.removeIndexer": "移除索引器",
   "next.crossSeed.indexersEmpty": "没有索引器。",

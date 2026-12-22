@@ -3064,6 +3064,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.search": "インデクサーを検索",
   "next.crossSeed.indexers": "インデクサー",
   "next.crossSeed.indexer": "インデクサー",
+  "next.crossSeed.announce": "アナウンス",
   "next.crossSeed.addIndexer": "インデクサーを追加",
   "next.crossSeed.removeIndexer": "インデクサーを削除",
   "next.crossSeed.indexersEmpty": "インデクサーはありません。",

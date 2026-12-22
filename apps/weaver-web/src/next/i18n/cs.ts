@@ -3076,6 +3076,7 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.search": "Prohledávat indexery",
   "next.crossSeed.indexers": "Indexery",
   "next.crossSeed.indexer": "Indexer",
+  "next.crossSeed.announce": "Oznámení",
   "next.crossSeed.addIndexer": "Přidat indexer",
   "next.crossSeed.removeIndexer": "Odebrat indexer",
   "next.crossSeed.indexersEmpty": "Žádné indexery.",

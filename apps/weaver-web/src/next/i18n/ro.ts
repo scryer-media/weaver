@@ -3160,6 +3160,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.search": "Caută pe indexere",
   "next.crossSeed.indexers": "Indexere",
   "next.crossSeed.indexer": "Indexer",
+  "next.crossSeed.announce": "Anunț",
   "next.crossSeed.addIndexer": "Adaugă indexer",
   "next.crossSeed.removeIndexer": "Elimină indexerul",
   "next.crossSeed.indexersEmpty": "Niciun indexer.",

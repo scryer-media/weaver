@@ -3092,6 +3092,7 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.search": "Pesquisar nos indexadores",
   "next.crossSeed.indexers": "Indexadores",
   "next.crossSeed.indexer": "Indexador",
+  "next.crossSeed.announce": "Anúncio",
   "next.crossSeed.addIndexer": "Adicionar indexador",
   "next.crossSeed.removeIndexer": "Remover indexador",
   "next.crossSeed.indexersEmpty": "Sem indexadores.",

@@ -2990,6 +2990,7 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.search": "인덱서 검색",
   "next.crossSeed.indexers": "인덱서",
   "next.crossSeed.indexer": "인덱서",
+  "next.crossSeed.announce": "알림",
   "next.crossSeed.addIndexer": "인덱서 추가",
   "next.crossSeed.removeIndexer": "인덱서 제거",
   "next.crossSeed.indexersEmpty": "인덱서가 없습니다.",

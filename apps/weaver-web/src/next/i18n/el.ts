@@ -3149,6 +3149,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.search": "Αναζήτηση σε indexer",
   "next.crossSeed.indexers": "Indexer",
   "next.crossSeed.indexer": "Indexer",
+  "next.crossSeed.announce": "Ανακοίνωση",
   "next.crossSeed.addIndexer": "Προσθήκη indexer",
   "next.crossSeed.removeIndexer": "Αφαίρεση indexer",
   "next.crossSeed.indexersEmpty": "Κανένας indexer.",

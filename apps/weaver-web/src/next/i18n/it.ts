@@ -3103,6 +3103,7 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.search": "Cerca negli indexer",
   "next.crossSeed.indexers": "Indexer",
   "next.crossSeed.indexer": "Indexer",
+  "next.crossSeed.announce": "Annuncio",
   "next.crossSeed.addIndexer": "Aggiungi indexer",
   "next.crossSeed.removeIndexer": "Rimuovi indexer",
   "next.crossSeed.indexersEmpty": "Nessun indexer.",

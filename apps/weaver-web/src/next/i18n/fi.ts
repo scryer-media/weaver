@@ -3089,6 +3089,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.search": "Hae indeksoijista",
   "next.crossSeed.indexers": "Indeksoijat",
   "next.crossSeed.indexer": "Indeksoija",
+  "next.crossSeed.announce": "Ilmoitus",
   "next.crossSeed.addIndexer": "Lisää indeksoija",
   "next.crossSeed.removeIndexer": "Poista indeksoija",
   "next.crossSeed.indexersEmpty": "Ei indeksoijia.",

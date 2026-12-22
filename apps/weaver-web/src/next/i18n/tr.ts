@@ -3043,6 +3043,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.search": "İndeksleyicilerde ara",
   "next.crossSeed.indexers": "İndeksleyiciler",
   "next.crossSeed.indexer": "İndeksleyici",
+  "next.crossSeed.announce": "Duyuru",
   "next.crossSeed.addIndexer": "İndeksleyici ekle",
   "next.crossSeed.removeIndexer": "İndeksleyiciyi kaldır",
   "next.crossSeed.indexersEmpty": "İndeksleyici yok.",

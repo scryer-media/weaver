@@ -3080,6 +3080,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.search": "Keresés az indexelőkön",
   "next.crossSeed.indexers": "Indexelők",
   "next.crossSeed.indexer": "Indexelő",
+  "next.crossSeed.announce": "Bejelentés",
   "next.crossSeed.addIndexer": "Indexelő hozzáadása",
   "next.crossSeed.removeIndexer": "Indexelő eltávolítása",
   "next.crossSeed.indexersEmpty": "Nincs indexelő.",

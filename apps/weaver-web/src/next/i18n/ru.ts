@@ -3142,6 +3142,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.search": "Искать на индексаторах",
   "next.crossSeed.indexers": "Индексаторы",
   "next.crossSeed.indexer": "Индексатор",
+  "next.crossSeed.announce": "Анонс",
   "next.crossSeed.addIndexer": "Добавить индексатор",
   "next.crossSeed.removeIndexer": "Удалить индексатор",
   "next.crossSeed.indexersEmpty": "Индексаторов нет.",

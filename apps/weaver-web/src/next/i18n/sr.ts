@@ -3081,6 +3081,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.search": "Претражуј индексере",
   "next.crossSeed.indexers": "Индексери",
   "next.crossSeed.indexer": "Индексер",
+  "next.crossSeed.announce": "Објава",
   "next.crossSeed.addIndexer": "Додај индексер",
   "next.crossSeed.removeIndexer": "Уклони индексер",
   "next.crossSeed.indexersEmpty": "Нема индексера.",

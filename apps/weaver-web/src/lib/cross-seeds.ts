@@ -18,12 +18,13 @@ export const crossSeedMatchOptions = (t: Translate) =>
   CROSS_SEED_MATCHES.map((match) => ({ ...match, label: t(match.label) }));
 
 /** What asked for a cross-seed. */
-export type CrossSeedOrigin = "OPERATOR" | "FEED" | "INDEXER";
+export type CrossSeedOrigin = "OPERATOR" | "FEED" | "INDEXER" | "ANNOUNCE";
 
 const ORIGIN_LABELS: Record<CrossSeedOrigin, string> = {
   OPERATOR: "next.backup.triggerManual",
   FEED: "next.rss.feed",
   INDEXER: "next.crossSeed.indexer",
+  ANNOUNCE: "next.crossSeed.announce",
 };
 
 export const crossSeedOriginKey = (origin: CrossSeedOrigin): string =>

@@ -2833,6 +2833,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.crossSeed.search": "搜尋索引器",
   "next.crossSeed.indexers": "索引器",
   "next.crossSeed.indexer": "索引器",
+  "next.crossSeed.announce": "發佈通知",
   "next.crossSeed.addIndexer": "新增索引器",
   "next.crossSeed.removeIndexer": "移除索引器",
   "next.crossSeed.indexersEmpty": "沒有索引器。",
