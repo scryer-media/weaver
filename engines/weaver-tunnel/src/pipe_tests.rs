@@ -416,6 +416,51 @@ async fn chained_connect_hops_preserve_source_path_and_destination_name() {
     second_task.await.unwrap();
 }
 
+// A torrent peer's dial, straight or through a proxy, says what its kernel
+// socket got of the send buffer in force; any other dial asks for none.
+#[tokio::test]
+async fn a_torrent_dial_says_what_send_buffer_its_socket_got() {
+    use crate::send_buffer::{SendBuffer, set_torrent_send_bytes};
+
+    const ASKED: u32 = 64 * 1024;
+    let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = origin.local_addr().unwrap();
+    let to = |purpose| Target {
+        purpose,
+        ..target(address)
+    };
+    let got = async |pipe: Arc<dyn Dialer>, purpose| {
+        let dialed = pipe.dial(&to(purpose)).await.unwrap();
+        dialed.outcome.send_buffer()
+    };
+    let nntp = Purpose::Nntp {
+        server: 1,
+        leg: 0,
+        probing: false,
+        direction: NntpDirection::Upload,
+    };
+    assert_eq!(got(bottom(), Purpose::Torrent).await, None);
+
+    set_torrent_send_bytes(ASKED);
+    let granted = Some(SendBuffer::Granted {
+        asked: NonZeroU32::new(ASKED).unwrap(),
+        granted: ASKED,
+    });
+    assert_eq!(got(bottom(), Purpose::Torrent).await, granted);
+    for other in [nntp.clone(), Purpose::TorrentHttp, Purpose::Probe] {
+        assert_eq!(got(bottom(), other).await, None);
+    }
+    for (purpose, expected) in [
+        (Purpose::Torrent, granted),
+        (Purpose::TorrentWebSeed, granted),
+        (Purpose::TorrentHttp, None),
+        (nntp, None),
+    ] {
+        let (proxy, _task) = connect_proxy(address.to_string(), address).await;
+        assert_eq!(got(hop(7, proxy, bottom()), purpose).await, expected);
+    }
+}
+
 // A stage whose streams reach a proxy that has already sent `reply`.
 struct Answered {
     reply: Mutex<&'static [u8]>,

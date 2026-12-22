@@ -18,11 +18,14 @@ use std::{
     future::Future,
     io::{self, IoSlice},
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6},
+    num::NonZeroU32,
     sync::Arc,
     task::{Context, Poll},
 };
 
 use weaver_tunnel::egress::SocketEgress;
+use weaver_tunnel::pipe::Purpose;
+use weaver_tunnel::send_buffer::{PeerSends, SendBuffer, send_bytes};
 use weaver_utp::{DefaultUtpEnvironment, PollSendToVectored, Transport, UtpStream};
 pub use weaver_utp::{
     canonical_ip_addr, canonical_socket_addr, is_message_size_error, message_size_error,
@@ -679,6 +682,9 @@ impl UtpSocket {
 /// wraps this and hands the session the wrapper.
 pub struct KernelSockets {
     egress: SocketEgress,
+    // Set where the TCP sockets are a session's peers: each asks for the
+    // send buffer in force, and what it got and waited on is added here.
+    sends: Option<Arc<PeerSends>>,
 }
 
 // What a datagram socket is bound for: the kernel's defaults, or a receive
@@ -698,7 +704,25 @@ impl KernelSockets {
             Some(name) => SocketEgress::existing_interface(name)?,
             None => SocketEgress::System,
         };
-        Ok(Self { egress })
+        Ok(Self {
+            egress,
+            sends: None,
+        })
+    }
+
+    /// These sockets as a session's peer sockets: each TCP one asks for the
+    /// send buffer the settings give torrent peers, and `sends` counts what
+    /// it got and what its writes waited on.
+    pub fn counting(mut self, sends: Arc<PeerSends>) -> Self {
+        self.sends = Some(sends);
+        self
+    }
+
+    // The send buffer a TCP socket opened now asks for.
+    fn send_buffer(&self) -> Option<NonZeroU32> {
+        self.sends
+            .as_ref()
+            .and_then(|_| send_bytes(&Purpose::Torrent))
     }
 
     // Whether a bind at `addr` opens a socket for each family, IPv6 alone at
@@ -846,12 +870,8 @@ impl SocketFactory for KernelSockets {
                 clippy::disallowed_methods,
                 reason = "the kernel's own route dials from its device, or the host's"
             )]
-            let stream = self.egress.connect(addr).await?;
-            let (read, write) = stream.into_split();
-            Ok((
-                Box::new(read) as BoxAsyncReadVectored,
-                Box::new(write) as BoxAsyncWrite,
-            ))
+            let (stream, sized) = self.egress.connect(addr, self.send_buffer()).await?;
+            Ok(peer_halves(stream, sized, self.sends.as_ref()))
         })
     }
 
@@ -865,11 +885,13 @@ impl SocketFactory for KernelSockets {
                     clippy::disallowed_methods,
                     reason = "the kernel's own route listens on its device, or the host's"
                 )]
-                let listener =
-                    tokio::net::TcpListener::from_std(self.egress.listen_tcp(at, reuse)?)?;
+                let (listener, sized) = self.egress.listen_tcp(at, reuse, self.send_buffer())?;
+                let listener = tokio::net::TcpListener::from_std(listener)?;
                 Ok(KernelListener {
                     local: listener.local_addr()?,
                     listener,
+                    sized,
+                    sends: self.sends.clone(),
                 })
             };
             if !self.paired(addr) {
@@ -913,17 +935,40 @@ impl SocketFactory for KernelSockets {
     }
 }
 
+// The halves of a peer's socket, which got `sized` of the send buffer it
+// asked for; counted in `sends`, when they are.
+fn peer_halves(
+    stream: tokio::net::TcpStream,
+    sized: Option<SendBuffer>,
+    sends: Option<&Arc<PeerSends>>,
+) -> (BoxAsyncReadVectored, BoxAsyncWrite) {
+    let (read, write) = stream.into_split();
+    let write: BoxAsyncWrite = match sends {
+        Some(sends) => {
+            sends.opened(sized);
+            sends.watch(write)
+        }
+        None => Box::new(write),
+    };
+    (Box::new(read), write)
+}
+
 struct KernelListener {
     listener: tokio::net::TcpListener,
     local: SocketAddr,
+    // What the listener got of the send buffer it asked for, which each
+    // connection it accepts has.
+    sized: Option<SendBuffer>,
+    sends: Option<Arc<PeerSends>>,
 }
 
 impl KernelListener {
     // The next peer, an IPv4 one on a socket that takes both families
     // named by its IPv4 address.
-    async fn take(&self) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
+    async fn take(&self) -> io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)> {
         let (stream, peer) = self.listener.accept().await?;
-        Ok((stream, canonical_socket_addr(peer)))
+        let (read, write) = peer_halves(stream, self.sized, self.sends.as_ref());
+        Ok((canonical_socket_addr(peer), read, write))
     }
 }
 
@@ -935,15 +980,7 @@ impl StreamListener for KernelListener {
     fn accept<'a>(
         &'a self,
     ) -> BoxFuture<'a, io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)>> {
-        Box::pin(async move {
-            let (stream, peer) = self.take().await?;
-            let (read, write) = stream.into_split();
-            Ok((
-                peer,
-                Box::new(read) as BoxAsyncReadVectored,
-                Box::new(write) as BoxAsyncWrite,
-            ))
-        })
+        Box::pin(self.take())
     }
 }
 
@@ -962,16 +999,10 @@ impl StreamListener for PairedListener {
         &'a self,
     ) -> BoxFuture<'a, io::Result<(SocketAddr, BoxAsyncReadVectored, BoxAsyncWrite)>> {
         Box::pin(async move {
-            let (stream, peer) = tokio::select! {
-                accepted = self.v6.take() => accepted?,
-                accepted = self.v4.take() => accepted?,
-            };
-            let (read, write) = stream.into_split();
-            Ok((
-                peer,
-                Box::new(read) as BoxAsyncReadVectored,
-                Box::new(write) as BoxAsyncWrite,
-            ))
+            tokio::select! {
+                accepted = self.v6.take() => accepted,
+                accepted = self.v4.take() => accepted,
+            }
         })
     }
 }
@@ -2014,6 +2045,31 @@ mod tests {
             read.read_exact(&mut got).await.unwrap();
             assert_eq!(&got, b"hi");
         }
+    }
+
+    // A session's peers over the kernel's sockets, dialed and accepted, ask
+    // for the send buffer in force and are counted; sockets that are no
+    // session's peers ask for none.
+    #[tokio::test]
+    async fn a_sessions_peers_ask_for_the_send_buffer_and_other_sockets_do_not() {
+        const ASKED: u32 = 64 * 1024;
+        weaver_tunnel::send_buffer::set_torrent_send_bytes(ASKED);
+        let sends = std::sync::Arc::new(super::PeerSends::default());
+        let counting = KernelSockets::new(None).unwrap().counting(sends.clone());
+        let plain = KernelSockets::new(None).unwrap();
+        assert_eq!(plain.send_buffer(), None);
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        for sockets in [&plain, &counting] {
+            let listener = sockets.listen_tcp(loopback).await.unwrap();
+            let _dialed = sockets.connect_tcp(listener.local_addr()).await.unwrap();
+            let _accepted = listener.accept().await.unwrap();
+        }
+        let totals = sends.totals();
+        assert_eq!((totals.granted, totals.capped, totals.failed), (2, 0, 0));
+        assert_eq!(
+            (totals.smallest, totals.largest),
+            (Some(ASKED), Some(ASKED))
+        );
     }
 }
 

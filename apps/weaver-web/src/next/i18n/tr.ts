@@ -2661,6 +2661,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Ayrıcalıklı bağlantı noktalarındaki eşleri engelle",
   "next.torrents.connectionSpeed": "Saniye başına giden bağlantı",
+  "next.torrents.tcpSendBuffer": "TCP gönderme arabelleği",
   "next.torrents.multipleConnectionsPerIp": "IP başına birden çok bağlantı",
   "next.torrents.stopTrackerTimeout": "İzleyici durdurma zaman aşımı",
   "next.torrents.dhtBootstrapNodes": "DHT önyükleme düğümleri",

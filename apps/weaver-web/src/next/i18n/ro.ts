@@ -2770,6 +2770,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blochează partenerii de pe porturi privilegiate",
   "next.torrents.connectionSpeed": "Conexiuni de ieșire pe secundă",
+  "next.torrents.tcpSendBuffer": "Memorie tampon de trimitere TCP",
   "next.torrents.multipleConnectionsPerIp": "Conexiuni multiple per IP",
   "next.torrents.stopTrackerTimeout": "Timp limită pentru anunțul de oprire",
   "next.torrents.dhtBootstrapNodes": "Noduri de pornire DHT",

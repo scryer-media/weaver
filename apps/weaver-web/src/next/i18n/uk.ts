@@ -2796,6 +2796,7 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Блокувати пірів на привілейованих портах",
   "next.torrents.connectionSpeed": "Вихідних з'єднань за секунду",
+  "next.torrents.tcpSendBuffer": "Буфер надсилання TCP",
   "next.torrents.multipleConnectionsPerIp":
     "Кілька з'єднань з однієї IP-адреси",
   "next.torrents.stopTrackerTimeout": "Тайм-аут зупинки трекера",

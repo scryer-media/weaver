@@ -9401,6 +9401,11 @@ type TorrentSettings {
 	"""
 	unchokeSlotsLimit: Int
 	connectionSpeed: Int!
+	"""
+	The send buffer each peer's TCP socket asks its host for, in bytes;
+	0 leaves the socket as the host makes it.
+	"""
+	tcpSendBufferBytes: Int!
 	allowMultipleConnectionsPerIp: Boolean!
 	"""
 	Whether peers are reached and taken over TCP: listened on and
@@ -9517,6 +9522,11 @@ input TorrentSettingsInput {
 	"""
 	unchokeSlotsLimit: Int
 	connectionSpeed: Int
+	"""
+	The send buffer each peer's TCP socket asks its host for, in bytes;
+	0 leaves the socket as the host makes it.
+	"""
+	tcpSendBufferBytes: Int
 	allowMultipleConnectionsPerIp: Boolean
 	"""
 	TCP and uTP may not both be off. The preferences are kept as set

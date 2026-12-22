@@ -1852,6 +1852,7 @@ const TORRENT_SETTINGS_FIELDS = `
       connectionsLimit
       unchokeSlotsLimit
       connectionSpeed
+      tcpSendBufferBytes
       allowMultipleConnectionsPerIp
       peerTcp
       peerUtp
