@@ -2030,6 +2030,9 @@ pub struct Seams {
     pub insert_undone: std::sync::atomic::AtomicBool,
     // The next read of whether an add was committed fails.
     pub insert_unread: std::sync::atomic::AtomicBool,
+    // The next look for a torrent of an add's hashes finds none, as when the
+    // other is stored right after it.
+    pub duplicate_unseen: std::sync::atomic::AtomicBool,
     // The reads of this torrent's metainfo, to prove a cross-seed, fail.
     pub proof_unread: Mutex<Option<JobId>>,
     // The write that ends a failed move of placed files, of what the

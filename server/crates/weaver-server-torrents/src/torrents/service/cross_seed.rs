@@ -1002,6 +1002,10 @@ impl TorrentService {
                 undo(placement).await;
                 return Err(error.into());
             }
+            Err(NotInserted::Duplicate(existing)) => {
+                undo(placement).await;
+                return Err(self.already(existing).await.into());
+            }
             // Its row may be there, or come to be, and then its files are
             // its own. Its folder keeps the mark by which the next placement
             // takes it when no row is.
@@ -1206,6 +1210,12 @@ impl TorrentService {
                     give_back(own, job_id).await;
                 }
                 Err(error.into())
+            }
+            Some(Err(NotInserted::Duplicate(existing))) => {
+                if let Some(own) = &own {
+                    give_back(own, job_id).await;
+                }
+                Err(self.already(existing).await.into())
             }
             None => {
                 if let Some(own) = &own {

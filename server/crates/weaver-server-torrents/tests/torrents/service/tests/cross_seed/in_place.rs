@@ -7,7 +7,7 @@
 
 use weaver_server_auth::auth::CallerScope;
 use weaver_server_torrents::torrents::rename::RenameCode;
-use weaver_server_torrents::torrents::service::cross_seed::CrossSeedStart;
+use weaver_server_torrents::torrents::service::cross_seed::{CrossSeedFailure, CrossSeedStart};
 
 use super::super::super::intake::Placement;
 use super::partial::{lacking, with_one_more};
@@ -488,4 +488,32 @@ async fn a_cross_seed_in_place_is_reported_as_a_linked_one() {
             service.stop().await;
         }
     }
+}
+
+// Stored by an add that could not tell, and met only as another of the same
+// is written: that one ends, the torrent is shown, and what changes the
+// torrents next is not held up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_add_in_place_that_meets_one_not_known_to_be_stored_ends() {
+    let held = Held::asking_in_place().await;
+    let service = &held.rig.service;
+    let [a, b] = content();
+    let same = renamed(&a, &b, false, None);
+    let seams = &service.inner.holds.seams;
+    seams.insert_ack_lost.store(true, Ordering::SeqCst);
+    seams.insert_unread.store(true, Ordering::SeqCst);
+    let refused = held.refused(same.clone(), HARD_LINKS).await;
+    assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
+
+    seams.duplicate_unseen.store(true, Ordering::SeqCst);
+    let CrossSeedRefusal::AlreadyHeld(job_id) = held.refused(same, HARD_LINKS).await else {
+        panic!("it was stored");
+    };
+    assert!(!seams.duplicate_unseen.load(Ordering::SeqCst));
+    assert_eq!(held.link(job_id), Some(LinkKind::InPlace));
+    assert!(service.torrent(job_id).await.is_some());
+    service.pause(held.source).await.unwrap();
+    held.remove(job_id).await;
+    held.assert_held_whole();
+    service.stop().await;
 }

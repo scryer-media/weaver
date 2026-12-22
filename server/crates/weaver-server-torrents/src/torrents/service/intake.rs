@@ -304,6 +304,10 @@ pub(super) struct Begins {
 pub(super) enum NotInserted {
     // It is not there, and will not be.
     Refused(AddError),
+    // Another torrent of its hashes is there: this one. What an add says of
+    // that is `already`'s, which takes the live torrents: asked for once the
+    // caller holds none.
+    Duplicate(JobId),
     // Its write was answered with this error, and whether it is there could
     // not be read either, or it is not and its commit may still land. What
     // was made for it stays.
@@ -313,15 +317,6 @@ pub(super) enum NotInserted {
 impl From<AddError> for NotInserted {
     fn from(error: AddError) -> Self {
         Self::Refused(error)
-    }
-}
-
-impl From<NotInserted> for AddError {
-    fn from(why: NotInserted) -> Self {
-        match why {
-            NotInserted::Refused(error) => error,
-            NotInserted::Unsure(error) => Self::State(state_error(error)),
-        }
     }
 }
 
@@ -761,6 +756,9 @@ impl TorrentService {
                     .await
                 {
                     Ok(torrent) => torrent,
+                    Err(NotInserted::Unsure(error)) => {
+                        return Err(AddError::State(state_error(error)));
+                    }
                     Err(NotInserted::Refused(error)) => {
                         give_back(&dir, job_id).await;
                         if let Some(download_dir) = &download_dir {
@@ -768,7 +766,13 @@ impl TorrentService {
                         }
                         return Err(error);
                     }
-                    Err(unsure @ NotInserted::Unsure(_)) => return Err(unsure.into()),
+                    Err(NotInserted::Duplicate(existing)) => {
+                        give_back(&dir, job_id).await;
+                        if let Some(download_dir) = &download_dir {
+                            give_back(download_dir, job_id).await;
+                        }
+                        return Err(self.already(existing).await);
+                    }
                 };
                 self.begin_added(torrent, &parsed, &left_out, &request.tags)
                     .await;
@@ -868,13 +872,21 @@ impl TorrentService {
                     .await
                 {
                     Ok(torrent) => torrent,
+                    Err(NotInserted::Unsure(error)) => {
+                        return Err(AddError::State(state_error(error)));
+                    }
                     Err(NotInserted::Refused(error)) => {
                         if let Some(download_dir) = &download_dir {
                             give_back(download_dir, job_id).await;
                         }
                         return Err(error);
                     }
-                    Err(unsure @ NotInserted::Unsure(_)) => return Err(unsure.into()),
+                    Err(NotInserted::Duplicate(existing)) => {
+                        if let Some(download_dir) = &download_dir {
+                            give_back(download_dir, job_id).await;
+                        }
+                        return Err(self.already(existing).await);
+                    }
                 };
                 self.tag_added(job_id, &request.tags).await;
                 let listed = Arc::clone(&torrent.trackers);
@@ -1015,6 +1027,12 @@ impl TorrentService {
 
     pub(super) async fn duplicate(&self, hashes: InfoHashes) -> Result<(), AddError> {
         let hashes = infohashes(hashes);
+        #[cfg(any(test, feature = "test-support"))]
+        if (self.inner.holds.seams.duplicate_unseen)
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
         match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
             Ok(Some(existing)) => Err(self.already(existing).await),
             Ok(None) => Ok(()),
@@ -1150,7 +1168,9 @@ impl TorrentService {
     // being removed when a removal has marked it, a duplicate otherwise.
     // The add never waits on that removal. A duplicate is named here, and
     // shown, however the add of it ended.
-    async fn already(&self, job_id: JobId) -> AddError {
+    //
+    // Takes the live torrents: never asked for by who holds them.
+    pub(super) async fn already(&self, job_id: JobId) -> AddError {
         match self.db(move |db| db.torrent_is_retiring(job_id)).await {
             Ok(true) => AddError::Refused(Refusal::Removing(job_id)),
             Ok(false) => {
@@ -1556,7 +1576,7 @@ impl TorrentService {
                 torrent.renamed = renamed;
                 Ok(torrent)
             }
-            TorrentInsert::Duplicate(existing) => Err(self.already(existing).await.into()),
+            TorrentInsert::Duplicate(existing) => Err(NotInserted::Duplicate(existing)),
             TorrentInsert::FilesLeaving(other) => {
                 Err(AddError::Refused(Refusal::FilesLeaving(other)).into())
             }
