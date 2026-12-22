@@ -5,6 +5,7 @@ pub use weaver_server_net::torrents::net;
 pub use weaver_server_settings::torrents::identity;
 pub use weaver_server_torrent_store::torrents::admission;
 pub use weaver_server_torrent_store::torrents::availability;
+pub use weaver_server_torrent_store::torrents::file_index;
 pub use weaver_server_torrent_store::torrents::metrics;
 pub use weaver_server_torrent_store::torrents::model;
 pub mod persistence;
@@ -36,6 +37,8 @@ pub use weaver_torrent::{
 pub const CLASS: crate::jobs::HeldClass =
     crate::jobs::HeldClass::must(crate::jobs::Protocol::Torrent);
 
+#[cfg(test)]
+mod file_index_tests;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub mod test_fixture;
 #[cfg(test)]

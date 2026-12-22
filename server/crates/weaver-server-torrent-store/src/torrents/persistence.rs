@@ -7,6 +7,7 @@ use weaver_server_db::persistence::{
 };
 use weaver_server_settings::settings::model::tracker_host;
 
+use super::file_index::FileRows;
 use super::model::{
     FilePriority, KeptIntent, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
     TorrentCounters, TorrentInsert, TorrentIntent, TorrentRecord, TrackerEdit, TrackerEntry,
@@ -20,6 +21,7 @@ use super::queries::{
 use super::saved_peers::{PeersDelta, PeersSaved};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_settings::settings::SeedingPolicy;
 use weaver_torrent::ResumePeers;
@@ -1749,6 +1751,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::I64(id),
         ];
         let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
+        let files = Arc::new(FileRows::of_stored(job_id, metainfo));
         let i2p = on_i2p(trackers);
         let trackers = trackers.to_vec();
         let held = held.to_vec();
@@ -1757,6 +1760,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlRuntime::run_in_transaction(&datastore, "set_torrent_metainfo", |tx| {
                 let head = head.clone();
                 let sealed = sealed.clone();
+                let files = Arc::clone(&files);
                 let trackers = trackers.clone();
                 let held = held.clone();
                 let key = key.clone();
@@ -1780,6 +1784,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                         &[SqlArg::I64(id), SqlArg::Bytes(sealed)],
                     )
                     .await?;
+                    super::file_index::replace_tx(tx, id, &files).await?;
                     tx.execute(
                         "DELETE FROM torrent_trackers WHERE job_id = {}",
                         &[SqlArg::I64(id)],
@@ -2251,6 +2256,14 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         let job_id = torrent.job_id;
         let key = self.borrow().encryption_key().cloned();
         let torrent_args = torrent_args(torrent)?;
+        let files = Arc::new(
+            torrent
+                .metainfo
+                .as_deref()
+                .map_or_else(FileRows::default, |metainfo| {
+                    FileRows::of_stored(job_id, metainfo)
+                }),
+        );
         // Sealed: its announce list carries a private tracker's passkey.
         let metainfo = torrent
             .metainfo
@@ -2280,6 +2293,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let held = held.clone();
                 let key = key.clone();
                 let metainfo = metainfo.clone();
+                let files = Arc::clone(&files);
                 let peers = peers.clone();
                 let pending = pending.clone();
                 Box::pin(async move {
@@ -2302,6 +2316,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         )
                         .await?;
                     }
+                    super::file_index::insert_tx(tx, &[(id, &files)]).await?;
                     insert_trackers(tx, id, &trackers, key.as_ref()).await?;
                     insert_pending_web_seeds_tx(tx, id, &pending, key.as_ref()).await?;
                     insert_held_tx(tx, id, &held).await?;

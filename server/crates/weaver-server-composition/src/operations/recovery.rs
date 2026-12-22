@@ -43,9 +43,10 @@ pub struct RecoveredServerState {
 }
 
 // The start-up housekeeping that nothing serving a request waits on: the
-// rows jobs left in the active tables after their own row went. It looks
-// only at jobs numbered below the first number this start hands out, so a
-// job created while it runs is never one it removes rows of.
+// rows jobs left in the active tables after their own row went, then the
+// file index of torrents stored before there was one. The first looks only
+// at jobs numbered below the first number this start hands out, so a job
+// created while it runs is never one it removes rows of.
 pub struct AfterBoot {
     db: Database,
     below: weaver_server_base::jobs::ids::JobId,
@@ -53,8 +54,12 @@ pub struct AfterBoot {
 
 impl AfterBoot {
     pub fn spawn(self) -> tokio::task::JoinHandle<()> {
-        tokio::task::spawn_blocking(move || {
-            self.run();
+        tokio::spawn(async move {
+            let db = self.db.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || self.run()).await {
+                warn!(%error, "start-up housekeeping ended early");
+            }
+            index_torrent_files(db).await;
         })
     }
 
@@ -81,6 +86,55 @@ impl AfterBoot {
                     "failed to remove orphaned active-state rows after start-up; the next start tries again"
                 );
                 None
+            }
+        }
+    }
+}
+
+// Fills in the file index of the torrents stored before it, one batch at a
+// time on a blocking thread: a shutdown waits for one batch at most, and the
+// next start goes on from what the last one committed. A start after the
+// index is whole makes one read and ends.
+pub(crate) async fn index_torrent_files(db: Database) {
+    use crate::torrents::file_index::{FileIndexBackfill, TorrentFileIndexQueries};
+    let started = std::time::Instant::now();
+    let mut pass: Option<FileIndexBackfill> = None;
+    loop {
+        let db = db.clone();
+        let batch = tokio::task::spawn_blocking(move || {
+            let mut pass = match pass {
+                Some(pass) => pass,
+                None => match db.file_index_backfill()? {
+                    Some(pass) => pass,
+                    None => return Ok(None),
+                },
+            };
+            let more = db.index_stored_files(&mut pass)?;
+            Ok::<_, crate::StateError>(Some((pass, more)))
+        })
+        .await;
+        match batch {
+            Ok(Ok(Some((next, true)))) => pass = Some(next),
+            Ok(Ok(Some((ended, false)))) => {
+                if ended.indexed + ended.unreadable + ended.sealed > 0 {
+                    info!(
+                        indexed = ended.indexed,
+                        unreadable = ended.unreadable,
+                        sealed = ended.sealed,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "indexed the files of torrents stored before"
+                    );
+                }
+                return;
+            }
+            Ok(Ok(None)) => return,
+            Ok(Err(error)) => {
+                warn!(%error, "could not index stored torrents' files; the next start goes on with it");
+                return;
+            }
+            Err(error) => {
+                warn!(%error, "indexing stored torrents' files ended early; the next start goes on with it");
+                return;
             }
         }
     }

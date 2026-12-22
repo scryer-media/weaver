@@ -1610,7 +1610,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 169);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 171);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3589,6 +3589,43 @@ mod tests {
                 }),
                 "{query}: {plan:?}"
             );
+        }
+        pool.close().await;
+    }
+
+    // A lookup of the torrents' files, and the page of torrents still to
+    // index, are ranges of an index in order: nothing scanned or sorted.
+    #[tokio::test]
+    async fn torrent_files_are_looked_up_in_an_index() {
+        use crate::torrents::file_index::{BACKFILL_PAGE_SQL, BY_LENGTH_SQL, BY_ROOT_SQL};
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("files.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (BY_LENGTH_SQL, Some("idx_torrent_file_lengths_length")),
+            (
+                BY_ROOT_SQL.replacen("{}", "x'00'", 1).as_str(),
+                Some("idx_torrent_file_roots_root"),
+            ),
+            (BACKFILL_PAGE_SQL, None),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+            if let Some(index) = index {
+                assert!(
+                    plan.iter().any(|step| step.contains(index)),
+                    "{query}: {plan:?}"
+                );
+            }
         }
         pool.close().await;
     }
