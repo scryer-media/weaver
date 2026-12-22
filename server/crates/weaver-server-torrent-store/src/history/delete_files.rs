@@ -1280,10 +1280,12 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             db,
             intermediate_dir,
             staging_roots,
-            job_id,
-            recorded.as_deref(),
-            dirs,
-            output,
+            ProvenJob {
+                job_id,
+                recorded,
+                output,
+                dirs,
+            },
             &shared,
         )
         .await;
@@ -1424,9 +1426,6 @@ struct JobFilesRemoval {
     not_managed: Vec<PathBuf>,
 }
 
-// One job's part of an archive, once its directories are proven and
-// its scripts have stopped: its working directories, its recorded output
-// directory when proven the job's, and its staging directories.
 // A job's recorded folder and the files its row lists: with a list, the
 // folder is where those files are, and is no folder of the job's to prove or
 // take; only what the list names under it goes.
@@ -1440,16 +1439,31 @@ fn take_listed(
     }
 }
 
+// A job with what was found to be its own on disk.
+struct ProvenJob {
+    job_id: JobId,
+    // The output directory its row names, and what it proved to be.
+    recorded: Option<PathBuf>,
+    output: OutputDirProof,
+    dirs: JobCleanupDirs,
+}
+
+// One job's part of an archive, once its directories are proven and
+// its scripts have stopped: its working directories, its recorded output
+// directory when proven the job's, and its staging directories.
 async fn remove_job_files<D: DeleteFilesDatabase>(
     db: &D,
     intermediate_dir: &std::path::Path,
     staging_roots: &[PathBuf],
-    job_id: JobId,
-    recorded: Option<&std::path::Path>,
-    dirs: JobCleanupDirs,
-    output: OutputDirProof,
+    job: ProvenJob,
     shared: &BTreeSet<String>,
 ) -> Result<JobFilesRemoval, weaver_server_jobs::jobs::error::SchedulerError> {
+    let ProvenJob {
+        job_id,
+        recorded,
+        output,
+        dirs,
+    } = job;
     let RemovedWorkingDirs {
         mut removed,
         left_in_place: mut not_managed,
@@ -1459,7 +1473,7 @@ async fn remove_job_files<D: DeleteFilesDatabase>(
             not_managed.push(dir.to_path_buf());
         }
     };
-    match (output, recorded) {
+    match (output, recorded.as_deref()) {
         (OutputDirProof::Owned, Some(dir)) => {
             match remove_proven_output_dir(db, dir, job_id, legacy_ok(shared, dir)).await {
                 Ok(OutputDirRemoval::Removed) => removed += 1,
