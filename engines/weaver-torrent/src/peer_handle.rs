@@ -13,6 +13,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use crate::core::hash_id::Id20;
+
 /// An entry of a torrent's peer table.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum PeerHandle {
@@ -79,6 +81,26 @@ impl BookKey {
 // A handle is a key of the peer table and of every set of senders, copied
 // on the per-block path: no larger than the address it replaced.
 const _: () = assert!(size_of::<PeerHandle>() == size_of::<SocketAddr>());
+
+/// The peer id a WebSocket tracker names a peer by. The id in that peer's
+/// BitTorrent handshake need not be the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrackerPeerId(pub Id20);
+
+/// What names a peer we may open a connection to, before there is one. A
+/// WebRTC peer has no address until its data channel opens, so it is a
+/// candidate by the id its tracker gave, while its [`PeerHandle`] is the
+/// address the channel chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Candidate {
+    /// At an IP address: one the connect loop dials, or one a WebRTC setup
+    /// checks for its channel.
+    Ip(SocketAddr),
+    /// At an I2P destination, by its index in the session's peer book.
+    I2p(BookKey),
+    /// Behind a WebSocket tracker, which relays its offer or answer.
+    Rtc(TrackerPeerId),
+}
 
 /// The network a swarm peer is reached over: what a torrent's networks
 /// table says it may hold. A web seed is on none; it is reached by URL.
@@ -202,6 +224,17 @@ impl PeerHandle {
         }
     }
 
+    /// The peer as the connect loop may dial it from the list. None for a
+    /// web seed, which is on no list, and for an open data channel, whose
+    /// address reaches no one once it closes.
+    pub const fn candidate(self) -> Option<Candidate> {
+        match self {
+            Self::Addr(addr) => Some(Candidate::Ip(addr)),
+            Self::I2p(key) => Some(Candidate::I2p(key)),
+            Self::WebSeed(_) | Self::Rtc(_) => None,
+        }
+    }
+
     /// The host of [`Self::addr`].
     pub fn ip(self) -> Option<IpAddr> {
         self.addr().map(|addr| addr.ip())
@@ -317,6 +350,23 @@ mod tests {
             .chain(addrs.map(PeerHandle::from))
             .collect();
         assert_eq!(set.len(), 4 + addrs.len());
+    }
+
+    // The connect loop dials exactly the kinds that stand as dialled again,
+    // each named by what it is dialled at.
+    #[test]
+    fn a_handle_is_a_candidate_where_it_is_dialled_again() {
+        let addr: SocketAddr = "1.2.3.4:6881".parse().unwrap();
+        let key = BookKey::new(3, 1);
+        for (peer, candidate) in [
+            (PeerHandle::Addr(addr), Some(Candidate::Ip(addr))),
+            (PeerHandle::I2p(key), Some(Candidate::I2p(key))),
+            (PeerHandle::Rtc(addr.into()), None),
+            (PeerHandle::WebSeed(3), None),
+        ] {
+            assert_eq!(peer.candidate(), candidate);
+            assert_eq!(peer.is_redialable(), candidate.is_some());
+        }
     }
 
     // Each kind's standing: a swarm peer is listed and claims the peer id

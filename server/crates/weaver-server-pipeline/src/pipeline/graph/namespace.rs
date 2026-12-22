@@ -47,7 +47,7 @@ use super::leaf::{Leaf, LeafError, path_of};
 use super::limits::{Caps, Device, Output};
 use crate::pipeline::extraction::ExtractionFailure;
 use weaver_server_disk::operations::disk::CapacityReader;
-use weaver_server_disk::store::{Cause, Disk, Location as Place};
+use weaver_server_disk::store::Location as Place;
 
 // The block-aligned segment checksums of a delivered range, which the source
 // computed while it had the bytes. Asked in the namespace's own coordinates,
@@ -403,9 +403,6 @@ pub struct NamespaceWriter {
     // the holds accountant that every job shares.
     scope: u64,
     working_at: Place,
-    // The same as a path of this machine, for a loan's staging, which still
-    // works by one.
-    working_dir: PathBuf,
     // Where the files of the members the job delivers lie: the working
     // directory, unless the complete directory is on another device, when
     // it is the job's staging directory there, so what is delivered is
@@ -694,7 +691,6 @@ impl NamespaceWriter {
             envelopes: Envelopes::new(working_at.clone()),
             output_dir: working_at.clone(),
             delivers_in_place: true,
-            working_dir: path_of(&working_at).to_path_buf(),
             working_at,
             accountant,
             output_free_disk: free_disk.clone(),
@@ -2738,7 +2734,7 @@ impl NamespaceWriter {
         (node, ranges): (NodeId, &[(VolumeIndex, ByteRange)]),
         out: &mut Vec<Effect>,
     ) -> Result<(), WriteError> {
-        let mut staged = loan::Repaired::again(&self.working_dir, node)?;
+        let mut staged = loan::Repaired::again(&self.working_at, node)?;
         staged.will_write(ranges.iter().map(|(_, range)| range.len()).sum());
         let mut sources = Vec::new();
         let serial = tree.again_read(
@@ -2849,7 +2845,7 @@ impl NamespaceWriter {
         node: NodeId,
         ranges: &[(VolumeIndex, ByteRange)],
     ) -> Result<Tail, WriteError> {
-        let mut staged = loan::Repaired::again(&self.working_dir, node)?;
+        let mut staged = loan::Repaired::again(&self.working_at, node)?;
         let mut sources = Vec::new();
         let serial = tree.again_tail(
             node,
@@ -5539,17 +5535,6 @@ pub struct Access<'a> {
     pub held: bool,
     // Where the reads are made from.
     pub site: LoopSite,
-}
-
-// A repair's scratch directory goes with the repair. One left behind by a
-// crash is cleared before the next is lent, and lives under the directory
-// finalize never delivers.
-fn remove_scratch(dir: &Path) {
-    match Disk::local().remove_dir_all_blocking(&Place::local(dir)) {
-        Ok(()) => {}
-        Err(error) if error.cause() == Cause::NotFound => {}
-        Err(error) => tracing::warn!(dir = %dir.display(), %error, "recovery scratch left behind"),
-    }
 }
 
 impl Access<'_> {

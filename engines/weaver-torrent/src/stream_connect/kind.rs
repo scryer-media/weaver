@@ -44,9 +44,6 @@ pub struct Names {
 /// place of asking which kind it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// A new connection to the peer can be opened from its address alone.
-    /// The peer index is the intended reader; nothing reads it yet.
-    pub dialable: bool,
     /// A peer connected to us from the port it listens on: uTP runs over the
     /// peer's listening UDP socket, while TCP connects from an ephemeral
     /// port.
@@ -182,7 +179,6 @@ const UTP: Row = Row {
 
 // What a link over IP is: TCP's, and uTP's but for its own.
 const IP: Capabilities = Capabilities {
-    dialable: true,
     source_port_is_listen_port: false,
     encrypted: false,
     pex_flag: 0,
@@ -208,7 +204,6 @@ const I2P: Row = Row {
         dial_error: "I2P",
     },
     capabilities: Capabilities {
-        dialable: false,
         source_port_is_listen_port: false,
         encrypted: true,
         pex_flag: 0,
@@ -235,7 +230,6 @@ const RTC: Row = Row {
         dial_error: "WebRTC",
     },
     capabilities: Capabilities {
-        dialable: false,
         source_port_is_listen_port: false,
         encrypted: true,
         pex_flag: 0,
@@ -418,7 +412,6 @@ mod tests {
         .collect();
         let pex_utp = crate::peer_protocol::extended::ut_pex::PEX_UTP;
         let ip = Capabilities {
-            dialable: true,
             source_port_is_listen_port: false,
             encrypted: false,
             pex_flag: 0,
@@ -430,7 +423,6 @@ mod tests {
             plain_first: false,
         };
         let hostless = Capabilities {
-            dialable: false,
             over_ip: false,
             sends_yourip: false,
             ..ip

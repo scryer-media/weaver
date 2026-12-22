@@ -194,6 +194,30 @@ impl RepairDiagnostic {
     }
 }
 
+// A region of a repair's output a recovery object set aside. Only the access
+// that gave it knows where it lies: the object hands it back to write, read
+// or keep it.
+#[derive(Debug)]
+pub struct Aside(ByteRange);
+
+impl Aside {
+    // For the access that gives it: where on its output the region lies.
+    pub fn over(range: ByteRange) -> Self {
+        Self(range)
+    }
+
+    pub fn range(&self) -> ByteRange {
+        self.0
+    }
+
+    // Where on the output `range` of the region lies, when it is in it.
+    pub fn within(&self, range: ByteRange) -> Option<ByteRange> {
+        let start = self.0.start.checked_add(range.start)?;
+        let end = self.0.start.checked_add(range.end)?;
+        (end <= self.0.end).then(|| ByteRange::new(start, end))
+    }
+}
+
 // The namespace's face toward a recovery object: positional member reads
 // and staged repair writes, resolved through the owner's inverse map.
 pub trait MemberAccess {
@@ -224,23 +248,34 @@ pub trait MemberAccess {
     fn arrived(&self, _member: MemberId, range: ByteRange, out: &mut Vec<ByteRange>) {
         out.push(range);
     }
-    // An empty directory of the namespace's own, for a recovery object
-    // whose format repairs files on disk rather than ranges: it stages its
-    // volumes and the members it covers there for this one repair. The
-    // namespace removes it once the repair returns. A namespace that keeps
-    // no files answers none, and such an object cannot repair.
-    fn scratch(&mut self) -> Option<std::path::PathBuf> {
+    // Room for `length` bytes in the repair's output, for a recovery object
+    // that rebuilds a member whole and judges it before the member takes any
+    // of it. Nothing written there reaches a member unless it is kept, and
+    // what is not kept goes with the output. A namespace that keeps nothing
+    // for a repair answers none, and such an object cannot repair.
+    fn set_aside(&mut self, _length: u64) -> Option<Aside> {
         None
     }
-    // A write the object made in that directory failed. The namespace hears
-    // why, so a disk with no room is not taken for a set that cannot be
-    // repaired.
-    fn scratch_failed(&mut self, _error: std::io::Error) {}
+    // Write `bytes` at `offset` of the region: whether they are there. Bytes
+    // past its end are refused. One the namespace refuses fails the repair
+    // as a refused `write_repaired` does: nothing it rebuilt is applied, and
+    // the object rules nothing on it.
+    fn write_aside(&mut self, _aside: &Aside, _offset: u64, _bytes: &[u8]) -> bool {
+        false
+    }
+    // The region's bytes over `range` onto the end of `into`, or false and
+    // nothing.
+    fn read_aside(&mut self, _aside: &Aside, _range: ByteRange, _into: &mut Vec<u8>) -> bool {
+        false
+    }
+    // The region's first `length` bytes are the member's from its start, as
+    // though each had been handed to `write_repaired`. Nothing is copied.
+    fn keep_aside(&mut self, _aside: Aside, _member: MemberId, _length: u64) {}
     // How many bytes this repair writes in all when it runs: every rebuilt
-    // byte it hands to `write_repaired`, and whatever it stages and rebuilds
-    // in its scratch directory. Said before the first write, and said again
-    // it adds. A repair that finds the disk full is run again from its
-    // start, so this is the room it waits for.
+    // byte it hands to `write_repaired` or sets aside, and each again as its
+    // member takes it while the output still stands. Said before the first
+    // write, and said again it adds. A repair that finds the disk full is
+    // run again from its start, so this is the room it waits for.
     fn will_write(&mut self, _bytes: u64) {}
 
     // Bytes of the recovery object's own volume, which the namespace kept
@@ -253,6 +288,12 @@ pub trait MemberAccess {
         _range: ByteRange,
         _into: &mut Vec<u8>,
     ) -> bool {
+        false
+    }
+
+    // Whether any byte of `range` of the recovery object's own volume is held
+    // as damage: its article failed its own check, whatever the bytes are.
+    fn volume_damaged(&self, _volume: VolumeIndex, _range: ByteRange) -> bool {
         false
     }
 

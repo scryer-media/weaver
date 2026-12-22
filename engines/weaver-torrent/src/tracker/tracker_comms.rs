@@ -178,6 +178,13 @@ pub trait TorrentStatsProvider: Send + Sync {
         usize::MAX
     }
 
+    /// Whether the torrent takes a peer's offer now. A full torrent does:
+    /// the connection may displace one that ranks lower. Only a WebSocket
+    /// tracker asks this.
+    fn takes_offers(&self) -> bool {
+        self.peers_wanted() > 0
+    }
+
     /// Resolves once the torrent is a seed, at once if it already is. Lets
     /// the tracker task send `completed` without waiting out the
     /// announce interval. The default never resolves, so `completed` goes out
