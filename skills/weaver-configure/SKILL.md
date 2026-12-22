@@ -255,8 +255,9 @@ only if its files match and are proven; nothing is downloaded, but for what a
 `PARTIAL` match lacks). A cross-seed made by a `MATCH` rule, a search or an
 announce in category `tv` is stored in `tv`, and is reported in `tv.cross-seed`
 by the qBittorrent and NZBGet APIs and as `category` in the queue and history
-here, one made in no category in `cross-seed`; one added with
-`SubmitCrossSeed` is reported in `tv`.
+here, one made in no category in `cross-seed`, and one stored in a category
+whose own name ends in `.cross-seed` in that; one added with `SubmitCrossSeed`
+is reported in `tv`.
 
 ## Stop and ask
 

@@ -4792,5 +4792,12 @@ mod category_tests {
         weaver_server_core::history::attributes::record_set_apart(&mut metadata, true);
         assert_eq!(reported_category(Some("tv"), &metadata), "tv.cross-seed");
         assert_eq!(reported_category(None, &metadata), "cross-seed");
+        for apart in ["cross-seed", "tv.cross-seed", "TV.Cross-Seed"] {
+            assert_eq!(reported_category(Some(apart), &metadata), apart);
+        }
+        for ordinary in ["my-cross-seed", "cross-seeds", "é"] {
+            let reported = reported_category(Some(ordinary), &metadata);
+            assert_eq!(reported, format!("{ordinary}.cross-seed"));
+        }
     }
 }

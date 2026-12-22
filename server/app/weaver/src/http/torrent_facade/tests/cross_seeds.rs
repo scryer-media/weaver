@@ -11,7 +11,8 @@ use weaver_server_core::torrents::model::{CrossSeed, CrossSeedOrigin, LinkKind};
 
 use super::*;
 
-// The torrent client of `rig` given the categories `tv` and `tv/hd`.
+// The torrent client of `rig` given the categories `tv` and `tv/hd`, and two
+// as other tools make them.
 async fn categorised(rig: &Rig) {
     let category = |id: u32, name: &str| CategoryConfig {
         incomplete: Default::default(),
@@ -28,7 +29,13 @@ async fn categorised(rig: &Rig) {
     let settings = TorrentSettings {
         upload_cap: None,
         complete_dir: rig._dir.path().join("complete"),
-        categories: vec![category(7, "tv"), category(8, "tv/hd")].into(),
+        categories: vec![
+            category(7, "tv"),
+            category(8, "tv/hd"),
+            category(9, "tv.cross-seed"),
+            category(10, "cross-seed"),
+        ]
+        .into(),
         seeding: None,
         torrent: TorrentConfig {
             enabled: true,
@@ -186,6 +193,40 @@ async fn a_feeds_cross_seed_is_listed_apart_from_its_category() {
         .await;
     let fed = placed.iter().find(|view| view.name == "fed one.mkv");
     assert_eq!(fed.unwrap().category.as_deref(), Some("tv"));
+}
+
+// One stored in a category that is apart by its own name is listed in it, with
+// no second ending, and kept by its filter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cross_seed_in_a_category_for_them_is_listed_in_it() {
+    let rig = seeded().await;
+    let torrents = rig.context.inner.torrents.as_ref().unwrap();
+    for view in torrents.torrents(None).await {
+        let apart = match view.name.as_str() {
+            "one.mkv" => "tv.cross-seed",
+            "two.mkv" => "cross-seed",
+            _ => continue,
+        };
+        let moved = torrents.set_category(view.job_id, Some(apart.to_owned()));
+        moved.await.unwrap();
+    }
+    place(&rig, CrossSeedOrigin::Feed, "fed");
+    let rig = restarted(rig).await;
+    assert_eq!(
+        categories(&rig, "/api/v2/torrents/info?category=tv.cross-seed").await,
+        named(&[
+            ("one.mkv", "tv.cross-seed"),
+            ("fed one.mkv", "tv.cross-seed")
+        ])
+    );
+    assert_eq!(
+        categories(&rig, "/api/v2/torrents/info?category=cross-seed").await,
+        named(&[
+            ("two.mkv", "cross-seed"),
+            ("fed two.mkv", "cross-seed"),
+            ("fed three.mkv", "cross-seed")
+        ])
+    );
 }
 
 // What the clock and nothing else moves.

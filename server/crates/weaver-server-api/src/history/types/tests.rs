@@ -529,6 +529,8 @@ async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
     for (category, automatic, reported) in [
         (Some("tv"), true, Some("tv.cross-seed")),
         (None, true, Some("cross-seed")),
+        (Some("cross-seed"), true, Some("cross-seed")),
+        (Some("tv.cross-seed"), true, Some("tv.cross-seed")),
         (Some("tv"), false, Some("tv")),
         (None, false, None),
     ] {

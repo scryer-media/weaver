@@ -552,7 +552,9 @@ impl CrossSeed {
 }
 
 /// The category a torrent is said to be in to a client that lists it, for
-/// one stored in `category` and placed as `cross_seed` says.
+/// one stored in `category` and placed as `cross_seed` says. One stored in a
+/// category that is apart by its own name, as other tools make them, is in
+/// that.
 pub fn reported_category<'a>(
     category: Option<Cow<'a, str>>,
     cross_seed: Option<&CrossSeed>,
@@ -560,7 +562,15 @@ pub fn reported_category<'a>(
     if !cross_seed.is_some_and(CrossSeed::set_apart) {
         return category;
     }
+    let apart = |category: &str| {
+        let suffix = category.len().checked_sub(SET_APART_SUFFIX.len());
+        category.eq_ignore_ascii_case(SET_APART_CATEGORY)
+            || suffix
+                .and_then(|at| category.get(at..))
+                .is_some_and(|end| end.eq_ignore_ascii_case(SET_APART_SUFFIX))
+    };
     Some(match category.filter(|category| !category.is_empty()) {
+        Some(category) if apart(&category) => category,
         Some(category) => Cow::Owned(format!("{category}{SET_APART_SUFFIX}")),
         None => Cow::Borrowed(SET_APART_CATEGORY),
     })

@@ -95,7 +95,8 @@ impl HistoryItem {
 
     /// The category it is reported in to an app that watches one: the one
     /// it is stored in, and for an automatic cross-seed that one with
-    /// `.cross-seed` after it, or `cross-seed` alone when it is in none.
+    /// `.cross-seed` after it, or `cross-seed` alone when it is in none. One
+    /// stored in a category that is or ends so already is reported in that.
     async fn category(&self) -> Option<String> {
         crate::jobs::types::reported_category(self.category.as_deref(), self.automatic_cross_seed)
     }
