@@ -3720,6 +3720,35 @@ mod tests {
         pool.close().await;
     }
 
+    // Whether a torrent's row names a folder is one probe of each index for
+    // each folder asked about.
+    #[tokio::test]
+    async fn the_folders_torrents_name_are_looked_up_in_their_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("folders.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for but in [&[][..], &[crate::JobId(7)]] {
+            let query = crate::torrents::protected::named_sql(2, but).replace("{}", "'a'");
+            let plan = explain(&pool, &query).await;
+            for index in [
+                "idx_torrents_storage_dir",
+                "idx_torrents_files_dir",
+                "idx_torrents_save_path",
+                "idx_torrents_move_to",
+            ] {
+                let searched =
+                    |step: &String| step.starts_with("SEARCH t ") && step.contains(index);
+                assert!(plan.iter().any(searched), "{index}: {plan:?}");
+            }
+            assert!(!plan.iter().any(|step| step.starts_with("SCAN t")));
+        }
+        pool.close().await;
+    }
+
     // Removing a source finds the torrents placed from it in an index.
     #[tokio::test]
     async fn a_removed_source_finds_its_cross_seeds_in_an_index() {

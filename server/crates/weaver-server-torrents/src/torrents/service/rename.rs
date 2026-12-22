@@ -15,6 +15,7 @@ use crate::torrents::files::valid_name;
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::model::Renamed;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
+use crate::torrents::protected::Protected;
 use crate::torrents::rename::{Done, RenameCode, RenameRefusal};
 use crate::torrents::shared::shared_paths;
 use crate::torrents::store::TorrentStore;
@@ -359,7 +360,7 @@ impl TorrentService {
         renaming: Renaming,
         changes: Vec<(usize, String)>,
     ) -> Result<Vec<(u32, Option<String>)>, ActionError> {
-        let db = self.inner.db.clone();
+        let (db, roots) = (self.inner.db.clone(), self.roots());
         tokio::task::spawn_blocking(move || {
             let Renaming {
                 store,
@@ -410,11 +411,20 @@ impl TorrentService {
                     )),
                 }
             };
+            let folders = {
+                let (dir, names) = (store.files().dir(), store.files().names());
+                let emptied = changes
+                    .iter()
+                    .filter_map(|(file, _)| names.get(*file)?.as_ref())
+                    .filter_map(|name| Some(dir.join(name).parent()?.to_path_buf()));
+                Protected::read(&db, roots.as_ref(), &[job_id], emptied)
+            };
             store
                 .rename(
                     &changes,
                     &outputs,
                     |dir, files| shared_paths(&db, job_id, dir, files),
+                    &folders,
                     record,
                 )
                 .map_err(ActionError::Rename)?;

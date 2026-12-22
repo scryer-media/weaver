@@ -412,6 +412,7 @@ fn a_listed_path_outside_its_folder_is_never_removed() {
         &dir,
         &files,
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 2, "the two under it that were there");
     assert_eq!(
@@ -978,6 +979,7 @@ fn a_listed_file_under_a_linked_folder_stays() {
         &dir,
         &[listed(dir.join("linked/a.bin")), listed(dir.join("b.bin"))],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 1);
     assert!(elsewhere.join("a.bin").exists());
@@ -1536,6 +1538,7 @@ fn a_listed_file_under_a_link_two_folders_down_stays() {
             listed(dir.join("a/own.bin"), false),
         ],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 1);
     assert!(elsewhere.join("c/x.bin").exists());
@@ -1566,6 +1569,7 @@ fn a_listed_whole_folder_that_is_a_link_leaves_its_target() {
             whole: true,
         }],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert!(elsewhere.join("x.bin").exists(), "its target stays whole");
 }
@@ -1592,6 +1596,7 @@ fn a_recorded_folder_that_is_a_link_is_not_managed() {
             whole: false,
         }],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 0);
     assert_eq!(removal.not_managed, vec![dir.clone()]);
@@ -1626,6 +1631,7 @@ fn a_history_removal_sweeps_the_copies_its_jobs_moves_left() {
         &dir,
         &[listed("a/own.bin"), listed("top.bin")],
         &LiveHeld::default(),
+        &Default::default(),
     );
     assert_eq!(removal.removed, 2);
     assert!(!dir.join("a").exists(), "emptied, it went");
@@ -1880,6 +1886,7 @@ fn a_whole_folder_a_live_torrent_holds_something_in_stays() {
             &dir,
             &listed,
             &held,
+            &Default::default(),
         );
         assert!(dir.join("made/in/a.bin").exists(), "below {below}");
         assert!(!dir.join("c.bin").exists());

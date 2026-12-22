@@ -890,7 +890,7 @@ fn deleting_a_torrents_files_removes_them_and_its_output_and_nothing_else() {
     shim.store.forget_now();
 
     let written = deletion(shim.store.files(), &["out/member.txt".to_owned()], None);
-    delete_written(&written);
+    delete_written(&written, &Default::default());
     let left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -898,7 +898,7 @@ fn deleting_a_torrents_files_removes_them_and_its_output_and_nothing_else() {
     assert_eq!(left, ["notes.txt"]);
 
     std::fs::remove_file(dir.join("notes.txt")).unwrap();
-    delete_written(&written);
+    delete_written(&written, &Default::default());
     assert!(!dir.exists());
 }
 
@@ -924,7 +924,10 @@ fn deleting_a_torrents_files_takes_those_there_before_it() {
     }
     let dir = shim.dir.path().to_path_buf();
     shim.store.forget_now();
-    delete_written(&deletion(shim.store.files(), &[], None));
+    delete_written(
+        &deletion(shim.store.files(), &[], None),
+        &Default::default(),
+    );
 
     let mut left: Vec<_> = walkdir(&dir);
     left.sort();
@@ -955,7 +958,7 @@ fn deleting_a_torrents_files_takes_the_copies_its_job_left() {
     let stays = dir.join("stays/c.bin");
     written.paths.retain(|path| *path != stays);
     written.spared.push(stays);
-    delete_written(&written);
+    delete_written(&written, &Default::default());
     let mut left = walkdir(&dir);
     left.sort();
     assert_eq!(left, ["stays", "stays/.wvr-8-0", "stays/c.bin"]);
@@ -980,11 +983,14 @@ fn deleting_a_torrents_files_leaves_a_folder_where_a_file_was() {
     std::fs::create_dir_all(dir.join("out/inner")).unwrap();
     std::fs::write(dir.join("out/inner/member.txt"), b"unpacked").unwrap();
 
-    delete_written(&deletion(
-        shim.store.files(),
-        &["out/inner/member.txt".to_owned()],
-        None,
-    ));
+    delete_written(
+        &deletion(
+            shim.store.files(),
+            &["out/inner/member.txt".to_owned()],
+            None,
+        ),
+        &Default::default(),
+    );
     let mut left = walkdir(&dir);
     left.sort();
     assert_eq!(left, ["a.bin", "a.bin/deep", "a.bin/deep/photo.jpg"]);
@@ -1032,7 +1038,7 @@ fn deleting_a_torrents_files_leaves_a_folder_or_link_where_an_output_was() {
         ],
         "only the files are listed, each to go as a file"
     );
-    delete_written(&written);
+    delete_written(&written, &Default::default());
     assert!(!dir.join("a.bin").exists());
     assert!(!dir.join("real.txt").exists());
     assert_eq!(
@@ -1066,11 +1072,10 @@ fn deleting_a_torrents_files_follows_no_link_inside_its_folder() {
     std::fs::remove_dir_all(dir.join("sub")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), dir.join("sub")).unwrap();
 
-    delete_written(&deletion(
-        shim.store.files(),
-        &["sub/member.txt".to_owned()],
-        None,
-    ));
+    delete_written(
+        &deletion(shim.store.files(), &["sub/member.txt".to_owned()], None),
+        &Default::default(),
+    );
     assert!(!dir.join("b.bin").exists(), "its own file goes");
     assert_eq!(
         std::fs::read(elsewhere.path().join("a.bin")).unwrap(),
@@ -1114,7 +1119,10 @@ fn deleting_a_torrents_files_never_follows_a_link_outside() {
     std::fs::create_dir_all(dir.join("mid")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path().join("deep"), dir.join("mid/deep")).unwrap();
 
-    delete_written(&deletion(shim.store.files(), &[], None));
+    delete_written(
+        &deletion(shim.store.files(), &[], None),
+        &Default::default(),
+    );
     assert!(
         std::fs::symlink_metadata(dir.join("a.bin")).is_err(),
         "the link at a listed name goes, as a link"

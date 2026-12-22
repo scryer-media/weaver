@@ -21,6 +21,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternal
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::{CompletedList, HistoryFile, MadeRead};
+use crate::torrents::protected::{Protected, emptied_by};
 use crate::torrents::shared::spare_shared;
 use crate::torrents::side::Side;
 use crate::torrents::store::TorrentStore;
@@ -495,8 +496,9 @@ impl TorrentService {
     // archives as a removal's row is, shown retiring while it waits for
     // room.
     pub(super) async fn retry_retiring(&self) {
-        let (db, work) = (self.inner.db.clone(), self.inner.env.work.clone());
-        let rows = match tokio::task::spawn_blocking(move || finish_retiring(&db, &work)).await {
+        let (db, roots) = (self.inner.db.clone(), self.roots());
+        let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, roots.as_ref()));
+        let rows = match finished.await {
             Ok(Ok(rows)) => rows,
             Ok(Err(error)) => {
                 tracing::warn!(error = %error, "could not read the torrents a removal left retiring");
@@ -677,13 +679,12 @@ impl TorrentService {
             .ok_or(ActionError::NotFound(job_id))?;
         let mut of = self.written_of(&torrent);
         of.made = made;
-        let written = read_written(of).await;
+        let mut written = read_written(of).await;
         // Where it downloads before it moves under its save path.
-        let download_dir = torrent
-            .record
-            .move_to
-            .as_ref()
-            .and(torrent.record.save_path.clone());
+        let moves = torrent.record.move_to.as_ref().filter(|_| delete_files);
+        written.deletion.download_dir = moves
+            .and(torrent.record.save_path.as_deref())
+            .map(PathBuf::from);
         // The job's outcome: complete, or cut short. Its unpacking's never
         // changes it.
         let status = if torrent.complete() {
@@ -722,7 +723,6 @@ impl TorrentService {
             leaving,
             status,
             written,
-            download_dir: download_dir.filter(|_| delete_files),
             delete_files,
             shown,
             ended,
@@ -730,9 +730,9 @@ impl TorrentService {
     }
 
     // The files of those of `taken` whose files go, deleted, then each
-    // readied for history (`to_history`). Who else lists the files is asked
-    // once for all of them, once nothing of them runs, so it is read as
-    // late as it can be.
+    // readied for history (`to_history`). Who else lists the files, and
+    // which folders stay, is asked once for all of them, once nothing of
+    // them runs, so it is read as late as it can be.
     pub(super) async fn delete_taken(&self, mut taken: Vec<Taken>) -> Vec<Retired> {
         let mut going: Vec<(JobId, Wrote)> = taken
             .iter_mut()
@@ -743,15 +743,20 @@ impl TorrentService {
             })
             .collect();
         if !going.is_empty() {
-            let db = self.inner.db.clone();
+            let (db, roots) = (self.inner.db.clone(), self.roots());
             let deleted = tokio::task::spawn_blocking(move || {
                 let mut deletions: Vec<_> = going
                     .iter_mut()
                     .map(|(job_id, written)| (*job_id, &mut written.deletion))
                     .collect();
                 spare_shared(&db, &mut deletions);
+                let ids: Vec<JobId> = deletions.iter().map(|(job_id, _)| *job_id).collect();
+                let emptied = deletions
+                    .iter()
+                    .flat_map(|(_, deletion)| emptied_by(deletion));
+                let protected = Protected::read(&db, roots.as_ref(), &ids, emptied);
                 for (_, deletion) in &deletions {
-                    delete_written(deletion);
+                    delete_written(deletion, &protected);
                 }
                 going
             });
@@ -766,9 +771,6 @@ impl TorrentService {
         }
         let mut retired = Vec::with_capacity(taken.len());
         for one in taken {
-            if let Some(dir) = one.download_dir {
-                super::drop_download_dir(dir, one.torrent.record.job_id).await;
-            }
             self.inner.counters.event(TorrentEvent::Removed);
             retired.push(
                 self.ready_history(
@@ -900,8 +902,6 @@ pub(super) struct Taken {
     leaving: Leaving,
     status: HistoryEnd,
     written: Wrote,
-    // The folder it downloaded in before it moved, when it goes too.
-    download_dir: Option<String>,
     delete_files: bool,
     shown: Shown,
     ended: Option<EventContext>,

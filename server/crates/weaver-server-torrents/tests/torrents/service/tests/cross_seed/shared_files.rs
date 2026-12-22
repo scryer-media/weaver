@@ -958,9 +958,7 @@ impl Held {
         let going = going.to_vec();
         tokio::task::spawn_blocking(move || {
             db.mark_torrents_retiring(&going).unwrap();
-            let finished =
-                weaver_server_torrent_store::torrents::service::finish_retiring(&db, &work)
-                    .unwrap();
+            let finished = finish_retiring(&db, &work).unwrap();
             assert_eq!(finished.len(), going.len());
             let archived = db.archive_retiring_torrents(finished);
             assert_eq!(archived.written.len(), going.len());

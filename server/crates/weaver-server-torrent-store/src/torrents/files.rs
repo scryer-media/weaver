@@ -692,13 +692,16 @@ impl Files {
         changes: &[(usize, String)],
         outputs: &[String],
         shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+        folders: &super::protected::Protected,
         before: impl FnOnce(),
         record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), super::rename::RenameRefusal>,
     ) -> Result<(), super::rename::RenameRefusal> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         before();
         self.pool.forget(&at.keys());
-        let names = super::rename::rename(&at.dir, &at.names, changes, outputs, shared, record);
+        let names = super::rename::rename(
+            &at.dir, &at.names, changes, outputs, shared, folders, record,
+        );
         // Every handle was let go: fresh keys whatever the outcome.
         let names = names.map(Arc::new);
         let kept = Arc::clone(&at.names);
@@ -1099,6 +1102,7 @@ mod tests {
             &changes,
             &[],
             |_, _| Ok(Shared::default()),
+            &Default::default(),
             || {},
             |_| Ok(()),
         )
@@ -1209,6 +1213,7 @@ mod tests {
             &[(0, "out/x.mkv".to_owned())],
             &["out".to_owned()],
             |_, _| Ok(Shared::default()),
+            &Default::default(),
             || {},
             |_| Ok(()),
         );
@@ -1260,6 +1265,7 @@ mod tests {
                 &[(0, "n/a.bin".to_owned()), (1, "n/m/b.bin".to_owned())],
                 &[],
                 |_, _| Ok(Shared::default()),
+                &Default::default(),
                 || {},
                 |_| {
                     Err(super::super::rename::RenameRefusal::new(

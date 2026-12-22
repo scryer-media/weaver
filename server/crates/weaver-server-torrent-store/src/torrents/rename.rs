@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::files::valid_name;
+use super::protected::Protected;
 use super::relocate::key_of;
 use super::service::Links;
 use super::shared::{Doubt, Shared};
@@ -124,13 +125,15 @@ pub fn unshared(
 // finds none of the files that would, given by their paths, another
 // torrent's too; and nothing stays moved unless `record` keeps the new
 // names. A file not on disk may take the name of one that is when `shared`
-// finds that one another torrent's: nothing moves, and both have it.
+// finds that one another torrent's: nothing moves, and both have it. A
+// folder the renames leave empty goes, but for one of `folders`.
 pub(crate) fn rename(
     dir: &Path,
     current: &[Option<PathBuf>],
     changes: &[(usize, String)],
     outputs: &[String],
     shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+    folders: &Protected,
     record: impl FnOnce(&Done<'_>) -> Result<(), RenameRefusal>,
 ) -> Result<Vec<Option<PathBuf>>, RenameRefusal> {
     // Every name is checked before anything is done (libtorrent refuses a
@@ -274,7 +277,7 @@ pub(crate) fn rename(
         .filter(|(.., present, itself)| *present && !*itself)
         .map(|(_, _, source, ..)| source.as_path())
         .collect();
-    super::relocate::remove_emptied(dir, sources.into_iter());
+    super::relocate::remove_emptied(dir, sources.into_iter(), folders);
     Ok(next)
 }
 
@@ -391,6 +394,7 @@ mod tests {
             &changes,
             &[],
             |_, _| Ok(Shared::default()),
+            &Protected::default(),
             |_| Ok(()),
         )
         .unwrap();
@@ -472,6 +476,7 @@ mod tests {
             &[(1, "ONE.bin".to_owned())],
             &[],
             |_, _| Ok(Shared::default()),
+            &Protected::default(),
             |_| panic!("a refused rename is not recorded"),
         )
         .unwrap_err();

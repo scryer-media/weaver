@@ -2949,7 +2949,14 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
     db.mark_torrent_retiring(JobId(7), false).unwrap();
 
     let work = tempfile::tempdir().unwrap();
-    let rows = crate::torrents::service::finish_retiring(&db, work.path()).unwrap();
+    let rows = crate::torrents::service::finish_retiring(
+        &db,
+        crate::torrents::protected::Roots {
+            complete: work.path(),
+            work: work.path(),
+        },
+    )
+    .unwrap();
     assert_eq!(rows.len(), 1);
     assert!(matches!(rows[0].2, CopiedHistoryStatus::Kept(_)));
     let archived = db.archive_retiring_torrents(rows);

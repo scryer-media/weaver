@@ -54,6 +54,7 @@ mod completion;
 mod cross_seed;
 mod disk_room;
 mod intake;
+mod kept_folders;
 mod listing;
 mod magnet;
 mod magnet_metadata;
@@ -257,6 +258,22 @@ async fn reopen(service: &TorrentService) {
 
 fn set_clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::at_unix_ms(EPOCH_MS))
+}
+
+// `finish_retiring` of a daemon that works in `work`, with its complete folder
+// beside it.
+fn finish_retiring(
+    db: &Database,
+    work: &Path,
+) -> Result<
+    Vec<weaver_server_torrent_store::torrents::history_persistence::RetiringHistory>,
+    crate::StateError,
+> {
+    let roots = weaver_server_torrent_store::torrents::protected::Roots {
+        complete: &work.with_file_name("complete"),
+        work,
+    };
+    weaver_server_torrent_store::torrents::service::finish_retiring(db, roots)
 }
 
 fn request(source: AddSource) -> AddRequest {

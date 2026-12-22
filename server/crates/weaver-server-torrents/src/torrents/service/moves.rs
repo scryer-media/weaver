@@ -14,6 +14,7 @@ use crate::torrents::persistence::{
     FilesMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
     TorrentsPersistenceInsertTorrentQueries,
 };
+use crate::torrents::protected::Roots;
 use crate::torrents::relocate;
 use crate::torrents::relocate::{Carried, Existing, MoveError, Shares};
 use crate::torrents::rename::{RenameCode, RenameRefusal};
@@ -312,11 +313,12 @@ impl TorrentService {
         #[cfg(any(test, feature = "test-support"))]
         let seams = Arc::clone(&self.inner.holds.seams);
         let db = self.inner.db.clone();
+        let kept = self.roots();
         let outcome = tokio::task::spawn_blocking(move || {
             // A folder another torrent has files in stays: the torrent's
             // own files leave it one by one, and those the other lists are
             // copied.
-            let left = Left::of(&db, job_id, &store, &to, Existing::Keep)?;
+            let left = Left::of(&db, kept.as_ref(), job_id, &store, &to, Existing::Keep)?;
             if left.leaving.stays(&db, job_id, &left.deletion.dir) {
                 return left.move_out(job_id, &store, to);
             }
@@ -588,12 +590,13 @@ impl TorrentService {
         }
         let from = from.to_path_buf();
         let db = self.inner.db.clone();
+        let kept = self.roots();
         #[cfg(any(test, feature = "test-support"))]
         let seams = Arc::clone(&self.inner.holds.seams);
         let outcome = tokio::task::spawn_blocking(move || {
             let not_begun = |error| not_begun(&from, error);
             // What the row says unpacking placed, read once.
-            let left = Left::of(&db, job_id, &store, &to, existing)?;
+            let left = Left::of(&db, kept.as_ref(), job_id, &store, &to, existing)?;
             let outputs = &left.outputs;
             // The row lets go of all of it before any file moves, and takes
             // it back in the write that records the move, or that a failed
@@ -1381,6 +1384,7 @@ impl Left {
     // filesystem: for a thread that may block.
     fn of(
         db: &crate::Database,
+        roots: Roots<'_>,
         job_id: JobId,
         store: &TorrentStore,
         to: &Path,
@@ -1398,7 +1402,15 @@ impl Left {
             .map(|name| dir.join(name))
             .chain(outputs.iter().map(|output| dir.join(output)))
             .collect();
-        let leaving = Leaving::of(db, job_id, &dir, listed, to, existing == Existing::Replace);
+        let leaving = Leaving::of(
+            db,
+            roots,
+            job_id,
+            &dir,
+            listed,
+            to,
+            existing == Existing::Replace,
+        );
         // The folder counts as the torrent's own by its marker alone.
         let deletion = deletion(files, &outputs, Some(dir));
         Ok(Self {
@@ -1609,7 +1621,7 @@ pub(in crate::torrents) fn move_listed(
                 // The folders the outputs left empty go, as those the
                 // torrent's own files left did.
                 let left = first.sources().chain(rest.iter().flat_map(Placed::sources));
-                relocate::remove_emptied(dir, left);
+                relocate::remove_emptied(dir, left, &moving.shares.folders);
                 Ok((to.clone(), moved))
             }
             Err(error) => {

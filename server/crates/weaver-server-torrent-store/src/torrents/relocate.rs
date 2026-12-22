@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use weaver_server_disk::operations::disk::beneath;
 use weaver_server_disk::runtime::fs::JobMoves;
 
+use super::protected::Protected;
+
 // The name `path` is to a volume that folds names, built part by part so
 // that a path joined with `/` and one with `\` are one key on Windows.
 pub fn key_of(path: &Path) -> String {
@@ -46,6 +48,8 @@ pub struct Shares {
     // The files already at a destination that another torrent lists: each
     // stays, whatever the move does with the others.
     pub kept: HashSet<PathBuf>,
+    // The folders that stay, however empty the move leaves them.
+    pub folders: Protected,
 }
 
 // A move that failed: the path it failed at, and why.
@@ -473,7 +477,11 @@ fn move_files_using(
         let source = &moves[*at].0;
         left_behind(source, std::fs::remove_file(source));
     }
-    remove_emptied(from, moves.iter().map(|(source, _)| source.as_path()));
+    remove_emptied(
+        from,
+        moves.iter().map(|(source, _)| source.as_path()),
+        &shares.folders,
+    );
     let any_copied = !(copied.is_empty() && shared.is_empty());
     let carried = match renamed.is_empty() && kept.is_empty() && any_copied {
         true => Carried::Copied,
@@ -489,22 +497,32 @@ fn move_files_using(
     })
 }
 
-// The folders above each of `paths`, under `from`, that hold nothing now.
-pub fn remove_emptied<'a>(from: &Path, paths: impl Iterator<Item = &'a Path>) {
-    remove_emptied_but(from, paths, &HashSet::new());
+// The folders above each of `paths`, under `from`, that hold nothing now go,
+// but for those of `folders`.
+pub fn remove_emptied<'a>(from: &Path, paths: impl Iterator<Item = &'a Path>, folders: &Protected) {
+    remove_emptied_unless(from, paths, |at| folders.keeps(at));
 }
 
-// `remove_emptied`, but for the folders of `there` and those above them:
-// the ones that were there before what emptied them came.
+// `remove_emptied` for the folders of a place files came to and left again:
+// those of `there` stay, the ones that were there before what emptied them
+// came.
 pub fn remove_emptied_but<'a>(
     from: &Path,
     paths: impl Iterator<Item = &'a Path>,
     there: &HashSet<PathBuf>,
 ) {
+    remove_emptied_unless(from, paths, |at| there.contains(at));
+}
+
+fn remove_emptied_unless<'a>(
+    from: &Path,
+    paths: impl Iterator<Item = &'a Path>,
+    stays: impl Fn(&Path) -> bool,
+) {
     for path in paths {
         let mut dir = path.parent();
         while let Some(at) = dir.filter(|at| *at != from && at.starts_with(from)) {
-            if there.contains(at) || std::fs::remove_dir(at).is_err() {
+            if stays(at) || std::fs::remove_dir(at).is_err() {
                 break;
             }
             dir = at.parent();
@@ -1355,6 +1373,7 @@ mod tests {
         let shares = Shares {
             copied: moves.iter().map(|(source, _)| source.clone()).collect(),
             kept: HashSet::from([to.join("kept.bin")]),
+            ..Shares::default()
         };
         let mut moved =
             move_files(&JobMoves::of(1), &from, &moves, Existing::Replace, &shares).unwrap();

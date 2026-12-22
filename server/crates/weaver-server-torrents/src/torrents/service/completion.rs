@@ -673,7 +673,7 @@ impl TorrentService {
                 // its files have left it.
                 Ok(()) => {
                     if let Some(from) = from {
-                        super::drop_download_dir(from, job_id).await;
+                        self.drop_download_dir(from, job_id).await;
                     }
                 }
                 Err(error) => {

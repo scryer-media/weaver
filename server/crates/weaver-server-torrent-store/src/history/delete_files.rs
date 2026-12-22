@@ -535,14 +535,31 @@ async fn listed_files<D: DeleteFilesDatabase>(
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)
 }
 
-// What the live torrents hold under the folders of those of the listed jobs of
-// one call that list a folder to go whole, read once for all of them
-// (`LiveHeld::under`). A read that fails leaves every listed file of the call
-// where it is.
-async fn live_held<D: DeleteFilesDatabase>(
+// What a removal of the listed jobs' files leaves where it is, but for what
+// others list.
+#[derive(Default)]
+struct Staying {
+    // What the live torrents hold under the folders of the jobs that list a
+    // folder to go whole.
+    held: crate::torrents::service::LiveHeld,
+    // The folders that stay, however empty.
+    protected: crate::torrents::protected::Protected,
+}
+
+// `Staying` for the listed jobs of one call, read once for all of them. A
+// read of what is held that fails leaves every listed file of the call where
+// it is.
+async fn staying<D: DeleteFilesDatabase>(
     db: &D,
+    intermediate_dir: &std::path::Path,
+    staging_roots: &[PathBuf],
     listed: &BTreeMap<JobId, Listed>,
-) -> Result<std::sync::Arc<crate::torrents::service::LiveHeld>, String> {
+) -> Result<std::sync::Arc<Staying>, String> {
+    use crate::torrents::protected::{Protected, Roots};
+    use crate::torrents::service::LiveHeld;
+    if listed.is_empty() {
+        return Ok(Default::default());
+    }
     let dirs = listed
         .values()
         .filter(|listed| listed.files.iter().any(|file| file.whole))
@@ -550,14 +567,34 @@ async fn live_held<D: DeleteFilesDatabase>(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    if dirs.is_empty() {
-        return Ok(Default::default());
-    }
+    let emptied = listed
+        .values()
+        .flat_map(|listed| {
+            let files = listed.files.iter();
+            files
+                .filter_map(|file| std::path::Path::new(&file.path).parent())
+                .chain([listed.dir.as_path(), listed.base.as_path()])
+                .map(std::path::Path::to_path_buf)
+        })
+        .collect::<BTreeSet<_>>();
     let db = db.clone();
-    match tokio::task::spawn_blocking(move || crate::torrents::service::LiveHeld::under(&db, &dirs))
-        .await
-    {
-        Ok(Ok(held)) => Ok(std::sync::Arc::new(held)),
+    let work = intermediate_dir.to_path_buf();
+    // The complete folder is the first of them.
+    let complete = staging_roots.first().cloned().unwrap_or_default();
+    let read = tokio::task::spawn_blocking(move || {
+        let held = match dirs.is_empty() {
+            true => LiveHeld::default(),
+            false => LiveHeld::under(&db, &dirs)?,
+        };
+        let roots = Roots {
+            complete: &complete,
+            work: &work,
+        };
+        let protected = Protected::read(&db, roots, &[], emptied);
+        Ok::<_, weaver_server_db::persistence::StateError>(Staying { held, protected })
+    });
+    match read.await {
+        Ok(Ok(staying)) => Ok(std::sync::Arc::new(staying)),
         Ok(Err(error)) => Err(error.to_string()),
         Err(error) => Err(error.to_string()),
     }
@@ -680,7 +717,7 @@ async fn remove_listed_files(
     intermediate_dir: &std::path::Path,
     listed: Listed,
     shared: Result<crate::torrents::shared::Shared, crate::torrents::shared::Doubt>,
-    held: std::sync::Arc<crate::torrents::service::LiveHeld>,
+    staying: std::sync::Arc<Staying>,
 ) -> std::io::Result<crate::torrents::service::ListedRemoval> {
     let intermediate = intermediate_dir.to_path_buf();
     let Listed { dir, base, files } = listed;
@@ -702,7 +739,8 @@ async fn remove_listed_files(
                 &dir,
                 &base,
                 files,
-                &held,
+                &staying.held,
+                &staying.protected,
             )
         })
     })
@@ -718,13 +756,13 @@ async fn remove_shared_apart<D: DeleteFilesDatabase>(
     (job_id, rest): (JobId, &[u64]),
     listed: &mut BTreeMap<JobId, Listed>,
     shares: &mut SharedFiles,
-    held: std::sync::Arc<crate::torrents::service::LiveHeld>,
+    staying: std::sync::Arc<Staying>,
 ) -> std::io::Result<crate::torrents::service::ListedRemoval> {
     let shared = shares.of(db, job_id, rest, listed).await?;
     let Some(listed) = listed.remove(&job_id) else {
         return Ok(Default::default());
     };
-    remove_listed_files(job_id, intermediate_dir, listed, shared, held).await
+    remove_listed_files(job_id, intermediate_dir, listed, shared, staying).await
 }
 
 // History deletion owns persistence and files independently of the pipeline.
@@ -947,8 +985,8 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
         }
         stopped.push((job_id, dirs));
     }
-    let held = live_held(db, &listed_dirs).await;
-    if let Err(error) = &held {
+    let staying = staying(db, intermediate_dir, staging_roots, &listed_dirs).await;
+    if let Err(error) = &staying {
         warn!(%error, "could not read what live torrents hold; deleted torrents' files stay");
     }
     // A script a job gained since its barrier above stops before the job's
@@ -982,7 +1020,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
                 if let Some(dir) = output_dirs.get(&job_id) {
                     delete_owned_output_dir(db, dir, job_id, legacy_ok(&shared, dir)).await;
                 }
-                if let Ok(held) = &held
+                if let Ok(staying) = &staying
                     && listed_dirs.contains_key(&job_id)
                 {
                     let gone = remove_shared_apart(
@@ -991,7 +1029,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
                         (job_id, &removal_order[turn..]),
                         &mut listed_dirs,
                         &mut shares,
-                        held.clone(),
+                        staying.clone(),
                     )
                     .await;
                     match gone {
@@ -1354,7 +1392,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         }
     }
 
-    let held = live_held(db, &listed_dirs).await;
+    let staying = staying(db, intermediate_dir, staging_roots, &listed_dirs).await;
     // A script that started after a job's barrier in step 3, such as one a
     // mark queued while later jobs were listed, stops before the job's files
     // go. Nothing is read again unless a script has started since.
@@ -1398,15 +1436,15 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         )
         .await;
         let removal = match (removal, listed_dirs.contains_key(&job_id)) {
-            (Ok(mut removal), true) => match &held {
-                Ok(held) => {
+            (Ok(mut removal), true) => match &staying {
+                Ok(staying) => {
                     let gone = remove_shared_apart(
                         db,
                         intermediate_dir,
                         (job_id, &removal_order[turn..]),
                         &mut listed_dirs,
                         &mut shares,
-                        held.clone(),
+                        staying.clone(),
                     )
                     .await;
                     match gone {

@@ -25,6 +25,7 @@ use bytes::Bytes;
 
 use super::files::{Files, Placed, Stamping};
 use super::layout::PieceLayout;
+use super::protected::Protected;
 use super::shared::{Doubt, Shared};
 use super::side::Side;
 use super::storage::Pieces;
@@ -1101,6 +1102,7 @@ impl TorrentStore {
         changes: &[(usize, String)],
         outputs: &[String],
         shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+        folders: &Protected,
         record: impl FnOnce(
             &crate::torrents::rename::Done<'_>,
         ) -> Result<(), crate::torrents::rename::RenameRefusal>,
@@ -1110,6 +1112,7 @@ impl TorrentStore {
             changes,
             outputs,
             shared,
+            folders,
             || {
                 if !self.writes.drain() {
                     tracing::warn!(

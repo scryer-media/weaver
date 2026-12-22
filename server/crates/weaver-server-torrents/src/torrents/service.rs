@@ -41,6 +41,7 @@ use crate::torrents::identity::TorrentIdentity;
 use crate::torrents::intake::Heard as IntakeHeard;
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{Counters, Published, TorrentMetrics};
+use crate::torrents::protected::{Protected, Roots};
 use crate::torrents::rate::limit_kind;
 use crate::torrents::sessions::{
     NetworkRoutes, RouteKey, SessionEnv, SessionError, Sessions, encryption_policy,
@@ -1829,26 +1830,58 @@ async fn give_back(dir: &str, job_id: JobId) {
     }
 }
 
-// Removes the folder weaver made for a torrent to download in, `dir`, once
-// it holds nothing but the marker naming the torrent's job. A folder the
-// marker does not prove that job's stays, empty or not: a download path an
-// add named is the caller's. Off the runtime.
-pub(super) async fn drop_download_dir(dir: String, job_id: JobId) {
-    let path = PathBuf::from(&dir);
-    let removed = tokio::task::spawn_blocking(move || {
-        use crate::jobs::working_dir::{
-            OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
-        };
-        if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
-            return Ok(false);
+impl TorrentService {
+    // Removes the folder weaver made for a torrent to download in, `dir`, once
+    // it holds nothing but the marker naming the torrent's job. A folder the
+    // marker does not prove that job's stays, empty or not: a download path an
+    // add named is the caller's, and one something else is in use for stays
+    // (`Protected`). Off the runtime.
+    async fn drop_download_dir(&self, dir: String, job_id: JobId) {
+        let path = PathBuf::from(&dir);
+        let (db, roots) = (self.inner.db.clone(), self.roots());
+        let removed = tokio::task::spawn_blocking(move || {
+            use crate::jobs::working_dir::{
+                OutputDirOwner, output_dir_owner, remove_emptied_output_dir_but,
+            };
+            if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
+                return Ok(false);
+            }
+            let roots = roots.as_ref();
+            let protected = Protected::read(&db, roots, &[job_id], [path.clone()]);
+            remove_emptied_output_dir_but(&path, job_id, |at| protected.keeps(at))
+        })
+        .await;
+        match removed {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::debug!(dir, error = %error, "a torrent's download folder stays");
+            }
+            Err(error) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
         }
-        remove_emptied_output_dir(&path, job_id)
-    })
-    .await;
-    match removed {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
-        Err(error) => tracing::debug!(dir, error = %error, "a torrent's download folder stays"),
+    }
+
+    // The folders in use that the stored settings may leave to their
+    // defaults.
+    fn roots(&self) -> KeptRoots {
+        KeptRoots {
+            complete: self.settings().complete_dir,
+            work: self.inner.env.work.clone(),
+        }
+    }
+}
+
+// `Roots`, for a thread that may block.
+struct KeptRoots {
+    complete: PathBuf,
+    work: PathBuf,
+}
+
+impl KeptRoots {
+    fn as_ref(&self) -> Roots<'_> {
+        Roots {
+            complete: &self.complete,
+            work: &self.work,
+        }
     }
 }
 

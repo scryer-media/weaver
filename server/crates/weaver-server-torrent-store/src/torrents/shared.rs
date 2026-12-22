@@ -30,7 +30,7 @@ use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlEngine, SqlRuntime, StoreDatastore, max_rows_for_engine,
 };
 use weaver_server_jobs::jobs::working_dir::{
-    OutputDirOwner, mark_weaver_owned_output_dir, output_dir_owner, remove_emptied_output_dir,
+    OutputDirOwner, mark_weaver_owned_output_dir, output_dir_owner, remove_emptied_output_dir_but,
 };
 
 use super::file_index::{IndexedFile, backfill_place};
@@ -40,6 +40,7 @@ use super::history_persistence::HistoryFile;
 use super::metainfo;
 use super::model::Adopted;
 use super::persistence::{TorrentsPersistenceHandOverInternalQueries, stored};
+use super::protected::{Protected, Roots};
 use super::queries::{TorrentDatabase, count};
 use super::relocate::{Shares, key_of};
 use super::service::{Deletion, LiveHeld, resolved};
@@ -833,6 +834,7 @@ impl Leaving {
     /// thread that may block.
     pub fn of<D: TorrentDatabase>(
         db: &D,
+        roots: Roots<'_>,
         job_id: JobId,
         dir: &Path,
         files: Vec<PathBuf>,
@@ -840,6 +842,9 @@ impl Leaving {
         replaces: bool,
     ) -> Self {
         let mut leaving = Self::default();
+        let emptied = files.iter().filter_map(|file| file.parent());
+        let emptied = emptied.chain([dir]).map(Path::to_path_buf);
+        let folders = Protected::read(db, roots, &[job_id], emptied);
         // What the move may replace, by where it is.
         let there: Vec<PathBuf> = match replaces {
             true => files
@@ -858,6 +863,7 @@ impl Leaving {
                 leaving.shares = Shares {
                     copied: of(&shared, &files),
                     kept: of(&met, &there),
+                    folders,
                 };
                 leaving.shared = Some(shared);
             }
@@ -866,6 +872,7 @@ impl Leaving {
                 leaving.shares = Shares {
                     copied: files.iter().cloned().collect(),
                     kept: there.into_iter().collect(),
+                    folders,
                 };
             }
         }
@@ -874,10 +881,13 @@ impl Leaving {
     }
 
     /// Whether the folder `dir` of torrent `job_id`'s own cannot move whole:
-    /// another torrent has files in it, these or others, or may have. For a
-    /// thread that may block.
+    /// another torrent has files in it, these or others, or may have, or it
+    /// or a folder in it is there for something else. For a thread that may
+    /// block.
     pub fn stays<D: TorrentDatabase>(&self, db: &D, job_id: JobId, dir: &Path) -> bool {
-        !self.shares.copied.is_empty() || another_in(db, Some(job_id), dir)
+        !self.shares.copied.is_empty()
+            || self.shares.folders.keeps_any_in(dir)
+            || another_in(db, Some(job_id), dir)
     }
 
     /// The torrent's files are elsewhere now: a folder of its own where they
@@ -893,7 +903,9 @@ impl Leaving {
         }
         if deletion.own
             && output_dir_owner(&deletion.dir) == Some(OutputDirOwner::Job(job_id))
-            && let Err(error) = remove_emptied_output_dir(&deletion.dir, job_id)
+            && let Err(error) = remove_emptied_output_dir_but(&deletion.dir, job_id, |at| {
+                self.shares.folders.keeps(at)
+            })
         {
             tracing::debug!(dir = %deletion.dir.display(), %error, "the folder a torrent moved out of stays");
         }

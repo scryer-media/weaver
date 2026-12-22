@@ -18,6 +18,7 @@ pub mod metrics;
 pub mod model;
 pub mod persistence;
 pub mod pieces;
+pub mod protected;
 pub mod queries;
 pub mod rate;
 pub mod relocate;
