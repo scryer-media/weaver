@@ -256,11 +256,15 @@ mod tests {
         }
         let read = Arc::new(AtomicUsize::new(0));
         let wakes = Arc::new(AtomicUsize::new(0));
+        // Told when the reader first waits. A write it took before that
+        // would leave less than its mark to come.
+        let (waits, waiting) = tokio::sync::oneshot::channel();
         let reading = tokio::spawn({
             let (read, wakes) = (read.clone(), wakes.clone());
             async move {
                 let mut buf = vec![0u8; BLOCK];
                 let mut counting: Option<Arc<Counting>> = None;
+                let mut waits = Some(waits);
                 while read.load(Ordering::Relaxed) < BLOCK {
                     let n = std::future::poll_fn(|cx| {
                         let waker = counting
@@ -274,8 +278,14 @@ mod tests {
                         let waker = Waker::from(waker);
                         let mut cx = std::task::Context::from_waker(&waker);
                         let at = read.load(Ordering::Relaxed);
-                        Pin::new(&mut reader)
-                            .poll_read_vectored(&mut cx, &mut [IoSliceMut::new(&mut buf[at..])])
+                        let polled = Pin::new(&mut reader)
+                            .poll_read_vectored(&mut cx, &mut [IoSliceMut::new(&mut buf[at..])]);
+                        if polled.is_pending()
+                            && let Some(waits) = waits.take()
+                        {
+                            waits.send(()).unwrap();
+                        }
+                        polled
                     })
                     .await
                     .unwrap();
@@ -288,6 +298,7 @@ mod tests {
                 );
             }
         });
+        waiting.await.unwrap();
         let block = vec![7u8; BLOCK];
         let mut sent = 0;
         for piece in block.chunks(write) {

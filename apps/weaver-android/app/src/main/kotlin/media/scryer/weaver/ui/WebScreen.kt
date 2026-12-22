@@ -192,6 +192,16 @@ class WebScreen(
         listenerOrigin = null
     }
 
+    /** Ends the WebView and its renderer to give their memory back. Answers the page to restore. */
+    fun release(): String? {
+        val url = currentUrl()
+        destroy()
+        return url
+    }
+
+    /** The page that is shown, or the one loaded last when the WebView names none of the server's. */
+    private fun currentUrl(): String? = webView?.url?.takeIf { Origins.isSameOrigin(it, origin) } ?: lastUrl
+
     private fun resetBridge() {
         reply = null
         helloSeen = false
@@ -233,9 +243,7 @@ class WebScreen(
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            val url = view.url?.takeIf { Origins.isSameOrigin(it, origin) } ?: lastUrl
-            destroy()
-            lastUrl = url
+            lastUrl = release()
             events.onRendererGone(detail.didCrash())
             return true
         }

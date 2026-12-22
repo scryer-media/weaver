@@ -3,7 +3,14 @@
 // Lifted from librqbit-utp 0.7.0 (Apache-2.0), Copyright (c) the librqbit authors.
 // Modified by the Weaver authors, 2026-11-10.
 
-use std::{task::Poll, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Poll, Wake, Waker},
+    time::Duration,
+};
 
 use anyhow::Context;
 use futures::FutureExt;
@@ -1145,4 +1152,33 @@ async fn acks_after_our_fin_carry_the_fin_seq_nr() {
         t.take_sent(),
         vec![cmphead!(State, seq_nr = 101, ack_nr = 2)]
     );
+}
+
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+// Nothing else wakes a stream that has no data, no timer and a silent peer.
+#[tokio::test]
+async fn a_shutdown_wakes_an_idle_stream_to_send_its_fin() {
+    setup_test_logging();
+    let mut t = make_test_vsock(Default::default(), false);
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut idle = std::task::Context::from_waker(&waker);
+    assert!(t.vsock.poll(&mut idle).is_pending());
+    assert_eq!(t.vsock.next_timer_to_poll(), None);
+    assert!(!woken.0.load(Ordering::Relaxed));
+
+    let (_reader, mut writer) = t.stream.take().unwrap().split();
+    let mut shutdown = Box::pin(writer.shutdown());
+    assert!(shutdown.as_mut().now_or_never().is_none());
+    assert!(woken.0.load(Ordering::Relaxed));
+    t.poll_once_assert_pending().await;
+    assert_eq!(t.take_sent(), vec![cmphead!(Fin, seq_nr = 101, ack_nr = 0)]);
 }

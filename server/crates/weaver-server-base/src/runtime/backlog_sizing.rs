@@ -10,6 +10,7 @@
 // count. The pipeline sizes both byte limits from the base size and the
 // machine's memory (`compute_write_backlog_budget_bytes` and
 // `compute_decode_backlog_budget_bytes`, which ask the functions below).
+// On Android both are the share in `AndroidMemory` instead.
 
 use crate::runtime::system_profile::{StorageClass, SystemProfile};
 

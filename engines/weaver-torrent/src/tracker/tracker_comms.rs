@@ -613,6 +613,11 @@ struct Entry {
     /// No UDP socket for this WebSocket tracker. The route wakes the run
     /// on recovery, with the same event still due and no retry timer.
     waiting_udp: bool,
+    /// No announce to this I2P tracker can go out: the session has no
+    /// destination to announce. The run is woken once it has one, with the
+    /// same event still due and no failure counted; until then the next
+    /// tracker of its tier is asked.
+    uncarried: bool,
     /// The listen ports our last announce to it carried; one that differs
     /// from the current ports is due at once (libtorrent
     /// `session_impl::reopen_listen_sockets` forces every tracker's request
@@ -634,6 +639,7 @@ impl Entry {
             updating: false,
             held: false,
             waiting_udp: false,
+            uncarried: false,
             port: ToldPorts::default(),
             start_sent: Legs::default(),
             complete_sent: false,
@@ -670,12 +676,12 @@ impl Entry {
         })
     }
 
-    /// Waiting for an answer: to its own announce, or to what an earlier
-    /// presence still has out to it.
+    /// Waiting for an answer, to its own announce or to what an earlier
+    /// presence still has out to it, or for a transport to carry one.
     fn waits(&self) -> bool {
         #[cfg(test)]
         upkeep_tests::CHECKS.update(|n| n + 1);
-        self.updating || self.held || self.waiting_udp
+        self.updating || self.held || self.waiting_udp || self.uncarried
     }
 }
 
@@ -694,6 +700,8 @@ struct TrackerList {
     schedule: schedule::Schedule,
     replaced: bool,
     waiting_udp: HashSet<usize>,
+    /// The slots of the entries [`Entry::uncarried`].
+    uncarried: HashSet<usize>,
     /// Whether a tracker accepted `completed`, the torrent's across its
     /// runs and hashes (libtorrent `torrent::m_complete_sent`).
     completion: crate::Completion,
@@ -747,6 +755,7 @@ impl TrackerList {
             schedule: schedule::Schedule::new(&entries),
             replaced: false,
             waiting_udp: HashSet::new(),
+            uncarried: HashSet::new(),
             entries,
             completion,
             forced: Default::default(),
@@ -902,7 +911,7 @@ impl TrackerList {
             if may_announce(entry) {
                 picked.push(i);
             }
-            if entry.is_working() {
+            if entry.is_working() && !entry.uncarried {
                 settled = Some(entry.tier);
             }
         }
@@ -1018,6 +1027,12 @@ impl TrackerList {
             .enumerate()
             .filter_map(|(i, e)| e.waiting_udp.then_some(i))
             .collect();
+        self.uncarried = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.uncarried.then_some(i))
+            .collect();
     }
 
     fn reschedule(&mut self) {
@@ -1073,6 +1088,29 @@ impl TrackerList {
         Some(i)
     }
 
+    /// No announce to `tracker` went out, for want of a destination: it
+    /// waits for one, its failures, times and events as they were. Where it
+    /// is in the list.
+    fn on_uncarried(&mut self, tracker: &SupportedTracker) -> Option<usize> {
+        let i = self.position(tracker)?;
+        let entry = &mut self.entries[i];
+        entry.updating = false;
+        entry.uncarried = true;
+        self.uncarried.insert(i);
+        self.changed(i);
+        Some(i)
+    }
+
+    /// The session has a destination: the trackers that waited for one are
+    /// due as they were.
+    fn carried(&mut self) {
+        for i in std::mem::take(&mut self.uncarried) {
+            self.entries[i].uncarried = false;
+            self.changed(i);
+        }
+        self.unpublished = true;
+    }
+
     /// The torrent became a seed: every tracker not yet told is due at once
     /// (libtorrent `tracker_list::completed`).
     fn completed(&mut self, now: Instant) {
@@ -1089,9 +1127,9 @@ impl TrackerList {
     /// being `at` on the wall clock.
     fn row_value(&self, entry: &Entry, now: Instant, at: SystemTime) -> (u8, Option<SystemTime>) {
         let asked = entry.start_sent.any() || entry.fails > 0;
-        let next =
-            (self.announcing && asked && !entry.waiting_udp && entry.tracker.not_used.is_none())
-                .then(|| wall(entry.next_announce.max(entry.min_announce), now, at));
+        let waits = entry.waiting_udp || entry.uncarried;
+        let next = (self.announcing && asked && !waits && entry.tracker.not_used.is_none())
+            .then(|| wall(entry.next_announce.max(entry.min_announce), now, at));
         (entry.fails, next)
     }
 
@@ -1222,15 +1260,6 @@ fn may_complete(stats: &TrackerCommsStats) -> bool {
         || !(stats.torrent_state == TrackerCommsStatsState::Live && stats.is_completed())
 }
 
-/// The least wait before a tracker whose transport cannot carry it yet is
-/// tried again. libtorrent 2.0.15 sends nothing, and fails the announce
-/// with `no_i2p_endpoint` and a retry interval of 5 s
-/// (src/http_tracker_connection.cpp:175-179). The failure counts as any
-/// other: `torrent::tracker_request_error` (src/torrent.cpp:12454-12511)
-/// calls `announce_infohash::failed`, which adds a failure and waits the
-/// longer of the 5 s and the backoff (src/announce_entry.cpp:238-254).
-const TRANSPORT_WAIT: Duration = Duration::from_secs(5);
-
 /// The shortest and longest wait before a failing tracker is tried again
 /// (libtorrent `announce_entry.cpp` `tracker_retry_delay_min`,
 /// `tracker_retry_delay_max`), in seconds, and how steeply the wait grows
@@ -1249,9 +1278,11 @@ fn retry_delay(fails: u8, retry_interval: Duration) -> Duration {
     retry_interval.max(Duration::from_secs(backoff.min(RETRY_DELAY_MAX)))
 }
 
-/// No announce was sent: the tracker's transport cannot carry it yet, as an
-/// I2P tracker while the session has no destination. It fails as any
-/// announce does, tried again no sooner than [`TRANSPORT_WAIT`].
+/// No announce was sent: the tracker is on I2P and the session has no
+/// destination yet. The tracker did not fail, so no failure is counted and
+/// no backoff runs: the announce goes once there is a destination (see
+/// [`Entry::uncarried`]). Weaver's own: libtorrent 2.0.15 counts a failure
+/// (src/http_tracker_connection.cpp:175-179) and backs off.
 #[derive(Debug)]
 struct Uncarried;
 
@@ -1297,12 +1328,8 @@ impl Refused {
     }
 
     /// The least wait before the tracker that gave `error` is tried again:
-    /// a refusal's interval, [`TRANSPORT_WAIT`] for a tracker no transport
-    /// carries yet, else none.
+    /// a refusal's interval, else none.
     fn retry_interval(error: &anyhow::Error) -> Duration {
-        if error.is::<Uncarried>() {
-            return TRANSPORT_WAIT;
-        }
         error
             .downcast_ref::<Self>()
             .map_or(Duration::ZERO, |r| r.retry_interval)
@@ -1562,9 +1589,11 @@ pub enum AnnounceErrorKind {
     /// reaches I2P alone, or a WebSocket tracker waiting for a UDP socket on
     /// the route.
     Skipped,
+    /// The tracker is on I2P and the route's I2P has no destination yet:
+    /// nothing was sent, and it is asked once there is one.
+    AwaitsDestination,
     /// Anything else: no answer, an answer that does not parse, a filtered
-    /// address, a tracker on I2P while the route's I2P has no destination
-    /// yet.
+    /// address.
     Failed,
     /// The tracker is on I2P and the session's route has no I2P, so it is
     /// never asked (libtorrent `errors::no_i2p_router`).
@@ -1577,6 +1606,22 @@ pub enum AnnounceErrorKind {
     /// router failed, or the answer or its stream did. What the router
     /// answered is [`Self::I2p`].
     I2pGet(weaver_tunnel::i2p::http::I2pGetEnd),
+}
+
+impl AnnounceErrorKind {
+    /// Whether the tracker failed the announce or cannot be asked, rather
+    /// than waits to be asked.
+    pub(crate) const fn is_failure(self) -> bool {
+        match self {
+            Self::AwaitsDestination => false,
+            Self::Refused
+            | Self::Skipped
+            | Self::Failed
+            | Self::NoI2p
+            | Self::I2p(_)
+            | Self::I2pGet(_) => true,
+        }
+    }
 }
 
 /// An announce that was not accepted.
@@ -1603,6 +1648,7 @@ impl From<&anyhow::Error> for AnnounceError {
                 || c.is::<crate::core::net::OffI2p>()
         }) || matches!(http, Some(weaver_tunnel::i2p::http::HttpFault::OffI2p));
         let no_i2p = e.chain().any(|c| c.is::<crate::core::net::NoI2p>());
+        let uncarried = e.chain().any(|c| c.is::<Uncarried>());
         let udp = e
             .chain()
             .find_map(|c| c.downcast_ref::<crate::i2p::udp::UdpFault>())
@@ -1626,6 +1672,7 @@ impl From<&anyhow::Error> for AnnounceError {
         Self {
             kind: match (refused, skipped) {
                 _ if no_i2p => AnnounceErrorKind::NoI2p,
+                _ if uncarried => AnnounceErrorKind::AwaitsDestination,
                 (Some(r), _) if r.failure => AnnounceErrorKind::Refused,
                 (_, true) => AnnounceErrorKind::Skipped,
                 _ => AnnounceErrorKind::Failed,
@@ -3443,7 +3490,8 @@ impl TrackerComms {
                 }
             }
             let answered = futures::future::poll_fn(|cx| self.in_flight.lock().poll_next_unpin(cx));
-            let (next_due, waiting_udp) = {
+            let contributions = self.status.0.protocols.contributions();
+            let (next_due, waiting_udp, uncarried) = {
                 let list = self.list.lock();
                 let endpoint = self
                     .status
@@ -3451,7 +3499,7 @@ impl TrackerComms {
                     .protocols
                     .rtc()
                     .filter(|_| !list.waiting_udp.is_empty());
-                (list.next_due(), endpoint)
+                (list.next_due(), endpoint, !list.uncarried.is_empty())
             };
             let next_due = async {
                 match next_due {
@@ -3480,6 +3528,7 @@ impl TrackerComms {
                         list.changed(i);
                     }
                 }
+                () = contributions.i2p_ready(), if uncarried => self.list.lock().carried(),
                 _ = self.poke.notified() => {}
                 Ok(()) = port.changed() => {
                     trace!("announce port changed, announcing early");
@@ -3597,6 +3646,11 @@ impl TrackerComms {
                 };
                 (Err(skipped), Vec::new(), position)
             }
+            Err(e) if e.is::<Uncarried>() => {
+                debug!(?tracker, "{e}");
+                let position = self.list.lock().on_uncarried(&tracker);
+                (Err(AnnounceError::from(&e)), Vec::new(), position)
+            }
             Err(e) => {
                 debug!(?tracker, "error calling tracker: {e:#}");
                 let retry_interval = Refused::retry_interval(&e);
@@ -3649,7 +3703,7 @@ impl TrackerComms {
         });
         if result
             .as_ref()
-            .is_err_and(|error| error.is::<crate::rtc::Unavailable>())
+            .is_err_and(|error| error.is::<crate::rtc::Unavailable>() || error.is::<Uncarried>())
         {
             return result.map_err(without_url);
         }

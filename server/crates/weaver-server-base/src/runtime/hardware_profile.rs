@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::memory_plan::{Asked, MemoryPlan};
+use crate::runtime::memory_plan::{Asked, MemoryPlan, VOLUME_BUFFER_MEMORY_DIVISOR};
 use crate::runtime::system_profile::SystemProfile;
 
 const KIB: usize = 1024;
@@ -89,6 +89,77 @@ impl I2pAllowance {
     /// yet stands whole until the refit it causes arrives.
     pub fn ceiling_mib(self, asked_mib: u32) -> u32 {
         self.held_mib.map_or(asked_mib, |held| asked_mib.min(held))
+    }
+}
+
+/// Every memory figure that is Android's own. A phone or a TV box shares its
+/// memory with the system and the app in front, so Weaver plans a sixth of
+/// it there where other platforms plan half. The plan and the limits it
+/// counts both read this row. Android's I2P ceiling is in
+/// [`I2pAllowance::automatic`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidMemory {
+    /// The most the planned limits may claim together.
+    pub limit_bytes: u64,
+    /// What each of these may hold: the decode backlog, the write backlog,
+    /// every volume's buffers together, and the resident holds.
+    pub share_bytes: u64,
+    /// Extractions, and so repairs, that may run at once.
+    pub extraction_slots: usize,
+}
+
+impl AndroidMemory {
+    /// The most the NNTP read buffers of every connection hold together.
+    pub const NNTP_READ_MAX_BYTES: u64 = 16 * MIB;
+    /// The unit the WebRTC budgets are multiples of.
+    pub const WEBRTC_UNIT_BYTES: u64 = MIB;
+    /// What extraction may reserve in the repeated-article ledger.
+    pub const EXTRACTION_LEDGER_BYTES: u64 = 64 * MIB;
+    /// The SQLite file pool's connections, and each one's page cache.
+    pub const SQLITE_CONNECTIONS: u32 = 8;
+    pub const SQLITE_CACHE_KIB: u32 = 2 * 1024;
+
+    const LIMIT_DIVISOR: u64 = 6;
+    const LIMIT_MAX_BYTES: u64 = GIB;
+    const SHARE_DIVISOR: u64 = 64;
+    const SHARE_AVAILABLE_DIVISOR: u64 = 8;
+    const SHARE_MIN_BYTES: u64 = 24 * MIB;
+    const SHARE_MAX_BYTES: u64 = 128 * MIB;
+    // Installed memory from which two extractions may run at once. A device
+    // sold as 4 GB reports a little less, so the line sits below it.
+    const TWO_SLOTS_FROM_BYTES: u64 = 7 * GIB / 2;
+
+    /// This machine's figures, `None` off Android.
+    pub fn of(probe: &SystemProfile) -> Option<Self> {
+        Self::on(probe, cfg!(target_os = "android"))
+    }
+
+    /// [`Self::of`] with the platform given, so any host can check it.
+    pub fn on(probe: &SystemProfile, android: bool) -> Option<Self> {
+        if !android {
+            return None;
+        }
+        let memory = HardwareProfile::effective_memory_bytes(probe);
+        Some(Self {
+            limit_bytes: (memory / Self::LIMIT_DIVISOR).min(Self::LIMIT_MAX_BYTES),
+            share_bytes: (memory / Self::SHARE_DIVISOR)
+                .min(probe.memory.available_bytes / Self::SHARE_AVAILABLE_DIVISOR)
+                .clamp(Self::SHARE_MIN_BYTES, Self::SHARE_MAX_BYTES),
+            extraction_slots: if memory < Self::TWO_SLOTS_FROM_BYTES {
+                1
+            } else {
+                2
+            },
+        })
+    }
+
+    /// The figure the volume buffers are sized on and the memory that caps
+    /// it, which hold every volume's buffers together to the share.
+    pub fn volume_buffer_figure(self) -> (u64, u64) {
+        (
+            self.share_bytes,
+            self.share_bytes * VOLUME_BUFFER_MEMORY_DIVISOR,
+        )
     }
 }
 
@@ -480,12 +551,21 @@ impl HardwareProfile {
     // otherwise left to the other budgets, and the embedded I2P router's
     // ceiling.
     pub fn tuning(self, probe: &SystemProfile, reservations: Reservations) -> ProfileTuning {
-        let profile = if self.allowed_on(cfg!(target_os = "android")) {
+        self.tuning_on(probe, reservations, cfg!(target_os = "android"))
+    }
+
+    pub(super) fn tuning_on(
+        self,
+        probe: &SystemProfile,
+        reservations: Reservations,
+        android: bool,
+    ) -> ProfileTuning {
+        let profile = if self.allowed_on(android) {
             self
         } else {
             Self::Efficient
         };
-        profile.tuning_for_machine(probe, reservations)
+        profile.tuning_for_machine(probe, reservations, android)
     }
 
     fn tuning_for_machine(
@@ -495,12 +575,18 @@ impl HardwareProfile {
             webrtc,
             i2p: router,
         }: Reservations,
+        android: bool,
     ) -> ProfileTuning {
         let row = self.row();
+        let own = AndroidMemory::on(probe, android);
         let memory = Self::effective_memory_bytes(probe);
         let cores = Self::effective_cores(probe);
-        let i2p =
-            I2pAllowance::automatic(memory, cores, row.i2p_cap_mib, cfg!(target_os = "android"));
+        let i2p = I2pAllowance::automatic(memory, cores, row.i2p_cap_mib, android);
+        let extraction_slots =
+            own.map_or(row.max_concurrent_extractions, |own| own.extraction_slots);
+        let holds_cap_bytes = own
+            .map(|own| own.share_bytes)
+            .or(row.direct_store_resident_default_cap_bytes);
         let extract_threads = match self {
             Self::Efficient => (cores / 2).clamp(1, 4),
             Self::Balanced | Self::Performance => (cores / 2).clamp(1, 8),
@@ -512,11 +598,12 @@ impl HardwareProfile {
                 archive_bytes: row.sevenz_decode_memory_bytes,
                 window_bytes: row.decode_window_bytes,
                 repair_bytes: row.par3_memory.of(memory),
-                repair_slots: row.max_concurrent_extractions,
-                holds_cap_bytes: row.direct_store_resident_default_cap_bytes,
+                repair_slots: extraction_slots,
+                holds_cap_bytes,
                 i2p_bytes: router.bytes(i2p),
                 webrtc,
             },
+            own,
         );
         // A ceiling below the ask only lowers the router's other limits.
         let i2p = if memory_plan.i2p_bytes < router.bytes(i2p) {
@@ -533,7 +620,9 @@ impl HardwareProfile {
             i2p_memory: router,
             sevenz_decode_memory_bytes: memory_plan.archive_bytes,
             decode_window_bytes: memory_plan.window_bytes,
-            extraction_memory_bytes: memory / row.extraction_memory_divisor,
+            extraction_memory_bytes: own.map_or(memory / row.extraction_memory_divisor, |_| {
+                AndroidMemory::EXTRACTION_LEDGER_BYTES
+            }),
             decode_threads: match self {
                 Self::Efficient => 2,
                 Self::Balanced => cores.min(4),
@@ -541,7 +630,7 @@ impl HardwareProfile {
             },
             extract_threads,
             max_concurrent_downloads_cap: row.max_concurrent_downloads_cap,
-            max_concurrent_extractions: row.max_concurrent_extractions,
+            max_concurrent_extractions: extraction_slots,
             par3_memory: row.par3_memory,
             repair_memory_bytes: memory_plan.repair_bytes,
             memory_plan,
@@ -549,7 +638,7 @@ impl HardwareProfile {
                 Self::Efficient | Self::Balanced => Some(extract_threads),
                 Self::Performance => None,
             },
-            direct_store_resident_default_cap_bytes: row.direct_store_resident_default_cap_bytes,
+            direct_store_resident_default_cap_bytes: holds_cap_bytes,
             wireguard_usenet_receive_bytes: row.wireguard_usenet_receive_bytes,
             over_limit: row.over_limit,
         }

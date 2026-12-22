@@ -1940,6 +1940,10 @@ pub(crate) struct SocketState<T, E> {
     // Why each retransmission timeout of the socket's streams came.
     #[cfg(test)]
     pub(crate) expiry_causes: Mutex<Vec<crate::stream_dispatch::ExpiryCause>>,
+
+    // Packets the socket's streams sent again as loss probes.
+    #[cfg(test)]
+    pub(crate) probe_resends: AtomicU64,
 }
 
 // A transport keeps one waker for its writable wake, the last it was handed
@@ -2125,6 +2129,8 @@ impl<T: Transport, Env: UtpEnvironment> UtpSocket<T, Env> {
             outbox: sends_from_one_task.then(Outbox::new),
             #[cfg(test)]
             expiry_causes: Default::default(),
+            #[cfg(test)]
+            probe_resends: Default::default(),
         });
 
         let sock = Arc::new(Self {

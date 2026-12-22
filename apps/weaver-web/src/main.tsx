@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { AppErrorBoundary } from "./lib/error-page";
 import { watchForSignOut } from "./lib/login-required";
+import { installShiftClickRange } from "./lib/shift-click-range";
 import "./next/fonts.css";
 import { androidApp, startAndroidBridge } from "./lib/android-bridge";
 import { startDesktopBridge } from "./lib/desktop-bridge";
@@ -52,6 +53,7 @@ if (import.meta.env.DEV) {
 }
 
 watchForSignOut();
+installShiftClickRange();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

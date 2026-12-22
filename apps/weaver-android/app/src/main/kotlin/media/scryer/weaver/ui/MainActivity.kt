@@ -40,7 +40,10 @@ import media.scryer.weaver.R
 import media.scryer.weaver.WeaverApplication
 import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.FilePickers
+import media.scryer.weaver.core.HiddenRelease
+import media.scryer.weaver.core.Origins
 import media.scryer.weaver.core.Palette
+import media.scryer.weaver.core.SaveProgress
 import media.scryer.weaver.core.WebComponent
 import media.scryer.weaver.core.WebMessage
 import media.scryer.weaver.server.LanAddresses
@@ -83,6 +86,22 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     private var factsRequest = 0
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var panel: Dialog? = null
+
+    private val saveProgress = SaveProgress()
+
+    /** The page that was shown when the web view was released, to come back to. */
+    private var releasedUrl: String? = null
+    private val webRelease = HiddenRelease(
+        delayMs = WEB_RELEASE_DELAY_MS,
+        scheduler = { delayMs, task ->
+            val posted = Runnable { task() }
+            main.postDelayed(posted, delayMs)
+            val cancel = { main.removeCallbacks(posted) }
+            cancel
+        },
+        busy = { fileCallback != null || saveProgress.state == SaveProgress.State.SAVING },
+        release = { releaseWeb() },
+    )
 
     private val stateListener = ServerModel.Listener { render() }
     private val paletteListener: (Palette) -> Unit = { render() }
@@ -144,6 +163,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
 
     override fun onStart() {
         super.onStart()
+        webRelease.shown()
         model.observePalette(paletteListener)
         model.observe(stateListener)
         loadFacts()
@@ -163,10 +183,17 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         model.forget(stateListener)
         model.forgetPalette(paletteListener)
         factsRequest++
+        webRelease.hidden()
         super.onStop()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        webRelease.trim(level)
+    }
+
     override fun onDestroy() {
+        webRelease.shown()
         panel?.dismiss()
         fileCallback?.onReceiveValue(null)
         web.destroy()
@@ -222,6 +249,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             !app.settings.firstRunDone && !state.running -> Screen.FIRST_RUN
             else -> Screen.DEVICE
         }
+        val before = web.webView
         if (target == Screen.WEB) showWeb(state) else loadedIfStale(state)
         val changed = target != screen
         screen = if (target == Screen.WEB && (webUnusable || rendererGaveUp)) Screen.DEVICE else target
@@ -229,7 +257,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         nativeHost.visibility = if (screen == Screen.WEB) View.GONE else View.VISIBLE
         paintBars()
         renderNative(force = changed)
-        if (changed && screen == Screen.WEB) web.webView?.requestFocus()
+        if ((changed || web.webView !== before) && screen == Screen.WEB) web.webView?.requestFocus()
         flushPending()
     }
 
@@ -238,11 +266,21 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         if (!state.ready) {
             loadedOrigin = null
             loadedCode = null
+            releasedUrl = null
         }
+    }
+
+    /** Lets the page and its renderer go while nobody sees them. The server is not touched. */
+    private fun releaseWeb() {
+        if (web.webView == null) return
+        releasedUrl = web.release()
+        loadedOrigin = null
     }
 
     private fun showWeb(state: ServerState) {
         val origin = state.origin ?: return
+        // A release stands until the window is back, which renders again.
+        if (webRelease.released) return
         if (web.webView == null && !web.create()) {
             webMissing = true
             return
@@ -251,7 +289,13 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         if (loadedOrigin != origin || (code != null && code != loadedCode)) {
             loadedOrigin = origin
             loadedCode = code
-            web.load(origin, if (code != null) "/#setup-code=" + Uri.encode(code) else "/")
+            val restore = releasedUrl?.takeIf { Origins.isSameOrigin(it, origin) }
+            releasedUrl = null
+            val path = when {
+                code != null -> "/#setup-code=" + Uri.encode(code)
+                else -> restore?.removePrefix(origin)?.ifEmpty { null } ?: "/"
+            }
+            web.load(origin, path)
         }
     }
 
@@ -519,6 +563,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
     }
 
     private fun saveFromPage(part: WebMessage.Save) {
+        saveProgress.partQueued()
         background.execute {
             val saved = runCatching { pageSave.write(part) }
             main.post {
@@ -527,6 +572,8 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                 saved.getOrNull()?.let { name ->
                     Toast.makeText(this, getString(R.string.download_saved, name), Toast.LENGTH_LONG).show()
                 }
+                saveProgress.partDone(last = part.last, failed = saved.isFailure)
+                if (saveProgress.state == SaveProgress.State.IDLE) webRelease.workEnded()
             }
         }
     }
@@ -637,6 +684,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
         private val INCOMING_ACTIONS = setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)
         private const val STATE_HANDLED = "intent_handled"
         private const val MAX_RENDERER_LOSSES = 3
+        private const val WEB_RELEASE_DELAY_MS = 60_000L
 
         /** The web's settings panel that holds the download folders (router slug "general"). */
         private const val FOLDER_SETTINGS_PATH = "/settings/general"
