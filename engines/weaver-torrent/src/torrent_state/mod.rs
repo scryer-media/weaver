@@ -1594,22 +1594,20 @@ impl ManagedTorrent {
     /// session withholds it. The new session continues with its
     /// counters running on and no `started` sent again to a tracker that
     /// answered one. A torrent not announcing hands nothing over: its next
-    /// run is a start. Call it just before removing the torrent from this
-    /// session.
-    pub fn hand_over(&self) {
+    /// run is a start. One stopped since `leave` was taken (see
+    /// [`crate::identity::Announcing::leaving`]) hands nothing over either:
+    /// its trackers hear `stopped` as it is removed. Call it just before
+    /// removing the torrent from this session.
+    pub fn hand_over(&self, leave: crate::identity::Leave) {
         // WebSocket stops read the torrent's counters. Release the state
         // lock first so those reads cannot block behind a waiting writer.
-        let started = self
-            .tracker_status()
-            .and_then(|trackers| trackers.hand_over());
-        match started {
-            Some(started) => {
-                let from = *self.shared.announced_from.lock();
-                self.shared
-                    .announcing
-                    .hand_over(self.shared.peer_id, from, started);
-            }
-            None => self.shared.announcing.forget(),
+        let trackers = self.tracker_status();
+        let from = *self.shared.announced_from.lock();
+        let handed = trackers.is_some_and(|trackers| {
+            trackers.hand_over(&self.shared.announcing, leave, self.shared.peer_id, from)
+        });
+        if !handed {
+            self.shared.announcing.forget();
         }
     }
 

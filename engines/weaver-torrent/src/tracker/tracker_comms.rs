@@ -1950,13 +1950,31 @@ impl TrackerStatus {
 
     /// A route move takes the torrent to another session, where its
     /// announces go on. Only WebSocket registrations leave the old route.
-    /// The trackers that answered each hash's `started`, leg by leg,
-    /// or None when no hash announces any more.
-    pub(crate) fn hand_over(&self) -> Option<crate::identity::Started> {
+    /// The trackers that answered each hash's `started`, leg by leg, are
+    /// kept in `announcing` for `peer_id`, whose announces counted from
+    /// `from`. Nothing is handed over when no hash announces any more, or
+    /// when the torrent was stopped since `leave`.
+    pub(crate) fn hand_over(
+        &self,
+        announcing: &crate::identity::Announcing,
+        leave: crate::identity::Leave,
+        peer_id: Id20,
+        from: crate::TorrentTotals,
+    ) -> bool {
+        let runs = self.runs();
+        let handed = announcing.hand_over(leave, peer_id, from, || Self::take_started(&runs));
+        if handed {
+            self.end_rtc(&runs, crate::rtc::Unavailable::Moved);
+        }
+        handed
+    }
+
+    // The announces of `runs` end here, to go on elsewhere: what each hash's
+    // trackers answered, or None when no hash announces any more.
+    fn take_started(runs: &[Arc<TrackerComms>]) -> Option<crate::identity::Started> {
         let mut started = crate::identity::Started::new();
         let mut announcing = false;
-        let runs = self.runs();
-        for comms in &runs {
+        for comms in runs {
             let mut list = comms.list.lock();
             if !list.announcing {
                 continue;
@@ -1974,9 +1992,6 @@ impl TrackerStatus {
                     started.insert((comms.info_hash, url, leg), at);
                 }
             }
-        }
-        if announcing {
-            self.end_rtc(&runs, crate::rtc::Unavailable::Moved);
         }
         announcing.then_some(started)
     }

@@ -58,8 +58,8 @@ use weaver_server_base::runtime::panic_trap::JobScope;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, BF, Checkpoint, Identity, ManagedTorrent,
-    ResumePeers, Session, TorrentTotals,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, BF, Checkpoint, Identity, Leave,
+    ManagedTorrent, ResumePeers, Session, TorrentTotals,
 };
 
 // The one place a torrent's archive passwords are chosen: the passwords of
@@ -105,9 +105,11 @@ pub struct Attached {
 }
 
 impl Attached {
-    pub(super) async fn leave(&self, moving: bool) {
-        if moving {
-            self.handle.hand_over();
+    // Leaves its session: to go on in another from where it stood at
+    // `moving`, unless it was stopped since, or for good when there is none.
+    pub(super) async fn leave(&self, moving: Option<Leave>) {
+        if let Some(leave) = moving {
+            self.handle.hand_over(leave);
         }
         let id = TorrentIdOrHash::Id(self.handle.id());
         if let Err(error) = self.session.delete(id, false).await {
@@ -2082,6 +2084,7 @@ impl TorrentService {
     // its files retained does not wait on the database or the next route.
     async fn leave_session(&self, torrent: &mut Live, moving: bool) {
         if let Some(attached) = torrent.attached.take() {
+            let moving = moving.then(|| torrent.identity.leaving());
             attached.leave(moving).await;
         }
         // One out of its session while its route is down is no longer going

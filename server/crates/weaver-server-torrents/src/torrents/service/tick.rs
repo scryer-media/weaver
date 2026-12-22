@@ -21,14 +21,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
 use weaver_server_settings::categories::model::resolve_category_config;
-use weaver_torrent::{Identity, Session};
+use weaver_torrent::{Identity, Leave, Session};
 
 // A torrent taken from its session by a pass over the routes: whether it
 // goes on in another, or once its route is back, or stops here.
 struct Leaving {
     job_id: JobId,
     attached: Attached,
-    moving: bool,
+    moving: Option<Leave>,
 }
 
 // The steps of torrents' unpacking ending the settle loop has out, one a
@@ -790,6 +790,10 @@ impl TorrentService {
             }
             self.queue_taken_checkpoints(checkpoints)
         };
+        #[cfg(any(test, feature = "test-support"))]
+        if !leaving.is_empty() {
+            self.inner.holds.let_go.wait().await;
+        }
         for left in leaving {
             left.attached.leave(left.moving).await;
             // Its run went on until here: what it moved since it was read
@@ -873,7 +877,8 @@ impl TorrentService {
             leaving.push(Leaving {
                 job_id,
                 attached,
-                moving,
+                // A stop from here on is asked of a torrent in no session.
+                moving: moving.then(|| torrent.identity.leaving()),
             });
         }
     }

@@ -301,6 +301,101 @@ async fn announces_of_a_cross_seed_paused_while_its_route_was_down() {
     assert_eq!(events_heard, ["started", "started", "stopped"]);
 }
 
+// A pause that lands as the route goes down, the torrent out of its session
+// and that session yet to let it go, is a pause too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_paused_as_its_route_went_down() {
+    let mut seed = Announced::new(false).await;
+    let service = seed.service().clone();
+    let (taken, was_taken) = tokio::sync::oneshot::channel();
+    let (let_go, go) = tokio::sync::oneshot::channel();
+    service.inner.holds.let_go.set(taken, go);
+    let before = session_of(&service, seed.job_id).await;
+    seed.held.rig.routes.set_down(Some("tunnel gone"));
+    let pass = tokio::spawn({
+        let service = service.clone();
+        async move { service.follow_routes().await }
+    });
+    was_taken.await.unwrap();
+    service.pause(seed.job_id).await.unwrap();
+    let_go.send(()).unwrap();
+    pass.await.unwrap();
+    before.cancellation_token().cancelled().await;
+    let heard = seed.heard.borrow().len();
+
+    service.resume(seed.job_id).await.unwrap();
+    route_up(&seed.held.rig).await;
+    let again = seed.after(heard).await;
+    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    assert_eq!(from(&again), from(&seed.started));
+    announces_answered(&service, seed.job_id).await;
+    seed.stop().await;
+}
+
+// A seeding goal met while the route is down stops the torrent as a pause
+// does: resumed once the route is back, it starts, its counters from zero.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_whose_goal_was_met_while_its_route_was_down() {
+    let mut seed = Announced::new(false).await;
+    let service = seed.service().clone();
+    route_down(&seed.held.rig, seed.job_id).await;
+    let goal = super::super::pass::done_then(SeedingAction::Stop);
+    service
+        .set_policy_override(seed.job_id, goal)
+        .await
+        .unwrap();
+    service.tick().await;
+    let view = service.torrent(seed.job_id).await.unwrap();
+    assert_eq!(view.state, TorrentState::Stopped);
+
+    service
+        .set_policy_override(seed.job_id, None)
+        .await
+        .unwrap();
+    service.resume(seed.job_id).await.unwrap();
+    route_up(&seed.held.rig).await;
+    let again = seed.after(1).await;
+    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    announces_answered(&service, seed.job_id).await;
+    let (events_heard, _) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "started", "stopped"]);
+}
+
+// So does a wind-down: torrents turned on again and the route back, it
+// starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn announces_of_a_cross_seed_wound_down_while_its_route_was_down() {
+    use crate::torrents::service::settings::WindDown;
+
+    let mut seed = Announced::new(false).await;
+    let service = seed.service().clone();
+    route_down(&seed.held.rig, seed.job_id).await;
+    let mut wind_downs = service.wind_downs();
+    service
+        .wind_down_when_off(Some(WindDown::FinishDownloads))
+        .await;
+    let mut settings = service.settings();
+    settings.torrent.enabled = false;
+    service.set_settings(settings).await;
+    service.tick().await;
+    service.restored().await;
+    wind_downs
+        .wait_for(|wind_down| wind_down.is_none())
+        .await
+        .unwrap();
+
+    seed.held.rig.routes.set_down(None);
+    let mut settings = service.settings();
+    settings.torrent.enabled = true;
+    service.set_settings(settings).await;
+    service.restored().await;
+    let again = seed.after(1).await;
+    assert_eq!(told(&again), as_seed("started", 0), "{again}");
+    announces_answered(&service, seed.job_id).await;
+    let (events_heard, _) = seed.stop().await;
+    assert_eq!(events_heard, ["started", "started", "stopped"]);
+}
+
 // Another client is another peer to a tracker: one chosen while the route
 // is down starts anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

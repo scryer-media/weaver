@@ -2017,6 +2017,9 @@ pub struct Holds {
     pub leaving: Hold,
     // A failure, just after its torrent left the live ones.
     pub fail: Hold,
+    // Torrents a pass over the routes took from their sessions, before any
+    // of them has let its torrent go.
+    pub let_go: Hold,
     // A move, shown moving, before it holds its destination.
     pub moving: Hold,
     // A move of placed files that forgot the torrent's pieces, before any

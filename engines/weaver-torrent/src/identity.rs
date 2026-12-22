@@ -150,6 +150,8 @@ pub struct Announcing(Arc<Mutex<History>>);
 #[derive(Default)]
 struct History {
     handed: Option<Handed>,
+    /// How many times what came before was forgotten.
+    starts: u64,
     closing: HashMap<(Id20, Url), Arc<SocketExit>>,
 }
 
@@ -161,6 +163,11 @@ impl History {
         self.handed.as_mut()
     }
 }
+
+/// Where a torrent's announces stood as its leave of a session began (see
+/// [`Announcing::leaving`]). Its handover counts only while they still do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Leave(u64);
 
 /// A move waits for its own stop write or, on failure, the old stream's
 /// destruction. A started reply can arrive after the handover snapshot.
@@ -217,21 +224,46 @@ impl Announcing {
         }
     }
 
+    /// The torrent begins to leave its session, to go on in another. A stop
+    /// asked from here on makes the next announces a start, though the
+    /// handover comes after it.
+    pub fn leaving(&self) -> Leave {
+        Leave(self.0.lock().starts)
+    }
+
     /// The torrent `peer_id` leaves its session to go on in another: its
-    /// announces counted from `from`, and `started` answered `started`.
-    pub(crate) fn hand_over(&self, peer_id: Id20, from: TorrentTotals, started: Started) {
-        self.0.lock().handed = Some(Handed {
+    /// announces counted from `from`, and `take` ends them there and gives
+    /// the trackers that answered `started`, or none when none announces.
+    /// Nothing is taken when the torrent was stopped since `leave`: its run
+    /// then ends as any stopped one does. The look and the store are one, so
+    /// a stop comes before both or after both. False when nothing is handed
+    /// over.
+    pub(crate) fn hand_over(
+        &self,
+        leave: Leave,
+        peer_id: Id20,
+        from: TorrentTotals,
+        take: impl FnOnce() -> Option<Started>,
+    ) -> bool {
+        let mut state = self.0.lock();
+        if state.starts != leave.0 {
+            return false;
+        }
+        state.handed = take().map(|started| Handed {
             peer_id,
             from: Some(from),
             started,
         });
+        state.handed.is_some()
     }
 
     /// The torrent left its session by any other way than a move, or joins
     /// the next one paused, or is stopped while in none: its next announces
     /// are a start.
     pub fn forget(&self) {
-        self.0.lock().handed = None;
+        let mut state = self.0.lock();
+        state.handed = None;
+        state.starts += 1;
     }
 
     /// What the announces of the session taking the torrent count from,

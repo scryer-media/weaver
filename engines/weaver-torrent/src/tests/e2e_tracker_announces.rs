@@ -5011,7 +5011,7 @@ async fn test_a_moved_torrent_announces_on_from_where_it_stood() -> anyhow::Resu
     let identity = handle.shared().identity();
     let totals = handle.totals();
     assert_eq!(totals.downloaded_bytes, 2 * FILE as u64);
-    handle.hand_over();
+    handle.hand_over(identity.announcing.leaving());
     session
         .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
         .await?;
@@ -5234,7 +5234,7 @@ async fn test_a_family_whose_started_was_refused_is_sent_started_again_and_no_st
     // The move sends neither family `stopped`.
     let identity = handle.shared().identity();
     let totals = handle.totals();
-    handle.hand_over();
+    handle.hand_over(identity.announcing.leaving());
     session
         .delete(crate::api::TorrentIdOrHash::Id(handle.id()), false)
         .await?;

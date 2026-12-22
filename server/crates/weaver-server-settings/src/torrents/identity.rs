@@ -6,7 +6,7 @@
 use weaver_torrent::core::Id20;
 use weaver_torrent::core::peer_id::{url_random, weaver_prefix as prefix_for};
 use weaver_torrent::tracker::AnnounceShape;
-use weaver_torrent::{Announcing, Completion, Identity, TrackerIds};
+use weaver_torrent::{Announcing, Completion, Identity, Leave, TrackerIds};
 
 /// A client's Azureus-style peer-id prefix, the User-Agent of its HTTP
 /// announces, the `v` of its extended handshake and the shape of its
@@ -110,6 +110,12 @@ impl TorrentIdentity {
             completion: Completion::default(),
             announcing: Announcing::default(),
         }
+    }
+
+    /// The torrent begins to leave its session, to go on in another, unless
+    /// it is asked to start anew before the session has let it go.
+    pub fn leaving(&self) -> Leave {
+        self.announcing.leaving()
     }
 
     /// The torrent's next run is a start to its trackers, not the run that
