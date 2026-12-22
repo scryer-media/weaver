@@ -294,74 +294,104 @@ async fn drive(t: &mut TestVsock, peer: &mut Peer, bytes: usize) -> Run {
 
 // A peer with room for four packets loses the first one on the way `n`
 // times and takes it after; the three behind it wait in its buffer. The
-// first resend follows the duplicate ACKs, the next the timer. Twice lost,
-// the third send still finds room and the stream goes on. Three times lost,
-// the stream ends at the next timeout: three sends are all a packet gets,
-// as in libtorrent, which counts every send (utp_stream.cpp:1864, 2091) and
-// ends the stream at the timeout that finds the oldest packet sent three
-// times (3523). Both back the timer off per timeout, 500 ms and then 1.5 s
-// (3379-3383, 3435), so a peer that stays silent ends the stream 2 s after
-// the first send, here and in libtorrent.
+// first resend follows the duplicate ACKs, every later one the timer. The
+// resend those ACKs asked for does not count toward giving up, so the
+// packet gets the three sends that silence can use up and that one beside
+// them. Lost three times, the fourth send still finds room and the stream
+// goes on. Lost four times, the stream ends at the next timeout. libtorrent
+// counts every send (v2.1.2 utp_stream.cpp:1836, 2063) and ends the stream
+// at the timeout that finds the oldest packet sent three times (3495).
 #[tokio::test]
-async fn a_peer_that_loses_the_head_three_times_ends_the_stream() {
+async fn a_peer_that_loses_the_head_four_times_ends_the_stream() {
     let mut survived = Peer::new(4 * MSS);
-    survived.drop = (FIRST, 2);
+    survived.drop = (FIRST, 3);
     let run = stream_to(&mut survived, 8 * MSS, Duration::from_millis(1)).await;
-    eprintln!("lost twice: {run:?}");
+    eprintln!("lost three times: {run:?}");
     assert!(run.error.is_none(), "{run:?}");
     assert_eq!(run.peer.dropped_full, 0, "{run:?}");
     assert_eq!(run.peer.delivered, 8 * MSS, "{run:?}");
-    assert_eq!(run.first_sends.len(), 3, "{run:?}");
-    // Eight first sends and the first packet's two resends.
+    assert_eq!(run.first_sends.len(), 4, "{run:?}");
+    // Eight first sends and the first packet's three resends.
     assert_eq!(
         run.totals,
         SendTotals {
-            packets_sent: 10,
-            fast_resends: 1,
-            tail_probes: 0,
-            timer_expiries: 1,
-        },
-        "{run:?}"
-    );
-
-    let mut died = Peer::new(4 * MSS);
-    died.drop = (FIRST, 3);
-    let run = stream_to(&mut died, 8 * MSS, Duration::from_millis(1)).await;
-    eprintln!("lost three times: {run:?}");
-    assert!(
-        matches!(run.error, Some(Error::MaxRetransmissionsReached)),
-        "{run:?}"
-    );
-    assert_eq!(run.peer.dropped_full, 0, "{run:?}");
-    // Four first sends, the fast resend, the timer's resend, and the
-    // timeout that ends the stream.
-    assert_eq!(
-        run.totals,
-        SendTotals {
-            packets_sent: 6,
+            packets_sent: 11,
             fast_resends: 1,
             tail_probes: 0,
             timer_expiries: 2,
         },
         "{run:?}"
     );
+
+    let mut died = Peer::new(4 * MSS);
+    died.drop = (FIRST, 4);
+    let run = stream_to(&mut died, 8 * MSS, Duration::from_millis(1)).await;
+    eprintln!("lost four times: {run:?}");
+    assert!(
+        matches!(run.error, Some(Error::MaxRetransmissionsReached)),
+        "{run:?}"
+    );
+    assert_eq!(run.peer.dropped_full, 0, "{run:?}");
+    // Four first sends, the fast resend, the timer's two resends, and the
+    // timeout that ends the stream.
+    assert_eq!(
+        run.totals,
+        SendTotals {
+            packets_sent: 7,
+            fast_resends: 1,
+            tail_probes: 0,
+            timer_expiries: 3,
+        },
+        "{run:?}"
+    );
     // The last ACK, for the fourth packet, and the fast resend it draws
-    // come 2 ms in; the timer runs 500 ms from there.
+    // come 2 ms in; the timer runs 500 ms from there, then 1.5 s.
     assert_eq!(
         run.first_sends,
         [
             Duration::ZERO,
             Duration::from_millis(2),
-            Duration::from_millis(502)
+            Duration::from_millis(502),
+            Duration::from_millis(2002)
         ],
         "{run:?}"
     );
-    // The timer that found the third send unanswered: 1.5 s after it.
+    // The timer that found the fourth send unanswered: 2.5 s after it.
     assert_eq!(
         run.took,
-        Duration::from_millis(502) + Duration::from_millis(1500),
+        Duration::from_millis(2002) + Duration::from_millis(2500),
         "{run:?}"
     );
+}
+
+// The path loses every send of the first packet, and the peer takes and
+// acknowledges everything else. Its ACKs ask for the packet again and
+// again, and none of those resends counts; but each needs the delivery of a
+// packet sent after the resend before it, and past the hole no more goes
+// out than the peer's window. Once that is full the ACKs end, the timer
+// runs, and its expiries end the stream as they do for a silent peer.
+#[tokio::test]
+async fn a_packet_the_path_always_loses_ends_the_stream() {
+    for window in [64 * 1024, 1 << 20] {
+        let mut peer = Peer::new(window);
+        peer.drop = (FIRST, usize::MAX);
+        let run = stream_to(&mut peer, 2 << 20, Duration::from_millis(1)).await;
+        eprintln!("always lost, window {window}: {run:?}");
+        assert!(
+            matches!(run.error, Some(Error::MaxRetransmissionsReached)),
+            "{run:?}"
+        );
+        assert_eq!(run.peer.dropped_full, 0, "{run:?}");
+        assert_eq!(run.totals.timer_expiries, 3, "{run:?}");
+        assert_eq!(run.totals.tail_probes, 0, "{run:?}");
+        // The first send, those on the peer's ACKs, and the timer's two.
+        assert_eq!(
+            run.first_sends.len(),
+            3 + run.first_evidence_resends,
+            "{run:?}"
+        );
+        assert!(run.first_evidence_resends > 0, "{run:?}");
+    }
 }
 
 // A peer with room for 64 KiB, one datagram in eight lost on the way at
@@ -476,17 +506,19 @@ async fn a_head_lost_after_a_timer_expiry_is_resent_on_the_sacks_evidence() {
         let mut expiries = vec![0, 0];
         expiries.resize(sends_lost + 1, 1);
         assert_eq!(run.first_send_expiries, expiries, "{run:?}");
-        // Every send after the timer's went on evidence, and none of them
-        // counts toward giving up.
-        assert_eq!(run.first_evidence_resends, sends_lost - 2, "{run:?}");
+        // Every send but the first and the timer's went on the peer's ACKs,
+        // the fast resend among them, and none of those counts toward
+        // giving up.
+        assert_eq!(run.first_evidence_resends, sends_lost - 1, "{run:?}");
     }
 }
 
 // The same stall, but the peer never reads again: nothing comes back, so
-// there is no evidence, and the stream gives up at the timer expiries it
-// always did.
+// no more resends are asked for. The fast resend does not count, so the
+// stream gives up at the third timer expiry, as it does when the first send
+// is met with silence.
 #[tokio::test]
-async fn a_dead_path_after_a_lost_resend_gives_up_at_the_same_expiries() {
+async fn a_dead_path_after_a_lost_resend_gives_up_at_the_third_expiry() {
     let mut peer = Peer::new(1 << 20);
     peer.drop = (FIRST, 2);
     peer.stall = Some(Stall {
@@ -504,11 +536,12 @@ async fn a_dead_path_after_a_lost_resend_gives_up_at_the_same_expiries() {
         [
             Duration::ZERO,
             Duration::from_millis(2),
-            Duration::from_millis(502)
+            Duration::from_millis(502),
+            Duration::from_millis(2002)
         ],
         "{run:?}"
     );
-    assert_eq!(run.first_evidence_resends, 0, "{run:?}");
-    assert_eq!(run.totals.timer_expiries, 2, "{run:?}");
-    assert_eq!(run.took, Duration::from_millis(2002), "{run:?}");
+    assert_eq!(run.first_evidence_resends, 1, "{run:?}");
+    assert_eq!(run.totals.timer_expiries, 3, "{run:?}");
+    assert_eq!(run.took, Duration::from_millis(4502), "{run:?}");
 }

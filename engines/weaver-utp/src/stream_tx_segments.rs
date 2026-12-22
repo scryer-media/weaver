@@ -59,7 +59,7 @@ pub struct Segment {
     size_given_up: bool,
     // Bytes in flight as its newest send left, itself among them.
     flight_when_sent: usize,
-    // Resends past the first that SACKs of later sends asked for.
+    // Resends the peer's own ACKs asked for, by naming the packet missing.
     evidence_resends: usize,
     // Resends of the flight's tail as a tail-loss probe.
     probe_resends: usize,
@@ -264,9 +264,7 @@ impl SegmentForSending<'_> {
     // evidence before it is lost again.
     pub fn on_resent_as_lost(&mut self) {
         self.segment.is_lost = false;
-        if self.segment.retransmit_count() - self.segment.probe_resends > 1 {
-            self.segment.evidence_resends += 1;
-        }
+        self.segment.evidence_resends += 1;
     }
 
     // `flight` is the bytes in flight with this send, as the sender counts
@@ -285,10 +283,12 @@ impl SegmentForSending<'_> {
         self.segment.probe_resends += 1;
     }
 
-    // Sends that count toward giving up: the first send, the first resend
-    // and the timer's, as libtorrent counts them (utp_stream.cpp:3523);
-    // resends of a resend that SACKs showed lost, and tail-loss probes, are
-    // not among them.
+    // Sends that count toward giving up: those the peer left unanswered by
+    // its silence, which are the first send, the go-back's and the timer's.
+    // A resend made because the peer's ACKs named the packet missing does
+    // not count, as those ACKs show the peer alive, and neither does a
+    // tail-loss probe, which only asks for such an ACK. libtorrent counts
+    // every send (v2.1.2 utp_stream.cpp:1836, 2063 and 3495).
     pub fn counted_sends(&self) -> usize {
         self.segment.send_count() - self.segment.evidence_resends - self.segment.probe_resends
     }
@@ -297,7 +297,7 @@ impl SegmentForSending<'_> {
         self.segment.is_expired
     }
 
-    // Resends on the evidence of SACKs, beyond the first.
+    // Resends on the evidence of the peer's ACKs.
     pub fn evidence_resends(&self) -> usize {
         self.segment.evidence_resends
     }
@@ -1539,8 +1539,9 @@ mod tests {
         assert!(head.is_lost());
     }
 
-    // Toward giving up count the first send, the first resend and the
-    // timer's; a resend of a resend that SACKs showed lost does not.
+    // Toward giving up count the first send and the timer's. No resend made
+    // on the peer's ACKs does, the first included: how a packet was first
+    // repaired does not change how many sends it gets.
     #[test]
     fn resends_on_new_evidence_do_not_count_toward_giving_up() {
         let stats = UtpStats::default();
@@ -1550,15 +1551,15 @@ mod tests {
         head.on_sent(now, &stats);
         head.on_sent(now, &stats);
         head.on_resent_as_lost();
-        assert_eq!((head.send_count(), head.counted_sends()), (2, 2));
+        assert_eq!((head.send_count(), head.counted_sends()), (2, 1));
         head.on_sent(now, &stats);
         head.on_resent_as_lost();
         head.on_sent(now, &stats);
         head.on_resent_as_lost();
-        assert_eq!((head.send_count(), head.counted_sends()), (4, 2));
+        assert_eq!((head.send_count(), head.counted_sends()), (4, 1));
         // The timer's resend counts.
         head.on_sent(now, &stats);
-        assert_eq!((head.send_count(), head.counted_sends()), (5, 3));
+        assert_eq!((head.send_count(), head.counted_sends()), (5, 2));
     }
 
     #[test]
