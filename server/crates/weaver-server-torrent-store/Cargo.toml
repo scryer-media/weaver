@@ -13,6 +13,7 @@ test-support = []
 anyhow = { version = "1", default-features = false, features = ["std"] }
 base64 = { workspace = true }
 bitvec = { workspace = true }
+blake3 = { workspace = true }
 bytes = { workspace = true }
 memmap2 = { workspace = true }
 serde = { workspace = true }

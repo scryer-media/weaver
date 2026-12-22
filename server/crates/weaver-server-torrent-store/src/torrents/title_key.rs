@@ -17,7 +17,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
 use weaver_server_jobs::jobs::duplicate::short_digest;
 
-use super::file_index::{epoch_seconds, place_of_pass, save_place_tx, totals_about};
+use super::file_index::{backfill_place, epoch_seconds, save_place_tx, totals_about};
 use super::persistence::update_column_tx;
 use super::queries::{TorrentDatabase, count};
 
@@ -105,8 +105,12 @@ impl<T: TorrentDatabase> TorrentTitleQueries for T {
     }
 
     fn title_key_backfill(&self) -> Result<Option<TitleKeyBackfill>, StateError> {
-        let place = place_of_pass(self.borrow(), TITLE_BACKFILL_KEY)?;
-        Ok(place.map(|after| TitleKeyBackfill { after, keyed: 0 }))
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            Ok(backfill_place(&datastore, TITLE_BACKFILL_KEY)
+                .await?
+                .map(|after| TitleKeyBackfill { after, keyed: 0 }))
+        })
     }
 
     fn key_stored_titles(&self, pass: &mut TitleKeyBackfill) -> Result<bool, StateError> {

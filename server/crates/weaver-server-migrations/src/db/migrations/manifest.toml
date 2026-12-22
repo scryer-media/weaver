@@ -2836,3 +2836,20 @@ kind = "sql"
 file = "migrations/0181_cross_seed_snatch_made/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 182
+description = "Which torrents list the file at a path"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0182_torrent_file_paths/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0182_torrent_file_paths/postgres.sql"
+engine = "postgres"
+scope = "all"

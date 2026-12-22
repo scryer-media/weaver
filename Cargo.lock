@@ -7561,6 +7561,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "bitvec",
+ "blake3",
  "bytes",
  "libc",
  "memmap2",

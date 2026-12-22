@@ -104,7 +104,10 @@ async fn a_magnet_is_keyed_by_the_name_its_metainfo_gives() {
             None,
             &[],
         );
-        assert!(named.unwrap());
+        assert_eq!(
+            named.unwrap(),
+            crate::torrents::file_paths::PathsWritten::Written
+        );
         assert_eq!(titled(db, "A Film (2020)", None), [1]);
         assert_eq!(titled(db, "what the link says", None), [0; 0]);
     })

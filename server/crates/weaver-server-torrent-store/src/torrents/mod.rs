@@ -6,6 +6,7 @@ pub mod availability;
 pub mod cross_place;
 pub mod cross_seed;
 pub mod file_index;
+pub mod file_paths;
 pub mod files;
 pub mod history_persistence;
 pub mod indexers;

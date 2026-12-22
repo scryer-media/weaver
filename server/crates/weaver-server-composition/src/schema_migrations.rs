@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 181);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 182);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3651,6 +3651,43 @@ mod tests {
                 Some("idx_torrents_title_key"),
             ),
             (TITLE_BACKFILL_SQL, None),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+            if let Some(index) = index {
+                assert!(
+                    plan.iter().any(|step| step.contains(index)),
+                    "{query}: {plan:?}"
+                );
+            }
+        }
+        pool.close().await;
+    }
+
+    // Who else lists a file at a path is a range of the path index for each
+    // path, and the page of torrents still to index one of their key.
+    #[tokio::test]
+    async fn torrent_file_paths_are_looked_up_in_an_index() {
+        use crate::torrents::{file_paths, shared};
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("paths.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (
+                shared::LISTED_SQL.replacen("{among}", "x'00', x'01'", 1),
+                Some("idx_torrent_file_paths_path"),
+            ),
+            (shared::UNINDEXED_SQL.to_owned(), None),
+            (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;

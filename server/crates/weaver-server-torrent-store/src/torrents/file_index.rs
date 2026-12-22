@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_tx,
 };
@@ -39,8 +38,8 @@ pub const BACKFILL_KEY: &str = "torrent-file-index/v2";
 // The torrents one batch of the pass looks at, and the stored metainfo it
 // reads of them: a batch takes one torrent however large, and more only
 // while they fit.
-const BACKFILL_PAGE: i64 = 64;
-const BACKFILL_BYTES: u64 = 16 << 20;
+pub(super) const BACKFILL_PAGE: i64 = 64;
+pub(super) const BACKFILL_BYTES: u64 = 16 << 20;
 
 // The page of torrents with a metainfo and no total, past a torrent: one with
 // a total has its rows, written with it. The size is read from the value's
@@ -301,27 +300,24 @@ pub(super) fn epoch_seconds() -> i64 {
         .as_secs() as i64
 }
 
-// Where the pass that keeps its place under `key` goes on from: None once it
-// has ended, and within that None for one not begun.
-pub(super) fn place_of_pass(
-    db: &Database,
-    key: &'static str,
+// Where the pass that keeps its place under `key` was left, none for its
+// start; none at all once it has ended.
+pub(super) async fn backfill_place(
+    datastore: &StoreDatastore,
+    key: &str,
 ) -> Result<Option<Option<i64>>, StateError> {
-    let datastore = db.datastore();
-    db.run_sql_blocking_read(async move {
-        let row = SqlRuntime::fetch_optional(
-            datastore.read_exec(),
-            "SELECT cursor_job_id, completed_at FROM duplicate_backfill_state \
-              WHERE backfill_key = {}",
-            &[SqlArg::Text(key.to_owned())],
-        )
-        .await?;
-        Ok(match row {
-            None => Some(None),
-            Some(row) if row.opt_i64("completed_at")?.is_some() => None,
-            Some(row) => Some(row.opt_i64("cursor_job_id")?),
-        })
-    })
+    let row = SqlRuntime::fetch_optional(
+        datastore.read_exec(),
+        "SELECT cursor_job_id, completed_at FROM duplicate_backfill_state \
+          WHERE backfill_key = {}",
+        &[SqlArg::Text(key.to_owned())],
+    )
+    .await?;
+    match row {
+        None => Ok(Some(None)),
+        Some(row) if row.opt_i64("completed_at")?.is_some() => Ok(None),
+        Some(row) => row.opt_i64("cursor_job_id").map(Some),
+    }
 }
 
 // The place of the pass kept under `key`, written in `tx`; `ended` once
@@ -417,21 +413,25 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
     }
 
     fn file_index_backfill(&self) -> Result<Option<FileIndexBackfill>, StateError> {
-        let place = place_of_pass(self.borrow(), BACKFILL_KEY)?;
-        Ok(place.map(|after| FileIndexBackfill {
-            after,
-            indexed: 0,
-            unreadable: 0,
-            sealed: 0,
-        }))
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            Ok(backfill_place(&datastore, BACKFILL_KEY)
+                .await?
+                .map(|after| FileIndexBackfill {
+                    after,
+                    indexed: 0,
+                    unreadable: 0,
+                    sealed: 0,
+                }))
+        })
     }
 
     fn file_index_filled(&self) -> Result<bool, StateError> {
-        let Some(after) = place_of_pass(self.borrow(), BACKFILL_KEY)? else {
-            return Ok(true);
-        };
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
+            let Some(after) = backfill_place(&datastore, BACKFILL_KEY).await? else {
+                return Ok(true);
+            };
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 BACKFILL_PAGE_SQL,

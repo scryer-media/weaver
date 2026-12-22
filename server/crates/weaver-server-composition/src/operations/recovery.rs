@@ -44,9 +44,10 @@ pub struct RecoveredServerState {
 
 // The start-up housekeeping that nothing serving a request waits on: the
 // rows jobs left in the active tables after their own row went, then the
-// title keys and the file index of torrents stored before there were any. The first looks only
-// at jobs numbered below the first number this start hands out, so a job
-// created while it runs is never one it removes rows of.
+// paths, the title keys and the file index of torrents stored before there
+// were any. The first looks only at jobs numbered below the first number
+// this start hands out, so a job created while it runs is never one it
+// removes rows of.
 pub struct AfterBoot {
     db: Database,
     below: weaver_server_base::jobs::ids::JobId,
@@ -59,6 +60,9 @@ impl AfterBoot {
             if let Err(error) = tokio::task::spawn_blocking(move || self.run()).await {
                 warn!(%error, "start-up housekeeping ended early");
             }
+            // The paths first: until they are whole, a removal leaves every
+            // file.
+            index_torrent_paths(db.clone()).await;
             key_torrent_titles(db.clone()).await;
             index_torrent_files(db).await
         })
@@ -87,6 +91,55 @@ impl AfterBoot {
                     "failed to remove orphaned active-state rows after start-up; the next start tries again"
                 );
                 None
+            }
+        }
+    }
+}
+
+// Fills in the path rows of the torrents stored before them, as
+// `index_torrent_files` fills in the file index.
+pub async fn index_torrent_paths(db: Database) {
+    use crate::torrents::file_paths::{FilePathsBackfill, TorrentFilePathsQueries};
+    let started = std::time::Instant::now();
+    // Deletes of history that waited for this go on.
+    let waiting = db.history_delete_wake.clone();
+    let mut pass: Option<FilePathsBackfill> = None;
+    loop {
+        let db = db.clone();
+        let batch = tokio::task::spawn_blocking(move || {
+            let mut pass = match pass {
+                Some(pass) => pass,
+                None => match db.file_paths_backfill()? {
+                    Some(pass) => pass,
+                    None => return Ok(None),
+                },
+            };
+            let more = db.index_stored_paths(&mut pass)?;
+            Ok::<_, crate::StateError>(Some((pass, more)))
+        })
+        .await;
+        match batch {
+            Ok(Ok(Some((next, true)))) => pass = Some(next),
+            Ok(Ok(Some((ended, false)))) => {
+                if ended.indexed + ended.unreadable > 0 {
+                    info!(
+                        indexed = ended.indexed,
+                        unreadable = ended.unreadable,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "indexed the paths of torrents stored before"
+                    );
+                }
+                waiting.notify_one();
+                return;
+            }
+            Ok(Ok(None)) => return,
+            Ok(Err(error)) => {
+                warn!(%error, "could not index stored torrents' paths; the next start goes on with it");
+                return;
+            }
+            Err(error) => {
+                warn!(%error, "indexing stored torrents' paths ended early; the next start goes on with it");
+                return;
             }
         }
     }
