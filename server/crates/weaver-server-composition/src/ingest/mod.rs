@@ -37,7 +37,6 @@ pub use torrent_fetch::{TorrentFetchError, fetch_torrent_url};
 pub use weaver_server_ingest::watch_folder::intake::{
     IntakeError as ArchiveReadError, is_nzb_archive_name, read_nzbs_from_archive,
 };
-pub use weaver_server_net_runtime::ingest::busy_host;
 pub use xz::{XZ_DECODER_MEMORY_LIMIT_BYTES, xz_multistream_decoder};
 
 // Opens a decoder for bzip2 input that reads every stream in it, as Python's

@@ -496,8 +496,8 @@ pub trait CrossSeedSnatches {
     /// The fetch begun failed, at `at`. When the next may be made; None when
     /// it was the last.
     fn fail_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<i64>, StateError>;
-    /// The fetch begun never left, or was put off by the host asked, at `at`:
-    /// it counts as none, and may be made again from then on.
+    /// The fetch begun never left, at `at`: it counts as none, and may be
+    /// made again at once.
     fn unsent_snatch(&self, key: SnatchKey, at: i64) -> Result<(), StateError>;
     /// Takes up a fetch begun that nobody makes any more, as one more
     /// request for it: whether it did. One asked for as often as it may be

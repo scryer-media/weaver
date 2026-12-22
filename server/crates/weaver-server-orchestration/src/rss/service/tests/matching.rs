@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use axum::response::AppendHeaders;
 use tokio::sync::{broadcast, watch};
 use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 
@@ -214,8 +213,6 @@ struct Fed {
     torrents: Arc<Torrents>,
     asked: Arc<AtomicUsize>,
     answer: Arc<StdMutex<(StatusCode, &'static [u8])>>,
-    // What a refusal says in its `Retry-After`.
-    after: Arc<StdMutex<Option<i64>>>,
 }
 
 impl Fed {
@@ -237,18 +234,15 @@ impl Fed {
             b"".as_slice(),
         )));
         let (counted, given) = (Arc::clone(&asked), Arc::clone(&answer));
-        let after = Arc::<StdMutex<Option<i64>>>::default();
-        let said = Arc::clone(&after);
         let app = Router::new()
             .route("/feed", get(move || async move { feed }))
             .route(
                 "/a.torrent",
                 get(move || async move {
                     counted.fetch_add(1, Ordering::SeqCst);
-                    let said = said.lock().unwrap().map(|secs| secs.to_string());
-                    let headers = said.map(|secs| AppendHeaders([("retry-after", secs)]));
                     let (status, body) = *given.lock().unwrap();
-                    (status, headers, body).into_response()
+                    // A failed fetch waits its own time, whatever this says.
+                    (status, [("retry-after", "60")], body)
                 }),
             );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -283,7 +277,6 @@ impl Fed {
             guid,
             asked,
             answer,
-            after,
         };
         fed.holds(SIZE, true);
         fed
@@ -409,59 +402,18 @@ async fn a_fetch_that_fails_is_made_three_times() {
     assert_eq!(fed.snatch(), None);
 }
 
-// A tracker that asks to be left alone is asked for no .torrent until then,
-// however soon its item would be: nothing is counted, written or said of
-// those not asked for, whether a rule matches them or accepts them.
+// A tracker that says it was asked too much failed to give the .torrent, as
+// with any other status.
 #[tokio::test]
-async fn a_host_that_asks_to_be_left_alone_is() {
-    let wait = FETCH_WAITS_SECS[0] * 3;
-    for accepts in [false, true] {
-        let fed = Fed::new().await;
-        *fed.after.lock().unwrap() = Some(wait);
-        let report = fed.poll().await;
-        assert_eq!((fed.asked(), report.errors.len()), (1, 1), "{report:?}");
-        let link = reqwest::Url::parse(&fed.guid).unwrap();
-        assert!(fed.service.link_busy_for(&link).is_some());
-        let failed = fed.snatch();
-        if accepts {
-            execute(&fed.db, "UPDATE rss_rules SET action = 'accept'", vec![]);
-        }
-        pass(wait - 60).await;
-        let report = fed.poll().await;
-        assert_eq!((fed.asked(), report.errors.len()), (1, 0), "{report:?}");
-        assert_eq!((fed.snatch(), fed.seen()), (failed, vec![]));
-        pass(60 + 1).await;
-        fed.poll().await;
-        assert_eq!(fed.asked(), 2, "accepts: {accepts}");
-    }
-}
-
-// An item accepted whose own fetch is what its tracker answers so is not
-// done with: it is fetched once the tracker may be asked. One whose tracker
-// only fails is.
-#[tokio::test]
-async fn an_accepted_item_told_to_wait_is_fetched_later() {
-    for wait in [Some(7_200), None] {
-        let fed = Fed::new().await;
-        execute(&fed.db, "UPDATE rss_rules SET action = 'accept'", vec![]);
-        *fed.after.lock().unwrap() = wait;
-        let report = fed.poll().await;
-        assert_eq!(fed.asked(), 1);
-        let Some(wait) = wait else {
-            assert_eq!(report.errors.len(), 1, "{report:?}");
-            assert_eq!(fed.seen(), [RssSeenDecision::Error]);
-            continue;
-        };
-        assert_eq!((report.errors.len(), fed.seen()), (0, vec![]), "{report:?}");
-        pass(wait - 60).await;
-        fed.poll().await;
-        assert_eq!((fed.asked(), fed.seen()), (1, vec![]));
-        pass(60 + 1).await;
-        *fed.after.lock().unwrap() = None;
-        fed.poll().await;
-        assert_eq!(fed.asked(), 2);
-        assert_eq!(fed.seen(), [RssSeenDecision::Error]);
-    }
+async fn a_fetch_refused_as_too_much_counts() {
+    let fed = Fed::new().await;
+    *fed.answer.lock().unwrap() = (StatusCode::TOO_MANY_REQUESTS, b"");
+    let began = fed.service.now();
+    let report = fed.poll().await;
+    assert_eq!((fed.asked(), report.errors.len()), (1, 1), "{report:?}");
+    let failed = fed.snatch().unwrap();
+    assert_eq!((failed.state, failed.attempts), (SnatchState::Failed, 1));
+    assert!(failed.next_attempt_at.unwrap() >= began + FETCH_WAITS_SECS[0]);
 }
 
 // The count and the wait are the row's, so a restart changes neither; and a

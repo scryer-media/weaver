@@ -4,7 +4,6 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
-use crate::ingest::busy_host::{BusyHost, Host};
 use crate::torrents::identity::IDENTITY;
 
 async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
@@ -160,52 +159,6 @@ async fn a_private_destination_is_refused_before_connecting() {
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-}
-
-// A refusal says who asks to be left alone, and for how long: an hour when
-// it says only that too much was asked, and never longer than a day.
-#[tokio::test]
-async fn a_refusal_says_for_how_long_its_host_is_busy() {
-    for (status, after, secs) in [
-        (429, Some("120"), Some(120)),
-        (429, None, Some(3_600)),
-        (429, Some("not a time"), Some(3_600)),
-        (503, Some("9999999"), Some(86_400)),
-        (503, None, None),
-        (404, None, None),
-    ] {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/a.torrent", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            read_request(&mut stream).await;
-            let after = after.map_or(String::new(), |after| format!("Retry-After: {after}\r\n"));
-            let head = format!(
-                "HTTP/1.1 {status} No\r\n{after}Content-Length: 0\r\nConnection: close\r\n\r\n"
-            );
-            stream.write_all(head.as_bytes()).await.unwrap();
-        });
-        let error = fetch_torrent_url(
-            &crate::proxies::direct_runtime(),
-            TorrentScope::Default,
-            &reqwest::Url::parse(&url).unwrap(),
-            None,
-            IDENTITY,
-        )
-        .await
-        .unwrap_err();
-        server.await.unwrap();
-        let status = reqwest::StatusCode::from_u16(status).unwrap();
-        let refused = TorrentFetchError::Status {
-            status,
-            busy: secs.map(|secs| BusyHost {
-                host: Host::of(&reqwest::Url::parse(&url).unwrap()).unwrap(),
-                secs,
-            }),
-        };
-        assert_eq!(error, refused);
-        assert_eq!(error.to_string(), format!("HTTP {status}"));
-    }
 }
 
 #[tokio::test]

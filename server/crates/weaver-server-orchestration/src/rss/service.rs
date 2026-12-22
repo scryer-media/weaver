@@ -12,10 +12,8 @@ use tracing::warn;
 #[cfg(test)]
 use crate::RssRuleAction;
 use crate::SchedulerHandle;
-use crate::ingest::busy_host::BusyHost;
 use crate::ingest::{Kind, SubmissionOptions, classify, submit_nzb_bytes_with_options};
 use crate::jobs::class::{AddRefusal, ClassIntake, RefusalReason, Route, Submission};
-use crate::jobs::model::Protocol;
 use crate::jobs::{CallerScopedIdempotency, SubmissionOrigin};
 use crate::proxies::{Consumer, FetchOptions, read_body, routed_fetch};
 use crate::rss::matching::FetchFault;
@@ -83,8 +81,7 @@ pub(super) enum NotAdded {
     Waiting(String),
     // Its file did not come, and is to be asked for again.
     Unfetched(String),
-    // Its file is not to be asked for yet: it did not come before, or its
-    // host asked to be left alone for now.
+    // Its file did not come before, and is not to be asked for again yet.
     NotYet,
     Failed(String),
 }
@@ -254,21 +251,12 @@ impl RssService {
                         return Err(refusal.into());
                     }
                 }
-                let torrent = item.declared == Some(Protocol::Torrent);
-                let busy = |url: reqwest::Url| self.link_busy_for(&url).is_some();
-                if torrent && reqwest::Url::parse(&download_url).is_ok_and(busy) {
-                    return Err(NotAdded::NotYet);
-                }
                 let response = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err("scheduled RSS sync cancelled".to_string().into()),
                     result = self.send_rss_request(feed, &download_url, false) => result.map_err(|e| format!("failed to fetch item: {e}"))?,
                 };
                 if !response.status().is_success() {
-                    if let Some(busy) = BusyHost::of(&response, self.now()).filter(|_| torrent) {
-                        self.host_is_busy(busy);
-                        return Err(NotAdded::NotYet);
-                    }
                     return Err(format!("failed to fetch item: HTTP {}", response.status()).into());
                 }
                 let supplied_password_candidates =

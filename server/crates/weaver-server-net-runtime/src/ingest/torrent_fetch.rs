@@ -8,7 +8,6 @@
 
 use std::time::Duration;
 
-use super::busy_host::BusyHost;
 use crate::proxies::{
     BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, TorrentScope, read_bounded_body,
     routed_fetch,
@@ -30,11 +29,7 @@ pub enum TorrentFetchError {
     /// The request was not carried to an answer.
     Fetch(FetchFailure),
     /// The answer was no success.
-    Status {
-        status: reqwest::StatusCode,
-        /// Who gave it, when it asks to be left alone.
-        busy: Option<BusyHost>,
-    },
+    Status(reqwest::StatusCode),
     /// The body is larger than a .torrent may be.
     TooLarge(BodyError),
     /// The body broke off.
@@ -49,7 +44,7 @@ impl std::fmt::Display for TorrentFetchError {
             Self::RouteDown(failure) => write!(f, "route down: {}", failure.message()),
             Self::Scheme => f.write_str("URL must use http or https"),
             Self::Fetch(failure) => failure.fmt(f),
-            Self::Status { status, .. } => write!(f, "HTTP {status}"),
+            Self::Status(status) => write!(f, "HTTP {status}"),
             Self::TooLarge(error) | Self::Broken(error) => error.fmt(f),
             Self::Empty => f.write_str("empty response body"),
         }
@@ -64,11 +59,9 @@ impl TorrentFetchError {
         match self {
             Self::RouteDown(_) => true,
             Self::Fetch(failure) => failure.never_left(),
-            Self::Scheme
-            | Self::Status { .. }
-            | Self::TooLarge(_)
-            | Self::Broken(_)
-            | Self::Empty => false,
+            Self::Scheme | Self::Status(_) | Self::TooLarge(_) | Self::Broken(_) | Self::Empty => {
+                false
+            }
         }
     }
 }
@@ -112,10 +105,7 @@ pub async fn fetch_torrent_url(
     .await
     .map_err(TorrentFetchError::Fetch)?;
     if !response.status().is_success() {
-        return Err(TorrentFetchError::Status {
-            status: response.status(),
-            busy: BusyHost::of(&response, chrono::Utc::now().timestamp()),
-        });
+        return Err(TorrentFetchError::Status(response.status()));
     }
     let limit = weaver_torrent::MAX_TORRENT_FILE_BYTES as u64;
     let bytes = read_bounded_body(response, limit)

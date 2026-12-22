@@ -15,7 +15,6 @@ use tokio::time::Instant;
 
 use super::searching::{IndexerFault, rung};
 use super::service::{NotAdded, RssService};
-use crate::ingest::busy_host::BusyHost;
 use crate::ingest::{Kind, TorrentFetchError, classify};
 use crate::jobs::JobId;
 use crate::jobs::class::{
@@ -367,8 +366,8 @@ impl std::fmt::Display for FetchFault {
 /// What came of a link instead of its bytes.
 #[derive(Debug)]
 pub(super) enum BodyFailure {
-    /// Nothing was sent, or what was is to be sent again once the host it
-    /// went to may be asked: it counts as no request.
+    /// Nothing was sent, or the indexer asked to be left alone: it counts as
+    /// no request.
     Unsent(FetchFault),
     /// The request got no .torrent, and another may.
     Failed(FetchFault),
@@ -399,11 +398,9 @@ pub(super) enum Unmatched {
     TooLarge(BodyError),
     NoSizeAlike,
     AskedBefore,
-    /// Its last fetch failed, and the wait for the next is not over, or its
-    /// host asked to be left alone for now.
+    /// Its last fetch failed, and the wait for the next is not over.
     NotYet,
-    /// The fetch never left, or was put off by the host asked: it is made
-    /// again, and was not counted.
+    /// The fetch never left: it is made again, and was not counted.
     Unsent(FetchFault),
     /// The fetch failed, and is made again from this time on.
     Unfetched {
@@ -501,11 +498,7 @@ impl RssService {
                 return Err(no.into());
             }
         };
-        let busy = reqwest::Url::parse(&url).is_ok_and(|url| self.link_busy_for(&url).is_some());
-        match self
-            .ask(move |db| turn_of(db, key, size, now, busy))
-            .await?
-        {
+        match self.ask(move |db| turn_of(db, key, size, now)).await? {
             Turn::Fetch => {
                 // Cut short, the row stays as being fetched: the tracker may
                 // have served it.
@@ -564,9 +557,6 @@ impl RssService {
     async fn torrent_body(&self, feed: &RssFeedRow, url: &str) -> Result<Vec<u8>, BodyFailure> {
         let response = self.request_on_feed_route(feed, url, false).await?;
         if !response.status().is_success() {
-            if let Some(busy) = BusyHost::of(&response, self.now()) {
-                self.host_is_busy(busy);
-            }
             return Err(FetchFault::Status(response.status()).into());
         }
         read_bounded_body(response, MAX_TORRENT_FILE_BYTES as u64)
@@ -885,24 +875,15 @@ pub(super) enum Turn {
     NoSizeAlike,
 }
 
-// Nothing yet while its host is `busy`. Nothing is written of an item that is
-// not to be fetched now, but the first time that none here is of its size.
-fn turn_of(
-    db: &Database,
-    key: SnatchKey,
-    size: u64,
-    now: i64,
-    busy: bool,
-) -> Result<Turn, StateError> {
+// Nothing is written of an item that is not to be fetched now, but the first
+// time that none here is of its size.
+fn turn_of(db: &Database, key: SnatchKey, size: u64, now: i64) -> Result<Turn, StateError> {
     if let Some(turn) = db.snatch(key)?.and_then(|was| turn_of_seen(&was, now)) {
         return Ok(turn);
     }
     if !db.holds_torrent_of_about(size)? {
         db.skip_snatch(key, SnatchDecision::NoSizeAlike, now)?;
         return Ok(Turn::NoSizeAlike);
-    }
-    if busy {
-        return Ok(Turn::NotYet);
     }
     Ok(match db.begin_snatch(key, now)? {
         None => Turn::Fetch,
