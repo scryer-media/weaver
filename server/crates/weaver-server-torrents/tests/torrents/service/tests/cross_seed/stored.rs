@@ -248,7 +248,10 @@ async fn a_torrents_folder_goes_only_when_it_is_known_not_to_be_stored() {
     let mut settings = service.settings();
     settings.torrent.incomplete_dir = Some(rig.dir.path().join("incomplete"));
     service.set_settings(settings).await;
-    let magnet = format!("magnet:?xt=urn:btih:{}", "ab".repeat(20));
+    let magnet = format!(
+        "magnet:?xt=urn:btih:{}&tr=http://127.0.0.1:9/announce",
+        "ab".repeat(20)
+    );
     seams.insert_undone.store(true, Ordering::SeqCst);
     seams.insert_ack_lost.store(true, Ordering::SeqCst);
     let added = service.add(request(AddSource::Magnet(magnet))).await;
