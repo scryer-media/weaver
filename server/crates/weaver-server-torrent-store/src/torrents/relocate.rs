@@ -386,10 +386,10 @@ fn move_files_using(
             });
             break;
         }
-        // One that stays is copied as one on another device is, but into a
-        // file of its own: what is there loses its name to the copy, as it
-        // would to a rename, and is not written into, for it may be another
-        // name of the very file copied.
+        // One that stays is copied as one on another device is. What is
+        // there may be another name of the very file copied, and is the
+        // file then; anything else loses its name to the copy below, once
+        // that is whole.
         if stays && std::fs::symlink_metadata(target).is_ok() {
             match weaver_server_disk::runtime::fs::same_file(source, target) {
                 Ok(true) => {
@@ -401,10 +401,6 @@ fn move_files_using(
                     failed = Some(MoveError::at(target)(error));
                     break;
                 }
-            }
-            if let Err(error) = std::fs::remove_file(target) {
-                failed = Some(MoveError::at(target)(error));
-                break;
             }
         }
         let renaming = match stays {
@@ -1371,6 +1367,33 @@ mod tests {
         assert_eq!(read(elsewhere), b"else");
         for name in names {
             assert_eq!(read(from.join(name)), b"ours");
+        }
+    }
+
+    // The copy of a file that stays fails: what was at the destination is
+    // there as it was, whether the move replaces or not, and no copy is
+    // left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_of_a_shared_file_leaves_what_was_there() {
+        for existing in [Existing::Replace, Existing::Keep] {
+            let temp = tempfile::tempdir().unwrap();
+            let (from, to) = (temp.path().join("from"), temp.path().join("to"));
+            std::fs::create_dir_all(&from).unwrap();
+            std::fs::create_dir_all(&to).unwrap();
+            // Its place is taken by what the copy can never read as a file.
+            let source = from.join("a.bin");
+            let _bound = std::os::unix::net::UnixListener::bind(&source).unwrap();
+            std::fs::write(to.join("a.bin"), b"theirs").unwrap();
+            let moves = [(source.clone(), to.join("a.bin"))];
+            let shares = Shares {
+                copied: HashSet::from([source]),
+                ..Shares::default()
+            };
+            let moved = move_files(&JobMoves::of(1), &from, &moves, existing, &shares);
+            assert_eq!(moved.is_err(), existing == Existing::Replace);
+            assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"theirs");
+            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
         }
     }
 }
