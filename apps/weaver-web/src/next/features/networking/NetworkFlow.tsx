@@ -15,6 +15,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import {
   closedPath,
   isDown,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
   type DownTarget,
   type Egress,
@@ -305,9 +306,12 @@ const MAX_CELLS = 100;
 const ENDPOINT_HEIGHT = 106;
 const ENDPOINT_GAP = 20;
 // Only a server's card counts its connections. A feed's card is its name over
-// what it is; Default outbound's is its name alone.
+// what it is; Default outbound's and the cross-seed search's are their names,
+// which already say it.
 const FEED_HEIGHT = 56;
 const OUTBOUND_HEIGHT = 38;
+const nameOnly = (consumer: string) =>
+  consumer === OUTBOUND_CONSUMER || consumer === CROSS_SEED_SEARCH_CONSUMER;
 
 type EndpointCard = {
   cap: number;
@@ -334,12 +338,11 @@ function endpointCards(
     const cap = consumer.cap ?? own.reduce((sum, leg) => sum + leg.target, 0);
     const cells = Math.min(cap, MAX_CELLS);
     const rows = Math.max(1, Math.ceil(cells / CELLS_PER_ROW));
-    const height =
-      consumer.key === OUTBOUND_CONSUMER
-        ? OUTBOUND_HEIGHT
-        : consumer.key.startsWith("rss:")
-          ? FEED_HEIGHT
-          : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
+    const height = nameOnly(consumer.key)
+      ? OUTBOUND_HEIGHT
+      : consumer.key.startsWith("rss:")
+        ? FEED_HEIGHT
+        : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
     cards.set(consumer.key, {
       cap,
       cells,
@@ -3018,8 +3021,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                 188,
               );
               const rss = consumer.key.startsWith("rss:");
-              // Default outbound's name already says what it is.
-              const outbound = consumer.key === OUTBOUND_CONSUMER;
+              const outbound = nameOnly(consumer.key);
               // Only a server's card counts its connections.
               const server = !rss && !outbound;
               const x = endpoints.x + 14;

@@ -18,11 +18,12 @@ export const crossSeedMatchOptions = (t: Translate) =>
   CROSS_SEED_MATCHES.map((match) => ({ ...match, label: t(match.label) }));
 
 /** What asked for a cross-seed. */
-export type CrossSeedOrigin = "OPERATOR" | "FEED";
+export type CrossSeedOrigin = "OPERATOR" | "FEED" | "INDEXER";
 
 const ORIGIN_LABELS: Record<CrossSeedOrigin, string> = {
   OPERATOR: "next.backup.triggerManual",
   FEED: "next.rss.feed",
+  INDEXER: "next.crossSeed.indexer",
 };
 
 export const crossSeedOriginKey = (origin: CrossSeedOrigin): string =>
@@ -117,6 +118,96 @@ const STATE_LABELS: Record<SnatchState, string> = {
 
 export const snatchStateKey = (state: SnatchState): string =>
   STATE_LABELS[state];
+
+/** An indexer searched for cross-seeds. */
+export interface CrossSeedIndexer {
+  id: number;
+  name: string;
+  /** Without its API key, which is never read back. */
+  url: string;
+  hasApiKey: boolean;
+  enabled: boolean;
+  /** The Torznab categories searched; none is all of them. */
+  categories: number[];
+  snoozedUntil: string | null;
+  lastSweepAt: string | null;
+}
+
+export type CrossSeedIndexerStatus =
+  | "OK"
+  | "KEY_SEALED"
+  | "SNOOZED"
+  | "RATE_LIMITED"
+  | "NO_ROUTE"
+  | "ROUTES_CHANGING"
+  | "NAME_UNRESOLVED"
+  | "ADDRESS_REFUSED"
+  | "TLS_FAILED"
+  | "TIMED_OUT"
+  | "CONNECTION_FAILED"
+  | "BAD_URL"
+  | "UNAUTHORIZED"
+  | "HTTP_ERROR"
+  | "TOO_LARGE"
+  | "NOT_TORZNAB"
+  | "REFUSED"
+  | "NO_SEARCH";
+
+/** What an indexer answered when asked what it offers. */
+export interface CrossSeedIndexerTest {
+  status: CrossSeedIndexerStatus;
+  httpStatus: number | null;
+  snoozedUntil: string | null;
+}
+
+const INDEXER_STATUS_LABELS: Record<
+  Exclude<CrossSeedIndexerStatus, "HTTP_ERROR">,
+  string
+> = {
+  OK: "next.crossSeed.status.OK",
+  KEY_SEALED: "next.crossSeed.status.KEY_SEALED",
+  SNOOZED: "next.crossSeed.status.RATE_LIMITED",
+  RATE_LIMITED: "next.crossSeed.status.RATE_LIMITED",
+  NO_ROUTE: "next.crossSeed.reason.NO_NETWORK",
+  ROUTES_CHANGING: "next.crossSeed.status.ROUTES_CHANGING",
+  NAME_UNRESOLVED: "next.crossSeed.status.NAME_UNRESOLVED",
+  ADDRESS_REFUSED: "next.crossSeed.status.ADDRESS_REFUSED",
+  TLS_FAILED: "next.crossSeed.status.TLS_FAILED",
+  TIMED_OUT: "next.scriptRuns.status.timedOut",
+  CONNECTION_FAILED: "next.crossSeed.status.CONNECTION_FAILED",
+  BAD_URL: "next.crossSeed.status.BAD_URL",
+  UNAUTHORIZED: "next.crossSeed.status.UNAUTHORIZED",
+  TOO_LARGE: "next.crossSeed.status.TOO_LARGE",
+  NOT_TORZNAB: "next.crossSeed.status.NOT_TORZNAB",
+  REFUSED: "next.crossSeed.status.REFUSED",
+  NO_SEARCH: "next.crossSeed.status.NO_SEARCH",
+};
+
+/** What a test found, and until when the indexer asked to be left alone. */
+export function indexerTestText(
+  t: Translate,
+  formatTime: (at: string) => string,
+  said: CrossSeedIndexerTest,
+): string {
+  const status =
+    said.status === "HTTP_ERROR"
+      ? `HTTP ${said.httpStatus ?? ""}`.trim()
+      : t(INDEXER_STATUS_LABELS[said.status]);
+  return said.snoozedUntil === null
+    ? status
+    : `${status} · ${t("next.crossSeed.snoozedUntil", { time: formatTime(said.snoozedUntil) })}`;
+}
+
+/** The category numbers typed, or null when something typed is not one. */
+export function categoryNumbers(text: string): number[] | null {
+  const typed = text
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return typed.every((entry) => /^\d{1,9}$/.test(entry))
+    ? typed.map(Number)
+    : null;
+}
 
 /** An item a cross-seed was asked for, as the activity page lists it. */
 export interface CrossSeedSnatch {

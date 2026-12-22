@@ -15,6 +15,7 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID, type FlowDnsProfile } from "@/lib/dns";
 import {
   closedPath,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
   type ConsumerKind,
   type Egress,
@@ -96,11 +97,13 @@ export const canCheck = (leg: LegFlow, publicLookup: boolean) =>
 
 /**
  * Whether a consumer's legs hold connections open to download over, as a
- * server's do. A feed or Default outbound opens one only for a moment, so its
+ * server's do. A feed, a search or Default outbound opens one only for a moment, so its
  * legs show no count, speed or plan of connections.
  */
 export const sustained = (consumer: string) =>
-  consumer !== OUTBOUND_CONSUMER && !consumer.startsWith("rss:");
+  consumer !== OUTBOUND_CONSUMER &&
+  consumer !== CROSS_SEED_SEARCH_CONSUMER &&
+  !consumer.startsWith("rss:");
 
 /**
  * The legs in their routes' order, each route's legs together and in their own order, and the
@@ -221,7 +224,7 @@ export function hopState(
   return position < failingAt ? "UP" : "UNREACHED";
 }
 
-/** What a consumer carries: HTTP (Default outbound, the feeds), Usenet (the servers), Usenet posting (a server's posting) or torrents. */
+/** What a consumer carries: HTTP (Default outbound, the feeds, the search for cross-seeds), Usenet (the servers), Usenet posting (a server's posting) or torrents. */
 export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "TORRENT";
 
 export function consumerType(kind: ConsumerKind): ConsumerType {
@@ -232,6 +235,7 @@ export function consumerType(kind: ConsumerKind): ConsumerType {
       return "POSTING";
     case "RSS":
     case "OUTBOUND":
+    case "CROSS_SEED_SEARCH":
       return "HTTP";
     case "TORRENT_DEFAULT":
     case "TORRENT_CATEGORY":

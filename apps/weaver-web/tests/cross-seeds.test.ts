@@ -4,9 +4,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  categoryNumbers,
   crossSeedAddedText,
   crossSeedRefusalText,
   crossSeedStateKey,
+  indexerTestText,
   type CrossSeedRefusal,
 } from "../src/lib/cross-seeds.ts";
 import { formatSize } from "../src/next/data/format.ts";
@@ -102,4 +104,29 @@ test("a listed cross-seed's state is named as the queue names it", () => {
   assert.equal(crossSeedStateKey("SEEDING"), "status.seeding");
   assert.equal(crossSeedStateKey("STOPPED"), "next.quota.stopped");
   assert.equal(crossSeedStateKey("FILES_MISSING"), "next.torrent.filesMissing");
+});
+
+test("a test of an indexer reads as what it found and until when it is left alone", () => {
+  const said = { httpStatus: null, snoozedUntil: null };
+  const at = (time: string) => `<${time}>`;
+  assert.equal(indexerTestText(t, at, { ...said, status: "OK" }), "Answers");
+  assert.equal(
+    indexerTestText(t, at, { ...said, status: "HTTP_ERROR", httpStatus: 502 }),
+    "HTTP 502",
+  );
+  assert.equal(
+    indexerTestText(t, at, {
+      ...said,
+      status: "RATE_LIMITED",
+      snoozedUntil: "9",
+    }),
+    "Too many requests · Paused until <9>",
+  );
+});
+
+test("the categories typed are numbers, or nothing is sent", () => {
+  assert.deepEqual(categoryNumbers(""), []);
+  assert.deepEqual(categoryNumbers(" 2000, 5030,"), [2000, 5030]);
+  assert.equal(categoryNumbers("2000, tv"), null);
+  assert.equal(categoryNumbers("-1"), null);
 });

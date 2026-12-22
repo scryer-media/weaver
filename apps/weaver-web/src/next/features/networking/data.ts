@@ -15,7 +15,8 @@ import {
   allocation,
   closedPath,
   directLeg,
-  isTorrentConsumer,
+  isTorrentOnlyConsumer,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
   TORRENT_DEFAULT_CONSUMER,
   type ConsumerKind,
@@ -119,13 +120,15 @@ export const defaultRoute = (): NetworkRoute => ({
 export const consumerName = (t: Translate, key: string, name: string) =>
   key === OUTBOUND_CONSUMER
     ? t("next.networking.defaultOutbound")
-    : key === TORRENT_DEFAULT_CONSUMER
-      ? t("next.networking.defaultTorrent")
-      : key.startsWith(TORRENT_CATEGORY_PREFIX)
-        ? t("next.networking.torrentCategory", { name })
-        : key.startsWith(TORRENT_TRACKER_PREFIX)
-          ? t("next.networking.torrentTracker", { name })
-          : name;
+    : key === CROSS_SEED_SEARCH_CONSUMER
+      ? t("next.crossSeed.route")
+      : key === TORRENT_DEFAULT_CONSUMER
+        ? t("next.networking.defaultTorrent")
+        : key.startsWith(TORRENT_CATEGORY_PREFIX)
+          ? t("next.networking.torrentCategory", { name })
+          : key.startsWith(TORRENT_TRACKER_PREFIX)
+            ? t("next.networking.torrentTracker", { name })
+            : name;
 
 /**
  * Everything that owns a route. The flow names them once the daemon has
@@ -322,7 +325,8 @@ export function useNetworkingWorkspace(page: string) {
     subscription.data?.networkFlow ?? initial.data?.networkFlow ?? EMPTY_FLOW;
   // Every sample carries the consumers, egresses and proxies afresh, and they
   // seldom change; what draws them is drawn again only when one of them has.
-  // The torrent routes (default, per category, per tracker rule) are listed,
+  // The torrent routes (default, per category, per tracker rule) and the one
+  // cross-seeds are searched for on are listed,
   // drawn and offered to the speed test only while torrents are on.
   const torrentsOn = useTorrentsShown();
   // A server's posting route is drawn and listed only while posting things
@@ -339,7 +343,7 @@ export function useNetworkingWorkspace(page: string) {
     withoutTorrentOnly(
       flowConsumers(measured, data, t),
       torrentsOn,
-      (consumer) => isTorrentConsumer(consumer.kind),
+      (consumer) => isTorrentOnlyConsumer(consumer.kind),
     ),
     postingOn ? (postingServers.data?.servers ?? null) : null,
     t,

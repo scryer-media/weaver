@@ -1877,6 +1877,7 @@ const TORRENT_SETTINGS_FIELDS = `
       slowDownloadRateKib
       slowInactiveSecs
       crossSeedMatch
+      crossSeedSearch
     }
   }
   ${SEEDING_POLICY_FIELDS}
@@ -2254,6 +2255,62 @@ export const CROSS_SEED_SNATCHES_QUERY = gql`
         attempts
       }
       nextCursor
+    }
+  }
+`;
+
+const CROSS_SEED_INDEXER_FIELDS = gql`
+  fragment CrossSeedIndexerFields on CrossSeedIndexer {
+    id
+    name
+    url
+    hasApiKey
+    enabled
+    categories
+    snoozedUntil
+    lastSweepAt
+  }
+`;
+
+/** The indexers searched for cross-seeds. */
+export const CROSS_SEED_INDEXERS_QUERY = gql`
+  query CrossSeedIndexers {
+    crossSeedIndexers {
+      ...CrossSeedIndexerFields
+    }
+  }
+  ${CROSS_SEED_INDEXER_FIELDS}
+`;
+
+export const ADD_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation AddCrossSeedIndexer($input: CrossSeedIndexerInput!) {
+    addCrossSeedIndexer(input: $input) {
+      id
+    }
+  }
+`;
+
+export const UPDATE_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation UpdateCrossSeedIndexer($id: Int!, $input: CrossSeedIndexerInput!) {
+    updateCrossSeedIndexer(id: $id, input: $input) {
+      id
+    }
+  }
+`;
+
+export const DELETE_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation DeleteCrossSeedIndexer($id: Int!) {
+    deleteCrossSeedIndexer(id: $id)
+  }
+`;
+
+/** Asks an indexer what it offers, on the route its searches take. */
+export const TEST_CROSS_SEED_INDEXER_MUTATION = gql`
+  mutation TestCrossSeedIndexer($id: Int!) {
+    testCrossSeedIndexer(id: $id) {
+      status
+      httpStatus
+      snoozedUntil
     }
   }
 `;
