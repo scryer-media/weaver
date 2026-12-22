@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bytes::Bytes;
 use weaver_server_base::jobs::ids::JobId;
@@ -10,16 +11,17 @@ use weaver_server_torrent_store::torrents::cross_place::Owners;
 use super::TorrentInsert;
 use super::cross_seed::StoredTorrents;
 use super::file_index_tests::{execute, on_each_engine, v1};
-use super::file_paths::{PathsWritten, TorrentFilePathsQueries, path_hash};
+use super::file_paths::{PathsWritten, TorrentFilePathsQueries, hold_paths_tx, path_hash};
 use super::model::Adopted;
 use super::persistence::{
     TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
     TorrentsPersistenceMarkTorrentRetiringInternalQueries,
 };
+use super::queries::TorrentsInternalQueries;
 use super::shared::{Doubt, shared_paths};
 use super::test_fixture::torrent;
 use crate::persistence::Database;
-use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use crate::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRuntime};
 
 // Every row, in key order.
 fn rows(db: &Database) -> Vec<(i64, i64, Vec<u8>)> {
@@ -386,4 +388,81 @@ async fn a_folder_left_behind_is_asked_after_by_its_files() {
         assert!(!listed(&["/data/set/b.bin"]).unwrap());
     })
     .await;
+}
+
+// An add whose write was never answered may be under way in the database
+// still. Whether it is there is told once it has ended, to an add and to a
+// placement alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_is_not_there_only_once_its_add_has_ended() {
+    on_each_engine("adds_settled", |db| {
+        let (first, dir) = (JobId(1), Path::new("/nowhere/one"));
+        let settled = || db.torrent_job_ids_settled(&[first]).unwrap();
+        let known = || StoredTorrents(db).known(Some(first), dir).unwrap();
+        assert!(settled().is_empty());
+        assert!(!known());
+        // SQLite answers one write before the next begins.
+        if db.datastore().engine() == SqlEngine::Sqlite {
+            magnet(db, 1);
+            assert_eq!(settled().into_iter().collect::<Vec<_>>(), [first]);
+            assert!(known());
+            return;
+        }
+        let (written, is_written) = std::sync::mpsc::channel();
+        let commit = Arc::new(tokio::sync::Notify::new());
+        let datastore = db.datastore();
+        let commits = Arc::clone(&commit);
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                db.run_sql_blocking(async move {
+                    SqlRuntime::run_in_transaction(&datastore, "test_open_add", |tx| {
+                        let (written, commits) = (written.clone(), Arc::clone(&commits));
+                        Box::pin(async move {
+                            hold_paths_tx(tx).await?;
+                            let sql = "INSERT INTO torrents \
+                                    (job_id, infohash_v1, name, source, added_at_ms, state) \
+                                 VALUES (1, {}, 'one', 'magnet', 1, 'queued')";
+                            tx.execute(sql, &[SqlArg::Bytes(vec![1; 20])]).await?;
+                            let _ = written.send(());
+                            commits.notified().await;
+                            Ok(())
+                        })
+                    })
+                    .await
+                })
+                .unwrap();
+            });
+            is_written.recv().unwrap();
+            assert!(db.torrent_job_ids_among(&[first]).unwrap().is_empty());
+            let asked = [
+                threads.spawn(move || !settled().is_empty()),
+                threads.spawn(known),
+            ];
+            while waiting(db) < asked.len() as i64 {
+                std::thread::yield_now();
+            }
+            commit.notify_one();
+            for asked in asked {
+                assert!(asked.join().unwrap());
+            }
+        });
+    })
+    .await;
+}
+
+// How many in this Postgres schema's database wait for a hold like
+// `hold_paths_tx`.
+fn waiting(db: &Database) -> i64 {
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            "SELECT CAST(COUNT(*) AS BIGINT) AS waiting FROM pg_locks \
+              WHERE locktype = 'advisory' AND NOT granted",
+            &[],
+        )
+        .await?[0]
+            .i64("waiting")
+    })
+    .unwrap()
 }

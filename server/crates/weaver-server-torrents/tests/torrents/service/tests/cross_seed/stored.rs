@@ -131,21 +131,23 @@ async fn a_cross_seed_decides_its_item_as_it_is_stored() {
     service.stop().await;
 }
 
-// Not there though its commit was never answered, it may be yet: nothing of
-// it is taken away, and the next that is asked for takes its folder.
+// Not there though its commit was never answered, it never will be: it is
+// undone, and is added when it is asked for again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_cross_seed_whose_commit_may_still_land_keeps_its_files() {
+async fn a_cross_seed_whose_commit_was_lost_is_undone() {
     let held = Held::new().await;
     let service = &held.rig.service;
     let seams = &service.inner.holds.seams;
     seams.insert_undone.store(true, Ordering::SeqCst);
     seams.insert_ack_lost.store(true, Ordering::SeqCst);
     let refused = held.refused(candidate(), HARD_LINKS).await;
-    assert_eq!(refused, CrossSeedRefusal::Failed(CrossSeedFailure::Unsure));
-    let dir = held.place().join("no-tracker").join("Other");
-    assert_placed(&dir);
-    assert!(is_unfinished_output_dir(&dir).unwrap());
+    assert!(
+        matches!(refused, CrossSeedRefusal::Add(AddError::State(_))),
+        "{refused:?}"
+    );
+    held.assert_nothing_added().await;
 
+    let dir = held.place().join("no-tracker").join("Other");
     let added = service.cross_seed(candidate(), Mode::default());
     let added = added.await.unwrap();
     let view = service.torrent(added.job_id).await.unwrap();
@@ -228,11 +230,11 @@ async fn a_torrents_folder_goes_only_when_it_is_known_not_to_be_stored() {
     let last = rig.db.reserve_next_job_id().unwrap().0;
     assert_eq!(folder(JobId(last - 1)), None);
 
-    // It may land yet.
+    // Its commit was never answered, and it is not there.
     seams.insert_undone.store(true, Ordering::SeqCst);
     seams.insert_ack_lost.store(true, Ordering::SeqCst);
     assert!(matches!(add().await, Err(AddError::State(_))));
-    assert!(folder(JobId(last + 1)).is_some());
+    assert_eq!(folder(JobId(last + 1)), None);
 
     // It is there, and could not be read.
     seams.insert_ack_lost.store(true, Ordering::SeqCst);
@@ -244,7 +246,7 @@ async fn a_torrents_folder_goes_only_when_it_is_known_not_to_be_stored() {
     assert!(matches!(add().await, Err(AddError::Duplicate(found)) if found == stored));
     assert!(service.torrent(stored).await.is_some());
 
-    // Nor is what was made for a magnet known to be nobody's.
+    // What was made for a magnet goes by the same rule.
     let mut settings = service.settings();
     settings.torrent.incomplete_dir = Some(rig.dir.path().join("incomplete"));
     service.set_settings(settings).await;
@@ -252,12 +254,15 @@ async fn a_torrents_folder_goes_only_when_it_is_known_not_to_be_stored() {
         "magnet:?xt=urn:btih:{}&tr=http://127.0.0.1:9/announce",
         "ab".repeat(20)
     );
-    seams.insert_undone.store(true, Ordering::SeqCst);
-    seams.insert_ack_lost.store(true, Ordering::SeqCst);
-    let added = service.add(request(AddSource::Magnet(magnet))).await;
-    assert!(matches!(added, Err(AddError::State(_))));
-    let next = rig.db.reserve_next_job_id().unwrap().0;
-    assert!(folder(JobId(next - 1)).is_some());
+    for (lands, stays) in [(false, false), (true, true)] {
+        seams.insert_undone.store(!lands, Ordering::SeqCst);
+        seams.insert_unread.store(lands, Ordering::SeqCst);
+        seams.insert_ack_lost.store(true, Ordering::SeqCst);
+        let added = service.add(request(AddSource::Magnet(magnet.clone())));
+        assert!(matches!(added.await, Err(AddError::State(_))));
+        let next = rig.db.reserve_next_job_id().unwrap().0;
+        assert_eq!(folder(JobId(next - 1)).is_some(), stays);
+    }
     service.stop().await;
 }
 

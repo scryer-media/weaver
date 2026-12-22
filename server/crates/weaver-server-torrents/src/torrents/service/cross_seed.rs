@@ -1006,8 +1006,7 @@ impl TorrentService {
                 undo(placement).await;
                 return Err(self.already(existing).await.into());
             }
-            // Its row may be there, or come to be, and then its files are
-            // its own. Its folder keeps the mark by which the next placement
+            // Its row may be there, and then its files are its own. Its folder keeps the mark by which the next placement
             // takes it when no row is.
             Err(NotInserted::Unsure(error)) => {
                 tracing::warn!(job_id = job_id.0, dir = %placement.dir.display(), %error, "whether a cross-seed was added is not known, so its files stay");

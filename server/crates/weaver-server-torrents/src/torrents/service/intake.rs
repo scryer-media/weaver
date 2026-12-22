@@ -309,8 +309,7 @@ pub(super) enum NotInserted {
     // caller holds none.
     Duplicate(JobId),
     // Its write was answered with this error, and whether it is there could
-    // not be read either, or it is not and its commit may still land. What
-    // was made for it stays.
+    // not be read either. What was made for it stays.
     Unsure(crate::StateError),
 }
 
@@ -1519,21 +1518,17 @@ impl TorrentService {
                 let committed = || {
                     #[cfg(any(test, feature = "test-support"))]
                     seams.insert_read()?;
-                    db.torrent_job_ids_among(&[record.job_id])
+                    db.torrent_job_ids_settled(&[record.job_id])
                 };
                 // An error may be of the answer alone: whether its row is
-                // there says what became of the add, but for a commit that
-                // may land after that was read.
-                let read = |error: crate::StateError, may_land: bool| match committed() {
+                // there, once its write has ended, says what became of the
+                // add.
+                let read = |error: crate::StateError| match committed() {
                     Ok(stored) if stored.contains(&job_id) => {
                         tracing::warn!(job_id = job_id.0, %error, "a torrent was stored though its write was answered with an error");
                         Ok(TorrentInsert::Inserted)
                     }
-                    Ok(_) if !may_land => Err(AddError::State(state_error(error)).into()),
-                    Ok(_) => {
-                        tracing::warn!(job_id = job_id.0, %error, "a torrent is not stored, and may be yet");
-                        Err(NotInserted::Unsure(error))
-                    }
+                    Ok(_) => Err(AddError::State(state_error(error)).into()),
                     Err(unread) => {
                         tracing::warn!(job_id = job_id.0, %error, %unread, "whether a torrent was stored could not be read");
                         Err(NotInserted::Unsure(error))
@@ -1541,13 +1536,13 @@ impl TorrentService {
                 };
                 let inserted = match insert() {
                     Ok(Commit::Confirmed(inserted)) => Ok(inserted),
-                    Ok(Commit::Unknown(TorrentInsert::Inserted, error)) => read(error, true),
+                    Ok(Commit::Unknown(TorrentInsert::Inserted, error)) => read(error),
                     // Told before the commit, which had nothing to write.
                     Ok(Commit::Unknown(
                         refused @ (TorrentInsert::Duplicate(_) | TorrentInsert::FilesLeaving(_)),
                         _,
                     )) => Ok(refused),
-                    Err(error) => read(error, false),
+                    Err(error) => read(error),
                 };
                 Ok((inserted, record, trackers, pending))
             })

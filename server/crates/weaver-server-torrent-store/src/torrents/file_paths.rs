@@ -29,7 +29,8 @@ use std::sync::Arc;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
-    SqlArg, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine, max_rows_for_tx,
+    SqlArg, SqlEngine, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine,
+    max_rows_for_tx,
 };
 
 use super::file_index::{
@@ -243,6 +244,31 @@ pub async fn hold_paths_tx(tx: &mut SqlTx<'_>) -> Result<(), StateError> {
             )
             .await
             .map(drop),
+    }
+}
+
+// What `sql` reads of the torrents stored, once every write that began to put
+// one there before this has ended: one whose commit was never answered holds
+// `hold_paths_tx` until the database is done with it. A torrent of such a
+// write that is not there then never will be. SQLite answers each write.
+pub(super) async fn read_settled(
+    datastore: &StoreDatastore,
+    sql: &str,
+    args: &[SqlArg],
+) -> Result<Vec<SqlRow>, StateError> {
+    match datastore.engine() {
+        SqlEngine::Sqlite => SqlRuntime::fetch_all(datastore.read_exec(), sql, args).await,
+        SqlEngine::Postgres => {
+            let (sql, args): (Arc<str>, Arc<[SqlArg]>) = (sql.into(), args.into());
+            SqlRuntime::run_in_transaction(datastore, "read_settled_torrents", move |tx| {
+                let (sql, args) = (Arc::clone(&sql), Arc::clone(&args));
+                Box::pin(async move {
+                    hold_paths_tx(tx).await?;
+                    tx.fetch_all(&sql, &args).await
+                })
+            })
+            .await
+        }
     }
 }
 
