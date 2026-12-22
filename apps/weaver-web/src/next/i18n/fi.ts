@@ -3072,6 +3072,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.matchMode": "Cross-seedin vastaavuus",
   "next.crossSeed.match.STRICT": "Tiukka",
   "next.crossSeed.match.FLEXIBLE": "Joustava",
+  "next.crossSeed.match.PARTIAL": "Osittainen",
   "next.crossSeed.addAs": "Lisää cross-seedinä",
   "next.crossSeed.source": "Cross-seedin lähde",
   "next.crossSeed.origin": "Alkuperä",
@@ -3086,13 +3087,18 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.attempts": "Yritykset",
   "next.crossSeed.empty": "Ei cross-seed-toimintaa.",
   "next.crossSeed.decision.ADDED": "Lisätty",
+  "next.crossSeed.decision.ADDED_PARTLY": "Lisätty, lataa loput",
+  "next.crossSeed.decision.ADDED_WAITING": "Lisätty, odottaa jatkamista",
   "next.crossSeed.decision.ALREADY_HELD": "On jo täällä",
   "next.crossSeed.decision.NO_SIZE_ALIKE": "Ei samankokoista torrentia",
   "next.crossSeed.decision.NOTHING_ALIKE":
     "Ei torrentia, jossa on tällainen tiedosto",
   "next.crossSeed.decision.NO_MATCH": "Tiedostot eivät täsmää",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Liian paljon puuttuu",
   "next.crossSeed.decision.NOT_PROVEN": "Tiedostoja ei todistettu samoiksi",
   "next.crossSeed.decision.NOT_PLACED": "Tiedostoja ei voitu linkittää",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Puuttuva tiedosto jakaa osan linkitetyn kanssa",
   "next.crossSeed.decision.NOT_ADMITTED": "Ei sallittu",
   "next.crossSeed.decision.FETCH_FAILED": "Ei voitu hakea",
   "next.crossSeed.decision.NOT_A_TORRENT": "Ei torrent-tiedosto",
@@ -3100,6 +3106,9 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.decision.NO_SIZE": "Kokoa ei ilmoitettu",
   "next.crossSeed.torrentsOff": "Torrentit ovat pois päältä",
   "next.crossSeed.added": "Lisätty torrentin #{{id}} cross-seediksi",
+  "next.crossSeed.downloads":
+    "{{size}} jäljellä, ladataan tarkistuksen jälkeen",
+  "next.crossSeed.waits": "{{size}} jäljellä, lataa jatkamalla",
   "next.crossSeed.trackersAdded.one":
     "{{count}} seurantapalvelin lisätty torrentiin #{{id}}",
   "next.crossSeed.trackersAdded.other":
@@ -3114,6 +3123,8 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.reason.FILE_UNMATCHED": "Tiedostolla ei ole vastinetta",
   "next.crossSeed.reason.SAME_TORRENT": "Sama torrent",
   "next.crossSeed.reason.NO_FILES": "Ei yhdistettäviä tiedostoja",
+  "next.crossSeed.reason.NOTHING_PAIRED":
+    "Millään tiedostolla ei ole vastinetta",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Lähde on tarkistettava uudelleen",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Lähde ei ole valmis",
   "next.crossSeed.reason.PIECE_MISMATCH": "Osa ei täsmää",

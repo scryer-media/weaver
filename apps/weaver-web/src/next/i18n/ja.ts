@@ -3047,6 +3047,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.matchMode": "クロスシードの照合",
   "next.crossSeed.match.STRICT": "厳密",
   "next.crossSeed.match.FLEXIBLE": "柔軟",
+  "next.crossSeed.match.PARTIAL": "部分一致",
   "next.crossSeed.addAs": "クロスシードとして追加",
   "next.crossSeed.source": "クロスシード元",
   "next.crossSeed.origin": "要求元",
@@ -3061,12 +3062,17 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.attempts": "試行回数",
   "next.crossSeed.empty": "クロスシードの記録はありません。",
   "next.crossSeed.decision.ADDED": "追加済み",
+  "next.crossSeed.decision.ADDED_PARTLY": "追加済み、残りをダウンロード",
+  "next.crossSeed.decision.ADDED_WAITING": "追加済み、再開待ち",
   "next.crossSeed.decision.ALREADY_HELD": "すでにあります",
   "next.crossSeed.decision.NO_SIZE_ALIKE": "同じサイズのトレントなし",
   "next.crossSeed.decision.NOTHING_ALIKE": "該当ファイルを持つトレントなし",
   "next.crossSeed.decision.NO_MATCH": "ファイルが一致しません",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "不足が多すぎます",
   "next.crossSeed.decision.NOT_PROVEN": "ファイルの一致を証明できません",
   "next.crossSeed.decision.NOT_PLACED": "ファイルをリンクできません",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "不足ファイルがリンク済みファイルとピースを共有しています",
   "next.crossSeed.decision.NOT_ADMITTED": "許可されていません",
   "next.crossSeed.decision.FETCH_FAILED": "取得できません",
   "next.crossSeed.decision.NOT_A_TORRENT": "トレントファイルではありません",
@@ -3074,6 +3080,8 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.decision.NO_SIZE": "サイズの記載なし",
   "next.crossSeed.torrentsOff": "トレントは無効です",
   "next.crossSeed.added": "#{{id}} のクロスシードとして追加しました",
+  "next.crossSeed.downloads": "残り {{size}}、チェック後にダウンロード",
+  "next.crossSeed.waits": "残り {{size}}、再開するとダウンロード",
   "next.crossSeed.trackersAdded.one":
     "#{{id}} に {{count}} 件のトラッカーを追加しました",
   "next.crossSeed.trackersAdded.other":
@@ -3087,6 +3095,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.reason.FILE_UNMATCHED": "対応するファイルがありません",
   "next.crossSeed.reason.SAME_TORRENT": "同じトレントです",
   "next.crossSeed.reason.NO_FILES": "照合するファイルなし",
+  "next.crossSeed.reason.NOTHING_PAIRED": "対応するファイルが一つもありません",
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "元のトレントの再チェックが必要です",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "元のトレントが未完了です",

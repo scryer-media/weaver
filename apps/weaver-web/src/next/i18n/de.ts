@@ -3112,6 +3112,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.matchMode": "Cross-Seed-Abgleich",
   "next.crossSeed.match.STRICT": "Streng",
   "next.crossSeed.match.FLEXIBLE": "Flexibel",
+  "next.crossSeed.match.PARTIAL": "Teilweise",
   "next.crossSeed.addAs": "Als Cross-Seed hinzufügen",
   "next.crossSeed.source": "Cross-Seed von",
   "next.crossSeed.origin": "Herkunft",
@@ -3126,13 +3127,18 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.attempts": "Versuche",
   "next.crossSeed.empty": "Keine Cross-Seed-Aktivität.",
   "next.crossSeed.decision.ADDED": "Hinzugefügt",
+  "next.crossSeed.decision.ADDED_PARTLY": "Hinzugefügt, lädt den Rest",
+  "next.crossSeed.decision.ADDED_WAITING": "Hinzugefügt, wartet auf Fortsetzen",
   "next.crossSeed.decision.ALREADY_HELD": "Bereits vorhanden",
   "next.crossSeed.decision.NO_SIZE_ALIKE": "Kein Torrent dieser Größe",
   "next.crossSeed.decision.NOTHING_ALIKE":
     "Kein Torrent mit einer solchen Datei",
   "next.crossSeed.decision.NO_MATCH": "Dateien passen nicht",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Es fehlt zu viel",
   "next.crossSeed.decision.NOT_PROVEN": "Dateien nicht als gleich belegt",
   "next.crossSeed.decision.NOT_PLACED": "Dateien konnten nicht verlinkt werden",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Eine fehlende Datei teilt ein Teil mit einer verlinkten",
   "next.crossSeed.decision.NOT_ADMITTED": "Nicht erlaubt",
   "next.crossSeed.decision.FETCH_FAILED": "Konnte nicht abgerufen werden",
   "next.crossSeed.decision.NOT_A_TORRENT": "Keine Torrent-Datei",
@@ -3140,6 +3146,8 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.decision.NO_SIZE": "Keine Größe angegeben",
   "next.crossSeed.torrentsOff": "Torrents sind aus",
   "next.crossSeed.added": "Als Cross-Seed von #{{id}} hinzugefügt",
+  "next.crossSeed.downloads": "{{size}} fehlen, Download nach der Prüfung",
+  "next.crossSeed.waits": "{{size}} fehlen, zum Laden fortsetzen",
   "next.crossSeed.trackersAdded.one":
     "{{count}} Tracker zu #{{id}} hinzugefügt",
   "next.crossSeed.trackersAdded.other":
@@ -3154,6 +3162,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.reason.FILE_UNMATCHED": "Eine Datei hat keine Entsprechung",
   "next.crossSeed.reason.SAME_TORRENT": "Derselbe Torrent",
   "next.crossSeed.reason.NO_FILES": "Keine Dateien zum Abgleichen",
+  "next.crossSeed.reason.NOTHING_PAIRED": "Keine Datei hat eine Entsprechung",
   "next.crossSeed.reason.SOURCE_UNCHECKED": "Quelle muss neu geprüft werden",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Quelle ist nicht vollständig",
   "next.crossSeed.reason.PIECE_MISMATCH": "Ein Teil stimmt nicht überein",

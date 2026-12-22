@@ -3076,6 +3076,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.matchMode": "Cross-seed-overeenkomst",
   "next.crossSeed.match.STRICT": "Strikt",
   "next.crossSeed.match.FLEXIBLE": "Flexibel",
+  "next.crossSeed.match.PARTIAL": "Gedeeltelijk",
   "next.crossSeed.addAs": "Toevoegen als cross-seed",
   "next.crossSeed.source": "Cross-seed van",
   "next.crossSeed.origin": "Herkomst",
@@ -3090,13 +3091,18 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.attempts": "Pogingen",
   "next.crossSeed.empty": "Geen cross-seed-activiteit.",
   "next.crossSeed.decision.ADDED": "Toegevoegd",
+  "next.crossSeed.decision.ADDED_PARTLY": "Toegevoegd, downloadt de rest",
+  "next.crossSeed.decision.ADDED_WAITING": "Toegevoegd, wacht op hervatten",
   "next.crossSeed.decision.ALREADY_HELD": "Al aanwezig",
   "next.crossSeed.decision.NO_SIZE_ALIKE": "Geen torrent van die grootte",
   "next.crossSeed.decision.NOTHING_ALIKE": "Geen torrent met zo’n bestand",
   "next.crossSeed.decision.NO_MATCH": "Bestanden komen niet overeen",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Er ontbreekt te veel",
   "next.crossSeed.decision.NOT_PROVEN": "Bestanden niet bewezen gelijk",
   "next.crossSeed.decision.NOT_PLACED":
     "Bestanden konden niet worden gekoppeld",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Een ontbrekend bestand deelt een deel met een gelinkt bestand",
   "next.crossSeed.decision.NOT_ADMITTED": "Niet toegestaan",
   "next.crossSeed.decision.FETCH_FAILED": "Kon niet worden opgehaald",
   "next.crossSeed.decision.NOT_A_TORRENT": "Geen torrentbestand",
@@ -3104,6 +3110,8 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.decision.NO_SIZE": "Geen grootte opgegeven",
   "next.crossSeed.torrentsOff": "Torrents staan uit",
   "next.crossSeed.added": "Toegevoegd als cross-seed van #{{id}}",
+  "next.crossSeed.downloads": "{{size}} over, downloadt na controle",
+  "next.crossSeed.waits": "{{size}} over, hervat om te downloaden",
   "next.crossSeed.trackersAdded.one":
     "{{count}} tracker toegevoegd aan #{{id}}",
   "next.crossSeed.trackersAdded.other":
@@ -3117,6 +3125,8 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.reason.FILE_UNMATCHED": "Een bestand heeft geen overeenkomst",
   "next.crossSeed.reason.SAME_TORRENT": "Dezelfde torrent",
   "next.crossSeed.reason.NO_FILES": "Geen bestanden om te matchen",
+  "next.crossSeed.reason.NOTHING_PAIRED":
+    "Geen enkel bestand heeft een overeenkomst",
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "Bron moet opnieuw worden gecontroleerd",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "Bron is niet compleet",

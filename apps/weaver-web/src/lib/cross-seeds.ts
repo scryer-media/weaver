@@ -6,11 +6,12 @@ import { statusI18nKey } from "./status-tokens.ts";
 import { torrentStateLabelKey, type TorrentState } from "./torrents.ts";
 
 /** How closely a torrent's files must be named as those it is cross-seeded from. */
-export type CrossSeedMatch = "STRICT" | "FLEXIBLE";
+export type CrossSeedMatch = "STRICT" | "FLEXIBLE" | "PARTIAL";
 
 const CROSS_SEED_MATCHES: { value: CrossSeedMatch; label: string }[] = [
   { value: "STRICT", label: "next.crossSeed.match.STRICT" },
   { value: "FLEXIBLE", label: "next.crossSeed.match.FLEXIBLE" },
+  { value: "PARTIAL", label: "next.crossSeed.match.PARTIAL" },
 ];
 
 export const crossSeedMatchOptions = (t: Translate) =>
@@ -61,12 +62,16 @@ export interface CrossSeedPage {
 /** What came of an item a cross-seed was asked for. */
 export type SnatchDecision =
   | "ADDED"
+  | "ADDED_PARTLY"
+  | "ADDED_WAITING"
   | "ALREADY_HELD"
   | "NO_SIZE_ALIKE"
   | "NOTHING_ALIKE"
   | "NO_MATCH"
+  | "TOO_MUCH_MISSING"
   | "NOT_PROVEN"
   | "NOT_PLACED"
+  | "SHARED_PIECE"
   | "NOT_ADMITTED"
   | "FETCH_FAILED"
   | "NOT_A_TORRENT"
@@ -76,12 +81,16 @@ export type SnatchDecision =
 
 const DECISION_LABELS: Record<SnatchDecision, string> = {
   ADDED: "next.crossSeed.decision.ADDED",
+  ADDED_PARTLY: "next.crossSeed.decision.ADDED_PARTLY",
+  ADDED_WAITING: "next.crossSeed.decision.ADDED_WAITING",
   ALREADY_HELD: "next.crossSeed.decision.ALREADY_HELD",
   NO_SIZE_ALIKE: "next.crossSeed.decision.NO_SIZE_ALIKE",
   NOTHING_ALIKE: "next.crossSeed.decision.NOTHING_ALIKE",
   NO_MATCH: "next.crossSeed.decision.NO_MATCH",
+  TOO_MUCH_MISSING: "next.crossSeed.decision.TOO_MUCH_MISSING",
   NOT_PROVEN: "next.crossSeed.decision.NOT_PROVEN",
   NOT_PLACED: "next.crossSeed.decision.NOT_PLACED",
+  SHARED_PIECE: "next.crossSeed.decision.SHARED_PIECE",
   NOT_ADMITTED: "next.crossSeed.decision.NOT_ADMITTED",
   FETCH_FAILED: "next.crossSeed.decision.FETCH_FAILED",
   NOT_A_TORRENT: "next.crossSeed.decision.NOT_A_TORRENT",
@@ -160,6 +169,8 @@ const REASON_LABELS = {
   FILE_UNMATCHED: "next.crossSeed.reason.FILE_UNMATCHED",
   SAME_TORRENT: "next.crossSeed.reason.SAME_TORRENT",
   NO_FILES: "next.crossSeed.reason.NO_FILES",
+  NOTHING_PAIRED: "next.crossSeed.reason.NOTHING_PAIRED",
+  TOO_MUCH_MISSING: "next.crossSeed.decision.TOO_MUCH_MISSING",
   SOURCE_UNCHECKED: "next.crossSeed.reason.SOURCE_UNCHECKED",
   SOURCE_INCOMPLETE: "next.crossSeed.reason.SOURCE_INCOMPLETE",
   PIECE_MISMATCH: "next.crossSeed.reason.PIECE_MISMATCH",
@@ -177,6 +188,7 @@ const REASON_LABELS = {
   SOURCE_FILE_CHANGED: "next.crossSeed.reason.SOURCE_FILE_CHANGED",
   PATH_NOT_USABLE: "next.crossSeed.reason.PATH_NOT_USABLE",
   FILE_NOT_LINKED: "next.crossSeed.reason.FILE_NOT_LINKED",
+  SHARED_PIECE: "next.crossSeed.decision.SHARED_PIECE",
 } as const satisfies Record<string, string | null>;
 
 export type CrossSeedRefusalReason = keyof typeof REASON_LABELS;
@@ -186,26 +198,61 @@ export interface CrossSeedRefusal {
   reason: CrossSeedRefusalReason;
   /** The torrent it names, if any. */
   torrentId: number | null;
+  /** What of its content that torrent lacks, when it is refused for that. */
+  missingBytes: number | null;
+  contentBytes: number | null;
 }
 
 /** A refusal in words: its code, its reason and the torrent it names. */
 export function crossSeedRefusalText(
   t: Translate,
+  formatSize: (bytes: number) => string,
   refusal: CrossSeedRefusal,
 ): string {
   const reason = REASON_LABELS[refusal.reason];
   return [
     t(CODE_LABELS[refusal.code]),
     reason === null ? null : t(reason),
+    refusal.missingBytes === null || refusal.contentBytes === null
+      ? null
+      : `${formatSize(refusal.missingBytes)} / ${formatSize(refusal.contentBytes)}`,
     refusal.torrentId === null ? null : `#${refusal.torrentId}`,
   ]
     .filter((part) => part !== null)
     .join(" · ");
 }
 
+/** What a cross-seed does first once it is added. */
+export type CrossSeedStart = "SEEDS" | "DOWNLOADS" | "WAITS";
+
+const START_LABELS: Record<CrossSeedStart, string | null> = {
+  SEEDS: null,
+  DOWNLOADS: "next.crossSeed.downloads",
+  WAITS: "next.crossSeed.waits",
+};
+
+export interface CrossSeedAdded {
+  sourceId: number;
+  start: CrossSeedStart;
+  bytesLeft: number;
+}
+
+/** A cross-seed added, in words: of which torrent, and what is left of it. */
+export function crossSeedAddedText(
+  t: Translate,
+  formatSize: (bytes: number) => string,
+  added: CrossSeedAdded,
+): string {
+  const text = t("next.crossSeed.added", { id: added.sourceId });
+  const start = START_LABELS[added.start];
+  return start === null
+    ? text
+    : `${text} · ${t(start, { size: formatSize(added.bytesLeft) })}`;
+}
+
 /** What `submitCrossSeed` answers: one of the three is set. */
 export interface CrossSeedAnswer {
-  added: { sourceId: number } | null;
+  added: CrossSeedAdded | null;
   trackersAdded: { id: number; count: number } | null;
   refusal: CrossSeedRefusal | null;
 }

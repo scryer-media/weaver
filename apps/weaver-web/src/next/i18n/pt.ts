@@ -3075,6 +3075,7 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.matchMode": "Correspondência de cross-seed",
   "next.crossSeed.match.STRICT": "Estrita",
   "next.crossSeed.match.FLEXIBLE": "Flexível",
+  "next.crossSeed.match.PARTIAL": "Parcial",
   "next.crossSeed.addAs": "Adicionar como cross-seed",
   "next.crossSeed.source": "Cross-seed de",
   "next.crossSeed.origin": "Origem",
@@ -3089,13 +3090,19 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.attempts": "Tentativas",
   "next.crossSeed.empty": "Sem atividade de cross-seed.",
   "next.crossSeed.decision.ADDED": "Adicionado",
+  "next.crossSeed.decision.ADDED_PARTLY": "Adicionado, transfere o resto",
+  "next.crossSeed.decision.ADDED_WAITING":
+    "Adicionado, à espera de ser retomado",
   "next.crossSeed.decision.ALREADY_HELD": "Já está aqui",
   "next.crossSeed.decision.NO_SIZE_ALIKE": "Nenhum torrent desse tamanho",
   "next.crossSeed.decision.NOTHING_ALIKE":
     "Nenhum torrent com um ficheiro assim",
   "next.crossSeed.decision.NO_MATCH": "Os ficheiros não correspondem",
+  "next.crossSeed.decision.TOO_MUCH_MISSING": "Falta demasiado",
   "next.crossSeed.decision.NOT_PROVEN": "Ficheiros não provados iguais",
   "next.crossSeed.decision.NOT_PLACED": "Não foi possível ligar os ficheiros",
+  "next.crossSeed.decision.SHARED_PIECE":
+    "Um ficheiro em falta partilha uma peça com um ligado",
   "next.crossSeed.decision.NOT_ADMITTED": "Não permitido",
   "next.crossSeed.decision.FETCH_FAILED": "Não foi possível obter",
   "next.crossSeed.decision.NOT_A_TORRENT": "Não é um ficheiro torrent",
@@ -3103,6 +3110,9 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.decision.NO_SIZE": "Sem tamanho indicado",
   "next.crossSeed.torrentsOff": "Os torrents estão desativados",
   "next.crossSeed.added": "Adicionado como cross-seed de #{{id}}",
+  "next.crossSeed.downloads":
+    "Faltam {{size}}, transferidos após a verificação",
+  "next.crossSeed.waits": "Faltam {{size}}, retome para transferir",
   "next.crossSeed.trackersAdded.one":
     "{{count}} rastreador adicionado a #{{id}}",
   "next.crossSeed.trackersAdded.other":
@@ -3117,6 +3127,7 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.reason.FILE_UNMATCHED": "Um ficheiro não tem correspondência",
   "next.crossSeed.reason.SAME_TORRENT": "O mesmo torrent",
   "next.crossSeed.reason.NO_FILES": "Sem ficheiros para corresponder",
+  "next.crossSeed.reason.NOTHING_PAIRED": "Nenhum ficheiro tem correspondência",
   "next.crossSeed.reason.SOURCE_UNCHECKED":
     "A origem precisa de nova verificação",
   "next.crossSeed.reason.SOURCE_INCOMPLETE": "A origem não está completa",

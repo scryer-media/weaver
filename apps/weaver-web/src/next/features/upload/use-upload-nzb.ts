@@ -14,11 +14,13 @@ import { authHeaders, fetchWithSessionRetry } from "@/graphql/client";
 import { CATEGORIES_QUERY } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import {
+  crossSeedAddedText,
   crossSeedRefusalText,
   type CrossSeedAnswer,
   type CrossSeedMatch,
 } from "@/lib/cross-seeds";
 import { countLabel } from "@/next/i18n/labels";
+import { formatSize } from "@/next/data/format";
 import { splitTags } from "@/next/data/tags";
 import { shouldCloseAfterSubmit } from "@/next/features/upload/close-decision";
 import {
@@ -93,6 +95,8 @@ const SUBMIT_CROSS_SEED_OPERATION = `
     submitCrossSeed(input: $input) {
       added {
         sourceId
+        start
+        bytesLeft
       }
       trackersAdded {
         id
@@ -102,6 +106,8 @@ const SUBMIT_CROSS_SEED_OPERATION = `
         code
         reason
         torrentId
+        missingBytes
+        contentBytes
       }
     }
   }
@@ -424,7 +430,7 @@ async function submitCrossSeed(
   const answer = payload?.data?.submitCrossSeed;
   if (answer?.added) {
     return {
-      outcome: t("next.crossSeed.added", { id: answer.added.sourceId }),
+      outcome: crossSeedAddedText(t, formatSize, answer.added),
     };
   }
   if (answer?.trackersAdded) {
@@ -435,7 +441,7 @@ async function submitCrossSeed(
   }
   return {
     refusal: answer?.refusal
-      ? crossSeedRefusalText(t, answer.refusal)
+      ? crossSeedRefusalText(t, formatSize, answer.refusal)
       : `Submit failed with status ${response.status}`,
   };
 }
