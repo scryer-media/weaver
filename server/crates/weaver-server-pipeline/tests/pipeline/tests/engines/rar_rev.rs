@@ -7,7 +7,7 @@
 // whole only when every volume is.
 
 use super::archive_scenario_fixtures::rar_rev::{
-    MEMBER, posted, rar5_set, rar30_revs, records_and_recovery_volumes_rebuild,
+    MEMBER, crc, posted, rar5_set, rar30_revs, records_and_recovery_volumes_rebuild,
 };
 pub(super) use super::archive_scenario_fixtures::rar_rev::{assert_lz_four_rebuilt, rar3_rev};
 use super::harness::run_holding;
@@ -102,33 +102,200 @@ async fn rar_rev_rebuilds_two_absent_rar5_volumes_from_two_recovery_volumes() {
     assert_rebuilt(&run(&scenario).await, &body, 2);
 }
 
-// One recovery volume posted twice, for one absent volume. One copy is
-// fetched, the first, and the set stands or falls on it: the other brings
-// no row of its own.
+// What is wrong with the first recovery volume of a set as it was posted.
+#[derive(Clone, Copy, Debug)]
+enum First {
+    Good,
+    // A byte of its parity changed before it was posted: every article
+    // clean.
+    Torn,
+    // The article at this ordinal comes damaged.
+    Damaged(u32),
+    // The article at this ordinal comes whole under a wrong checksum.
+    CrcWrong(u32),
+    // The article at this ordinal never comes.
+    Lost(u32),
+}
+
+// The volumes but the ones at `absent`, then `revs`, `first` befalling the
+// first of them.
+fn first_is(
+    first: First,
+    volumes: Vec<(String, Vec<u8>)>,
+    absent: &[usize],
+    mut revs: Vec<Post>,
+) -> Scenario {
+    let file = (volumes.len() - absent.len()) as u32;
+    if let First::Torn = first {
+        let at = revs[0].bytes.len() - 12;
+        revs[0].bytes[at] ^= 0x01;
+    }
+    let scenario = Scenario::new(posted(volumes, absent, revs));
+    match first {
+        First::Good | First::Torn => scenario,
+        First::Damaged(ordinal) => scenario.damaged(file, ordinal),
+        First::CrcWrong(ordinal) => scenario.crc_wrong(file, ordinal),
+        First::Lost(ordinal) => scenario.lost(file, ordinal),
+    }
+}
+
+// The same volume posted again under another name.
+fn copy_of(rev: &Post, name: &str) -> Post {
+    Post {
+        name: name.to_owned(),
+        ..rev.clone()
+    }
+}
+
+fn rar5_volumes(body: &[u8]) -> (Vec<(String, Vec<u8>)>, Vec<Post>) {
+    let volumes = single_member_store_set(MEMBER, body, 4);
+    let bytes: Vec<&[u8]> = volumes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+    let revs = rar5_revs("silver.horizon", &bytes, 2);
+    (volumes, revs)
+}
+
+// A RAR3 set and its two recovery volumes, each ending in a footer that
+// states its place.
+fn rar3_volumes(body: &[u8]) -> (Vec<(String, Vec<u8>)>, Vec<Post>) {
+    let volumes =
+        single_member_rar4_old_numbering_set_ending("silver.horizon", MEMBER, body, 4, None);
+    let bytes: Vec<&[u8]> = volumes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+    let revs = rar30_revs("silver.horizon", &bytes, 2)
+        .into_iter()
+        .enumerate()
+        .map(|(at, rev)| {
+            let mut bytes = rev.bytes;
+            bytes.truncate(bytes.len() - 7);
+            bytes.extend_from_slice(&[volumes.len() as u8 - 1, 1, at as u8]);
+            let sum = crc(&bytes).to_le_bytes();
+            bytes.extend_from_slice(&sum);
+            Post::plain(&format!("silver.horizon{}.rev", at + 1), bytes)
+        })
+        .collect();
+    (volumes, revs)
+}
+
+// One volume absent and the first recovery volume bad: the set is rebuilt
+// from the next, a copy of it or another of its own place, whichever way the
+// first is bad, and from the first itself when its bytes are whole.
 #[tokio::test]
-async fn rar_rev_rebuilds_from_the_first_of_two_copies_of_a_recovery_volume() {
-    for (torn, rebuilt) in [(None, true), (Some(1), true), (Some(0), false)] {
-        let body = body();
-        let volumes = single_member_store_set(MEMBER, &body, 4);
-        let bytes: Vec<&[u8]> = volumes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
-        let mut revs = rar5_revs("silver.horizon", &bytes, 1);
-        let copy = revs[0].bytes.clone();
-        revs.push(Post::plain("silver.horizon.part2.rev", copy));
-        if let Some(torn) = torn {
-            let last = revs[torn].bytes.len() - 1;
-            revs[torn].bytes[last] ^= 0x01;
+async fn rar_rev_rebuilds_from_the_next_recovery_volume_when_the_first_is_bad() {
+    let body = body();
+    for set in [rar5_volumes, rar3_volumes] {
+        let (volumes, revs) = set(&body);
+        let copy = copy_of(&revs[0], "silver.horizon3.rev");
+        let last = revs[0].articles(ARTICLE).count() as u32 - 1;
+        for next in [&copy, &revs[1]] {
+            for first in [
+                First::Good,
+                First::Torn,
+                First::Damaged(0),
+                First::Damaged(1),
+                First::Damaged(last - 1),
+                First::Damaged(last),
+                First::CrcWrong(1),
+                First::Lost(1),
+            ] {
+                let revs = vec![revs[0].clone(), next.clone()];
+                let outcome = run(&first_is(first, volumes.clone(), &[1], revs)).await;
+                assert!(
+                    outcome.completed(),
+                    "{first:?} then {}: {:?} {:?} {:?}",
+                    next.name,
+                    outcome.status,
+                    outcome.failure,
+                    outcome.graph().outcomes
+                );
+                assert_rebuilt(&outcome, &body, 1);
+            }
         }
-        let outcome = run(&Scenario::new(posted(volumes, &[1], revs))).await;
+    }
+}
+
+// Every copy of the one recovery volume is torn: each is fetched and set
+// aside, and the set is impossible.
+#[tokio::test]
+async fn rar_rev_of_torn_copies_alone_is_impossible() {
+    let body = body();
+    for set in [rar5_volumes, rar3_volumes] {
+        let (volumes, revs) = set(&body);
+        let mut torn = revs[0].clone();
+        let at = torn.bytes.len() - 12;
+        torn.bytes[at] ^= 0x01;
+        let copies = (1..=4)
+            .map(|at| copy_of(&torn, &format!("silver.horizon{at}.rev")))
+            .collect();
+        let outcome = run(&Scenario::new(posted(volumes, &[1], copies))).await;
+        assert_eq!(
+            outcome.graph().outcomes,
+            vec![Some(RepairOutcome::Impossible {
+                damaged: 1,
+                reachable: 0
+            })]
+        );
+        assert!(!outcome.completed());
+    }
+}
+
+// Copies of one recovery volume cover one absent volume, however many are in
+// hand: with two absent the one of another place is fetched and the set is
+// rebuilt, and two copies in hand together rebuild the one absent.
+#[tokio::test]
+async fn rar_rev_counts_copies_of_a_recovery_volume_as_one() {
+    let body = body();
+    for set in [rar5_volumes, rar3_volumes] {
+        let (volumes, revs) = set(&body);
+        let copy = copy_of(&revs[0], "silver.horizon3.rev");
+        for (absent, revs) in [
+            (
+                &[0, 2][..],
+                vec![revs[0].clone(), copy.clone(), revs[1].clone()],
+            ),
+            (&[1], vec![revs[0].clone(), copy.clone()]),
+        ] {
+            // In articles of the harness's size, and each file in one.
+            for article in [ARTICLE, 1 << 20] {
+                let mut scenario = Scenario::new(posted(volumes.clone(), absent, revs.clone()));
+                scenario.article = article;
+                assert_rebuilt(&run(&scenario).await, &body, absent.len() as u64);
+            }
+        }
+    }
+}
+
+// A RAR 3.0 recovery volume states no checksum. With an article damaged it is
+// passed by for the other one, and used when it is the only one: its bytes
+// may be whole all the same.
+#[tokio::test]
+async fn rar_rev_uses_a_damaged_rar_3_0_recovery_volume_only_for_want_of_another() {
+    let body = body();
+    let volumes: Vec<(String, Vec<u8>)> =
+        single_member_rar4_old_numbering_set("silver.horizon", MEMBER, &body, 4)
+            .into_iter()
+            .map(|(name, bytes)| (name, with_rar4_header_crcs(bytes)))
+            .collect();
+    let bytes: Vec<&[u8]> = volumes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+    let revs = rar30_revs("silver.horizon", &bytes, 2);
+    for (first, others, rebuilt) in [
+        (First::Damaged(1), true, true),
+        (First::CrcWrong(1), true, true),
+        (First::CrcWrong(1), false, true),
+        (First::Damaged(1), false, false),
+    ] {
+        let revs = revs[..1 + usize::from(others)].to_vec();
+        let outcome = run(&first_is(first, volumes.clone(), &[1], revs)).await;
         if rebuilt {
             assert_rebuilt(&outcome, &body, 1);
         } else {
-            assert_eq!(
-                outcome.graph().outcomes,
-                vec![Some(RepairOutcome::Impossible {
-                    damaged: 1,
-                    reachable: 1
-                })]
+            // Neither it nor the volume it rebuilds states a checksum: the
+            // member's own is what finds the bytes wrong.
+            assert!(
+                matches!(outcome.status, Some(JobStatus::Failed { .. })),
+                "{:?} {:?}",
+                outcome.status,
+                outcome.failure
             );
+            assert!(outcome.files.is_empty(), "nothing is delivered");
         }
     }
 }

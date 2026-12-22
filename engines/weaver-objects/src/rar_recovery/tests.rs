@@ -9,9 +9,10 @@ use crate::testing::{Job, payload};
 
 const OWN: ObjectId = ObjectId(9);
 
-// A RAR5 recovery volume's header and no parity: the counts, its row, and a
-// table of the data volumes' sizes when `sizes` names them, each with the
-// CRC32 of the volume `data` makes at that size.
+// A RAR5 recovery volume's header and no parity, so no volume a restore can
+// use: the counts, its row, and a table of the data volumes' sizes when
+// `sizes` names them, each with the CRC32 of the volume `data` makes at that
+// size.
 fn rev5(data: u16, rec: u16, row: u16, sizes: &[u64]) -> Vec<u8> {
     let mut raw = vec![1u8];
     raw.extend_from_slice(&data.to_le_bytes());
@@ -548,7 +549,7 @@ fn a_rar5_volume_that_arrived_whole_is_judged_by_its_table_row() {
             .repair(&mut job.store, weaver_graph::Budget::default()),
         RepairOutcome::Impossible {
             damaged: 1,
-            reachable: 1
+            reachable: 0
         }
     );
     assert_eq!(verdict(&job, changed), vec![SliceVerdict::Damaged]);
@@ -734,7 +735,7 @@ fn a_rar5_set_whose_articles_all_verified_rules_clean_reading_nothing_back() {
             .repair(&mut job.store, weaver_graph::Budget::default()),
         RepairOutcome::Impossible {
             damaged: 1,
-            reachable: 1
+            reachable: 0
         }
     );
     assert_eq!(verdict(&job, members[1]), vec![SliceVerdict::Damaged]);
@@ -789,7 +790,7 @@ fn a_volume_read_back_once_is_not_read_again_when_the_set_rules_again() {
             .repair(&mut job.store, weaver_graph::Budget::default()),
         RepairOutcome::Impossible {
             damaged: 2,
-            reachable: 2
+            reachable: 0
         }
     );
     assert_eq!((job.store.reads, job.store.read_bytes), (1, 300));
@@ -967,59 +968,287 @@ fn rar5_rev(volumes: &[Vec<u8>]) -> Vec<u8> {
     rev
 }
 
-// The same of a RAR5 set, whose recovery volumes number themselves: names
-// tell no copy from another, so two good ones rebuild nothing under any.
+// Copies of one recovery volume, by its row or by its footer, under names of
+// their own or one: the first that has the checksum it states is used,
+// wherever it stands among them, and none that fails it counts.
 #[test]
-fn of_two_copies_of_a_rar5_recovery_volume_the_good_one_is_used_and_two_good_ones_rebuild_nothing()
-{
-    let volumes: Vec<Vec<u8>> = (0..3).map(|at| payload(at + 1, 300)).collect();
-    let good = rar5_rev(&volumes);
-    let mut torn = good.clone();
-    *torn.last_mut().expect("parity") ^= 0x40;
+fn of_copies_of_a_recovery_volume_the_first_that_passes_its_checksum_is_used() {
+    let rar3 = rar4_volumes();
+    let rar5: Vec<Vec<u8>> = (0..3).map(|at| payload(at + 1, 300)).collect();
     let (first, second) = ("lantern.part1.rev", "lantern.part2.rev");
     let rebuilt = (RepairOutcome::Repaired { slices: 1 }, true);
-    // Copies of one row count once.
     let not = (
         RepairOutcome::Impossible {
             damaged: 1,
-            reachable: 1,
+            reachable: 0,
         },
         false,
     );
-    let beside = |revs: &[(&str, &[u8])]| rebuilt_second(&volumes, revs);
-    assert_eq!(beside(&[(first, &good)]), rebuilt);
-    assert_eq!(beside(&[(first, &torn), (second, &good)]), rebuilt);
-    assert_eq!(beside(&[(first, &good), (second, &torn)]), rebuilt);
-    assert_eq!(beside(&[(first, &torn), (second, &torn)]), not);
-    assert_eq!(beside(&[(first, &good), (second, &good)]), not);
-    assert_eq!(beside(&[(first, &good), (first, &good)]), not);
+    for (volumes, good) in [(&rar3, rar3_rev(&rar3)), (&rar5, rar5_rev(&rar5))] {
+        let mut torn = good.clone();
+        let at = torn.len() - RAR3_FOOTER - 5;
+        torn[at] ^= 0x40;
+        let beside = |revs: &[(&str, &[u8])]| rebuilt_second(volumes, revs);
+        assert_eq!(beside(&[(first, &good)]), rebuilt);
+        for second in [first, second] {
+            assert_eq!(beside(&[(first, &good), (second, &good)]), rebuilt);
+            assert_eq!(beside(&[(first, &torn), (second, &good)]), rebuilt);
+            assert_eq!(beside(&[(first, &good), (second, &torn)]), rebuilt);
+            assert_eq!(beside(&[(first, &torn), (second, &torn)]), not);
+        }
+    }
 }
 
-// Two copies of one recovery volume: the one whose payload is good is used,
-// whichever came first, and a copy posted under the same name takes the
-// place of the one before it. Two good copies under names of their own both
-// claim the volume's place, and the set is not rebuilt.
+// The two recovery volumes of `volumes`, each ending in a footer that states
+// its place.
+fn footed_revs(volumes: &[Vec<u8>]) -> [Vec<u8>; 2] {
+    let mut position = 0;
+    rar30_revs(volumes).map(|mut rev| {
+        rev.truncate(rev.len() - RAR3_FOOTER);
+        rev.extend_from_slice(&[volumes.len() as u8 - 1, 1, position]);
+        position += 1;
+        let crc = crc32(&rev);
+        rev.extend_from_slice(&crc.to_le_bytes());
+        rev
+    })
+}
+
+fn repair(job: &mut Job<RarRecovery>) -> RepairOutcome {
+    job.object
+        .repair(&mut job.store, weaver_graph::Budget::default())
+}
+
+// Three RAR3 volumes, the ones at `lost` never come, beside the recovery
+// volumes in hand.
+fn footed_job(revs: &[&[u8]], lost: &[usize]) -> (Job<RarRecovery>, Vec<MemberId>) {
+    let mut job = job();
+    job.store.aside = Some(Vec::new());
+    for (at, bytes) in revs.iter().enumerate() {
+        rev(&mut job, &format!("lantern.part{}.rev", at + 1), bytes).expect("of the set");
+    }
+    let mut gone = Vec::new();
+    for (at, bytes) in rar4_volumes().iter().enumerate() {
+        if !lost.contains(&at) {
+            volume(&mut job, &rar4_name(at), bytes);
+            continue;
+        }
+        let length = bytes.len() as u64;
+        let member = job.namespace.announce(&rar4_name(at), Some(length));
+        job.namespace.get_mut(member).expect("announced").closed = true;
+        job.store.members.insert(member, vec![0; bytes.len()]);
+        job.store
+            .holes
+            .insert(member, vec![ByteRange::new(0, length)]);
+        gone.push(member);
+    }
+    bind(&mut job);
+    (job, gone)
+}
+
+// Two volumes are gone and two copies of one recovery volume are in hand:
+// they count once, so the set waits for the other and is rebuilt with it.
 #[test]
-fn of_two_copies_of_a_recovery_volume_the_good_one_is_used_and_two_good_ones_rebuild_nothing() {
-    let good = rar3_rev(&rar4_volumes());
-    let mut torn = good.clone();
+fn copies_of_a_rar3_recovery_volume_count_once_by_the_place_they_state() {
+    let [one, two] = footed_revs(&rar4_volumes());
+    let (mut job, gone) = footed_job(&[&one, &one], &[0, 2]);
+    let other = arriving(&mut job, "lantern.part3.rev", &two).expect("of the set");
+    assert_eq!(job.object.usable(), 1);
+    assert_eq!(job.object.available(true), 2);
+    assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+    assert!(wants(&job.object).contains(&Seek::recovery(
+        other,
+        ByteRange::new(0, u64::MAX),
+        Weight::FIRST
+    )));
+    job.object.volume_closed(other, &mut Vec::new());
+    assert_eq!(repair(&mut job), RepairOutcome::Repaired { slices: 2 });
+    let volumes = rar4_volumes();
+    assert!(job.store.members[&gone[0]] == volumes[0]);
+    assert!(job.store.members[&gone[1]] == volumes[2]);
+}
+
+// A recovery volume that ends in no footer states no place, so it counts as
+// one of its own until a restore finds nothing to use it for.
+#[test]
+fn a_rar3_recovery_volume_of_no_known_place_counts_as_its_own_until_a_restore_fails() {
+    let [one, _] = footed_revs(&rar4_volumes());
+    let mut blank = one.clone();
+    let footer = blank.len() - RAR3_FOOTER;
+    blank[footer..].fill(0xff);
+    let (mut job, _) = footed_job(&[&one, &blank], &[0, 2]);
+    assert_eq!(job.object.usable(), 2);
+    assert_eq!(
+        repair(&mut job),
+        RepairOutcome::Impossible {
+            damaged: 2,
+            reachable: 1
+        }
+    );
+    assert_eq!(job.object.usable(), 1);
+}
+
+// The recovery volume in hand is torn: the restore comes to nothing, the
+// volume counts no more, and the set waits for the one still to come, a copy
+// of it or another, which rebuilds the volume. Nothing of the finding is
+// kept: a set restored from its facts counts the torn volume again, is due,
+// and finds the same.
+#[test]
+fn a_torn_recovery_volume_is_set_aside_for_the_next_and_judged_again_after_a_restart() {
+    let [one, two] = footed_revs(&rar4_volumes());
+    let mut torn = one.clone();
     torn[60] ^= 0x40;
-    let (first, second) = ("lantern.part1.rev", "lantern.part2.rev");
-    let rebuilt = (RepairOutcome::Repaired { slices: 1 }, true);
-    let not = (
+    for next in [&one, &two] {
+        for restarted in [false, true] {
+            let (mut job, gone) = footed_job(&[&torn], &[1]);
+            let coming = arriving(&mut job, "lantern.part2.rev", next).expect("of the set");
+            assert_eq!(job.object.usable(), 1);
+            assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+            assert_eq!(job.object.usable(), 0);
+            assert_eq!(job.object.outcome(), Some(RepairOutcome::Waiting));
+            if restarted {
+                let kept = rmp_serde::to_vec(&job.object).unwrap();
+                job.object = rmp_serde::from_slice(&kept).unwrap();
+                bind(&mut job);
+                assert_eq!(job.object.usable(), 1);
+                assert_eq!(job.object.outcome(), None);
+                assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+                assert_eq!(job.object.usable(), 0);
+            }
+            assert!(wants(&job.object).contains(&Seek::recovery(
+                coming,
+                ByteRange::new(0, u64::MAX),
+                Weight::FIRST
+            )));
+            job.object.volume_closed(coming, &mut Vec::new());
+            assert_eq!(job.object.outcome(), None);
+            assert_eq!(repair(&mut job), RepairOutcome::Repaired { slices: 1 });
+            assert!(job.store.members[&gone[0]] == rar4_volumes()[1]);
+        }
+    }
+}
+
+// Every copy is torn. In hand together or coming one after another, each is
+// read for at most one restore and one judgment, and the set is impossible.
+// Asked again it reads none of them.
+#[test]
+fn a_set_of_torn_copies_alone_is_impossible_after_reading_each_a_bounded_number_of_times() {
+    const COPIES: usize = 5;
+    let mut torn = footed_revs(&rar4_volumes())[0].clone();
+    torn[60] ^= 0x40;
+    let impossible = RepairOutcome::Impossible {
+        damaged: 1,
+        reachable: 0,
+    };
+    let bound = (2 * COPIES * torn.len()) as u64;
+
+    let (mut together, _) = footed_job(&[torn.as_slice(); COPIES], &[1]);
+    assert_eq!(repair(&mut together), impossible);
+
+    let (mut apart, _) = footed_job(&[&torn], &[1]);
+    let coming: Vec<VolumeIndex> = (2..=COPIES)
+        .map(|at| arriving(&mut apart, &format!("lantern.part{at}.rev"), &torn).expect("a copy"))
+        .collect();
+    for volume in coming {
+        assert_eq!(repair(&mut apart), RepairOutcome::Waiting);
+        assert_eq!(apart.object.outcome(), Some(RepairOutcome::Waiting));
+        apart.object.volume_closed(volume, &mut Vec::new());
+        assert_eq!(apart.object.outcome(), None);
+    }
+    assert_eq!(repair(&mut apart), impossible);
+
+    for mut job in [together, apart] {
+        let read = job.store.volume_read_bytes;
+        assert!(read <= bound, "read {read} bytes, {bound} at most");
+        assert_eq!(job.store.writes, 0);
+        job.object.last = None;
+        assert_eq!(repair(&mut job), impossible);
+        assert_eq!(job.store.volume_read_bytes, read);
+    }
+}
+
+// Bytes that arrive for a volume set aside have it judged again.
+#[test]
+fn a_torn_recovery_volume_whose_bytes_arrive_again_is_judged_again() {
+    let [one, two] = footed_revs(&rar4_volumes());
+    let mut torn = one.clone();
+    torn[60] ^= 0x40;
+    let (mut job, _) = footed_job(&[&torn], &[1]);
+    arriving(&mut job, "lantern.part2.rev", &two).expect("of the set");
+    assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+    job.store.volumes.insert(VolumeIndex(0), one.clone());
+    job.object.deliver(
+        Delivery {
+            volume: VolumeIndex(0),
+            offset: 48,
+            bytes: &weaver_graph::Evidenced::from(one[48..64].to_vec()),
+            provenance: Provenance::Fresh,
+        },
+        &mut |_, _| false,
+        &mut Vec::new(),
+    );
+    assert_eq!(job.object.outcome(), None);
+    assert_eq!(repair(&mut job), RepairOutcome::Repaired { slices: 1 });
+}
+
+// A RAR 3.0 recovery volume states no checksum. One an article of which
+// failed its own is passed by while another can come, and is used once none
+// can: its bytes may be whole all the same.
+#[test]
+fn a_rar_3_0_volume_with_a_damaged_article_is_used_only_when_nothing_else_can_come() {
+    let volumes = rar30_volumes();
+    let parity = rar30_revs(&volumes);
+    let mut wrong = parity[0].clone();
+    wrong[60] ^= 0x40;
+    // Whole under a wrong article checksum, or not: the other comes.
+    for held in [&parity[0], &wrong] {
+        let (mut job, gone) = rar30_job(&[1], &[1], false);
+        job.store.volumes.insert(VolumeIndex(0), held.clone());
+        job.store.damaged_volumes.insert(VolumeIndex(0));
+        bind(&mut job);
+        let other = arriving(&mut job, &rar30_name(2), &parity[1]).expect("of the set");
+        assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+        assert_eq!(job.object.outcome(), Some(RepairOutcome::Waiting));
+        job.object.volume_closed(other, &mut Vec::new());
+        assert_eq!(repair(&mut job), RepairOutcome::Repaired { slices: 1 });
+        assert!(job.store.members[&gone[0]] == volumes[1]);
+    }
+    // The other never comes whole: the damaged one is all there is.
+    for (held, rebuilt) in [(&parity[0], true), (&wrong, false)] {
+        let (mut job, gone) = rar30_job(&[1], &[1], false);
+        job.store.volumes.insert(VolumeIndex(0), held.clone());
+        job.store.damaged_volumes.insert(VolumeIndex(0));
+        bind(&mut job);
+        let other = arriving(&mut job, &rar30_name(2), &parity[1]).expect("of the set");
+        assert_eq!(repair(&mut job), RepairOutcome::Waiting);
+        job.object
+            .volume_lost(other, ByteRange::new(0, 16), &mut Vec::new());
+        job.object.volume_closed(other, &mut Vec::new());
+        assert_eq!(job.object.outcome(), None);
+        let outcome = repair(&mut job);
+        assert_eq!(
+            matches!(outcome, RepairOutcome::Repaired { .. }),
+            rebuilt,
+            "{outcome:?}"
+        );
+        assert_eq!(job.store.members[&gone[0]] == volumes[1], rebuilt);
+    }
+}
+
+// A RAR 3.0 volume no article of which failed, but whose bytes are not what
+// RAR wrote: nothing tells it from a good one, and the set is impossible.
+#[test]
+fn a_rar_3_0_volume_that_arrived_clean_but_wrong_leaves_the_set_impossible() {
+    let (mut job, _) = rar30_job(&[1], &[1], false);
+    job.store.volumes.get_mut(&VolumeIndex(0)).expect("in hand")[60] ^= 0x40;
+    bind(&mut job);
+    assert_eq!(
+        repair(&mut job),
         RepairOutcome::Impossible {
             damaged: 1,
-            reachable: 2,
-        },
-        false,
+            reachable: 1
+        }
     );
-    assert_eq!(repaired_beside(&[(first, &torn), (second, &good)]), rebuilt);
-    assert_eq!(repaired_beside(&[(first, &good), (second, &torn)]), rebuilt);
-    assert_eq!(repaired_beside(&[(first, &good), (first, &good)]), rebuilt);
-    assert_eq!(repaired_beside(&[(first, &torn), (first, &good)]), rebuilt);
-    assert_eq!(repaired_beside(&[(first, &good), (first, &torn)]), not);
-    assert_eq!(repaired_beside(&[(first, &torn), (second, &torn)]), not);
-    assert_eq!(repaired_beside(&[(first, &good), (second, &good)]), not);
+    assert_eq!(job.store.writes, 0);
 }
 
 // What RAR 3.0 set the recovery volumes `revs`, by their places, rebuild:
@@ -1333,7 +1562,7 @@ fn a_volume_the_namespace_refuses_to_read_rebuilds_nothing() {
             .repair(&mut job.store, weaver_graph::Budget::default()),
         RepairOutcome::Impossible {
             damaged: 1,
-            reachable: 1
+            reachable: 0
         }
     );
     assert_eq!(job.store.aside, Some(Vec::new()));
@@ -1534,7 +1763,7 @@ fn a_short_set_waits_until_the_volumes_it_needs_are_in_hand() {
             .repair(&mut job.store, weaver_graph::Budget::default()),
         RepairOutcome::Impossible {
             damaged: 2,
-            reachable: 2
+            reachable: 0
         }
     );
 }
@@ -1709,7 +1938,7 @@ fn repaired_data_reopens_an_impossible_volume_recovery() {
     bind(&mut job);
     let impossible = RepairOutcome::Impossible {
         damaged: 1,
-        reachable: 1,
+        reachable: 0,
     };
     assert_eq!(
         job.object

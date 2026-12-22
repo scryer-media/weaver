@@ -291,6 +291,12 @@ pub trait MemberAccess {
         false
     }
 
+    // Whether any byte of `range` of the recovery object's own volume is held
+    // as damage: its article failed its own check, whatever the bytes are.
+    fn volume_damaged(&self, _volume: VolumeIndex, _range: ByteRange) -> bool {
+        false
+    }
+
     // A repair has its plan: how long each of its own steps before it took,
     // by name. Told once per repair, for the namespace to report with what
     // its reads cost.

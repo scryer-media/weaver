@@ -327,6 +327,8 @@ pub(crate) struct Store {
     // Ranges of members that never arrived, in offset order: a read across
     // one fails, as the namespace's would, and a repair over one fills it.
     pub(crate) holes: BTreeMap<MemberId, Vec<ByteRange>>,
+    // Volumes an article of which failed its own check.
+    pub(crate) damaged_volumes: BTreeSet<VolumeIndex>,
     pub(crate) reads: usize,
     // The bytes of members read back.
     pub(crate) read_bytes: u64,
@@ -529,6 +531,10 @@ impl MemberAccess for Store {
         if start < range.end {
             out.push(ByteRange::new(start, range.end));
         }
+    }
+
+    fn volume_damaged(&self, volume: VolumeIndex, _range: ByteRange) -> bool {
+        self.damaged_volumes.contains(&volume)
     }
 
     fn read_volume(&mut self, volume: VolumeIndex, range: ByteRange, into: &mut Vec<u8>) -> bool {

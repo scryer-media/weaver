@@ -65,6 +65,36 @@ struct Rev {
     // as refutes nothing. Last, and none when absent.
     #[serde(default)]
     footer_damaged: u8,
+    // What the repairs so far found of its bytes. Not kept: after a restart
+    // the next repair finds it again.
+    #[serde(skip)]
+    standing: Standing,
+}
+
+// What the bytes of a recovery volume in hand were found to be, until more
+// of them arrive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Standing {
+    #[default]
+    Unjudged,
+    // They have the checksum the volume states for them.
+    Sound,
+    // A RAR 3.0 volume, which states no checksum, over an article that
+    // failed its own: used only once nothing else can come.
+    Doubted,
+    // They fail the checksum the volume states, or state no place in a set:
+    // no restore uses the volume.
+    Unsound,
+}
+
+// The place a recovery volume states: a copy of one in hand rebuilds nothing
+// more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    // A RAR5 volume's row.
+    Row(u16),
+    // A RAR3 volume's position among the set's recovery volumes.
+    Position(u32),
 }
 
 // What states the set a recovery volume is of, and its place in it.
@@ -98,17 +128,19 @@ impl Rev {
         self.row.get_or_init(|| header::recovery_row(&self.front))
     }
 
-    // Whether the volume brings a parity row `seen` does not hold yet, which
-    // it then joins. A RAR3 volume tells no row here and counts as one of its
-    // own, and so does a RAR5 one still to come whose header is not read yet.
-    fn adds_row(&self, seen: &mut BTreeSet<u16>) -> bool {
-        if !self.front.starts_with(REV5_SIGN) {
-            return true;
-        }
-        match self.recovery_row() {
-            Read::Header(row) => seen.insert(*row),
-            Read::Short(_) => !self.closed,
-            Read::Not => false,
+    // Whether the volume, of the set called `stem`, brings a place `seen`
+    // does not hold yet, which it then joins. One whose place is not known
+    // counts as one of its own.
+    fn adds_place(&self, stem: Option<&str>, seen: &mut BTreeSet<Place>) -> bool {
+        match self.source(stem) {
+            Source::Header => match self.recovery_row() {
+                Read::Header(row) => seen.insert(Place::Row(*row)),
+                Read::Short(_) => !self.closed,
+                Read::Not => false,
+            },
+            Source::Name(_) | Source::Footer => self
+                .stated(stem)
+                .is_none_or(|stated| seen.insert(Place::Position(stated.position))),
         }
     }
 
@@ -117,6 +149,7 @@ impl Rev {
     // it asks for more and they reach: what it takes never depends on where
     // the deliveries were cut.
     fn take(&mut self, offset: u64, bytes: &[u8], damaged: bool) {
+        self.standing = Standing::Unjudged;
         let end = offset + bytes.len() as u64;
         while self.wanted > self.front.len() {
             let have = self.front.len() as u64;
@@ -403,21 +436,27 @@ impl RarRecovery {
     }
 
     // What the set's recovery volumes say of it: the first header with a
-    // table of sizes, else any.
+    // table of sizes, which is signed; else the first width a name or a
+    // footer gives, one a repair found unsound or whose footer arrived
+    // damaged only where no other gives any; else any.
     fn header(&self) -> Option<Header> {
         let stem = self.bound_stem();
-        let headers = self
-            .revs
-            .iter()
-            .filter_map(|rev| rev.header(stem.as_deref()));
-        let mut found: Option<Header> = None;
-        for header in headers {
-            if !header.sizes.is_empty() {
-                return Some(header);
+        let mut found: Option<(u8, Header)> = None;
+        for rev in &self.revs {
+            let Some(header) = rev.header(stem.as_deref()) else {
+                continue;
+            };
+            let rank = match (header.sizes.is_empty(), header.last_described) {
+                (false, true) => return Some(header),
+                (false, false) if rev.standing != Standing::Unsound && rev.footer_damaged == 0 => 0,
+                (false, false) => 1,
+                (true, _) => 2,
+            };
+            if found.as_ref().is_none_or(|(held, _)| rank < *held) {
+                found = Some((rank, header));
             }
-            found.get_or_insert(header);
         }
-        found
+        found.map(|(_, header)| header)
     }
 
     // Each data volume's size as the set's header describes it, by index: a
@@ -450,8 +489,8 @@ impl RarRecovery {
     // Every data volume of the set, by index: as many as the header counts,
     // or as the names reach. A RAR3 footer signs nothing, and any seven
     // bytes may read as one, so it counts the set's volumes only once the
-    // set covers one, as a RAR 3.0 name does; a RAR5 header is signed and checksummed, and counts
-    // them always.
+    // set covers one, as a RAR 3.0 name does; a RAR5 header is signed and
+    // checksummed, and counts them always.
     fn slots(&self) -> u32 {
         let named = self.bound.keys().next_back().map_or(0, |last| last + 1);
         self.header()
@@ -681,22 +720,36 @@ impl RarRecovery {
         u64::from(self.slots()).saturating_sub(sound)
     }
 
-    // Distinct parity rows are what cover missing data. Keep every whole
-    // candidate for the final CRC check in unrar-rs: a later copy of a
-    // row may be the one whose payload is good. RAR3 still counts files.
+    // Whether a restore run now would use the volume: whole in hand, and not
+    // found unsound. A doubted one waits until nothing else can come.
+    fn counted(rev: &Rev, coming: bool) -> bool {
+        rev.usable()
+            && match rev.standing {
+                Standing::Unjudged | Standing::Sound => true,
+                Standing::Doubted => !coming,
+                Standing::Unsound => false,
+            }
+    }
+
+    // How many data volumes the recovery volumes in hand cover, or with
+    // `include_pending` those still to come too: one for each place, however
+    // many copies of it there are.
     fn available(&self, include_pending: bool) -> u64 {
+        let stem = self.bound_stem();
+        let coming = !include_pending && self.coming();
         let mut seen = BTreeSet::new();
         self.revs
             .iter()
             .filter(|rev| {
                 let pending = include_pending && !rev.closed && !rev.lost;
-                (rev.usable() || pending) && rev.adds_row(&mut seen)
+                (Self::counted(rev, coming) || pending)
+                    && rev.adds_place(stem.as_deref(), &mut seen)
             })
             .count() as u64
     }
 
     // The `short` volumes still to come that are fetched next, by index: the
-    // ones that bring a row of their own first. A copy of a row in hand or
+    // ones that bring a place of their own first. A copy of one in hand or
     // already picked covers nothing more, so one is fetched only where the
     // others do not reach.
     fn picked(&self, short: u64) -> BTreeSet<usize> {
@@ -704,16 +757,18 @@ impl RarRecovery {
         if short == 0 {
             return BTreeSet::new();
         }
+        let stem = self.bound_stem();
+        let coming = self.coming();
         let mut seen = BTreeSet::new();
-        for rev in self.revs.iter().filter(|rev| rev.usable()) {
-            rev.adds_row(&mut seen);
+        for rev in self.revs.iter().filter(|rev| Self::counted(rev, coming)) {
+            rev.adds_place(stem.as_deref(), &mut seen);
         }
         let (fresh, copies): (Vec<_>, Vec<_>) = self
             .revs
             .iter()
             .enumerate()
             .filter(|(_, rev)| !rev.closed && !rev.lost)
-            .partition(|(_, rev)| rev.adds_row(&mut seen));
+            .partition(|(_, rev)| rev.adds_place(stem.as_deref(), &mut seen));
         fresh
             .into_iter()
             .chain(copies)
@@ -740,18 +795,97 @@ impl RarRecovery {
             .values()
             .filter(|member| self.refused.contains(member))
             .count() as u64;
+        if damaged == 0 {
+            return None;
+        }
         let reachable = self.available(true);
         (damaged > reachable).then_some(RepairOutcome::Impossible { damaged, reachable })
     }
 
-    // The set as the restore takes it: the data volumes that arrived whole
-    // and were not judged otherwise, and each recovery volume in hand at the
-    // place it states. `None` when they are no one set: a volume bound past
-    // the set's count, recovery volumes of sets of two shapes, or two good
-    // ones for one place.
+    // Whether the volume has the checksum it states for its bytes, read
+    // through once until more of them arrive. One that states none holds.
+    fn holds(
+        &mut self,
+        stated: &Stated,
+        volume: Held<VolumeIndex>,
+        access: &mut dyn MemberAccess,
+        budget: &Budget,
+    ) -> bool {
+        let rev = &mut self.revs[volume.from.0 as usize];
+        match (rev.standing, stated.by) {
+            (Standing::Unsound, _) => false,
+            (Standing::Sound, _) | (_, StatedBy::Name) => true,
+            (Standing::Unjudged | Standing::Doubted, StatedBy::Header | StatedBy::Footer) => {
+                let sound = restore::sound(stated, volume, access, budget);
+                rev.standing = match sound {
+                    true => Standing::Sound,
+                    false => Standing::Unsound,
+                };
+                sound
+            }
+        }
+    }
+
+    // After a restore that came to nothing: each recovery volume in hand not
+    // judged yet is, by its own checksum, and one that fails it or states no
+    // place in the set counts for nothing from now on. Whether any did: with
+    // none, another restore would come to the same.
+    fn discount(&mut self, access: &mut dyn MemberAccess, budget: &Budget) -> bool {
+        let stem = self.bound_stem();
+        let mut found = false;
+        for index in 0..self.revs.len() {
+            let rev = &mut self.revs[index];
+            if !rev.usable() || rev.standing != Standing::Unjudged {
+                continue;
+            }
+            let stated = rev
+                .stated(stem.as_deref())
+                .filter(|stated| stated.position < stated.rec_count);
+            let holds = match (stated, rev.length) {
+                (Some(stated), Some(length)) => {
+                    let from = VolumeIndex(index as u32);
+                    self.holds(&stated, Held { from, length }, access, budget)
+                }
+                (None, _) | (_, None) => {
+                    rev.standing = Standing::Unsound;
+                    false
+                }
+            };
+            found |= !holds;
+        }
+        found
+    }
+
+    // A RAR 3.0 recovery volume states no checksum, so all there is to tell
+    // of one is whether an article of it failed its own.
+    fn doubt(&mut self, access: &dyn MemberAccess) {
+        let stem = self.bound_stem();
+        for (index, rev) in self.revs.iter_mut().enumerate() {
+            let Some(length) = rev.length.filter(|_| rev.usable()) else {
+                continue;
+            };
+            if rev.standing == Standing::Unsound
+                || !matches!(rev.source(stem.as_deref()), Source::Name(Some(_)))
+            {
+                continue;
+            }
+            let whole = ByteRange::new(0, length);
+            rev.standing = match access.volume_damaged(VolumeIndex(index as u32), whole) {
+                true => Standing::Doubted,
+                false => Standing::Unjudged,
+            };
+        }
+    }
+
+    // The set as the restore takes it, `missing` volumes short: the data
+    // volumes that arrived whole and were not judged otherwise, and one
+    // recovery volume in hand at each place: of several, the first that has
+    // the checksum it states. `None` when they are no one set: a volume
+    // bound past the set's count, or recovery volumes of sets of two shapes.
     fn set(
-        &self,
+        &mut self,
         judged: &BTreeMap<u32, bool>,
+        missing: u64,
         access: &mut dyn MemberAccess,
         budget: &Budget,
     ) -> Option<restore::Set> {
@@ -770,13 +904,15 @@ impl RarRecovery {
         // A RAR3 footer whose CRC32 fails may count any set: the first that
         // holds, or that has none to fail, says which set it is, and one
         // that fails and says another is passed over.
-        let mut accepted = |(stated, volume): &(Stated, Held<VolumeIndex>)| match stated.by {
-            StatedBy::Header | StatedBy::Name => true,
-            StatedBy::Footer => restore::sound(stated, *volume, access, budget),
-        };
         let mut shape = first;
         if revs.iter().any(|(stated, _)| !stated.same_set(&first)) {
-            let holds: Vec<bool> = revs.iter().map(&mut accepted).collect();
+            let holds: Vec<bool> = revs
+                .iter()
+                .map(|(stated, volume)| match stated.by {
+                    StatedBy::Header | StatedBy::Name => true,
+                    StatedBy::Footer => self.holds(stated, *volume, access, budget),
+                })
+                .collect();
             if let Some(at) = holds.iter().position(|holds| *holds) {
                 shape = revs[at].0;
             }
@@ -786,7 +922,7 @@ impl RarRecovery {
                 let same = stated.same_set(&shape);
                 let held = holds.next() == Some(true);
                 foreign |= !same && held;
-                same
+                same && held
             });
             if foreign {
                 return None;
@@ -817,29 +953,41 @@ impl RarRecovery {
         for rev in revs {
             places.entry(rev.0.position).or_default().push(rev);
         }
-        let mut recovery = vec![None; shape.rec_count as usize];
+        let mut chosen = Vec::new();
         for (position, copies) in places {
+            let volume = match (shape.by, copies.as_slice()) {
+                (_, [(_, only)]) => Some(*only),
+                // RAR 3.0 wrote each as long as the longest data volume.
+                (StatedBy::Name, _) => copies
+                    .iter()
+                    .map(|(_, volume)| *volume)
+                    .min_by_key(|volume| (volume.length < longest, self.doubted(volume.from))),
+                (StatedBy::Header | StatedBy::Footer, _) => copies
+                    .iter()
+                    .find(|(stated, volume)| self.holds(stated, *volume, access, budget))
+                    .map(|(_, volume)| *volume),
+            };
+            chosen.extend(volume.map(|volume| (position, volume)));
+        }
+        // Doubted ones only as far as the others do not reach.
+        let good = chosen
+            .iter()
+            .filter(|(_, volume)| !self.doubted(volume.from))
+            .count() as u64;
+        let mut room = missing.saturating_sub(good);
+        let mut recovery = vec![None; shape.rec_count as usize];
+        for (position, volume) in chosen {
             // A RAR 3.0 name may state a place past the set's last.
             let Some(place) = recovery.get_mut(position as usize) else {
                 continue;
             };
-            let first = copies.first().map(|(_, volume)| *volume);
-            *place = if copies.len() < 2 {
-                first
-            } else {
-                let mut good = copies.iter().filter(|(stated, volume)| match stated.by {
-                    StatedBy::Header | StatedBy::Footer => {
-                        restore::sound(stated, *volume, access, budget)
-                    }
-                    // RAR 3.0 wrote each as long as the longest data volume.
-                    StatedBy::Name => volume.length >= longest,
-                });
-                match (good.next(), good.next()) {
-                    (Some(_), Some(_)) => return None,
-                    (Some((_, volume)), None) => Some(*volume),
-                    (None, _) => first,
+            if self.doubted(volume.from) {
+                if room == 0 {
+                    continue;
                 }
-            };
+                room -= 1;
+            }
+            *place = Some(volume);
         }
         let sizes = match shape.by {
             StatedBy::Header => self.header().map_or_default(|header| header.sizes),
@@ -848,34 +996,24 @@ impl RarRecovery {
         Some(restore::Set::new(data, recovery, sizes))
     }
 
-    // The recovery volumes in hand that state a place in the set, each with
-    // what it states. A RAR3 one posted under another's name takes its
-    // place, as a file saved over it would.
+    fn doubted(&self, volume: VolumeIndex) -> bool {
+        self.revs[volume.0 as usize].standing == Standing::Doubted
+    }
+
+    // The recovery volumes in hand that state a place in the set and were
+    // not found unsound, each with what it states.
     fn placed(&self) -> Vec<(Stated, Held<VolumeIndex>)> {
         let stem = self.bound_stem();
-        let mut latest: BTreeMap<&str, usize> = BTreeMap::new();
-        for (index, rev) in self.revs.iter().enumerate() {
-            if rev.usable() {
-                latest.insert(&rev.name, index);
-            }
-        }
         self.revs
             .iter()
             .enumerate()
+            .filter(|(_, rev)| rev.usable() && rev.standing != Standing::Unsound)
             .filter_map(|(index, rev)| {
-                let length = rev.length.filter(|_| rev.usable())?;
-                let stated = rev.stated(stem.as_deref())?;
-                let replaced = match stated.by {
-                    StatedBy::Header => false,
-                    StatedBy::Footer | StatedBy::Name => {
-                        latest.get(rev.name.as_str()) != Some(&index)
-                    }
-                };
-                (!replaced).then_some((
-                    stated,
+                Some((
+                    rev.stated(stem.as_deref())?,
                     Held {
                         from: VolumeIndex(index as u32),
-                        length,
+                        length: rev.length?,
                     },
                 ))
             })
@@ -894,7 +1032,7 @@ impl RarRecovery {
     // Last, whether this ruling proved the set an unnamed recovery volume's
     // by a volume it rebuilt (`rebuild`).
     fn rule(
-        &self,
+        &mut self,
         access: &mut dyn MemberAccess,
         budget: &Budget,
     ) -> (RepairOutcome, BTreeMap<u32, bool>, bool) {
@@ -943,7 +1081,7 @@ impl RarRecovery {
             }
         }
         let at = (unjudged, &mut buffer);
-        let (outcome, proved) = self.rebuild(access, budget, header.as_ref(), &mut judged, at);
+        let (outcome, proved) = self.rebuild(access, budget, &mut judged, at);
         (outcome, judged, proved)
     }
 
@@ -965,25 +1103,22 @@ impl RarRecovery {
     // (`absent`) and rebuilds them into those once they are in. Each
     // rebuilt volume is judged again by that one proof. The second value
     // says whether this ruling proved the set.
+    //
+    // A restore that comes to nothing has each recovery volume in hand judged
+    // by its own checksum, and the ones that fail count no more: the set is
+    // restored again from the others in hand, waits for the ones still to
+    // come, or is impossible. Each restore after the first follows one that
+    // set at least one volume aside so, which is never used again, so a
+    // ruling runs at most one restore for each bad volume and one more.
     fn rebuild(
-        &self,
+        &mut self,
         access: &mut dyn MemberAccess,
         budget: &Budget,
-        header: Option<&Header>,
         judged: &mut BTreeMap<u32, bool>,
         (mut unjudged, buffer): (bool, &mut Vec<u8>),
     ) -> (RepairOutcome, bool) {
         let unproved = self.unnamed && !self.proved(judged);
-        let missing = self.missing(judged);
-        if missing == 0 {
-            let clean = match unproved {
-                true => RepairOutcome::Unread,
-                false => RepairOutcome::Clean,
-            };
-            return (clean, false);
-        }
-        let usable = self.usable();
-        let impossible = |missing: u64, unjudged: bool| {
+        let impossible = |missing: u64, usable: u64, unjudged: bool| {
             if unjudged || unproved {
                 RepairOutcome::Unread
             } else {
@@ -993,32 +1128,56 @@ impl RarRecovery {
                 }
             }
         };
-        if missing > usable {
-            let short = if self.coming() {
-                RepairOutcome::Waiting
-            } else {
-                impossible(missing, unjudged)
-            };
-            return (short, false);
-        }
-        let Some(set) = self.set(judged, access, budget) else {
-            return (impossible(missing, unjudged), false);
-        };
-        access.will_write(self.writes(&set, judged, access));
-        let rebuilt = match restore::restore(&set, access, budget) {
-            Ok(rebuilt) => rebuilt,
-            Err(Failed::Unrestorable | Failed::Unkept) => {
-                return (impossible(missing, unjudged), false);
+        self.doubt(access);
+        let mut said = 0;
+        let (rebuilt, usable) = loop {
+            // A volume set aside may be the one that counted the set.
+            let missing = self.missing(judged);
+            if missing == 0 {
+                let clean = match unproved {
+                    true => RepairOutcome::Unread,
+                    false => RepairOutcome::Clean,
+                };
+                return (clean, false);
             }
-            Err(Failed::Refused) => return (RepairOutcome::Waiting, false),
+            let usable = self.usable();
+            if missing > usable {
+                let short = if self.coming() {
+                    RepairOutcome::Waiting
+                } else {
+                    impossible(missing, usable, unjudged)
+                };
+                return (short, false);
+            }
+            let restored = match self.set(judged, missing, access, budget) {
+                // Its volumes were judged as they were chosen, and too few of
+                // them hold.
+                Some(_) if missing > self.usable() => continue,
+                Some(set) => {
+                    let writes = self.writes(&set, judged, access);
+                    access.will_write(writes.saturating_sub(said));
+                    said = said.max(writes);
+                    restore::restore(&set, access, budget)
+                }
+                None => Err(Failed::Unrestorable),
+            };
+            match restored {
+                Ok(rebuilt) => break (rebuilt, usable),
+                Err(Failed::Unrestorable) if self.discount(access, budget) => {}
+                Err(Failed::Unrestorable | Failed::Unkept) => {
+                    return (impossible(missing, usable, unjudged), false);
+                }
+                Err(Failed::Refused) => return (RepairOutcome::Waiting, false),
+            }
         };
+        let header = self.header();
         let rebuilt: Vec<_> = rebuilt
             .into_iter()
             .map(|volume| {
                 let read =
                     &mut |range, into: &mut Vec<u8>| access.read_aside(&volume.aside, range, into);
                 let at = (volume.index, volume.length, self.unnamed);
-                let whole = Self::judge(header, at, None, read, buffer);
+                let whole = Self::judge(header.as_ref(), at, None, read, buffer);
                 (volume, whole)
             })
             .collect();
@@ -1056,7 +1215,7 @@ impl RarRecovery {
                 damaged: left,
                 reachable: usable,
             },
-            left => impossible(left, unjudged),
+            left => impossible(left, usable, unjudged),
         };
         (outcome, unproved)
     }

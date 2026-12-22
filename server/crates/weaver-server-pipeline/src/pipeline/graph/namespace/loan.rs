@@ -1800,6 +1800,19 @@ impl MemberAccess for Lent {
         }
         read
     }
+
+    fn volume_damaged(&self, volume: VolumeIndex, range: ByteRange) -> bool {
+        let Some(&at) = self.volumes.get(&volume) else {
+            return false;
+        };
+        let Some(within) = self.in_member(self.set, range) else {
+            return false;
+        };
+        self.note(at, Some(within));
+        self.members
+            .get(&at)
+            .is_some_and(|taken| taken.coverage.damaged(within))
+    }
 }
 
 impl Lent {
