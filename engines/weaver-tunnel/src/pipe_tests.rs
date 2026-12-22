@@ -1403,6 +1403,28 @@ async fn a_fallback_rung_whose_proxy_resolves_is_handed_the_name() {
     assert_eq!(second.dialled(), [Vec::<IpAddr>::new()]);
 }
 
+// An open our own I2P session had no tunnels for is the route's failure,
+// not the destination's, and cools neither the leg nor the rung. One the
+// destination left unanswered is the destination's.
+#[test]
+fn an_i2p_open_with_no_tunnels_is_the_routes_failure_and_no_path_evidence() {
+    use crate::metrics::DialResult;
+    use weaver_i2p_proto::session::{Fault, Unreached};
+    for (cause, far, counted) in [
+        (Unreached::NoTunnels, None, DialResult::Hop),
+        (
+            Unreached::Unanswered,
+            Some(crate::DialCause::Unreachable),
+            DialResult::Destination,
+        ),
+    ] {
+        let error = DialError::I2p(Fault::Unreached(cause));
+        assert_eq!(error.dial_cause(), far);
+        assert!(!error.is_path_evidence());
+        assert_eq!(DialResult::of::<()>(&Err(error)), counted);
+    }
+}
+
 #[test]
 #[expect(
     clippy::disallowed_methods,
