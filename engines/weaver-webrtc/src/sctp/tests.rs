@@ -619,7 +619,7 @@ fn retransmit_and_backoff() {
     }
     assert_eq!(packet(&mut a, now), dropped);
     let mut deadline = a.deadline().unwrap();
-    for _ in 0..4 {
+    for _ in 0..5 {
         a.timeout(deadline);
         assert_eq!(packet(&mut a, deadline), dropped);
         let next = a.deadline().unwrap();
@@ -652,11 +652,11 @@ fn window_probes_do_not_spend_the_loss_budget() {
     }
     put32(&mut sack, 20, 32768);
     a.receive(&mut sack, now);
+    // It is lost once more, and what follows it shows that.
     assert_eq!(packet(&mut a, now), probe);
-    now = a.deadline().unwrap();
-    a.timeout(now);
-    assert_eq!(transfer(&mut a, &mut b, now), probe);
     transfer(&mut a, &mut b, now);
+    transfer(&mut b, &mut a, now);
+    assert_eq!(transfer(&mut a, &mut b, now), probe);
     transfer(&mut b, &mut a, now);
     assert_eq!(b.read().unwrap(), "pending");
     assert!(a.tx.empty());
@@ -746,10 +746,13 @@ fn lost_probe_does_not_enable_large_datagrams() {
     assert_eq!(a.transmit(&mut buf, now), Some(1408));
     let retry = a.deadline().unwrap();
     a.timeout(retry);
+    // The loss probe is new data. Its SACK shows that both chunks of the
+    // larger datagram are lost, and each goes again by itself.
     assert_eq!(a.transmit(&mut buf, retry), Some(MTU));
     b.receive(&mut buf[..MTU], retry);
     let ack = retry + Duration::from_millis(20);
     assert_eq!(transfer(&mut b, &mut a, ack)[12], SACK);
+    assert_eq!(a.transmit(&mut buf, ack), Some(MTU));
     assert_eq!(a.transmit(&mut buf, ack), Some(1408 - MTU + 12));
     assert_eq!(a.transmit(&mut buf, ack), Some(MTU));
 }
@@ -762,6 +765,11 @@ fn recovery_whole_window_one_expiry() {
     assert!(a.write(payload.clone()).is_none());
     let lost: Vec<_> = std::iter::from_fn(|| next_packet(&mut a, now)).collect();
     assert_eq!(lost.len(), 10);
+    // So is the probe for it.
+    let probe = a.deadline().unwrap();
+    a.timeout(probe);
+    assert_eq!(packet(&mut a, probe), lost[9]);
+    assert!(next_packet(&mut a, probe).is_none());
     let mut at = a.deadline().unwrap();
     a.timeout(at);
     let mut recovered = 0;
@@ -1556,11 +1564,14 @@ fn retransmitted_sample_keeps_backed_off_rto() {
     let (mut a, mut b) = pair(now, true);
     a.write(Bytes::from_static(b"x"));
     packet(&mut a, now);
+    let probe = a.deadline().unwrap();
+    a.timeout(probe);
+    packet(&mut a, probe);
     let retry = a.deadline().unwrap();
     a.timeout(retry);
     transfer(&mut a, &mut b, retry);
     let backed_off = a.deadline().unwrap() - retry;
-    assert_eq!(backed_off, (retry - now) * 2);
+    assert_eq!(backed_off, (retry - probe) * 2);
     let at = b.deadline().unwrap();
     transfer(&mut b, &mut a, at);
     assert!(a.tx.empty());
@@ -1571,13 +1582,14 @@ fn retransmitted_sample_keeps_backed_off_rto() {
 
 #[test]
 fn withdrawn_last_gap() {
-    let now = Instant::now();
+    let mut now = Instant::now();
     let (mut a, b) = pair(now, true);
     let base = a.tx.last;
     for _ in 0..3 {
         assert!(a.write(Bytes::from_static(b"x")).is_none());
         packet(&mut a, now);
     }
+    now += Duration::from_millis(20);
     let mut report = [0; 32];
     put32(&mut report, 16, base.0);
     put32(&mut report, 20, 3);
@@ -1591,11 +1603,19 @@ fn withdrawn_last_gap() {
     let n = b.header.finish(&mut report, SACK, 0, 12);
     a.receive(&mut report[..n], now);
     assert!(a.write(Bytes::from_static(b"y")).is_none());
+    // The last was reported once, so the two sent before it go again. The
+    // peer's window has no room for the fourth byte.
+    for n in 1..=2 {
+        assert_eq!(u32_at(&packet(&mut a, now), 16), base.plus(n).0);
+    }
     assert!(next_packet(&mut a, now).is_none());
     put32(&mut report, 16, base.next().0);
     b.header.finish(&mut report, SACK, 0, 12);
     a.receive(&mut report[..n], now);
-    assert_eq!(u32_at(&packet(&mut a, now), 16), base.plus(4).0);
+    // The third left before a retransmission that has arrived.
+    for n in 3..=4 {
+        assert_eq!(u32_at(&packet(&mut a, now), 16), base.plus(n).0);
+    }
 }
 
 #[test]
@@ -2094,3 +2114,256 @@ fn a_gap_that_outlives_its_batch_is_one_loss() {
     }
     assert_eq!(bulk.a.retransmissions(), 1);
 }
+
+impl Bulk {
+    /// A path on which only 20 ms round trips have been measured, with all
+    /// written data delivered.
+    fn settled() -> Self {
+        let mut bulk = Self::new();
+        bulk.a.path_changed();
+        for _ in 0..3 {
+            bulk.round();
+        }
+        bulk.finish();
+        bulk
+    }
+
+    fn finish(&mut self) {
+        while !self.a.tx.empty() {
+            self.acknowledged(usize::MAX);
+            let sent = self.waiting();
+            self.deliver(sent, true);
+        }
+        self.acknowledged(usize::MAX);
+    }
+
+    /// The packets that can leave now, with nothing more written.
+    fn waiting(&mut self) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| next_packet(&mut self.a, self.now)).collect()
+    }
+
+    /// Exactly `n` packets of new data.
+    fn flight(&mut self, n: usize) -> Vec<Vec<u8>> {
+        assert!(self.a.write(Bytes::from(vec![7; n * (MTU - 28)])).is_none());
+        let sent = self.waiting();
+        assert_eq!(sent.len(), n);
+        sent
+    }
+
+    fn expire(&mut self) -> Duration {
+        let from = std::mem::replace(&mut self.now, self.a.deadline().unwrap());
+        self.a.timeout(self.now);
+        self.now - from
+    }
+}
+
+fn tsns(packets: &[Vec<u8>]) -> Vec<Tsn> {
+    packets.iter().map(|p| data_tsn(p)).collect()
+}
+
+// RFC 8985 sections 7.2 to 7.4.1. The timeout would come after 200 ms.
+#[test]
+fn a_lost_end_of_a_flight_is_shown_by_one_probe() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.flight(10);
+    let lost = tsns(&sent.split_off(7));
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    let wait = bulk.expire();
+    assert_eq!(wait, Duration::from_millis(42), "two round trips");
+    let probe = bulk.waiting();
+    assert_eq!(tsns(&probe), lost[2..], "one packet, the last");
+    bulk.deliver(probe, true);
+    bulk.acknowledged(usize::MAX);
+    // Two behind one that arrived: lost when a quarter round trip is over.
+    let again = bulk.waiting();
+    assert_eq!(tsns(&again), lost[..2]);
+    bulk.deliver(again, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.a.tx.empty());
+}
+
+// RFC 8985 section 7.4.2. The peer reports a duplicate when both arrive.
+#[test]
+fn a_probe_that_repairs_the_only_loss_reduces_the_window_once() {
+    let mut windows = Vec::new();
+    for late in [false, true] {
+        let mut bulk = Bulk::settled();
+        let mut sent = bulk.flight(10);
+        let last = sent.split_off(9);
+        bulk.deliver(sent, true);
+        bulk.acknowledged(usize::MAX);
+        bulk.expire();
+        let mut probe = bulk.waiting();
+        assert_eq!(tsns(&probe), tsns(&last));
+        if late {
+            probe.splice(..0, last);
+        }
+        bulk.deliver(probe, true);
+        bulk.finish();
+        // Too little to fill the window, so it does not grow.
+        let more = bulk.flight(4);
+        bulk.deliver(more, true);
+        bulk.finish();
+        windows.push(bulk.send(usize::MAX).len());
+    }
+    let [repaired, late] = windows[..] else {
+        unreachable!()
+    };
+    assert!(
+        (late * 4 / 10..=late * 6 / 10).contains(&repaired),
+        "{repaired} against {late}"
+    );
+}
+
+#[test]
+fn a_probe_is_new_data_when_there_is_some() {
+    let mut bulk = Bulk::settled();
+    // More than a window, all of it lost.
+    let lost = bulk.send(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    bulk.expire();
+    let probe = bulk.waiting();
+    assert_eq!(probe.len(), 1, "one packet past the window");
+    assert_eq!(data_tsn(&probe[0]), data_tsn(lost.last().unwrap()).next());
+    bulk.deliver(probe, true);
+    bulk.acknowledged(usize::MAX);
+    let again = bulk.waiting();
+    assert_eq!(tsns(&again)[..lost.len()], tsns(&lost));
+}
+
+// RFC 8985 section 6.2: the retransmission is lost once a chunk sent after
+// it has arrived. The timeout is not needed.
+#[test]
+fn a_lost_retransmission_goes_again_a_round_trip_later() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.send(usize::MAX);
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    for n in 1..=3 {
+        bulk.acknowledged(usize::MAX);
+        let mut next = bulk.send(usize::MAX);
+        assert_eq!(data_tsn(&next.remove(0)), lost);
+        assert!(next.iter().all(|p| data_tsn(p).after(lost)));
+        assert_eq!(bulk.a.retransmissions(), n);
+        bulk.deliver(next, true);
+    }
+}
+
+// RFC 5681 section 4.3: the loss of a retransmission is one more reduction.
+#[test]
+fn each_loss_of_a_retransmission_reduces_the_window_once_more() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.send(usize::MAX);
+    sent.remove(0);
+    bulk.deliver(sent, true);
+    let mut flights = Vec::new();
+    for _ in 0..3 {
+        bulk.acknowledged(usize::MAX);
+        let mut next = bulk.send(usize::MAX);
+        next.remove(0);
+        flights.push(next.len());
+        bulk.deliver(next, true);
+    }
+    for pair in flights.windows(2) {
+        assert!(
+            (pair[0] * 4 / 10..=pair[0] * 6 / 10).contains(&pair[1]),
+            "{flights:?}"
+        );
+    }
+}
+
+#[test]
+fn a_path_that_reorders_is_given_a_quarter_round_trip() {
+    let mut bulk = Bulk::settled();
+    // One packet arrives late, after the SACKs of three behind it.
+    let mut sent = bulk.flight(10);
+    let late = vec![sent.remove(0)];
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    bulk.deliver(late, true);
+    bulk.finish();
+    let before = bulk.a.retransmissions();
+
+    // From then on three are not enough. This one comes within 5 ms.
+    let mut sent = bulk.flight(10);
+    let mut late = sent.remove(0);
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    assert_eq!(bulk.a.deadline(), Some(bulk.now + Duration::from_millis(5)));
+    bulk.b.receive(&mut late, bulk.now);
+    bulk.a.receive(&mut packet(&mut bulk.b, bulk.now), bulk.now);
+    assert!(bulk.a.tx.empty());
+    assert_eq!(bulk.a.retransmissions(), before);
+
+    // This one does not come, and needs no further SACK to be sent again.
+    let mut sent = bulk.flight(10);
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    assert_eq!(bulk.expire(), Duration::from_millis(5));
+    assert_eq!(tsns(&bulk.waiting()), [lost]);
+}
+
+// RFC 9260 section 7.2.4 waits for three reports of a gap. A single one that
+// shows three chunks past it is taken as the same evidence.
+#[test]
+fn one_sack_with_three_chunks_past_a_gap_is_a_loss() {
+    for past in [2, 3] {
+        let mut bulk = Bulk::settled();
+        let mut sent = bulk.flight(past + 1);
+        let lost = data_tsn(&sent.remove(0));
+        bulk.deliver(sent, true);
+        let last = bulk.sacks.pop_back().unwrap();
+        assert_eq!(
+            (u16_at(&last, 28), u16_at(&last, 30) as usize),
+            (2, past + 1)
+        );
+        bulk.sacks = VecDeque::from([last]);
+        bulk.acknowledged(usize::MAX);
+        let again = bulk.waiting();
+        if past == 3 {
+            assert_eq!(tsns(&again), [lost]);
+        } else {
+            assert!(again.is_empty());
+            assert_eq!(bulk.expire(), Duration::from_millis(5));
+            assert_eq!(tsns(&bulk.waiting()), [lost]);
+        }
+    }
+}
+
+// RFC 9260 section 8.1 counts consecutive retransmissions to a peer, and
+// starts again whenever the peer acknowledges DATA.
+#[test]
+fn many_losses_of_one_chunk_do_not_end_an_association_whose_peer_answers() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.send(usize::MAX);
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    for _ in 0..20 {
+        bulk.acknowledged(usize::MAX);
+        let mut next = bulk.send(usize::MAX);
+        assert_eq!(data_tsn(&next.remove(0)), lost);
+        assert!(!next.is_empty());
+        bulk.deliver(next, true);
+        assert_eq!(bulk.a.state(), State::Open);
+    }
+    // Four expiries in a row, and then no more than a gap block, again and
+    // again.
+    for _ in 0..4 {
+        bulk.acknowledged(usize::MAX);
+        let mut sent = bulk.send(usize::MAX);
+        for _ in 0..4 {
+            bulk.expire();
+            sent.extend(bulk.send(usize::MAX));
+        }
+        sent.retain(|p| data_tsn(p) != lost);
+        assert!(!sent.is_empty());
+        bulk.deliver(sent, true);
+        assert_eq!(bulk.a.state(), State::Open);
+    }
+}
+

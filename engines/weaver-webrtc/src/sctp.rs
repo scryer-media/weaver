@@ -330,7 +330,7 @@ impl Association {
         [
             self.expires,
             self.flight.as_ref().and_then(|f| f.deadline),
-            self.tx.deadline,
+            self.tx.wake(),
             self.throttled,
             self.rx.deadline,
         ]
@@ -471,6 +471,7 @@ impl Association {
                             cumulative: tsn,
                             window: self.tx.window,
                             gaps: &[],
+                            duplicates: &[],
                         },
                         now,
                     )
