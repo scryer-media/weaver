@@ -432,6 +432,67 @@ fn files_linked_from_another_torrent_are_never_written() {
     assert!(store.initial_have(false).is_some());
 }
 
+// A torrent some of whose files are another's: a piece with a byte of one of
+// those is not written and, failed, is an error; one of its own files alone
+// is written and fetched again as any is.
+#[test]
+fn a_file_not_linked_is_written_beside_those_that_are() {
+    use crate::torrents::model::{LinkedFiles, WritePolicy};
+    use crate::torrents::store::LinkedFault;
+
+    let (source, torrent) = three_files();
+    let dir = tempfile::tempdir().unwrap();
+    for piece in 0..5 {
+        source.complete(piece, &torrent);
+    }
+    source.store.forget_now();
+    let theirs = source.dir.path().join("a.bin");
+    std::fs::hard_link(&theirs, dir.path().join("a.bin")).unwrap();
+    let store = Arc::new(
+        TorrentStore::new(
+            Arc::clone(&source.layout),
+            Files::new(
+                &source.layout,
+                &Default::default(),
+                dir.path().to_path_buf(),
+            )
+            .unwrap(),
+            None,
+            None,
+            crate::torrents::writes::Writes::for_test(),
+        )
+        .under(WritePolicy::PartlyLinked(LinkedFiles::of(3, [0]))),
+    );
+    let fault = |refused: anyhow::Error| refused.downcast_ref::<LinkedFault>().copied().unwrap();
+    let piece = |piece: usize| {
+        let end = torrent.len().min((piece + 1) * 1024);
+        Bytes::copy_from_slice(&torrent[piece * 1024..end])
+    };
+    assert_eq!(store.left(), 4200);
+    for own in 1..5 {
+        store.verified(own as u32, &piece(own)).unwrap();
+    }
+    assert_eq!(store.left(), 1024);
+    assert_eq!(store.linked_fault(), None);
+    // The first piece ends in the second file.
+    assert_eq!(
+        fault(store.verified(0, &piece(0)).unwrap_err()),
+        LinkedFault::Write
+    );
+    store.checking().unwrap();
+    store.failed(3).unwrap();
+    assert!(!store.has(3));
+    assert_eq!(store.linked_fault(), None);
+    assert_eq!(
+        fault(store.failed(0).unwrap_err()),
+        LinkedFault::Changed { piece: 0 }
+    );
+    store.forget_now();
+    assert_eq!(std::fs::read(theirs).unwrap(), torrent[..1000]);
+    let own = std::fs::read(dir.path().join("b.bin")).unwrap();
+    assert_eq!(own[24..], torrent[1024..3500]);
+}
+
 // libtorrent `storage_utils::verify_resume_data`: the pieces kept are had
 // at the next start only while their files hold them. A file gone, a file
 // cut short and a folder in a file's place each lose the pieces whose bytes

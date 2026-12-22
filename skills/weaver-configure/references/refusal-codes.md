@@ -23,7 +23,8 @@ resolver runs: fix the variables file against the operation's comment.
 
 `SubmitCrossSeed` answers a refusal as data (`submitCrossSeed.refusal`), with
 exit 0. `torrentId` is the torrent it is about, `file` the first file of the
-.torrent it is about, by position, and `reason` the exact cause.
+.torrent it is about, by position, `missingFile` one no torrent here has,
+and `reason` the exact cause.
 
 | `refusal.code` | Meaning | Do |
 |---|---|---|
@@ -32,6 +33,6 @@ exit 0. `torrentId` is the torrent it is about, `file` the first file of the
 | `INVALID` | The file is no torrent file | Ask for the right file. |
 | `NOT_ADMITTED` | An ordinary add of it would be refused | Report `reason`. |
 | `NOTHING_ALIKE` | No torrent held has a file as long as its largest | It is not held here; an ordinary add would download it. |
-| `NO_MATCH` | No torrent held has all its files | Under `STRICT`, offer `FLEXIBLE`. |
+| `NO_MATCH` | No torrent held has all its files | Under `STRICT`, offer `FLEXIBLE`; under `FLEXIBLE`, `PARTIAL`. `TOO_MUCH_MISSING`: `torrentId` lacks `missingBytes` of `contentBytes`, over the 2 percent `PARTIAL` allows. |
 | `NOT_PROVEN` | Its files were paired, but not shown to be the same | `SOURCE_UNCHECKED`: the operator rechecks `torrentId`, then try again. Else report `reason`. |
-| `NOT_PLACED` | Its files could not be linked | Report `reason`; `LINKS_NOT_SUPPORTED`: the disk can make no link there. |
+| `NOT_PLACED` | Its files could not be linked | Report `reason`; `LINKS_NOT_SUPPORTED`: the disk can make no link there. `SHARED_PIECE`: `file` would be a hard link and shares a piece with `missingFile`, so downloading that would write to it; a disk that clones files takes it. |

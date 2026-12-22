@@ -731,6 +731,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
                 link: Some(LinkKind::Cloned),
                 origin: Some(origin),
                 origin_id: None,
+                linked_files: None,
             }),
             unpack_in_force: None,
             unpack_over: false,
@@ -827,6 +828,7 @@ fn picks_are_the_walk_of_every_record(db: &Database) {
             live[job_id]
                 .record
                 .cross_seed
+                .as_ref()
                 .and_then(|placed| placed.origin)
         })
         .collect()

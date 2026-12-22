@@ -4,12 +4,24 @@
 // Which of a searchee's files each of a candidate's files may be, by path
 // and length alone. Lengths match exactly or not at all. A pairing says only
 // that the files may be the same: `prover` says whether they are.
+//
+// A partial match leaves files of the candidate without a partner: those are
+// missing, and are what the torrent would still have to download.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use weaver_torrent::core::Id32;
 
 use crate::torrent::{Torrent, TorrentFile};
+
+// The most of a candidate's content that may be missing from a searchee, in
+// hundredths.
+pub const MOST_MISSING_PERCENT: u64 = 2;
+
+// The most a partial cross-seed may have left to download and still start by
+// itself.
+pub const MOST_LEFT_TO_START: u64 = 50 << 20;
 
 // What makes two files a pair.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,6 +31,8 @@ pub enum Mode {
     // The same length.
     #[default]
     Flexible,
+    // The same length, for all but a small part of the content.
+    Partial,
 }
 
 // How a pair was chosen among several searchee files of its length.
@@ -40,16 +54,58 @@ pub struct Pair {
     pub tie: Option<Tie>,
 }
 
-// Every file of a candidate, padding aside, with its partner: in the
-// candidate's order, no searchee file twice.
+// Every file of a candidate, padding aside, with its partner or among the
+// missing: both in the candidate's order, no searchee file twice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pairing {
     pub(crate) pairs: Vec<Pair>,
+    pub(crate) missing: Vec<u32>,
 }
 
 impl Pairing {
     pub fn pairs(&self) -> &[Pair] {
         &self.pairs
+    }
+
+    // The candidate's files with no partner, by index: none but in a
+    // partial match.
+    pub fn missing(&self) -> &[u32] {
+        &self.missing
+    }
+
+    // The candidate's bytes that no partner holds whole pieces for: what
+    // there is to download once the paired files are in place.
+    pub fn left(&self, candidate: &Torrent) -> u64 {
+        if candidate.v1.is_none() {
+            // A v2 piece is of one file.
+            return self
+                .missing
+                .iter()
+                .map(|&file| candidate.file(file).length)
+                .sum();
+        }
+        let length = candidate.piece_length;
+        let mut left = 0;
+        let mut counted = 0;
+        for pieces in self.missing_pieces(candidate) {
+            let from = pieces.start.max(counted) * length;
+            let to = (pieces.end * length).min(candidate.total);
+            left += to.saturating_sub(from);
+            counted = pieces.end;
+        }
+        left
+    }
+
+    // The pieces of the candidate each missing file has bytes in, in order:
+    // two files next to one another may share one.
+    pub(crate) fn missing_pieces(&self, candidate: &Torrent) -> Vec<Range<u64>> {
+        let length = candidate.piece_length;
+        self.missing
+            .iter()
+            .map(|&file| candidate.file(file))
+            .filter(|file| file.length > 0)
+            .map(|file| file.offset / length..file.end().div_ceil(length))
+            .collect()
     }
 }
 
@@ -59,6 +115,8 @@ pub enum Decision {
     MatchedExactly(Pairing),
     // Every one has a partner of its length, some under another path.
     MatchedByLength(Pairing),
+    // Most have a partner of their length, and the rest are missing.
+    MatchedPartly(Pairing),
     Refused(Refusal),
 }
 
@@ -71,6 +129,11 @@ pub enum Refusal {
     SameInfoHash,
     #[error("one of the torrents has no files to match")]
     NoFiles,
+    #[error("none of the torrent's files has a partner")]
+    NothingPaired,
+    // Both in bytes of content.
+    #[error("{missing} of the torrent's {total} bytes have no partner")]
+    TooMuchMissing { missing: u64, total: u64 },
 }
 
 pub fn decide(candidate: &Torrent, searchee: &Torrent, mode: Mode) -> Decision {
@@ -82,15 +145,17 @@ pub fn decide(candidate: &Torrent, searchee: &Torrent, mode: Mode) -> Decision {
     }
     let paired = match mode {
         Mode::Strict => strict(candidate, searchee),
-        Mode::Flexible => flexible(candidate, searchee),
+        Mode::Flexible => all_paired(flexible(candidate, searchee)),
+        Mode::Partial => mostly_paired(candidate, flexible(candidate, searchee)),
     };
     match paired {
-        Ok(pairs) => {
-            let exact = pairs.iter().all(|pair| {
+        Ok(pairing) => {
+            let exact = pairing.pairs.iter().all(|pair| {
                 candidate.file(pair.candidate).path == searchee.file(pair.searchee).path
             });
-            let pairing = Pairing { pairs };
-            if exact {
+            if !pairing.missing.is_empty() {
+                Decision::MatchedPartly(pairing)
+            } else if exact {
                 Decision::MatchedExactly(pairing)
             } else {
                 Decision::MatchedByLength(pairing)
@@ -98,6 +163,31 @@ pub fn decide(candidate: &Torrent, searchee: &Torrent, mode: Mode) -> Decision {
         }
         Err(refusal) => Decision::Refused(refusal),
     }
+}
+
+// The pairing, when nothing is missing from it.
+fn all_paired(pairing: Pairing) -> Result<Pairing, Refusal> {
+    match pairing.missing.first() {
+        Some(&file) => Err(Refusal::NoPartner { file }),
+        None => Ok(pairing),
+    }
+}
+
+// The pairing, when little enough is missing from it.
+fn mostly_paired(candidate: &Torrent, pairing: Pairing) -> Result<Pairing, Refusal> {
+    if pairing.pairs.is_empty() {
+        return Err(Refusal::NothingPaired);
+    }
+    let missing = pairing
+        .missing
+        .iter()
+        .map(|&file| candidate.file(file).length)
+        .sum();
+    let total = candidate.content().map(|(_, file)| file.length).sum();
+    if u128::from(missing) * 100 > u128::from(total) * u128::from(MOST_MISSING_PERCENT) {
+        return Err(Refusal::TooMuchMissing { missing, total });
+    }
+    Ok(pairing)
 }
 
 // A metainfo's paths are its own: no two of its files share one.
@@ -108,9 +198,9 @@ fn by_path(searchee: &Torrent) -> HashMap<&str, (u32, &TorrentFile)> {
         .collect()
 }
 
-fn strict(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusal> {
+fn strict(candidate: &Torrent, searchee: &Torrent) -> Result<Pairing, Refusal> {
     let paths = by_path(searchee);
-    candidate
+    let pairs = candidate
         .content()
         .map(|(index, file)| {
             paths
@@ -123,7 +213,11 @@ fn strict(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusal>
                 })
                 .ok_or(Refusal::NoPartner { file: index })
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Pairing {
+        pairs,
+        missing: Vec::new(),
+    })
 }
 
 // Searchee files something tells alike, in order, handed out from the
@@ -150,7 +244,7 @@ impl Alike {
 // Files of one v2 root are paired first, over the whole candidate, then
 // those of one path, then of one name, then what is left: so no file is given
 // away while one that names it still waits.
-fn flexible(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusal> {
+fn flexible(candidate: &Torrent, searchee: &Torrent) -> Pairing {
     let paths = by_path(searchee);
     let mut lengths: HashMap<u64, Alike> = HashMap::new();
     let mut names: HashMap<(u64, &str), Alike> = HashMap::new();
@@ -204,27 +298,27 @@ fn flexible(candidate: &Torrent, searchee: &Torrent) -> Result<Vec<Pair>, Refusa
             partners[index as usize] = Some((there, Some(tie)));
         }
     }
-    candidate
-        .content()
-        .map(|(index, file)| {
-            let alike = lengths
-                .get_mut(&file.length)
-                .ok_or(Refusal::NoPartner { file: index })?;
-            let (there, tie) = match partners[index as usize] {
+    let mut pairing = Pairing {
+        pairs: Vec::new(),
+        missing: Vec::new(),
+    };
+    for (index, file) in candidate.content() {
+        let paired = lengths.get_mut(&file.length).and_then(|alike| {
+            let (searchee, tie) = match partners[index as usize] {
                 Some(partner) => partner,
-                None => (
-                    alike
-                        .take(&mut taken)
-                        .ok_or(Refusal::NoPartner { file: index })?,
-                    Some(Tie::Arbitrary),
-                ),
+                None => (alike.take(&mut taken)?, Some(Tie::Arbitrary)),
             };
-            Ok(Pair {
+            Some(Pair {
                 candidate: index,
-                searchee: there,
+                searchee,
                 // Empty files are all the same one.
                 tie: tie.filter(|_| alike.files.len() > 1 && file.length > 0),
             })
-        })
-        .collect()
+        });
+        match paired {
+            Some(pair) => pairing.pairs.push(pair),
+            None => pairing.missing.push(index),
+        }
+    }
+    pairing
 }

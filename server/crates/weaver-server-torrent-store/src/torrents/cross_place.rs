@@ -61,6 +61,10 @@ pub enum Refusal {
     Folder(io::ErrorKind),
     #[error("the disk can link no file from where the files are to where they would go")]
     NoLink,
+    #[error(
+        "file {linked}, which would be linked, shares a piece with file {missing}, which is not here"
+    )]
+    SharedPiece { linked: u32, missing: u32 },
     #[error("the torrent matched keeps its files closed")]
     SourceClosed,
     #[error("the file matched to file {file} is not there")]
@@ -98,6 +102,8 @@ pub struct ToPlace {
     pub layout: Arc<PieceLayout>,
     // Each candidate file with the source's it is.
     pub pairs: Vec<Pair>,
+    // The candidate files the source has none of. They are not made here.
+    pub missing: Vec<u32>,
     pub source: Arc<Files>,
 }
 
@@ -247,6 +253,9 @@ impl ToPlace {
             };
             let mut linked = None;
             for tried in tried {
+                if kind.is_none() && *tried == LinkKind::HardLinked {
+                    self.no_shared_piece()?;
+                }
                 if source_linked(links, *tried, &source, &to, file, length)? {
                     linked = Some(*tried);
                     break;
@@ -262,6 +271,48 @@ impl ToPlace {
             }
         }
         kind.ok_or(Refusal::NoLink)
+    }
+
+    // No piece has bytes of a file that would be a hard link and of one not
+    // here: fetching the piece would write to the first, which is the
+    // source's own.
+    fn no_shared_piece(&self) -> Result<(), Refusal> {
+        if self.missing.is_empty() {
+            return Ok(());
+        }
+        let mut absent = vec![false; self.layout.file_count()];
+        for file in &self.missing {
+            if let Some(absent) = absent.get_mut(*file as usize) {
+                *absent = true;
+            }
+        }
+        // The last file of each kind with bytes, and the last piece it is
+        // in.
+        let (mut linked, mut missing) = (None, None);
+        for (index, file) in self.layout.files().enumerate() {
+            let pieces = self.layout.file_pieces(index);
+            if file.padding || pieces.is_empty() {
+                continue;
+            }
+            let here = (index as u32, pieces.end - 1);
+            let (own, other) = if absent[index] {
+                (&mut missing, &linked)
+            } else {
+                (&mut linked, &missing)
+            };
+            if let Some((other, last)) = *other
+                && last >= pieces.start
+            {
+                let (linked, missing) = if absent[index] {
+                    (other, here.0)
+                } else {
+                    (here.0, other)
+                };
+                return Err(Refusal::SharedPiece { linked, missing });
+            }
+            *own = Some(here);
+        }
+        Ok(())
     }
 }
 
@@ -403,6 +454,17 @@ mod tests {
         }
 
         fn place(&self, links: &dyn Links) -> Result<Placement, Refusal> {
+            self.place_with(links, &[], &[])
+        }
+
+        // The same with `more` after its files, those `missing` names not
+        // here.
+        fn place_with(
+            &self,
+            links: &dyn Links,
+            more: &[(&str, u64, bool)],
+            missing: &[u32],
+        ) -> Result<Placement, Refusal> {
             let pair = |candidate, searchee| Pair {
                 candidate,
                 searchee,
@@ -413,13 +475,20 @@ mod tests {
                 parent: self.parent.clone(),
                 tracker_dir: "tracker.example".to_owned(),
                 name: " A/Set ".to_owned(),
-                layout: layout(&[
-                    ("x/y/b.bin", 700, false),
-                    (".pad/324", 324, true),
-                    ("x/a.bin", 1500, false),
-                    ("x/none", 0, false),
-                ]),
+                layout: layout(
+                    &[
+                        &[
+                            ("x/y/b.bin", 700, false),
+                            (".pad/324", 324, true),
+                            ("x/a.bin", 1500, false),
+                            ("x/none", 0, false),
+                        ],
+                        more,
+                    ]
+                    .concat(),
+                ),
                 pairs: vec![pair(0, 1), pair(2, 0), pair(3, 9)],
+                missing: missing.to_vec(),
                 source: Arc::clone(&self.source),
             }
             .run(links)
@@ -487,6 +556,50 @@ mod tests {
             fails_at: None,
         };
         assert_eq!(rig.place(&none).unwrap_err(), Refusal::NoLink);
+        rig.assert_untouched();
+    }
+
+    // `a.bin` ends 476 bytes into the third piece.
+    #[test]
+    fn a_missing_file_that_starts_a_piece_is_placed_beside_hard_links() {
+        let rig = Rig::new();
+        let more = [(".pad/548", 548, true), ("x/c.bin", 900, false)];
+        let placed = rig.place_with(&LINKS_ONLY, &more, &[5]).unwrap();
+        assert_eq!(placed.link, LinkKind::HardLinked);
+        assert_placed(&placed.dir);
+        assert!(!placed.dir.join("x/c.bin").exists());
+        placed.undo();
+        rig.assert_untouched();
+    }
+
+    #[test]
+    fn a_piece_of_a_held_and_a_missing_file_refuses_hard_links_alone() {
+        let rig = Rig::new();
+        let more = [("x/c.bin", 900, false), ("x/d.bin", 10, false)];
+        assert_eq!(
+            rig.place_with(&LINKS_ONLY, &more, &[4, 5]).unwrap_err(),
+            Refusal::SharedPiece {
+                linked: 2,
+                missing: 4
+            }
+        );
+        rig.assert_untouched();
+        // Clones are written like any file. This disk is only asked for one.
+        struct Cloning;
+        impl Links for Cloning {
+            fn clone_file(&self, mut source: &File, to: &Path) -> io::Result<Linked> {
+                io::copy(&mut source, &mut File::create_new(to)?)?;
+                Ok(Linked::Made)
+            }
+
+            fn hard_link(&self, _: &Path, _: &Path) -> io::Result<Linked> {
+                unreachable!("a clone was made")
+            }
+        }
+        let placed = rig.place_with(&Cloning, &more, &[4, 5]).unwrap();
+        assert_eq!(placed.link, LinkKind::Cloned);
+        assert_placed(&placed.dir);
+        placed.undo();
         rig.assert_untouched();
     }
 

@@ -3,8 +3,8 @@
 
 use crate::torrents::model::{
     ContentLayout, CrossSeed, CrossSeedOrigin, FilePriority, Infohash, KeptIntent, LinkKind,
-    PendingWebSeed, TorrentCounters, TorrentRecord, TorrentSource, TrackerEntry, UnpackCause,
-    UnpackEnd, UnpackResult,
+    LinkedFiles, PendingWebSeed, TorrentCounters, TorrentRecord, TorrentSource, TrackerEntry,
+    UnpackCause, UnpackEnd, UnpackResult,
 };
 use crate::torrents::model::{parse_file_priorities, parse_named_by};
 use weaver_server_base::jobs::ids::JobId;
@@ -258,7 +258,8 @@ pub async fn cross_seeds_among(
     let rows = SqlRuntime::fetch_all(
         datastore.read_exec(),
         &format!(
-            "SELECT job_id, source_job_id, link_kind, origin, origin_id FROM torrent_cross_seeds \
+            "SELECT job_id, source_job_id, link_kind, origin, origin_id, linked_files \
+               FROM torrent_cross_seeds \
               WHERE job_id IN ({among})"
         ),
         args,
@@ -266,15 +267,31 @@ pub async fn cross_seeds_among(
     .await?;
     rows.iter()
         .map(|row| {
+            let job_id = JobId(count(row, "job_id")?);
             let placed = CrossSeed {
                 source: opt_u64(row, "source_job_id")?.map(JobId),
                 link: LinkKind::of_code(&row.text("link_kind")?),
                 origin: CrossSeedOrigin::of_code(&row.text("origin")?),
                 origin_id: opt_u32(row, "origin_id")?,
+                linked_files: row
+                    .opt_bytes("linked_files")?
+                    .and_then(|kept| linked_files(job_id, &kept)),
             };
-            Ok((JobId(count(row, "job_id")?), placed))
+            Ok((job_id, placed))
         })
         .collect()
+}
+
+// None, which is every file linked and none written, for what does not read.
+fn linked_files(job_id: JobId, kept: &[u8]) -> Option<LinkedFiles> {
+    let read = LinkedFiles::decode(kept);
+    if read.is_none() {
+        tracing::warn!(
+            job_id = job_id.0,
+            "which files of a cross-seed are linked does not read; all are taken as linked"
+        );
+    }
+    read
 }
 
 // A torrent's row, with no metainfo: that is read from its own table.

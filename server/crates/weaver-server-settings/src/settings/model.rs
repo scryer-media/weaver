@@ -1519,15 +1519,19 @@ pub enum CrossSeedMatch {
     // Files may be named and laid out otherwise.
     #[default]
     Flexible,
+    // As flexible, and a small part of the content may be missing: it is
+    // downloaded.
+    Partial,
 }
 
 impl CrossSeedMatch {
-    pub const ALL: [Self; 2] = [Self::Strict, Self::Flexible];
+    pub const ALL: [Self; 3] = [Self::Strict, Self::Flexible, Self::Partial];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Strict => "strict",
             Self::Flexible => "flexible",
+            Self::Partial => "partial",
         }
     }
 

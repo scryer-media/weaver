@@ -1779,9 +1779,9 @@ pub enum MemoryRelease {
 }
 
 // Whether the torrent's files went where its client asked, where they may
-// be already.
+// be already, or were made of another torrent's.
 fn placed(record: &TorrentRecord) -> bool {
-    record.save_path.is_some() || record.files_dir.is_some()
+    record.save_path.is_some() || record.files_dir.is_some() || record.cross_seed.is_some()
 }
 
 // Why a session refusal leaves a torrent without one.
@@ -2001,6 +2001,9 @@ pub struct Seams {
     pub move_undo_fails: std::sync::atomic::AtomicBool,
     // The next move of a torrent's directory goes as between two disks.
     pub move_crosses_disks: std::sync::atomic::AtomicBool,
+    // The most bytes a cross-seed that lacks files starts by itself with,
+    // in place of `MOST_LEFT_TO_START`.
+    pub most_left_to_start: Mutex<Option<u64>>,
     // Run with the name each of a torrent's unpacked files is about to
     // move to, the look having found it free, right before the move.
     pub output_meets: Mutex<Option<OutputMeets>>,

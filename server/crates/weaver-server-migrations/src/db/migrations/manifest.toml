@@ -2734,3 +2734,20 @@ kind = "sql"
 file = "migrations/0175_cross_seed_snatch_attempts/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 176
+description = "Which files of a hard-linked cross-seed are not its own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0176_cross_seed_linked_files/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0176_cross_seed_linked_files/postgres.sql"
+engine = "postgres"
+scope = "all"

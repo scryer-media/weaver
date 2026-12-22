@@ -1798,6 +1798,10 @@ impl TorrentService {
                 if std::mem::take(&mut torrent.check_owed) {
                     self.rejudge_after_check(torrent, &session, &handle);
                 }
+                // Its first check says whether it starts by itself.
+                if torrent.record.kept == KeptIntent::AwaitingCheck {
+                    self.start_after_check(job_id, &session, &handle);
+                }
                 torrent.attached = Some(Attached {
                     session,
                     handle,

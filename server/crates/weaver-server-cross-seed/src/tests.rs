@@ -13,7 +13,9 @@ use weaver_torrent::storage::ReadTurns;
 use weaver_torrent::{SourceReads, TorrentFormat, TorrentMeta};
 
 use crate::lookup::{Found, MAX_EXAMINED, Searchees, find};
-use crate::matcher::{Decision, Mode, Pair, Pairing, Refusal as NoMatch, Tie, decide};
+use crate::matcher::{
+    Decision, MOST_MISSING_PERCENT, Mode, Pair, Pairing, Refusal as NoMatch, Tie, decide,
+};
 use crate::prover::{Proof, ReadCause, Refusal, SAMPLED, SearcheeFiles, SearcheeState, prove};
 use crate::torrent::Torrent;
 
@@ -247,6 +249,154 @@ fn lengths_match_exactly_or_not_at_all() {
     }
 }
 
+// A film and its sample, of which another torrent here lacks the notes.
+fn film_with_notes(notes: usize) -> (Content, Content) {
+    let whole = content(&[
+        ("film.mkv", bytes(1, 1_000_000)),
+        ("notes.nfo", bytes(2, notes)),
+        ("sample.mkv", bytes(3, 100_000)),
+    ]);
+    let mut held = whole.clone();
+    held.remove("notes.nfo");
+    (whole, held)
+}
+
+fn partly(candidate: &Torrent, searchee: &Torrent) -> Pairing {
+    match decide(candidate, searchee, Mode::Partial) {
+        Decision::MatchedPartly(pairing) => pairing,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_small_file_may_be_missing_from_a_partial_match_alone() {
+    let (whole, held) = film_with_notes(700);
+    let searchee = torrent("here", &held, TorrentFormat::V1, PIECE);
+    let candidate = torrent("there", &whole, TorrentFormat::V1, PIECE);
+    let notes = index(&candidate, "notes.nfo");
+    let pairing = partly(&candidate, &searchee);
+    assert_eq!(
+        named(&candidate, &searchee, &pairing),
+        [
+            ("film.mkv", "film.mkv", None),
+            ("sample.mkv", "sample.mkv", None),
+        ]
+    );
+    assert_eq!(pairing.missing(), [notes]);
+    // The notes lie in one piece, between the film's end and the sample.
+    assert_eq!(pairing.left(&candidate), PIECE as u64);
+    for mode in [Mode::Strict, Mode::Flexible] {
+        assert_eq!(
+            decide(&candidate, &searchee, mode),
+            Decision::Refused(NoMatch::NoPartner { file: notes })
+        );
+    }
+    // Nothing missing is a match as any other.
+    assert!(matches!(
+        decide(&searchee, &candidate, Mode::Partial),
+        Decision::MatchedExactly(pairing) if pairing.missing().is_empty()
+    ));
+}
+
+#[test]
+fn a_partial_match_is_refused_over_its_bound() {
+    // Two hundredths of the whole, to the byte, and one byte more.
+    let at_bound = 1_100_000 * MOST_MISSING_PERCENT / (100 - MOST_MISSING_PERCENT);
+    let decided = |notes: u64| {
+        let (whole, held) = film_with_notes(notes as usize);
+        decide(
+            &torrent("there", &whole, TorrentFormat::V1, PIECE),
+            &torrent("here", &held, TorrentFormat::V1, PIECE),
+            Mode::Partial,
+        )
+    };
+    assert!(matches!(decided(at_bound), Decision::MatchedPartly(_)));
+    assert_eq!(
+        decided(at_bound + 1),
+        Decision::Refused(NoMatch::TooMuchMissing {
+            missing: at_bound + 1,
+            total: 1_100_000 + at_bound + 1,
+        })
+    );
+}
+
+#[test]
+fn a_partial_match_pairs_a_file_at_least() {
+    let of = |seed, length| {
+        torrent(
+            "a",
+            &content(&[("a", bytes(seed, length))]),
+            TorrentFormat::V1,
+            PIECE,
+        )
+    };
+    assert_eq!(
+        decide(&of(1, 50_000), &of(2, 60_000), Mode::Partial),
+        Decision::Refused(NoMatch::NothingPaired)
+    );
+}
+
+// The piece the notes lie in is not whole here, and no hash of it is known
+// to anyone: every other is read as in a full match.
+#[test]
+fn a_piece_a_missing_file_has_bytes_in_is_never_read() {
+    let (whole, held) = film_with_notes(700);
+    let searchee = torrent("here", &held, TorrentFormat::V1, PIECE);
+    let candidate = torrent("there", &whole, TorrentFormat::V1, PIECE);
+    let mut pairing = partly(&candidate, &searchee);
+    // Read whole, as for a tie.
+    for pair in &mut pairing.pairs {
+        pair.tie = Some(Tie::ByName);
+    }
+    let whole_pieces = candidate.total / PIECE as u64;
+    assert_eq!(
+        prove(
+            &candidate,
+            &searchee,
+            &pairing,
+            DONE,
+            &Disk::of(&searchee, &held)
+        ),
+        Ok(Proof::ByReading {
+            pieces: whole_pieces as u32 - 1
+        })
+    );
+    // One whose only whole piece is shared with a missing file proves nothing.
+    let whole = content(&[("a.nfo", bytes(1, PIECE)), ("b.nfo", bytes(2, 10))]);
+    let mut shifted = whole.clone();
+    shifted.insert("0.nfo".into(), bytes(3, 10));
+    let searchee = torrent("here", &whole, TorrentFormat::V1, PIECE);
+    let candidate = torrent("there", &shifted, TorrentFormat::V1, PIECE);
+    let pairing = partly(&candidate, &searchee);
+    assert_eq!(pairing.left(&candidate), PIECE as u64);
+    assert_eq!(
+        prove(
+            &candidate,
+            &searchee,
+            &pairing,
+            DONE,
+            &Disk::of(&searchee, &whole)
+        ),
+        Err(Refusal::Unproven)
+    );
+}
+
+#[test]
+fn what_is_left_counts_a_piece_once() {
+    let mut held = content(&[("film.mkv", bytes(1, 1_000_000))]);
+    let searchee = torrent("here", &held, TorrentFormat::Hybrid, PIECE);
+    held.insert("x/1.nfo".into(), bytes(2, 100));
+    held.insert("x/2.nfo".into(), bytes(3, 200));
+    let left = |format| {
+        let candidate = torrent("there", &held, format, PIECE);
+        partly(&candidate, &searchee).left(&candidate)
+    };
+    // Both in the piece the film ends in.
+    let v1 = 1_000_300 - 1_000_000 / PIECE as u64 * PIECE as u64;
+    assert_eq!(left(TorrentFormat::V1), v1);
+    assert_eq!(left(TorrentFormat::V2), 300);
+}
+
 // Files are given out by path, then by name, then as they come, and a file
 // one names is never given to another before it. A path names one file alone,
 // so nothing was chosen there.
@@ -405,6 +555,7 @@ fn a_wrong_choice_between_files_of_one_length_is_refused() {
             searchee: index(&searchee, "b.bin"),
             tie: Some(Tie::Arbitrary),
         }],
+        missing: Vec::new(),
     };
     assert_eq!(
         prove(&candidate, &searchee, &right, DONE, &disk),

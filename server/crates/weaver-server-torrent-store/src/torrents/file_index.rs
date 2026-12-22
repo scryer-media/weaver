@@ -63,17 +63,17 @@ pub const OF_TOTAL_SQL: &str = "SELECT job_id FROM torrents \
       WHERE total_length BETWEEN {} AND {} \
         AND completed_at_ms IS NOT NULL AND retiring IS NULL LIMIT 1";
 
-// How far, in hundredths of a torrent's total, the size a feed says of it may
-// be from that total and still be its.
+// How far apart, in hundredths of the greater, a torrent's total and the size
+// a feed says may be. A torrent that lacks as much as a partial match allows
+// of one of that size is still of about it.
 const SIZE_LEEWAY: u128 = 2;
 
-// The totals `size` is within the leeway of.
+// The totals within the leeway of `size`.
 fn totals_about(size: u64) -> (i64, i64) {
-    let hundredths = u128::from(size) * 100;
     let bound = |total: u128| i64::try_from(total).unwrap_or(i64::MAX);
     (
-        bound(hundredths.div_ceil(100 + SIZE_LEEWAY)),
-        bound(hundredths / (100 - SIZE_LEEWAY)),
+        bound((u128::from(size) * (100 - SIZE_LEEWAY)).div_ceil(100)),
+        bound(u128::from(size) * 100 / (100 - SIZE_LEEWAY)),
     )
 }
 
@@ -238,7 +238,8 @@ pub trait TorrentFileIndexQueries {
     ) -> Result<Vec<IndexedFile>, StateError>;
 
     /// Whether a torrent whose download ended may be the one a feed says is
-    /// `size` bytes: one is, whose total is within 2 percent of it. One read
+    /// `size` bytes, or lack no more of it than a partial match allows: one
+    /// is, whose total is within 2 percent of it. One read
     /// of an index.
     fn holds_torrent_of_about(&self, size: u64) -> Result<bool, StateError>;
 
@@ -509,7 +510,8 @@ mod tests {
                 .flat_map(|part| [total * part / 100, (total * part).div_ceil(100)])
             {
                 let (least, most) = totals_about(size);
-                let within = u128::from(size.abs_diff(total)) * 100 <= u128::from(total) * 2;
+                let greater = u128::from(size.max(total));
+                let within = u128::from(size.abs_diff(total)) * 100 <= greater * 2;
                 let total = total as i64;
                 assert_eq!((least..=most).contains(&total), within, "{size} of {total}");
             }

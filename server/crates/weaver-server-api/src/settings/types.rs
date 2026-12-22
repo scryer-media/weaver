@@ -1861,6 +1861,9 @@ pub enum TorrentCrossSeedMatchGql {
     Strict,
     /// Files may be named and laid out otherwise.
     Flexible,
+    /// As `FLEXIBLE`, and up to 2 percent of the content may be missing: it
+    /// is downloaded.
+    Partial,
 }
 
 impl From<weaver_server_core::settings::model::CrossSeedMatch> for TorrentCrossSeedMatchGql {
@@ -1869,6 +1872,7 @@ impl From<weaver_server_core::settings::model::CrossSeedMatch> for TorrentCrossS
         match value {
             CrossSeedMatch::Strict => Self::Strict,
             CrossSeedMatch::Flexible => Self::Flexible,
+            CrossSeedMatch::Partial => Self::Partial,
         }
     }
 }
@@ -1878,6 +1882,7 @@ impl From<TorrentCrossSeedMatchGql> for weaver_server_core::settings::model::Cro
         match value {
             TorrentCrossSeedMatchGql::Strict => Self::Strict,
             TorrentCrossSeedMatchGql::Flexible => Self::Flexible,
+            TorrentCrossSeedMatchGql::Partial => Self::Partial,
         }
     }
 }

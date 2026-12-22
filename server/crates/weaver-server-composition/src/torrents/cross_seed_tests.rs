@@ -82,6 +82,7 @@ fn placed_from(job_id: u64, source: Option<u64>, link: LinkKind) -> TorrentRecor
             link: Some(link),
             origin: Some(CrossSeedOrigin::Operator),
             origin_id: None,
+            linked_files: None,
         }),
         ..torrent(job_id, Some([job_id as u8; 20]), None)
     }
@@ -191,8 +192,9 @@ fn a_link_or_origin_this_build_does_not_know_is_unknown() {
         link: None,
         origin: None,
         origin_id: None,
+        linked_files: None,
     };
-    assert_eq!(kept(&db, 1), Some(unknown));
+    assert_eq!(kept(&db, 1), Some(unknown.clone()));
     assert_eq!(WritePolicy::of(Some(&unknown)), WritePolicy::Linked);
     assert_eq!(WritePolicy::of(None), WritePolicy::Writable);
     assert_eq!(

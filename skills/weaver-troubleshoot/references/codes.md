@@ -220,7 +220,10 @@ tracker rule says. `exposure.dht` says whether a route runs the DHT.
 ### Cross-seeds
 
 A cross-seed is a torrent whose files were linked from a complete torrent
-held here instead of downloaded. `crossSeedOrigin` is `OPERATOR` (added by
+held here instead of downloaded. One added by a `PARTIAL` match lacks a
+little of its content: it is checked whole while `PAUSED`, then downloads the
+rest by itself, or stays paused until resumed when over 50 MiB is left.
+`crossSeedOrigin` is `OPERATOR` (added by
 the operator or an app) or `FEED` (an RSS rule with the `MATCH` action); null
 on any other torrent. `crossSeedOf` is the torrent it was linked from, null
 once that one is removed. `crossSeedLink`: `CLONED` (own files sharing
@@ -251,12 +254,16 @@ The rule's items are listed as accepted in the RSS sync report; what came of
 each is here alone. They are decided one at a time after the sync, and one a
 restart cut short is taken up at the next.
 
-`decision`, null until it is known: `ADDED`, `ALREADY_HELD`, `NO_SIZE` (the
+`decision`, null until it is known: `ADDED`, `ADDED_PARTLY` (it lacks a
+little, and downloads it once checked), `ADDED_WAITING` (it lacks over 50 MiB,
+and waits to be resumed), `ALREADY_HELD`, `NO_SIZE` (the
 item says no size), `NO_SIZE_ALIKE` (no complete torrent here of about that
 size), `NOTHING_ALIKE` (none has a file like its largest), `NO_MATCH` (none
-has all its files), `NOT_PROVEN` (files paired but not shown to be the same;
+has all its files), `TOO_MUCH_MISSING` (one lacks more than the 2 percent a
+`PARTIAL` match allows), `NOT_PROVEN` (files paired but not shown to be the same;
 rechecking the torrent held may help), `NOT_PLACED` (its files could not be
-linked), `NOT_ADMITTED` (an ordinary add would be refused), `FETCH_FAILED`,
+linked), `SHARED_PIECE` (a file that would be a hard link shares a piece with
+one that is missing), `NOT_ADMITTED` (an ordinary add would be refused), `FETCH_FAILED`,
 `NOT_A_TORRENT`, `TOO_LARGE`. `UNKNOWN`: written by a newer version.
 
 Route `reason` (`TorrentRouteReason`, on a torrent as `routeReason`):

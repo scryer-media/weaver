@@ -310,7 +310,7 @@ impl TorrentView {
             route_reason: *route_reason,
             paused_by: *paused_by,
             category: category.clone(),
-            cross_seed: *cross_seed,
+            cross_seed: cross_seed.clone(),
             scope: *scope,
             private: *private,
             forced: *forced,
@@ -998,7 +998,7 @@ impl TorrentService {
             category: settings
                 .category(record.category_id)
                 .map(|category| category.name.clone()),
-            cross_seed: record.cross_seed,
+            cross_seed: record.cross_seed.clone(),
             private: torrent.record.private,
             forced: record.forced,
             // Over the bytes it wants, all of them had when it wants none

@@ -1570,10 +1570,12 @@ impl TorrentGql {
             unpack_end: view.unpack_end,
             cross_seed_origin: view
                 .cross_seed
+                .as_ref()
                 .and_then(|placed| placed.origin)
                 .map(Into::into),
             cross_seed_link: view
                 .cross_seed
+                .as_ref()
                 .and_then(|placed| placed.link)
                 .map(Into::into),
             has_source: view

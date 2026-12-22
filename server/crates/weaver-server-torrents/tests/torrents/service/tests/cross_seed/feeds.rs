@@ -19,6 +19,7 @@ use crate::rss::{
     RssFeedRow, RssPersistenceQueries, RssQueries, RssRuleAction, RssRuleRow, RssSeenDecision,
     RssService, RssSyncReport,
 };
+use crate::settings::model::CrossSeedMatch;
 use crate::torrents::snatches::{
     CrossSeedSnatches, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
@@ -463,4 +464,43 @@ async fn items_with_passkeys(lines: Lines) {
     assert!(lines.contains("from a blocking thread"), "{lines}");
     assert!(lines.contains("a cross-seed was added"), "{lines}");
     assert!(!lines.contains(PASSKEY), "{lines}");
+}
+
+// Under a partial match an item that lacks a little is added, and its record
+// says whether it fetches that by itself; one that lacks too much is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_that_lacks_a_file_is_recorded_as_that() {
+    let fed = Fed::new().await;
+    let service = &fed.held.rig.service;
+    let mut settings = service.settings();
+    settings.torrent.cross_seed_match = CrossSeedMatch::Partial;
+    service.set_settings(settings).await;
+    let put = |path: &str, lacking: u32| {
+        let lacking = bytes(lacking, 13);
+        let torrent = partial::with_one_more(&path[1..], &lacking, true, None);
+        fed.served.put(path, StatusCode::OK, torrent);
+        // As a feed rounds it: near enough for each to be fetched.
+        fed.lists(&[(path, Some(101_000))]);
+    };
+    put("/over.torrent", 2_050);
+    fed.poll().await;
+    fed.held.assert_nothing_added().await;
+    put("/partly.torrent", 2_000);
+    fed.poll().await;
+    fed.held.starts_with(999);
+    put("/waiting.torrent", 1_000);
+    fed.poll().await;
+    for (path, decision) in [
+        ("/over.torrent", SnatchDecision::TooMuchMissing),
+        ("/partly.torrent", SnatchDecision::AddedPartly),
+        ("/waiting.torrent", SnatchDecision::AddedWaiting),
+    ] {
+        assert_eq!(
+            fed.came_to(path),
+            (SnatchState::Fetched, Some(decision)),
+            "{path}"
+        );
+    }
+    service.stop().await;
+    fed.held.assert_held_whole();
 }

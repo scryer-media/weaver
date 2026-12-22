@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::cross_seed::{CrossSeedOutcome, CrossSeedRefusal};
+use super::cross_seed::{
+    CrossSeedOutcome, CrossSeedRefusal, CrossSeedStart, MatchRefusal, PlaceRefusal,
+};
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
 use super::intake::{AddError, AddRequest};
@@ -10,7 +12,7 @@ use super::{ActionError, Asked, Inner, TorrentService, locked, state_error};
 use crate::SchedulerError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
-    AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker,
+    AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker, CrossSeedMade,
     CrossSeedRefused, JobClass, RefusalReason, Submission,
 };
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
@@ -519,7 +521,14 @@ impl ClassIntake for TorrentClass {
             .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
         let (hashes, added) = service.cross_seed_asked(metainfo, None, asker).await;
         let added = match added {
-            Ok(CrossSeedOutcome::Added(added)) => Ok(added.job_id),
+            Ok(CrossSeedOutcome::Added(added)) => Ok(CrossSeedMade {
+                job_id: added.job_id,
+                decision: match added.start {
+                    CrossSeedStart::Seeds => SnatchDecision::Added,
+                    CrossSeedStart::Fetches { .. } => SnatchDecision::AddedPartly,
+                    CrossSeedStart::Waits { .. } => SnatchDecision::AddedWaiting,
+                },
+            }),
             // It is what was here, whatever it gained.
             Ok(CrossSeedOutcome::TrackersAdded { job_id, .. }) => Err(CrossSeedRefused {
                 text: CrossSeedRefusal::AlreadyHeld(job_id).to_string(),
@@ -540,9 +549,26 @@ impl ClassIntake for TorrentClass {
                         | AddError::Forbidden(_) => SnatchDecision::NotAdmitted,
                     },
                     CrossSeedRefusal::NothingAlike { .. } => SnatchDecision::NothingAlike,
-                    CrossSeedRefusal::NoMatch { .. } => SnatchDecision::NoMatch,
+                    CrossSeedRefusal::NoMatch { refusal, .. } => match refusal {
+                        MatchRefusal::TooMuchMissing { .. } => SnatchDecision::TooMuchMissing,
+                        MatchRefusal::NoPartner { .. }
+                        | MatchRefusal::SameInfoHash
+                        | MatchRefusal::NoFiles
+                        | MatchRefusal::NothingPaired => SnatchDecision::NoMatch,
+                    },
                     CrossSeedRefusal::NotProven { .. } => SnatchDecision::NotProven,
-                    CrossSeedRefusal::NotPlaced { .. } => SnatchDecision::NotPlaced,
+                    CrossSeedRefusal::NotPlaced { refusal, .. } => match refusal {
+                        PlaceRefusal::SharedPiece { .. } => SnatchDecision::SharedPiece,
+                        PlaceRefusal::DestinationExists
+                        | PlaceRefusal::Folder(_)
+                        | PlaceRefusal::NoLink
+                        | PlaceRefusal::SourceClosed
+                        | PlaceRefusal::SourceMissing { .. }
+                        | PlaceRefusal::SourceOutside { .. }
+                        | PlaceRefusal::SourceChanged { .. }
+                        | PlaceRefusal::Path { .. }
+                        | PlaceRefusal::File { .. } => SnatchDecision::NotPlaced,
+                    },
                 },
             }),
         };

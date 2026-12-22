@@ -668,6 +668,15 @@ type CrossSeedAdded {
 	How they were made from the other torrent's.
 	"""
 	link: CrossSeedLink!
+	"""
+	What it does first.
+	"""
+	start: CrossSeedStart!
+	"""
+	How many bytes it has to download: those of every piece a file the
+	other torrent lacks has a part in.
+	"""
+	bytesLeft: Int!
 }
 
 """
@@ -763,6 +772,18 @@ type CrossSeedRefusal {
 	The piece the reason is about, by its index in the torrent refused.
 	"""
 	piece: Int
+	"""
+	The file no torrent here has, by its index in the torrent refused.
+	"""
+	missingFile: Int
+	"""
+	How many bytes of its content `torrentId` lacks.
+	"""
+	missingBytes: Int
+	"""
+	How many bytes its content is.
+	"""
+	contentBytes: Int
 	"""
 	Whether torrents here were left unlooked at, past the most one add
 	looks at.
@@ -868,6 +889,15 @@ enum CrossSeedRefusalReason {
 	"""
 	NO_FILES
 	"""
+	`NO_MATCH`: `torrentId` has none of its files.
+	"""
+	NOTHING_PAIRED
+	"""
+	`NO_MATCH`: `torrentId` lacks `missingBytes` of its `contentBytes`,
+	more than a partial match allows.
+	"""
+	TOO_MUCH_MISSING
+	"""
 	`NOT_PROVEN`: `torrentId` was added as complete and has not been
 	checked since. Rechecking it may let this one be added.
 	"""
@@ -942,6 +972,11 @@ enum CrossSeedRefusalReason {
 	`NOT_PLACED`: `file` could not be linked.
 	"""
 	FILE_NOT_LINKED
+	"""
+	`NOT_PLACED`: `file`, which would be a hard link, shares a piece with
+	`missingFile`, which is not here.
+	"""
+	SHARED_PIECE
 }
 
 """
@@ -983,6 +1018,15 @@ enum CrossSeedSnatchDecision {
 	"""
 	ADDED
 	"""
+	It was added lacking a little, which it downloads once it is checked.
+	"""
+	ADDED_PARTLY
+	"""
+	It was added lacking more than it downloads unasked: it waits to be
+	resumed.
+	"""
+	ADDED_WAITING
+	"""
 	The torrent is here already.
 	"""
 	ALREADY_HELD
@@ -999,6 +1043,10 @@ enum CrossSeedSnatchDecision {
 	"""
 	NO_MATCH
 	"""
+	One here has some of its files, and lacks too much of it.
+	"""
+	TOO_MUCH_MISSING
+	"""
 	Files were paired with its own, and not proven to be them.
 	"""
 	NOT_PROVEN
@@ -1006,6 +1054,10 @@ enum CrossSeedSnatchDecision {
 	Its files could not be linked.
 	"""
 	NOT_PLACED
+	"""
+	A file that would be linked shares a piece with one not here.
+	"""
+	SHARED_PIECE
 	"""
 	Refused as an ordinary add of it would be.
 	"""
@@ -1088,6 +1140,25 @@ input CrossSeedSourceInput @oneOf {
 	Its metainfo file, uploaded.
 	"""
 	metainfoUpload: Upload
+}
+
+"""
+What a cross-seed that was added does first.
+"""
+enum CrossSeedStart {
+	"""
+	It lacks nothing, and seeds.
+	"""
+	SEEDS
+	"""
+	It is checked, then downloads `bytesLeft` by itself.
+	"""
+	DOWNLOADS
+	"""
+	It is checked, then waits to be resumed: `bytesLeft` is more than one
+	downloads unasked.
+	"""
+	WAITS
 }
 
 """
@@ -9043,6 +9114,11 @@ enum TorrentCrossSeedMatch {
 	Files may be named and laid out otherwise.
 	"""
 	FLEXIBLE
+	"""
+	As `FLEXIBLE`, and up to 2 percent of the content may be missing: it
+	is downloaded.
+	"""
+	PARTIAL
 }
 
 """

@@ -136,7 +136,7 @@ pub fn prove(
             Err(Refusal::Unproven)
         };
     }
-    let mut pieces = whole_pieces(candidate, &unproven)?;
+    let mut pieces = whole_pieces(candidate, pairing, &unproven)?;
     if pieces.is_empty() {
         return Err(Refusal::Unproven);
     }
@@ -230,11 +230,21 @@ enum Expected {
 }
 
 // The pieces of full length that hold bytes of the `unproven` files, in
-// order, each once. The candidate's files all have partners, so every byte
-// of such a piece is on disk or is padding. A file of a settled tie that
+// order, each once. One a missing file has bytes in is left out, so every
+// byte of the rest is on disk or is padding. A file of a settled tie that
 // none of them reaches is left with only a name to go by: that is no proof.
-fn whole_pieces(candidate: &Torrent, unproven: &[Pair]) -> Result<Vec<Piece>, Refusal> {
+fn whole_pieces(
+    candidate: &Torrent,
+    pairing: &Pairing,
+    unproven: &[Pair],
+) -> Result<Vec<Piece>, Refusal> {
     let length = candidate.piece_length;
+    let missing = pairing.missing_pieces(candidate);
+    let is_missing = |piece: u64| {
+        missing
+            .get(missing.partition_point(|pieces| pieces.end <= piece))
+            .is_some_and(|pieces| pieces.start <= piece)
+    };
     let mut pieces: Vec<Piece> = Vec::new();
     for pair in unproven {
         let file = candidate.file(pair.candidate);
@@ -244,6 +254,9 @@ fn whole_pieces(candidate: &Torrent, unproven: &[Pair]) -> Result<Vec<Piece>, Re
             Some(hashes) => {
                 let full = candidate.total / length;
                 for index in first..file.end().div_ceil(length).min(full) {
+                    if is_missing(index) {
+                        continue;
+                    }
                     reached = true;
                     let index = index as u32;
                     if pieces.last().is_none_or(|last| last.index < index) {
@@ -294,7 +307,8 @@ fn sampled(pieces: &[Piece]) -> Vec<Piece> {
         .collect()
 }
 
-// Each candidate file's partner, by the candidate's index; none for padding.
+// Each candidate file's partner, by the candidate's index; none for padding
+// and for a missing file, whose pieces are never read.
 fn partners(candidate: &Torrent, pairing: &Pairing) -> Vec<Option<u32>> {
     let mut partners = vec![None; candidate.files.len()];
     for pair in &pairing.pairs {

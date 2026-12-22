@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use weaver_server_cross_seed::lookup::find;
-use weaver_server_cross_seed::matcher::{self, Decision, Mode, Pairing};
+use weaver_server_cross_seed::matcher::{self, Decision, MOST_LEFT_TO_START, Mode, Pairing};
 use weaver_server_cross_seed::prover::{self, SearcheeState};
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_settings::categories::model::completion_parent;
@@ -38,7 +38,11 @@ use crate::jobs::JobId;
 use crate::jobs::class::CrossSeedAsker;
 use crate::persistence::Database;
 use crate::settings::model::CrossSeedMatch;
-use crate::torrents::model::{Adopted, CrossSeed, CrossSeedOrigin, LinkKind, TrackerEntry};
+use crate::torrents::model::{
+    Adopted, CrossSeed, CrossSeedOrigin, KeptIntent, LinkKind, LinkedFiles, TorrentIntent,
+    TrackerEntry,
+};
+use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::{TorrentRecord, TorrentSource};
 
@@ -57,6 +61,32 @@ pub struct CrossSeeded {
     pub source: JobId,
     pub proof: Proof,
     pub link: LinkKind,
+    pub start: CrossSeedStart,
+}
+
+/// What a cross-seed added does first. Bytes left are those of the pieces
+/// that files its source lacks have a part in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrossSeedStart {
+    /// It lacks nothing, and seeds.
+    Seeds,
+    /// It is checked, then fetches what is left by itself.
+    Fetches { left: u64 },
+    /// It is checked, then waits for the operator to start it: more is left
+    /// than one fetches unasked.
+    Waits { left: u64 },
+}
+
+impl CrossSeedStart {
+    /// Of a torrent matched but for `missing` files, with `left` to fetch,
+    /// and `most` that one starts by itself with.
+    const fn of(missing: usize, left: u64, most: u64) -> Self {
+        match (missing, left <= most) {
+            (0, _) => Self::Seeds,
+            (_, true) => Self::Fetches { left },
+            (_, false) => Self::Waits { left },
+        }
+    }
 }
 
 /// What came of a torrent asked for as a cross-seed that was not refused.
@@ -127,6 +157,7 @@ struct Proven {
     pairing: Pairing,
     files: Arc<Files>,
     proof: Proof,
+    start: CrossSeedStart,
 }
 
 // What of a torrent's a proof goes by, as it stands.
@@ -221,6 +252,7 @@ impl TorrentService {
         let mode = match matched.unwrap_or_else(|| self.settings().torrent.cross_seed_match) {
             CrossSeedMatch::Strict => Mode::Strict,
             CrossSeedMatch::Flexible => Mode::Flexible,
+            CrossSeedMatch::Partial => Mode::Partial,
         };
         let (metainfo, parsed) = match self.cross_seed_read(metainfo).await {
             Ok(read) => read,
@@ -318,7 +350,9 @@ impl TorrentService {
         for examined in found.examined {
             let source_job = examined.id;
             let pairing = match examined.decision {
-                Decision::MatchedExactly(pairing) | Decision::MatchedByLength(pairing) => pairing,
+                Decision::MatchedExactly(pairing)
+                | Decision::MatchedByLength(pairing)
+                | Decision::MatchedPartly(pairing) => pairing,
                 Decision::Refused(refusal) => {
                     unmatched.get_or_insert((source_job, refusal));
                     continue;
@@ -382,9 +416,15 @@ impl TorrentService {
             .map_err(state)?;
             match proof {
                 Ok(proof) => {
+                    let left = pairing.left(&candidate);
                     return Ok(Proven {
                         source: source_job,
                         category_id: standing.category_id,
+                        start: CrossSeedStart::of(
+                            pairing.missing().len(),
+                            left,
+                            self.most_left_to_start(),
+                        ),
                         pairing,
                         files: standing.files,
                         proof,
@@ -439,6 +479,7 @@ impl TorrentService {
             name: parsed.manifest.name.clone(),
             layout: Arc::clone(&parsed.layout),
             pairs: proven.pairing.pairs().to_vec(),
+            missing: proven.pairing.missing().to_vec(),
             source: Arc::clone(&proven.files),
         };
         let placement = tokio::task::spawn_blocking(move || to_place.run(&*links))
@@ -464,25 +505,41 @@ impl TorrentService {
             placement: super::Placement::default(),
             tags: Vec::new(),
         };
+        let whole = proven.start == CrossSeedStart::Seeds;
+        // A clone is written like any file; of hard links, those files alone
+        // are the source's.
+        let linked_files = (!whole && link == LinkKind::HardLinked).then(|| {
+            let linked = proven.pairing.pairs().iter().map(|pair| pair.candidate);
+            LinkedFiles::of(parsed.layout.file_count() as u32, linked)
+        });
+        let made = self.record(
+            job_id,
+            &request,
+            category,
+            parsed.hashes,
+            parsed.manifest.name.clone(),
+            TorrentSource::Metainfo,
+            Some(metainfo),
+        );
         let record = TorrentRecord {
             storage_dir: Some(placement.dir.to_string_lossy().into_owned()),
-            seed_mode: true,
+            seed_mode: whole,
+            // One that lacks files is checked first, every piece: it says
+            // nothing to its trackers, and fetches nothing, until then.
+            kept: if whole {
+                made.kept
+            } else {
+                KeptIntent::AwaitingCheck
+            },
             private: parsed.private,
             cross_seed: Some(CrossSeed {
                 source: Some(proven.source),
                 link: Some(link),
                 origin: Some(asker.origin),
                 origin_id: asker.id,
+                linked_files,
             }),
-            ..self.record(
-                job_id,
-                &request,
-                category,
-                parsed.hashes,
-                parsed.manifest.name.clone(),
-                TorrentSource::Metainfo,
-                Some(metainfo),
-            )
+            ..made
         };
         let held = held_at(
             &record,
@@ -512,6 +569,7 @@ impl TorrentService {
             source = proven.source.0,
             proof = ?proven.proof,
             ?link,
+            start = ?proven.start,
             "a cross-seed was added"
         );
         Ok(CrossSeeded {
@@ -519,7 +577,79 @@ impl TorrentService {
             source: proven.source,
             proof: proven.proof,
             link,
+            start: proven.start,
         })
+    }
+
+    // The most bytes a cross-seed that lacks files starts by itself with.
+    fn most_left_to_start(&self) -> u64 {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(most) = *super::locked(&self.inner.holds.seams.most_left_to_start) {
+            return most;
+        }
+        MOST_LEFT_TO_START
+    }
+
+    // A cross-seed made of part of its files joined a session: once its
+    // check there ends, it starts when little enough is left to fetch, and
+    // is left paused otherwise, as when the check failed. One that failed
+    // for a file it may not write is stopped by that, as any is, and says
+    // so where a paused one would not. What the operator asked of it
+    // meanwhile stands. A session that stops decides nothing: it is checked
+    // in the next one.
+    pub(super) fn start_after_check(
+        &self,
+        job_id: JobId,
+        session: &Arc<weaver_torrent::Session>,
+        handle: &Arc<weaver_torrent::ManagedTorrent>,
+    ) {
+        let service = self.clone();
+        let stopping = session.cancellation_token().clone().cancelled_owned();
+        let handle = Arc::clone(handle);
+        self.keep(tokio::spawn(async move {
+            let checked = tokio::select! {
+                biased;
+                () = stopping => return,
+                checked = handle.wait_until_initialized() => checked.is_ok(),
+            };
+            let mut live = service.live_for_edit(&[job_id]).await;
+            let Some(torrent) = live.get_mut(&job_id) else {
+                return;
+            };
+            let same = torrent
+                .attached
+                .as_ref()
+                .is_some_and(|attached| Arc::ptr_eq(&attached.handle, &handle));
+            if !same || torrent.record.kept != KeptIntent::AwaitingCheck {
+                return;
+            }
+            let left = torrent.store.as_ref().map(|store| store.left());
+            let starts = checked && left.is_some_and(|left| left <= service.most_left_to_start());
+            let faulted = torrent
+                .store
+                .as_ref()
+                .is_some_and(|store| store.linked_fault().is_some());
+            let intent = if starts || faulted {
+                TorrentIntent::Resumed
+            } else {
+                TorrentIntent::Paused
+            };
+            // Not kept, it is checked and judged again after a restart.
+            if let Err(error) = service
+                .db(move |db| db.update_torrent_intent(job_id, intent))
+                .await
+            {
+                tracing::warn!(job_id = job_id.0, %error, "could not keep what a cross-seed does after its check");
+            }
+            let landing = service.intend(torrent, intent, service.inner.clock.unix_ms());
+            drop(live);
+            tracing::info!(job_id = job_id.0, checked, ?left, ?intent, "a cross-seed was checked");
+            let _ = service.landed(landing).await;
+            if intent == TorrentIntent::Resumed {
+                service.apply_queue().await;
+            }
+            service.publish_job(job_id).await;
+        }));
     }
 }
 

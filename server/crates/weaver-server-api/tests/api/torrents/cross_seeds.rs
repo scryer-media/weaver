@@ -63,6 +63,7 @@ async fn rig_with_cross_seeds(made: u64) -> (Rig, u64, Vec<u64>) {
                     CrossSeedOrigin::Feed
                 }),
                 origin_id: (!operators).then_some(5),
+                linked_files: None,
             }),
             ..record.clone()
         };
@@ -320,7 +321,7 @@ async fn a_page_of_items_asked_for_is_bounded() {
 fn cross_seed(metainfo: &str, extra: &str) -> String {
     format!(
         r#"mutation {{ submitCrossSeed(input: {{ source: {{ metainfoBase64: "{metainfo}" }} {extra} }}) {{
-            added {{ id sourceId proof link }}
+            added {{ id sourceId proof link start bytesLeft }}
             trackersAdded {{ id count }}
             refusal {{ code reason torrentId file }}
         }} }}"#
@@ -367,6 +368,10 @@ async fn a_cross_seed_is_added_from_its_metainfo() {
     let added = &result["added"];
     assert_eq!(added["sourceId"], source);
     assert_eq!(added["proof"], "BY_PIECE_HASHES");
+    assert_eq!(
+        (&added["start"], &added["bytesLeft"]),
+        (&"SEEDS".into(), &0.into())
+    );
     let id = added["id"].as_u64().unwrap();
     let shown = data(
         rig.execute(&format!(

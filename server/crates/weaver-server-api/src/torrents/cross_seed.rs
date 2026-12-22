@@ -15,8 +15,8 @@ use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::settings::model::CrossSeedMatch;
 use weaver_server_core::torrents::model::{CrossSeedOrigin, LinkKind};
 use weaver_server_core::torrents::service::cross_seed::{
-    CrossSeedOutcome, CrossSeedRefusal, CrossSeeded, ListedSnatch, MatchRefusal, PlaceRefusal,
-    Proof, ProofRefusal, ReadCause, SnatchDecision, SnatchPlace, SnatchState,
+    CrossSeedOutcome, CrossSeedRefusal, CrossSeedStart, CrossSeeded, ListedSnatch, MatchRefusal,
+    PlaceRefusal, Proof, ProofRefusal, ReadCause, SnatchDecision, SnatchPlace, SnatchState,
 };
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource};
@@ -230,6 +230,11 @@ impl From<SnatchState> for CrossSeedSnatchStateGql {
 pub enum CrossSeedSnatchDecisionGql {
     /// It was added as a cross-seed.
     Added,
+    /// It was added lacking a little, which it downloads once it is checked.
+    AddedPartly,
+    /// It was added lacking more than it downloads unasked: it waits to be
+    /// resumed.
+    AddedWaiting,
     /// The torrent is here already.
     AlreadyHeld,
     /// No complete torrent here is of about the size the item says.
@@ -238,10 +243,14 @@ pub enum CrossSeedSnatchDecisionGql {
     NothingAlike,
     /// No torrent here has all its files.
     NoMatch,
+    /// One here has some of its files, and lacks too much of it.
+    TooMuchMissing,
     /// Files were paired with its own, and not proven to be them.
     NotProven,
     /// Its files could not be linked.
     NotPlaced,
+    /// A file that would be linked shares a piece with one not here.
+    SharedPiece,
     /// Refused as an ordinary add of it would be.
     NotAdmitted,
     /// Its .torrent could not be fetched.
@@ -260,12 +269,16 @@ impl From<SnatchDecision> for CrossSeedSnatchDecisionGql {
     fn from(decision: SnatchDecision) -> Self {
         match decision {
             SnatchDecision::Added => Self::Added,
+            SnatchDecision::AddedPartly => Self::AddedPartly,
+            SnatchDecision::AddedWaiting => Self::AddedWaiting,
             SnatchDecision::AlreadyHeld => Self::AlreadyHeld,
             SnatchDecision::NoSizeAlike => Self::NoSizeAlike,
             SnatchDecision::NothingAlike => Self::NothingAlike,
             SnatchDecision::NoMatch => Self::NoMatch,
+            SnatchDecision::TooMuchMissing => Self::TooMuchMissing,
             SnatchDecision::NotProven => Self::NotProven,
             SnatchDecision::NotPlaced => Self::NotPlaced,
+            SnatchDecision::SharedPiece => Self::SharedPiece,
             SnatchDecision::NotAdmitted => Self::NotAdmitted,
             SnatchDecision::FetchFailed => Self::FetchFailed,
             SnatchDecision::NotATorrent => Self::NotATorrent,
@@ -403,6 +416,19 @@ impl From<Proof> for CrossSeedProofGql {
     }
 }
 
+/// What a cross-seed that was added does first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "CrossSeedStart")]
+pub enum CrossSeedStartGql {
+    /// It lacks nothing, and seeds.
+    Seeds,
+    /// It is checked, then downloads `bytesLeft` by itself.
+    Downloads,
+    /// It is checked, then waits to be resumed: `bytesLeft` is more than one
+    /// downloads unasked.
+    Waits,
+}
+
 /// A cross-seed that was added.
 #[derive(Clone, Copy, Debug, SimpleObject)]
 #[graphql(name = "CrossSeedAdded")]
@@ -415,15 +441,27 @@ pub struct CrossSeedAddedGql {
     pub proof: CrossSeedProofGql,
     /// How they were made from the other torrent's.
     pub link: CrossSeedLinkGql,
+    /// What it does first.
+    pub start: CrossSeedStartGql,
+    /// How many bytes it has to download: those of every piece a file the
+    /// other torrent lacks has a part in.
+    pub bytes_left: u64,
 }
 
 impl From<CrossSeeded> for CrossSeedAddedGql {
     fn from(added: CrossSeeded) -> Self {
+        let (start, bytes_left) = match added.start {
+            CrossSeedStart::Seeds => (CrossSeedStartGql::Seeds, 0),
+            CrossSeedStart::Fetches { left } => (CrossSeedStartGql::Downloads, left),
+            CrossSeedStart::Waits { left } => (CrossSeedStartGql::Waits, left),
+        };
         Self {
             id: added.job_id.0,
             source_id: added.source.0,
             proof: added.proof.into(),
             link: added.link.into(),
+            start,
+            bytes_left,
         }
     }
 }
@@ -493,6 +531,11 @@ pub enum CrossSeedRefusalReasonGql {
     SameTorrent,
     /// `NO_MATCH`: it has no file to match.
     NoFiles,
+    /// `NO_MATCH`: `torrentId` has none of its files.
+    NothingPaired,
+    /// `NO_MATCH`: `torrentId` lacks `missingBytes` of its `contentBytes`,
+    /// more than a partial match allows.
+    TooMuchMissing,
     /// `NOT_PROVEN`: `torrentId` was added as complete and has not been
     /// checked since. Rechecking it may let this one be added.
     SourceUnchecked,
@@ -534,6 +577,9 @@ pub enum CrossSeedRefusalReasonGql {
     PathNotUsable,
     /// `NOT_PLACED`: `file` could not be linked.
     FileNotLinked,
+    /// `NOT_PLACED`: `file`, which would be a hard link, shares a piece with
+    /// `missingFile`, which is not here.
+    SharedPiece,
 }
 
 /// A cross-seed that was refused. Nothing of it is kept.
@@ -551,6 +597,12 @@ pub struct CrossSeedRefusalGql {
     pub file: Option<u32>,
     /// The piece the reason is about, by its index in the torrent refused.
     pub piece: Option<u32>,
+    /// The file no torrent here has, by its index in the torrent refused.
+    pub missing_file: Option<u32>,
+    /// How many bytes of its content `torrentId` lacks.
+    pub missing_bytes: Option<u64>,
+    /// How many bytes its content is.
+    pub content_bytes: Option<u64>,
     /// Whether torrents here were left unlooked at, past the most one add
     /// looks at.
     pub more: bool,
@@ -564,6 +616,9 @@ impl CrossSeedRefusalGql {
             torrent_id: None,
             file: why.file,
             piece: why.piece,
+            missing_file: why.missing_file,
+            missing_bytes: why.lacks.map(|(missing, _)| missing),
+            content_bytes: why.lacks.map(|(_, content)| content),
             more: false,
         }
     }
@@ -640,6 +695,9 @@ struct Why {
     reason: CrossSeedRefusalReasonGql,
     file: Option<u32>,
     piece: Option<u32>,
+    missing_file: Option<u32>,
+    // The bytes of content missing, and of all of it.
+    lacks: Option<(u64, u64)>,
 }
 
 impl Why {
@@ -648,6 +706,8 @@ impl Why {
             reason,
             file: None,
             piece: None,
+            missing_file: None,
+            lacks: None,
         }
     }
 
@@ -666,6 +726,11 @@ impl From<MatchRefusal> for Why {
             MatchRefusal::NoPartner { file } => Self::file(Reason::FileUnmatched, file),
             MatchRefusal::SameInfoHash => Self::of(Reason::SameTorrent),
             MatchRefusal::NoFiles => Self::of(Reason::NoFiles),
+            MatchRefusal::NothingPaired => Self::of(Reason::NothingPaired),
+            MatchRefusal::TooMuchMissing { missing, total } => Self {
+                lacks: Some((missing, total)),
+                ..Self::of(Reason::TooMuchMissing)
+            },
         }
     }
 }
@@ -711,6 +776,10 @@ impl From<PlaceRefusal> for Why {
             PlaceRefusal::SourceChanged { file } => Self::file(Reason::SourceFileChanged, file),
             PlaceRefusal::Path { file } => Self::file(Reason::PathNotUsable, file),
             PlaceRefusal::File { file, .. } => Self::file(Reason::FileNotLinked, file),
+            PlaceRefusal::SharedPiece { linked, missing } => Self {
+                missing_file: Some(missing),
+                ..Self::file(Reason::SharedPiece, linked)
+            },
         }
     }
 }
@@ -908,6 +977,75 @@ mod tests {
             (unpaired.reason, unpaired.file),
             (Reason::FileUnmatched, Some(1))
         );
+    }
+
+    #[test]
+    fn a_partial_match_refused_says_what_it_lacks() {
+        let source_job = JobId(7);
+        let over = refused(CrossSeedRefusal::NoMatch {
+            source_job,
+            refusal: MatchRefusal::TooMuchMissing {
+                missing: 30,
+                total: 1_000,
+            },
+            more: false,
+        });
+        assert_eq!(
+            (over.code, over.reason),
+            (Code::NoMatch, Reason::TooMuchMissing)
+        );
+        assert_eq!(
+            (over.missing_bytes, over.content_bytes, over.missing_file),
+            (Some(30), Some(1_000), None)
+        );
+        let shared = refused(CrossSeedRefusal::NotPlaced {
+            source_job,
+            refusal: PlaceRefusal::SharedPiece {
+                linked: 2,
+                missing: 3,
+            },
+        });
+        assert_eq!(
+            (shared.code, shared.reason),
+            (Code::NotPlaced, Reason::SharedPiece)
+        );
+        assert_eq!(
+            (shared.file, shared.missing_file, shared.missing_bytes),
+            (Some(2), Some(3), None)
+        );
+        let unpaired = refused(CrossSeedRefusal::NoMatch {
+            source_job,
+            refusal: MatchRefusal::NothingPaired,
+            more: false,
+        });
+        assert_eq!(unpaired.reason, Reason::NothingPaired);
+    }
+
+    #[test]
+    fn a_cross_seed_added_says_what_it_does_first() {
+        let starts = [
+            (CrossSeedStart::Seeds, CrossSeedStartGql::Seeds, 0),
+            (
+                CrossSeedStart::Fetches { left: 40 },
+                CrossSeedStartGql::Downloads,
+                40,
+            ),
+            (
+                CrossSeedStart::Waits { left: 50 },
+                CrossSeedStartGql::Waits,
+                50,
+            ),
+        ];
+        for (start, told, left) in starts {
+            let added = CrossSeedAddedGql::from(CrossSeeded {
+                job_id: JobId(8),
+                source: JobId(7),
+                proof: Proof::ByReading { pieces: 3 },
+                link: LinkKind::HardLinked,
+                start,
+            });
+            assert_eq!((added.start, added.bytes_left), (told, left));
+        }
     }
 
     #[test]

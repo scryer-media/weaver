@@ -75,6 +75,11 @@ impl SnatchState {
 pub enum SnatchDecision {
     /// It was added as a cross-seed.
     Added,
+    /// It was added lacking a little, which it fetches once it is checked.
+    AddedPartly,
+    /// It was added lacking more than it fetches unasked: it waits to be
+    /// started.
+    AddedWaiting,
     /// The torrent is here already.
     AlreadyHeld,
     /// No complete torrent here is of about the size the item says.
@@ -83,10 +88,14 @@ pub enum SnatchDecision {
     NothingAlike,
     /// No torrent here has all its files.
     NoMatch,
+    /// One here has some of its files, and lacks too much of it.
+    TooMuchMissing,
     /// Files were paired with its own, and not proven to be them.
     NotProven,
     /// Its files could not be linked.
     NotPlaced,
+    /// A file that would be linked shares a piece with one not here.
+    SharedPiece,
     /// Refused as an ordinary add of it would be.
     NotAdmitted,
     /// Its .torrent could not be fetched.
@@ -102,14 +111,18 @@ pub enum SnatchDecision {
 }
 
 impl SnatchDecision {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 17] = [
         Self::Added,
+        Self::AddedPartly,
+        Self::AddedWaiting,
         Self::AlreadyHeld,
         Self::NoSizeAlike,
         Self::NothingAlike,
         Self::NoMatch,
+        Self::TooMuchMissing,
         Self::NotProven,
         Self::NotPlaced,
+        Self::SharedPiece,
         Self::NotAdmitted,
         Self::FetchFailed,
         Self::NotATorrent,
@@ -121,12 +134,16 @@ impl SnatchDecision {
     pub const fn code(self) -> &'static str {
         match self {
             Self::Added => "added",
+            Self::AddedPartly => "added_partly",
+            Self::AddedWaiting => "added_waiting",
             Self::AlreadyHeld => "already_held",
             Self::NoSizeAlike => "no_size_alike",
             Self::NothingAlike => "nothing_alike",
             Self::NoMatch => "no_match",
+            Self::TooMuchMissing => "too_much_missing",
             Self::NotProven => "not_proven",
             Self::NotPlaced => "not_placed",
+            Self::SharedPiece => "shared_piece",
             Self::NotAdmitted => "not_admitted",
             Self::FetchFailed => "fetch_failed",
             Self::NotATorrent => "not_a_torrent",

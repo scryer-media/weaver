@@ -406,6 +406,7 @@ async fn a_cross_seed_starts_as_a_seed_of_its_own_and_never_completes() {
             link: Some(added.link),
             origin: Some(CrossSeedOrigin::Operator),
             origin_id: None,
+            linked_files: None,
         })
     );
 
@@ -702,7 +703,7 @@ async fn a_source_removed_leaves_its_cross_seed_whole() {
     assert!(checked.unwrap().unwrap());
     service.stop().await;
     let kept = held.rig.db.get_torrent(added.job_id).unwrap().unwrap();
-    assert_eq!(kept.cross_seed.unwrap().source, None);
+    assert_eq!(kept.cross_seed.as_ref().unwrap().source, None);
     assert_eq!(
         WritePolicy::of(kept.cross_seed.as_ref()),
         WritePolicy::Linked
@@ -752,7 +753,7 @@ async fn a_hard_linked_cross_seed_copied_by_a_move_is_written_to() {
     let (store, live_link) = {
         let live = restarted.inner.live.lock().await;
         let torrent = &live[&job_id];
-        let link = torrent.record.cross_seed.unwrap().link;
+        let link = torrent.record.cross_seed.as_ref().unwrap().link;
         (torrent.store.clone().unwrap(), link)
     };
     assert_eq!(live_link, Some(LinkKind::Copied));
@@ -1046,3 +1047,4 @@ async fn a_private_torrent_held_gains_no_tracker() {
 }
 
 mod feeds;
+mod partial;

@@ -193,11 +193,10 @@ impl TorrentStore {
     }
 
     pub fn policy(&self) -> WritePolicy {
-        *self.policy.read().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn linked(&self) -> bool {
-        self.policy() == WritePolicy::Linked
+        self.policy
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     // Why it stopped, when that was for files it may not write.
@@ -210,12 +209,40 @@ impl TorrentStore {
         fault
     }
 
-    // Nothing, or the refusal of a write to files it may not write.
-    fn may_write(&self) -> Result<(), LinkedFault> {
-        match self.policy() {
-            WritePolicy::Writable => Ok(()),
-            WritePolicy::Linked => Err(self.faulted(LinkedFault::Write)),
+    // Nothing, or the refusal of a write to a file it may not write.
+    fn may_write(&self, file: usize) -> Result<(), LinkedFault> {
+        if self.policy().links(file) {
+            return Err(self.faulted(LinkedFault::Write));
         }
+        Ok(())
+    }
+
+    // Whether the piece has a byte of a file it may not write: such a piece
+    // is never fetched, and nothing of it is written. Padding is no file on
+    // disk, but where every file is linked no piece is written at all.
+    fn piece_linked(&self, piece: u32) -> bool {
+        match self.policy() {
+            WritePolicy::Writable => false,
+            WritePolicy::Linked => true,
+            WritePolicy::PartlyLinked(files) => self.layout.spans(piece).iter().any(|span| {
+                files.links(span.file)
+                    && self
+                        .layout
+                        .file(span.file)
+                        .is_some_and(|file| !file.padding)
+            }),
+        }
+    }
+
+    // The bytes of the pieces it does not have.
+    pub fn left(&self) -> u64 {
+        let have = self.have();
+        let had: u64 = have
+            .pieces
+            .iter_ones()
+            .map(|piece| self.layout.piece_range(piece as u32).len())
+            .sum();
+        self.layout.total() - had
     }
 
     // The store, shared, and named to its tee as what reads its pieces back
@@ -333,7 +360,7 @@ impl TorrentStore {
                     // levels would.
                     for span in self.layout.spans(piece) {
                         if opened.recorded(span.file) && !aside[span.file] {
-                            self.may_write().map_err(io::Error::other)?;
+                            self.may_write(span.file).map_err(io::Error::other)?;
                             let mut buffer = vec![0; span.range.len() as usize];
                             opened.read(piece, span.at, &mut buffer)?;
                             let place = placed.place(span.file)?;
@@ -471,13 +498,13 @@ impl TorrentStore {
             })
             .collect();
         if !touched.is_empty() {
-            self.may_write().map_err(io::Error::other)?;
             let barrier = self.writes.queue(|batch| {
                 for piece in &touched {
                     for span in self.layout.spans(*piece) {
                         if !turned_on(span.file) {
                             continue;
                         }
+                        self.may_write(span.file).map_err(io::Error::other)?;
                         let mut buffer = vec![0; span.range.len() as usize];
                         side.read(*piece, span.at, &mut buffer)?;
                         let place = placed.place(span.file)?;
@@ -887,10 +914,11 @@ impl TorrentStore {
     }
 
     // Pieces its files no longer hold were let go of. Files it may write
-    // have them fetched again; files it may not are checked whole, and the
-    // first piece missing stops the torrent before it asks a peer for any.
+    // have them fetched again. With any it may not, all are checked whole,
+    // and the first piece missing of one stops the torrent before it asks a
+    // peer for any.
     fn lost(&self) {
-        if self.linked() {
+        if self.policy().links_any() {
             self.unvouch();
         }
     }
@@ -1119,10 +1147,12 @@ impl TorrentStore {
     // longer on is handed back: queued here, it would stand still until the
     // volume they are on has room for it.
     //
-    // Every write of a piece or a block comes through here: one to files it
-    // may not write goes no further, and `done` hears why.
+    // Every write of a piece or a block comes through here: one of a piece
+    // with bytes of a file it may not write goes no further, and `done`
+    // hears why.
     fn hand_over(&self, parked: Parked) -> Option<Parked> {
-        if let Err(refused) = self.may_write() {
+        if self.piece_linked(parked.piece) {
+            let refused = self.faulted(LinkedFault::Write);
             (parked.done)(Err(refused.into()));
             return None;
         }
@@ -1428,10 +1458,10 @@ impl Pieces for TorrentStore {
     }
 
     // A piece the side store keeps is dropped from it with the piece. One
-    // of files it may not write cannot be fetched again: the error stops the
-    // torrent, and the next start checks every piece again.
+    // with bytes of a file it may not write cannot be fetched again: the
+    // error stops the torrent, and the next start checks every piece again.
     fn failed(&self, piece: u32) -> anyhow::Result<bool> {
-        if self.linked() {
+        if self.piece_linked(piece) {
             self.unvouch();
             return Err(self.faulted(LinkedFault::Changed { piece }).into());
         }
@@ -1539,13 +1569,13 @@ impl Pieces for TorrentStore {
         if !whole {
             return Ok(());
         }
-        if self.linked() {
+        if self.policy().links(file) {
             // At its length already, or never: it is not made so.
             let there = self.files.held_since(file).map(|(held, _)| held);
             return if there == Some(length) {
                 Ok(())
             } else {
-                self.may_write().map_err(io::Error::other)
+                self.may_write(file).map_err(io::Error::other)
             };
         }
         let place = self.files.placed().place(file)?;

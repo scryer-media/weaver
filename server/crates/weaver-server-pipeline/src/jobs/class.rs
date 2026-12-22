@@ -221,8 +221,15 @@ impl CrossSeedAsker {
 pub struct CrossSeedAnswer {
     /// The torrent's, once its metainfo is read.
     pub hashes: Option<InfoHashes>,
-    /// The job it was added as, or why it was not.
-    pub added: Result<JobId, CrossSeedRefused>,
+    /// What it was added as, or why it was not.
+    pub added: Result<CrossSeedMade, CrossSeedRefused>,
+}
+
+/// A .torrent added as a cross-seed: its job, and how it was added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrossSeedMade {
+    pub job_id: JobId,
+    pub decision: SnatchDecision,
 }
 
 /// Why a .torrent was not added as a cross-seed, in the class's own words.

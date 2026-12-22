@@ -90,6 +90,7 @@ fn place(rig: &Rig, origin: CrossSeedOrigin, prefix: &str) {
                 link: Some(LinkKind::Cloned),
                 origin: Some(origin),
                 origin_id: None,
+                linked_files: None,
             }),
             ..of
         };

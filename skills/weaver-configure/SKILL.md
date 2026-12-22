@@ -120,15 +120,17 @@ Each file's leading comment gives its purpose and a variables example.
 ## Add a cross-seed
 
 `SubmitCrossSeed` adds a .torrent whose files are those of a complete torrent
-held here, linked from it and not downloaded. It takes the .torrent file, not
+held here, linked from it and not downloaded, but for what a `PARTIAL` match
+lacks. It takes the .torrent file, not
 a magnet.
 
 1. Name the file and the match mode, and wait for a yes: a cross-seed
    announces to its trackers once added. `STRICT` pairs files by path, name
-   and length; `FLEXIBLE` by length, whatever their names. Left out,
-   `matchMode` is the server's `crossSeedMatch` setting, `FLEXIBLE` unless
-   changed. Under either, the files are proven to be the torrent's own
-   before it is added.
+   and length; `FLEXIBLE` by length, whatever their names; `PARTIAL` as
+   `FLEXIBLE`, and up to 2 percent of the content may be missing here, which
+   is downloaded. Left out, `matchMode` is the server's `crossSeedMatch`
+   setting, `FLEXIBLE` unless changed. Under any, the files held are proven
+   to be the torrent's own before it is added.
 2. Build the variables from the file and send them:
 
    ```sh
@@ -138,7 +140,10 @@ a magnet.
    ```
 
 3. `added` gives its id, the torrent it was linked from (`sourceId`), the
-   `proof` and the `link`. `trackersAdded` instead: the same torrent is held
+   `proof` and the `link`. `start` is what it does first: `SEEDS`;
+   `DOWNLOADS`, checked whole, then downloading `bytesLeft` by itself; or
+   `WAITS`, checked, then paused, for `bytesLeft` is over 50 MiB: tell the
+   operator, who resumes it to download them. `trackersAdded` instead: the same torrent is held
    here as `id`, is public, and gained `count` trackers of the file. Otherwise
    `refusal.code` says why, and nothing was added:
    `references/refusal-codes.md`, "Cross-seeds".
@@ -146,8 +151,8 @@ a magnet.
 RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
-only if its files match and are proven; it is never downloaded). A cross-seed
-made by a `MATCH` rule in category `tv` is reported in `tv.cross-seed` by the
+only if its files match and are proven; nothing is downloaded, but for what a
+`PARTIAL` match lacks). A cross-seed made by a `MATCH` rule in category `tv` is reported in `tv.cross-seed` by the
 qBittorrent API and in the queue, and one made in no category in
 `cross-seed`; one added with `SubmitCrossSeed` stays in `tv`.
 

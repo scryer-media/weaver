@@ -327,7 +327,7 @@ impl RssService {
             .cross_seed(metainfo, CrossSeedAsker::feed(key.origin_id))
             .await?;
         let decision = match &answer.added {
-            Ok(_) => SnatchDecision::Added,
+            Ok(made) => made.decision,
             Err(refused) => refused.decision,
         };
         let hashes = answer.hashes;
