@@ -229,8 +229,10 @@ async fn a_cross_seed_in_a_category_for_them_is_listed_in_it() {
     );
 }
 
-// What the clock and nothing else moves.
-const CLOCKED: [&str; 5] = [
+// What the clock moves, and the state, which goes on after a load as the
+// network comes up.
+const MOVING: [&str; 6] = [
+    "state",
     "last_activity",
     "reannounce",
     "seeding_time",
@@ -244,7 +246,7 @@ async fn rows_named(rig: &Rig, names: &[&str]) -> Vec<Value> {
         .into_iter()
         .filter(|row| names.contains(&row["name"].as_str().unwrap()))
         .map(|mut row| {
-            for key in CLOCKED {
+            for key in MOVING {
                 row.as_object_mut().unwrap().remove(key);
             }
             row
