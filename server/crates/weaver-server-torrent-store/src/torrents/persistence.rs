@@ -1755,6 +1755,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::OptText(files_dir.map(str::to_owned)),
             SqlArg::Bool(true),
             SqlArg::OptText(adopted),
+            super::title_key::title_arg(name),
             SqlArg::I64(id),
         ];
         let sealed = super::sealed::seal_metainfo(key.as_ref(), metainfo)?;
@@ -1777,7 +1778,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET infohash_v1 = {}, infohash_v2 = {}, name = {},
-                                     private = {}, storage_dir = {}, files_dir = {}, held_set = {}, adopted = {}
+                                     private = {}, storage_dir = {}, files_dir = {}, held_set = {}, adopted = {},
+                                     title_key = {}
                               WHERE job_id = {}",
                             &head,
                         )
@@ -2345,6 +2347,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         let job_id = torrent.job_id;
         let key = self.borrow().encryption_key().cloned();
         let torrent_args = torrent_args(torrent)?;
+        let title = super::title_key::title_arg(&torrent.name);
         let files = Arc::new(
             torrent
                 .metainfo
@@ -2383,6 +2386,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let attributes = attributes.clone();
                 let infohashes = infohashes.clone();
                 let torrent_args = torrent_args.clone();
+                let title = title.clone();
                 let trackers = trackers.clone();
                 let adopted = adopted.clone();
                 let held = held.clone();
@@ -2403,6 +2407,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         &torrent_args,
                     )
                     .await?;
+                    update_column_tx(tx, "title_key", &[(id, title)]).await?;
                     weaver_server_jobs::jobs::attribute_store::insert(tx, id, &attributes).await?;
                     if let Some(metainfo) = metainfo {
                         tx.execute(

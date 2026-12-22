@@ -150,7 +150,7 @@ fn rows(db: &Database) -> (Lengths, Roots) {
 
 // `check` on SQLite, and on Postgres in a schema of its own on the server
 // `WEAVER_TEST_POSTGRES_URL` names; that half is skipped when it names none.
-async fn on_each_engine(name: &str, check: fn(&Database)) {
+pub(super) async fn on_each_engine(name: &str, check: fn(&Database)) {
     tokio::task::spawn_blocking(move || check(&Database::open_in_memory().unwrap()))
         .await
         .unwrap();

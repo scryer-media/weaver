@@ -2768,3 +2768,20 @@ kind = "sql"
 file = "migrations/0177_cross_seed_indexers/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 178
+description = "What each torrent's name says it is"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0178_torrent_title_key/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0178_torrent_title_key/postgres.sql"
+engine = "postgres"
+scope = "all"

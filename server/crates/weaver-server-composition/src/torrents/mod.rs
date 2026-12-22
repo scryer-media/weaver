@@ -18,6 +18,7 @@ pub use weaver_server_net_runtime::torrents::sessions;
 pub use weaver_server_torrent_store::torrents::service;
 pub use weaver_server_torrent_store::torrents::snatches;
 pub use weaver_server_torrent_store::torrents::status;
+pub use weaver_server_torrent_store::torrents::title_key;
 
 pub use availability::{
     SeatUnavailableTorrents, TORRENT_ADD_UNAVAILABLE, TORRENTS_ENV, TORRENTS_UNAVAILABLE,
@@ -50,3 +51,5 @@ mod indexers_tests;
 pub mod test_fixture;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod title_key_tests;

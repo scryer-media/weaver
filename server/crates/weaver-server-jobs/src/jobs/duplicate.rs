@@ -279,6 +279,14 @@ fn framed_hasher(domain: &str) -> blake3::Hasher {
     hasher
 }
 
+/// The first 16 bytes of the BLAKE3 of `bytes`: a key of any length, as it is
+/// stored to be looked up by.
+pub fn short_digest(bytes: &[u8]) -> [u8; 16] {
+    blake3::hash(bytes).as_bytes()[..16]
+        .try_into()
+        .expect("a digest is longer")
+}
+
 fn write_count(hasher: &mut blake3::Hasher, count: usize) {
     hasher.update(&(count as u64).to_be_bytes());
 }

@@ -44,7 +44,7 @@ pub struct RecoveredServerState {
 
 // The start-up housekeeping that nothing serving a request waits on: the
 // rows jobs left in the active tables after their own row went, then the
-// file index of torrents stored before there was one. The first looks only
+// title keys and the file index of torrents stored before there were any. The first looks only
 // at jobs numbered below the first number this start hands out, so a job
 // created while it runs is never one it removes rows of.
 pub struct AfterBoot {
@@ -59,6 +59,7 @@ impl AfterBoot {
             if let Err(error) = tokio::task::spawn_blocking(move || self.run()).await {
                 warn!(%error, "start-up housekeeping ended early");
             }
+            key_torrent_titles(db.clone()).await;
             index_torrent_files(db).await;
         })
     }
@@ -86,6 +87,52 @@ impl AfterBoot {
                     "failed to remove orphaned active-state rows after start-up; the next start tries again"
                 );
                 None
+            }
+        }
+    }
+}
+
+// Fills in the title keys of the torrents stored before there were any, as
+// `index_torrent_files` does their files, which takes longer: it reads each
+// torrent's metainfo, and this its name alone.
+pub(crate) async fn key_torrent_titles(db: Database) {
+    use crate::torrents::title_key::{TitleKeyBackfill, TorrentTitleQueries};
+    let started = std::time::Instant::now();
+    let mut pass: Option<TitleKeyBackfill> = None;
+    loop {
+        let db = db.clone();
+        let batch = tokio::task::spawn_blocking(move || {
+            let mut pass = match pass {
+                Some(pass) => pass,
+                None => match db.title_key_backfill()? {
+                    Some(pass) => pass,
+                    None => return Ok(None),
+                },
+            };
+            let more = db.key_stored_titles(&mut pass)?;
+            Ok::<_, crate::StateError>(Some((pass, more)))
+        })
+        .await;
+        match batch {
+            Ok(Ok(Some((next, true)))) => pass = Some(next),
+            Ok(Ok(Some((ended, false)))) => {
+                if ended.keyed > 0 {
+                    info!(
+                        keyed = ended.keyed,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "keyed the titles of torrents stored before"
+                    );
+                }
+                return;
+            }
+            Ok(Ok(None)) => return,
+            Ok(Err(error)) => {
+                warn!(%error, "could not key stored torrents' titles; the next start goes on with it");
+                return;
+            }
+            Err(error) => {
+                warn!(%error, "keying stored torrents' titles ended early; the next start goes on with it");
+                return;
             }
         }
     }

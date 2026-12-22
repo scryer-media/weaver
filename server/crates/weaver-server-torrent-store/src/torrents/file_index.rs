@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_tx,
 };
@@ -76,7 +77,7 @@ pub fn is_about(total: u64, size: u64) -> bool {
 }
 
 // The totals within the leeway of `size`.
-fn totals_about(size: u64) -> (i64, i64) {
+pub(super) fn totals_about(size: u64) -> (i64, i64) {
     let bound = |total: u128| i64::try_from(total).unwrap_or(i64::MAX);
     (
         bound((u128::from(size) * (100 - SIZE_LEEWAY)).div_ceil(100)),
@@ -289,16 +290,41 @@ fn indexed_file(row: &SqlRow) -> Result<IndexedFile, StateError> {
     })
 }
 
-fn epoch_seconds() -> i64 {
+pub(super) fn epoch_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
 }
 
-// The place of the pass, written in `tx`; `ended` once nothing is left.
-async fn save_place_tx(
+// Where the pass that keeps its place under `key` goes on from: None once it
+// has ended, and within that None for one not begun.
+pub(super) fn place_of_pass(
+    db: &Database,
+    key: &'static str,
+) -> Result<Option<Option<i64>>, StateError> {
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        let row = SqlRuntime::fetch_optional(
+            datastore.read_exec(),
+            "SELECT cursor_job_id, completed_at FROM duplicate_backfill_state \
+              WHERE backfill_key = {}",
+            &[SqlArg::Text(key.to_owned())],
+        )
+        .await?;
+        Ok(match row {
+            None => Some(None),
+            Some(row) if row.opt_i64("completed_at")?.is_some() => None,
+            Some(row) => Some(row.opt_i64("cursor_job_id")?),
+        })
+    })
+}
+
+// The place of the pass kept under `key`, written in `tx`; `ended` once
+// nothing is left.
+pub(super) async fn save_place_tx(
     tx: &mut SqlTx<'_>,
+    key: &str,
     after: Option<i64>,
     ended: bool,
     now: i64,
@@ -311,7 +337,7 @@ async fn save_place_tx(
             completed_at = excluded.completed_at, \
             updated_at = excluded.updated_at",
         &[
-            SqlArg::Text(BACKFILL_KEY.to_owned()),
+            SqlArg::Text(key.to_owned()),
             SqlArg::OptI64(after),
             SqlArg::OptI64(ended.then_some(now)),
             SqlArg::I64(now),
@@ -387,27 +413,13 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
     }
 
     fn file_index_backfill(&self) -> Result<Option<FileIndexBackfill>, StateError> {
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking_read(async move {
-            let row = SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                "SELECT cursor_job_id, completed_at FROM duplicate_backfill_state \
-                  WHERE backfill_key = {}",
-                &[SqlArg::Text(BACKFILL_KEY.to_owned())],
-            )
-            .await?;
-            let after = match row {
-                None => None,
-                Some(row) if row.opt_i64("completed_at")?.is_some() => return Ok(None),
-                Some(row) => row.opt_i64("cursor_job_id")?,
-            };
-            Ok(Some(FileIndexBackfill {
-                after,
-                indexed: 0,
-                unreadable: 0,
-                sealed: 0,
-            }))
-        })
+        let place = place_of_pass(self.borrow(), BACKFILL_KEY)?;
+        Ok(place.map(|after| FileIndexBackfill {
+            after,
+            indexed: 0,
+            unreadable: 0,
+            sealed: 0,
+        }))
     }
 
     fn index_stored_files(&self, pass: &mut FileIndexBackfill) -> Result<bool, StateError> {
@@ -489,7 +501,7 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
                             .collect();
                         insert_tx(tx, &rows).await?;
                         if let Some(place) = place {
-                            save_place_tx(tx, place, ended, now).await?;
+                            save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
                         }
                         Ok(rows.len() as u64)
                     })
