@@ -972,6 +972,8 @@ pub struct TorrentConfig {
     // How the files of a torrent made from one held here are matched to that
     // one's, when what asked for it does not say.
     pub cross_seed_match: CrossSeedMatch,
+    // Where the files of one that lacks nothing are.
+    pub cross_seed_placement: CrossSeedPlacement,
     // Whether the indexers are searched for cross-seeds of the torrents held
     // here.
     pub cross_seed_search: bool,
@@ -1168,6 +1170,7 @@ impl Default for TorrentConfig {
             slow_download_rate_kib: 2,
             slow_inactive_secs: 60,
             cross_seed_match: CrossSeedMatch::default(),
+            cross_seed_placement: CrossSeedPlacement::default(),
             cross_seed_search: false,
         }
     }
@@ -1541,6 +1544,33 @@ impl CrossSeedMatch {
 
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mode| mode.as_str() == value)
+    }
+}
+
+// Where the files are of a torrent made from one held here, when that one has
+// them all. One that lacks some is always linked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrossSeedPlacement {
+    // Links to them, in a folder of its own.
+    #[default]
+    Link,
+    // The files themselves, where they are.
+    InPlace,
+}
+
+impl CrossSeedPlacement {
+    pub const ALL: [Self; 2] = [Self::Link, Self::InPlace];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Link => "link",
+            Self::InPlace => "in_place",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|place| place.as_str() == value)
     }
 }
 

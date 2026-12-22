@@ -13,10 +13,10 @@ use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, ContentLayout, CrossSeedMatch, DeliveryNamingOverrides, DirectStoreOverrides, Leaf,
-    MetricsConfig, PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides,
-    SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig,
-    TorrentEncryption,
+    Config, ContentLayout, CrossSeedMatch, CrossSeedPlacement, DeliveryNamingOverrides,
+    DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport, PeerTransports, PerJobSeries,
+    PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
+    TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -206,6 +206,10 @@ impl SettingsEdit {
             (
                 "torrent.cross_seed_match",
                 torrent.cross_seed_match.as_str().to_owned(),
+            ),
+            (
+                "torrent.cross_seed_placement",
+                torrent.cross_seed_placement.as_str().to_owned(),
             ),
             (
                 "torrent.cross_seed_search",
@@ -884,6 +888,10 @@ fn torrent_config_from_settings(
             .get("torrent.cross_seed_match")
             .and_then(|v| CrossSeedMatch::parse(v))
             .unwrap_or(defaults.cross_seed_match),
+        cross_seed_placement: settings
+            .get("torrent.cross_seed_placement")
+            .and_then(|v| CrossSeedPlacement::parse(v))
+            .unwrap_or(defaults.cross_seed_placement),
         cross_seed_search: parsed_setting(settings, "torrent.cross_seed_search")
             .unwrap_or(defaults.cross_seed_search),
     }
