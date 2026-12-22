@@ -14,6 +14,7 @@ use crate::dns::{
     DnsServer, Exchanged, Wire,
     exchange::{REPLY_CAP, Tls},
 };
+use crate::hyper_io::{Io, READ};
 use hyper::{
     Method, Request, Response, StatusCode, Uri, Version,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
@@ -27,8 +28,7 @@ use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll, ready};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use std::task::{Context, Poll};
 
 // RFC 8484 §6.
 const DNS_MESSAGE: &str = "application/dns-message";
@@ -38,8 +38,6 @@ const HEAD_CAP: usize = 8192;
 const HEADERS: usize = 32;
 // Interim (1xx) responses passed over before the final one.
 const INTERIM: usize = 4;
-// Bytes asked of the stream by each read.
-const READ: usize = 4096;
 // HTTP/2 flow control: a stream may hold one reply before it is read, and
 // the connection the protocol's initial window.
 const STREAM_WINDOW: u32 = REPLY_CAP as u32;
@@ -88,10 +86,7 @@ impl Connection {
         let reserved = stream.get_ref().0.reserved.clone();
         let holds = stream.get_ref().0.holds.clone();
         let read = Arc::new(AtomicUsize::new(0));
-        let io = Io {
-            stream,
-            read: read.clone(),
-        };
+        let io = Io::new(stream, read.clone());
         let http = if two {
             let tasks = Tasks::default();
             // No pings or timers of its own, no push, fixed small windows.
@@ -652,45 +647,6 @@ impl Tasks {
                 }
             }
         }
-    }
-}
-
-// The TLS stream as hyper's IO, counting what it reads.
-struct Io<S> {
-    stream: S,
-    read: Arc<AtomicUsize>,
-}
-
-impl<S: AsyncRead + Unpin> hyper::rt::Read for Io<S> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        mut buf: hyper::rt::ReadBufCursor<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let this = self.get_mut();
-        let mut scratch = [0; READ];
-        let room = buf.remaining().min(READ);
-        let mut read = ReadBuf::new(&mut scratch[..room]);
-        ready!(Pin::new(&mut this.stream).poll_read(cx, &mut read))?;
-        this.read.fetch_add(read.filled().len(), Ordering::Relaxed);
-        buf.put_slice(read.filled());
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl<S: AsyncWrite + Unpin> hyper::rt::Write for Io<S> {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.get_mut().stream).poll_write(cx, buf)
-    }
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_flush(cx)
-    }
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().stream).poll_shutdown(cx)
     }
 }
 

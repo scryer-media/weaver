@@ -14,39 +14,34 @@
 //! (I2PSocketEepGet.java:257-260): the stream carries the one request. It
 //! is opened to the URL's port, or 80 when it names none, as i2psnark's is
 //! (I2PSocketEepGet.java:142-144, 201). An answer in one of those
-//! encodings is read decoded. The answer's head is bounded before it is
-//! parsed: [`HEAD_CAP`] bytes and [`HEADERS`] headers. How far a GET got
-//! is kept in its [`Progress`], so one that ends short of its answer, by a
+//! encodings is handed on as it came, for the caller to decode by its
+//! [`Reply::encoding`]. The answer's head is bounded before it is parsed:
+//! [`HEAD_CAP`] bytes and [`HEADERS`] headers. How far a GET got is kept
+//! in its [`Progress`], so one that ends short of its answer, by a
 //! fault or by its caller's bound, is told by the part it ended in
 //! ([`I2pGetEnd`]).
 
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use bytes::Bytes;
-use futures::StreamExt;
-use hyper::body::{Body, Frame, Incoming, SizeHint};
+use hyper::body::{Body as _, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Request, StatusCode, Uri};
-use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
-use url::Url;
-use weaver_tunnel::i2p::session::{Caller, Fault};
-use weaver_tunnel::i2p::{I2pLeg, Peer};
-use weaver_tunnel::pipe::{DialError, DialedStream};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::core::net::Opened;
+use super::session::{Caller, Fault, FirstBytes, Unreached};
+use super::{I2pLeg, Peer, hash_of_b32_host, is_i2p_name};
+use crate::hyper_io::Io;
+use crate::pipe::{DialError, DialedStream};
 
 /// The most bytes of an answer's head read before it is refused.
-pub(crate) const HEAD_CAP: usize = 16 * 1024;
+pub const HEAD_CAP: usize = 16 * 1024;
 /// The most headers an answer may carry.
-pub(crate) const HEADERS: usize = 64;
-/// The bytes asked of a decoder at a time.
-const READ: usize = 16 * 1024;
+pub const HEADERS: usize = 64;
 /// What the route's client asks for when the caller names no encoding.
 const ENCODINGS: &str = "zstd,gzip,deflate,br";
 /// The port a stream is opened to when the URL names none: HTTP's
@@ -171,7 +166,6 @@ pub enum I2pPhase {
 impl I2pPhase {
     /// The part of an open the router's `fault` ended it in.
     const fn of_router(fault: Fault) -> Self {
-        use weaver_tunnel::i2p::session::Unreached;
         match fault {
             Fault::Unreached(
                 Unreached::NotFound
@@ -287,7 +281,7 @@ pub struct I2pGetEnd {
 impl I2pGetEnd {
     /// The end `fault` made of the GET `progress` follows; None for a fault
     /// that came before the router was asked.
-    pub(crate) fn of(progress: &Progress, fault: &HttpFault) -> Option<Self> {
+    pub fn of(progress: &Progress, fault: &HttpFault) -> Option<Self> {
         let (phase, cause) = match fault {
             HttpFault::Open(DialError::I2p(fault)) => {
                 (I2pPhase::of_router(*fault), I2pEndCause::Router(*fault))
@@ -306,7 +300,7 @@ impl I2pGetEnd {
 
     /// The end of the GET `progress` follows once its caller's bound ran
     /// out.
-    pub(crate) fn ran_out(progress: &Progress) -> Self {
+    pub fn ran_out(progress: &Progress) -> Self {
         Self {
             phase: progress.phase(),
             cause: I2pEndCause::RanOut,
@@ -314,22 +308,39 @@ impl I2pGetEnd {
     }
 }
 
+/// When the connection one request rides was opened: here a GET's stream, or
+/// another connection whose opener stamps it.
+#[derive(Clone, Debug, Default)]
+pub struct Opened(Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>);
+
+impl Opened {
+    /// When the connection was opened; None until it is.
+    pub fn at(&self) -> Option<tokio::time::Instant> {
+        *self.0.lock()
+    }
+
+    /// Stamps the connection open now.
+    pub fn stamp(&self) {
+        *self.0.lock() = Some(tokio::time::Instant::now());
+    }
+}
+
 /// How far a GET on I2P has got, shared with its caller, which bounds it:
 /// when the stream opened, and the part under way.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Progress {
+pub struct Progress {
     opened: Opened,
     phase: Arc<parking_lot::Mutex<I2pPhase>>,
 }
 
 impl Progress {
     /// When the stream opened.
-    pub(crate) fn opened(&self) -> &Opened {
+    pub fn opened(&self) -> &Opened {
         &self.opened
     }
 
     /// The part under way.
-    pub(crate) fn phase(&self) -> I2pPhase {
+    pub fn phase(&self) -> I2pPhase {
         *self.phase.lock()
     }
 
@@ -338,51 +349,78 @@ impl Progress {
     }
 }
 
+/// The scheme of a URL a GET is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    Http,
+    Https,
+    /// Any scheme that is not HTTP.
+    Other,
+}
+
+impl Scheme {
+    /// The scheme a URL's `scheme` names, in lower case as a parsed URL
+    /// gives it.
+    pub fn of(scheme: &str) -> Self {
+        match scheme {
+            "http" => Self::Http,
+            "https" => Self::Https,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// What a GET asks for, as the parts of its parsed URL.
+#[derive(Clone, Copy, Debug)]
+pub struct Target<'a> {
+    pub scheme: Scheme,
+    pub host: Option<&'a str>,
+    /// The port the URL names, when it is not its scheme's own.
+    pub port: Option<u16>,
+    pub path: &'a str,
+    pub query: Option<&'a str>,
+}
+
 /// The far end a URL on I2P names: the hash a `.b32.i2p` name spells, or
 /// the name for the router to look up. None off I2P.
-pub(crate) fn peer_of(url: &Url) -> Result<Peer<'_>, HttpFault> {
-    match url.scheme() {
-        "http" => {}
-        "https" => return Err(HttpFault::Https),
-        _ => return Err(HttpFault::Scheme),
+fn peer_of<'a>(target: &Target<'a>) -> Result<Peer<'a>, HttpFault> {
+    match target.scheme {
+        Scheme::Http => {}
+        Scheme::Https => return Err(HttpFault::Https),
+        Scheme::Other => return Err(HttpFault::Scheme),
     }
-    let host = url.host_str().ok_or(HttpFault::NoHost)?;
-    if !crate::core::net::is_i2p_name(host) {
+    let host = target.host.ok_or(HttpFault::NoHost)?;
+    if !is_i2p_name(host) {
         return Err(HttpFault::OffI2p);
     }
-    Ok(match weaver_tunnel::i2p::hash_of_b32_host(host) {
+    Ok(match hash_of_b32_host(host) {
         Some(hash) => Peer::Hash(hash),
         None => Peer::Name(host),
     })
 }
 
-/// A GET of `url` on `leg` for `caller`, with `headers` in their order;
+/// A GET of `target` on `leg` for `caller`, with `headers` in their order;
 /// `title_case` writes each header name with its words capitalised.
 /// `progress` follows it, its stream stamped open when it is. The answer
 /// once its head is read.
-pub(crate) async fn get(
+pub async fn get(
     leg: &dyn I2pLeg,
-    url: &Url,
+    target: Target<'_>,
     mut headers: HeaderMap,
     title_case: bool,
     progress: Option<&Progress>,
     caller: Caller,
-) -> Result<I2pReply, HttpFault> {
-    let peer = peer_of(url)?;
-    let target = match url.query() {
-        Some(query) => format!("{}?{query}", url.path()),
-        None => url.path().to_owned(),
+) -> Result<Reply, HttpFault> {
+    let peer = peer_of(&target)?;
+    let uri = match target.query {
+        Some(query) => format!("{}?{query}", target.path),
+        None => target.path.to_owned(),
     };
-    let target = Uri::try_from(target).map_err(|_| HttpFault::Request)?;
-    complete(&mut headers, url)?;
+    let uri = Uri::try_from(uri).map_err(|_| HttpFault::Request)?;
+    complete(&mut headers, &target)?;
     let decode = headers.get(header::ACCEPT_ENCODING) == Some(&HeaderValue::from_static(ENCODINGS));
     let dialed = leg
-        .open(
-            peer,
-            url.port().unwrap_or(PORT),
-            caller,
-            weaver_tunnel::i2p::session::FirstBytes::NONE,
-        )
+        .open(peer, target.port.unwrap_or(PORT), caller, FirstBytes::NONE)
         .await
         .map_err(HttpFault::Open)?;
     if let Some(progress) = progress {
@@ -398,13 +436,13 @@ pub(crate) async fn get(
         .title_case_headers(title_case)
         .max_buf_size(HEAD_CAP)
         .max_headers(HEADERS)
-        .handshake::<_, NoBody>(TokioIo::new(stream))
+        .handshake::<_, NoBody>(Io::new(stream, Arc::default()))
         .await
         .map_err(|error| HttpFault::Answer(Answer::of(&error)))?;
-    let driver = Arc::new(Abort(tokio::spawn(async move {
+    let connection = Connection(tokio::spawn(async move {
         let _ = connection.await;
-    })));
-    let mut request = Request::get(target)
+    }));
+    let mut request = Request::get(uri)
         .body(NoBody)
         .map_err(|_| HttpFault::Request)?;
     *request.headers_mut() = headers;
@@ -422,24 +460,16 @@ pub(crate) async fn get(
     let encoding = decode
         .then(|| Encoding::of(head.headers.get(header::CONTENT_ENCODING)))
         .flatten();
-    let body = match encoding {
-        None => Bodied::Plain(body),
-        Some(encoding) => {
-            head.headers.remove(header::CONTENT_ENCODING);
-            head.headers.remove(header::CONTENT_LENGTH);
-            let ended = Arc::default();
-            Bodied::Decoded {
-                decoder: encoding.decoder(body, Arc::clone(&ended)),
-                buf: Vec::new(),
-                ended,
-            }
-        }
-    };
-    Ok(I2pReply {
+    if encoding.is_some() {
+        head.headers.remove(header::CONTENT_ENCODING);
+        head.headers.remove(header::CONTENT_LENGTH);
+    }
+    Ok(Reply {
         status: head.status,
         headers: head.headers,
-        body,
-        _driver: driver,
+        encoding,
+        body: Body(body),
+        connection,
     })
 }
 
@@ -473,20 +503,6 @@ impl AsyncWrite for Sending {
         written
     }
 
-    fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        let written = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
-        self.wrote |= matches!(written, Poll::Ready(Ok(n)) if n > 0);
-        written
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.stream.is_write_vectored()
-    }
-
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let flushed = Pin::new(&mut self.stream).poll_flush(cx);
         if matches!(flushed, Poll::Ready(Ok(())))
@@ -505,7 +521,7 @@ impl AsyncWrite for Sending {
 
 // The headers the route's client adds to the caller's, in its order, and
 // `connection: close` last.
-fn complete(headers: &mut HeaderMap, url: &Url) -> Result<(), HttpFault> {
+fn complete(headers: &mut HeaderMap, target: &Target<'_>) -> Result<(), HttpFault> {
     if !headers.contains_key(header::ACCEPT) {
         headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
     }
@@ -513,8 +529,8 @@ fn complete(headers: &mut HeaderMap, url: &Url) -> Result<(), HttpFault> {
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(ENCODINGS));
     }
     if !headers.contains_key(header::HOST) {
-        let host = url.host_str().ok_or(HttpFault::NoHost)?;
-        let host = match url.port() {
+        let host = target.host.ok_or(HttpFault::NoHost)?;
+        let host = match target.port {
             Some(port) => format!("{host}:{port}"),
             None => host.to_owned(),
         };
@@ -530,72 +546,43 @@ fn complete(headers: &mut HeaderMap, url: &Url) -> Result<(), HttpFault> {
 }
 
 /// An answer from a host on I2P, its body unread.
-pub(crate) struct I2pReply {
+pub struct Reply {
     pub status: StatusCode,
     pub headers: HeaderMap,
-    body: Bodied,
-    // The connection, ended when the answer goes.
-    _driver: Arc<Abort>,
+    /// The encoding the body is in, when it is one the request asked for as
+    /// the route's client does: the caller decodes it, and the headers no
+    /// longer name it or the encoded length. None for a body to read as it
+    /// comes.
+    pub encoding: Option<Encoding>,
+    pub body: Body,
+    /// The connection the body comes on: kept as long as the body is read.
+    pub connection: Connection,
 }
 
-impl I2pReply {
-    /// The body's next bytes; None once it ended.
-    pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, HttpFault> {
-        match &mut self.body {
-            Bodied::Plain(body) => next_data(body).await.map_err(HttpFault::Answer),
-            Bodied::Decoded {
-                decoder,
-                buf,
-                ended,
-            } => {
-                // One buffer a body, taken at its first read and gone with it;
-                // each chunk is a copy of what was read into it.
-                if buf.is_empty() {
-                    buf.resize(READ, 0);
-                }
-                // A read that fails with no fault of the answer's failed
-                // in the decoder: the bytes are not in their encoding.
-                let read = decoder.read(buf).await.map_err(|_| {
-                    HttpFault::Answer(ended.get().copied().unwrap_or(Answer::Encoding))
-                })?;
-                if read == 0 {
-                    return Ok(None);
-                }
-                Ok(Some(Bytes::copy_from_slice(&buf[..read])))
-            }
-        }
-    }
-}
+/// An answer's body, as it came on the stream.
+pub struct Body(Incoming);
 
-// A body's next data frame, trailers passed over.
-async fn next_data(body: &mut Incoming) -> Result<Option<Bytes>, Answer> {
-    loop {
-        let frame = poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await;
-        match frame {
-            None => return Ok(None),
-            Some(Err(error)) => return Err(Answer::of(&error)),
-            Some(Ok(frame)) => {
-                if let Ok(data) = frame.into_data() {
-                    return Ok(Some(data));
+impl Body {
+    /// The body's next bytes, trailers passed over; None once it ended.
+    pub async fn chunk(&mut self) -> Result<Option<Bytes>, Answer> {
+        loop {
+            let frame = poll_fn(|cx| Pin::new(&mut self.0).poll_frame(cx)).await;
+            match frame {
+                None => return Ok(None),
+                Some(Err(error)) => return Err(Answer::of(&error)),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        return Ok(Some(data));
+                    }
                 }
             }
         }
     }
 }
 
-enum Bodied {
-    Plain(Incoming),
-    Decoded {
-        decoder: Pin<Box<dyn AsyncRead + Send>>,
-        buf: Vec<u8>,
-        /// The answer's fault, when reading it failed under the decoder.
-        ended: Arc<OnceLock<Answer>>,
-    },
-}
-
-// The encodings the route's client reads.
-#[derive(Clone, Copy)]
-enum Encoding {
+/// The encodings the route's client reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Encoding {
     Gzip,
     Deflate,
     Brotli,
@@ -619,41 +606,12 @@ impl Encoding {
             None
         }
     }
-
-    // A reader of `body` in this encoding. A fault of the answer is kept
-    // in `ended`, for `chunk` to read, and fails the read with no cause of
-    // its own.
-    fn decoder(
-        self,
-        body: Incoming,
-        ended: Arc<OnceLock<Answer>>,
-    ) -> Pin<Box<dyn AsyncRead + Send>> {
-        let chunks = futures::stream::unfold((body, ended), |(mut body, ended)| async move {
-            match next_data(&mut body).await {
-                Ok(Some(data)) => Some((Ok(data), (body, ended))),
-                Ok(None) => None,
-                Err(answer) => {
-                    let _ = ended.set(answer);
-                    Some((Err(io::Error::from(io::ErrorKind::Other)), (body, ended)))
-                }
-            }
-        })
-        .boxed();
-        let read = tokio_util::io::StreamReader::new(chunks);
-        use async_compression::tokio::bufread;
-        match self {
-            Self::Gzip => Box::pin(bufread::GzipDecoder::new(read)),
-            Self::Deflate => Box::pin(bufread::ZlibDecoder::new(read)),
-            Self::Brotli => Box::pin(bufread::BrotliDecoder::new(read)),
-            Self::Zstd => Box::pin(bufread::ZstdDecoder::new(read)),
-        }
-    }
 }
 
 // A request with no body.
 struct NoBody;
 
-impl Body for NoBody {
+impl hyper::body::Body for NoBody {
     type Data = Bytes;
     type Error = std::convert::Infallible;
 
@@ -673,13 +631,16 @@ impl Body for NoBody {
     }
 }
 
-struct Abort(tokio::task::JoinHandle<()>);
+/// A GET's connection, ended when it is dropped.
+pub struct Connection(tokio::task::JoinHandle<()>);
 
-impl Drop for Abort {
+impl Drop for Connection {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod hosted;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

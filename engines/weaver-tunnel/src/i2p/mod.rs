@@ -7,6 +7,7 @@
 // dialled, and names are resolved by the router.
 mod built_in;
 mod codec;
+pub mod http;
 mod leg;
 mod options;
 mod provider;
@@ -26,7 +27,7 @@ pub use built_in::{BuiltInFault, BuiltInLeg, NamesLock, RouterUnavailable};
 pub(crate) use codec::strip_suffix_ignore_case;
 pub use codec::{
     B32Host, DestHash, Destination, DestinationError, base32_decode_hash, base32_encode,
-    base64_decode, base64_encode, hash_of_b32_host, sha256,
+    base64_decode, base64_encode, hash_of_b32_host, is_i2p_name, sha256,
 };
 pub use leg::{I2pDatagrams, I2pLeg, Peer, unsupported_datagrams, unsupported_kind};
 pub use options::{I2pSessionOptions, LENGTH, LENGTH_VARIANCE, QUANTITY, TunnelShape};
