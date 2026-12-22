@@ -12,6 +12,7 @@ use crate::persistence::sql_runtime::SqlRuntime;
 fn database_with_history() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&crate::JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 41,
         job_hash: None,

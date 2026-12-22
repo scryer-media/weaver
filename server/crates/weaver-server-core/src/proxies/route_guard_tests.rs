@@ -271,6 +271,10 @@ const CLIENT_CRATES: &[(&str, &[&str])] = &[
     ("h3", &["h3-quinn", "proxy-tunnels", "weaver-tunnel"]),
     // The torrent engine frames an already upgraded, routed HTTP stream.
     ("tokio-tungstenite", &["axum", "weaver", "weaver-torrent"]),
+    // smb2 can open a connection of its own. smb-share calls it only on a
+    // stream its caller dialled, and checks its own source for the calls
+    // that would not.
+    ("smb2", &["smb-share"]),
 ];
 
 // Crates that connect or resolve names their own way, none of which may enter

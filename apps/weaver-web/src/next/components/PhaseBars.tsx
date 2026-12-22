@@ -157,6 +157,7 @@ const PHASE_LABEL_KEY: Record<JobPhase, string> = {
   REPAIRING: "phase.repairing",
   EXTRACTING: "phase.extracting",
   MOVING: "phase.moving",
+  SENDING: "phase.sending",
 };
 
 /**

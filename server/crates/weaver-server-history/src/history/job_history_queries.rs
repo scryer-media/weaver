@@ -11,6 +11,7 @@ use super::model::{
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_jobs::jobs::share_send::OutputShare;
 
 pub use super::queries::HistoryFileState;
 use super::queries::{
@@ -28,7 +29,8 @@ const JOB_HISTORY_SELECT: &str =
     "SELECT job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
-        created_at, completed_at, server_attribution, protocol, archived_at
+        created_at, completed_at, server_attribution, protocol, archived_at,
+        output_share_id, output_share_host, output_share_name, output_share_path
    FROM job_history";
 
 const JOB_HISTORY_SELECT_ALIASED: &str =
@@ -36,7 +38,8 @@ const JOB_HISTORY_SELECT_ALIASED: &str =
         h.optional_recovery_bytes, h.optional_recovery_downloaded_bytes,
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
         h.created_at, h.completed_at, h.server_attribution, h.protocol,
-        h.archived_at, h.release_name
+        h.archived_at, h.release_name, h.output_share_id, h.output_share_host,
+        h.output_share_name, h.output_share_path
    FROM ";
 
 // The column lists every history read decodes, for a test that keeps the
@@ -928,7 +931,25 @@ pub fn job_history_row_from_sql(
         server_attribution: row.opt_text("server_attribution")?,
         protocol: history_protocol(&row.text("protocol")?)?,
         archived_at: row.opt_i64("archived_at")?,
+        output_share: output_share_from_sql(&row)?,
     })
+}
+
+// A row's share location: all four columns, or none.
+fn output_share_from_sql(
+    row: &weaver_server_db::persistence::sql_runtime::SqlRow,
+) -> Result<Option<OutputShare>, StateError> {
+    let Some(share_id) = row.opt_i64("output_share_id")? else {
+        return Ok(None);
+    };
+    Ok(Some(OutputShare {
+        share_id: u32::try_from(share_id).map_err(|_| {
+            StateError::Database("history share id is outside the supported range".into())
+        })?,
+        host: row.text("output_share_host")?,
+        share: row.text("output_share_name")?,
+        path: row.text("output_share_path")?,
+    }))
 }
 
 fn history_protocol(

@@ -26,6 +26,8 @@ mod script_run;
 mod security_policy;
 mod server_management;
 mod settings;
+mod smb_discovery;
+mod smb_shares;
 mod speed_test;
 mod submit_and_lifecycle;
 mod submit_any;

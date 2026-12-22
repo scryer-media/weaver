@@ -41,6 +41,8 @@ pub(super) fn test_admitted_state(job_id: JobId) -> crate::jobs::handle::SharedP
     let state = crate::jobs::handle::SharedPipelineState::new(
         weaver_server_base::operations::metrics::PipelineMetrics::new(),
         vec![crate::jobs::handle::JobInfo {
+            send_wait: None,
+            output_share: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,

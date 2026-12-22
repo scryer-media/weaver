@@ -2700,3 +2700,37 @@ kind = "sql"
 file = "migrations/0173_paired_devices/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 174
+description = "SMB shares"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0174_smb_shares/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0174_smb_shares/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 175
+description = "Share sends"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0175_share_sends/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0175_share_sends/postgres.sql"
+engine = "postgres"
+scope = "all"

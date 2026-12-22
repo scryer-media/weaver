@@ -33,6 +33,26 @@ pub struct Category {
     /// Whether its torrents download in no incomplete folder, whatever the
     /// global one; it wins over a folder.
     pub incomplete_off: bool,
+    /// Where its finished Usenet jobs are sent; null keeps them on this
+    /// machine.
+    pub share_dest: Option<ShareDestinationGql>,
+}
+
+/// A folder on a saved SMB share.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(name = "ShareDestination")]
+pub struct ShareDestinationGql {
+    pub share_id: u32,
+    /// Relative to the share and "/"-separated; empty is the share's root.
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, InputObject)]
+pub struct ShareDestinationInput {
+    pub share_id: u32,
+    /// Relative to the share and "/"-separated; empty is the share's root.
+    #[graphql(default)]
+    pub folder: String,
 }
 
 impl From<&weaver_server_core::categories::CategoryConfig> for Category {
@@ -49,6 +69,10 @@ impl From<&weaver_server_core::categories::CategoryConfig> for Category {
             content_layout: c.content_layout.map(Into::into),
             incomplete_dir: c.incomplete.dir().map(str::to_owned),
             incomplete_off: c.incomplete.is_off(),
+            share_dest: c.share_dest.as_ref().map(|dest| ShareDestinationGql {
+                share_id: dest.share_id,
+                folder: dest.folder.clone(),
+            }),
         }
     }
 }
@@ -75,6 +99,9 @@ pub struct CategoryInput {
     /// Whether its torrents download in no incomplete folder. Left out
     /// keeps the category's choice; true wins over a folder.
     pub incomplete_off: Option<bool>,
+    /// Left out keeps where the category's jobs are sent; null keeps them on
+    /// this machine.
+    pub share_dest: MaybeUndefined<ShareDestinationInput>,
 }
 
 /// The torrent settings a category input leaves on its category.

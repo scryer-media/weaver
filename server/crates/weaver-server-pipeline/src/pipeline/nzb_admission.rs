@@ -1025,5 +1025,6 @@ impl Pipeline {
             || self.inflight_terminal_post_processing.contains(&id)
             || self.added_script_holds.contains(&id)
             || self.inflight_moves.contains(&id)
+            || self.share_sends.underway(id)
     }
 }

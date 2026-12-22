@@ -43,6 +43,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("weaver_internal_metadata", Ignore, Replace),
     table!("settings", Export, Replace),
     table!("servers", Export, Replace),
+    table!("smb_shares", Export, Replace),
     table!("proxy_profiles", Export, RequireEmpty),
     table!("proxy_routes", Export, RequireEmpty),
     table!("egress_interfaces", Export, Replace),
@@ -177,6 +178,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("graph_envelopes", ResetOnRestore, RequireEmpty),
     table!("graph_crypt", ResetOnRestore, RequireEmpty),
     table!("graph_holds", ResetOnRestore, RequireEmpty),
+    // A send in progress goes with its job's active rows.
+    table!("job_share_sends", ResetOnRestore, RequireEmpty),
     // A torrent's rows describe its files in storage, which a database
     // restore does not bring back.
     table!("torrents", ResetOnRestore, RequireEmpty),

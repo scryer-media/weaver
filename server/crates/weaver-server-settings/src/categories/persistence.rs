@@ -23,7 +23,7 @@ impl CategoriesPersistenceQueries for Database {
             SqlRuntime::execute(
                 datastore.write_exec(),
                 &format!(
-                    "INSERT INTO categories ({CATEGORY_COLUMNS}) VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})"
+                    "INSERT INTO categories ({CATEGORY_COLUMNS}) VALUES ({{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}}, {{}})"
                 ),
                 &args,
             )
@@ -41,7 +41,7 @@ impl CategoriesPersistenceQueries for Database {
             SqlRuntime::execute(
                 datastore.write_exec(),
                 "UPDATE categories
-                    SET name = {}, dest_dir = {}, aliases = {}, seeding = {}, torrent_route = {}, unpack = {}, upload_cap = {}, content_layout = {}, incomplete_dir = {}, incomplete_off = {}
+                    SET name = {}, dest_dir = {}, aliases = {}, seeding = {}, torrent_route = {}, unpack = {}, upload_cap = {}, content_layout = {}, incomplete_dir = {}, incomplete_off = {}, share_id = {}, share_folder = {}
                   WHERE id = {}",
                 &args,
             )

@@ -163,7 +163,14 @@ fn a_public_address_lookup_runs_only_for_servers_and_torrent_scopes() {
         lookup_consumer("torrent:category:2").ok(),
         Some(Consumer::Torrent(TorrentScope::Category(2)))
     );
-    for refused in ["rss:3", "outbound", "server:x", ""] {
+    for refused in [
+        "rss:3",
+        "outbound",
+        "share:3",
+        "share-discovery",
+        "server:x",
+        "",
+    ] {
         assert!(
             lookup_consumer(refused).is_err(),
             "{refused} was let through"

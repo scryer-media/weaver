@@ -533,6 +533,11 @@ type Category {
 	global one; it wins over a folder.
 	"""
 	incompleteOff: Boolean!
+	"""
+	Where its finished Usenet jobs are sent; null keeps them on this
+	machine.
+	"""
+	shareDest: ShareDestination
 }
 
 input CategoryInput {
@@ -561,6 +566,11 @@ input CategoryInput {
 	keeps the category's choice; true wins over a folder.
 	"""
 	incompleteOff: Boolean
+	"""
+	Left out keeps where the category's jobs are sent; null keeps them on
+	this machine.
+	"""
+	shareDest: ShareDestinationInput
 }
 
 """
@@ -1761,6 +1771,11 @@ type HistoryItem {
 	category: String
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
 	createdAt: DateTime!
 	completedAt: DateTime!
 	attention: QueueAttention
@@ -2403,6 +2418,11 @@ type Job {
 	hasPassword: Boolean!
 	category: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files were sent; null when they stay
+	on this machine.
+	"""
+	outputShare: OutputShare
 	createdAt: Float
 	"""
 	The job's metadata. An RSS job's item link and id are in it for an
@@ -2545,6 +2565,7 @@ enum JobStatusGql {
 	QUEUED_EXTRACT
 	EXTRACTING
 	MOVING
+	SENDING
 	QUEUED_POST_PROCESSING
 	POST_PROCESSING
 	COMPLETE
@@ -3341,6 +3362,36 @@ type MutationRoot {
 	Makes one WireGuard proxy per chosen server of the account.
 	"""
 	createProxiesFromVpnServers(accountId: Int!, endpoints: [String!]!): [ProxyProfile!]!
+	"""
+	Save a new SMB share.
+	"""
+	addSmbShare(input: SmbShareInput!): SmbShare!
+	"""
+	Change a saved SMB share. A password left out keeps the saved one.
+	"""
+	updateSmbShare(id: Int!, input: SmbShareInput!): SmbShare!
+	"""
+	Delete a saved SMB share and its route. Refused while a category
+	sends its jobs there.
+	"""
+	deleteSmbShare(id: Int!): Boolean!
+	"""
+	Sign in to a saved SMB share over its route and ask how much room it
+	has.
+	"""
+	testSmbShare(id: Int!): SmbShareTestResult!
+	"""
+	Search the local network for SMB servers, for 4 seconds, on the route
+	saved for the search. Answers at once with the search it started, or
+	with the one already running.
+	"""
+	findSmbServers: SmbServerSearch!
+	"""
+	Sign in to a server and list its shares. A saved share's server is
+	reached on that share's route, any other on the route of the search
+	for servers. The password given is not stored.
+	"""
+	smbHostShares(input: SmbHostSharesInput!): SmbHostSharesResult!
 	updateBackupSettings(customBackupPath: String): BackupSettings!
 	updateAutoBackupSettings(input: AutoBackupSettingsInput!): AutoBackupSettings!
 	deleteBackup(filename: String!): Boolean!
@@ -4010,6 +4061,8 @@ enum NetworkConsumerKind {
 	TORRENT_TRACKER
 	SERVER_POSTING
 	SIGN_IN
+	SHARE
+	SHARE_DISCOVERY
 }
 
 """
@@ -4273,6 +4326,22 @@ type OtherDevices {
 	The paired devices, newest first: at most 32.
 	"""
 	devices: [PairedDevice!]!
+}
+
+"""
+Where on an SMB share a job's files were sent.
+"""
+type OutputShare {
+	shareId: Int!
+	host: String!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	"""
+	The job's folder on the share, "/"-separated.
+	"""
+	path: String!
 }
 
 type P2pRung {
@@ -5766,6 +5835,15 @@ type QueryRoot {
 	The proxies made from an account's servers, or from any account's.
 	"""
 	vpnProxyLinks(accountId: Int): [VpnProxyLink!]!
+	"""
+	Every saved SMB share, by id.
+	"""
+	smbShares: [SmbShare!]!
+	"""
+	The search for SMB servers that is running, or the last one while
+	what it found is kept.
+	"""
+	smbServerSearch: SmbServerSearch!
 }
 
 type QueueAttention {
@@ -5971,6 +6049,11 @@ type QueueItem {
 	category: String
 	clientRequestId: String
 	outputDir: String
+	"""
+	Where on an SMB share the job's files are being sent; null until the
+	send has made its folder there.
+	"""
+	outputShare: OutputShare
 	createdAt: DateTime!
 	attention: QueueAttention
 	"""
@@ -6097,6 +6180,7 @@ enum QueuePhase {
 	REPAIRING
 	EXTRACTING
 	MOVING
+	SENDING
 }
 
 type QueuePhaseProgress {
@@ -6221,6 +6305,9 @@ enum QueueWaitReason {
 	POST_PROCESSING_CAPACITY
 	DISK_SPACE
 	DISK_TOO_SMALL
+	SHARE_UNREACHABLE
+	SHARE_FULL
+	SHARE_BUSY
 }
 
 type QuotaDirectionUsage {
@@ -7730,6 +7817,261 @@ enum SettingLevel {
 	TRACKER_RULE
 	CATEGORY
 	GLOBAL
+}
+
+"""
+A folder on a saved SMB share.
+"""
+type ShareDestination {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String!
+}
+
+input ShareDestinationInput {
+	shareId: Int!
+	"""
+	Relative to the share and "/"-separated; empty is the share's root.
+	"""
+	folder: String! = ""
+}
+
+"""
+The server to list the shares of: a saved share's, with the account saved
+for it, or one that is not saved, with the account given.
+"""
+input SmbHostSharesInput {
+	"""
+	A saved share. No other field goes with it.
+	"""
+	shareId: Int
+	host: String
+	"""
+	445 when left out.
+	"""
+	port: Int
+	username: String
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+}
+
+"""
+The shares a server has.
+"""
+type SmbHostSharesResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The names of the server's disk shares, hidden ones left out; at most
+	1000. Empty unless the outcome is OK.
+	"""
+	shares: [String!]!
+}
+
+"""
+A server that answered a search. What it says of itself is not proven.
+"""
+type SmbServerFound {
+	"""
+	Names the server within its search.
+	"""
+	id: Int!
+	addresses: [String!]!
+	port: Int!
+	name: String
+	workgroup: String
+	domain: String
+	via: [SmbServerFoundVia!]!
+}
+
+"""
+How a server answered.
+"""
+enum SmbServerFoundVia {
+	MDNS
+	WS_DISCOVERY
+}
+
+"""
+The search for SMB servers on the local network. What it found is kept in
+memory for 10 minutes.
+"""
+type SmbServerSearch {
+	state: SmbServerSearchState!
+	"""
+	Null until the search is done.
+	"""
+	outcome: SmbServerSearchOutcome
+	"""
+	In the order they first answered.
+	"""
+	servers: [SmbServerFound!]!
+	"""
+	Answers of servers past the most a search holds.
+	"""
+	dropped: Int!
+}
+
+"""
+What a finished search for SMB servers came to.
+"""
+enum SmbServerSearchOutcome {
+	"""
+	The search asked and listened. It may have found nothing.
+	"""
+	OK
+	"""
+	The route of the search is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The route of the search leaves through a proxy, which reaches no
+	server by asking the local network.
+	"""
+	ROUTE_CANNOT_DISCOVER
+	"""
+	The system opened no socket for the search, or let none send.
+	"""
+	SOCKET_REFUSED
+}
+
+"""
+Where the search for SMB servers stands.
+"""
+enum SmbServerSearchState {
+	"""
+	No search was made, or what it found is no longer kept.
+	"""
+	IDLE
+	RUNNING
+	DONE
+}
+
+"""
+A saved SMB share. Its password is never answered, only whether there is
+one.
+"""
+type SmbShare {
+	id: Int!
+	name: String!
+	host: String!
+	port: Int!
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String!
+	hasPassword: Boolean!
+	"""
+	Whether a connection the server does not encrypt is refused.
+	"""
+	requireEncryption: Boolean!
+	"""
+	Whether every file sent is read back and compared before its local
+	copy goes; otherwise only its size is compared.
+	"""
+	verifyUploads: Boolean!
+}
+
+"""
+An SMB share to save. On an update, an optional field left out keeps what
+is saved.
+"""
+input SmbShareInput {
+	name: String!
+	host: String!
+	"""
+	445 for a new share when left out.
+	"""
+	port: Int
+	"""
+	The name of the share on the server.
+	"""
+	share: String!
+	username: String!
+	"""
+	Empty for a local account on the server.
+	"""
+	domain: String
+	password: String
+	"""
+	Refuse a connection the server does not encrypt. Off for a new share
+	when left out.
+	"""
+	requireEncryption: Boolean
+	"""
+	Read every file sent back and compare it before its local copy goes.
+	On for a new share when left out.
+	"""
+	verifyUploads: Boolean
+}
+
+"""
+What a test of an SMB share came to.
+"""
+enum SmbShareTestOutcome {
+	"""
+	Signed in, and the share answered how much room it has.
+	"""
+	OK
+	"""
+	The route the share is reached on is down.
+	"""
+	ROUTE_DOWN
+	"""
+	The server does not answer.
+	"""
+	SHARE_UNREACHABLE
+	"""
+	The share answered that it is full.
+	"""
+	SHARE_FULL
+	"""
+	The account's quota on the share is used up.
+	"""
+	QUOTA_FULL
+	SHARE_BUSY
+	"""
+	The user name or password was refused, or none is saved.
+	"""
+	SIGN_IN_REFUSED
+	ACCESS_DENIED
+	"""
+	Encryption is required and the server does not offer it.
+	"""
+	ENCRYPTION_UNAVAILABLE
+	"""
+	The server has no share of that name.
+	"""
+	SHARE_NOT_FOUND
+	"""
+	A reply failed its integrity check.
+	"""
+	TAMPERED
+	"""
+	The server's answer has no meaning here.
+	"""
+	PROTOCOL_ERROR
+}
+
+type SmbShareTestResult {
+	outcome: SmbShareTestOutcome!
+	"""
+	The room the account has on the share; null unless the outcome is OK.
+	"""
+	freeBytes: Int
+	"""
+	The size of the share; null unless the outcome is OK.
+	"""
+	totalBytes: Int
 }
 
 type SpeedTestFailure {

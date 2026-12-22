@@ -1130,6 +1130,8 @@ mod tests {
             _ => (DownloadState::Queued, RunState::Active, PostState::Idle),
         };
         JobInfo {
+            send_wait: None,
+            output_share: None,
             job_id: JobId(id),
             protocol: Default::default(),
             job_hash: None,

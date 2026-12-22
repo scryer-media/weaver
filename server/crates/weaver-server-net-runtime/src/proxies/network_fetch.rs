@@ -321,6 +321,32 @@ impl tokio::io::AsyncWrite for FetchStream {
     }
 }
 impl NetworkRuntime {
+    // A connection a route's dialer opened, for a consumer that keeps the
+    // whole stream: its reads are paced and counted on the egress it leaves
+    // from, and its place on its leg is given back when it is dropped.
+    pub(crate) fn paced_stream(&self, dialed: Dialed) -> Box<dyn TunnelStream> {
+        if let Some(setup) = dialed.setup {
+            setup.complete(true);
+        }
+        Box::new(FetchStream {
+            inner: weaver_tunnel::direct::DirectStream::from_stream(dialed.stream.into_tunnel()),
+            outcome: dialed.outcome,
+            pacing: self
+                .egress_controls
+                .get(weaver_nntp::transfer::StableServerId(dialed.path.egress)),
+            waiting: None,
+            pending: Vec::new(),
+            offset: 0,
+        })
+    }
+    // Counts bytes sent over an egress in its upload total.
+    pub(crate) fn record_sent_bytes(&self, egress_id: u32, sent: u64) {
+        if sent > 0
+            && let Some(policy) = &self.quota_policy
+        {
+            policy.record_egress_upload(egress_id, sent);
+        }
+    }
     // The paths one HTTP fetch for `consumer` may take, in the order it
     // tries them.
     pub fn fetch_attempts(
@@ -330,10 +356,12 @@ impl NetworkRuntime {
     ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
-            Consumer::Outbound | Consumer::SignIn => Purpose::Outbound,
+            // The search for SMB servers asks each one that answers what it is.
+            Consumer::Outbound | Consumer::SignIn | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Server(_) | Consumer::Post(_) => {
                 return Err("a server's route does not carry fetches".into());
             }
+            Consumer::Share(_) => return Err("a share's route does not carry fetches".into()),
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self.route(consumer, 1, Duration::from_secs(30))?;
@@ -352,9 +380,12 @@ impl NetworkRuntime {
     ) -> Result<Vec<Arc<FetchAttempt>>, String> {
         let purpose = match consumer {
             Consumer::Rss(feed) => Purpose::Feed { feed },
-            Consumer::Outbound | Consumer::SignIn | Consumer::Server(_) | Consumer::Post(_) => {
-                Purpose::Outbound
-            }
+            Consumer::Outbound
+            | Consumer::SignIn
+            | Consumer::Server(_)
+            | Consumer::Post(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Torrent(_) => Purpose::TorrentHttp,
         };
         let route = self

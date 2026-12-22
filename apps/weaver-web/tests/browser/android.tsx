@@ -7,7 +7,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, Navigate } from "react-router";
 import { RouterProvider } from "react-router/dom";
-import { Client, Provider, type OperationResult } from "urql";
+import { Client, CombinedError, Provider, type OperationResult } from "urql";
 import { empty, fromValue, make, mergeMap, pipe } from "wonka";
 import { androidApp, startAndroidBridge } from "@/lib/android-bridge";
 import {
@@ -242,7 +242,92 @@ const historyItem = (id: number, name: string, state: string) => ({
   deleteOperation: null,
 });
 
+// SMB shares: one saved, and what a test says of the network. A share the page
+// adds or removes is there, or gone, at the next read.
+let smbShares = [
+  {
+    id: 4,
+    name: "Tower media",
+    host: "tower.lan",
+    port: 445,
+    share: "media",
+    username: "weaver",
+    domain: "",
+    hasPassword: true,
+    requireEncryption: true,
+    verifyUploads: true,
+  },
+];
+const smbServer = (id: number, name: string, address: string) => ({
+  id,
+  addresses: [address],
+  port: 445,
+  name,
+  workgroup: null,
+  domain: null,
+  via: ["MDNS"],
+});
+const smbSearch = (state: "RUNNING" | "DONE") => ({
+  state,
+  outcome: state === "DONE" ? "OK" : null,
+  dropped: 0,
+  servers: [
+    smbServer(1, "NAS", "192.0.2.20"),
+    smbServer(2, "LIVINGROOM-PC", "192.0.2.31"),
+    smbServer(3, "Backup box", "192.0.2.40"),
+  ],
+});
+const inherited = { state: "INHERIT", value: null };
+const smbCategories = [
+  {
+    id: 7,
+    name: "tv",
+    destDir: null,
+    aliases: "series",
+    torrentRoute: false,
+    unpack: null,
+    contentLayout: null,
+    incompleteDir: null,
+    incompleteOff: false,
+    uploadCap: inherited,
+    seeding: {
+      ratioGoal: inherited,
+      seedTimeGoalMinutes: inherited,
+      inactiveGoalMinutes: inherited,
+      mode: inherited,
+      action: inherited,
+    },
+    shareDest: { shareId: 4, folder: "tv" },
+  },
+];
+
 const answers: Record<string, unknown> = {
+  get SmbShares() {
+    return { smbShares };
+  },
+  get SmbShareNames() {
+    return { smbShares: smbShares.map(({ id, name }) => ({ id, name })) };
+  },
+  AddSmbShare: { addSmbShare: { id: 9 } },
+  UpdateSmbShare: { updateSmbShare: { id: 4 } },
+  DeleteSmbShare: { deleteSmbShare: true },
+  TestSmbShare: {
+    testSmbShare: {
+      outcome: "OK",
+      freeBytes: 3 * 1024 ** 4,
+      totalBytes: 8 * 1024 ** 4,
+    },
+  },
+  FindSmbServers: { findSmbServers: smbSearch("RUNNING") },
+  SmbServerSearch: { smbServerSearch: smbSearch("RUNNING") },
+  CategoryEditor: { categories: smbCategories },
+  UpdateCategory: { updateCategory: smbCategories[0] },
+  SmbHostShares: {
+    smbHostShares: {
+      outcome: "OK",
+      shares: ["media", "downloads", "backups", "public"],
+    },
+  },
   NextHistoryPage: {
     historyPage: {
       items: [
@@ -297,6 +382,33 @@ const answers: Record<string, unknown> = {
   },
 };
 
+// What a test has an operation answer instead: other data, or a refusal by its code.
+const refusals: Record<string, string> = {};
+Object.assign(fixture, {
+  answer: (name: string, data: unknown) => {
+    delete refusals[name];
+    Object.defineProperty(answers, name, { value: data, configurable: true });
+  },
+  refuse: (name: string, code: string) => {
+    refusals[name] = code;
+  },
+  finishSmbSearch: () => {
+    answers.SmbServerSearch = { smbServerSearch: smbSearch("DONE") };
+  },
+});
+/** What a change that went through leaves behind. */
+function applied(name: string, variables: Record<string, unknown>) {
+  if (name === "AddSmbShare") {
+    const { password: _, ...input } = variables.input as Omit<
+      (typeof smbShares)[number],
+      "id" | "hasPassword"
+    > & { password?: string };
+    smbShares = [...smbShares, { ...input, id: 9, hasPassword: true }];
+  } else if (name === "DeleteSmbShare") {
+    smbShares = smbShares.filter(({ id }) => id !== variables.id);
+  }
+}
+
 const client = new Client({
   url: "http://fixture.invalid/graphql",
   exchanges: [
@@ -329,6 +441,20 @@ const client = new Client({
             });
           if (operation.kind === "mutation")
             fixture.sent.push({ name, variables: operation.variables });
+          const refused = refusals[name];
+          if (refused !== undefined)
+            return fromValue({
+              operation,
+              error: new CombinedError({
+                graphQLErrors: [
+                  { message: "refused", extensions: { code: refused } },
+                ],
+              }),
+              stale: false,
+              hasNext: false,
+            } as OperationResult);
+          if (operation.kind === "mutation")
+            applied(name, operation.variables as Record<string, unknown>);
           return fromValue({
             operation,
             data:

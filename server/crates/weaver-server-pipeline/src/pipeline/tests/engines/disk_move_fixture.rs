@@ -134,6 +134,7 @@ pub async fn admit_library_move(
         weaver_server_disk::runtime::fs::test_devices::assign(&library, 3);
         pipeline.config.try_write().unwrap().categories =
             vec![weaver_server_settings::categories::CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 id: 0,

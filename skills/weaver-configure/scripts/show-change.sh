@@ -3,7 +3,8 @@
 #
 # Usage: show-change.sh <before.json> <after.json>
 #   <before.json>  the current object: one server from ServerSettings
-#                  (.data.server) or one category from ListCategories.
+#                  (.data.server), one category from ListCategories or one
+#                  share from ListSmbShares.
 #                  For an add, a file holding {}.
 #   <after.json>   the variables file for the write ({"input": {...}}), or
 #                  the bare input object.
@@ -12,7 +13,8 @@
 # the input leaves out are shown at what Weaver will store: the default or
 # cleared value, or nothing when Weaver keeps the stored value (password,
 # maxDownloadSpeed, downloadQuota, username, the route, postingAllowed, the
-# posting route; postingAllowed left out of an add is false). The username and
+# posting route, a category's shareDest, a share's options; postingAllowed
+# left out of an add is false). The username and
 # password are never printed: a value being sent shows as <new secret>. The
 # adopted certificate shows as its length only.
 set -eu
@@ -23,18 +25,31 @@ after=${2:?usage: show-change.sh <before.json> <after.json>}
 jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
   ($a[0] | (.input // .)) as $A
   | ($b[0] // {}) as $B
-  | (if $A | has("host") then "server" else "category" end) as $kind
+  | (if $A | has("share") then "share"
+     elif $A | has("host") then "server"
+     else "category" end) as $kind
   | ($B | length == 0) as $adding
   | (if $kind == "server" then
        ["host", "port", "tls", "connections", "active", "priority", "backfill",
         "retentionDays", "maxDownloadSpeed", "downloadQuota", "tlsCaCert",
         "tlsNameMismatchCertificateDerBase64", "postingAllowed", "postingRoute"]
-     else ["name", "destDir", "aliases"] end) as $fields
+     elif $kind == "share" then
+       ["name", "host", "port", "share", "domain", "requireEncryption", "verifyUploads"]
+     else ["name", "destDir", "aliases", "shareDest"] end) as $fields
   | (if $kind == "server" then
        {active: true, priority: 0, backfill: false, retentionDays: 0,
         tlsCaCert: null, tlsNameMismatchCertificateDerBase64: null}
+     elif $kind == "share" then
+       (if $adding
+        then {port: 445, domain: "", requireEncryption: false, verifyUploads: true}
+        else {} end)
      else {destDir: null, aliases: ""} end) as $defaults
-  | ["maxDownloadSpeed", "downloadQuota", "postingAllowed", "postingRoute"] as $kept
+  | ["maxDownloadSpeed", "downloadQuota", "postingAllowed", "postingRoute", "shareDest"] as $kept
+  # An update of a share always sends its username, so only a new one is a change.
+  | [ ["username", "password"][] as $f
+      | select($A | has($f))
+      | select($kind != "share" or $f != "username" or $A.username != $B.username)
+      | "\($f): <new secret>" ] as $secrets
   | def quota: if type == "object"
       then {enabled, limitBytes, period, resetTimeMinutesLocal,
             weeklyResetWeekday, monthlyResetDay}
@@ -54,7 +69,7 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
       else empty end ] as $after_fields
   | if $adding then
       ($after_fields[] | . as [$k, $v] | leaves($k; $v) | "\(.[0]): \(show(.[0]; .[1]))"),
-      (["username", "password"][] as $f | select($A | has($f)) | "\($f): <new secret>")
+      $secrets[]
     else
       ([ $after_fields[] | . as [$k, $v]
          | leaves($k; $v) as [$p, $new]
@@ -62,7 +77,7 @@ jq -n -r --slurpfile b "$before" --slurpfile a "$after" '
          | ($B | getpath($path)) as $old
          | select($old != $new)
          | "\($p): \(show($k; $old)) -> \(show($k; $new))" ]
-       + [ ["username", "password"][] as $f | select($A | has($f)) | "\($f): <new secret>" ]) as $lines
+       + $secrets) as $lines
       | if ($lines | length) == 0 then "no changes" else $lines[] end
     end
 '

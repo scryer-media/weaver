@@ -418,7 +418,9 @@ impl SpeedTestService {
             | Consumer::Rss(_)
             | Consumer::Outbound
             | Consumer::SignIn
-            | Consumer::Torrent(_) => None,
+            | Consumer::Torrent(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => None,
         };
         let consumer_name = runtime
             .network
@@ -438,6 +440,8 @@ impl SpeedTestService {
                 Consumer::Torrent(TorrentScope::TrackerRule(id)) => {
                     format!("torrent tracker rule {id}")
                 }
+                Consumer::Share(id) => format!("SMB share {id}"),
+                Consumer::ShareDiscovery => "SMB server search".into(),
             });
 
         let policy = match &request.route {
@@ -701,7 +705,9 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
             | Consumer::Rss(_)
             | Consumer::Outbound
             | Consumer::SignIn
-            | Consumer::Torrent(_),
+            | Consumer::Torrent(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery,
         ) => Err(NetworkRefusal::SpeedTestUsenetNeedsServer.into()),
         (
             SpeedTestKind::Torrent { .. },
@@ -709,7 +715,9 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
             | Consumer::Post(_)
             | Consumer::Rss(_)
             | Consumer::Outbound
-            | Consumer::SignIn,
+            | Consumer::SignIn
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery,
         ) => Err(NetworkRefusal::SpeedTestTorrentNeedsTorrentRoute.into()),
         (SpeedTestKind::Torrent { max_duration, .. }, Consumer::Torrent(_)) => {
             if max_duration.is_zero() || *max_duration > MAX_DURATION {

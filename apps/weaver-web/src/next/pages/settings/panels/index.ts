@@ -26,6 +26,7 @@ import { SchedulesPanel } from "./SchedulesPanel";
 import { ScriptRunsPanel } from "./ScriptRunsPanel";
 import { SecretsPanel } from "./SecretsPanel";
 import { SecurityPanel } from "./SecurityPanel";
+import { SharesPanel } from "./SharesPanel";
 import { TorrentsPanel } from "./TorrentsPanel";
 import { WatchFolderPanel } from "./WatchFolderPanel";
 
@@ -43,6 +44,7 @@ export {
 const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   general: GeneralPanel,
   servers: ProvidersPanel,
+  shares: SharesPanel,
   security: SecurityPanel,
   devices: DevicesPanel,
   rss: RssPanel,

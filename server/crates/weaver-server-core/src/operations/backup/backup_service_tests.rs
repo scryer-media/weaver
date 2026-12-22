@@ -158,6 +158,7 @@ fn sample_config() -> Config {
         servers: vec![],
         categories: vec![
             CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
@@ -170,6 +171,7 @@ fn sample_config() -> Config {
                 aliases: String::new(),
             },
             CategoryConfig {
+                share_dest: None,
                 incomplete: Default::default(),
                 content_layout: None,
                 upload_cap: Default::default(),
@@ -205,6 +207,7 @@ fn sample_config() -> Config {
 fn populate_source_db(db: &Database) {
     db.save_config(&sample_config()).unwrap();
     db.insert_job_history(&JobHistoryRow {
+        output_share: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 41,
         job_hash: None,
@@ -810,6 +813,7 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
             let job_id = 50_000 + inserted;
             writer_db
                 .insert_job_history(&JobHistoryRow {
+                    output_share: None,
                     protocol: crate::jobs::Protocol::Nzb,
                     job_id,
                     job_hash: None,
@@ -2569,6 +2573,7 @@ async fn failed_automatic_backup_never_prunes_retained_ready_artifacts() {
 
 fn finished_job(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
         job_id,
         job_hash: None,
         name: format!("job-{job_id}"),

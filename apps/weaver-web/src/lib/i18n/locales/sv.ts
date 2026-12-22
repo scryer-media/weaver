@@ -56,6 +56,7 @@ const sv: LocaleDictionary = {
   "status.postProcessing": "Efterbehandling",
   "status.awaitingQueueScripts": "Väntar på köskript",
   "status.moving": "Flyttar",
+  "status.sending": "Skickar till resursen",
   "status.complete": "Färdig",
   "status.failed": "Misslyckades",
   "status.paused": "Pausad",
@@ -65,6 +66,7 @@ const sv: LocaleDictionary = {
   "phase.repairing": "Reparerar",
   "phase.extracting": "Extraherar",
   "phase.moving": "Flyttar",
+  "phase.sending": "Skickar till resursen",
 
   // Actions
   "action.pause": "Pausa",
