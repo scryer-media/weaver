@@ -19,7 +19,8 @@ use super::persistence::{
 };
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::snatches::{
-    CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH, SnatchDecision, SnatchKey, SnatchState,
+    CrossSeedSnatches, FETCH_WAITS_SECS, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH, SnatchDecision,
+    SnatchKey, SnatchState,
 };
 use super::test_fixture::torrent;
 use super::{TorrentInsert, TorrentRecord};
@@ -241,7 +242,8 @@ fn snatches_db() -> Database {
     db
 }
 
-// A fetch is one caller's to make, once; only one that failed is another's.
+// A fetch is one caller's to make, once; only one that failed is another's,
+// once its wait is over, and the last is no one's.
 #[test]
 fn a_snatch_is_begun_once_until_it_fails() {
     let db = snatches_db();
@@ -252,9 +254,26 @@ fn a_snatch_is_begun_once_until_it_fails() {
         (was.state, was.decision, was.at),
         (SnatchState::Fetching, None, 10)
     );
-    db.fail_snatch(key).unwrap();
-    assert_eq!(db.begin_snatch(key, 30).unwrap(), None);
-    assert_eq!(db.snatch(key).unwrap().unwrap().at, 30);
+    let mut now = 20;
+    for wait in FETCH_WAITS_SECS {
+        assert_eq!(db.fail_snatch(key, now).unwrap(), Some(now + wait));
+        let was = db.begin_snatch(key, now + wait - 1).unwrap().unwrap();
+        assert_eq!(was.state, SnatchState::Failed);
+        assert!(!was.due(now + wait - 1) && was.due(now + wait));
+        now += wait;
+        assert_eq!(db.begin_snatch(key, now).unwrap(), None);
+        let begun = db.snatch(key).unwrap().unwrap();
+        assert_eq!((begun.at, begun.next_attempt_at), (now, None));
+    }
+    let last = snatch_key(1, 3);
+    for at in [0, FETCH_WAITS_SECS[0], FETCH_WAITS_SECS.iter().sum()] {
+        assert_eq!(db.begin_snatch(last, at).unwrap(), None);
+        db.fail_snatch(last, at).unwrap();
+    }
+    let was = db.begin_snatch(last, i64::MAX).unwrap().unwrap();
+    assert_eq!((was.state, was.attempts), (SnatchState::GaveUp, 3));
+    assert_eq!(db.fail_snatch(snatch_key(1, 4), 5).unwrap(), None);
+    assert_eq!(db.snatch(snatch_key(1, 4)).unwrap(), None);
     db.keep_snatch(key, b"d4:infodee", 31).unwrap();
     // Kept sealed, and read back as it was.
     let datastore = db.datastore();

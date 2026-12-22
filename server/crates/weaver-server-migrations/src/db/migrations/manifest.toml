@@ -2700,3 +2700,37 @@ kind = "sql"
 file = "migrations/0173_cross_seed_snatches/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 174
+description = "The bytes of each torrent, to tell which a feed item may be"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0174_torrent_total_length/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0174_torrent_total_length/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 175
+description = "How often a cross-seed item was asked for, and when it may be again"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0175_cross_seed_snatch_attempts/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0175_cross_seed_snatch_attempts/postgres.sql"
+engine = "postgres"
+scope = "all"

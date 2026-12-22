@@ -5,7 +5,9 @@
 // and length. A metainfo is stored sealed, so SQL cannot read what files it
 // lists: each file's length, and its root when it has one, is a row beside
 // it, written in the transaction that stores the metainfo and gone with the
-// torrent's row. Padding and empty files have no row.
+// torrent's row. Padding and empty files have no row. The sum of the lengths
+// is on the torrent's own row, written with them: what finds a torrent of a
+// size before any of the other's files is known.
 //
 // Torrents stored before there were rows get theirs from one pass after
 // start-up (`file_index_backfill`), a small batch at a time. How far it got
@@ -23,7 +25,7 @@ use weaver_server_db::persistence::sql_runtime::{
 };
 use weaver_torrent::torrent_from_bytes;
 
-use super::persistence::stored;
+use super::persistence::{stored, update_column_tx};
 use super::queries::{TorrentDatabase, corrupt, count, metainfo_among};
 
 // The files a lookup returns when its caller names no limit, and the most
@@ -32,19 +34,19 @@ pub const DEFAULT_FILE_PAGE: usize = 50;
 pub const MAX_FILE_PAGE: usize = 500;
 
 // The row of `duplicate_backfill_state` the pass keeps its place in.
-pub const BACKFILL_KEY: &str = "torrent-file-index/v1";
+pub const BACKFILL_KEY: &str = "torrent-file-index/v2";
 // The torrents one batch of the pass looks at, and the stored metainfo it
 // reads of them: a batch takes one torrent however large, and more only
 // while they fit.
 const BACKFILL_PAGE: i64 = 64;
 const BACKFILL_BYTES: u64 = 16 << 20;
 
-// The page of torrents with a metainfo and no rows, past a torrent. The
-// size is read from the value's length alone.
+// The page of torrents with a metainfo and no total, past a torrent: one with
+// a total has its rows, written with it. The size is read from the value's
+// length alone.
 pub const BACKFILL_PAGE_SQL: &str = "SELECT m.job_id AS job_id, CAST(length(m.metainfo) AS BIGINT) AS bytes \
-       FROM torrent_metainfo m \
-      WHERE m.job_id > {} \
-        AND NOT EXISTS (SELECT 1 FROM torrent_file_lengths f WHERE f.job_id = m.job_id) \
+       FROM torrent_metainfo m JOIN torrents t ON t.job_id = m.job_id \
+      WHERE m.job_id > {} AND t.total_length IS NULL \
       ORDER BY m.job_id LIMIT {}";
 
 // The lookups, each a page in key order past a place.
@@ -54,6 +56,26 @@ pub const BY_LENGTH_SQL: &str = "SELECT job_id, file_index FROM torrent_file_len
 pub const BY_ROOT_SQL: &str = "SELECT job_id, file_index FROM torrent_file_roots \
       WHERE root = {} AND length = {} AND (job_id, file_index) > ({}, {}) \
       ORDER BY job_id, file_index LIMIT {}";
+
+// Whether a torrent whose download ended is of a total within a range, and
+// not on its way out. One whose total is not known is of none.
+pub const OF_TOTAL_SQL: &str = "SELECT job_id FROM torrents \
+      WHERE total_length BETWEEN {} AND {} \
+        AND completed_at_ms IS NOT NULL AND retiring IS NULL LIMIT 1";
+
+// How far, in hundredths of a torrent's total, the size a feed says of it may
+// be from that total and still be its.
+const SIZE_LEEWAY: u128 = 2;
+
+// The totals `size` is within the leeway of.
+fn totals_about(size: u64) -> (i64, i64) {
+    let hundredths = u128::from(size) * 100;
+    let bound = |total: u128| i64::try_from(total).unwrap_or(i64::MAX);
+    (
+        bound(hundredths.div_ceil(100 + SIZE_LEEWAY)),
+        bound(hundredths / (100 - SIZE_LEEWAY)),
+    )
+}
 
 // A file of a stored torrent, by its index in the metainfo's listing. It is
 // also the place a page ends at, which the next page is read past.
@@ -68,6 +90,9 @@ pub struct IndexedFile {
 pub struct FileRows {
     lengths: Vec<(u32, i64)>,
     roots: Vec<(u32, [u8; 32], i64)>,
+    // The bytes of all its files but padding; None when they are not known,
+    // or past the database's range.
+    total: Option<i64>,
 }
 
 impl FileRows {
@@ -75,19 +100,22 @@ impl FileRows {
     pub fn of(metainfo: &[u8]) -> Result<Self, weaver_torrent::core::Error> {
         let info = torrent_from_bytes(metainfo)?.info.data.validate()?;
         let mut rows = Self::default();
+        let mut total = 0u64;
         for (index, file) in (0u32..).zip(info.iter_file_details()) {
+            if file.len == 0 || file.attrs().padding {
+                continue;
+            }
+            total = total.saturating_add(file.len);
             // A length past the database's range is past any torrent's.
             let Ok(length) = i64::try_from(file.len) else {
                 continue;
             };
-            if length == 0 || file.attrs().padding {
-                continue;
-            }
             rows.lengths.push((index, length));
             if let Some(root) = file.pieces_root {
                 rows.roots.push((index, root.0, length));
             }
         }
+        rows.total = i64::try_from(total).ok();
         Ok(rows)
     }
 
@@ -101,9 +129,14 @@ impl FileRows {
     }
 }
 
-// The rows of each torrent `files` names, written in `tx`, a bind-sized
-// chunk per statement. A row there already stays.
+// The rows and the total of each torrent `files` names, written in `tx`, a
+// bind-sized chunk per statement. A row there already stays.
 pub async fn insert_tx(tx: &mut SqlTx<'_>, files: &[(i64, &FileRows)]) -> Result<(), StateError> {
+    let totals: Vec<_> = files
+        .iter()
+        .filter_map(|(id, rows)| Some((*id, SqlArg::I64(rows.total?))))
+        .collect();
+    update_column_tx(tx, "total_length", &totals).await?;
     let lengths: Vec<_> = files
         .iter()
         .flat_map(|(id, rows)| rows.lengths.iter().map(move |row| (*id, row)))
@@ -162,6 +195,9 @@ pub async fn replace_tx(tx: &mut SqlTx<'_>, id: i64, files: &FileRows) -> Result
         )
         .await?;
     }
+    if files.total.is_none() {
+        update_column_tx(tx, "total_length", &[(id, SqlArg::OptI64(None))]).await?;
+    }
     insert_tx(tx, &[(id, files)]).await
 }
 
@@ -200,6 +236,11 @@ pub trait TorrentFileIndexQueries {
         after: Option<IndexedFile>,
         limit: Option<usize>,
     ) -> Result<Vec<IndexedFile>, StateError>;
+
+    /// Whether a torrent whose download ended may be the one a feed says is
+    /// `size` bytes: one is, whose total is within 2 percent of it. One read
+    /// of an index.
+    fn holds_torrent_of_about(&self, size: u64) -> Result<bool, StateError>;
 
     /// The pass over torrents stored before the index, from where it was
     /// left; none once it has ended. One read by key.
@@ -323,6 +364,20 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
             .run_sql_blocking_read(async move { files_page(&datastore, BY_ROOT_SQL, &args).await })
     }
 
+    fn holds_torrent_of_about(&self, size: u64) -> Result<bool, StateError> {
+        let (least, most) = totals_about(size);
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                OF_TOTAL_SQL,
+                &[SqlArg::I64(least), SqlArg::I64(most)],
+            )
+            .await
+            .map(|held| held.is_some())
+        })
+    }
+
     fn file_index_backfill(&self) -> Result<Option<FileIndexBackfill>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
@@ -439,5 +494,26 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
             pass.after = last;
         }
         Ok(!ended)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::totals_about;
+
+    #[test]
+    fn a_size_is_of_the_totals_within_two_percent_of_it() {
+        for total in [1u64, 49, 50, 700, 100_000, 5_000_000_019] {
+            for size in [97, 98, 99, 100, 101, 102, 103]
+                .into_iter()
+                .flat_map(|part| [total * part / 100, (total * part).div_ceil(100)])
+            {
+                let (least, most) = totals_about(size);
+                let within = u128::from(size.abs_diff(total)) * 100 <= u128::from(total) * 2;
+                let total = total as i64;
+                assert_eq!((least..=most).contains(&total), within, "{size} of {total}");
+            }
+        }
+        assert_eq!(totals_about(u64::MAX).1, i64::MAX);
     }
 }

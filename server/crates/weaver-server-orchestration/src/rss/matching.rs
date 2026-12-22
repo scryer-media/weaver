@@ -12,6 +12,7 @@ use crate::jobs::model::Protocol;
 use crate::proxies::{BodyError, read_bounded_body};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
+use crate::torrents::file_index::TorrentFileIndexQueries;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, SnatchDecision, SnatchKey, SnatchState,
@@ -42,22 +43,28 @@ impl RssService {
             guid_hash: guid_hash(&item.item_id),
         };
         let now = self.now();
-        let url = match fetchable(item) {
-            Ok(url) => url.to_owned(),
+        let (url, size) = match fetchable(item) {
+            Ok((url, size)) => (url.to_owned(), size),
             Err((decision, why)) => {
                 self.snatches(move |db| db.skip_snatch(key, decision, now))
                     .await?;
                 return Err(NotAdded::Ignored(why.to_owned()));
             }
         };
-        let metainfo = match self.snatches(move |db| db.begin_snatch(key, now)).await? {
-            None => self.fetch_metainfo(feed, &url, key, cancellation).await?,
-            // Fetched, and cut short before anything came of it.
-            Some(was) if was.state == SnatchState::Fetched && was.decision.is_none() => self
-                .snatches(move |db| db.snatch_metainfo(key))
-                .await?
-                .ok_or_else(asked_before)?,
-            Some(_) => return Err(asked_before()),
+        let metainfo = match self.snatches(move |db| turn_of(db, key, size, now)).await? {
+            Turn::Fetch => self.fetch_metainfo(feed, &url, key, cancellation).await?,
+            Turn::Kept(metainfo) => metainfo,
+            Turn::NotYet => return Err(NotAdded::NotYet),
+            Turn::Asked => {
+                return Err(NotAdded::Ignored(
+                    "the item's .torrent was asked for before".to_owned(),
+                ));
+            }
+            Turn::NoSizeAlike => {
+                return Err(NotAdded::Ignored(
+                    "no complete torrent here is of about the item's size".to_owned(),
+                ));
+            }
         };
         self.cross_seed(intake, metainfo, key, cancellation).await
     }
@@ -90,10 +97,13 @@ impl RssService {
             ),
             Err(BodyFailure::TooLarge(error)) => (SnatchDecision::TooLarge, error.to_string()),
             Err(BodyFailure::Fetch(why)) => {
-                self.snatches(move |db| db.fail_snatch(key)).await?;
-                return Err(NotAdded::Unfetched(format!(
-                    "failed to fetch an item to match: {why}"
-                )));
+                let now = self.now();
+                let next = self.snatches(move |db| db.fail_snatch(key, now)).await?;
+                let why = format!("failed to fetch an item to match: {why}");
+                return Err(match next {
+                    Some(_) => NotAdded::Unfetched(why),
+                    None => NotAdded::Failed(format!("{why}; it is not asked for again")),
+                });
             }
         };
         self.snatches(move |db| db.decide_snatch(key, decision, None))
@@ -177,12 +187,50 @@ enum BodyFailure {
     TooLarge(BodyError),
 }
 
-fn asked_before() -> NotAdded {
-    NotAdded::Ignored("the item's .torrent was asked for before".to_owned())
+// What is to be done of an item now.
+enum Turn {
+    // Its row says it is being fetched: it is this caller's to fetch.
+    Fetch,
+    // Fetched, and cut short before anything came of it.
+    Kept(Vec<u8>),
+    // Its last fetch failed, and the wait for the next is not over.
+    NotYet,
+    Asked,
+    NoSizeAlike,
 }
 
-// The link of an item whose .torrent is worth asking for.
-fn fetchable(item: &FeedItem) -> Result<&str, (SnatchDecision, &'static str)> {
+// Nothing is written of an item that is not to be fetched now, but the first
+// time that none here is of its size.
+fn turn_of(db: &Database, key: SnatchKey, size: u64, now: i64) -> Result<Turn, StateError> {
+    if let Some(was) = db.snatch(key)?.filter(|was| !was.due(now)) {
+        return Ok(match (was.state, was.decision) {
+            (SnatchState::Failed, _) => Turn::NotYet,
+            (SnatchState::Fetched, None) => {
+                db.snatch_metainfo(key)?.map_or(Turn::Asked, Turn::Kept)
+            }
+            (SnatchState::Fetched, Some(_))
+            | (
+                SnatchState::Fetching
+                | SnatchState::GaveUp
+                | SnatchState::Skipped
+                | SnatchState::Unknown,
+                _,
+            ) => Turn::Asked,
+        });
+    }
+    if !db.holds_torrent_of_about(size)? {
+        db.skip_snatch(key, SnatchDecision::NoSizeAlike, now)?;
+        return Ok(Turn::NoSizeAlike);
+    }
+    Ok(match db.begin_snatch(key, now)? {
+        None => Turn::Fetch,
+        Some(_) => Turn::Asked,
+    })
+}
+
+// The link of an item whose .torrent is worth asking for, and the size the
+// item says.
+fn fetchable(item: &FeedItem) -> Result<(&str, u64), (SnatchDecision, &'static str)> {
     let no_torrent = (
         SnatchDecision::NotATorrent,
         "the item links to no .torrent to match",
@@ -192,7 +240,7 @@ fn fetchable(item: &FeedItem) -> Result<&str, (SnatchDecision, &'static str)> {
         return Err(no_torrent);
     }
     match item.size_bytes {
-        Some(size) if size > 0 => Ok(url),
+        Some(size) if size > 0 => Ok((url, size)),
         _ => Err((SnatchDecision::NoSize, "the item says no size to match by")),
     }
 }

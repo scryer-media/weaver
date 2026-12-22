@@ -11,7 +11,7 @@ use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, Sql
 use weaver_torrent::core::hash_id::InfoHashes;
 
 use super::model::CrossSeedOrigin;
-use super::queries::{TorrentDatabase, hash};
+use super::queries::{TorrentDatabase, corrupt, hash};
 use super::sealed::{open_metainfo, seal_metainfo};
 
 /// The most of a .torrent that is fetched and kept.
@@ -20,6 +20,10 @@ pub use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
 /// The rows one prune transaction removes.
 pub const PRUNE_BATCH: i64 = 500;
 
+/// How long after a fetch that failed the next may be made, in seconds. One
+/// more than there are waits is the most an item is fetched.
+pub const FETCH_WAITS_SECS: [i64; 2] = [3_600, 6 * 3_600];
+
 /// How far the fetch of an item's .torrent is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnatchState {
@@ -27,8 +31,10 @@ pub enum SnatchState {
     Fetching,
     /// It came: it is never asked for again.
     Fetched,
-    /// It did not come: it may be asked for again.
+    /// It did not come: it may be asked for again, once its wait is over.
     Failed,
+    /// It did not come however often it was asked for: it is not again.
+    GaveUp,
     /// Never asked for, and why is its decision.
     Skipped,
     /// A code this build does not know.
@@ -36,10 +42,11 @@ pub enum SnatchState {
 }
 
 impl SnatchState {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Fetching,
         Self::Fetched,
         Self::Failed,
+        Self::GaveUp,
         Self::Skipped,
         Self::Unknown,
     ];
@@ -49,6 +56,7 @@ impl SnatchState {
             Self::Fetching => "fetching",
             Self::Fetched => "fetched",
             Self::Failed => "failed",
+            Self::GaveUp => "gave_up",
             Self::Skipped => "skipped",
             Self::Unknown => "unknown",
         }
@@ -69,6 +77,8 @@ pub enum SnatchDecision {
     Added,
     /// The torrent is here already.
     AlreadyHeld,
+    /// No complete torrent here is of about the size the item says.
+    NoSizeAlike,
     /// No torrent here has a file like its largest.
     NothingAlike,
     /// No torrent here has all its files.
@@ -92,9 +102,10 @@ pub enum SnatchDecision {
 }
 
 impl SnatchDecision {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Added,
         Self::AlreadyHeld,
+        Self::NoSizeAlike,
         Self::NothingAlike,
         Self::NoMatch,
         Self::NotProven,
@@ -111,6 +122,7 @@ impl SnatchDecision {
         match self {
             Self::Added => "added",
             Self::AlreadyHeld => "already_held",
+            Self::NoSizeAlike => "no_size_alike",
             Self::NothingAlike => "nothing_alike",
             Self::NoMatch => "no_match",
             Self::NotProven => "not_proven",
@@ -164,6 +176,17 @@ pub struct Snatch {
     pub info_hash_v1: Option<[u8; 20]>,
     pub info_hash_v2: Option<[u8; 32]>,
     pub at: i64,
+    /// How often it was asked for.
+    pub attempts: u32,
+    /// When it may be asked for again; None when it is not to be.
+    pub next_attempt_at: Option<i64>,
+}
+
+impl Snatch {
+    /// Whether its .torrent is to be asked for again at `now`.
+    pub fn due(&self, now: i64) -> bool {
+        self.state == SnatchState::Failed && self.next_attempt_at.is_some_and(|due| due <= now)
+    }
 }
 
 fn snatch_from_row(row: &SqlRow) -> Result<Snatch, StateError> {
@@ -175,11 +198,19 @@ fn snatch_from_row(row: &SqlRow) -> Result<Snatch, StateError> {
         info_hash_v1: hash(row, "info_hash_v1")?,
         info_hash_v2: hash(row, "info_hash_v2")?,
         at: row.i64("at")?,
+        attempts: attempts(row)?,
+        next_attempt_at: row.opt_i64("next_attempt_at")?,
     })
 }
 
+fn attempts(row: &SqlRow) -> Result<u32, StateError> {
+    let attempts = row.i64("attempts")?;
+    u32::try_from(attempts).map_err(|_| corrupt("attempts", attempts))
+}
+
 const AT_KEY: &str = "origin = {} AND origin_id = {} AND guid_hash = {}";
-const SNATCH_SQL: &str = "SELECT state, decision, info_hash_v1, info_hash_v2, at \
+const SNATCH_SQL: &str = "SELECT state, decision, info_hash_v1, info_hash_v2, at, \
+            attempts, next_attempt_at \
       FROM cross_seed_snatches \
      WHERE origin = {} AND origin_id = {} AND guid_hash = {}";
 
@@ -192,12 +223,14 @@ async fn snatch_tx(tx: &mut SqlTx<'_>, key: &SnatchKey) -> Result<Option<Snatch>
 }
 
 // Writes the row of `key` in `state` where there is none, or one of a fetch
-// that failed; whether it did.
+// that failed and may be made again at `at`; whether it did. `asks` counts one
+// more request for it.
 async fn put_tx(
     tx: &mut SqlTx<'_>,
     key: &SnatchKey,
     state: SnatchState,
     decision: Option<SnatchDecision>,
+    asks: bool,
     at: i64,
 ) -> Result<bool, StateError> {
     let mut args = key.args().to_vec();
@@ -205,16 +238,21 @@ async fn put_tx(
         SqlArg::Text(state.code().to_owned()),
         SqlArg::OptText(decision.map(|decision| decision.code().to_owned())),
         SqlArg::I64(at),
+        SqlArg::I64(i64::from(asks)),
         SqlArg::Text(SnatchState::Failed.code().to_owned()),
+        SqlArg::I64(at),
     ]);
     let written = tx
         .execute(
             "INSERT INTO cross_seed_snatches \
-                    (origin, origin_id, guid_hash, state, decision, at) \
-             VALUES ({}, {}, {}, {}, {}, {}) \
+                    (origin, origin_id, guid_hash, state, decision, at, attempts) \
+             VALUES ({}, {}, {}, {}, {}, {}, {}) \
              ON CONFLICT (origin, origin_id, guid_hash) DO UPDATE \
-                SET state = excluded.state, decision = excluded.decision, at = excluded.at \
-              WHERE cross_seed_snatches.state = {}",
+                SET state = excluded.state, decision = excluded.decision, at = excluded.at, \
+                    attempts = cross_seed_snatches.attempts + excluded.attempts, \
+                    next_attempt_at = NULL \
+              WHERE cross_seed_snatches.state = {} \
+                AND cross_seed_snatches.next_attempt_at <= {}",
             &args,
         )
         .await?;
@@ -257,8 +295,9 @@ pub trait CrossSeedSnatches {
         decision: SnatchDecision,
         at: i64,
     ) -> Result<(), StateError>;
-    /// The fetch begun failed.
-    fn fail_snatch(&self, key: SnatchKey) -> Result<(), StateError>;
+    /// The fetch begun failed, at `at`. When the next may be made; None when
+    /// it was the last.
+    fn fail_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<i64>, StateError>;
     /// The fetch begun was answered, with a .torrent.
     fn keep_snatch(&self, key: SnatchKey, metainfo: &[u8], at: i64) -> Result<(), StateError>;
     /// What came of an item fetched.
@@ -284,7 +323,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "begin_cross_seed_snatch", |tx| {
                 Box::pin(async move {
-                    if put_tx(tx, &key, SnatchState::Fetching, None, at).await? {
+                    if put_tx(tx, &key, SnatchState::Fetching, None, true, at).await? {
                         return Ok(None);
                     }
                     snatch_tx(tx, &key).await
@@ -304,7 +343,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "skip_cross_seed_snatch", |tx| {
                 Box::pin(async move {
-                    put_tx(tx, &key, SnatchState::Skipped, Some(decision), at)
+                    put_tx(tx, &key, SnatchState::Skipped, Some(decision), false, at)
                         .await
                         .map(drop)
                 })
@@ -313,21 +352,40 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         })
     }
 
-    fn fail_snatch(&self, key: SnatchKey) -> Result<(), StateError> {
+    fn fail_snatch(&self, key: SnatchKey, at: i64) -> Result<Option<i64>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::execute(
-                datastore.write_exec(),
-                &format!(
-                    "UPDATE cross_seed_snatches SET state = {{}}, decision = {{}} WHERE {AT_KEY}"
-                ),
-                &key.after([
-                    SqlArg::Text(SnatchState::Failed.code().to_owned()),
-                    SqlArg::Text(SnatchDecision::FetchFailed.code().to_owned()),
-                ]),
-            )
+            SqlRuntime::run_in_transaction(&datastore, "fail_cross_seed_snatch", |tx| {
+                Box::pin(async move {
+                    // Its feed was removed while it was fetched.
+                    let Some(was) = snatch_tx(tx, &key).await? else {
+                        return Ok(None);
+                    };
+                    let next = (was.attempts as usize)
+                        .checked_sub(1)
+                        .and_then(|made| FETCH_WAITS_SECS.get(made))
+                        .map(|wait| at.saturating_add(*wait));
+                    let state = match next {
+                        Some(_) => SnatchState::Failed,
+                        None => SnatchState::GaveUp,
+                    };
+                    tx.execute(
+                        &format!(
+                            "UPDATE cross_seed_snatches \
+                                SET state = {{}}, decision = {{}}, next_attempt_at = {{}} \
+                              WHERE {AT_KEY}"
+                        ),
+                        &key.after([
+                            SqlArg::Text(state.code().to_owned()),
+                            SqlArg::Text(SnatchDecision::FetchFailed.code().to_owned()),
+                            SqlArg::OptI64(next),
+                        ]),
+                    )
+                    .await?;
+                    Ok(next)
+                })
+            })
             .await
-            .map(drop)
         })
     }
 

@@ -78,8 +78,10 @@ pub(super) enum NotAdded {
     // Held, not seen, with the class's word on why: judged anew once its
     // class takes new jobs.
     Waiting(String),
-    // Its file did not come, and may be asked for again.
+    // Its file did not come, and is to be asked for again.
     Unfetched(String),
+    // Its file did not come before, and is not to be asked for again yet.
+    NotYet,
     Failed(String),
 }
 

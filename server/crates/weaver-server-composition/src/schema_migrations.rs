@@ -1610,7 +1610,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 173);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 175);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -2193,7 +2193,8 @@ mod tests {
                 "idx_torrents_category_added",
                 "idx_torrents_category_private_added",
                 "idx_torrents_private_added",
-                "idx_torrents_retiring"
+                "idx_torrents_retiring",
+                "idx_torrents_total_length"
             ]
         );
         let page: Vec<i64> = sqlx::query_scalar(
@@ -3597,7 +3598,9 @@ mod tests {
     // index, are ranges of an index in order: nothing scanned or sorted.
     #[tokio::test]
     async fn torrent_files_are_looked_up_in_an_index() {
-        use crate::torrents::file_index::{BACKFILL_PAGE_SQL, BY_LENGTH_SQL, BY_ROOT_SQL};
+        use crate::torrents::file_index::{
+            BACKFILL_PAGE_SQL, BY_LENGTH_SQL, BY_ROOT_SQL, OF_TOTAL_SQL,
+        };
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("files.db")).await;
         let catalog = embedded_catalog().unwrap();
@@ -3611,6 +3614,7 @@ mod tests {
                 BY_ROOT_SQL.replacen("{}", "x'00'", 1).as_str(),
                 Some("idx_torrent_file_roots_root"),
             ),
+            (OF_TOTAL_SQL, Some("idx_torrents_total_length")),
             (BACKFILL_PAGE_SQL, None),
         ] {
             let query = query.replace("{}", "7");

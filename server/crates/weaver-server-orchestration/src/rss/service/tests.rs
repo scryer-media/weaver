@@ -5,6 +5,7 @@ use super::*;
 use crate::rss::RssPersistenceQueries;
 use crate::rss::RssQueries;
 use std::time::Duration;
+mod matching;
 mod proxy_body;
 mod proxy_routing;
 

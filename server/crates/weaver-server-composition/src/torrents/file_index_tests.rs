@@ -96,6 +96,24 @@ pub(super) fn execute(db: &Database, sql: &str, args: Vec<SqlArg>) {
 type Lengths = Vec<(i64, i64, i64)>;
 type Roots = Vec<(i64, i64, Vec<u8>, i64)>;
 
+// The bytes of each torrent they are known of, in key order.
+fn totals(db: &Database) -> Vec<(i64, i64)> {
+    let datastore = db.datastore();
+    db.run_sql_blocking_read(async move {
+        SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            "SELECT job_id, total_length FROM torrents \
+              WHERE total_length IS NOT NULL ORDER BY job_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| Ok((row.i64("job_id")?, row.i64("total_length")?)))
+        .collect::<Result<_, crate::StateError>>()
+    })
+    .unwrap()
+}
+
 // Every row of both tables, in key order.
 fn rows(db: &Database) -> (Lengths, Roots) {
     let datastore = db.datastore();
@@ -173,6 +191,7 @@ async fn an_added_torrents_files_are_indexed_and_leave_with_it() {
             ]),
         );
         assert_eq!(rows(db), (vec![(1, 0, 40_000), (1, 3, 5_000)], vec![]));
+        assert_eq!(totals(db), [(1, 45_000)]);
 
         for (job_id, format) in [(2, TorrentFormat::V2), (3, TorrentFormat::Hybrid)] {
             let metainfo = made(files, format);
@@ -227,6 +246,7 @@ async fn an_added_torrents_files_are_indexed_and_leave_with_it() {
             );
         }
 
+        assert_eq!(totals(db), [(1, 45_000), (2, 45_000), (3, 45_000)]);
         for job_id in [1, 2, 3] {
             assert!(db.delete_torrent(JobId(job_id)).unwrap());
         }
@@ -241,6 +261,7 @@ async fn a_magnets_files_are_indexed_as_its_metainfo_arrives() {
         db.insert_torrent(&torrent(5, Some([5; 20]), None), &[])
             .unwrap();
         assert_eq!(rows(db), (vec![], vec![]));
+        assert_eq!(totals(db), []);
         let arrives = |metainfo: &Bytes| {
             db.set_torrent_metainfo(
                 JobId(5),
@@ -264,9 +285,14 @@ async fn a_magnets_files_are_indexed_as_its_metainfo_arrives() {
             ("b.bin", 900, false)
         ])));
         assert_eq!(rows(db).0, [(5, 0, 700), (5, 1, 900)]);
+        assert_eq!(totals(db), [(5, 1_600)]);
         // Written over, its rows are those of the metainfo it has now.
         assert!(arrives(&v1(&[("a.bin", 800, false)])));
         assert_eq!(rows(db).0, [(5, 0, 800)]);
+        assert_eq!(totals(db), [(5, 800)]);
+        // One that does not read is of no size.
+        assert!(arrives(&Bytes::from_static(b"d4:infodee")));
+        assert_eq!(totals(db), []);
     })
     .await;
 }
@@ -328,6 +354,7 @@ async fn a_lookups_pages_follow_one_another() {
 fn forget_rows(db: &Database) {
     execute(db, "DELETE FROM torrent_file_lengths", vec![]);
     execute(db, "DELETE FROM torrent_file_roots", vec![]);
+    execute(db, "UPDATE torrents SET total_length = NULL", vec![]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -346,7 +373,17 @@ async fn a_pass_cut_short_goes_on_and_ends_with_the_rows_of_an_add() {
         let added = rows(db);
         assert_eq!(added.0.len(), 140);
         assert_eq!(added.1.len(), 70);
+        let sizes = totals(db);
+        assert_eq!(sizes.len(), 70);
         forget_rows(db);
+        // The rows of a pass that ended before there were totals stay, and
+        // only the total is written.
+        add(db, 72, &v1);
+        execute(
+            db,
+            "UPDATE torrents SET total_length = NULL WHERE job_id = 72",
+            vec![],
+        );
 
         let mut pass = db.file_index_backfill().unwrap().unwrap();
         assert!(db.index_stored_files(&mut pass).unwrap());
@@ -355,9 +392,11 @@ async fn a_pass_cut_short_goes_on_and_ends_with_the_rows_of_an_add() {
         // Killed here: the next start reads where it got to.
         let mut pass = db.file_index_backfill().unwrap().unwrap();
         while db.index_stored_files(&mut pass).unwrap() {}
-        assert_eq!(pass.indexed, 70 - first);
+        assert_eq!(pass.indexed, 71 - first);
         assert_eq!((pass.unreadable, pass.sealed), (1, 0));
+        assert!(db.delete_torrent(JobId(72)).unwrap());
         assert_eq!(rows(db), added);
+        assert_eq!(totals(db), sizes);
         assert!(db.file_index_backfill().unwrap().is_none());
     })
     .await;
@@ -369,6 +408,7 @@ fn refuse_writes(db: &Database) {
         "duplicate_backfill_state",
         "torrent_file_lengths",
         "torrent_file_roots",
+        "torrents",
     ] {
         for on in ["INSERT", "UPDATE", "DELETE"] {
             execute(
@@ -388,6 +428,7 @@ fn allow_writes(db: &Database) {
         "duplicate_backfill_state",
         "torrent_file_lengths",
         "torrent_file_roots",
+        "torrents",
     ] {
         for on in ["INSERT", "UPDATE", "DELETE"] {
             execute(db, &format!("DROP TRIGGER refuse_{table}_{on}"), vec![]);

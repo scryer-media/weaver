@@ -549,14 +549,18 @@ impl RssService {
                         Err(NotAdded::Waiting(reason)) => {
                             record!(&item, RssSeenDecision::Waiting, None, Some(&reason));
                         }
-                        // Not seen: asked for again at its next sighting,
-                        // but not twice in one page.
+                        // Not seen: it is to be asked for again at a later
+                        // sighting, but not twice in one page.
                         Err(NotAdded::Unfetched(error)) => {
                             if cancellation.is_cancelled() {
                                 return self.keep_cut_short(rows, report);
                             }
                             report.items_ignored += 1;
                             report.errors.push(error);
+                            seen.insert(item.item_id.clone());
+                        }
+                        Err(NotAdded::NotYet) => {
+                            report.items_ignored += 1;
                             seen.insert(item.item_id.clone());
                         }
                         Err(NotAdded::Failed(error)) => {

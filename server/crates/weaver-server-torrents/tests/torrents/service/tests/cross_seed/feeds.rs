@@ -272,14 +272,17 @@ async fn a_fetch_cut_short_is_not_made_again() {
     fed.held.rig.service.stop().await;
 }
 
+// Listed twice on the page, an item is one sighting, and one that failed is
+// not asked for again until its wait is over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_fetch_is_made_again_at_the_next_sighting() {
+async fn a_failed_fetch_waits_for_the_next() {
     let fed = Fed::new().await;
-    // Listed twice on the page, it is one sighting.
     let item = ("/a.torrent", Some(100_000));
     fed.lists(&[item, item]);
     let down = StatusCode::SERVICE_UNAVAILABLE;
     fed.served.put("/a.torrent", down, Vec::new());
+    fed.rss.run_all_sync().await.unwrap();
+    fed.served.put("/a.torrent", StatusCode::OK, matching(None));
     fed.rss.run_all_sync().await.unwrap();
     assert_eq!(fed.served.asked(), ["/a.torrent"]);
     assert_eq!(
@@ -287,15 +290,7 @@ async fn a_failed_fetch_is_made_again_at_the_next_sighting() {
         (SnatchState::Failed, Some(SnatchDecision::FetchFailed))
     );
     assert!(fed.seen().is_empty());
-
-    fed.served.put("/a.torrent", StatusCode::OK, matching(None));
-    fed.rss.run_all_sync().await.unwrap();
-    fed.rss.run_all_sync().await.unwrap();
-    assert_eq!(fed.served.asked(), ["/a.torrent"; 2]);
-    assert_eq!(
-        fed.came_to("/a.torrent"),
-        (SnatchState::Fetched, Some(SnatchDecision::Added))
-    );
+    fed.held.assert_nothing_added().await;
     fed.held.rig.service.stop().await;
 }
 
@@ -387,12 +382,31 @@ impl Subscriber for Lines {
 
 // A link whose path and query hold a passkey, and a tracker whose URL does:
 // neither reaches a log line, a report or a seen row's error, whether the
-// item is added, refused, or not fetched. All of it runs on this thread but
-// the reads and writes of files and rows.
-#[tokio::test]
-async fn no_passkey_of_an_item_is_logged() {
+// item is added, refused, or not fetched. Every thread of the runtime is
+// captured, those that read and write files and rows with it.
+#[test]
+fn no_passkey_of_an_item_is_logged() {
     let lines = Lines::default();
-    let _capture = tracing::subscriber::set_default(lines.clone());
+    let heard = lines.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(move || {
+            // For as long as the thread runs.
+            std::mem::forget(tracing::subscriber::set_default(heard.clone()));
+        })
+        .build()
+        .unwrap();
+    runtime
+        .block_on(runtime.spawn(items_with_passkeys(lines)))
+        .unwrap();
+}
+
+async fn items_with_passkeys(lines: Lines) {
+    let blocking = tokio::task::spawn_blocking(|| {
+        tracing::info!(target: "weaver", "from a blocking thread");
+    });
+    blocking.await.unwrap();
     let fed = Fed::new().await;
     let tracker = format!("http://127.0.0.1:9/{PASSKEY}/announce?passkey={PASSKEY}");
     let path = |name: &str| format!("/{PASSKEY}/{name}.torrent");
@@ -421,6 +435,7 @@ async fn no_passkey_of_an_item_is_logged() {
         assert!(!row.error.unwrap_or_default().contains(PASSKEY));
     }
     let lines = lines.0.lock().unwrap();
+    assert!(lines.contains("from a blocking thread"), "{lines}");
     assert!(lines.contains("a cross-seed was added"), "{lines}");
     assert!(!lines.contains(PASSKEY), "{lines}");
 }
