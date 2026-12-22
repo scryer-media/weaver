@@ -883,9 +883,8 @@ pub(super) enum Turn {
     NoSizeAlike,
 }
 
-// Nothing is written of an item that is not to be fetched now, but the first
-// time that none here is of its size.
-// What is to be done of an item: nothing yet while its host is `busy`.
+// Nothing yet while its host is `busy`. Nothing is written of an item that is
+// not to be fetched now, but the first time that none here is of its size.
 fn turn_of(
     db: &Database,
     key: SnatchKey,

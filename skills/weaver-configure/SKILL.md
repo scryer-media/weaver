@@ -188,9 +188,11 @@ An indexer is asked for one thing every 30 seconds, be it a search, a test or
 a .torrent from its own host, and for at most 400 searches a pass. A
 torrent is searched for again on one after 3 days, and no more 2 weeks after
 the first time. An indexer that answers with a rate limit is left alone for as
-long as it says, or 1 hour (`snoozedUntil`). A host that answers so when asked
-for a .torrent is asked for none until then, be it for a search, a feed or an
-announce.
+long as it says, or 1 hour (`snoozedUntil`). Any other host that answers so
+when asked for a .torrent is asked for none for that long, and 24 hours at
+most, be it for a search, a feed or an announce. Only its answer to a request
+for a .torrent does that, and another port of it is another host. A torrent
+with a result at such a host is searched for again in the next pass.
 
 1. The searches have a route of their own, **Cross-seed search** under
    **Settings → Networking → Routes** in the web UI. It is closed until the
@@ -223,8 +225,10 @@ a JSON object of at most 64 KiB:
 Any other field is refused. The link is asked for only when a complete
 torrent held here has a name of the same letters and digits, whatever their
 case, their accents and what is between them, and is of about `size` when that
-is given. The ending of a file's name (`.iso`) may be there or not when the
-torrent held is one file. It is asked for on the route a torrent added by that
+is given. When the torrent held is one file and its name ends as the file's
+does (`.iso`), `name` may leave that ending out. `name` may also have an
+ending of its own, three or four letters with at most one digit, that the
+torrent held has not. It is asked for on the route a torrent added by that
 URL takes, and is added as a cross-seed only if its files match and are
 proven. The answer waits for none of that:
 
@@ -237,7 +241,7 @@ proven. The answer waits for none of that:
 | 401, 403 | The key is missing, unknown or a READ key |
 | 413 `UPLOAD_TOO_LARGE` | The body is over 64 KiB |
 | 503 `TORRENTS_DISABLED` | Torrents take no new ones now |
-| 503 `ANNOUNCES_FULL` | 64 releases wait to be asked for; announce it again later |
+| 503 `ANNOUNCES_FULL` | 64 releases wait to be asked for, or 16 of the link's host; announce it again later |
 
 The same `tracker` and `guid` announced again is answered from what came of it
 and not asked for again, but for one whose .torrent did not come: that is
