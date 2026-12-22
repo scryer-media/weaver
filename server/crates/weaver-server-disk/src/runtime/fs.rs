@@ -238,7 +238,8 @@ impl JobMoves {
 
     // Puts a copy of the file `src` at `dst`, over what is there: by way of
     // the hidden copy a move between disks makes, a clone where the disk
-    // makes one, renamed over `dst` once it is whole. What was at `dst`
+    // makes one, renamed over `dst` once it is whole and on the disk: the
+    // rename may take the only name of good bytes. What was at `dst`
     // loses that name and is never written into, so another name of it, or
     // what a link there leads to, keeps its bytes. `src` may be `dst`
     // itself: its other names are then of another file. `go_on` is asked as
@@ -260,7 +261,8 @@ impl JobMoves {
                 }
             }
         })?;
-        let over = go_on()
+        let over = synced(&copy)
+            .and_then(|()| go_on())
             .and_then(|()| {
                 let mode = std::fs::metadata(src)?.permissions();
                 apply_metadata_change(&copy, "copied mode", std::fs::set_permissions(&copy, mode))
@@ -297,6 +299,16 @@ impl JobMoves {
         // holds its name): the last answer, never another try.
         Err(taken)
     }
+}
+
+// The bytes of `copy` are on the disk.
+fn synced(copy: &Path) -> io::Result<()> {
+    // Windows syncs only through a handle that may write.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(copy)?
+        .sync_all()
 }
 
 // What a rename of the hidden `copy` came to: one that failed takes the
