@@ -322,7 +322,7 @@ fn cross_seed(metainfo: &str, extra: &str) -> String {
     format!(
         r#"mutation {{ submitCrossSeed(input: {{ source: {{ metainfoBase64: "{metainfo}" }} {extra} }}) {{
             added {{ id sourceId proof link start bytesLeft }}
-            trackersAdded {{ id count }}
+            trackersAdded {{ id count leftOut }}
             refusal {{ code reason torrentId file }}
         }} }}"#
     )
@@ -427,7 +427,7 @@ async fn a_torrent_here_gains_the_trackers_of_one_submitted() {
         answer["submitCrossSeed"],
         serde_json::json!({
             "added": null,
-            "trackersAdded": { "id": held, "count": 1 },
+            "trackersAdded": { "id": held, "count": 1, "leftOut": 0 },
             "refusal": null,
         })
     );

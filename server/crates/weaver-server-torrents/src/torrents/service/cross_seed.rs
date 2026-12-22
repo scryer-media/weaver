@@ -31,6 +31,7 @@ use super::intake::{AddError, AddRequest, AddSource, Parsed, parse_off};
 use super::listing::Shown;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
+use super::trackers::Merged;
 use super::views::TorrentView;
 use super::{ActionError, TorrentService};
 use crate::StateError;
@@ -96,10 +97,11 @@ impl CrossSeedStart {
 pub enum CrossSeedOutcome {
     Added(CrossSeeded),
     /// The same torrent is here: it gained `count` trackers of the one
-    /// asked for.
+    /// asked for. `left_out` more are of the network it is not on.
     TrackersAdded {
         job_id: JobId,
         count: usize,
+        left_out: usize,
     },
 }
 
@@ -422,12 +424,13 @@ impl TorrentService {
         trackers: Vec<TrackerEntry>,
     ) -> Result<CrossSeedOutcome, CrossSeedRefusal> {
         match self.merge_trackers(held, trackers).await {
-            Ok(0) | Err(ActionError::NotFound(_)) => {
+            Ok(Merged { added: 0, .. }) | Err(ActionError::NotFound(_)) => {
                 Err(CrossSeedRefusal::AlreadyHeld(held))
             }
-            Ok(count) => Ok(CrossSeedOutcome::TrackersAdded {
+            Ok(Merged { added, left_out }) => Ok(CrossSeedOutcome::TrackersAdded {
                 job_id: held,
-                count,
+                count: added,
+                left_out,
             }),
             Err(error) => {
                 tracing::warn!(job_id = held.0, %error, "the trackers of a cross-seed were not added");

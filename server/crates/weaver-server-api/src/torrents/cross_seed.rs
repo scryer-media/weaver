@@ -501,6 +501,9 @@ pub struct CrossSeedTrackersAddedGql {
     pub id: u64,
     /// How many trackers it gained.
     pub count: u32,
+    /// How many more it did not gain, for being of another network than the
+    /// one it is on: a torrent stays on I2P, or off it.
+    pub left_out: u32,
 }
 
 /// What a cross-seed was refused for.
@@ -508,7 +511,7 @@ pub struct CrossSeedTrackersAddedGql {
 #[graphql(name = "CrossSeedRefusalCode")]
 pub enum CrossSeedRefusalCodeGql {
     /// The torrent is here already, and has nothing to gain: every tracker
-    /// submitted is one of its own, or it is private.
+    /// submitted is one of its own or of another network, or it is private.
     AlreadyHeld,
     /// Torrents are turned off.
     TorrentsOff,
@@ -870,10 +873,16 @@ pub(super) async fn submit(
     };
     match asked.came {
         Ok(CrossSeedOutcome::Added(added)) => result.added = Some(added.into()),
-        Ok(CrossSeedOutcome::TrackersAdded { job_id, count }) => {
+        Ok(CrossSeedOutcome::TrackersAdded {
+            job_id,
+            count,
+            left_out,
+        }) => {
+            let counted = |count| u32::try_from(count).unwrap_or(u32::MAX);
             result.trackers_added = Some(CrossSeedTrackersAddedGql {
                 id: job_id.0,
-                count: u32::try_from(count).unwrap_or(u32::MAX),
+                count: counted(count),
+                left_out: counted(left_out),
             });
         }
         Err(refusal) => result.refusal = Some(CrossSeedRefusalGql::of(refusal)?),

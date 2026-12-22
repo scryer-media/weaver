@@ -244,16 +244,28 @@ fn edited(
     tracker_urls(&trackers)?;
     // An earlier session could have marked the torrent before the mark
     // reached its row. Preserve it even if this edit removes that tracker.
-    let was_i2p = torrent.record.i2p
-        || torrent.attached.as_ref().map_or_else(
-            || super::on_i2p(listed),
-            |attached| attached.handle.is_i2p(),
-        );
+    let was_i2p = is_on_i2p(torrent);
     Ok(TrackerEdit::new(
         torrent.record.job_id,
         named_as_listed(listed, tidy_trackers(trackers), named_by),
         was_i2p,
     ))
+}
+
+// Whether the torrent is on the I2P network.
+fn is_on_i2p(torrent: &super::Live) -> bool {
+    torrent.record.i2p
+        || torrent.attached.as_ref().map_or_else(
+            || super::on_i2p(&torrent.trackers),
+            |attached| attached.handle.is_i2p(),
+        )
+}
+
+// What a torrent took of the trackers another metainfo of it names.
+pub(super) struct Merged {
+    pub(super) added: usize,
+    // Those it does not list that are of the other network.
+    pub(super) left_out: usize,
 }
 
 // The web seeds a magnet holds until its metainfo, with `removed` taken
@@ -889,17 +901,21 @@ impl TorrentService {
     /// Adds those of `trackers`, the ones another metainfo of the torrent
     /// names, that it does not list yet, after its last tier and in tiers of
     /// their own. They are asked as any its own metainfo names, not as the
-    /// operator's. Returns how many were added; a private torrent gains none.
+    /// operator's. A private torrent gains none, and none changes the network
+    /// a torrent is on.
     pub(super) async fn merge_trackers(
         &self,
         job_id: JobId,
         trackers: Vec<TrackerEntry>,
-    ) -> Result<usize, ActionError> {
+    ) -> Result<Merged, ActionError> {
         self.ensure(&[job_id]).await;
         let (live, admission) = self.live_for_trackers(&[job_id]).await;
         let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
         if torrent.record.private {
-            return Ok(0);
+            return Ok(Merged {
+                added: 0,
+                left_out: 0,
+            });
         }
         let listed: HashSet<&str> = torrent
             .trackers
@@ -908,10 +924,16 @@ impl TorrentService {
             .collect();
         let mut new = tidy_trackers(trackers);
         new.retain(|tracker| !listed.contains(tracker.url.as_str()));
+        let named = new.len();
+        let i2p = is_on_i2p(torrent);
+        new.retain(|tracker| super::on_i2p(std::slice::from_ref(tracker)) == i2p);
+        let merged = Merged {
+            added: new.len(),
+            left_out: named - new.len(),
+        };
         if new.is_empty() {
-            return Ok(0);
+            return Ok(merged);
         }
-        let count = new.len();
         let edit = edited(torrent, NamedBy::Torrent, |mut trackers| {
             let next = trackers
                 .iter()
@@ -931,7 +953,7 @@ impl TorrentService {
         if !stored.contains(&job_id) {
             return Err(ActionError::NotFound(job_id));
         }
-        Ok(count)
+        Ok(merged)
     }
 
     /// `add_trackers` on each of `job_ids`, as one unit (`edit_trackers_many`).

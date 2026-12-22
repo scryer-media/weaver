@@ -997,6 +997,7 @@ async fn a_public_torrent_held_gains_the_trackers_of_one_asked_for() {
         Ok(CrossSeedOutcome::TrackersAdded {
             job_id: held.source,
             count: 1,
+            left_out: 0,
         })
     );
     let both = [(0, own.to_owned()), (1, new.to_owned())];
@@ -1015,6 +1016,48 @@ async fn a_public_torrent_held_gains_the_trackers_of_one_asked_for() {
     );
     assert_eq!(listed(service, held.source).await, both);
     held.assert_nothing_added().await;
+    service.stop().await;
+}
+
+// A tracker of the network a torrent is not on is left out of what it gains,
+// and counted, so it stays on its own. With no other to gain, nothing is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_held_stays_on_its_network_whatever_it_gains() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let hidden = "http://tracker.i2p/announce";
+    let new = "http://new.invalid/announce";
+    let i2p = || held.rig.db.get_torrent(held.source).unwrap().unwrap().i2p;
+
+    let alone = announcing(&held_metainfo(), hidden);
+    assert_eq!(
+        asked_for(service, alone, CrossSeedAsker::OPERATOR).await,
+        Err(CrossSeedRefusal::AlreadyHeld(held.source))
+    );
+    assert_eq!(listed(service, held.source).await, []);
+    assert!(!i2p());
+
+    // Named in an `announce-list` of two tiers, before the `info`.
+    let mut both = b"d13:announce-listl".to_vec();
+    for url in [hidden, new] {
+        both.push(b'l');
+        bstr(&mut both, url.as_bytes());
+        both.push(b'e');
+    }
+    both.push(b'e');
+    both.extend_from_slice(&held_metainfo()[1..]);
+    assert_eq!(
+        asked_for(service, both, CrossSeedAsker::OPERATOR).await,
+        Ok(CrossSeedOutcome::TrackersAdded {
+            job_id: held.source,
+            count: 1,
+            left_out: 1,
+        })
+    );
+    let listed = listed(service, held.source).await;
+    let urls: Vec<_> = listed.iter().map(|(_, url)| url.as_str()).collect();
+    assert_eq!(urls, [new]);
+    assert!(!i2p());
     service.stop().await;
 }
 

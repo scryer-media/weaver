@@ -151,7 +151,9 @@ a magnet.
    `DOWNLOADS`, checked whole, then downloading `bytesLeft` by itself; or
    `WAITS`, checked, then paused, for `bytesLeft` is over 50 MiB: tell the
    operator, who resumes it to download them. `trackersAdded` instead: the same torrent is held
-   here as `id`, is public, and gained `count` trackers of the file. Otherwise
+   here as `id`, is public, and gained `count` trackers of the file; `leftOut`
+   more were not added, for the torrent is on I2P and they are not, or the
+   other way round. Otherwise
    `refusal.code` says why, and nothing was added:
    `references/refusal-codes.md`, "Cross-seeds".
 

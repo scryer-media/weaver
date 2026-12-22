@@ -950,7 +950,7 @@ What a cross-seed was refused for.
 enum CrossSeedRefusalCode {
 	"""
 	The torrent is here already, and has nothing to gain: every tracker
-	submitted is one of its own, or it is private.
+	submitted is one of its own or of another network, or it is private.
 	"""
 	ALREADY_HELD
 	"""
@@ -1348,6 +1348,11 @@ type CrossSeedTrackersAdded {
 	How many trackers it gained.
 	"""
 	count: Int!
+	"""
+	How many more it did not gain, for being of another network than the
+	one it is on: a torrent stays on I2P, or off it.
+	"""
+	leftOut: Int!
 }
 
 enum DatabaseEngineGql {

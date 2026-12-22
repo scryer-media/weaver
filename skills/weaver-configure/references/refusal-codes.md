@@ -29,7 +29,7 @@ and `reason` the exact cause.
 
 | `refusal.code` | Meaning | Do |
 |---|---|---|
-| `ALREADY_HELD` | The same torrent is `torrentId`, and it lists every tracker of the file or is private | Nothing to add. |
+| `ALREADY_HELD` | The same torrent is `torrentId`, and it lists every tracker of the file that is of its own network (I2P or not), or is private | Nothing to add. |
 | `TORRENTS_OFF` | Torrents are off | The operator turns them on in the web UI. |
 | `INVALID` | The file is no torrent file | Ask for the right file. |
 | `NOT_ADMITTED` | An ordinary add of it would be refused | Report `reason`. |

@@ -18,6 +18,7 @@ mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
     trackersAdded {
       id
       count
+      leftOut
     }
     refusal {
       code
