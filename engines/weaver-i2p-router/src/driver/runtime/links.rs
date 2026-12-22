@@ -138,6 +138,11 @@ impl Port {
             .iter()
             .all(VecDeque::is_empty)
     }
+    /// Takes the next message queued for the link.
+    #[cfg(test)]
+    pub(super) fn sent(&self) -> Option<Bytes> {
+        self.pop().map(|(_, frame)| frame.bytes)
+    }
     fn pop(&self) -> Option<(usize, Frame)> {
         let mut q = self.locked().ok()?;
         q.lanes
@@ -673,6 +678,12 @@ impl Links {
             transport,
             attempt: dial.attempt(),
         }));
+    }
+    /// A dial to `peer` has run for `wait` without making its link.
+    pub fn overdue(&self, peer: &RouterHash, wait: Duration, now: Instant) -> bool {
+        self.connecting
+            .get(peer)
+            .is_some_and(|dial| now.saturating_duration_since(dial.since) >= wait)
     }
     pub fn banned(&self, peer: RouterHash, now: Instant) -> bool {
         self.attempts
