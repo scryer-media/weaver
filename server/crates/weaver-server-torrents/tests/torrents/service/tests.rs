@@ -771,7 +771,13 @@ async fn runs_with_every_piece(service: &TorrentService, job_id: JobId) {
 
 // The rig's torrents dial out on loopback.
 fn on_loopback(routes: &FakeRoutes) {
-    use crate::torrents::net::{LegKind, LegSockets};
+    on_loopback_as(routes, crate::torrents::net::LegKind::Ladder);
+}
+
+// The same, its leg a `kind`: one bound to an address listens there and runs
+// the DHT.
+fn on_loopback_as(routes: &FakeRoutes, kind: crate::torrents::net::LegKind) {
+    use crate::torrents::net::LegSockets;
 
     let loopback = Arc::new(weaver_tunnel::pipe::Revocable::new(Arc::new(
         weaver_tunnel::pipe::Egress::new(
@@ -781,10 +787,8 @@ fn on_loopback(routes: &FakeRoutes) {
             std::time::Duration::MAX,
         ),
     )));
-    routes.set_leg(
-        LegKind::Ladder,
-        Arc::new(LegSockets::new(loopback, &LegKind::Ladder)),
-    );
+    let sockets = Arc::new(LegSockets::new(loopback, &kind));
+    routes.set_leg(kind, sockets);
 }
 
 // The torrent's place in its session.

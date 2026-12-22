@@ -4127,12 +4127,23 @@ async fn add_running(
     torrent: bytes::Bytes,
     url: &str,
 ) -> anyhow::Result<crate::torrent_state::ManagedTorrentHandle> {
+    add_running_as(session, torrent, url, false).await
+}
+
+/// The same, taken as complete on the word of the add when `seed_mode`.
+async fn add_running_as(
+    session: &std::sync::Arc<Session>,
+    torrent: bytes::Bytes,
+    url: &str,
+    seed_mode: bool,
+) -> anyhow::Result<crate::torrent_state::ManagedTorrentHandle> {
     let handle = session
         .add_torrent(
             AddTorrent::from_bytes(torrent),
             Some(AddTorrentOptions {
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 tracker_tiers: Some(named(vec![vec![url]])),
+                seed_mode,
                 ..Default::default()
             }),
         )
@@ -4193,6 +4204,60 @@ async fn test_a_private_torrent_asks_neither_the_dht_nor_local_discovery() -> an
     let public_tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let public_url = format!("http://{}/announce", public_tracker.local_addr()?);
     let _public = add_running(&session, public.torrent.clone(), &public_url).await?;
+    assert_eq!(looked(&session, public_hash), [Tracker, Dht, Lsd]);
+    next_get_peers(&node, public_hash).await?;
+    next_lsd_announce(&mut sent, public_hash).await?;
+    assert!(lsd.registered(public_hash));
+
+    assert_eq!(looked(&session, private_hash), [Tracker]);
+    assert!(!lsd.registered(private_hash));
+    session.cancellation_token().cancel();
+    Ok(())
+}
+
+// The same for torrents added as complete, whose pieces are checked as they
+// are asked for: the private one asks its trackers alone, and the public one
+// is handed all three.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_private_torrent_added_as_a_seed_asks_neither_the_dht_nor_local_discovery()
+-> anyhow::Result<()> {
+    use crate::type_aliases::PeerSourceFlag::{Dht, Lsd, Tracker};
+    setup_test_logging();
+    let node = crate::test_support::loopback_kernel_udp();
+    let out = TempDir::with_prefix("test_private_seed_no_dht_lsd_out")?;
+    // The announce port set, or local discovery has none to announce.
+    let (session, mut sent) = dht_and_lsd_session_on(
+        &out,
+        &node,
+        Some(ListenerOptions {
+            mode: ListenerMode::TcpOnly,
+            listen_addr: (Ipv4Addr::LOCALHOST, 0).into(),
+            announce_port: Some(6881),
+            ..Default::default()
+        }),
+    )
+    .await?;
+    let lsd = session.lsd.clone().context("no LSD")?;
+
+    let mut private = TestTorrent::new("test_private_seed_no_dht_lsd", 4096, 1024).await?;
+    private.torrent = made_private(&private.torrent)?;
+    let private_hash = info_hash_of(&private.torrent)?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let handle = add_running_as(&session, private.torrent.clone(), &url, true).await?;
+    assert!(handle.is_private());
+    assert!(handle.seed_mode());
+    assert_eq!(looked(&session, private_hash), [Tracker]);
+    let (conn, _) = read_announce_query(&tracker).await?;
+    respond(conn, REFUSED).await?;
+    assert!(!asked_for_peers_by_now(&session, &node, private_hash).await?);
+    assert!(!lsd.registered(private_hash));
+
+    let public = TestTorrent::new("test_public_seed_dht_lsd", 4096, 1024).await?;
+    let public_hash = info_hash_of(&public.torrent)?;
+    let public_tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let public_url = format!("http://{}/announce", public_tracker.local_addr()?);
+    let _public = add_running_as(&session, public.torrent.clone(), &public_url, true).await?;
     assert_eq!(looked(&session, public_hash), [Tracker, Dht, Lsd]);
     next_get_peers(&node, public_hash).await?;
     next_lsd_announce(&mut sent, public_hash).await?;
