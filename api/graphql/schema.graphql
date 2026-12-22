@@ -3543,6 +3543,21 @@ type NetworkAccessStatus {
 	rememberedPolicyValid: Boolean!
 	currentClient: NetworkClientDiagnostics!
 	bindAddress: HttpBindAddressStatus!
+	"""
+	Whether browsers may sign in through a trusted reverse proxy's user
+	header. Everyone the proxy admits signs in as the administrator.
+	"""
+	proxySignInEnabled: Boolean!
+	"""
+	The header the proxy names its signed-in user in, from
+	`WEAVER_TRUSTED_AUTH_HEADER`; `null` when none is set.
+	"""
+	proxySignInHeader: String
+	"""
+	The socket peers whose user header is believed, from
+	`WEAVER_TRUSTED_AUTH_PROXIES`.
+	"""
+	proxySignInPeers: [String!]!
 }
 
 """

@@ -1480,6 +1480,11 @@ export const nextRo: LocaleDictionary = {
   "next.security.trustedProxies": "Proxy-uri de încredere",
   "next.security.trustedProxiesHelp":
     "Antetele de redirecționare sunt crezute doar de la aceste adrese sau CIDR-uri. Listați doar proxy-urile pe care le rulează implementarea dvs.",
+  "next.security.proxySignIn": "Conectare prin proxy",
+  "next.security.proxySignInOn": "Pornit: {{header}} de la {{peers}}",
+  "next.security.proxySignInOff": "Oprit",
+  "next.security.proxySignInHelp":
+    "Un proxy invers care a conectat un browser îl poate conecta și la Weaver, indicând utilizatorul într-un antet. Oricine este admis de proxy este administratorul Weaver. Se setează prin WEAVER_TRUSTED_AUTH_HEADER și WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Acest browser",
   "next.security.connectionHelp":
     "Adresa de la celălalt capăt al conexiunii și adresa clientului pe care weaver a dedus-o din ea.",
@@ -1999,6 +2004,8 @@ export const nextRo: LocaleDictionary = {
   "next.login.username": "Nume de utilizator",
   "next.login.password": "Parolă",
   "next.login.submit": "Conectează-te",
+  "next.login.proxy": "Continuă cu proxy-ul",
+  "next.login.proxyFailed": "Proxy-ul nu v-a conectat. Conectați-vă cu parola.",
   "next.login.signingIn": "Se face conectarea…",
   "next.login.invalid":
     "Date de autentificare nevalide. Verificați numele de utilizator și parola.",

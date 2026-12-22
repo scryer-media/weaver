@@ -1437,6 +1437,11 @@ export const nextEs: LocaleDictionary = {
   "next.security.trustedProxies": "Proxies de confianza",
   "next.security.trustedProxiesHelp":
     "Solo se aceptan cabeceras de reenvío de estas direcciones o CIDR. Incluye solo proxies de tu propia instalación.",
+  "next.security.proxySignIn": "Inicio de sesión por proxy",
+  "next.security.proxySignInOn": "Activado: {{header}} desde {{peers}}",
+  "next.security.proxySignInOff": "Desactivado",
+  "next.security.proxySignInHelp":
+    "Un proxy inverso que ha iniciado la sesión de un navegador puede iniciarla en Weaver indicando el usuario en una cabecera. Todo el que el proxy admite es el administrador de Weaver. Se configura con WEAVER_TRUSTED_AUTH_HEADER y WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Este navegador",
   "next.security.connectionHelp":
     "La dirección del par de la conexión y la dirección de cliente que weaver resolvió a partir de ella.",
@@ -1945,6 +1950,9 @@ export const nextEs: LocaleDictionary = {
   "next.login.username": "Usuario",
   "next.login.password": "Contraseña",
   "next.login.submit": "Iniciar sesión",
+  "next.login.proxy": "Continuar con tu proxy",
+  "next.login.proxyFailed":
+    "Tu proxy no ha iniciado tu sesión. Inicia sesión con tu contraseña.",
   "next.login.signingIn": "Iniciando sesión…",
   "next.login.invalid":
     "Credenciales no válidas. Revisa el usuario y la contraseña.",

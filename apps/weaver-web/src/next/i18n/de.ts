@@ -1456,6 +1456,11 @@ export const nextDe: LocaleDictionary = {
   "next.security.trustedProxies": "Vertrauenswürdige Proxys",
   "next.security.trustedProxiesHelp":
     "Weiterleitungs-Header werden nur von diesen Adressen oder CIDRs übernommen. Nur Proxys Ihrer eigenen Installation eintragen.",
+  "next.security.proxySignIn": "Anmeldung über Proxy",
+  "next.security.proxySignInOn": "An: {{header}} von {{peers}}",
+  "next.security.proxySignInOff": "Aus",
+  "next.security.proxySignInHelp":
+    "Ein Reverse-Proxy, der einen Browser angemeldet hat, kann ihn bei Weaver anmelden, indem er den Benutzer in einem Header nennt. Jeder, den der Proxy zulässt, ist Weaver-Administrator. Festgelegt durch WEAVER_TRUSTED_AUTH_HEADER und WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Dieser Browser",
   "next.security.connectionHelp":
     "Die Peer-Adresse der Verbindung und die daraus ermittelte Client-Adresse.",
@@ -1970,6 +1975,9 @@ export const nextDe: LocaleDictionary = {
   "next.login.username": "Benutzername",
   "next.login.password": "Passwort",
   "next.login.submit": "Anmelden",
+  "next.login.proxy": "Über deinen Proxy fortfahren",
+  "next.login.proxyFailed":
+    "Dein Proxy hat dich nicht angemeldet. Melde dich mit deinem Passwort an.",
   "next.login.signingIn": "Anmeldung läuft…",
   "next.login.invalid":
     "Ungültige Anmeldedaten. Prüfe Benutzername und Passwort.",

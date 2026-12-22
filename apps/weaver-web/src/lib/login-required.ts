@@ -21,6 +21,13 @@ export interface AuthStatus {
   enabled?: boolean;
   authenticated?: boolean;
   setupRequired?: boolean;
+  /** The trusted reverse proxy has signed this browser in already. */
+  proxySignIn?: boolean;
+  /**
+   * This browser signed out on purpose. The proxy is then offered on the
+   * sign-in page instead of signing the browser in on its own.
+   */
+  signedOut?: boolean;
 }
 
 export function authStatusUrl(): string {
@@ -31,11 +38,95 @@ function loginUrl(): string {
   return new URL("api/login", document.baseURI).href;
 }
 
+function proxyLoginUrl(): string {
+  return new URL("api/auth/proxy-login", document.baseURI).href;
+}
+
+/**
+ * Open the session the trusted reverse proxy vouches for, when the status
+ * answer offers one and this browser did not sign out on purpose, and return
+ * the status that follows it.
+ *
+ * Any failure returns the answer unchanged, so the sign-in page is still there
+ * to fall back to, and a session that did not stick is never asked for again
+ * in a loop: only the next status answer can offer it.
+ */
+export async function signInThroughProxy<T extends AuthStatus>(
+  status: T,
+): Promise<T> {
+  if (status.authenticated || !status.proxySignIn || status.signedOut) {
+    return status;
+  }
+  try {
+    const signedIn = await openProxySession();
+    if (!signedIn.ok) {
+      return status;
+    }
+    const after = await fetch(authStatusUrl(), { credentials: "include" });
+    return after.ok
+      ? { ...status, ...((await after.json()) as AuthStatus) }
+      : status;
+  } catch {
+    return status;
+  }
+}
+
+function openProxySession(): Promise<Response> {
+  return fetch(proxyLoginUrl(), { method: "POST", credentials: "include" });
+}
+
+/**
+ * Whether the sign-in page offers the trusted proxy, as the last status
+ * answer said.
+ */
+let proxyOffered = false;
+const proxyOfferedListeners = new Set<() => void>();
+
+function noteProxyOffered(offered: boolean) {
+  if (proxyOffered === offered) {
+    return;
+  }
+  proxyOffered = offered;
+  for (const listener of proxyOfferedListeners) {
+    listener();
+  }
+}
+
+export function useProxySignInOffered(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      proxyOfferedListeners.add(listener);
+      return () => {
+        proxyOfferedListeners.delete(listener);
+      };
+    },
+    () => proxyOffered,
+    () => proxyOffered,
+  );
+}
+
+/**
+ * The sign-in page's "Continue with your proxy": open the session the proxy
+ * vouches for, then reload as after any sign-in. Rejects only when Weaver
+ * cannot be reached; a refusal resolves `false`.
+ */
+export async function continueThroughProxy(
+  reload: () => void = () => window.location.reload(),
+): Promise<boolean> {
+  const response = await openProxySession();
+  if (!response.ok) {
+    return false;
+  }
+  reload();
+  return true;
+}
+
 /** Record a status answer; only a login this browser lacks changes anything. */
 export function noteAuthStatus(status: AuthStatus) {
   if (typeof status.enabled === "boolean") {
     noteLoginEnabled(status.enabled);
   }
+  noteProxyOffered(Boolean(status.proxySignIn) && !status.authenticated);
   if (required || !status.enabled || status.authenticated) {
     return;
   }
@@ -47,13 +138,24 @@ export function noteAuthStatus(status: AuthStatus) {
 
 let checking: Promise<void> | null = null;
 
-/** Ask the server whether a refused request means this browser must sign in. */
+/**
+ * Ask the server whether a refused request means this browser must sign in.
+ * Behind a trusted proxy that has signed the browser in, a new session is
+ * opened instead, and the page reloads with it as after any sign-in.
+ */
 export function recheckLoginRequired(): Promise<void> {
   checking ??= fetch(authStatusUrl(), { credentials: "include" })
     .then((response) =>
       response.ok ? (response.json() as Promise<AuthStatus>) : {},
     )
-    .then(noteAuthStatus)
+    .then(async (status: AuthStatus) => {
+      const after = await signInThroughProxy(status);
+      if (after.authenticated && !status.authenticated) {
+        window.location.reload();
+        return;
+      }
+      noteAuthStatus(after);
+    })
     .catch(() => {
       // Unreachable: the connection banner already says so.
     })
@@ -71,7 +173,7 @@ export function recheckLoginRequired(): Promise<void> {
  */
 export function watchForSignOut() {
   const origin = new URL(document.baseURI).origin;
-  const ownEndpoints = new Set([authStatusUrl(), loginUrl()]);
+  const ownEndpoints = new Set([authStatusUrl(), loginUrl(), proxyLoginUrl()]);
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const response = await nativeFetch(input, init);

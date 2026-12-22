@@ -519,6 +519,7 @@ pub(super) async fn graphql_handler(
     Extension(schema): Extension<WeaverSchema>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    base_url: Option<Extension<super::assets::BaseUrl>>,
     req: axum::extract::Request,
 ) -> Result<GraphQLResponse, GraphqlErrorResponse> {
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
@@ -547,7 +548,26 @@ pub(super) async fn graphql_handler(
             .await
             .map_err(|status| super::refusal_response(super::Refused::Caller(status), &headers))?;
     }
+    // A browser session's request can sign that browser out, and the answer
+    // then carries the signed-out marker.
+    let signed_out_marker = matches!(
+        resolved.identity,
+        weaver_server_api::auth::CallerIdentity::Jwt(_)
+    )
+    .then(|| {
+        weaver_server_api::auth::types::SignedOutMarker(super::auth::signed_out_marker_for(
+            &request_auth.security,
+            peer,
+            &headers,
+            base_url
+                .as_ref()
+                .map_or("", |Extension(base_url)| base_url.0.as_str()),
+        ))
+    });
     let mut request = read_request(&headers, body, body_limit(&request_auth.security)).await?;
+    if let Some(marker) = signed_out_marker {
+        request = request.data(marker);
+    }
     request = request
         .data(resolved.scope)
         .data(resolved.identity)
@@ -952,8 +972,11 @@ mod tests {
         security.apply_stored_access_policy_revision(None, None, false);
         let token = "subscription-token";
         let csrf = "subscription-csrf";
-        db.create_browser_session(&browser_session(token, csrf, epoch_seconds() + 60))
-            .unwrap();
+        db.create_browser_session(
+            &browser_session(token, csrf, epoch_seconds() + 60),
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
+        .unwrap();
         let request_auth = request_auth(db.clone(), security);
         let peer = Some("127.0.0.1:49152".parse().unwrap());
         let authorization = WebSocketAuthorization::from_connection_init(
@@ -982,8 +1005,11 @@ mod tests {
         let token = "expired-subscription-token";
         let csrf = "expired-subscription-csrf";
         let expires_at = epoch_seconds() + 3600;
-        db.create_browser_session(&browser_session(token, csrf, expires_at))
-            .unwrap();
+        db.create_browser_session(
+            &browser_session(token, csrf, expires_at),
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
+        .unwrap();
         let request_auth = request_auth(db.clone(), security);
         let peer = Some("127.0.0.1:49152".parse().unwrap());
         let authorization = WebSocketAuthorization::from_connection_init(

@@ -4404,6 +4404,70 @@ async fn login_handler_wrong_username_with_valid_password_is_unauthorized() {
 }
 
 #[tokio::test]
+async fn login_handler_opens_a_remembered_browser_session_under_the_authenticated_policy() {
+    let _turn = login_turn().await;
+    let db = Database::open_in_memory().unwrap();
+    db.set_auth_credentials("admin", &hash_password(&test_password()).unwrap())
+        .unwrap();
+    let auth_cache = LoginAuthCache::from_credentials(
+        db.get_auth_credentials().unwrap(),
+        &weaver_server_core::auth::SigningKeys::for_database(&db).unwrap(),
+    );
+    let security = weaver_server_core::security::RuntimeSecurityConfig::default();
+    security.apply_stored_access_policy_revision(None, None, false);
+    let peer_addr: SocketAddr = "192.168.1.50:41000".parse().unwrap();
+    let app = Router::new()
+        .route("/api/login", post(auth::login_handler))
+        .layer(axum::extract::connect_info::MockConnectInfo(peer_addr))
+        .layer(Extension(db))
+        .layer(Extension(security))
+        .layer(Extension(auth::LoginRateLimiter::default()))
+        .layer(Extension(assets::BaseUrl(Arc::new(String::new()))))
+        .layer(Extension(auth_cache));
+    let body = serde_json::json!({
+        "username": "admin",
+        "password": test_password(),
+        "remember": true,
+    });
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, "https://media.test")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(cookie.starts_with("weaver_session="), "{cookie}");
+    assert!(
+        cookie.contains(&format!("Max-Age={JWT_TTL_SECS}")),
+        "{cookie}"
+    );
+    assert!(cookie.contains("; Secure"), "{cookie}");
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(
+        body["csrfToken"]
+            .as_str()
+            .is_some_and(|csrf| !csrf.is_empty())
+    );
+    assert_eq!(body["remembered"], true);
+}
+
+#[tokio::test]
 async fn login_handler_rate_limits_repeated_failures() {
     let _turn = login_turn().await;
     let db = Database::open_in_memory().unwrap();
@@ -6128,6 +6192,10 @@ async fn nzbget_route_shapes_coexist_with_the_rest_of_the_router() {
         .route("/api/auth/setup", axum::routing::post(|| async { "setup" }))
         .route("/api/login", axum::routing::post(|| async { "login" }))
         .route(
+            "/api/auth/proxy-login",
+            axum::routing::post(|| async { "proxy-login" }),
+        )
+        .route(
             "/api/auth/verify",
             axum::routing::post(|| async { "verify" }),
         )
@@ -6151,6 +6219,9 @@ async fn nzbget_route_shapes_coexist_with_the_rest_of_the_router() {
         assert_eq!(status, StatusCode::OK, "{uri}");
         assert_eq!(body, expected, "{uri}");
     }
+    let (status, body) = send_raw(app.clone(), json_post("/api/auth/proxy-login", None, "")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "proxy-login");
     let (status, body) = send_raw(
         app.clone(),
         json_post("/arr:control-key/jsonrpc", None, "version"),

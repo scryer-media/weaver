@@ -1509,6 +1509,11 @@ export const nextPl: LocaleDictionary = {
   "next.security.trustedProxies": "Zaufane serwery proxy",
   "next.security.trustedProxiesHelp":
     "Nagłówki przekazywania są uznawane tylko z tych adresów lub zakresów CIDR. Wpisz tylko proxy działające w twoim wdrożeniu.",
+  "next.security.proxySignIn": "Logowanie przez proxy",
+  "next.security.proxySignInOn": "Wł.: {{header}} z {{peers}}",
+  "next.security.proxySignInOff": "Wył.",
+  "next.security.proxySignInHelp":
+    "Odwrotne proxy, które zalogowało przeglądarkę, może zalogować ją także do Weavera, podając użytkownika w nagłówku. Każdy, kogo proxy wpuści, jest administratorem Weavera. Ustawiane przez WEAVER_TRUSTED_AUTH_HEADER i WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Ta przeglądarka",
   "next.security.connectionHelp":
     "Adres drugiej strony połączenia i adres klienta, który weaver z niego ustalił.",
@@ -2043,6 +2048,8 @@ export const nextPl: LocaleDictionary = {
   "next.login.username": "Nazwa użytkownika",
   "next.login.password": "Hasło",
   "next.login.submit": "Zaloguj się",
+  "next.login.proxy": "Kontynuuj przez proxy",
+  "next.login.proxyFailed": "Proxy cię nie zalogowało. Zaloguj się hasłem.",
   "next.login.signingIn": "Logowanie…",
   "next.login.invalid":
     "Nieprawidłowe dane logowania. Sprawdź nazwę użytkownika i hasło.",

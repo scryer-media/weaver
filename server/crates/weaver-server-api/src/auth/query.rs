@@ -230,5 +230,15 @@ pub(crate) async fn network_access_status(
         remembered_policy_valid: security.remembered_policy_valid(),
         current_client: crate::auth::types::network_client_diagnostics(security, request),
         bind_address,
+        proxy_sign_in_enabled: security.proxy_sign_in_enabled(),
+        proxy_sign_in_header: security
+            .trusted_auth_header
+            .as_ref()
+            .map(ToString::to_string),
+        proxy_sign_in_peers: security
+            .trusted_auth_proxies
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
     })
 }

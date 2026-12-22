@@ -1432,6 +1432,11 @@ export const nextFi: LocaleDictionary = {
   "next.security.trustedProxies": "Luotetut välityspalvelimet",
   "next.security.trustedProxiesHelp":
     "Välitysotsakkeisiin luotetaan vain näistä osoitteista tai CIDR-alueista. Luettele vain käyttöönottosi ajamat välityspalvelimet.",
+  "next.security.proxySignIn": "Kirjautuminen välityspalvelimen kautta",
+  "next.security.proxySignInOn": "Päällä: {{header}} osoitteista {{peers}}",
+  "next.security.proxySignInOff": "Pois",
+  "next.security.proxySignInHelp":
+    "Käänteinen välityspalvelin, joka on kirjannut selaimen sisään, voi kirjata sen myös Weaveriin nimeämällä käyttäjän otsakkeessa. Jokainen, jonka välityspalvelin päästää läpi, on Weaverin ylläpitäjä. Asetetaan muuttujilla WEAVER_TRUSTED_AUTH_HEADER ja WEAVER_TRUSTED_AUTH_PROXIES.",
   "next.security.thisBrowser": "Tämä selain",
   "next.security.connectionHelp":
     "Yhteyden vastapuolen osoite ja asiakasosoite, jonka weaver selvitti siitä.",
@@ -1937,6 +1942,9 @@ export const nextFi: LocaleDictionary = {
   "next.login.username": "Käyttäjänimi",
   "next.login.password": "Salasana",
   "next.login.submit": "Kirjaudu sisään",
+  "next.login.proxy": "Jatka välityspalvelimella",
+  "next.login.proxyFailed":
+    "Välityspalvelin ei kirjannut sinua sisään. Kirjaudu salasanallasi.",
   "next.login.signingIn": "Kirjaudutaan…",
   "next.login.invalid":
     "Virheelliset tunnistetiedot. Tarkista käyttäjänimi ja salasana.",

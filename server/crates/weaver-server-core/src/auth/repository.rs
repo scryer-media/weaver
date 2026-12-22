@@ -43,10 +43,16 @@ mod tests {
     #[test]
     fn password_verification_is_session_bound_and_revocation_is_live() {
         let db = Database::open_in_memory().unwrap();
-        db.create_browser_session(&browser_session("first", 1_000))
-            .unwrap();
-        db.create_browser_session(&browser_session("second", 1_000))
-            .unwrap();
+        db.create_browser_session(
+            &browser_session("first", 1_000),
+            crate::auth::repository::SessionPassword::Checked,
+        )
+        .unwrap();
+        db.create_browser_session(
+            &browser_session("second", 1_000),
+            crate::auth::repository::SessionPassword::Checked,
+        )
+        .unwrap();
 
         db.verify_browser_session_password("first", 1_100).unwrap();
         assert_eq!(

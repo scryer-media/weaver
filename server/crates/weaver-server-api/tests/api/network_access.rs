@@ -262,16 +262,19 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
         .as_secs() as i64;
     harness
         .db
-        .create_browser_session(&weaver_server_core::auth::BrowserSession {
-            token_hash: "07".repeat(32),
-            csrf_verifier: "test-verifier".into(),
-            origin: "https://test".into(),
-            client_ip: None,
-            remembered: false,
-            created_at: now,
-            expires_at: now + 3600,
-            revoked_at: None,
-        })
+        .create_browser_session(
+            &weaver_server_core::auth::BrowserSession {
+                token_hash: "07".repeat(32),
+                csrf_verifier: "test-verifier".into(),
+                origin: "https://test".into(),
+                client_ip: None,
+                remembered: false,
+                created_at: now,
+                expires_at: now + 3600,
+                revoked_at: None,
+            },
+            weaver_server_core::auth::repository::SessionPassword::Checked,
+        )
         .unwrap();
     let document = r#"mutation {
         updateNetworkAccess(input: {

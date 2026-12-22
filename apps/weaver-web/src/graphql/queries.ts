@@ -2678,6 +2678,9 @@ export const NETWORK_ACCESS_QUERY = gql`
         restartRequired
         bindFallback
       }
+      proxySignInEnabled
+      proxySignInHeader
+      proxySignInPeers
     }
   }
 `;

@@ -1337,6 +1337,11 @@ export const nextZhTw: LocaleDictionary = {
   "next.security.trustedProxies": "信任的代理伺服器",
   "next.security.trustedProxiesHelp":
     "只相信來自這些位址或 CIDR 的轉送標頭。請只列出您自己部署的代理伺服器。",
+  "next.security.proxySignIn": "透過代理伺服器登入",
+  "next.security.proxySignInOn": "開：來自 {{peers}} 的 {{header}}",
+  "next.security.proxySignInOff": "關",
+  "next.security.proxySignInHelp":
+    "已讓瀏覽器登入的反向代理伺服器，可以在標頭中註明使用者，讓它一併登入 Weaver。代理伺服器放行的每個人都是 Weaver 管理員。由 WEAVER_TRUSTED_AUTH_HEADER 與 WEAVER_TRUSTED_AUTH_PROXIES 設定。",
   "next.security.thisBrowser": "此瀏覽器",
   "next.security.connectionHelp":
     "連線的對等端位址，以及 Weaver 據此解析出的用戶端位址。",
@@ -1815,6 +1820,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.login.username": "使用者名稱",
   "next.login.password": "密碼",
   "next.login.submit": "登入",
+  "next.login.proxy": "使用您的代理伺服器繼續",
+  "next.login.proxyFailed": "您的代理伺服器未能為您登入。請使用密碼登入。",
   "next.login.signingIn": "正在登入…",
   "next.login.invalid": "認證資訊無效。請檢查使用者名稱與密碼。",
   "next.login.tooMany": "登入嘗試次數過多。請等候一分鐘後再試。",

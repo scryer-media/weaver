@@ -132,6 +132,37 @@ pub(crate) async fn run(
             "trusted-network clients receive loginless full administrative browser access"
         );
     }
+    // Proxy sign-in opens authenticated-policy browser sessions. Say so when
+    // the policy is missing, so a header that changes nothing is not mistaken
+    // for a broken proxy, and say plainly who it lets in.
+    if let Some(header) = &security.trusted_auth_header {
+        if !security.authenticated_access_mode() {
+            warn!(
+                %header,
+                "WEAVER_TRUSTED_AUTH_HEADER is ignored: proxy sign-in needs the authenticated access policy"
+            );
+        } else {
+            warn!(
+                %header,
+                peers = ?security.trusted_auth_proxies,
+                "proxy sign-in is on: everyone the proxy admits signs in as the Weaver administrator"
+            );
+        }
+    }
+    // Expired browser sessions are pruned here and as sessions are opened.
+    {
+        let db = db.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        match tokio::task::spawn_blocking(move || db.prune_expired_browser_sessions(now)).await {
+            Ok(Ok(pruned)) if pruned > 0 => info!(pruned, "pruned expired browser sessions"),
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => warn!(%error, "could not prune expired browser sessions"),
+            Err(error) => warn!(%error, "could not prune expired browser sessions"),
+        }
+    }
     let data_dir = PathBuf::from(&config.data_dir);
     let intermediate_dir = PathBuf::from(config.intermediate_dir());
     let complete_dir = PathBuf::from(config.complete_dir());

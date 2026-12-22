@@ -7,8 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use http::HeaderMap;
 use http::uri::Authority;
+use http::{HeaderMap, HeaderName};
 use ipnet::IpNet;
 use url::Url;
 
@@ -53,6 +53,18 @@ pub const ENV_RSS_ALLOW_PRIVATE_NETWORK: &str = "WEAVER_RSS_ALLOW_PRIVATE_NETWOR
 pub const ENV_STRICT_SECURITY: &str = "WEAVER_STRICT_SECURITY";
 pub const ENV_TRUSTED_CIDRS: &str = "WEAVER_TRUSTED_CIDRS";
 pub const ENV_TRUSTED_PROXIES: &str = "WEAVER_TRUSTED_PROXIES";
+// Names the request header a trusted reverse proxy sets to the user it signed
+// in (`Remote-User`, `X-authentik-username`, ...). See
+// [`RuntimeSecurityConfig::proxy_authenticated_user`].
+pub const ENV_TRUSTED_AUTH_HEADER: &str = "WEAVER_TRUSTED_AUTH_HEADER";
+// The socket peers whose user header is believed. Separate from
+// `WEAVER_TRUSTED_PROXIES`: a box trusted to report a client's address is not
+// thereby trusted to sign users in, and the reverse.
+pub const ENV_TRUSTED_AUTH_PROXIES: &str = "WEAVER_TRUSTED_AUTH_PROXIES";
+// The longest user name a proxy may report, in bytes.
+pub const PROXY_USER_MAX_BYTES: usize = 256;
+// How often a refused user header is logged.
+const PROXY_USER_REFUSAL_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 // Pins browser access to authenticated sessions. The legacy CIDR bypass is
 // retained only for installations that have not opted into this policy.
 pub const ENV_ACCESS_MODE: &str = "WEAVER_ACCESS_MODE";
@@ -439,6 +451,16 @@ pub struct RuntimeSecurityConfig {
     // list existed. Unlike the trust list it needs no lock — a reverse proxy
     // belongs to the deployment, not to something a wizard edits at runtime.
     pub trusted_proxies: Vec<IpNet>,
+    // The header a trusted proxy names its signed-in user in, from
+    // `WEAVER_TRUSTED_AUTH_HEADER`. Unset by default, and believed only from a
+    // socket peer in `trusted_auth_proxies`, so a deployment that names no
+    // header signs in exactly as before.
+    pub trusted_auth_header: Option<HeaderName>,
+    // The socket peers allowed to name a signed-in user, from
+    // `WEAVER_TRUSTED_AUTH_PROXIES`. Set exactly when the header is set.
+    pub trusted_auth_proxies: Vec<IpNet>,
+    // When a refused user header was last logged.
+    proxy_user_refusal_logged: Arc<Mutex<Option<std::time::Instant>>>,
     // Set when the process could not honor the configured bind address and
     // fell back to loopback instead of refusing to start. Shown as a banner
     // so the deviation is impossible to miss from the UI that still works.
@@ -469,11 +491,23 @@ impl RuntimeSecurityConfig {
         // not open yet. `apply_stored_bind_address` settles it afterwards.
         let (http_bind_address, bind_address_source) =
             resolve_bind_address(env::var(ENV_HTTP_BIND_ADDRESS).ok().as_deref(), None)?;
+        let http_allowed_hosts = parse_http_allowed_hosts_env()?;
+        let trusted_auth_header =
+            parse_trusted_auth_header(env::var(ENV_TRUSTED_AUTH_HEADER).ok().as_deref())?;
+        let trusted_auth_proxies = parse_ip_list(
+            ENV_TRUSTED_AUTH_PROXIES,
+            env::var(ENV_TRUSTED_AUTH_PROXIES).ok().as_deref(),
+        )?;
+        check_proxy_sign_in(
+            trusted_auth_header.as_ref(),
+            &trusted_auth_proxies,
+            &http_allowed_hosts,
+        )?;
 
         Ok(Self {
             http_bind_address,
             bind_address_source,
-            http_allowed_hosts: parse_http_allowed_hosts_env()?,
+            http_allowed_hosts,
             metrics_auth_required: parse_bool_env(ENV_METRICS_AUTH_REQUIRED, true)?,
             cors_allowed_origins: parse_origin_list_env(ENV_CORS_ALLOWED_ORIGINS)?,
             secure_cookies: parse_bool_env(ENV_SECURE_COOKIES, false)?,
@@ -499,6 +533,9 @@ impl RuntimeSecurityConfig {
             network_policy_update_lock: Arc::new(tokio::sync::Mutex::new(())),
             trust_changes: Arc::new(tokio::sync::watch::Sender::new(())),
             trusted_proxies: parse_trusted_proxies_env()?,
+            trusted_auth_header,
+            trusted_auth_proxies,
+            proxy_user_refusal_logged: Arc::new(Mutex::new(None)),
             // An env-pinned deployment has already declared its policy, so it
             // is configured before the database is even open. Everything else
             // waits for `apply_stored_trust` to read the stored mode.
@@ -938,6 +975,74 @@ impl RuntimeSecurityConfig {
         })
     }
 
+    // The user a trusted reverse proxy says it signed in, read from the header
+    // `WEAVER_TRUSTED_AUTH_HEADER` names.
+    //
+    // Believed only under the authenticated access policy and only from an
+    // immediate socket peer in `WEAVER_TRUSTED_AUTH_PROXIES`. From any other
+    // peer the header is ignored, so a browser cannot vouch for itself by
+    // sending it, and forwarding headers never make a peer an auth proxy. The
+    // proxy must replace or strip the header on every request it forwards.
+    // The request's host has passed the host check before this is asked.
+    //
+    // A value from an auth proxy that is not one clean name vouches for
+    // nobody, and is logged, without the value, at most once a minute.
+    pub fn proxy_authenticated_user(
+        &self,
+        peer: Option<SocketAddr>,
+        headers: &HeaderMap,
+    ) -> Option<String> {
+        let name = self.trusted_auth_header.as_ref()?;
+        if !self.authenticated_access_mode() || !self.is_auth_proxy(peer?.ip()) {
+            return None;
+        }
+        match proxy_user_from(headers.get_all(name).iter()) {
+            Ok(user) => Some(user),
+            Err(ProxyUserRefusal::Missing) => None,
+            Err(refusal) => {
+                if self.take_refusal_log_slot(std::time::Instant::now()) {
+                    tracing::warn!(
+                        header = %name,
+                        reason = refusal.reason(),
+                        "the trusted auth proxy sent a user header that names nobody"
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    // Whether a refused user header may be logged at `now`, at most once per
+    // interval.
+    fn take_refusal_log_slot(&self, now: std::time::Instant) -> bool {
+        let mut last = self
+            .proxy_user_refusal_logged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|last| now.duration_since(last) < PROXY_USER_REFUSAL_LOG_INTERVAL) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
+    // Whether proxy sign-in is configured and the access policy lets it open
+    // sessions.
+    pub fn proxy_sign_in_enabled(&self) -> bool {
+        self.trusted_auth_header.is_some()
+            && !self.trusted_auth_proxies.is_empty()
+            && self.authenticated_access_mode()
+    }
+
+    // Returns whether this address is a peer named in
+    // `WEAVER_TRUSTED_AUTH_PROXIES`.
+    pub fn is_auth_proxy(&self, ip: IpAddr) -> bool {
+        let ip = canonical_ip(ip);
+        self.trusted_auth_proxies
+            .iter()
+            .any(|network| network.contains(&ip))
+    }
+
     // Returns whether this address is a proxy the operator named in
     // `WEAVER_TRUSTED_PROXIES`.
     pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
@@ -1201,6 +1306,9 @@ impl Default for RuntimeSecurityConfig {
             network_policy_update_lock: Arc::new(tokio::sync::Mutex::new(())),
             trust_changes: Arc::new(tokio::sync::watch::Sender::new(())),
             trusted_proxies: Vec::new(),
+            trusted_auth_header: None,
+            trusted_auth_proxies: Vec::new(),
+            proxy_user_refusal_logged: Arc::new(Mutex::new(None)),
             security_configured: Arc::new(AtomicBool::new(false)),
             trust_env_pinned: false,
             bind_fallback: None,
@@ -1342,29 +1450,203 @@ fn parse_trusted_cidrs_env() -> Result<Vec<IpNet>, SecurityConfigError> {
 // page with no sign that the variable they set was ignored. Refusing to start
 // puts the bad entry in front of them instead.
 fn parse_trusted_proxies_env() -> Result<Vec<IpNet>, SecurityConfigError> {
-    let Ok(value) = env::var(ENV_TRUSTED_PROXIES) else {
+    parse_ip_list(
+        ENV_TRUSTED_PROXIES,
+        env::var(ENV_TRUSTED_PROXIES).ok().as_deref(),
+    )
+}
+
+// Parse a comma-separated list of addresses and CIDRs named by the variable
+// `name`. Takes the raw value so tests never touch the process environment.
+pub fn parse_ip_list(name: &str, raw: Option<&str>) -> Result<Vec<IpNet>, SecurityConfigError> {
+    let Some(value) = raw.filter(|value| !value.trim().is_empty()) else {
         return Ok(Vec::new());
     };
-    if value.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-
     value
         .split(',')
         .map(|entry| {
             let entry = entry.trim();
             if entry.is_empty() {
                 return Err(SecurityConfigError::new(format!(
-                    "{ENV_TRUSTED_PROXIES} must not contain empty entries"
+                    "{name} must not contain empty entries"
                 )));
             }
             parse_ip_or_cidr(entry).ok_or_else(|| {
                 SecurityConfigError::new(format!(
-                    "{ENV_TRUSTED_PROXIES} contains invalid address or CIDR {entry:?}"
+                    "{name} contains invalid address or CIDR {entry:?}"
                 ))
             })
         })
         .collect()
+}
+
+// Proxy sign-in needs both the header and the peers that may send it. A list
+// that reaches loopback also needs the allowed hosts: any page a browser
+// loads under another name could otherwise reach a loopback proxy through
+// DNS rebinding.
+pub fn check_proxy_sign_in(
+    header: Option<&HeaderName>,
+    auth_proxies: &[IpNet],
+    allowed_hosts: &[HttpAuthority],
+) -> Result<(), SecurityConfigError> {
+    match (header, auth_proxies.is_empty()) {
+        (Some(_), true) => {
+            return Err(SecurityConfigError::new(format!(
+                "{ENV_TRUSTED_AUTH_HEADER} is set but {ENV_TRUSTED_AUTH_PROXIES} is not; name the proxies that may send the header, or unset both"
+            )));
+        }
+        (None, false) => {
+            return Err(SecurityConfigError::new(format!(
+                "{ENV_TRUSTED_AUTH_PROXIES} is set but {ENV_TRUSTED_AUTH_HEADER} is not; name the header the proxy sets, or unset both"
+            )));
+        }
+        _ => {}
+    }
+    let reaches_loopback = auth_proxies.iter().any(|network| {
+        network.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST))
+            || network.contains(&IpAddr::V6(std::net::Ipv6Addr::LOCALHOST))
+            || ip_is_loopback(network.network())
+    });
+    if reaches_loopback && allowed_hosts.is_empty() {
+        return Err(SecurityConfigError::new(format!(
+            "{ENV_TRUSTED_AUTH_PROXIES} includes a loopback address, which needs {ENV_HTTP_ALLOWED_HOSTS} to name the hosts this server answers to"
+        )));
+    }
+    Ok(())
+}
+
+// Why a user header from an auth proxy names nobody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyUserRefusal {
+    Missing,
+    Repeated,
+    Empty,
+    TooLong,
+    NotUtf8,
+    ControlCharacter,
+    CommaJoined,
+}
+
+impl ProxyUserRefusal {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Missing => "the header is missing",
+            Self::Repeated => "the header was sent more than once",
+            Self::Empty => "the value is empty",
+            Self::TooLong => "the value is longer than 256 bytes",
+            Self::NotUtf8 => "the value is not UTF-8",
+            Self::ControlCharacter => "the value holds a control character",
+            Self::CommaJoined => "the value holds a comma, as a joined header does",
+        }
+    }
+}
+
+// The one user name the header's values carry: a single value, UTF-8, at
+// most `PROXY_USER_MAX_BYTES` after trimming, with no control character and
+// no comma.
+pub fn proxy_user_from<'a>(
+    mut values: impl Iterator<Item = &'a http::HeaderValue>,
+) -> Result<String, ProxyUserRefusal> {
+    let value = values.next().ok_or(ProxyUserRefusal::Missing)?;
+    if values.next().is_some() {
+        return Err(ProxyUserRefusal::Repeated);
+    }
+    let user = std::str::from_utf8(value.as_bytes())
+        .map_err(|_| ProxyUserRefusal::NotUtf8)?
+        .trim();
+    if user.is_empty() {
+        return Err(ProxyUserRefusal::Empty);
+    }
+    if user.len() > PROXY_USER_MAX_BYTES {
+        return Err(ProxyUserRefusal::TooLong);
+    }
+    if user.chars().any(char::is_control) {
+        return Err(ProxyUserRefusal::ControlCharacter);
+    }
+    if user.contains(',') {
+        return Err(ProxyUserRefusal::CommaJoined);
+    }
+    Ok(user.to_owned())
+}
+
+// Request headers that Weaver or its HTTP stack reads, and those a browser
+// sets itself. Naming one as the proxy's user header would let a request
+// vouch for itself, so they are refused, as is every name under a prefix
+// only browsers or proxies send.
+const RESERVED_AUTH_HEADERS: [&str; 43] = [
+    // Read by Weaver.
+    "accept",
+    "accept-encoding",
+    "authorization",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "cookie",
+    "forwarded",
+    "host",
+    "origin",
+    "referer",
+    "x-api-key",
+    "x-authorization",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "x-weaver-backup-token",
+    "x-weaver-csrf",
+    // Read by the HTTP stack.
+    "connection",
+    "expect",
+    "keep-alive",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    // Set by browsers.
+    "accept-charset",
+    "accept-language",
+    "cache-control",
+    "date",
+    "dnt",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
+    "pragma",
+    "priority",
+    "range",
+    "upgrade-insecure-requests",
+    "user-agent",
+    "via",
+    "x-requested-with",
+];
+
+const RESERVED_AUTH_HEADER_PREFIXES: [&str; 3] = ["sec-", "proxy-", "access-control-"];
+
+// Parse `WEAVER_TRUSTED_AUTH_HEADER`. Takes the raw value so tests never touch
+// the process environment.
+pub fn parse_trusted_auth_header(
+    raw: Option<&str>,
+) -> Result<Option<HeaderName>, SecurityConfigError> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let name = HeaderName::from_bytes(value.as_bytes()).map_err(|_| {
+        SecurityConfigError::new(format!(
+            "{ENV_TRUSTED_AUTH_HEADER} must be a header name, not {value:?}"
+        ))
+    })?;
+    if RESERVED_AUTH_HEADERS.contains(&name.as_str())
+        || RESERVED_AUTH_HEADER_PREFIXES
+            .iter()
+            .any(|prefix| name.as_str().starts_with(prefix))
+    {
+        return Err(SecurityConfigError::new(format!(
+            "{ENV_TRUSTED_AUTH_HEADER} must not name {name}, which Weaver or the browser already uses"
+        )));
+    }
+    Ok(Some(name))
 }
 
 fn parse_u64_env(name: &str, default: u64) -> Result<u64, SecurityConfigError> {
@@ -1558,6 +1840,7 @@ mod tests {
             ENV_STRICT_SECURITY,
             ENV_TRUSTED_CIDRS,
             ENV_TRUSTED_PROXIES,
+            ENV_TRUSTED_AUTH_HEADER,
             ENV_ACCESS_MODE,
             ENV_MCP_ENABLED,
         ] {
@@ -2407,6 +2690,278 @@ mod tests {
         clear_env();
         let config = RuntimeSecurityConfig::from_env().unwrap();
         assert!(config.trusted_proxies.is_empty());
+    }
+
+    fn proxy_sign_in(header: &str, auth_proxies: &[&str]) -> RuntimeSecurityConfig {
+        let mut config = proxied(&[], &[]);
+        config.trusted_auth_proxies = auth_proxies
+            .iter()
+            .map(|entry| parse_ip_or_cidr(entry).expect("valid proxy entry"))
+            .collect();
+        config.trusted_auth_header = parse_trusted_auth_header(Some(header)).unwrap();
+        config.apply_stored_access_policy_revision(None, None, false);
+        config
+    }
+
+    // The header is the proxy's word, so it counts only from the proxy.
+    #[test]
+    fn proxy_user_is_believed_only_from_a_trusted_proxy() {
+        let config = proxy_sign_in("Remote-User", &["172.20.0.5"]);
+        let headers = headers_with(&[("remote-user", " alice ")]);
+
+        assert_eq!(
+            config.proxy_authenticated_user(peer("172.20.0.5:41000"), &headers),
+            Some("alice".to_string())
+        );
+        assert_eq!(
+            config.proxy_authenticated_user(peer("[::ffff:172.20.0.5]:41000"), &headers),
+            Some("alice".to_string())
+        );
+        // A browser that sends the header itself names nobody.
+        assert_eq!(
+            config.proxy_authenticated_user(peer("192.168.1.50:41000"), &headers),
+            None
+        );
+        assert_eq!(config.proxy_authenticated_user(None, &headers), None);
+        // Nor does a forwarded chain promote a browser to the proxy.
+        let forwarded =
+            headers_with(&[("remote-user", "alice"), ("x-forwarded-for", "172.20.0.5")]);
+        assert_eq!(
+            config.proxy_authenticated_user(peer("192.168.1.50:41000"), &forwarded),
+            None
+        );
+    }
+
+    #[test]
+    fn proxy_user_needs_one_value_a_header_and_a_proxy() {
+        let config = proxy_sign_in("Remote-User", &["172.20.0.5"]);
+        let proxy = peer("172.20.0.5:41000");
+
+        assert_eq!(
+            config.proxy_authenticated_user(proxy, &HeaderMap::new()),
+            None
+        );
+        assert_eq!(
+            config.proxy_authenticated_user(proxy, &headers_with(&[("remote-user", "  ")])),
+            None
+        );
+        let repeated = headers_with(&[("remote-user", "alice"), ("remote-user", "mallory")]);
+        assert_eq!(config.proxy_authenticated_user(proxy, &repeated), None);
+
+        // No header configured, or no proxy configured: nothing is believed.
+        let headers = headers_with(&[("remote-user", "alice")]);
+        let mut unnamed = proxy_sign_in("Remote-User", &["172.20.0.5"]);
+        unnamed.trusted_auth_header = None;
+        assert_eq!(unnamed.proxy_authenticated_user(proxy, &headers), None);
+        let no_proxy = proxy_sign_in("Remote-User", &[]);
+        assert_eq!(no_proxy.proxy_authenticated_user(proxy, &headers), None);
+    }
+
+    // The legacy policy has no browser sessions to open, so the header means
+    // nothing there.
+    #[test]
+    fn proxy_user_requires_the_authenticated_policy() {
+        let mut config = proxied(&[], &[]);
+        config.trusted_auth_proxies = vec![parse_ip_or_cidr("172.20.0.5").unwrap()];
+        config.trusted_auth_header = parse_trusted_auth_header(Some("Remote-User")).unwrap();
+        let headers = headers_with(&[("remote-user", "alice")]);
+
+        assert!(!config.authenticated_access_mode());
+        assert_eq!(
+            config.proxy_authenticated_user(peer("172.20.0.5:41000"), &headers),
+            None
+        );
+    }
+
+    #[test]
+    fn trusted_auth_header_refuses_names_a_request_could_set_for_itself() {
+        assert_eq!(parse_trusted_auth_header(None).unwrap(), None);
+        assert_eq!(parse_trusted_auth_header(Some("  ")).unwrap(), None);
+        assert_eq!(
+            parse_trusted_auth_header(Some(" X-authentik-username "))
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "x-authentik-username"
+        );
+        for reserved in ["Cookie", "authorization", "X-Forwarded-For", "X-Api-Key"] {
+            let error = parse_trusted_auth_header(Some(reserved))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(ENV_TRUSTED_AUTH_HEADER), "{error}");
+        }
+        let error = parse_trusted_auth_header(Some("Remote User"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(ENV_TRUSTED_AUTH_HEADER), "{error}");
+    }
+
+    // Every request header Weaver reads, and those a browser sets, is
+    // refused; the headers forward-auth proxies use are not.
+    #[test]
+    fn trusted_auth_header_refuses_every_header_weaver_or_a_browser_sets() {
+        for reserved in [
+            "x-authorization",
+            "x-weaver-backup-token",
+            "sec-websocket-protocol",
+            "sec-fetch-mode",
+            "sec-ch-ua",
+            "user-agent",
+            "accept-language",
+            "content-type",
+            "content-encoding",
+            "accept-encoding",
+            "proxy-authorization",
+            "access-control-request-headers",
+            "upgrade",
+        ] {
+            assert!(
+                parse_trusted_auth_header(Some(reserved)).is_err(),
+                "{reserved} must be refused"
+            );
+        }
+        for allowed in [
+            "Remote-User",
+            "X-authentik-username",
+            "X-Forwarded-User",
+            "X-Forwarded-Preferred-Username",
+            "X-Forwarded-Port",
+        ] {
+            assert!(
+                parse_trusted_auth_header(Some(allowed)).unwrap().is_some(),
+                "{allowed} must be accepted"
+            );
+        }
+    }
+
+    // A forwarding proxy, env or stored, never vouches; only the auth list
+    // does, and being on it does not make a peer a forwarding proxy.
+    #[test]
+    fn only_the_auth_proxy_list_vouches() {
+        let headers = headers_with(&[("remote-user", "alice")]);
+        let mut forwarding = proxy_sign_in("Remote-User", &["172.21.0.5"]);
+        forwarding.trusted_proxies = vec![parse_ip_or_cidr("172.20.0.0/16").unwrap()];
+        assert_eq!(
+            forwarding.proxy_authenticated_user(peer("172.20.0.77:41000"), &headers),
+            None
+        );
+        let stored = proxy_sign_in("Remote-User", &["172.21.0.5"]);
+        stored.apply_stored_proxies(Some(r#"["10.9.0.0/16"]"#));
+        assert!(stored.is_trusted_proxy("10.9.3.4".parse().unwrap()));
+        assert_eq!(
+            stored.proxy_authenticated_user(peer("10.9.3.4:41000"), &headers),
+            None
+        );
+
+        let config = proxy_sign_in("Remote-User", &["172.21.0.5"]);
+        assert_eq!(
+            config.proxy_authenticated_user(peer("172.21.0.5:41000"), &headers),
+            Some("alice".to_string())
+        );
+        assert!(!config.is_trusted_proxy("172.21.0.5".parse().unwrap()));
+        let forwarded = headers_with(&[("x-forwarded-for", "192.168.1.9")]);
+        assert_eq!(
+            config.resolve_client_ip(peer("172.21.0.5:41000"), &forwarded),
+            Some("172.21.0.5".parse().unwrap())
+        );
+    }
+
+    // A loopback peer that is not listed, such as a desktop tray's web view
+    // or another local program, names nobody whatever it sends.
+    #[test]
+    fn a_loopback_peer_that_is_not_listed_names_nobody() {
+        let config = proxy_sign_in("Remote-User", &["172.21.0.5"]);
+        let headers = headers_with(&[("remote-user", "alice")]);
+        for loopback in ["127.0.0.1:41000", "[::1]:41000", "[::ffff:127.0.0.1]:41000"] {
+            assert_eq!(
+                config.proxy_authenticated_user(peer(loopback), &headers),
+                None
+            );
+        }
+        let listed = proxy_sign_in("Remote-User", &["127.0.0.1"]);
+        assert_eq!(
+            listed.proxy_authenticated_user(peer("127.0.0.1:41000"), &HeaderMap::new()),
+            None
+        );
+    }
+
+    #[test]
+    fn proxy_sign_in_needs_both_variables_and_hosts_for_loopback() {
+        let header = parse_trusted_auth_header(Some("Remote-User")).unwrap();
+        let proxy = vec![parse_ip_or_cidr("172.21.0.5").unwrap()];
+        let hosts = vec![HttpAuthority::parse("weaver.example.test").unwrap()];
+
+        assert!(check_proxy_sign_in(None, &[], &[]).is_ok());
+        assert!(check_proxy_sign_in(header.as_ref(), &proxy, &[]).is_ok());
+        for error in [
+            check_proxy_sign_in(header.as_ref(), &[], &[]),
+            check_proxy_sign_in(None, &proxy, &[]),
+        ] {
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains(ENV_TRUSTED_AUTH_HEADER), "{error}");
+            assert!(error.contains(ENV_TRUSTED_AUTH_PROXIES), "{error}");
+        }
+        for loopback in ["127.0.0.1", "127.5.0.0/16", "::1", "0.0.0.0/0", "::/0"] {
+            let list = vec![parse_ip_or_cidr(loopback).unwrap()];
+            let error = check_proxy_sign_in(header.as_ref(), &list, &[])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(ENV_HTTP_ALLOWED_HOSTS),
+                "{loopback}: {error}"
+            );
+            assert!(check_proxy_sign_in(header.as_ref(), &list, &hosts).is_ok());
+        }
+        assert_eq!(
+            parse_ip_list(ENV_TRUSTED_AUTH_PROXIES, Some("172.21.0.5, 10.0.0.0/8")).unwrap(),
+            vec![
+                parse_ip_or_cidr("172.21.0.5").unwrap(),
+                parse_ip_or_cidr("10.0.0.0/8").unwrap()
+            ]
+        );
+        let error = parse_ip_list(ENV_TRUSTED_AUTH_PROXIES, Some("172.21.0.5,nope"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(ENV_TRUSTED_AUTH_PROXIES), "{error}");
+    }
+
+    #[test]
+    fn a_proxy_user_is_one_clean_name() {
+        let value = |raw: &[u8]| http::HeaderValue::from_bytes(raw).unwrap();
+        let one = |raw: &[u8]| proxy_user_from([value(raw)].iter());
+
+        assert_eq!(one(b" alice ").unwrap(), "alice");
+        assert_eq!(one("josé".as_bytes()).unwrap(), "josé");
+        assert_eq!(one(b"bob user=admin").unwrap(), "bob user=admin");
+        assert_eq!(one(&[b'a'; PROXY_USER_MAX_BYTES]).unwrap().len(), 256);
+        assert_eq!(
+            one(&[b'a'; PROXY_USER_MAX_BYTES + 1]),
+            Err(ProxyUserRefusal::TooLong)
+        );
+        assert_eq!(one(b"alice, mallory"), Err(ProxyUserRefusal::CommaJoined));
+        assert_eq!(one(b"   "), Err(ProxyUserRefusal::Empty));
+        assert_eq!(one(b"ali\tce"), Err(ProxyUserRefusal::ControlCharacter));
+        assert_eq!(one(&[0xff, 0xfe]), Err(ProxyUserRefusal::NotUtf8));
+        assert_eq!(
+            proxy_user_from([value(b"alice"), value(b"bob")].iter()),
+            Err(ProxyUserRefusal::Repeated)
+        );
+        assert_eq!(
+            proxy_user_from(std::iter::empty()),
+            Err(ProxyUserRefusal::Missing)
+        );
+    }
+
+    #[test]
+    fn a_refused_user_header_is_logged_once_a_minute() {
+        let config = proxy_sign_in("Remote-User", &["172.21.0.5"]);
+        let start = std::time::Instant::now();
+        assert!(config.take_refusal_log_slot(start));
+        assert!(!config.take_refusal_log_slot(start + std::time::Duration::from_secs(59)));
+        assert!(config.take_refusal_log_slot(start + std::time::Duration::from_secs(60)));
+        // Clones share the slot, as every router layer holds one.
+        let clone = config.clone();
+        assert!(!clone.take_refusal_log_slot(start + std::time::Duration::from_secs(61)));
     }
 
     #[test]
