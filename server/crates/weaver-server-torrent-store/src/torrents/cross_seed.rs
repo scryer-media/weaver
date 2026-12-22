@@ -17,7 +17,7 @@ use weaver_server_cross_seed::prover::{
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::SqlArg;
-use weaver_server_disk::operations::disk::beneath::is_outside;
+use weaver_server_disk::operations::disk::beneath::BeneathError;
 use weaver_server_disk::operations::disk::reader::TurnStop;
 use weaver_torrent::core::Id32;
 use weaver_torrent::storage::FilesShut;
@@ -115,8 +115,9 @@ fn cause_of(error: &io::Error) -> ReadCause {
     if error.get_ref().is_some_and(|inner| inner.is::<FilesShut>()) {
         return ReadCause::Shut;
     }
-    if is_outside(error) {
-        return ReadCause::Outside;
+    match BeneathError::carried(error) {
+        Some(BeneathError::Outside { .. }) => return ReadCause::Outside,
+        Some(BeneathError::Io(_)) | None => {}
     }
     match error.kind() {
         io::ErrorKind::NotFound => ReadCause::Missing,

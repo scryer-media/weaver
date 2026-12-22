@@ -28,7 +28,7 @@ use weaver_torrent::session_stats::disk::FileEnds;
 
 use super::layout::PieceLayout;
 use super::model::Renamed;
-use weaver_server_disk::operations::disk::beneath::{self, Access};
+use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
 
 // What every torrent's file calls and the handle pool did since the process
 // started: one relaxed add per call, read by a scrape without a lock. The
@@ -516,7 +516,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open(&at.dir, name, Access::Read)
+            beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         counted(
             &self.ends[file].read,
@@ -542,7 +542,7 @@ impl Files {
             return;
         }
         if let Ok(handle) = self.pool.open(at.reads[file], || {
-            beneath::open(&at.dir, name, Access::Read)
+            beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         }) {
             advise_will_need(&handle, offset, len);
         }
@@ -555,7 +555,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open(&at.dir, name, Access::Read)
+            beneath::open(&at.dir, name, Access::Read).map_err(Into::into)
         })?;
         let len = outs.iter().map(|out| out.len()).sum();
         counted(
@@ -592,8 +592,8 @@ impl Files {
             Ok(_) => Some((0, None)),
             // Something is there, but through a link that leads out of the
             // folder: it holds none of the torrent's bytes.
-            Err(error) if beneath::is_outside(&error) => Some((0, None)),
-            Err(_) => None,
+            Err(BeneathError::Outside { .. }) => Some((0, None)),
+            Err(BeneathError::Io(_)) => None,
         }
     }
 

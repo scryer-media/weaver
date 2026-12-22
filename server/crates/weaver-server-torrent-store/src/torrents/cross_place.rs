@@ -17,7 +17,7 @@ use std::sync::Arc;
 use weaver_model::files::sanitize_path_component;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::matcher::Pair;
-use weaver_server_disk::operations::disk::beneath::{self, Access};
+use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
 use weaver_server_disk::runtime::fs::{Linked, clone_exclusive, hard_link_exclusive};
 use weaver_server_jobs::jobs::working_dir::{make_under_shared_dirs, remove_emptied_output_dir};
 
@@ -277,14 +277,16 @@ fn source_linked(
 ) -> Result<bool, Refusal> {
     let Place { path, within } = source;
     let source_failed = |error: io::Error| match error.kind() {
-        _ if beneath::is_outside(&error) => Refusal::SourceOutside { file },
         io::ErrorKind::NotFound => Refusal::SourceMissing { file },
         cause => Refusal::File { file, cause },
     };
     let name = path
         .strip_prefix(within)
         .map_err(|_| Refusal::SourceOutside { file })?;
-    let opened = beneath::open(within, name, Access::Read).map_err(source_failed)?;
+    let opened = beneath::open(within, name, Access::Read).map_err(|error| match error {
+        BeneathError::Outside { .. } => Refusal::SourceOutside { file },
+        BeneathError::Io(error) => source_failed(error),
+    })?;
     let found = opened.metadata().map_err(source_failed)?;
     if !found.is_file() || found.len() != length {
         return Err(Refusal::SourceChanged { file });

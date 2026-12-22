@@ -842,7 +842,7 @@ fn open_for_write(path: &Path, within: Option<&Path>) -> io::Result<File> {
                 ),
             )
         })?;
-        return beneath::open(within, name, Access::Write);
+        return beneath::open(within, name, Access::Write).map_err(Into::into);
     }
     let open = || {
         OpenOptions::new()
