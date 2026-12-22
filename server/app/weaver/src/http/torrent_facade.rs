@@ -4,6 +4,7 @@
 //! The torrent client compatibility facade: the WebUI API v2 shape that
 //! torrent automation drives, served beside the first-party GraphQL API.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -55,7 +56,9 @@ use weaver_server_core::settings::{
 use weaver_server_core::tags::split_tags;
 use weaver_server_core::torrent_create::TorrentCreateService;
 use weaver_server_core::torrents::metrics::{Published, SessionSeries};
-use weaver_server_core::torrents::model::{file_priority_number, file_priority_of};
+use weaver_server_core::torrents::model::{
+    file_priority_number, file_priority_of, reported_category,
+};
 use weaver_server_core::torrents::service::listing::{
     CategoryPick, FileTotals, Pick, RowPick, Shown, Window,
 };
@@ -1842,7 +1845,16 @@ fn steady_row(
         ("state", json!(state(view))),
         ("seq_dl", json!(view.sequential)),
         ("f_l_piece_prio", json!(view.first_last_piece_first)),
-        ("category", json!(view.category.clone().unwrap_or_default())),
+        (
+            "category",
+            json!(
+                reported_category(
+                    view.category.as_deref().map(Cow::Borrowed),
+                    view.cross_seed.as_ref()
+                )
+                .unwrap_or_default()
+            ),
+        ),
         // qBittorrent `serialize_torrent.cpp` joins them with ", ".
         ("tags", json!(view.tags.join(", "))),
         ("super_seeding", json!(view.super_seeding)),

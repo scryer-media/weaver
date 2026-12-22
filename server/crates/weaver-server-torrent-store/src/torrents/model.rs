@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use weaver_server_base::jobs::ids::JobId;
@@ -427,7 +429,7 @@ impl CrossSeedOrigin {
 
 /// A torrent whose files are links to another's. A code this build does not
 /// know reads as None.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CrossSeed {
     /// The torrent its files were linked from, as of when this was read;
     /// None once that one is removed.
@@ -436,6 +438,42 @@ pub struct CrossSeed {
     pub origin: Option<CrossSeedOrigin>,
     /// The feed that asked for it, while that one is here.
     pub origin_id: Option<u32>,
+}
+
+/// What a category's name is followed by for a torrent Weaver made in it on
+/// its own from another's files.
+pub const SET_APART_SUFFIX: &str = ".cross-seed";
+
+impl CrossSeed {
+    /// One that is shown apart, whatever it was made from.
+    pub const SET_APART: Self = Self {
+        source: None,
+        link: None,
+        origin: Some(CrossSeedOrigin::Feed),
+        origin_id: None,
+    };
+
+    /// Whether it is shown apart from its category: every one the operator
+    /// did not ask for, so an app that watches the category does not take
+    /// its files for a download of its own.
+    pub fn set_apart(&self) -> bool {
+        self.origin != Some(CrossSeedOrigin::Operator)
+    }
+}
+
+/// The category a torrent is said to be in to a client that lists it, for
+/// one stored in `category` and placed as `cross_seed` says. One in no
+/// category is said to be in none.
+pub fn reported_category<'a>(
+    category: Option<Cow<'a, str>>,
+    cross_seed: Option<&CrossSeed>,
+) -> Option<Cow<'a, str>> {
+    let category = category?;
+    Some(if cross_seed.is_some_and(CrossSeed::set_apart) {
+        Cow::Owned(format!("{category}{SET_APART_SUFFIX}"))
+    } else {
+        category
+    })
 }
 
 /// Whether a torrent may write to its files.

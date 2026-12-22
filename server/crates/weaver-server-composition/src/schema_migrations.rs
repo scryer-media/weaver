@@ -2243,6 +2243,7 @@ mod tests {
                     ids: ids.clone(),
                     none,
                     known: vec![3, 4, 5],
+                    ..CategoryIds::default()
                 }),
                 hashes: None,
                 private: None,
@@ -2383,6 +2384,7 @@ mod tests {
                     ids: vec![3],
                     none: false,
                     known: vec![3, 4],
+                    ..CategoryIds::default()
                 }),
                 "idx_torrents_category_private_added",
             ),
@@ -2391,6 +2393,7 @@ mod tests {
                     ids: vec![3],
                     none: true,
                     known: vec![3, 4],
+                    ..CategoryIds::default()
                 }),
                 "idx_torrents_category_private_added",
             ),

@@ -200,6 +200,21 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
     let job_id = JobId(job);
     let view = seeding_view(&service, &mut changes, job_id).await;
     assert_eq!(view.have_bytes, 100_000);
+    // Its category is as stored, and the queue names it apart from the
+    // category of the torrent it was made from.
+    assert_eq!(view.category.as_deref(), Some("tv"));
+    service.tick().await;
+    let queued: HashMap<JobId, Option<String>> = (fed.rss.inner.handle.state().list_jobs())
+        .into_iter()
+        .map(|job| (job.job_id, job.category))
+        .collect();
+    assert_eq!(
+        queued,
+        HashMap::from([
+            (job_id, Some("tv.cross-seed".to_owned())),
+            (fed.held.source, Some("tv".to_owned())),
+        ])
+    );
     let record = fed.held.rig.db.get_torrent(job_id).unwrap().unwrap();
     let placed = record.cross_seed.unwrap();
     assert_eq!(

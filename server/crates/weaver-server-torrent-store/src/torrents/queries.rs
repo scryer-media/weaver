@@ -366,13 +366,38 @@ pub fn infohash_filter(infohashes: &[Infohash]) -> (String, Vec<SqlArg>) {
 }
 
 /// The categories a torrent list keeps, by id: the torrents in one of
-/// `ids`, and, when `none` is set, those in no category, which is no id or
-/// one that is not among `known`, the ids the settings name.
+/// `ids`, those in one of `ordinary` that are not shown apart from it
+/// (`CrossSeed::set_apart`), those in one of `set_apart` that are, and, when
+/// `none` is set, those in no category, which is no id or one that is not
+/// among `known`, the ids the settings name. An id is in one list at most.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CategoryIds {
     pub ids: Vec<u32>,
+    pub ordinary: Vec<u32>,
+    pub set_apart: Vec<u32>,
     pub none: bool,
     pub known: Vec<u32>,
+}
+
+// Whether a torrent is a cross-seed the operator did not ask for, as
+// `CrossSeed::set_apart` reads its record.
+const IS_SET_APART: &str = "EXISTS (SELECT 1 FROM torrent_cross_seeds placed \
+      WHERE placed.job_id = torrents.job_id AND placed.origin <> 'operator')";
+
+impl CategoryIds {
+    // Each id it keeps, with what is asked of a torrent beside it.
+    fn asked(&self) -> impl Iterator<Item = (u32, Option<String>)> {
+        let of = |ids: &[u32], also: Option<String>| -> Vec<(u32, Option<String>)> {
+            ids.iter().map(|id| (*id, also.clone())).collect()
+        };
+        [
+            of(&self.ids, None),
+            of(&self.ordinary, Some(format!("NOT {IS_SET_APART}"))),
+            of(&self.set_apart, Some(IS_SET_APART.to_owned())),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Which torrents a list reads from the table: every one, or those a
@@ -398,6 +423,15 @@ impl TorrentListFilter {
             if !categories.ids.is_empty() {
                 kept.push(format!("category_id IN ({})", binds(categories.ids.len())));
                 args.extend(categories.ids.iter().map(|id| SqlArg::I64(i64::from(*id))));
+            }
+            for (ids, not) in [(&categories.ordinary, "NOT "), (&categories.set_apart, "")] {
+                if !ids.is_empty() {
+                    kept.push(format!(
+                        "(category_id IN ({}) AND {not}{IS_SET_APART})",
+                        binds(ids.len())
+                    ));
+                    args.extend(ids.iter().map(|id| SqlArg::I64(i64::from(*id))));
+                }
             }
             if categories.none {
                 kept.push("category_id IS NULL".to_owned());
@@ -478,12 +512,14 @@ impl TorrentListFilter {
             return vec![("1 = 1".to_owned(), Vec::new())];
         };
         let mut arms: Vec<(String, Vec<SqlArg>)> = categories
-            .ids
-            .iter()
-            .map(|id| {
+            .asked()
+            .map(|(id, also)| {
                 (
-                    "category_id = {}".to_owned(),
-                    vec![SqlArg::I64(i64::from(*id))],
+                    match also {
+                        Some(also) => format!("category_id = {{}} AND {also}"),
+                        None => "category_id = {}".to_owned(),
+                    },
+                    vec![SqlArg::I64(i64::from(id))],
                 )
             })
             .collect();
@@ -512,6 +548,8 @@ impl TorrentListFilter {
         usize::from(self.private.is_some())
             + self.categories.as_ref().map_or(0, |categories| {
                 categories.ids.len()
+                    + categories.ordinary.len()
+                    + categories.set_apart.len()
                     + if categories.none {
                         categories.known.len()
                     } else {

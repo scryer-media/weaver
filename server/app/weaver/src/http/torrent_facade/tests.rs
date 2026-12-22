@@ -514,6 +514,7 @@ fn view(state: TorrentState) -> TorrentView {
         route_reason: None,
         paused_by: None,
         category: None,
+        cross_seed: None,
         scope: TorrentScope::Default,
         private: false,
         forced: false,
@@ -7455,3 +7456,4 @@ async fn a_magnet_past_the_text_bound_fails_its_add() {
     assert_eq!(taken.json()["success_count"], 1, "{}", taken.body);
     assert_eq!(rig.torrents().await.len(), 2);
 }
+mod cross_seeds;

@@ -266,6 +266,7 @@ fn a_downloading_torrent_carries_its_speed_and_eta_to_the_queue() {
         route_reason: None,
         paused_by: None,
         category: None,
+        cross_seed: None,
         scope: TorrentScope::Default,
         private: false,
         forced: false,
