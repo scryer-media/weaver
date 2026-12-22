@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_jobs::jobs::database::JobsDatabase;
 use weaver_server_jobs::jobs::error::SchedulerError;
 use weaver_server_jobs::jobs::persistence::JobsPersistenceQueries;
@@ -81,7 +82,12 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
         )
         .into());
     }
-    if old != new && old.try_exists()? {
+    let old_is_there = || {
+        Disk::local()
+            .exists_blocking(&Location::local(old.as_path()))
+            .map_err(std::io::Error::from)
+    };
+    if old != new && old_is_there()? {
         // The handle on the source closes before the move, as above.
         {
             let dir = owned_working_directory(root, &old)?;

@@ -11,7 +11,6 @@ repository.workspace = true
 test-support = []
 
 [dependencies]
-libc = { workspace = true }
 tracing = { workspace = true }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
 weaver-server-net = { path = "../weaver-server-net" }

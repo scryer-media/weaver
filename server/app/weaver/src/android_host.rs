@@ -641,6 +641,7 @@ mod wiring {
     use weaver_server_core::jobs::JobId;
     use weaver_server_core::jobs::handle::{Hold, HoldOrigin, HoldOwner};
     use weaver_server_core::torrents::service::{FinishedTorrent, TorrentService};
+    use weaver_server_disk::store::{Disk, Location};
 
     use super::*;
 
@@ -754,7 +755,7 @@ mod wiring {
             .ok()
             .and_then(|fd| fd.parse().ok());
         let file = tokio::task::spawn_blocking(move || {
-            std::fs::create_dir_all(&dir)?;
+            Disk::local().create_dir_all_blocking(&Location::local(dir.as_path()))?;
             instance_lock::acquire(&dir, inherited, || {
                 info!("waiting for the previous Weaver server to finish shutting down");
             })

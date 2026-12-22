@@ -159,8 +159,6 @@ async fn an_awaited_listing_gives_every_entry_once() {
     );
 }
 
-// A file replaced is made when it is not there and cut when it is, read
-// back whole or up to a length.
 // A copy takes the place of what was there and leaves its source, and a
 // sync never makes the file it is asked about.
 #[test]
@@ -190,6 +188,8 @@ fn a_copy_replaces_and_a_sync_makes_nothing() {
     );
 }
 
+// A file replaced is made when it is not there and cut when it is, read
+// back whole or up to a length.
 #[test]
 fn a_file_replaced_holds_only_what_it_was_given() {
     let dir = tempfile::tempdir().unwrap();
@@ -278,4 +278,111 @@ fn an_open_folder_follows_no_link_in_an_entrys_place() {
         b"theirs"
     );
     assert!(!away.path().join("made").exists());
+}
+
+// One opened as it is keeps what it holds, and is never made.
+#[test]
+fn an_existing_file_is_added_to_and_never_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disk, record) = recording::disk(Script::default());
+    let at = Location::local(dir.path()).join("a.bin");
+    let missing = disk.open_blocking(&at, OpenMode::Existing).map(|_| ());
+    assert_eq!(missing.unwrap_err().cause(), Cause::NotFound);
+    assert!(!disk.exists_blocking(&at).unwrap());
+
+    disk.write_blocking(&at, b"lantern").unwrap();
+    let file = disk.open_blocking(&at, OpenMode::Existing).unwrap();
+    let end = file.len().unwrap();
+    let mut cursor = file.cursor(end);
+    io::Write::write_all(&mut cursor, b" and").unwrap();
+    io::Write::write_all(&mut cursor, b" oil").unwrap();
+    cursor.file().sync().unwrap();
+    assert_eq!(
+        disk.read_to_string_blocking(&at).unwrap(),
+        "lantern and oil"
+    );
+    let opened = |mode| Op::Open("a.bin".to_owned(), mode);
+    assert_eq!(
+        record.ops(),
+        [
+            opened(OpenMode::Existing),
+            opened(OpenMode::Replace),
+            Op::Write { offset: 0, len: 7 },
+            opened(OpenMode::Existing),
+            Op::Write { offset: 7, len: 4 },
+            Op::Write { offset: 11, len: 4 },
+            Op::Sync,
+            opened(OpenMode::Read),
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_is_not_text_is_refused_as_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disk, _) = recording::disk(Script::default());
+    let at = Location::local(dir.path()).join("a.bin");
+    disk.write_blocking(&at, &[0xff, 0xfe]).unwrap();
+    let refused = disk.read_to_string_blocking(&at).unwrap_err();
+    assert_eq!(refused.cause(), Cause::Other(io::ErrorKind::InvalidData));
+}
+
+// A cursor and a stream give the file in order, in however many reads.
+#[tokio::test]
+async fn a_file_is_streamed_from_front_to_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disk, record) = recording::disk(Script::default());
+    let at = Location::local(dir.path()).join("a.bin");
+    let held: Vec<u8> = (0..200_000u32).map(|byte| byte as u8).collect();
+    disk.write_blocking(&at, &held).unwrap();
+
+    let mut read = Vec::new();
+    let mut cursor = disk.open_blocking(&at, OpenMode::Read).unwrap().cursor(5);
+    io::Read::read_to_end(&mut cursor, &mut read).unwrap();
+    assert_eq!(read, held[5..]);
+
+    let mut stream = disk
+        .open(at.clone(), OpenMode::Read)
+        .await
+        .unwrap()
+        .stream();
+    let mut read = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut read)
+        .await
+        .unwrap();
+    assert_eq!(read, held);
+    let opened = |mode| Op::Open("a.bin".to_owned(), mode);
+    assert_eq!(
+        record.ops(),
+        [
+            opened(OpenMode::Replace),
+            Op::Write {
+                offset: 0,
+                len: 200_000
+            },
+            opened(OpenMode::Read),
+            opened(OpenMode::Read),
+        ]
+    );
+}
+
+// A pipe with no writer is opened at once, and told as no plain file.
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_opened_without_waiting_for_its_other_end() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    // SAFETY: the name is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (disk, record) = recording::disk(Script::default());
+    let file = disk
+        .open_blocking(&Location::local(pipe), OpenMode::ReadNoWait)
+        .unwrap();
+    assert_eq!(file.stat().unwrap().kind, EntryKind::Other);
+    assert_eq!(
+        record.ops(),
+        [Op::Open("pipe".to_owned(), OpenMode::ReadNoWait)]
+    );
 }

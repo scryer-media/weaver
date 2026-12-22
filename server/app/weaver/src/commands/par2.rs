@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use weaver_server_core::operations::disk::{StorageKind, storage_kind};
+use weaver_server_disk::store::{Disk, EntryKind, Location};
 
 use crate::args::{Par2Args, Par2Command};
 
@@ -41,7 +42,7 @@ fn run_verify(args: Par2Args) -> Result<i32, Box<dyn std::error::Error>> {
 fn run_repair(args: Par2Args) -> Result<i32, Box<dyn std::error::Error>> {
     let started = std::time::Instant::now();
     let resolved = resolve_input(&args)?;
-    std::fs::create_dir_all(&resolved.primary_dir)?;
+    Disk::local().create_dir_all_blocking(&Location::local(resolved.primary_dir.as_path()))?;
     let par2_set = load_par2_set(&resolved.par2_paths)?;
 
     print_context("repair", &resolved, &par2_set);
@@ -120,20 +121,20 @@ fn run_repair(args: Par2Args) -> Result<i32, Box<dyn std::error::Error>> {
 }
 
 fn resolve_input(args: &Par2Args) -> Result<ResolvedPar2Input, Box<dyn std::error::Error>> {
-    let input = if args.input.exists() {
+    let input = if is_there(&args.input) {
         args.input.clone()
     } else {
         return Err(format!("input path does not exist: {}", args.input.display()).into());
     };
 
-    let par2_paths = if input.is_dir() {
+    let par2_paths = if is_folder(&input) {
         collect_par2_paths_from_dir(&input)?
     } else {
         discover_matching_par2_paths(&input)?
     };
 
     let primary_dir = args.working_dir.clone().unwrap_or_else(|| {
-        if input.is_dir() {
+        if is_folder(&input) {
             input.clone()
         } else {
             input
@@ -155,22 +156,34 @@ fn resolve_input(args: &Par2Args) -> Result<ResolvedPar2Input, Box<dyn std::erro
 }
 
 fn validate_directory_path(path: &Path, label: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if path.exists() && !path.is_dir() {
+    if is_there(path) && !is_folder(path) {
         return Err(format!("{label} is not a directory: {}", path.display()).into());
     }
     Ok(())
 }
 
+fn is_there(path: &Path) -> bool {
+    Disk::local()
+        .exists_blocking(&Location::local(path))
+        .unwrap_or(false)
+}
+
+fn is_folder(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_folder())
+}
+
 fn collect_par2_paths_from_dir(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     let mut par2_paths = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in Disk::local().list_blocking(&Location::local(dir))? {
         let entry = entry?;
-        if !entry.file_type()?.is_file() {
+        if entry.kind_blocking()? != EntryKind::File {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().to_string();
+        let name = entry.name.to_string_lossy().to_string();
         if name.to_ascii_lowercase().ends_with(".par2") {
-            par2_paths.push(entry.path());
+            par2_paths.push(entry.at.into_local()?);
         }
     }
     par2_paths.sort();

@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use weaver_graph::holds::Location;
 use weaver_graph::recovery::MemberAccess;
 use weaver_graph::{ByteRange, Coverage, Provenance};
+use weaver_server_disk::store::Location as Place;
 
 // A loan with nothing taken, working in `dir`.
 fn bare(dir: &std::path::Path) -> Lent {
@@ -23,7 +24,7 @@ fn bare(dir: &std::path::Path) -> Lent {
         settled: None,
         scratch_later: BTreeMap::new(),
         unwritten: false,
-        internal: dir.to_path_buf(),
+        internal: Place::local(dir),
         gone: std::cell::Cell::new(false),
         members: BTreeMap::new(),
         homes: BTreeMap::new(),
@@ -35,7 +36,7 @@ fn bare(dir: &std::path::Path) -> Lent {
         open: RefCell::new(None),
         reads: 0,
         shared_reads: Default::default(),
-        repaired: Repaired::again(dir, NodeId(2)).expect("an output"),
+        repaired: Repaired::again(&Place::local(dir), NodeId(2)).expect("an output"),
         found: Vec::new(),
         diagnostics: Vec::new(),
         shutdown: Shutdown::default(),
@@ -87,6 +88,39 @@ fn a_loan_waiting_for_a_turn_ends_when_its_job_stops_it() {
     }
 }
 
+// The working directory going under a loan is found when the disk refuses it
+// something: a file held open reads on until then, and the write refused
+// for it is no failure of the repair's.
+#[cfg(unix)]
+#[test]
+fn a_loan_finds_its_directory_gone_when_the_disk_refuses_it() {
+    let dir = tempfile::tempdir().expect("a working directory");
+    let working = dir.path().join("job");
+    std::fs::create_dir(&working).unwrap();
+    let path = working.join("member.bin");
+    std::fs::write(&path, [7u8; 64]).unwrap();
+    let mut lent = bare(&working);
+    let member = MemberId(0);
+    let mut coverage = Coverage::default();
+    coverage.write(ByteRange::new(0, 64), Provenance::Fresh);
+    lent.members.insert(
+        (NodeId(1), member),
+        Taken::in_file(Place::local(&path), 64, coverage, Vec::new()),
+    );
+    let mut read = Vec::new();
+    assert!(lent.read(member, ByteRange::new(0, 8), &mut read));
+    std::fs::remove_dir_all(&working).unwrap();
+    assert!(lent.read(member, ByteRange::new(8, 16), &mut read));
+    assert!(!lent.stopped());
+    lent.write_repaired(member, 0, b"rebuilt");
+    assert!(lent.stopped());
+    assert!(lent.gone.get());
+    assert!(lent.repaired.failed().is_none());
+    assert_eq!(lent.repaired.gave_back(), 0);
+    assert!(!lent.read(member, ByteRange::new(16, 24), &mut read));
+    assert!(!working.exists());
+}
+
 // A member that lies whole in its file is lent as a handle that reads the
 // ranges asked for from any thread, counted as the loan's reads and noted
 // as read; it reads nothing outside them, nor once the loan is stopped. A
@@ -103,7 +137,7 @@ fn a_member_whole_in_its_file_is_lent_as_a_shared_handle() {
     let mut coverage = Coverage::default();
     coverage.write(ByteRange::new(0, 3000), Provenance::Fresh);
     let taken = |held: Vec<(ByteRange, Location)>| {
-        Taken::in_file(path.clone(), 4096, coverage.clone(), held)
+        Taken::in_file(Place::local(&path), 4096, coverage.clone(), held)
     };
     lent.members.insert((NodeId(1), member), taken(Vec::new()));
     assert!(
@@ -161,7 +195,7 @@ fn a_member_whole_in_its_file_is_lent_as_a_shared_handle() {
 fn a_repair_whose_output_finds_the_disk_full_comes_back_out_of_space() {
     use crate::pipeline::graph::leaf::counting::fill_after;
     let dir = tempfile::tempdir().expect("a working directory");
-    let mut repaired = Repaired::again(dir.path(), NodeId(4)).expect("an output");
+    let mut repaired = Repaired::again(&Place::local(dir.path()), NodeId(4)).expect("an output");
     // A repair that writes 500 MB finds the disk full 14 bytes in.
     repaired.will_write(500 << 20);
     fill_after(Some(10));
@@ -174,7 +208,7 @@ fn a_repair_whose_output_finds_the_disk_full_comes_back_out_of_space() {
     assert_eq!(repaired.gave_back(), 500 << 20);
 
     // One that did not say what it writes names no figure.
-    let mut unsaid = Repaired::again(dir.path(), NodeId(5)).expect("an output");
+    let mut unsaid = Repaired::again(&Place::local(dir.path()), NodeId(5)).expect("an output");
     fill_after(Some(0));
     unsaid.write(MemberId(0), 0, b"rebuilt");
     fill_after(None);
@@ -190,7 +224,7 @@ fn a_repair_whose_output_finds_the_disk_full_comes_back_out_of_space() {
 #[test]
 fn regions_set_aside_lie_apart_on_the_output() {
     let dir = tempfile::tempdir().expect("a working directory");
-    let mut repaired = Repaired::again(dir.path(), NodeId(3)).expect("an output");
+    let mut repaired = Repaired::again(&Place::local(dir.path()), NodeId(3)).expect("an output");
     let kept = repaired.set_aside(9).expect("room");
     let left = repaired.set_aside(4).expect("room");
     assert!(!repaired.output.path().exists(), "no byte written yet");
@@ -218,7 +252,7 @@ fn regions_set_aside_lie_apart_on_the_output() {
 fn a_repair_whose_region_finds_the_disk_full_comes_back_out_of_space() {
     use crate::pipeline::graph::leaf::counting::fill_after;
     let dir = tempfile::tempdir().expect("a working directory");
-    let mut repaired = Repaired::again(dir.path(), NodeId(3)).expect("an output");
+    let mut repaired = Repaired::again(&Place::local(dir.path()), NodeId(3)).expect("an output");
     // A restore that rebuilds 200 MB, which its member then takes.
     let whole = 2 * (200 << 20);
     repaired.will_write(whole);

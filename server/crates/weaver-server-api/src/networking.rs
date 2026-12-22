@@ -21,6 +21,7 @@ use weaver_server_core::{
     Database,
     proxies::{self as core, NetworkRefusal, ProxyRuntime},
 };
+use weaver_server_disk::store::{Disk, Location};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Enum)]
 pub enum RouteFailover {
@@ -1622,8 +1623,11 @@ impl NetworkingQuery {
     }
     #[graphql(guard = "AdminGuard")]
     async fn platform_networking(&self, ctx: &Context<'_>) -> Result<PlatformNetworking> {
-        let container = std::path::Path::new("/.dockerenv").exists()
-            || std::path::Path::new("/run/.containerenv").exists();
+        let present = async |path| {
+            let at = Location::local(path);
+            Disk::local().exists(at).await.unwrap_or(false)
+        };
+        let container = present("/.dockerenv").await || present("/run/.containerenv").await;
         let interfaces = runtime(ctx)?.network.interfaces();
         let visible: Vec<_> = interfaces
             .interfaces

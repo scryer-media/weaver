@@ -24,6 +24,7 @@ use weaver_server_core::runtime::{
     log_delivery::{DeliveryGuard, LogDelivery},
     log_file::{LogCheckpoint, LogFilePolicy, open_log_delivery},
 };
+use weaver_server_disk::store::{self, Cause, Disk, Location};
 
 // The port `weaver serve` is started on, and the port the wrapper expects the
 // UI to answer on. Users who want a different port run the server themselves;
@@ -102,15 +103,20 @@ const LAST_RUN_VERSION_FILE: &str = "desktop-version";
 // written answers no, so the caller's work is never repeated on every start.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn note_version_change(profile_dir: &Path, version: &str) -> bool {
-    let marker = profile_dir.join(LAST_RUN_VERSION_FILE);
-    let previous = std::fs::read_to_string(&marker).ok();
+    let disk = Disk::local();
+    let profile = Location::local(profile_dir);
+    let marker = profile.join(LAST_RUN_VERSION_FILE);
+    let previous = disk.read_to_string_blocking(&marker).ok();
     if previous.as_deref().map(str::trim) == Some(version) {
         return false;
     }
     // A profile that already has a server log was used by a wrapper too old
     // to leave a marker, and that is an upgrade too.
-    let upgraded = previous.is_some() || profile_dir.join("logs").join("weaver.log").exists();
-    std::fs::write(&marker, version).is_ok() && upgraded
+    let upgraded = previous.is_some()
+        || disk
+            .exists_blocking(&profile.join("logs").join("weaver.log"))
+            .unwrap_or(false);
+    disk.write_blocking(&marker, version.as_bytes()).is_ok() && upgraded
 }
 
 // Whether a navigation the app window is about to perform belongs in the
@@ -705,7 +711,11 @@ pub(crate) enum SupervisedServer {
 #[cfg(target_os = "macos")]
 pub(crate) fn running_app_bundle() -> Option<PathBuf> {
     let wrapper = std::env::current_exe().ok()?;
-    let resolved = std::fs::canonicalize(&wrapper).unwrap_or(wrapper);
+    let resolved = Disk::local()
+        .canonicalize_blocking(&Location::local(wrapper.as_path()))
+        .ok()
+        .and_then(|at| at.into_local().ok())
+        .unwrap_or(wrapper);
     application_updater::installation::macos_app_bundle_path(&resolved).map(Path::to_path_buf)
 }
 
@@ -888,12 +898,14 @@ impl ServerSupervisor {
     // creates its own subdirectories, but it is started with an explicit log
     // file path, and it cannot create the directory that path lives in.
     pub(crate) fn ensure_profile_dirs(&self) -> Result<(), String> {
-        std::fs::create_dir_all(self.logs_dir()).map_err(|error| {
-            format!(
-                "failed to create Weaver desktop profile at {}: {error}",
-                self.profile_dir.display()
-            )
-        })
+        Disk::local()
+            .create_dir_all_blocking(&Location::local(self.logs_dir()))
+            .map_err(|error| {
+                format!(
+                    "failed to create Weaver desktop profile at {}: {error}",
+                    self.profile_dir.display()
+                )
+            })
     }
 
     // Start the server unless something is already serving the port.
@@ -1144,7 +1156,7 @@ impl ServerSupervisor {
         let wrapper = std::env::current_exe()
             .map_err(|error| format!("failed to resolve {WRAPPER_EXECUTABLE} path: {error}"))?;
         let server = wrapper.with_file_name(SERVER_EXECUTABLE);
-        if !server.is_file() {
+        if !is_plain_file(&server) {
             return Err(format!(
                 "{SERVER_EXECUTABLE} was not found beside {WRAPPER_EXECUTABLE} at {}",
                 server.display()
@@ -1152,6 +1164,13 @@ impl ServerSupervisor {
         }
         Ok(server)
     }
+}
+
+// Whether `path` leads to a regular file.
+pub(crate) fn is_plain_file(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_plain_file())
 }
 
 // How much of the end of the log a failed start reads. The error that
@@ -1193,45 +1212,47 @@ const KEPT_PROFILE_FOLDERS: [&str; 3] = ["complete", "intermediate", "scripts"];
 // hold anything. The profile and its vendor folder go too once empty.
 // Returns what could not be removed.
 pub(crate) fn remove_desktop_profile(profile_dir: &Path) -> Vec<String> {
-    let entries = match std::fs::read_dir(profile_dir) {
+    let disk = Disk::local();
+    let profile = Location::local(profile_dir);
+    let entries = match disk.list_blocking(&profile) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => return vec![format!("cannot read {}: {error}", profile_dir.display())],
+        Err(error) if error.cause() == Cause::NotFound => return Vec::new(),
+        Err(error) => return vec![format!("cannot read {profile}: {error}")],
     };
     let mut problems = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        let kept = entry.file_name().to_str().is_some_and(|name| {
+        let kept = entry.name.to_str().is_some_and(|name| {
             KEPT_PROFILE_FOLDERS
                 .iter()
                 .any(|kept| name.eq_ignore_ascii_case(kept))
         });
         if kept {
             // Refused, as intended, while the folder holds anything.
-            let _ = std::fs::remove_dir(&path);
+            let _ = disk.remove_dir_blocking(&entry.at);
             continue;
         }
-        match remove_path(&path) {
+        match remove_entry(disk, &entry.at) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => problems.push(format!("cannot remove {}: {error}", path.display())),
+            Err(error) if error.cause() == Cause::NotFound => {}
+            Err(error) => problems.push(format!("cannot remove {}: {error}", entry.at)),
         }
     }
-    let _ = std::fs::remove_dir(profile_dir);
-    if let Some(vendor_dir) = profile_dir.parent() {
-        let _ = std::fs::remove_dir(vendor_dir);
+    let _ = disk.remove_dir_blocking(&profile);
+    if let Some(vendor) = profile.parent() {
+        let _ = disk.remove_dir_blocking(&vendor);
     }
     problems
 }
 
 // Remove a file, or a folder and everything below it. A link is removed
 // itself, never what it points at.
-fn remove_path(path: &Path) -> std::io::Result<()> {
-    if std::fs::symlink_metadata(path)?.file_type().is_dir() {
-        std::fs::remove_dir_all(path)
+fn remove_entry(disk: &Disk, at: &Location) -> store::Result<()> {
+    if disk.stat_entry_blocking(at)?.is_folder() {
+        disk.remove_dir_all_blocking(at)
     } else {
         // Windows removes a link to a folder as a folder.
-        std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+        disk.remove_file_blocking(at)
+            .or_else(|_| disk.remove_dir_blocking(at))
     }
 }
 

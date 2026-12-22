@@ -537,7 +537,7 @@ async fn async_main() {
     // From here a panic leaves its marker in the data folder, which the
     // next start reads before it restores any job.
     weaver_server_core::runtime::panic_trap::arm(&data_dir, env!("CARGO_PKG_VERSION"));
-    let canonical_data_dir = match std::fs::canonicalize(&data_dir) {
+    let canonical_data_dir = match bootstrap::canonical(&data_dir) {
         Ok(path) => path,
         Err(error) => {
             error!("failed to canonicalize data directory: {error}");

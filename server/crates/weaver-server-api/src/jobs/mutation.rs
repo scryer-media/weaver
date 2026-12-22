@@ -1819,23 +1819,11 @@ async fn resolve_existing_dir(ctx: &Context<'_>, raw: Option<&str>) -> Result<Op
     };
     let (resolved, resolved_complete, resolved_categories) =
         tokio::task::spawn_blocking(move || {
-            let canonical = std::fs::canonicalize(&path).ok()?;
-            if !std::fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {
-                return None;
-            }
-            let resolved_complete = std::fs::canonicalize(&complete_dir).unwrap_or(complete_dir);
-            let resolved_categories = categories
-                .into_iter()
-                .map(|mut cat| {
-                    if let Some(dest) = cat.dest_dir.as_deref().filter(|dir| !dir.is_empty())
-                        && let Ok(canon) = std::fs::canonicalize(dest)
-                        && let Some(canon_str) = canon.to_str()
-                    {
-                        cat.dest_dir = Some(canon_str.to_owned());
-                    }
-                    cat
-                })
-                .collect::<Vec<_>>();
+            let canonical = crate::posting::canonical(&path)
+                .ok()
+                .filter(|path| crate::posting::is_folder(path))?;
+            let (resolved_complete, resolved_categories) =
+                crate::posting::canonical_folders(complete_dir, categories);
             Some((canonical, resolved_complete, resolved_categories))
         })
         .await

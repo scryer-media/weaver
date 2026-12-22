@@ -74,6 +74,7 @@ use weaver_server_api::WeaverSchema;
 use weaver_server_core::operations::disk::{OnDemandSpace, Reach, StorageCapacity};
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::{Database, SchedulerHandle};
+use weaver_server_disk::store::{Disk, Location, OpenMode};
 
 use self::archive::Component;
 use self::graphql::SchemaShape;
@@ -179,7 +180,9 @@ enum KernelSizes {
 #[cfg(target_os = "linux")]
 impl KernelSizes {
     fn read(path: &str) -> Self {
-        std::fs::read_to_string(path).map_or(Self::NotReadable, |text| Self::parse(&text))
+        Disk::local()
+            .read_to_string_blocking(&Location::local(path))
+            .map_or(Self::NotReadable, |text| Self::parse(&text))
     }
 
     fn parse(text: &str) -> Self {
@@ -943,25 +946,26 @@ async fn collect_log_files() -> Vec<Component> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "weaver.log".to_string());
+        let at = Location::local(path);
         // A rotated log is gzipped, and the tail of a gzip stream decompresses
         // to nothing. An oversized rotated file is therefore reported rather
         // than truncated into an unreadable member.
         if name.ends_with(".gz") {
-            components.push(match tokio::fs::metadata(&path).await {
-                Ok(metadata) if metadata.len() > MAX_LOG_BYTES => Component::failed(
+            components.push(match Disk::local().stat(at.clone()).await {
+                Ok(stat) if stat.len > MAX_LOG_BYTES => Component::failed(
                     name,
                     format!(
                         "left out because the compressed file is {} bytes, past the {MAX_LOG_BYTES} \
                          byte ceiling, and a partial gzip stream cannot be read",
-                        metadata.len()
+                        stat.len
                     ),
                 ),
-                Ok(_) => match read_file_tail(&path, MAX_LOG_BYTES).await {
+                Ok(_) => match read_file_tail(&at, MAX_LOG_BYTES).await {
                     Ok(data) => Component::gzip(name, data),
                     Err(error) => Component::failed(name, error),
                 },
                 Err(error) => {
-                    Component::failed(name, format!("could not stat {}: {error}", path.display()))
+                    Component::failed(name, format!("could not stat {at}: {error}"))
                 }
             });
             continue;
@@ -969,7 +973,7 @@ async fn collect_log_files() -> Vec<Component> {
 
         // The live log is written while it is read: it ends at its last
         // whole line, so a line cut mid-name does not leave as a fragment.
-        components.push(match read_file_tail(&path, MAX_LOG_BYTES).await {
+        components.push(match read_file_tail(&at, MAX_LOG_BYTES).await {
             Ok(mut data) => {
                 sanitize::to_last_line(&mut data);
                 Component::bytes(name, data)
@@ -984,7 +988,7 @@ async fn collect_log_files() -> Vec<Component> {
 // is named by its place in sorted order, because its own name is the
 // operator's to choose.
 async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
-    let mut entries = match tokio::fs::read_dir(data_dir).await {
+    let mut entries = match Disk::local().list(Location::local(data_dir)).await {
         Ok(entries) => entries,
         Err(error) => {
             return vec![Component::failed(
@@ -994,16 +998,15 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
         }
     };
 
-    let mut paths = Vec::new();
+    let mut files = Vec::new();
     loop {
-        match entries.next_entry().await {
+        match entries.next().await {
             Ok(Some(entry)) => {
-                let path = entry.path();
-                if path
+                if Path::new(&entry.name)
                     .extension()
                     .is_some_and(|extension| extension == "toml")
                 {
-                    paths.push(path);
+                    files.push((entry.name, entry.at));
                 }
             }
             Ok(None) => break,
@@ -1015,12 +1018,12 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
             }
         }
     }
-    paths.sort();
+    files.sort_by(|(left, _), (right, _)| left.cmp(right));
 
-    let mut components = Vec::with_capacity(paths.len());
-    for (index, path) in paths.into_iter().enumerate() {
+    let mut components = Vec::with_capacity(files.len());
+    for (index, (_, at)) in files.into_iter().enumerate() {
         let name = format!("config/config-{}.toml", index + 1);
-        components.push(match read_file_tail(&path, MAX_CONFIG_BYTES).await {
+        components.push(match read_file_tail(&at, MAX_CONFIG_BYTES).await {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(contents) => match redact::redact_toml_document(&contents) {
                     Ok(redacted) => Component::toml(name, redacted),
@@ -1045,27 +1048,32 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
 
 // Reads at most `max_bytes` from the end of a file. A file cut short starts
 // at its first whole line, so no name is left as a fragment.
-async fn read_file_tail(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+async fn read_file_tail(at: &Location, max_bytes: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
 
-    let mut file = tokio::fs::File::open(path)
+    let disk = Disk::local();
+    let file = disk
+        .open(at.clone(), OpenMode::Read)
         .await
-        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
-    let length = file
-        .metadata()
+        .map_err(|error| format!("could not open {at}: {error}"))?;
+    let (file, length) = disk
+        .run(move |_| {
+            let length = file.len()?;
+            Ok((file, length))
+        })
         .await
-        .map_err(|error| format!("could not stat {}: {error}", path.display()))?
-        .len();
-    if length > max_bytes {
-        file.seek(std::io::SeekFrom::Start(length - max_bytes))
-            .await
-            .map_err(|error| format!("could not seek {}: {error}", path.display()))?;
-    }
-    let mut data = Vec::with_capacity(usize::try_from(length.min(max_bytes)).unwrap_or_default());
-    file.take(max_bytes)
-        .read_to_end(&mut data)
+        .map_err(|error| format!("could not stat {at}: {error}"))?;
+    let mut data = disk
+        .run(move |_| {
+            let kept = length.min(max_bytes);
+            let mut data = Vec::with_capacity(usize::try_from(kept).unwrap_or_default());
+            file.cursor(length - kept)
+                .take(max_bytes)
+                .read_to_end(&mut data)?;
+            Ok(data)
+        })
         .await
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        .map_err(|error| format!("could not read {at}: {error}"))?;
     if length > max_bytes {
         sanitize::from_first_line(&mut data);
     }

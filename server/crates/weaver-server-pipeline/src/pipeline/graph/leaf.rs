@@ -1443,43 +1443,10 @@ fn write_all_at(file: &DiskFile, offset: u64, bytes: &[u8]) -> io::Result<()> {
     Ok(file.write_all_at(offset, bytes)?)
 }
 
-// An open file bytes are read from at an offset: the disk owner's, or one a
-// caller still opens itself.
-pub trait ReadAt {
-    fn fill_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()>;
-}
-
-impl ReadAt for DiskFile {
-    fn fill_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        Ok(self.read_exact_at(offset, out)?)
-    }
-}
-
-impl ReadAt for std::fs::File {
-    #[cfg(unix)]
-    fn fill_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        std::os::unix::fs::FileExt::read_exact_at(self, out, offset)
-    }
-
-    #[cfg(windows)]
-    fn fill_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        use std::os::windows::fs::FileExt;
-        let mut read = 0usize;
-        while read < out.len() {
-            let progress = self.seek_read(&mut out[read..], offset + read as u64)?;
-            if progress == 0 {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-            }
-            read += progress;
-        }
-        Ok(())
-    }
-}
-
-pub fn read_exact_at(file: &impl ReadAt, offset: u64, out: &mut [u8]) -> io::Result<()> {
+pub fn read_exact_at(file: &DiskFile, offset: u64, out: &mut [u8]) -> io::Result<()> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     counting::read(out.len());
-    file.fill_at(offset, out)
+    Ok(file.read_exact_at(offset, out)?)
 }
 
 pub fn index(len: u64) -> usize {

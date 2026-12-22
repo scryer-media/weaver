@@ -14,6 +14,7 @@ use crate::categories::CategoryConfig;
 use crate::torrents::identity::IDENTITY;
 use crate::watch_folder::WatchFolderConfig;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_jobs::jobs::duplicate::DuplicatePolicy;
 use weaver_server_net::servers::ServerConfig;
 #[cfg(test)]
@@ -232,7 +233,7 @@ impl Config {
             .as_ref()
             .ok_or_else(|| std::io::Error::other("no config path set"))?;
         let toml_str = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, toml_str)
+        Ok(Disk::local().write_blocking(&Location::local(path.as_path()), toml_str.as_bytes())?)
     }
 
     // Return the next available server ID.

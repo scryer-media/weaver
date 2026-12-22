@@ -21,9 +21,10 @@ use weaver_server_api::{
 use weaver_server_core::Database;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_disk::store::{Disk, DiskStream, Location, OpenMode};
 
 struct BackupDownload {
-    file: tokio::fs::File,
+    file: DiskStream,
     _temporary_directory: Option<tempfile::TempDir>,
 }
 
@@ -177,7 +178,10 @@ pub(super) async fn backup_export_handler(
     match backup.create_backup(body.password).await {
         Ok(artifact) => {
             let (filename, path, temporary_directory) = artifact.into_parts();
-            match tokio::fs::File::open(path).await {
+            match Disk::local()
+                .open(Location::local(path), OpenMode::Read)
+                .await
+            {
                 Ok(file) => (
                     [
                         (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -187,7 +191,7 @@ pub(super) async fn backup_export_handler(
                         ),
                     ],
                     Body::from_stream(ReaderStream::new(BackupDownload {
-                        file,
+                        file: file.stream(),
                         _temporary_directory: temporary_directory,
                     })),
                 )
@@ -264,7 +268,10 @@ pub(super) async fn backup_download_handler(
     match backup.backup_artifact(&filename).await {
         Ok(artifact) => {
             let (filename, path, temporary_directory) = artifact.into_parts();
-            match tokio::fs::File::open(path).await {
+            match Disk::local()
+                .open(Location::local(path), OpenMode::Read)
+                .await
+            {
                 Ok(file) => (
                     [
                         (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -275,7 +282,7 @@ pub(super) async fn backup_download_handler(
                         (header::CACHE_CONTROL, "no-store".into()),
                     ],
                     Body::from_stream(ReaderStream::new(BackupDownload {
-                        file,
+                        file: file.stream(),
                         _temporary_directory: temporary_directory,
                     })),
                 )
@@ -540,8 +547,6 @@ async fn parse_backup_upload(
     mut multipart: Multipart,
     upload_limit_bytes: u64,
 ) -> Result<ParsedBackupUpload, (StatusCode, String)> {
-    use tokio::io::AsyncWriteExt;
-
     let temp_dir = weaver_server_core::operations::backup::create_backup_temp_dir()
         .map_err(super::internal_upload_err)?;
     let file_path = temp_dir.path().join("upload.bin");
@@ -570,17 +575,22 @@ async fn parse_backup_upload(
                     ));
                 }
                 saw_file = true;
-                let mut dest = tokio::fs::File::create(&file_path)
+                let dest = Disk::local()
+                    .open(Location::local(file_path.as_path()), OpenMode::Replace)
                     .await
                     .map_err(super::internal_upload_err)?;
+                let dest = Arc::new(dest);
+                let mut written = 0;
                 let mut field = field;
                 while let Some(chunk) = field.chunk().await.map_err(multipart_error_response)? {
                     file_limiter.consume(chunk.len())?;
-                    dest.write_all(&chunk)
+                    let (dest, at) = (Arc::clone(&dest), written);
+                    written += chunk.len() as u64;
+                    Disk::local()
+                        .run(move |_| dest.write_all_at(at, &chunk))
                         .await
                         .map_err(super::internal_upload_err)?;
                 }
-                dest.flush().await.map_err(super::internal_upload_err)?;
             }
             "password" => {
                 password = Some(read_text_field_limited(field, &mut metadata_limiter).await?);
@@ -635,7 +645,11 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("backup.enc");
             std::fs::write(&path, b"encrypted backup").unwrap();
-            let file = tokio::fs::File::open(&path).await.unwrap();
+            let file = Disk::local()
+                .open(Location::local(path.as_path()), OpenMode::Read)
+                .await
+                .unwrap()
+                .stream();
             let body =
                 Body::from_stream(tokio_util::io::ReaderStream::new(super::BackupDownload {
                     file,

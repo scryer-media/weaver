@@ -11,6 +11,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection};
 use tracing::log::LevelFilter;
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::database_target::DatabaseTarget;
 
@@ -145,7 +146,7 @@ impl SqliteServices {
         if let Some(parent) = path.parent()
             && !parent.is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            Disk::local().create_dir_all_blocking(&Location::local(parent))?;
         }
         Self::new_url(
             sqlite_url_with_create(&path.to_string_lossy()),

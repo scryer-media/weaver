@@ -86,6 +86,8 @@ fn stat_of(metadata: &Metadata) -> Stat {
         owner,
         allocated,
         modified: metadata.modified().ok(),
+        accessed: metadata.accessed().ok(),
+        created: metadata.created().ok(),
         redirects,
     }
 }
@@ -237,6 +239,15 @@ impl Backend for LocalBackend {
         let mut options = OpenOptions::new();
         match mode {
             OpenMode::Read => options.read(true),
+            OpenMode::ReadNoWait => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.custom_flags(libc::O_NONBLOCK);
+                }
+                options.read(true)
+            }
+            OpenMode::Existing => options.read(true).write(true),
             OpenMode::CreateNew => options.write(true).create_new(true),
             OpenMode::CreateNewPrivate => {
                 #[cfg(unix)]
@@ -698,7 +709,11 @@ impl Folder for LocalFolder {
             OpenMode::Read => options.read(true),
             OpenMode::ReadWrite => options.read(true).write(true).create(true).truncate(false),
             // Asked by no one under a folder's handle.
-            OpenMode::CreateNew | OpenMode::CreateNewPrivate | OpenMode::Replace => {
+            OpenMode::ReadNoWait
+            | OpenMode::Existing
+            | OpenMode::CreateNew
+            | OpenMode::CreateNewPrivate
+            | OpenMode::Replace => {
                 return Err(walk(io::ErrorKind::Unsupported.into()));
             }
         };

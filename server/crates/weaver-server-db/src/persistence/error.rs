@@ -57,6 +57,12 @@ pub enum NetworkStoreFault {
     EgressGone,
 }
 
+impl From<weaver_server_disk::store::DiskError> for StateError {
+    fn from(error: weaver_server_disk::store::DiskError) -> Self {
+        Self::Io(error.into())
+    }
+}
+
 impl From<NetworkStoreFault> for StateError {
     fn from(fault: NetworkStoreFault) -> Self {
         Self::Network(fault)

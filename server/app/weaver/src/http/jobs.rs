@@ -20,6 +20,7 @@ use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::ingest::{decode_persisted_nzb_bytes, original_release_title};
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode};
 
 const INTERNAL_OUTPUT_MARKER_NAME: &str = ".weaver-job-dir";
 
@@ -154,13 +155,9 @@ pub(super) async fn upload_nzb_download_handler(
     } else {
         NZB_SUFFIX
     };
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(file) => file,
-        Err(error) => return super::coded_status_response(io_status(error)),
-    };
-    let length = match file.metadata().await {
-        Ok(metadata) => metadata.len(),
-        Err(error) => return super::coded_status_response(io_status(error)),
+    let (file, length) = match open_sized(Location::local(path)).await {
+        Ok(opened) => opened,
+        Err(error) => return super::coded_status_response(io_status(error.into())),
     };
     (
         [
@@ -174,7 +171,7 @@ pub(super) async fn upload_nzb_download_handler(
             ),
             (header::CONTENT_LENGTH, length.to_string()),
         ],
-        Body::from_stream(ReaderStream::new(file)),
+        Body::from_stream(ReaderStream::new(file.stream())),
     )
         .into_response()
 }
@@ -392,26 +389,22 @@ async fn load_job_output_dir(
 async fn resolve_output_file_path(
     output_dir: &FsPath,
     requested_path: &str,
-) -> Result<PathBuf, StatusCode> {
+) -> Result<Location, StatusCode> {
     let requested_path = requested_path.trim();
     if requested_path.is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let canonical_output_dir = tokio::fs::canonicalize(output_dir)
-        .await
-        .map_err(io_status)?;
+    let canonical_output_dir = canonical(Location::local(output_dir)).await?;
     let requested_path = PathBuf::from(requested_path);
     let candidate = if requested_path.is_absolute() {
-        requested_path
+        Location::local(requested_path)
     } else {
         canonical_output_dir.join(requested_path)
     };
-    let canonical_candidate = tokio::fs::canonicalize(candidate)
-        .await
-        .map_err(io_status)?;
+    let canonical_candidate = canonical(candidate).await?;
 
-    if !canonical_candidate.starts_with(&canonical_output_dir) {
+    if !canonical_candidate.lies_in(&canonical_output_dir) {
         return Err(StatusCode::NOT_FOUND);
     }
 
@@ -425,25 +418,46 @@ async fn resolve_output_file_path(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let metadata = tokio::fs::metadata(&canonical_candidate)
+    let stat = Disk::local()
+        .stat(canonical_candidate.clone())
         .await
-        .map_err(io_status)?;
-    if !metadata.is_file() {
+        .map_err(|error| io_status(error.into()))?;
+    if !stat.is_plain_file() {
         return Err(StatusCode::NOT_FOUND);
     }
 
     Ok(canonical_candidate)
 }
 
-async fn stream_output_file(path: PathBuf) -> Result<Response, StatusCode> {
-    let file = tokio::fs::File::open(&path).await.map_err(io_status)?;
-    let metadata = file.metadata().await.map_err(io_status)?;
-    let content_type = mime_guess::from_path(&path)
+async fn canonical(at: Location) -> Result<Location, StatusCode> {
+    Disk::local()
+        .run(move |disk| disk.canonicalize_blocking(&at))
+        .await
+        .map_err(|error| io_status(error.into()))
+}
+
+// The file at `at`, open to be read, and its length.
+async fn open_sized(at: Location) -> store::Result<(DiskFile, u64)> {
+    Disk::local()
+        .run(move |disk| {
+            let file = disk.open_blocking(&at, OpenMode::Read)?;
+            let length = file.len()?;
+            Ok((file, length))
+        })
+        .await
+}
+
+async fn stream_output_file(at: Location) -> Result<Response, StatusCode> {
+    let name = FsPath::new(at.file_name().unwrap_or_default());
+    let content_type = mime_guess::from_path(name)
         .first_or_octet_stream()
         .essence_str()
         .to_string();
-    let filename = download_filename_for_path(&path);
-    let body = Body::from_stream(ReaderStream::new(file));
+    let filename = download_filename_for_path(name);
+    let (file, length) = open_sized(at)
+        .await
+        .map_err(|error| io_status(error.into()))?;
+    let body = Body::from_stream(ReaderStream::new(file.stream()));
 
     Ok((
         [
@@ -452,7 +466,7 @@ async fn stream_output_file(path: PathBuf) -> Result<Response, StatusCode> {
                 header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"{filename}\""),
             ),
-            (header::CONTENT_LENGTH, metadata.len().to_string()),
+            (header::CONTENT_LENGTH, length.to_string()),
         ],
         body,
     )

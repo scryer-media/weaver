@@ -16,6 +16,7 @@ use weaver_server_core::categories::model::CategoryConfig;
 use weaver_server_core::jobs::model::POSTING_DISABLED;
 use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
 use weaver_server_core::settings::SharedConfig;
+use weaver_server_disk::store::{self, Disk, Location};
 
 use crate::auth::{graphql_error, invalid_input};
 use types::{PostingJobInputGql, TorrentJobInputGql};
@@ -83,18 +84,32 @@ fn plain(path: &Path) -> bool {
             .any(|component| matches!(component, Component::ParentDir))
 }
 
+// `path` with its links resolved, as this machine names it: what is checked
+// against the folders a caller may use is what is stored. Blocking.
+pub(crate) fn canonical(path: &Path) -> store::Result<PathBuf> {
+    let at = Disk::local().canonicalize_blocking(&Location::local(path))?;
+    Ok(at.into_local()?)
+}
+
+// Whether `path` leads to a folder. Blocking.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    Disk::local()
+        .stat_blocking(&Location::local(path))
+        .is_ok_and(|stat| stat.is_folder())
+}
+
 // The complete folder and the categories' folders, each canonical when it
 // exists, for `may_place` over canonical paths. Blocking.
-fn canonical_folders(
+pub(crate) fn canonical_folders(
     complete_dir: PathBuf,
     categories: Vec<CategoryConfig>,
 ) -> (PathBuf, Vec<CategoryConfig>) {
-    let complete = std::fs::canonicalize(&complete_dir).unwrap_or(complete_dir);
+    let complete = canonical(&complete_dir).unwrap_or(complete_dir);
     let categories = categories
         .into_iter()
         .map(|mut category| {
             if let Some(dest) = category.dest_dir.as_deref().filter(|dir| !dir.is_empty())
-                && let Ok(canon) = std::fs::canonicalize(dest)
+                && let Ok(canon) = canonical(Path::new(dest))
                 && let Some(canon) = canon.to_str()
             {
                 category.dest_dir = Some(canon.to_owned());
@@ -145,9 +160,9 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
         )
     };
     let checked = tokio::task::spawn_blocking(move || {
-        let canonical = std::fs::canonicalize(&base)
+        let folder = canonical(&base)
             .ok()
-            .filter(|path| path.is_dir())
+            .filter(|path| is_folder(path))
             .ok_or("baseDir does not exist or is not a directory")?;
         let (complete, categories) = canonical_folders(complete_dir, categories);
         // Each input by its canonical folder and its own name: a link named
@@ -155,17 +170,17 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
         let mut placed = Vec::with_capacity(inputs.len());
         for path in inputs {
             let path = match (path.parent(), path.file_name()) {
-                (Some(parent), Some(name)) if path != base => std::fs::canonicalize(parent)
+                (Some(parent), Some(name)) if path != base => canonical(parent)
                     .map(|parent| parent.join(name))
                     .map_err(|_| "an input's folder does not exist")?,
-                _ => canonical.clone(),
+                _ => folder.clone(),
             };
-            if !path.starts_with(&canonical) {
+            if !path.starts_with(&folder) {
                 return Err("an input is not inside baseDir");
             }
             placed.push(path);
         }
-        Ok((canonical, complete, categories, placed))
+        Ok((folder, complete, categories, placed))
     })
     .await
     .map_err(|error| graphql_error("INTERNAL", format!("posting folder check failed: {error}")))?;
@@ -233,7 +248,7 @@ fn missing_placed(path: &Path) -> Option<PathBuf> {
     loop {
         rest.push(at.file_name()?.to_owned());
         at = at.parent()?;
-        if let Ok(mut placed) = std::fs::canonicalize(at) {
+        if let Ok(mut placed) = canonical(at) {
             placed.extend(rest.iter().rev());
             return Some(placed);
         }
@@ -265,7 +280,7 @@ impl LocatedSource {
         };
         tokio::task::spawn_blocking(move || {
             let (complete, categories) = canonical_folders(complete_dir, categories);
-            let (source, found) = match std::fs::canonicalize(&source) {
+            let (source, found) = match canonical(&source) {
                 Ok(source) => (source, true),
                 // Missing or unreadable: placed where its nearest existing
                 // folder is, so the allowed folders are checked all the same.

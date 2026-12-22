@@ -16,6 +16,7 @@ use crate::jobs::types::{
     load_duplicate_summaries_chunked, queue_item_from_job,
 };
 use crate::observability::{join_error, spawn_blocking_with, state_error, with_timed_config_read};
+use weaver_server_disk::store::{Disk, Location};
 
 // The most rows `queueItems` and `jobs` return when the caller names a size.
 const QUEUE_LIST_MAX_FIRST: usize = 10_000;
@@ -614,12 +615,14 @@ async fn history_torrent_completed_files(
         .then(|| rows.last().map(|(at, _)| at.to_string()))
         .flatten();
     let root = PathBuf::from(&listed.root);
+    let disk = Disk::local();
     let files = tokio::task::spawn_blocking(move || {
         rows.into_iter()
             .filter_map(|(_, rel)| {
-                let meta = std::fs::symlink_metadata(root.join(&rel)).ok()?;
-                meta.is_file()
-                    .then(|| torrent_completed_file(&root, rel, meta.len()))
+                let at = Location::local(root.join(&rel));
+                let stat = disk.stat_entry_blocking(&at).ok()?;
+                stat.is_plain_file()
+                    .then(|| torrent_completed_file(&root, rel, stat.len))
             })
             .collect()
     })
@@ -711,7 +714,7 @@ fn list_output_files(
     }
     let output_dir = dir.to_string_lossy().into_owned();
 
-    if !dir.is_dir() {
+    if !crate::posting::is_folder(dir) {
         return Ok(JobOutputResult {
             output_dir,
             total_bytes: 0,

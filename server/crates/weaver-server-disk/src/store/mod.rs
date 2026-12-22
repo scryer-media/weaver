@@ -32,6 +32,7 @@ mod location;
 mod mapping;
 #[cfg(test)]
 pub(crate) mod recording;
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +49,7 @@ pub use error::{Cause, DiskError, Result};
 pub use folder::{DiskFolder, Names};
 pub use location::Location;
 pub(crate) use mapping::Mapping;
+pub use stream::{DiskCursor, DiskStream};
 
 // The way to the storage. Cheap to clone: every clone is the same one.
 #[derive(Clone)]
@@ -175,6 +177,11 @@ impl Disk {
     // Every byte of the file.
     pub fn read_blocking(&self, at: &Location) -> Result<Vec<u8>> {
         self.open_blocking(at, OpenMode::Read)?.read_up_to(u64::MAX)
+    }
+
+    // [`Self::read_blocking`] as text: a file that is not UTF-8 is refused.
+    pub fn read_to_string_blocking(&self, at: &Location) -> Result<String> {
+        Ok(io::read_to_string(self.read_blocking(at)?.as_slice())?)
     }
 
     // The file made, or emptied, and given `bytes`.

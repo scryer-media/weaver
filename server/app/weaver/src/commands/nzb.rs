@@ -73,8 +73,9 @@ fn api_key_from_env() -> Result<Option<String>, String> {
     let Some(path) = std::env::var_os(API_KEY_FILE_ENV).filter(|path| !path.is_empty()) else {
         return Ok(None);
     };
-    let key =
-        std::fs::read_to_string(&path).map_err(|error| format!("{API_KEY_FILE_ENV}: {error}"))?;
+    let key = super::open(Path::new(&path))
+        .and_then(std::io::read_to_string)
+        .map_err(|error| format!("{API_KEY_FILE_ENV}: {error}"))?;
     let key = key.trim();
     Ok((!key.is_empty()).then(|| key.to_string()))
 }
@@ -142,7 +143,7 @@ fn report_from_response(body: &serde_json::Value, json: bool) -> Result<String, 
 }
 
 fn analyze_file(path: &Path, json: bool) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let file = super::open(path).map_err(|error| error.to_string())?;
     let xml = read_nzb(file, MAX_NZB_BYTES)?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -50,8 +50,10 @@ pub struct Stat {
     pub owner: Option<Owner>,
     // The bytes the filesystem holds for it; none where it does not say.
     pub allocated: Option<u64>,
-    // None where the file system keeps no time for it.
+    // None where the file system keeps no such time.
     pub modified: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+    pub created: Option<SystemTime>,
     // A symbolic link, or on Windows any other reparse point: what is done
     // under it is done elsewhere.
     pub redirects: bool,
@@ -85,6 +87,10 @@ pub struct Look {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMode {
     Read,
+    // To read, never waiting for the other end of a pipe.
+    ReadNoWait,
+    // To read and write one that is there; never made, never cut.
+    Existing,
     // To write, made here: an entry already there refuses it.
     CreateNew,
     // To read and write, made here, for the user Weaver runs as alone, and

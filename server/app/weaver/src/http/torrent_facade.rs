@@ -74,6 +74,7 @@ use weaver_server_core::torrents::{
 };
 use weaver_server_core::watch_folder::WatchFolderService;
 use weaver_server_core::{Database, RssFeedRow, SchedulerHandle};
+use weaver_server_disk::store::{Disk, Location};
 // The tests build peers of each kind; the facade reads a kind's names only.
 #[cfg(test)]
 use weaver_server_core::torrents::{ConnectionKind, TrackerStatus};
@@ -5315,7 +5316,7 @@ async fn directory_content(params: &Params) -> Response {
     if dir.is_empty() || dir.starts_with(':') || !Path::new(dir).is_absolute() {
         return text(StatusCode::BAD_REQUEST, "Invalid directory path");
     }
-    let dir = PathBuf::from(dir);
+    let dir = Location::local(dir);
     let mode = params.get("mode").unwrap_or("all").to_owned();
     let with_metadata = params.flag("withMetadata").unwrap_or(false);
     tokio::task::spawn_blocking(move || list_directory(&dir, &mode, with_metadata))
@@ -5323,8 +5324,9 @@ async fn directory_content(params: &Params) -> Response {
         .unwrap_or_else(internal)
 }
 
-fn list_directory(dir: &Path, mode: &str, with_metadata: bool) -> Response {
-    if !dir.is_dir() {
+fn list_directory(dir: &Location, mode: &str, with_metadata: bool) -> Response {
+    let disk = Disk::local();
+    if !disk.stat_blocking(dir).is_ok_and(|stat| stat.is_folder()) {
         return text(StatusCode::NOT_FOUND, "Directory does not exist");
     }
     let (dirs, files) = match mode {
@@ -5338,45 +5340,41 @@ fn list_directory(dir: &Path, mode: &str, with_metadata: bool) -> Response {
             );
         }
     };
-    let since_epoch = |at: std::io::Result<std::time::SystemTime>| {
-        at.ok()
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+    let since_epoch = |at: Option<std::time::SystemTime>| {
+        at.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(-1, |since| {
                 i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
             })
     };
     let mut listed: Vec<(String, Value)> = Vec::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for entry in disk.list_blocking(dir).into_iter().flatten().flatten() {
+        let name = entry.name.to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
         // A link is listed as what it leads to; one that leads nowhere is
         // left out.
-        let Ok(metadata) = std::fs::metadata(entry.path()) else {
+        let Ok(stat) = disk.stat_blocking(&entry.at) else {
             continue;
         };
-        let is_dir = metadata.is_dir();
-        if !((is_dir && dirs) || (metadata.is_file() && files)) {
+        let is_dir = stat.is_folder();
+        if !((is_dir && dirs) || (stat.is_plain_file() && files)) {
             continue;
         }
         let value = if with_metadata {
             let mut fields = object([
                 ("name", json!(name)),
                 ("type", json!(if is_dir { "dir" } else { "file" })),
-                ("creation_date", json!(since_epoch(metadata.created()))),
-                ("last_access_date", json!(since_epoch(metadata.accessed()))),
-                (
-                    "last_modification_date",
-                    json!(since_epoch(metadata.modified())),
-                ),
+                ("creation_date", json!(since_epoch(stat.created))),
+                ("last_access_date", json!(since_epoch(stat.accessed))),
+                ("last_modification_date", json!(since_epoch(stat.modified))),
             ]);
             if !is_dir {
-                fields["size"] = json!(metadata.len());
+                fields["size"] = json!(stat.len);
             }
             fields
         } else {
-            json!(entry.path().to_string_lossy())
+            json!(entry.at.to_string())
         };
         listed.push((name, value));
     }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::Read;
 use std::path::Path;
 
 use chrono::{SecondsFormat, Utc};
@@ -17,6 +16,7 @@ use weaver_server_core::ingest::{self, SubmissionOptions, SubmitNzbError};
 use weaver_server_core::jobs::{DuplicateMode, JobId, JobStatus, SubmissionOrigin};
 use weaver_server_core::settings::Config;
 use weaver_server_core::{Pipeline, SchedulerHandle};
+use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
@@ -37,7 +37,8 @@ pub(crate) async fn run(
     }
     let effective_intermediate_dir = output.unwrap_or(intermediate_dir);
 
-    let nzb_bytes = std::fs::read(nzb_path)?;
+    let mut nzb_bytes = Vec::new();
+    super::open(nzb_path)?.read_to_end(&mut nzb_bytes)?;
     info!(path = %nzb_path.display(), force, "starting standalone NZB submission");
 
     let (profile, late_classification) =
@@ -337,11 +338,11 @@ fn write_report(
         completion_at,
         status: ended.status(),
     };
-    let contents = serde_json::to_vec_pretty(&report).map_err(std::io::Error::other)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(&contents)?;
-    file.write_all(b"\n")?;
-    file.sync_all()
+    let mut contents = serde_json::to_vec_pretty(&report).map_err(std::io::Error::other)?;
+    contents.push(b'\n');
+    let file = Disk::local().open_blocking(&Location::local(path), OpenMode::CreateNew)?;
+    file.write_all_at(0, &contents)?;
+    Ok(file.sync()?)
 }
 
 async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
@@ -350,8 +351,8 @@ async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
 
     match tokio::time::timeout(REPORT_ACK_TIMEOUT, async {
         loop {
-            match tokio::fs::metadata(path).await {
-                Ok(metadata) if metadata.is_file() => return Ok(()),
+            match Disk::local().stat(Location::local(path)).await {
+                Ok(stat) if stat.is_plain_file() => return Ok(()),
                 Ok(_) => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
@@ -361,8 +362,8 @@ async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
                         ),
                     ));
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Err(error) if error.cause() == Cause::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
             tokio::time::sleep(REPORT_ACK_POLL_INTERVAL).await;
         }
