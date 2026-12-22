@@ -274,6 +274,7 @@ impl From<AddRefusal> for Undecided {
             }
             RefusalReason::Duplicate(_)
             | RefusalReason::Removing
+            | RefusalReason::FilesLeaving
             | RefusalReason::NoIntake
             | RefusalReason::Invalid
             | RefusalReason::Refused

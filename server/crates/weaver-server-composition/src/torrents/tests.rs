@@ -329,7 +329,7 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
         tracker(3, "udp://0x7f.1:6969"),
         tracker(4, "not a url"),
     ];
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(5),
             Some([5; 20]),
@@ -345,7 +345,8 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     assert!(db.delete_torrent(JobId(5)).unwrap());
 
@@ -375,7 +376,7 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
     };
     assert!(!db.get_torrent(JobId(5)).unwrap().unwrap().private);
     assert_eq!(db.count_torrent_list(&private).unwrap(), 0);
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(5),
             Some([5; 20]),
@@ -391,7 +392,8 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     assert!(db.get_torrent(JobId(5)).unwrap().unwrap().private);
     assert_eq!(db.count_torrent_list(&private).unwrap(), 1);
@@ -618,7 +620,7 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     assert!(!db.set_torrent_pending_web_seeds(JobId(9), &edited).unwrap());
 
     // The metainfo's transaction deletes them, and none is written after.
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(5),
             Some([5; 20]),
@@ -634,7 +636,8 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 5), 0);
     assert!(!db.set_torrent_pending_web_seeds(JobId(5), &edited).unwrap());
@@ -2023,7 +2026,7 @@ fn no_stored_byte_holds_a_trackers_passkey() {
         url: second_url.clone(),
         named_by: NamedBy::Torrent,
     }];
-    assert!(
+    assert_eq!(
         db.set_torrent_metainfo(
             JobId(2),
             Some([2; 20]),
@@ -2039,7 +2042,8 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             None,
             &[],
         )
-        .unwrap()
+        .unwrap(),
+        crate::torrents::file_paths::PathsWritten::Written
     );
     let edited = [TrackerEntry {
         tier: 1,

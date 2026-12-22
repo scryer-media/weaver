@@ -29,7 +29,7 @@ use weaver_server_jobs::jobs::working_dir::{
 };
 
 use super::file_index::{IndexedFile, backfill_place};
-use super::file_paths::{BACKFILL_KEY, PathHash, StoredLayout, path_hash, stored_layouts};
+use super::file_paths::{BACKFILL_KEY, PathHash, PathOf, StoredLayout, path_hash, stored_layouts};
 use super::files::{self, Files};
 use super::history_persistence::HistoryFile;
 use super::metainfo;
@@ -77,7 +77,7 @@ pub enum Doubt {
 
 /// The files another torrent lists too, each by its place in the paths
 /// asked about, and who lists it. None there: a torrent may list the file,
-/// but its own layout does not read, so it could not be confirmed.
+/// but its own files do not read, so it could not be confirmed.
 #[derive(Debug, Default)]
 pub struct Shared {
     files: BTreeMap<usize, Vec<IndexedFile>>,
@@ -92,6 +92,11 @@ impl Shared {
 
     pub fn holds(&self, at: usize) -> bool {
         self.files.contains_key(&at)
+    }
+
+    /// Whether a torrent is known to list the file, by its own layout.
+    pub fn confirmed(&self, at: usize) -> bool {
+        self.files.get(&at).is_some_and(|by| !by.is_empty())
     }
 
     pub fn files(&self) -> impl Iterator<Item = (usize, &[IndexedFile])> {
@@ -168,21 +173,61 @@ pub fn shared_paths<D: TorrentDatabase>(
             asked.entry(found).or_default().push(at);
         }
     }
+    // The folders the paths are in, each once: a torrent whose files do not
+    // read may list any file under its own.
+    let mut folders: HashMap<&Path, PathHash> = HashMap::new();
+    for path in paths.iter().chain(spelled.iter().flatten()) {
+        for folder in path.ancestors().skip(1) {
+            // Those above one already met were met with it.
+            if folders.contains_key(folder) {
+                break;
+            }
+            folders.insert(folder, path_hash(folder));
+        }
+    }
     let id = stored(job_id.0)?;
     let datastore = db.borrow().datastore();
-    let hashes: Vec<Vec<u8>> = asked.keys().map(|hash| hash.to_vec()).collect();
+    let hashes: Vec<Vec<u8>> = asked
+        .keys()
+        .chain(folders.values())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .map(|hash| hash.to_vec())
+        .collect();
     let hits = db
         .borrow()
         .run_sql_blocking_read(async move { listed(&datastore, id, &hashes).await })??;
 
     let mut by_torrent: BTreeMap<JobId, Vec<(PathHash, u32)>> = BTreeMap::new();
-    for (hash, hit) in hits {
-        by_torrent
-            .entry(hit.job_id)
-            .or_default()
-            .push((hash, hit.file));
+    let mut unread: HashSet<PathHash> = HashSet::new();
+    for (hash, other, of) in hits {
+        match of {
+            // A folder's digest a file has too is that file's alone.
+            PathOf::File(file) if asked.contains_key(&hash) => {
+                by_torrent.entry(other).or_default().push((hash, file));
+            }
+            PathOf::Folder => {
+                unread.insert(hash);
+            }
+            // What unpacking placed is a leaving torrent's, which lists
+            // nothing.
+            PathOf::File(_) | PathOf::Unpacked(_) => {}
+        }
     }
     let mut shared = Shared::default();
+    if !unread.is_empty() {
+        let unread: HashSet<&Path> = folders
+            .iter()
+            .filter(|(_, hash)| unread.contains(*hash))
+            .map(|(folder, _)| *folder)
+            .collect();
+        for (at, (path, spelled)) in paths.iter().zip(&spelled).enumerate() {
+            let under = |path: &Path| path.ancestors().skip(1).any(|at| unread.contains(at));
+            if under(path) || spelled.as_deref().is_some_and(under) {
+                shared.files.entry(at).or_default();
+            }
+        }
+    }
     let ids: Vec<JobId> = by_torrent.keys().copied().collect();
     for ids in ids.chunks(LAYOUTS_AT_ONCE) {
         let among = ids
@@ -233,7 +278,7 @@ async fn listed(
     datastore: &StoreDatastore,
     id: i64,
     hashes: &[Vec<u8>],
-) -> Result<Result<Vec<(PathHash, IndexedFile)>, Doubt>, StateError> {
+) -> Result<Result<Vec<(PathHash, JobId, PathOf)>, Doubt>, StateError> {
     if let Some(after) = backfill_place(datastore, BACKFILL_KEY).await? {
         let unindexed = SqlRuntime::fetch_optional(
             datastore.read_exec(),
@@ -265,11 +310,10 @@ async fn listed(
         for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await? {
             let hash = PathHash::try_from(row.bytes("path_hash")?.as_slice())
                 .map_err(|_| StateError::Database("a path digest is not 16 bytes".to_owned()))?;
-            let file = count(&row, "file_index")?;
-            let file = u32::try_from(file)
-                .map_err(|_| StateError::Database(format!("file {file} is out of range")))?;
-            let job_id = JobId(count(&row, "job_id")?);
-            hits.push((hash, IndexedFile { job_id, file }));
+            let index = row.i64("file_index")?;
+            let of = PathOf::of_index(index)
+                .ok_or_else(|| StateError::Database(format!("file {index} is out of range")))?;
+            hits.push((hash, JobId(count(&row, "job_id")?), of));
         }
         if hits.len() > HITS_AT_MOST {
             return Ok(Err(Doubt::TooMany));
@@ -550,6 +594,46 @@ pub fn set_adopted<D: TorrentDatabase>(
     now: impl Fn(Adopted) -> Adopted,
 ) -> Result<(), StateError> {
     db.hand_over_files(&[job_id], |_, adopted| now(adopted))
+}
+
+/// Of the files down as there before torrent `job_id`, at `base`, those
+/// that are gone since they were looked for: another torrent, removed with
+/// them before this one was stored, deleted them. What this one writes
+/// there is its own. `all` names every file of it as its metainfo does.
+/// Once it is stored nothing deletes one unseen (`file_paths::leaving_tx`),
+/// so one look after that settles it. For a thread that may block.
+pub fn drop_gone<D: TorrentDatabase>(
+    db: &D,
+    job_id: JobId,
+    base: &Path,
+    adopted: &Adopted,
+    all: impl FnOnce() -> Vec<String>,
+) -> Result<(), StateError> {
+    let names = match adopted.all_files {
+        true => all(),
+        false => adopted.files.clone(),
+    };
+    let gone: HashSet<&String> = names
+        .iter()
+        .filter(|name| {
+            files::relative(name)
+                .is_ok_and(|name| std::fs::symlink_metadata(base.join(name)).is_err())
+        })
+        .collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    set_adopted(db, job_id, |now| Adopted {
+        all_files: false,
+        files: match now.all_files {
+            true => names.clone(),
+            false => now.files,
+        }
+        .into_iter()
+        .filter(|name| !gone.contains(name))
+        .collect(),
+        dirs: now.dirs,
+    })
 }
 
 // A torrent added where another's files are has them down as there before

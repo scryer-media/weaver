@@ -3163,6 +3163,7 @@ export const nextEs: LocaleDictionary = {
     "Contiene un tipo de archivo rechazado",
   "next.crossSeed.reason.UNNAMED": "No tiene nombre",
   "next.crossSeed.reason.BEING_REMOVED": "Aún se está eliminando",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
     "Sus archivos se están eliminando",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Está aquí con su otro hash",
   "next.crossSeed.reason.NO_NETWORK": "Sin ruta de red",

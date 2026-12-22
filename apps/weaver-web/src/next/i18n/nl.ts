@@ -3154,6 +3154,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Bevat een geweigerd bestandstype",
   "next.crossSeed.reason.UNNAMED": "Heeft geen naam",
   "next.crossSeed.reason.BEING_REMOVED": "Wordt nog verwijderd",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "De bestanden worden verwijderd",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Aanwezig onder zijn andere hash",
   "next.crossSeed.reason.NO_NETWORK": "Geen netwerkroute",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Map niet toegestaan",

@@ -2889,6 +2889,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "包含被拒絕的檔案類型",
   "next.crossSeed.reason.UNNAMED": "沒有名稱",
   "next.crossSeed.reason.BEING_REMOVED": "仍在移除中",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "其檔案正在移除",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "已以其另一雜湊存在",
   "next.crossSeed.reason.NO_NETWORK": "沒有網絡路由",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "資料夾不允許",

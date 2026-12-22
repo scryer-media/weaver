@@ -1024,6 +1024,11 @@ enum CrossSeedRefusalReason {
 	"""
 	BEING_REMOVED
 	"""
+	`NOT_ADMITTED`: files it would have are still being removed with
+	`torrentId`.
+	"""
+	FILES_BEING_REMOVED
+	"""
 	`NOT_ADMITTED`: the same torrent, by its other hash, is `torrentId`.
 	"""
 	HELD_BY_OTHER_HASH

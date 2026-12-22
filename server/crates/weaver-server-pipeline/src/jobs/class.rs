@@ -141,6 +141,9 @@ pub enum RefusalReason {
     /// The same job is still being removed; it may be added again once
     /// that ends.
     Removing,
+    /// Files of it are being removed with another job; it may be added once
+    /// that ends.
+    FilesLeaving,
     /// The job is already in the queue, as this id.
     Duplicate(JobId),
     /// Nothing can carry it now.
@@ -187,6 +190,7 @@ impl AddRefusal {
             | RefusalReason::Off
             | RefusalReason::Unavailable
             | RefusalReason::NoNetwork
+            | RefusalReason::FilesLeaving
             | RefusalReason::State => true,
             RefusalReason::Invalid
             | RefusalReason::Refused

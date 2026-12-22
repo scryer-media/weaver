@@ -3185,6 +3185,7 @@ export const nextFr: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Contient un type de fichier refusé",
   "next.crossSeed.reason.UNNAMED": "Il n’a pas de nom",
   "next.crossSeed.reason.BEING_REMOVED": "Encore en cours de suppression",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
     "Ses fichiers sont en cours de suppression",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Présent sous son autre hachage",
   "next.crossSeed.reason.NO_NETWORK": "Aucune route réseau",

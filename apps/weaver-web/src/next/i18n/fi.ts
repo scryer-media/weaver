@@ -3150,6 +3150,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Sisältää hylätyn tiedostotyypin",
   "next.crossSeed.reason.UNNAMED": "Sillä ei ole nimeä",
   "next.crossSeed.reason.BEING_REMOVED": "Poisto on vielä kesken",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Sen tiedostoja poistetaan",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH":
     "On täällä toisella tiivisteellään",
   "next.crossSeed.reason.NO_NETWORK": "Ei verkkoreittiä",

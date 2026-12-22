@@ -7,6 +7,11 @@
 -- its folder as the filesystem spells it, case and Unicode form folded. Two
 -- files may share one; a lookup confirms each hit against the torrent itself.
 --
+-- `file_index` is -1 in the one row of a torrent whose metainfo does not read:
+-- its `path_hash` is of the folder its files are in, and it may list any file
+-- under it. From 1 << 32 it is a file unpacking placed for a torrent being
+-- removed with its files, by its place, so nothing lists that file anew.
+--
 -- Written in every transaction that stores where a torrent's files are or what
 -- they are named, so the rows always equal its layout, and pruned with the
 -- torrent's row. Rows of torrents stored before this table are filled in after

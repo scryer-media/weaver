@@ -3138,6 +3138,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Садржи одбијену врсту датотеке",
   "next.crossSeed.reason.UNNAMED": "Нема име",
   "next.crossSeed.reason.BEING_REMOVED": "Још се уклања",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Његове датотеке се уклањају",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Постоји под другим хешом",
   "next.crossSeed.reason.NO_NETWORK": "Нема мрежне руте",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Фасцикла није дозвољена",

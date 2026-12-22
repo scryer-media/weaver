@@ -95,6 +95,7 @@ impl From<AddRefusal> for NotAdded {
             | RefusalReason::NoIntake
             | RefusalReason::Invalid
             | RefusalReason::Refused
+            | RefusalReason::FilesLeaving
             | RefusalReason::NoNetwork
             | RefusalReason::State => Self::Failed(refusal.text),
         }

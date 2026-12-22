@@ -65,6 +65,10 @@ pub struct Done<'a> {
     /// new name and hold none of the torrent's files or what unpacking
     /// placed: someone else's, kept on removal as what was there before.
     pub found_dirs: &'a [PathBuf],
+    /// The torrent's files, by index, that were not on disk and now go by
+    /// the name of one that is: another torrent's, which both have from
+    /// here, kept as what was there before.
+    pub found_files: &'a [usize],
 }
 
 // What the call did on disk, undone in reverse.
@@ -127,15 +131,16 @@ pub fn unshared(
 // see `Files::rename`. Nothing moves unless every name passes and `shared`
 // finds none of the files that would, given by their paths, another
 // torrent's too; and nothing stays moved unless `record` keeps the new
-// names.
+// names. A file not on disk may take the name of one that is when `shared`
+// finds that one another torrent's: nothing moves, and both have it.
 pub(crate) fn rename(
     dir: &Path,
     current: &[Option<PathBuf>],
     changes: &[(usize, String)],
     outputs: &[String],
     kept_dirs: &HashSet<PathBuf>,
-    shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
-    record: impl FnOnce(&Done<'_>) -> Result<(), String>,
+    shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+    record: impl FnOnce(&Done<'_>) -> Result<(), RenameRefusal>,
 ) -> Result<Vec<Option<PathBuf>>, RenameRefusal> {
     // Every name is checked before anything is done (libtorrent refuses a
     // bad name before it touches the disk).
@@ -176,7 +181,9 @@ pub(crate) fn rename(
     // Each file's path on disk checked before any moves.
     let mut links = Links::under(dir);
     let mut plan = Vec::with_capacity(moving.len());
-    for (_, from, to) in &moving {
+    let mut found_files = Vec::new();
+    let mut found_paths = Vec::new();
+    for (file, from, to) in &moving {
         let source = dir.join(from);
         let target = dir.join(to);
         if links.above(&source) || links.above(&target) {
@@ -195,13 +202,27 @@ pub(crate) fn rename(
         let itself = present
             && key_of(from) == key_of(to)
             && std::fs::canonicalize(&source).ok() == std::fs::canonicalize(&target).ok();
-        if !itself && std::fs::symlink_metadata(&target).is_ok() {
-            return Err(RenameRefusal::new(
-                RenameCode::NameTaken,
-                format!("something is already at {}", shown(to)),
-            ));
+        if !itself && let Ok(there) = std::fs::symlink_metadata(&target) {
+            if present || !there.is_file() {
+                return Err(on_disk_already(to));
+            }
+            found_files.push(*file);
+            found_paths.push(target.clone());
         }
         plan.push((from, to, source, target, present, itself));
+    }
+
+    // Only a file another torrent has may be taken for this one's: Weaver
+    // takes up none that no torrent lists.
+    if !found_paths.is_empty() {
+        let theirs = shared(dir, &found_paths).unwrap_or_else(|doubt| {
+            tracing::warn!(%doubt, "a rename onto a file on disk is refused: whether another torrent has it is not known");
+            Shared::default()
+        });
+        if let Some(at) = (0..found_paths.len()).find(|at| !theirs.confirmed(*at)) {
+            let path = &found_paths[at];
+            return Err(on_disk_already(path.strip_prefix(dir).unwrap_or(path)));
+        }
     }
 
     // Only a file on disk is another's to lose; one not there only takes
@@ -211,7 +232,7 @@ pub(crate) fn rename(
         .filter(|(.., present, _)| *present)
         .map(|(_, _, source, ..)| source.clone())
         .collect();
-    unshared(dir, &on_disk, shared)?;
+    unshared(dir, &on_disk, &shared)?;
 
     // The folders a file of the torrent or an unpacked one lives in now:
     // Weaver's, or kept already.
@@ -279,10 +300,11 @@ pub(crate) fn rename(
     let done = Done {
         names: &next,
         found_dirs: &found,
+        found_files: &found_files,
     };
-    if let Err(message) = record(&done) {
+    if let Err(refusal) = record(&done) {
         undo.undo();
-        return Err(RenameRefusal::new(RenameCode::RenameFailed, message));
+        return Err(refusal);
     }
     let sources: Vec<&Path> = plan
         .iter()
@@ -293,6 +315,13 @@ pub(crate) fn rename(
     kept.extend(found.iter().map(|folder| dir.join(folder)));
     super::relocate::remove_emptied_but(dir, sources.into_iter(), &kept);
     Ok(next)
+}
+
+fn on_disk_already(name: &Path) -> RenameRefusal {
+    RenameRefusal::new(
+        RenameCode::NameTaken,
+        format!("something is already at {}", shown(name)),
+    )
 }
 
 fn failed(from: &Path, to: &Path, error: &io::Error) -> RenameRefusal {

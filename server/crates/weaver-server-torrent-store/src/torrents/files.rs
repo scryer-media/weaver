@@ -683,9 +683,9 @@ impl Files {
         changes: &[(usize, String)],
         outputs: &[String],
         kept_dirs: &HashSet<PathBuf>,
-        shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+        shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
         before: impl FnOnce(),
-        record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), String>,
+        record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), super::rename::RenameRefusal>,
     ) -> Result<(), super::rename::RenameRefusal> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         before();
@@ -1260,7 +1260,12 @@ mod tests {
                 &HashSet::new(),
                 |_, _| Ok(Shared::default()),
                 || {},
-                |_| Err("the names could not be kept".to_owned()),
+                |_| {
+                    Err(super::super::rename::RenameRefusal::new(
+                        RenameCode::RenameFailed,
+                        "the names could not be kept",
+                    ))
+                },
             )
             .unwrap_err();
         assert_eq!(refused.code, RenameCode::RenameFailed);

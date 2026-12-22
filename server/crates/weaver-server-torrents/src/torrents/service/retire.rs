@@ -756,8 +756,12 @@ impl TorrentService {
     // A removal's mark on the torrent's row, written off the runtime.
     async fn mark_retiring(&self, job_id: JobId, delete_files: bool) -> Result<(), StateError> {
         self.mark_hold().await;
-        self.db(move |db| db.mark_torrent_retiring(job_id, delete_files))
-            .await
+        let marked = self
+            .db(move |db| db.mark_torrent_retiring(job_id, delete_files))
+            .await;
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.marked.wait().await;
+        marked
     }
 
     // What reading the torrent's written files takes, cloned under the

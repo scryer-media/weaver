@@ -279,6 +279,7 @@ async fn a_magnets_files_are_indexed_as_its_metainfo_arrives() {
                 &[],
             )
             .unwrap()
+                == crate::torrents::file_paths::PathsWritten::Written
         };
         assert!(arrives(&v1(&[
             ("a.bin", 700, false),

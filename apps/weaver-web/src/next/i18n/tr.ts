@@ -3101,6 +3101,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Reddedilen bir dosya türü içeriyor",
   "next.crossSeed.reason.UNNAMED": "Adı yok",
   "next.crossSeed.reason.BEING_REMOVED": "Hâlâ kaldırılıyor",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Dosyaları kaldırılıyor",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Diğer karmasıyla zaten burada",
   "next.crossSeed.reason.NO_NETWORK": "Ağ rotası yok",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Klasöre izin verilmiyor",

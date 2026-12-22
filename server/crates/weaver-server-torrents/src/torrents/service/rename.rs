@@ -10,6 +10,7 @@ use super::moves::Moving;
 use super::retire::{held_of, held_tops};
 use super::{ActionError, TorrentService, state_error};
 use crate::jobs::JobId;
+use crate::torrents::file_paths::PathsWritten;
 use crate::torrents::files::valid_name;
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::model::{Adopted, Renamed};
@@ -23,7 +24,7 @@ use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
 
 // `path` as a name is kept and shown: its parts joined by `/`.
-fn slashed(path: &Path) -> String {
+pub(super) fn slashed(path: &Path) -> String {
     path.components()
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
@@ -406,7 +407,7 @@ impl TorrentService {
                     .collect();
                 let adopted = adopted
                     .as_ref()
-                    .map(|adopted| with_found(adopted, done.found_dirs));
+                    .map(|adopted| with_found(adopted, done, &originals));
                 let names: Vec<String> = done
                     .names
                     .iter()
@@ -415,8 +416,21 @@ impl TorrentService {
                     .collect();
                 let tops = held_tops(names.iter().chain(&outputs).map(String::as_str));
                 let held = held_of(storage_dir.as_deref(), files_dir.as_deref(), tops.as_ref());
-                db.record_torrent_rename(job_id, &rows, adopted.as_ref(), &held)
-                    .map_err(|error| format!("the new names could not be recorded ({error})"))
+                match db.record_torrent_rename(job_id, &rows, adopted.as_ref(), &held) {
+                    Ok(PathsWritten::Written) => Ok(()),
+                    Ok(PathsWritten::NoTorrent) => Err(RenameRefusal::new(
+                        RenameCode::RenameFailed,
+                        "the new names could not be recorded (the torrent has no row)",
+                    )),
+                    Ok(PathsWritten::Leaving(_)) => Err(RenameRefusal::new(
+                        RenameCode::NameTaken,
+                        LEAVING_WITH_FILES,
+                    )),
+                    Err(error) => Err(RenameRefusal::new(
+                        RenameCode::RenameFailed,
+                        format!("the new names could not be recorded ({error})"),
+                    )),
+                }
             };
             store
                 .rename(
@@ -434,9 +448,26 @@ impl TorrentService {
     }
 }
 
+// Why a name another torrent's file has is refused while that torrent is
+// being removed with its files.
+pub(super) const LEAVING_WITH_FILES: &str =
+    "another torrent has a file at that name, and is being removed with its files";
+
 // What was there before the torrent, with the folders a rename found on
-// the way to a new name.
-fn with_found(adopted: &Adopted, found: &[PathBuf]) -> Adopted {
+// the way to a new name, and the files of another torrent it took the names
+// of, each as the metainfo names it (`originals`).
+fn with_found(adopted: &Adopted, done: &Done<'_>, originals: &[Option<PathBuf>]) -> Adopted {
+    let found = done.found_dirs;
+    let mut files = adopted.files.clone();
+    if !adopted.all_files {
+        let had: HashSet<&str> = adopted.files.iter().map(String::as_str).collect();
+        files.extend(
+            done.found_files
+                .iter()
+                .filter_map(|file| originals.get(*file)?.as_deref().map(slashed))
+                .filter(|name| !had.contains(name.as_str())),
+        );
+    }
     let mut dirs = adopted.dirs.clone();
     let mut held: HashSet<&str> = adopted.dirs.iter().map(String::as_str).collect();
     let found: Vec<String> = found.iter().map(|folder| slashed(folder)).collect();
@@ -446,7 +477,8 @@ fn with_found(adopted: &Adopted, found: &[PathBuf]) -> Adopted {
         }
     }
     Adopted {
+        all_files: adopted.all_files,
+        files,
         dirs,
-        ..adopted.clone()
     }
 }

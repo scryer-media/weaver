@@ -566,6 +566,9 @@ pub enum CrossSeedRefusalReasonGql {
     /// `NOT_ADMITTED`: the same torrent is still being removed, as
     /// `torrentId`.
     BeingRemoved,
+    /// `NOT_ADMITTED`: files it would have are still being removed with
+    /// `torrentId`.
+    FilesBeingRemoved,
     /// `NOT_ADMITTED`: the same torrent, by its other hash, is `torrentId`.
     HeldByOtherHash,
     /// `NOT_ADMITTED`: it has no network route it can run on.
@@ -718,6 +721,9 @@ impl CrossSeedRefusalGql {
             }
             CrossSeedRefusal::Add(AddError::Refused(AddRefused::Removing(held))) => {
                 admitted(Reason::BeingRemoved).about(held)
+            }
+            CrossSeedRefusal::Add(AddError::Refused(AddRefused::FilesLeaving(other))) => {
+                admitted(Reason::FilesBeingRemoved).about(other)
             }
             CrossSeedRefusal::Add(AddError::EndedFor(held)) => {
                 admitted(Reason::HeldByOtherHash).about(held)

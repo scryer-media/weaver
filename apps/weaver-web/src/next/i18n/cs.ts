@@ -3133,6 +3133,7 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Obsahuje odmítaný typ souboru",
   "next.crossSeed.reason.UNNAMED": "Nemá název",
   "next.crossSeed.reason.BEING_REMOVED": "Stále se odebírá",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Jeho soubory se odebírají",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Veden pod svým druhým hashem",
   "next.crossSeed.reason.NO_NETWORK": "Žádná síťová trasa",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Složka není povolena",

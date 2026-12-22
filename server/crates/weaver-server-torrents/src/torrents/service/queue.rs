@@ -665,6 +665,7 @@ fn refusal(error: AddError) -> AddRefusal {
     let reason = match &error {
         AddError::Invalid(_) => RefusalReason::Invalid,
         AddError::Refused(Refusal::Removing(_)) => RefusalReason::Removing,
+        AddError::Refused(Refusal::FilesLeaving(_)) => RefusalReason::FilesLeaving,
         AddError::Refused(_) => RefusalReason::Refused,
         AddError::Duplicate(job_id) | AddError::EndedFor(job_id) => {
             RefusalReason::Duplicate(*job_id)

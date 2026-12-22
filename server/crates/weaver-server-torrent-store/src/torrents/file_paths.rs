@@ -11,15 +11,25 @@
 // start-up (`file_paths_backfill`), kept as the file index's pass is, under
 // `BACKFILL_KEY`. While the pass is not over, a stored torrent without rows
 // may list any file (`super::shared`).
+//
+// A torrent whose metainfo or names do not read has one row, for the folder
+// its files are in as its own row in `torrents` says: it may list any file
+// under that folder, and none elsewhere.
+//
+// Files about to be deleted are not to be listed anew. A removal marks its
+// torrent as going with its files, and reads who else lists them, in that
+// order; a transaction that writes where files are asks first whether one
+// of them is a marked torrent's (`leaving_tx`). Whichever of the two commits
+// first, the other sees it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
-    SqlArg, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_tx,
+    SqlArg, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine, max_rows_for_tx,
 };
 
 use super::file_index::{
@@ -28,7 +38,7 @@ use super::file_index::{
 use super::files::Files;
 use super::metainfo;
 use super::model::Renamed;
-use super::persistence::stored;
+use super::persistence::{RetiringMark, stored};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among};
 use super::relocate::key_of;
 use super::service::resolved;
@@ -73,27 +83,96 @@ pub fn file_paths(
         .collect())
 }
 
+// What a row stands for, kept in `file_index`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathOf {
+    // A file of the torrent, by its index in the metainfo's listing.
+    File(u32),
+    // A file unpacking placed for a torrent that goes with its files, by
+    // its place among them: no one else is to list it either.
+    Unpacked(u32),
+    // The folder of a torrent whose own files do not read.
+    Folder,
+}
+
+impl PathOf {
+    const FOLDER: i64 = -1;
+    const UNPACKED: i64 = 1 << 32;
+
+    pub fn index(self) -> i64 {
+        match self {
+            Self::File(file) => i64::from(file),
+            Self::Unpacked(place) => Self::UNPACKED + i64::from(place),
+            Self::Folder => Self::FOLDER,
+        }
+    }
+
+    // None for an index no build writes.
+    pub fn of_index(index: i64) -> Option<Self> {
+        if index == Self::FOLDER {
+            return Some(Self::Folder);
+        }
+        if let Ok(file) = u32::try_from(index) {
+            return Some(Self::File(file));
+        }
+        u32::try_from(index.checked_sub(Self::UNPACKED)?)
+            .ok()
+            .map(Self::Unpacked)
+    }
+}
+
 // The rows of one torrent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PathRows(Vec<(u32, PathHash)>);
+pub struct PathRows(Vec<(PathOf, PathHash)>);
 
 impl PathRows {
     pub fn of(metainfo: &[u8], renamed: &Renamed, base: &Path) -> Result<Self, String> {
         Ok(Self(
             file_paths(metainfo, renamed, base)?
                 .into_iter()
-                .map(|(file, path)| (file, path_hash(&path)))
+                .map(|(file, path)| (PathOf::File(file), path_hash(&path)))
                 .collect(),
         ))
     }
 
-    // The rows of a torrent being stored: none for one that does not read,
-    // which has no file on disk.
+    // The rows of a torrent stored: its folder's for one that does not read.
     pub fn of_stored(job_id: JobId, metainfo: &[u8], renamed: &Renamed, base: &Path) -> Self {
         Self::of(metainfo, renamed, base).unwrap_or_else(|error| {
-            tracing::warn!(job_id = job_id.0, %error, "a torrent's files do not read, so their paths are not indexed");
-            Self::default()
+            tracing::warn!(job_id = job_id.0, %error, "a torrent's files do not read, so it is taken to list every file in its folder");
+            Self::folder(base)
         })
+    }
+
+    fn is_folder(&self) -> bool {
+        matches!(self.0.as_slice(), [(PathOf::Folder, _)])
+    }
+
+    fn folder(base: &Path) -> Self {
+        Self(vec![(PathOf::Folder, path_hash(&resolved(base)))])
+    }
+
+    // Those of the files `names` names.
+    pub(super) fn only(&self, names: &[(u32, Option<String>)]) -> Self {
+        let named: BTreeSet<u32> = names.iter().map(|(file, _)| *file).collect();
+        Self(
+            self.0
+                .iter()
+                .filter(|(of, _)| match of {
+                    PathOf::File(file) => named.contains(file),
+                    PathOf::Unpacked(_) | PathOf::Folder => false,
+                })
+                .copied()
+                .collect(),
+        )
+    }
+
+    pub(super) fn unpacked(base: &Path, outputs: &[String]) -> Self {
+        Self(
+            (0u32..)
+                .zip(outputs)
+                .map(|(place, output)| (PathOf::Unpacked(place), path_hash(&base.join(output))))
+                .collect(),
+        )
     }
 }
 
@@ -111,7 +190,7 @@ pub async fn insert_tx(tx: &mut SqlTx<'_>, files: &[(i64, &PathRows)]) -> Result
             .flat_map(|(id, (file, hash))| {
                 [
                     SqlArg::I64(*id),
-                    SqlArg::I64(i64::from(*file)),
+                    SqlArg::I64(file.index()),
                     SqlArg::Bytes(hash.to_vec()),
                 ]
             })
@@ -136,6 +215,172 @@ pub async fn replace_tx(tx: &mut SqlTx<'_>, id: i64, rows: &PathRows) -> Result<
     )
     .await?;
     insert_tx(tx, &[(id, rows)]).await
+}
+
+// What came of a write that says where a torrent's files are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum PathsWritten {
+    Written,
+    // The torrent has no row, and nothing was written.
+    NoTorrent,
+    // A file would be one that this other torrent, going with its files, is
+    // about to delete: nothing was written.
+    Leaving(JobId),
+}
+
+// Taken before anything else by every transaction that writes where a
+// torrent's files are and by the one that marks torrents as going with
+// theirs, so of any two one sees all the other wrote. The writer gate does
+// it on SQLite.
+pub async fn hold_paths_tx(tx: &mut SqlTx<'_>) -> Result<(), StateError> {
+    match tx {
+        SqlTx::Sqlite(_) => Ok(()),
+        SqlTx::Postgres(_) => tx
+            .fetch_all(
+                "SELECT pg_advisory_xact_lock({})",
+                &[SqlArg::I64(PATHS_LOCK)],
+            )
+            .await
+            .map(drop),
+    }
+}
+
+const PATHS_LOCK: i64 = 0x7765_6176_7061_7468;
+
+// A torrent other than `id` that is going with its files and has one where
+// `rows` puts one: those files are being deleted, or are about to be.
+// Before the row of a file is written, in the same transaction, after
+// `hold_paths_tx`.
+pub async fn leaving_tx(
+    tx: &mut SqlTx<'_>,
+    id: i64,
+    rows: &PathRows,
+) -> Result<Option<JobId>, StateError> {
+    let mark = || SqlArg::Text(RetiringMark::Deleted.as_str().to_owned());
+    // Most of the time none is, and no path is asked about.
+    let any = tx
+        .fetch_optional(
+            "SELECT job_id FROM torrents \
+              WHERE retiring IS NOT NULL AND retiring = {} AND job_id <> {} LIMIT 1",
+            &[mark(), SqlArg::I64(id)],
+        )
+        .await?;
+    if any.is_none() {
+        return Ok(None);
+    }
+    let chunk = max_rows_for_tx(tx, 1).saturating_sub(2).max(1);
+    for chunk in rows.0.chunks(chunk) {
+        let among = vec!["{}"; chunk.len()].join(", ");
+        let args: Vec<_> = chunk
+            .iter()
+            .map(|(_, hash)| SqlArg::Bytes(hash.to_vec()))
+            .chain([SqlArg::I64(id), mark()])
+            .collect();
+        let hit = tx
+            .fetch_optional(
+                &format!(
+                    "SELECT p.job_id AS job_id \
+                       FROM torrent_file_paths p JOIN torrents t ON t.job_id = p.job_id \
+                      WHERE p.path_hash IN ({among}) AND p.job_id <> {{}} AND t.retiring = {{}} \
+                      LIMIT 1"
+                ),
+                &args,
+            )
+            .await?;
+        if let Some(row) = hit {
+            return Ok(Some(JobId(count(&row, "job_id")?)));
+        }
+    }
+    Ok(None)
+}
+
+// The rows of what unpacking placed for torrents going with their files, by
+// job.
+pub(super) type UnpackedRows = Vec<(i64, PathRows)>;
+
+pub(super) trait UnpackedPathRows {
+    // Those of `ids` that unpacked anything. Reads the filesystem: for a
+    // thread that may block.
+    fn unpacked_rows(&self, ids: &[i64]) -> Result<UnpackedRows, StateError>;
+}
+
+impl<T: TorrentDatabase> UnpackedPathRows for T {
+    fn unpacked_rows(&self, ids: &[i64]) -> Result<UnpackedRows, StateError> {
+        let datastore = self.borrow().datastore();
+        let ids = ids.to_vec();
+        let placed = self.borrow().run_sql_blocking_read(async move {
+            let mut placed: BTreeMap<i64, (String, Vec<String>)> = BTreeMap::new();
+            for ids in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let among = vec!["{}"; ids.len()].join(", ");
+                let args: Vec<_> = ids.iter().copied().map(SqlArg::I64).collect();
+                let rows = SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT o.job_id AS job_id, o.name AS name, \
+                                COALESCE(t.files_dir, t.storage_dir) AS base \
+                           FROM torrent_outputs o JOIN torrents t ON t.job_id = o.job_id \
+                          WHERE o.job_id IN ({among}) ORDER BY o.job_id, o.place"
+                    ),
+                    &args,
+                )
+                .await?;
+                for row in &rows {
+                    if let Some(base) = row.opt_text("base")? {
+                        placed
+                            .entry(row.i64("job_id")?)
+                            .or_insert_with(|| (base, Vec::new()))
+                            .1
+                            .push(row.text("name")?);
+                    }
+                }
+            }
+            Ok::<_, StateError>(placed)
+        })?;
+        Ok(placed
+            .into_iter()
+            .map(|(id, (base, outputs))| {
+                (
+                    id,
+                    PathRows::unpacked(&resolved(Path::new(&base)), &outputs),
+                )
+            })
+            .collect())
+    }
+}
+
+// Those rows written, in place of any an earlier mark wrote, for the
+// torrents still stored.
+pub(super) async fn add_unpacked_tx(
+    tx: &mut SqlTx<'_>,
+    rows: &UnpackedRows,
+) -> Result<(), StateError> {
+    for chunk in rows.chunks(max_rows_for_tx(tx, 2)) {
+        let ids: Vec<i64> = chunk.iter().map(|(id, _)| *id).collect();
+        let there = held_tx(tx, &ids).await?;
+        let among = vec!["{}"; ids.len()].join(", ");
+        let args: Vec<_> = ids
+            .iter()
+            .copied()
+            .chain([PathOf::Unpacked(0).index()])
+            .map(SqlArg::I64)
+            .collect();
+        tx.execute(
+            &format!(
+                "DELETE FROM torrent_file_paths \
+                  WHERE job_id IN ({among}) AND file_index >= {{}}"
+            ),
+            &args,
+        )
+        .await?;
+        let rows: Vec<_> = chunk
+            .iter()
+            .filter(|(id, _)| there.contains(id))
+            .map(|(id, rows)| (*id, rows))
+            .collect();
+        insert_tx(tx, &rows).await?;
+    }
+    Ok(())
 }
 
 // What a stored torrent's files are read from.
@@ -206,10 +451,38 @@ pub struct FilePathsBackfill {
     after: Option<i64>,
     /// The torrents it indexed.
     pub indexed: u64,
-    /// Those whose metainfo or names do not read. The place kept stays
-    /// before the first of them and the pass does not end, so none is taken
-    /// for a torrent that lists nothing, and each start tries them again.
+    /// Those whose metainfo or names do not read, indexed by their folder.
     pub unreadable: u64,
+}
+
+trait StoredPathRows {
+    // The rows of torrent `job_id`, its metainfo as sealed: its folder's
+    // when that does not open or read.
+    fn rows_stored(
+        &self,
+        job_id: JobId,
+        sealed: Vec<u8>,
+        renamed: &Renamed,
+        base: &Path,
+    ) -> PathRows;
+}
+
+impl<T: TorrentDatabase> StoredPathRows for T {
+    fn rows_stored(
+        &self,
+        job_id: JobId,
+        sealed: Vec<u8>,
+        renamed: &Renamed,
+        base: &Path,
+    ) -> PathRows {
+        match super::sealed::open_metainfo(self.borrow().encryption_key(), sealed) {
+            Ok(metainfo) => PathRows::of_stored(job_id, &metainfo, renamed, base),
+            Err(error) => {
+                tracing::warn!(job_id = job_id.0, %error, "a torrent's metainfo does not open, so it is taken to list every file in its folder");
+                PathRows::folder(base)
+            }
+        }
+    }
 }
 
 pub trait TorrentFilePathsQueries {
@@ -280,9 +553,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
         let Some(base) = layout.base() else {
             return Ok(PathRows::default());
         };
-        let metainfo = super::sealed::open_metainfo(self.borrow().encryption_key(), sealed)
-            .map_err(|error| StateError::Database(error.to_string()))?;
-        PathRows::of(&metainfo, &layout.renamed, base).map_err(StateError::Database)
+        Ok(self.rows_stored(job_id, sealed, &layout.renamed, base))
     }
 
     fn file_paths_backfill(&self) -> Result<Option<FilePathsBackfill>, StateError> {
@@ -321,70 +592,46 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
             Ok((ids, layouts))
         })?;
         let last = ids.last().copied();
-        let key = self.borrow().encryption_key();
         let mut rows = Vec::with_capacity(ids.len());
-        // The last torrent before the first that does not read.
-        let mut kept = after;
         for id in ids {
             let job_id = JobId(id as u64);
+            // Removed since the page was read, when it is not there.
             let read = layouts.remove(&job_id).and_then(|mut layout| {
                 let sealed = layout.metainfo.take()?;
-                let base = layout.base()?;
-                Some(
-                    super::sealed::open_metainfo(key, sealed)
-                        .map_err(|error| error.to_string())
-                        .and_then(|metainfo| PathRows::of(&metainfo, &layout.renamed, base)),
-                )
+                Some(self.rows_stored(job_id, sealed, &layout.renamed, layout.base()?))
             });
-            match read {
-                Some(Ok(read)) => rows.push((id, read)),
-                Some(Err(error)) => {
-                    tracing::warn!(job_id = job_id.0, %error, "a stored torrent's files do not read, so their paths are not indexed; until it is removed no torrent's files are deleted, and moves copy");
-                    pass.unreadable += 1;
-                }
-                // Removed since the page was read.
-                None => {}
-            }
-            if pass.unreadable == 0 {
-                kept = Some(id);
+            if let Some(read) = read {
+                pass.unreadable += u64::from(read.is_folder());
+                rows.push((id, read));
             }
         }
         let ended = last.is_none();
-        // Nothing to write: no row, and no place further on.
-        let place = if pass.unreadable == 0 {
-            Some(last.or(after))
-        } else {
-            (kept != after).then_some(kept)
-        };
-        if !rows.is_empty() || place.is_some() {
-            let rows = Arc::new(rows);
-            let datastore = self.borrow().datastore();
-            let now = epoch_seconds();
-            pass.indexed += self.borrow().run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "index_stored_torrent_paths", |tx| {
-                    let rows = Arc::clone(&rows);
-                    Box::pin(async move {
-                        let ids: Vec<i64> = rows.iter().map(|(id, _)| *id).collect();
-                        // A move or a rename since the layout was read wrote
-                        // the rows itself, and those are the ones that hold;
-                        // one after this waits for the torrent's row.
-                        let there = held_tx(tx, &ids).await?;
-                        let written = with_rows_tx(tx, &ids).await?;
-                        let rows: Vec<_> = rows
-                            .iter()
-                            .filter(|(id, _)| there.contains(id) && !written.contains(id))
-                            .map(|(id, rows)| (*id, rows))
-                            .collect();
-                        insert_tx(tx, &rows).await?;
-                        if let Some(place) = place {
-                            save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
-                        }
-                        Ok(rows.len() as u64)
-                    })
+        let place = last.or(after);
+        let rows = Arc::new(rows);
+        let datastore = self.borrow().datastore();
+        let now = epoch_seconds();
+        pass.indexed += self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, "index_stored_torrent_paths", |tx| {
+                let rows = Arc::clone(&rows);
+                Box::pin(async move {
+                    let ids: Vec<i64> = rows.iter().map(|(id, _)| *id).collect();
+                    // A move or a rename since the layout was read wrote
+                    // the rows itself, and those are the ones that hold;
+                    // one after this waits for the torrent's row.
+                    let there = held_tx(tx, &ids).await?;
+                    let written = with_rows_tx(tx, &ids).await?;
+                    let rows: Vec<_> = rows
+                        .iter()
+                        .filter(|(id, _)| there.contains(id) && !written.contains(id))
+                        .map(|(id, rows)| (*id, rows))
+                        .collect();
+                    insert_tx(tx, &rows).await?;
+                    save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
+                    Ok(rows.len() as u64)
                 })
-                .await
-            })?;
-        }
+            })
+            .await
+        })?;
         if last.is_some() {
             pass.after = last;
         }
@@ -404,7 +651,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
             )
             .await?
             .iter()
-            .map(|row| Ok((count(row, "file_index")?, row.bytes("path_hash")?)))
+            .map(|row| Ok((row.i64("file_index")?, row.bytes("path_hash")?)))
             .collect::<Result<Vec<_>, StateError>>()
         })?;
         let live = self.path_rows_after(job_id, PathChange::Nothing)?;
@@ -412,7 +659,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
             == live
                 .0
                 .iter()
-                .map(|(file, hash)| (u64::from(*file), hash.to_vec()))
+                .map(|(file, hash)| (file.index(), hash.to_vec()))
                 .collect::<Vec<_>>())
     }
 }

@@ -3209,6 +3209,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Περιέχει μη αποδεκτό τύπο αρχείου",
   "next.crossSeed.reason.UNNAMED": "Δεν έχει όνομα",
   "next.crossSeed.reason.BEING_REMOVED": "Αφαιρείται ακόμη",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Τα αρχεία του αφαιρούνται",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Υπάρχει με το άλλο του hash",
   "next.crossSeed.reason.NO_NETWORK": "Καμία διαδρομή δικτύου",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Ο φάκελος δεν επιτρέπεται",

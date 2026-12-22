@@ -3191,6 +3191,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Enthält einen abgelehnten Dateityp",
   "next.crossSeed.reason.UNNAMED": "Er hat keinen Namen",
   "next.crossSeed.reason.BEING_REMOVED": "Wird noch entfernt",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
     "Seine Dateien werden gerade entfernt",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH":
     "Unter seinem anderen Hash vorhanden",

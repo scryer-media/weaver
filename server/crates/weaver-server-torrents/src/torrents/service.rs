@@ -1827,7 +1827,9 @@ async fn give_back(dir: &str, job_id: JobId) {
 pub(super) async fn drop_download_dir(dir: String, job_id: JobId) {
     let path = PathBuf::from(&dir);
     let removed = tokio::task::spawn_blocking(move || {
-        use crate::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
+        use crate::jobs::working_dir::{
+            OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
+        };
         if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
             return Ok(false);
         }
@@ -1967,6 +1969,10 @@ impl Hold {
 pub struct Holds {
     // A removal's mark, before it is written.
     pub mark: Hold,
+    // A removal's mark, written, before anything of the torrent is let go.
+    pub marked: Hold,
+    // A magnet's metadata step, about to wait for a torrent on its way out.
+    pub leaving: Hold,
     // A failure, just after its torrent left the live ones.
     pub fail: Hold,
     // A move, shown moving, before it holds its destination.

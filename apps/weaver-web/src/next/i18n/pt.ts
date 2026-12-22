@@ -3156,6 +3156,7 @@ export const nextPt: LocaleDictionary = {
     "Contém um tipo de ficheiro recusado",
   "next.crossSeed.reason.UNNAMED": "Não tem nome",
   "next.crossSeed.reason.BEING_REMOVED": "Ainda está a ser removido",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
     "Os seus ficheiros estão a ser removidos",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Existe com o seu outro hash",
   "next.crossSeed.reason.NO_NETWORK": "Sem rota de rede",

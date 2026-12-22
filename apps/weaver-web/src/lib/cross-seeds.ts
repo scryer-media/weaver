@@ -264,6 +264,7 @@ const REASON_LABELS = {
   EXECUTABLE_FILE: "next.crossSeed.reason.EXECUTABLE_FILE",
   UNNAMED: "next.crossSeed.reason.UNNAMED",
   BEING_REMOVED: "next.crossSeed.reason.BEING_REMOVED",
+  FILES_BEING_REMOVED: "next.crossSeed.reason.FILES_BEING_REMOVED",
   HELD_BY_OTHER_HASH: "next.crossSeed.reason.HELD_BY_OTHER_HASH",
   NO_NETWORK: "next.crossSeed.reason.NO_NETWORK",
   FOLDER_NOT_ALLOWED: "next.crossSeed.reason.FOLDER_NOT_ALLOWED",

@@ -3124,6 +3124,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "拒否対象のファイル形式を含みます",
   "next.crossSeed.reason.UNNAMED": "名前がありません",
   "next.crossSeed.reason.BEING_REMOVED": "まだ削除中です",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "ファイルを削除中です",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "別のハッシュですでにあります",
   "next.crossSeed.reason.NO_NETWORK": "ネットワークルートなし",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "許可されていないフォルダー",

@@ -3139,6 +3139,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Elutasított fájltípust tartalmaz",
   "next.crossSeed.reason.UNNAMED": "Nincs neve",
   "next.crossSeed.reason.BEING_REMOVED": "Eltávolítása még tart",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
     "A fájljai eltávolítása folyamatban van",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "A másik hashével van itt",
   "next.crossSeed.reason.NO_NETWORK": "Nincs hálózati útvonal",

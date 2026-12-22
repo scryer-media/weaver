@@ -3242,6 +3242,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Містить відхилюваний тип файлу",
   "next.crossSeed.reason.UNNAMED": "Він не має назви",
   "next.crossSeed.reason.BEING_REMOVED": "Ще видаляється",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Його файли видаляються",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Уже є під іншим хешем",
   "next.crossSeed.reason.NO_NETWORK": "Немає мережевого маршруту",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Теку не дозволено",

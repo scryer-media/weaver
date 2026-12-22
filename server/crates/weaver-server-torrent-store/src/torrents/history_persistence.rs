@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx};
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among, outputs_among};
@@ -29,32 +30,17 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
     // A removal's mark, before anything of the torrent goes: the flag that
     // it is leaving, and whether its files go with it (`delete_files`). A
     // stop from then on brings it back retiring, never live, and the next
-    // start finishes the removal from its row. One small UPDATE.
+    // start finishes the removal from its row.
     fn mark_torrent_retiring(&self, job_id: JobId, delete_files: bool) -> Result<(), StateError> {
-        #[cfg(any(test, feature = "test-support"))]
-        match MARK_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => return Err(StateError::OutOfSpace("database or disk is full".into())),
-            2 => return Err(StateError::Database("the mark was refused".into())),
-            _ => {}
-        }
-        let args = vec![
-            SqlArg::Text(RetiringMark::of(delete_files).as_str().to_owned()),
-            SqlArg::I64(stored(job_id.0)?),
-        ];
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking(async move {
-            SqlRuntime::execute(
-                datastore.write_exec(),
-                "UPDATE torrents SET retiring = {} WHERE job_id = {}",
-                &args,
-            )
-            .await?;
-            Ok(())
-        })
+        self.mark_torrents_retiring(&[(job_id, delete_files)])
     }
 
     // The removal marks of a batch of torrents (`mark_torrent_retiring`),
-    // in one transaction of few statements.
+    // in one transaction of few statements. A torrent whose files go with it
+    // has what unpacking placed for it among the path rows from here, so
+    // until it is gone no torrent comes to list any file it is about to
+    // delete (`file_paths::leaving_tx`); who listed one before the mark is
+    // read after it.
     fn mark_torrents_retiring(&self, marks: &[(JobId, bool)]) -> Result<(), StateError> {
         #[cfg(any(test, feature = "test-support"))]
         match MARK_REFUSED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -74,12 +60,23 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
                 ))
             })
             .collect::<Result<Vec<_>, StateError>>()?;
-        let rows = std::sync::Arc::new(rows);
+        let going: Vec<i64> = marks
+            .iter()
+            .filter(|(_, delete_files)| *delete_files)
+            .map(|(job_id, _)| stored(job_id.0))
+            .collect::<Result<_, _>>()?;
+        let unpacked = self.unpacked_rows(&going)?;
+        let rows = std::sync::Arc::new((rows, unpacked));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "mark_torrents_retiring", |tx| {
                 let rows = std::sync::Arc::clone(&rows);
-                Box::pin(async move { update_column_tx(tx, "retiring", &rows).await })
+                Box::pin(async move {
+                    let (marks, unpacked) = &*rows;
+                    hold_paths_tx(tx).await?;
+                    update_column_tx(tx, "retiring", marks).await?;
+                    add_unpacked_tx(tx, unpacked).await
+                })
             })
             .await
         })

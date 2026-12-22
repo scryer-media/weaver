@@ -12,6 +12,7 @@ use super::super::super::intake::Placement;
 use super::super::completion::{archive, history_row};
 use super::*;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+use crate::jobs::error::{FilesUnsettled, SchedulerError};
 
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
@@ -127,6 +128,23 @@ impl Held {
     async fn remove(&self, job_id: JobId) {
         self.rig.service.remove(job_id, true).await.unwrap();
     }
+
+    // The history entry of the torrent held is deleted with its files, or
+    // why not.
+    async fn delete_entry(&self) -> Option<SchedulerError> {
+        let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
+            &self.rig.db,
+            &self.rig.dir.path().join("work"),
+            &[],
+            std::collections::BTreeSet::from([self.source]),
+            true,
+            weaver_server_composition::DuplicateIdentityOnDelete::Forget,
+        )
+        .await;
+        let refused = outcome.unwrap().refused.remove(&self.source);
+        assert_eq!(deleted.contains(&self.source), refused.is_none());
+        refused
+    }
 }
 
 // The first of two torrents at one place goes with its files: every one
@@ -198,18 +216,14 @@ async fn only_the_files_the_other_torrent_lists_stay() {
     held.rig.service.stop().await;
 }
 
-// The other torrent's files were renamed onto the names of the first one's:
-// it lists them by its own metainfo's names no longer, and shares them all
-// the same.
+// The other torrent's files take the names of the first one's: it has none
+// of its own on disk, so nothing moves and nothing is written over, and both
+// have the files from then on. A name no torrent lists is taken as ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_renamed_onto_the_files_of_another_shares_them() {
     let held = Held::new().await;
     let service = &held.rig.service;
     let [a, b] = content();
-    // A name something has on disk is refused, so the files stand aside
-    // while the names are given.
-    let aside = held.rig.dir.path().join("aside");
-    std::fs::rename(&held.dir, &aside).unwrap();
     let other = held
         .laid(
             renamed(&a, &b, true, None),
@@ -217,14 +231,29 @@ async fn a_torrent_renamed_onto_the_files_of_another_shares_them() {
             ContentLayout::NoSubfolder,
         )
         .await;
+    std::fs::write(held.dir.join("theirs.bin"), b"theirs").unwrap();
+    let taken = Some(RenameCode::NameTaken);
+    assert_eq!(
+        refusal(service.rename_file(other, 1, "held/theirs.bin").await),
+        taken
+    );
+    held.assert_rows(other).await;
+    std::fs::remove_file(held.dir.join("theirs.bin")).unwrap();
+    let before = tree(&held.dir);
+
     service.rename_folder(other, "x", "held/sub").await.unwrap();
     held.assert_rows(other).await;
     for (file, name) in [(0, "held/sub/b.bin"), (1, "held/a.bin")] {
         service.rename_file(other, file, name).await.unwrap();
         held.assert_rows(other).await;
     }
-    let _ = std::fs::remove_dir_all(&held.dir);
-    std::fs::rename(&aside, &held.dir).unwrap();
+    assert_eq!(tree(&held.dir), before);
+    held.assert_held_whole();
+    // Its own now, it is not renamed from under the first.
+    assert_eq!(
+        refusal(service.rename_file(other, 1, "held/c.bin").await),
+        Some(RenameCode::SharedFile)
+    );
 
     held.remove(held.source).await;
     held.assert_held_whole();
@@ -232,6 +261,227 @@ async fn a_torrent_renamed_onto_the_files_of_another_shares_them() {
     held.remove(other).await;
     assert_eq!(files_under(&held.dir), Vec::<PathBuf>::new());
     service.stop().await;
+}
+
+// It has the file on disk itself: the other's stays where it is, and so does
+// its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_on_disk_takes_no_shared_name() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let [a, _] = content();
+    let other = held
+        .laid(
+            metainfo("one.bin", &[("one.bin", &a)], PIECE, true),
+            false,
+            ContentLayout::NoSubfolder,
+        )
+        .await;
+    let own = held.dir.parent().unwrap().join("one.bin");
+    std::fs::write(&own, &a).unwrap();
+    assert_eq!(
+        refusal(service.rename_file(other, 0, "held/a.bin").await),
+        Some(RenameCode::NameTaken)
+    );
+    assert!(own.is_file());
+    held.assert_held_whole();
+    held.assert_rows(other).await;
+    service.stop().await;
+}
+
+// The folder of the other torrent takes the name of the first one's, whose
+// files have its names: it is that folder from then on, and nothing moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_root_folder_renamed_onto_that_of_another_is_shared() {
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let [a, b] = content();
+    let as_named = |name| {
+        metainfo(
+            name,
+            &[("a.bin", a.as_slice()), ("sub/b.bin", b.as_slice())],
+            PIECE,
+            true,
+        )
+    };
+    let other = held.placed(as_named("other"), false).await;
+    let before = tree(&held.dir);
+    service
+        .rename_root_folder_as(CallerScope::Admin, other, "held")
+        .await
+        .unwrap();
+    held.assert_rows(other).await;
+    assert_eq!(tree(&held.dir), before);
+    assert!(!held.dir.with_file_name("other").exists());
+    held.assert_reads(other, &content().concat()).await;
+
+    // Files no torrent lists are not taken up so: a folder beside them is
+    // made, as for any name in use.
+    let third = held.placed(as_named("third"), false).await;
+    let loose = held.dir.with_file_name("loose");
+    std::fs::create_dir(&loose).unwrap();
+    std::fs::write(loose.join("a.bin"), &a).unwrap();
+    service
+        .rename_root_folder_as(CallerScope::Admin, third, "loose")
+        .await
+        .unwrap();
+    let to = service.torrent(third).await.unwrap().storage_dir.unwrap();
+    assert_ne!(Path::new(&to), loose);
+    held.assert_rows(third).await;
+
+    held.remove(held.source).await;
+    held.assert_held_whole();
+    held.assert_reads(other, &content().concat()).await;
+    held.remove(other).await;
+    assert!(!held.dir.join("a.bin").exists());
+    assert!(loose.join("a.bin").is_file());
+    service.stop().await;
+}
+
+// A removal stopped at a point of `hold`, and what lets it go on.
+struct HeldRemoval {
+    removing: tokio::task::JoinHandle<Result<(), ActionError>>,
+    release: tokio::sync::oneshot::Sender<()>,
+}
+
+impl HeldRemoval {
+    async fn of(held: &Held, hold: &crate::torrents::service::Hold) -> Self {
+        let (reached, at_hold) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        hold.set(reached, released);
+        let (service, source) = (held.rig.service.clone(), held.source);
+        let removing = tokio::spawn(async move { service.remove(source, true).await });
+        at_hold.await.unwrap();
+        Self { removing, release }
+    }
+
+    async fn end(self) {
+        self.release.send(()).unwrap();
+        self.removing.await.unwrap().unwrap();
+    }
+}
+
+// A torrent added over the files of one being removed. Its rows written
+// before the removal's mark, the removal finds them and leaves the files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_add_before_the_mark_of_a_removal_keeps_the_files() {
+    let held = Held::new().await;
+    let removal = HeldRemoval::of(&held, &held.rig.service.inner.holds.mark).await;
+    let twin = held.twin().await;
+    removal.end().await;
+    held.assert_held_whole();
+    held.assert_reads(twin, &content().concat()).await;
+    held.remove(twin).await;
+    assert!(!held.dir.exists(), "{:?}", tree(&held.dir));
+    held.rig.service.stop().await;
+}
+
+// The mark first: the add is refused, and nothing of it is kept. Once the
+// files are gone it is taken, and lists none as there before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_add_after_the_mark_of_a_removal_is_refused_until_it_ends() {
+    use crate::torrents::admission::Refusal;
+    let held = Held::new().await;
+    let service = &held.rig.service;
+    let [a, b] = content();
+    let again = || AddRequest {
+        placement: Placement {
+            save_path: Some(text(held.dir.parent().unwrap())),
+            layout: Some(ContentLayout::Original),
+            ..Placement::default()
+        },
+        ..request(AddSource::Metainfo(metainfo(
+            "held",
+            &[("a.bin", &a), ("sub/b.bin", &b)],
+            PIECE,
+            true,
+        )))
+    };
+    let removal = HeldRemoval::of(&held, &service.inner.holds.marked).await;
+    match service.add_opened(again()).await {
+        Err(AddError::Refused(Refusal::FilesLeaving(other))) => assert_eq!(other, held.source),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        service.inner.live.lock().await.keys().collect::<Vec<_>>(),
+        [&held.source]
+    );
+    held.assert_held_whole();
+    removal.end().await;
+    assert!(!held.dir.exists(), "{:?}", tree(&held.dir));
+
+    let twin = service.add_opened(again()).await.unwrap();
+    held.assert_rows(twin).await;
+    fetch_every_piece(service, twin, &content().concat()).await;
+    held.assert_held_whole();
+    held.remove(twin).await;
+    assert!(!held.dir.exists(), "{:?}", tree(&held.dir));
+    service.stop().await;
+}
+
+// A magnet's metainfo that comes after the mark waits for the removal to
+// end, and is placed then; one that comes before it keeps the files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnet_whose_files_are_leaving_waits_for_them_to_be_gone() {
+    for marked_first in [true, false] {
+        let held = Held::new().await;
+        let service = &held.rig.service;
+        let [a, b] = content();
+        let bytes = metainfo("held", &[("a.bin", &a), ("sub/b.bin", &b)], PIECE, true);
+        let (tracker, _heard) = hearing_tracker().await;
+        let hash = parse(&bytes).unwrap().hashes.v1.unwrap().as_string();
+        let magnet = service
+            .add_opened(AddRequest {
+                paused: true,
+                placement: Placement {
+                    save_path: Some(text(held.dir.parent().unwrap())),
+                    layout: Some(ContentLayout::Original),
+                    ..Placement::default()
+                },
+                ..request(AddSource::Magnet(format!(
+                    "magnet:?xt=urn:btih:{hash}&tr={tracker}"
+                )))
+            })
+            .await
+            .unwrap();
+        let holds = &service.inner.holds;
+        let hold = match marked_first {
+            true => &holds.marked,
+            false => &holds.mark,
+        };
+        let removal = HeldRemoval::of(&held, hold).await;
+        let (waiting, waits) = tokio::sync::oneshot::channel();
+        let (go_on, released) = tokio::sync::oneshot::channel();
+        holds.leaving.set(waiting, released);
+        let resolving = tokio::spawn({
+            let service = service.clone();
+            async move {
+                service
+                    .resolved(magnet, Bytes::from(bytes), &[], Default::default())
+                    .await
+            }
+        });
+        if marked_first {
+            waits.await.unwrap();
+            held.assert_held_whole();
+            let stored = held.rig.db.get_torrent(magnet).unwrap().unwrap();
+            assert!(stored.metainfo.is_none());
+            assert!(stored.storage_dir.is_none());
+            go_on.send(()).unwrap();
+            removal.end().await;
+            resolving.await.unwrap().unwrap();
+            assert_eq!(files_under(&held.dir), Vec::<PathBuf>::new());
+        } else {
+            resolving.await.unwrap().unwrap();
+            removal.end().await;
+            held.assert_held_whole();
+            held.assert_reads(magnet, &content().concat()).await;
+        }
+        held.assert_rows(magnet).await;
+        held.remove(magnet).await;
+        assert_eq!(files_under(&held.dir), Vec::<PathBuf>::new());
+        service.stop().await;
+    }
 }
 
 // Hard links are files of their own: the paths differ, so neither keeps the
@@ -425,6 +675,23 @@ async fn a_torrent_not_indexed_yet_keeps_every_file() {
     kept.sort();
     files.sort();
     assert_eq!(kept, files);
+    held.assert_held_whole();
+
+    // Nor does a delete of its entry drop the list: the entry stays too,
+    // until what the other torrent has is known.
+    let refused = held.delete_entry().await;
+    assert!(matches!(
+        refused,
+        Some(SchedulerError::FilesUnsettled(FilesUnsettled::Indexing))
+    ));
+    assert_eq!(files_under(&to).len(), 2);
+    assert_eq!(
+        held.rig.db.job_history_files(&[held.source]).unwrap()[&held.source].len(),
+        2
+    );
+    crate::operations::recovery::index_torrent_paths(held.rig.db.clone()).await;
+    assert!(held.delete_entry().await.is_none());
+    assert_eq!(files_under(&to), Vec::<PathBuf>::new());
     held.assert_held_whole();
     held.rig.service.stop().await;
 }

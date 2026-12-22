@@ -3090,6 +3090,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Indeholder en afvist filtype",
   "next.crossSeed.reason.UNNAMED": "Den har intet navn",
   "next.crossSeed.reason.BEING_REMOVED": "Er stadig ved at blive fjernet",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
     "Dens filer er ved at blive fjernet",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Findes under sin anden hash",
   "next.crossSeed.reason.NO_NETWORK": "Ingen netværksrute",

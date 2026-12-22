@@ -3252,6 +3252,7 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Zawiera odrzucany typ pliku",
   "next.crossSeed.reason.UNNAMED": "Nie ma nazwy",
   "next.crossSeed.reason.BEING_REMOVED": "Nadal jest usuwany",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Jego pliki są usuwane",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Jest pod swoim drugim hashem",
   "next.crossSeed.reason.NO_NETWORK": "Brak trasy sieciowej",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Folder niedozwolony",

@@ -3164,6 +3164,7 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Contiene un tipo di file rifiutato",
   "next.crossSeed.reason.UNNAMED": "Non ha un nome",
   "next.crossSeed.reason.BEING_REMOVED": "Rimozione ancora in corso",
+  "next.crossSeed.reason.FILES_BEING_REMOVED":
     "I suoi file sono in fase di rimozione",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Presente con l’altro hash",
   "next.crossSeed.reason.NO_NETWORK": "Nessuna rotta di rete",

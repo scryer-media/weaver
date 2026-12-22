@@ -3053,6 +3053,7 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Holds a refused file type",
   "next.crossSeed.reason.UNNAMED": "It has no name",
   "next.crossSeed.reason.BEING_REMOVED": "Still being removed",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Its files are being removed",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Held under its other hash",
   "next.crossSeed.reason.NO_NETWORK": "No network route",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Folder not allowed",

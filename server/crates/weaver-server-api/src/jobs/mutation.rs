@@ -2022,7 +2022,10 @@ fn goes_to_class(ctx: &Context<'_>, kind: &Kind) -> Result<bool> {
 pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> async_graphql::Error {
     let code = match refusal.reason {
         RefusalReason::Invalid => "INVALID_INPUT",
-        RefusalReason::Refused | RefusalReason::Removing | RefusalReason::NoIntake => "REFUSED",
+        RefusalReason::Refused
+        | RefusalReason::Removing
+        | RefusalReason::FilesLeaving
+        | RefusalReason::NoIntake => "REFUSED",
         RefusalReason::Duplicate(_) => "DUPLICATE",
         RefusalReason::NoNetwork => "NO_NETWORK",
         RefusalReason::State => "INTERNAL",

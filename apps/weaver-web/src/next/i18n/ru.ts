@@ -3200,6 +3200,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Содержит отклоняемый тип файла",
   "next.crossSeed.reason.UNNAMED": "У него нет имени",
   "next.crossSeed.reason.BEING_REMOVED": "Ещё удаляется",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Его файлы удаляются",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Уже есть под другим хешем",
   "next.crossSeed.reason.NO_NETWORK": "Нет сетевого маршрута",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Папка не разрешена",

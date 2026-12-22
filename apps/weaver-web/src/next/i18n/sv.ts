@@ -3095,6 +3095,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Innehåller en nekad filtyp",
   "next.crossSeed.reason.UNNAMED": "Den saknar namn",
   "next.crossSeed.reason.BEING_REMOVED": "Tas fortfarande bort",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Dess filer tas bort",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Finns under sin andra hash",
   "next.crossSeed.reason.NO_NETWORK": "Ingen nätverksrutt",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Mappen är inte tillåten",

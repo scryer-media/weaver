@@ -1040,8 +1040,10 @@ impl TorrentStore {
         changes: &[(usize, String)],
         outputs: &[String],
         kept_dirs: &std::collections::HashSet<PathBuf>,
-        shared: impl FnOnce(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
-        record: impl FnOnce(&crate::torrents::rename::Done<'_>) -> Result<(), String>,
+        shared: impl Fn(&Path, &[PathBuf]) -> Result<Shared, Doubt>,
+        record: impl FnOnce(
+            &crate::torrents::rename::Done<'_>,
+        ) -> Result<(), crate::torrents::rename::RenameRefusal>,
     ) -> Result<(), crate::torrents::rename::RenameRefusal> {
         self.begin_move();
         let renamed = self.files.rename(

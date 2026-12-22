@@ -3220,6 +3220,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "Conține un tip de fișier refuzat",
   "next.crossSeed.reason.UNNAMED": "Nu are nume",
   "next.crossSeed.reason.BEING_REMOVED": "Încă se elimină",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "Fișierele sale se elimină",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "Există cu celălalt hash al său",
   "next.crossSeed.reason.NO_NETWORK": "Nicio rută de rețea",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "Dosar nepermis",

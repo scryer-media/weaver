@@ -3047,6 +3047,7 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.reason.EXECUTABLE_FILE": "거부된 파일 형식 포함",
   "next.crossSeed.reason.UNNAMED": "이름이 없음",
   "next.crossSeed.reason.BEING_REMOVED": "아직 제거 중",
+  "next.crossSeed.reason.FILES_BEING_REMOVED": "파일을 제거하는 중",
   "next.crossSeed.reason.HELD_BY_OTHER_HASH": "다른 해시로 이미 있음",
   "next.crossSeed.reason.NO_NETWORK": "네트워크 경로 없음",
   "next.crossSeed.reason.FOLDER_NOT_ALLOWED": "허용되지 않는 폴더",

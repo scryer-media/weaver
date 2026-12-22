@@ -216,7 +216,9 @@ impl CrossSeedRefusal {
             Self::AlreadyHeld(_) | Self::NothingAlike { .. } | Self::NoMatch { .. } => None,
             Self::Add(error) => match error {
                 AddError::NoNetwork(_) => Some(CrossSeedWait::NoNetwork),
-                AddError::Refused(admission::Refusal::Removing(_)) => Some(CrossSeedWait::Removing),
+                AddError::Refused(
+                    admission::Refusal::Removing(_) | admission::Refusal::FilesLeaving(_),
+                ) => Some(CrossSeedWait::Removing),
                 AddError::Off => Some(CrossSeedWait::Stopped),
                 AddError::State(_) => Some(CrossSeedWait::Store),
                 AddError::Invalid(_)
