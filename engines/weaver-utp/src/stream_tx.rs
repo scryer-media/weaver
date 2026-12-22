@@ -29,6 +29,10 @@ pub struct UserTxLocked {
     // Woken by by writer
     pub dispatcher_waker: Option<Waker>,
     pub writer_waker: Option<Waker>,
+
+    // Bytes the stream's window allowed the ring when it last had data. A
+    // write that does not fit grows the ring to it.
+    pub allowed: usize,
 }
 
 impl UserTxLocked {
@@ -60,10 +64,11 @@ pub struct UserTx {
     // The bytes written and not yet acknowledged. The writer appends; the
     // dispatcher sends from it in place and drops what was acknowledged.
     pub(crate) ring: Mutex<ByteRing>,
+    max_capacity: NonZeroUsize,
 }
 
 impl UserTx {
-    pub fn new(capacity: NonZeroUsize) -> Arc<Self> {
+    pub fn new(capacity: NonZeroUsize, max_capacity: NonZeroUsize) -> Arc<Self> {
         Arc::new(UserTx {
             locked: RwLock::new(UserTxLocked {
                 dispatcher_waker: None,
@@ -71,8 +76,10 @@ impl UserTx {
                 vsock_closed: false,
                 writer_dropped: false,
                 writer_shutdown: false,
+                allowed: capacity.get(),
             }),
             ring: Mutex::new(ByteRing::new(capacity)),
+            max_capacity,
         })
     }
 
@@ -94,18 +101,32 @@ impl UserTx {
         ring.truncate_back(len.saturating_sub(keep));
     }
 
-    /// Grow a ring buffer 2x up to max capacity.
-    pub fn grow(&self, max_size: NonZeroUsize) -> Option<usize> {
-        let mut ring = self.ring.lock();
+    /// Grows the ring at once to what doubling takes to hold `wanted` bytes,
+    /// or to its largest size where that is less.
+    pub fn grow(&self, wanted: usize) -> Option<usize> {
+        self.grow_ring(&mut self.ring.lock(), wanted)
+    }
 
-        let cap = ring.capacity();
-        if cap >= max_size.get() {
+    fn grow_ring(&self, ring: &mut ByteRing, wanted: usize) -> Option<usize> {
+        let max = self.max_capacity.get();
+        let mut new_cap = ring.capacity();
+        while new_cap < wanted.min(max) {
+            new_cap = (new_cap * 2).min(max);
+        }
+        if new_cap <= ring.capacity() {
             return None;
         }
 
-        let new_cap = NonZeroUsize::new((cap * 2).min(max_size.get()))?;
-        *ring = ring.resized(new_cap)?;
-        Some(new_cap.get())
+        *ring = ring.resized(NonZeroUsize::new(new_cap)?)?;
+        Some(new_cap)
+    }
+
+    /// Gives back what an empty ring holds past `capacity`.
+    pub fn shrink_empty(&self, capacity: NonZeroUsize) {
+        let mut ring = self.ring.lock();
+        if ring.is_empty() && ring.capacity() > capacity.get() {
+            *ring = ByteRing::new(capacity);
+        }
     }
 
     pub fn is_writer_dropped(&self) -> bool {
@@ -173,7 +194,12 @@ impl AsyncWrite for UtpStreamWriteHalf {
             )));
         }
 
-        let count = this.user_tx.ring.lock().push_slice(buf);
+        let mut ring = this.user_tx.ring.lock();
+        if buf.len() > ring.capacity() - ring.len() {
+            this.user_tx.grow_ring(&mut ring, g.allowed);
+        }
+        let count = ring.push_slice(buf);
+        drop(ring);
         this.written_without_yield += count as u64;
         if count == 0 {
             update_optional_waker(&mut g.writer_waker, cx);

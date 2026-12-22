@@ -51,6 +51,23 @@ impl Default for LedbatParams {
     }
 }
 
+// What one timeout with nothing in flight leaves of a window.
+const fn after_idle_timeout(window: i64) -> i64 {
+    window * 2 / 3
+}
+
+/// The timeouts with nothing in flight after which a window of `from` bytes
+/// is no more than `to`.
+pub(crate) fn idle_timeouts(from: usize, to: usize) -> u32 {
+    let mut window = from as i64;
+    let mut timeouts = 0;
+    while window > to as i64 {
+        window = after_idle_timeout(window);
+        timeouts += 1;
+    }
+    timeouts
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Ledbat {
     params: LedbatParams,
@@ -233,7 +250,7 @@ impl Ledbat {
 
     // An idle direction keeps two thirds of its window, then slow-starts.
     pub fn on_idle_timeout(&mut self) {
-        self.cwnd = self.cwnd * 2 / 3;
+        self.cwnd = after_idle_timeout(self.cwnd);
         self.floor();
         self.slow_start = true;
     }
@@ -460,6 +477,22 @@ mod tests {
             l.on_idle_timeout();
         }
         assert_eq!(l.window(), MSS);
+    }
+
+    // The timeouts counted are those the window itself takes.
+    #[test]
+    fn idle_timeouts_are_those_that_decay_the_window() {
+        const FROM: usize = 1024 * 1024;
+        const TO: usize = 16 * 1024;
+        let mut l = ledbat();
+        l.set_window(FROM);
+        let mut taken = 0;
+        while l.window() > TO {
+            l.on_idle_timeout();
+            taken += 1;
+        }
+        assert_eq!(idle_timeouts(FROM, TO), taken);
+        assert_eq!(idle_timeouts(TO, TO), 0);
     }
 
     // A round trip of slow start from `start`: a window acknowledged in eight
