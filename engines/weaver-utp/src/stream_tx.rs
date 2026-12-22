@@ -226,8 +226,15 @@ impl AsyncWrite for UtpStreamWriteHalf {
             return Poll::Ready(Ok(()));
         }
 
-        g.writer_shutdown = true;
+        // The dispatcher sends the FIN: an idle one has nothing else to wake
+        // it.
+        let first = !std::mem::replace(&mut g.writer_shutdown, true);
         update_optional_waker(&mut g.writer_waker, cx);
+        let dispatcher = g.dispatcher_waker.take_if(|_| first);
+        drop(g);
+        if let Some(w) = dispatcher {
+            w.wake();
+        }
         Poll::Pending
     }
 }
