@@ -11,7 +11,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternal
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
-use crate::torrents::persistence::{FilesMove, TorrentSettingRows};
+use crate::torrents::persistence::{BeginsWith, FilesMove, TorrentSettingRows};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
@@ -118,8 +118,7 @@ fn what_was_on_disk_before_a_torrent_is_kept_with_it() {
         &[],
         &found,
         None,
-        None,
-        &[],
+        BeginsWith::default(),
     )
     .unwrap();
     assert_eq!(db.torrent_adopted(JobId(5)).unwrap(), Some(found));
@@ -566,8 +565,10 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
         &[],
         &Adopted::default(),
         None,
-        None,
-        &seeds,
+        BeginsWith {
+            pending: &seeds,
+            ..BeginsWith::default()
+        },
     )
     .unwrap();
     assert_eq!(db.torrent_pending_web_seeds(JobId(5)).unwrap(), seeds);
@@ -645,8 +646,10 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
         &[],
         &Adopted::default(),
         None,
-        None,
-        &seeds,
+        BeginsWith {
+            pending: &seeds,
+            ..BeginsWith::default()
+        },
     )
     .unwrap();
     assert_eq!(rows_of(&db, "torrent_pending_web_seeds", 6), 2);

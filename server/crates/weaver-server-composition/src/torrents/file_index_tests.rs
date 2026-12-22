@@ -451,9 +451,14 @@ async fn a_start_with_every_torrent_indexed_writes_nothing() {
     .await
     .unwrap();
 
-    crate::operations::recovery::index_torrent_files(db.clone()).await;
+    let on = db.clone();
+    let filled = tokio::task::spawn_blocking(move || on.file_index_filled().unwrap());
+    assert!(!filled.await.unwrap());
+    let ended = crate::operations::recovery::index_torrent_files(db.clone()).await;
+    assert_eq!(ended, crate::operations::recovery::FileIndexPass::Ended);
     let on = db.clone();
     tokio::task::spawn_blocking(move || {
+        assert!(on.file_index_filled().unwrap());
         assert_eq!(rows(&on), added);
         assert!(on.file_index_backfill().unwrap().is_none());
         // Were the pass to run again it would find this torrent.
@@ -463,7 +468,8 @@ async fn a_start_with_every_torrent_indexed_writes_nothing() {
     .await
     .unwrap();
 
-    crate::operations::recovery::index_torrent_files(db.clone()).await;
+    let ended = crate::operations::recovery::index_torrent_files(db.clone()).await;
+    assert_eq!(ended, crate::operations::recovery::FileIndexPass::Ended);
     tokio::task::spawn_blocking(move || {
         assert_eq!(rows(&db), (vec![], vec![]));
         assert!(db.file_index_backfill().unwrap().is_none());

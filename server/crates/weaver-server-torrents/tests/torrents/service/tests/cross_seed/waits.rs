@@ -23,7 +23,7 @@ fn wait_of(asked: &CrossSeedAsked) -> Option<CrossSeedWait> {
 }
 
 // The files of the torrent held, whole, in another that has them too.
-async fn held_twice(held: &Held, a: &[u8], b: &[u8]) -> JobId {
+pub(super) async fn held_twice(held: &Held, a: &[u8], b: &[u8]) -> JobId {
     let service = &held.rig.service;
     let twin = metainfo("twin", &[("c.bin", a), ("d.bin", b)], PIECE, false);
     let source = service

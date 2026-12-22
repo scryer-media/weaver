@@ -33,8 +33,9 @@ pub(super) const MAX_WAITING: usize = 64;
 // The most fetched at once: one tracker that does not answer holds up no
 // other.
 const FETCHES: usize = 4;
-// Those whose fetch never left that are held until it may. One past them is
-// fetched when it is announced again.
+// Those held until they are fetched again. With as many, another announced is
+// refused; those taken by then are held all the same, so there are never more
+// than these, the waiting and the fetched at once.
 pub(super) const MAX_PARKED: usize = 64;
 
 /// A release announced.
@@ -117,11 +118,26 @@ struct Waiting {
     unsent: u32,
 }
 
-// One whose fetch did not leave, and when it is made again.
+// One to be fetched again, and when.
 struct Parked {
     due: i64,
+    why: Again,
     next: Waiting,
 }
+
+// Why a release is fetched again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Again {
+    // Its fetch did not leave: a route saved may let it.
+    Unsent,
+    // It failed: its row says when the next may be.
+    Failed,
+    // Its row could not be read or written.
+    Store,
+}
+
+// How long one waits for a store that does not answer.
+pub(super) const STORE_WAIT_SECS: i64 = 60;
 
 pub(super) struct Announcing {
     queue: mpsc::Sender<Waiting>,
@@ -164,6 +180,7 @@ impl RssService {
         let at = self.now();
         let queue = self.inner.announcing.queue.clone();
         let keys = Arc::clone(&self.inner.announcing.held);
+        let full = self.inner.announcing.parked().len() >= MAX_PARKED;
         // One task to its end, whether or not the caller waits for it: a row
         // that says it is being fetched is one that is, in this process.
         self.ask(move |db| {
@@ -185,7 +202,7 @@ impl RssService {
             if let Some(was) = was.filter(|was| !left && !was.due(at)) {
                 return Ok(Ok(answer_of(&was)));
             }
-            let Ok(place) = queue.try_reserve_owned() else {
+            let Some(place) = queue.try_reserve_owned().ok().filter(|_| !full) else {
                 return Ok(Err(AnnounceRefusal::Full));
             };
             if left {
@@ -222,8 +239,9 @@ impl RssService {
         tokio::join!(a, b, c, d, self.run_parked());
     }
 
-    // Queues again those whose fetch did not leave, once a route is saved,
-    // torrents are on again, or their wait is over.
+    // Queues again those to be fetched again, once their wait is over; those
+    // whose fetch did not leave, once a route is saved or torrents are on
+    // again.
     async fn run_parked(&self) {
         let mut rung = self.inner.announcing.rung.subscribe();
         let mut taking = None;
@@ -274,37 +292,45 @@ impl RssService {
             };
             let key = next.held.key;
             next.at = now;
-            match self.ask(move |db| db.begin_snatch(key, now)).await {
-                Ok(None) => place.send(next),
-                Ok(Some(_)) => {}
+            let begun = self.ask(move |db| {
+                match db.begin_snatch(key, now)? {
+                    None => Ok(true),
+                    // Begun before by a write whose answer was lost: nobody
+                    // else fetches what is held here.
+                    Some(was) if was.state == SnatchState::Fetching => db.retake_snatch(key, now),
+                    Some(_) => Ok(false),
+                }
+            });
+            match begun.await {
+                Ok(true) => place.send(next),
+                Ok(false) => {}
                 Err(error) => {
-                    tracing::warn!(from = %origin_of(&next.link), %error, "an announced release could not be taken up again");
+                    tracing::warn!(from = %origin_of(&next.link), %error, "an announced release could not be taken up again yet");
+                    self.park(next, now + STORE_WAIT_SECS, Again::Store);
                 }
             }
         }
     }
 
-    // Holds one whose fetch did not leave until it may.
-    fn park(&self, mut next: Waiting) {
-        let now = self.now();
-        let due = now + wait_after(next.unsent);
-        next.unsent = next.unsent.saturating_add(1);
+    // Holds one until it is fetched again; one announced so long ago that
+    // what it gives would not be kept is let go.
+    fn park(&self, next: Waiting, due: i64, why: Again) {
         if due - next.announced_at > MATCHED_METAINFO_RETENTION_SECS {
+            tracing::warn!(from = %origin_of(&next.link), "an announced release is not asked for any more until it is announced again");
             return;
         }
-        let mut parked = self.inner.announcing.parked();
-        if parked.len() < MAX_PARKED {
-            parked.push(Parked { due, next });
-            drop(parked);
-            self.inner.announcing.rung.send_replace(());
-        }
+        let parked = Parked { due, why, next };
+        self.inner.announcing.parked().push(parked);
+        self.inner.announcing.rung.send_replace(());
     }
 
     // What waits for a route is fetched now.
     pub(super) fn announced_routes_changed(&self) {
-        for parked in self.inner.announcing.parked().iter_mut() {
+        let mut parked = self.inner.announcing.parked();
+        for parked in parked.iter_mut().filter(|one| one.why == Again::Unsent) {
             parked.due = i64::MIN;
         }
+        drop(parked);
         self.inner.announcing.rung.send_replace(());
     }
 
@@ -330,7 +356,7 @@ impl RssService {
         }
     }
 
-    async fn fetch_waiting(&self, next: Waiting) -> Result<(), Unmatched> {
+    async fn fetch_waiting(&self, mut next: Waiting) -> Result<(), Unmatched> {
         let fetched = self
             .announced_torrent(&next.link, next.cookie.as_deref())
             .await;
@@ -340,8 +366,26 @@ impl RssService {
                 Ok(())
             }
             Err(why) => {
-                if matches!(why, Unmatched::Unsent(_)) {
-                    self.park(next);
+                match why {
+                    Unmatched::Unsent(_) => {
+                        let due = self.now() + wait_after(next.unsent);
+                        next.unsent = next.unsent.saturating_add(1);
+                        self.park(next, due, Again::Unsent);
+                    }
+                    Unmatched::Unfetched { next_at, .. } => {
+                        self.park(next, next_at, Again::Failed);
+                    }
+                    Unmatched::Cancelled
+                    | Unmatched::Refused(_)
+                    | Unmatched::NoTorrent
+                    | Unmatched::NoSize
+                    | Unmatched::NotATorrent
+                    | Unmatched::TooLarge(_)
+                    | Unmatched::NoSizeAlike
+                    | Unmatched::AskedBefore
+                    | Unmatched::NotYet
+                    | Unmatched::GaveUp(_)
+                    | Unmatched::Store(_) => {}
                 }
                 Err(why)
             }

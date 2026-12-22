@@ -53,14 +53,14 @@ pub struct AfterBoot {
 }
 
 impl AfterBoot {
-    pub fn spawn(self) -> tokio::task::JoinHandle<()> {
+    pub fn spawn(self) -> tokio::task::JoinHandle<FileIndexPass> {
         tokio::spawn(async move {
             let db = self.db.clone();
             if let Err(error) = tokio::task::spawn_blocking(move || self.run()).await {
                 warn!(%error, "start-up housekeeping ended early");
             }
             key_torrent_titles(db.clone()).await;
-            index_torrent_files(db).await;
+            index_torrent_files(db).await
         })
     }
 
@@ -138,11 +138,21 @@ pub(crate) async fn key_torrent_titles(db: Database) {
     }
 }
 
+/// How the pass that fills in the file index of torrents stored before it
+/// ended in this run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileIndexPass {
+    /// Every torrent whose metainfo opens and reads has its files in it.
+    Ended,
+    /// The next start goes on with it.
+    CutShort,
+}
+
 // Fills in the file index of the torrents stored before it, one batch at a
 // time on a blocking thread: a shutdown waits for one batch at most, and the
 // next start goes on from what the last one committed. A start after the
 // index is whole makes one read and ends.
-pub(crate) async fn index_torrent_files(db: Database) {
+pub(crate) async fn index_torrent_files(db: Database) -> FileIndexPass {
     use crate::torrents::file_index::{FileIndexBackfill, TorrentFileIndexQueries};
     let started = std::time::Instant::now();
     let mut pass: Option<FileIndexBackfill> = None;
@@ -172,16 +182,16 @@ pub(crate) async fn index_torrent_files(db: Database) {
                         "indexed the files of torrents stored before"
                     );
                 }
-                return;
+                return FileIndexPass::Ended;
             }
-            Ok(Ok(None)) => return,
+            Ok(Ok(None)) => return FileIndexPass::Ended,
             Ok(Err(error)) => {
                 warn!(%error, "could not index stored torrents' files; the next start goes on with it");
-                return;
+                return FileIndexPass::CutShort;
             }
             Err(error) => {
                 warn!(%error, "indexing stored torrents' files ended early; the next start goes on with it");
-                return;
+                return FileIndexPass::CutShort;
             }
         }
     }

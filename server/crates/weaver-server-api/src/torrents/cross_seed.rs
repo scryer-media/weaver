@@ -17,7 +17,7 @@ use weaver_server_core::torrents::model::{CrossSeedOrigin, LinkKind};
 use weaver_server_core::torrents::service::cross_seed::{
     CrossSeedOutcome, CrossSeedRefusal, CrossSeedStart, CrossSeeded, ListedSnatch, MatchRefusal,
     PlaceRefusal, Proof, ProofRefusal, Reached, ReadCause, SnatchDecision, SnatchPlace,
-    SnatchState,
+    SnatchState, Unseen,
 };
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::{AddError, AddRefused, AddSource};
@@ -506,12 +506,24 @@ pub struct CrossSeedTrackersAddedGql {
     pub left_out: u32,
 }
 
+/// The same torrent is here, and gained none of the trackers of the one
+/// submitted: it lacks some, and those are of another network than the one
+/// it is on. A torrent stays on I2P, or off it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "CrossSeedTrackersLeftOut")]
+pub struct CrossSeedTrackersLeftOutGql {
+    /// The job id of the torrent here.
+    pub id: u64,
+    /// How many trackers it did not gain.
+    pub left_out: u32,
+}
+
 /// What a cross-seed was refused for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 #[graphql(name = "CrossSeedRefusalCode")]
 pub enum CrossSeedRefusalCodeGql {
     /// The torrent is here already, and has nothing to gain: every tracker
-    /// submitted is one of its own or of another network, or it is private.
+    /// submitted is one of its own, or it is private.
     AlreadyHeld,
     /// Torrents are turned off.
     TorrentsOff,
@@ -521,6 +533,9 @@ pub enum CrossSeedRefusalCodeGql {
     NotAdmitted,
     /// No torrent here has a file of its largest file's length.
     NothingAlike,
+    /// None of the torrents looked at has its files, and not all of those
+    /// here could be looked at yet. Asked for later, it may be added.
+    NotAllSeen,
     /// No torrent here has all its files.
     NoMatch,
     /// A torrent here has files like its own, and they were not proven to
@@ -555,6 +570,11 @@ pub enum CrossSeedRefusalReasonGql {
     FolderNotAllowed,
     /// `NOTHING_ALIKE`: no file here is as long as its largest.
     NoFileAlike,
+    /// `NOT_ALL_SEEN`: the files of the torrents here are still being
+    /// indexed.
+    FilesBeingIndexed,
+    /// `NOT_ALL_SEEN`: a torrent that may have its files could not be read.
+    TorrentUnread,
     /// `NO_MATCH`: `torrentId` has no file for `file`.
     FileUnmatched,
     /// `NO_MATCH`: `torrentId` is the same torrent.
@@ -598,6 +618,9 @@ pub enum CrossSeedRefusalReasonGql {
     ReadFailed,
     /// `NOT_PLACED`: the folder it would go in is there already.
     DestinationExists,
+    /// `NOT_PLACED`: the folder it would go in is there already, and which
+    /// torrent it is of could not be read just now.
+    DestinationUnread,
     /// `NOT_PLACED`: the folder it would go in could not be made.
     FolderNotMade,
     /// `NOT_PLACED`: the disk can make no link from where the files are to
@@ -721,7 +744,18 @@ impl CrossSeedRefusalGql {
             CrossSeedRefusal::NotPlaced {
                 source_job,
                 refusal,
-            } => Self::new(Code::NotPlaced, refusal.into()).about(source_job),
+                more,
+            } => Self {
+                more,
+                ..Self::new(Code::NotPlaced, refusal.into()).about(source_job)
+            },
+            CrossSeedRefusal::NotAllSeen(unseen) => Self::new(
+                Code::NotAllSeen,
+                Why::of(match unseen {
+                    Unseen::Indexing => Reason::FilesBeingIndexed,
+                    Unseen::Unread => Reason::TorrentUnread,
+                }),
+            ),
             CrossSeedRefusal::NotRestored { source_job, .. } => {
                 Self::new(Code::NotProven, Why::of(Reason::SourceNotRestored)).about(source_job)
             }
@@ -809,11 +843,8 @@ impl From<PlaceRefusal> for Why {
     fn from(refusal: PlaceRefusal) -> Self {
         use CrossSeedRefusalReasonGql as Reason;
         match refusal {
-            // Which torrent has it, if any does, could not be read: it is
-            // left as one that does.
-            PlaceRefusal::DestinationExists | PlaceRefusal::OwnerUnread => {
-                Self::of(Reason::DestinationExists)
-            }
+            PlaceRefusal::DestinationExists => Self::of(Reason::DestinationExists),
+            PlaceRefusal::OwnerUnread => Self::of(Reason::DestinationUnread),
             PlaceRefusal::Folder(_) => Self::of(Reason::FolderNotMade),
             PlaceRefusal::NoLink => Self::of(Reason::LinksNotSupported),
             PlaceRefusal::SourceClosed => Self::of(Reason::SourceFilesClosed),
@@ -831,7 +862,7 @@ impl From<PlaceRefusal> for Why {
     }
 }
 
-/// What an add of a cross-seed answers: exactly one of the three.
+/// What an add of a cross-seed answers: exactly one of the four.
 #[derive(Clone, Copy, Debug, SimpleObject)]
 #[graphql(name = "SubmitCrossSeedResult")]
 pub struct SubmitCrossSeedResultGql {
@@ -839,6 +870,8 @@ pub struct SubmitCrossSeedResultGql {
     pub added: Option<CrossSeedAddedGql>,
     /// The torrent already here, when it gained trackers instead.
     pub trackers_added: Option<CrossSeedTrackersAddedGql>,
+    /// The torrent already here, when every tracker it lacks was left out.
+    pub trackers_left_out: Option<CrossSeedTrackersLeftOutGql>,
     /// Why it was not, when it was refused.
     pub refusal: Option<CrossSeedRefusalGql>,
 }
@@ -869,8 +902,10 @@ pub(super) async fn submit(
     let mut result = SubmitCrossSeedResultGql {
         added: None,
         trackers_added: None,
+        trackers_left_out: None,
         refusal: None,
     };
+    let counted = |count| u32::try_from(count).unwrap_or(u32::MAX);
     match asked.came {
         Ok(CrossSeedOutcome::Added(added)) => result.added = Some(added.into()),
         Ok(CrossSeedOutcome::TrackersAdded {
@@ -878,10 +913,15 @@ pub(super) async fn submit(
             count,
             left_out,
         }) => {
-            let counted = |count| u32::try_from(count).unwrap_or(u32::MAX);
             result.trackers_added = Some(CrossSeedTrackersAddedGql {
                 id: job_id.0,
                 count: counted(count),
+                left_out: counted(left_out),
+            });
+        }
+        Ok(CrossSeedOutcome::TrackersLeftOut { job_id, left_out }) => {
+            result.trackers_left_out = Some(CrossSeedTrackersLeftOutGql {
+                id: job_id.0,
                 left_out: counted(left_out),
             });
         }
@@ -938,8 +978,13 @@ mod tests {
                 CrossSeedRefusal::NotPlaced {
                     source_job,
                     refusal: PlaceRefusal::NoLink,
+                    more: false,
                 },
                 Code::NotPlaced,
+            ),
+            (
+                CrossSeedRefusal::NotAllSeen(Unseen::Indexing),
+                Code::NotAllSeen,
             ),
         ];
         let mut codes = Vec::new();
@@ -1037,6 +1082,28 @@ mod tests {
         );
     }
 
+    // One whose folder is of a torrent that could not be read is told from
+    // one whose folder is another's: only the first may go in later.
+    #[test]
+    fn what_could_not_be_read_has_a_reason_of_its_own() {
+        let placed = |refusal| {
+            refused(CrossSeedRefusal::NotPlaced {
+                source_job: JobId(7),
+                refusal,
+                more: false,
+            })
+            .reason
+        };
+        assert_eq!(
+            placed(PlaceRefusal::DestinationExists),
+            Reason::DestinationExists
+        );
+        assert_eq!(placed(PlaceRefusal::OwnerUnread), Reason::DestinationUnread);
+        let unseen = |unseen| refused(CrossSeedRefusal::NotAllSeen(unseen)).reason;
+        assert_eq!(unseen(Unseen::Indexing), Reason::FilesBeingIndexed);
+        assert_eq!(unseen(Unseen::Unread), Reason::TorrentUnread);
+    }
+
     #[test]
     fn a_partial_match_refused_says_what_it_lacks() {
         let source_job = JobId(7);
@@ -1062,7 +1129,9 @@ mod tests {
                 linked: 2,
                 missing: 3,
             },
+            more: true,
         });
+        assert!(shared.more);
         assert_eq!(
             (shared.code, shared.reason),
             (Code::NotPlaced, Reason::SharedPiece)

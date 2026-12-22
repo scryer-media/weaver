@@ -12,7 +12,12 @@
 // later write to one can reach another, or a file of the source's.
 //
 // A folder that a placement cut short left, by a process that died before
-// its torrent was stored, is taken for the next one (`ToPlace::reclaim`).
+// its files were all placed, is taken for the next one (`ToPlace::reclaim`).
+// What tells one from a folder whose files were kept when its torrent was
+// removed is the mark a placement has in its folder while it is made
+// (`UNFINISHED_MARK`). The mark goes just before the torrent is stored, so
+// a process that dies between the two leaves a folder that stays: it can no
+// longer be told from one that was kept.
 //
 // Everything here waits on a disk, so it runs off the async runtime.
 
@@ -44,6 +49,42 @@ const CROSS_SEED_DIR: &str = "cross-seed";
 // The folder of those whose torrent names no tracker.
 const NO_TRACKER_DIR: &str = "no-tracker";
 
+// The file beside a folder's marker while the placement it is for is made:
+// the job that marker names, after a prefix.
+const UNFINISHED_MARK: &str = ".weaver-unfinished";
+const UNFINISHED_V1_PREFIX: &str = "weaver-unfinished-v1:";
+
+fn unfinished_mark_of(job_id: JobId) -> String {
+    format!("{UNFINISHED_V1_PREFIX}{}\n", job_id.0)
+}
+
+fn mark_unfinished(dir: &Path, job_id: JobId) -> io::Result<()> {
+    use std::io::Write;
+    File::create_new(dir.join(UNFINISHED_MARK))?.write_all(unfinished_mark_of(job_id).as_bytes())
+}
+
+// Whether `dir` has the mark of a placement for `job_id`, as a file of its
+// own and not a link.
+fn is_unfinished(dir: &Path, job_id: JobId) -> io::Result<bool> {
+    let mark = dir.join(UNFINISHED_MARK);
+    let of = unfinished_mark_of(job_id);
+    match std::fs::symlink_metadata(&mark) {
+        Ok(found) if found.is_file() && found.len() == of.len() as u64 => {
+            Ok(std::fs::read(&mark)? == of.as_bytes())
+        }
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn unmark(dir: &Path) -> io::Result<()> {
+    match std::fs::remove_file(dir.join(UNFINISHED_MARK)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 // How a second entry of a file is asked for. Both make it under a free name
 // and never copy (`weaver_server_disk::runtime::fs`).
 pub trait Links: Send + Sync {
@@ -66,9 +107,10 @@ impl Links for OnMount {
 
 // Whether a job's folder is still anybody's.
 pub trait Owners {
-    // Whether `owner`, the job `dir`'s marker names, is stored, being
-    // removed or in history, or a torrent here has anything in `dir`.
-    fn known(&self, owner: JobId, dir: &Path) -> Result<bool, StateError>;
+    // Whether `owner`, the job `dir`'s marker names if it has one, is
+    // queued, stored, being removed or in history, or a torrent here, one
+    // being removed too, has anything in `dir`.
+    fn known(&self, owner: Option<JobId>, dir: &Path) -> Result<bool, StateError>;
 }
 
 // The jobs whose files are being placed, which no row names yet.
@@ -192,6 +234,12 @@ pub struct Placement {
 }
 
 impl Placement {
+    // All of it is there: the folder is no longer one a placement cut short
+    // left. For right before its torrent is stored.
+    pub fn finish(&self) -> Result<(), Refusal> {
+        unmark(&self.dir).map_err(|error| Refusal::Folder(error.kind()))
+    }
+
     // Takes away what was placed.
     pub fn undo(self) {
         self.made.undo();
@@ -208,8 +256,12 @@ struct Made {
 }
 
 impl Made {
+    // The mark goes last, and stays with anything that does: the next
+    // placement takes the rest away.
     fn undo(self) {
-        let stays = |path: &Path, error: io::Error| {
+        let mut all = true;
+        let mut stays = |path: &Path, error: io::Error| {
+            all = false;
             tracing::warn!(path = %path.display(), %error, "part of a cross-seed that was not added stays");
         };
         for file in &self.files {
@@ -222,8 +274,13 @@ impl Made {
                 stays(folder, error);
             }
         }
-        if let Err(error) = remove_emptied_output_dir(&self.dir, self.job_id) {
-            stays(&self.dir, error);
+        if !all {
+            return;
+        }
+        let gone =
+            unmark(&self.dir).and_then(|()| remove_emptied_output_dir(&self.dir, self.job_id));
+        if let Err(error) = gone {
+            tracing::warn!(path = %self.dir.display(), %error, "the folder of a cross-seed that was not added stays");
         }
     }
 
@@ -271,6 +328,10 @@ impl ToPlace {
             files: Vec::new(),
             folders: Vec::new(),
         };
+        if let Err(error) = mark_unfinished(&made.dir, self.job_id) {
+            made.undo();
+            return Err(Refusal::Folder(error.kind()));
+        }
         match self.link_all(links, &mut made) {
             Ok(link) => Ok(Placement {
                 dir: made.dir.clone(),
@@ -312,10 +373,12 @@ impl ToPlace {
         Ok((dir, placed))
     }
 
-    // Takes away `dir` as a placement cut short left it. What proves it one:
-    // its marker, made for that very folder, names a job (a number no other
-    // job is ever given) that is not being placed now, is stored nowhere,
-    // and no torrent here has anything in it. What proves each thing in it
+    // Takes away `dir` as a placement cut short left it, or as an empty
+    // folder nothing here has. What proves it the first: its marker, made
+    // for that very folder, names a job (a number no other job is ever
+    // given), the mark of an unfinished placement beside it names the same,
+    // that job is not being placed now and is stored nowhere, and no torrent
+    // here has anything in it. What proves each thing in it
     // the placement's: it is a file at the path of one of the torrent's,
     // of that file's length or empty, and empty when the source has none of
     // it; or a folder on the way to one. All of it is looked at first, and
@@ -327,21 +390,14 @@ impl ToPlace {
         owners: &dyn Owners,
     ) -> Result<(), Refusal> {
         let Some(OutputDirOwner::Job(owner)) = output_dir_owner(dir) else {
-            return Err(Refusal::DestinationExists);
+            return take_empty(dir, owners);
         };
-        if placing.contains(&owner) {
+        let failed = |error: io::Error| Refusal::Folder(error.kind());
+        if placing.contains(&owner) || !is_unfinished(dir, owner).map_err(failed)? {
             return Err(Refusal::DestinationExists);
         }
-        match owners.known(owner, dir) {
-            Ok(false) => {}
-            Ok(true) => return Err(Refusal::DestinationExists),
-            Err(error) => {
-                tracing::warn!(dir = %dir.display(), %error, "could not read whether a cross-seed folder is a torrent's");
-                return Err(Refusal::OwnerUnread);
-            }
-        }
+        nobodys(Some(owner), dir, owners)?;
         let (files, folders) = self.left_behind(dir)?;
-        let failed = |error: io::Error| Refusal::Folder(error.kind());
         for file in &files {
             std::fs::remove_file(file).map_err(failed)?;
         }
@@ -349,6 +405,7 @@ impl ToPlace {
         for folder in folders.iter().rev() {
             std::fs::remove_dir(folder).map_err(failed)?;
         }
+        unmark(dir).map_err(failed)?;
         if !remove_emptied_output_dir(dir, owner).map_err(failed)? {
             return Err(Refusal::DestinationExists);
         }
@@ -401,7 +458,9 @@ impl ToPlace {
                     files.push(path);
                 } else if !(found.is_file()
                     && folder == dir
-                    && entry.file_name() == OUTPUT_DIR_MARKER)
+                    && [OUTPUT_DIR_MARKER, UNFINISHED_MARK]
+                        .iter()
+                        .any(|mark| entry.file_name() == *mark))
                 {
                     return Err(Refusal::DestinationExists);
                 }
@@ -521,6 +580,36 @@ impl ToPlace {
         }
         Ok(())
     }
+}
+
+// Refuses `dir` while it is anybody's.
+fn nobodys(owner: Option<JobId>, dir: &Path, owners: &dyn Owners) -> Result<(), Refusal> {
+    match owners.known(owner, dir) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Refusal::DestinationExists),
+        Err(error) => {
+            tracing::warn!(dir = %dir.display(), %error, "could not read whether a cross-seed folder is a torrent's");
+            Err(Refusal::OwnerUnread)
+        }
+    }
+}
+
+// Takes `dir` away when it is a folder with nothing at all in it. The disk
+// takes away no other, whatever comes into it meanwhile.
+fn take_empty(dir: &Path, owners: &dyn Owners) -> Result<(), Refusal> {
+    let failed = |error: io::Error| Refusal::Folder(error.kind());
+    let empty = std::fs::symlink_metadata(dir).map_err(failed)?.is_dir()
+        && std::fs::read_dir(dir).map_err(failed)?.next().is_none();
+    if !empty {
+        return Err(Refusal::DestinationExists);
+    }
+    nobodys(None, dir, owners)?;
+    std::fs::remove_dir(dir).map_err(|error| match error.kind() {
+        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotADirectory => {
+            Refusal::DestinationExists
+        }
+        other => Refusal::Folder(other),
+    })
 }
 
 // Why the entry of `file` could not be made: all that is in the folder this
@@ -652,10 +741,11 @@ mod tests {
     }
 
     impl Owners for Rig {
-        fn known(&self, owner: JobId, dir: &Path) -> Result<bool, StateError> {
+        fn known(&self, owner: Option<JobId>, dir: &Path) -> Result<bool, StateError> {
             assert!(dir.starts_with(&self.parent));
             match &self.stored {
-                Some(jobs) => Ok(jobs.contains(&owner.0)),
+                // With no owner, whether any torrent has it.
+                Some(jobs) => Ok(owner.map_or(!jobs.is_empty(), |job| jobs.contains(&job.0))),
                 None => Err(StateError::Database("closed".to_owned())),
             }
         }
@@ -839,6 +929,84 @@ mod tests {
         rig.assert_untouched();
     }
 
+    // A torrent removed with its files kept, whose history is deleted, is
+    // stored nowhere, and so is every torrent of another database. Its
+    // folder has its marker, and only files a placement would make.
+    #[test]
+    fn a_folder_whose_files_were_kept_is_never_taken() {
+        let rig = Rig::new();
+        let more = [(".pad/548", 548, true), ("x/c.bin", 900, false)];
+        let placed = rig.place_with(&LINKS_ONLY, &more, &[5]).unwrap();
+        placed.finish().unwrap();
+        let dir = placed.dir.clone();
+        drop(placed);
+        assert_eq!(output_dir_owner(&dir), Some(OutputDirOwner::Job(JobId(7))));
+        let before = listed(&dir);
+        assert_eq!(rig.again().unwrap_err(), Refusal::DestinationExists);
+        assert_eq!(listed(&dir), before);
+        // Nor on the word of another job's mark, or of a folder by its name.
+        mark_unfinished(&dir, JobId(6)).unwrap();
+        assert_eq!(rig.again().unwrap_err(), Refusal::DestinationExists);
+        unmark(&dir).unwrap();
+        std::fs::create_dir(dir.join(UNFINISHED_MARK)).unwrap();
+        assert_eq!(rig.again().unwrap_err(), Refusal::DestinationExists);
+        std::fs::remove_dir(dir.join(UNFINISHED_MARK)).unwrap();
+        assert_eq!(listed(&dir), before);
+        assert_placed(&dir);
+    }
+
+    #[test]
+    fn a_placement_finished_and_undone_leaves_nothing() {
+        let rig = Rig::new();
+        let placed = rig.place(&LINKS_ONLY).unwrap();
+        assert!(is_unfinished(&placed.dir, JobId(7)).unwrap());
+        placed.finish().unwrap();
+        assert!(!placed.dir.join(UNFINISHED_MARK).exists());
+        placed.undo();
+        rig.assert_untouched();
+    }
+
+    // What cannot be taken away keeps the mark, by which the next placement
+    // takes it.
+    #[test]
+    fn what_an_undo_leaves_is_taken_by_the_next_placement() {
+        let rig = Rig::new();
+        let more = [(".pad/548", 548, true), ("x/c.bin", 900, false)];
+        let placed = rig.place_with(&LINKS_ONLY, &more, &[5]).unwrap();
+        let dir = placed.dir.clone();
+        let mine = dir.join("x/mine");
+        std::fs::write(&mine, b"mine").unwrap();
+        placed.undo();
+        assert!(is_unfinished(&dir, JobId(7)).unwrap());
+        assert_eq!(rig.again().unwrap_err(), Refusal::DestinationExists);
+        assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+        std::fs::remove_file(&mine).unwrap();
+        let _placed = rig.again().unwrap();
+        assert_placed(&dir);
+    }
+
+    #[test]
+    fn an_empty_folder_is_taken_unless_a_torrent_has_it() {
+        let mut rig = Rig::new();
+        let dir = rig.parent.join("cross-seed/tracker.example/A_Set");
+        std::fs::create_dir_all(&dir).unwrap();
+        rig.stored = Some(vec![3]);
+        assert_eq!(rig.place(&OnMount).unwrap_err(), Refusal::DestinationExists);
+        rig.stored = None;
+        assert_eq!(rig.place(&OnMount).unwrap_err(), Refusal::OwnerUnread);
+        assert!(dir.exists());
+        rig.stored = Some(Vec::new());
+        let placed = rig.place(&OnMount).unwrap();
+        assert_eq!(placed.dir, dir);
+        assert_placed(&dir);
+        drop(placed);
+        // One of a folder that holds one is not empty.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("x")).unwrap();
+        assert_eq!(rig.place(&OnMount).unwrap_err(), Refusal::DestinationExists);
+        assert!(dir.join("x").exists());
+    }
+
     #[test]
     fn a_folder_of_a_job_stored_or_being_placed_is_left_as_it_is() {
         let mut rig = Rig::new();
@@ -864,7 +1032,10 @@ mod tests {
     #[test]
     fn a_foreign_file_in_a_folder_left_behind_keeps_it() {
         type Spoils = fn(&Path) -> io::Result<()>;
-        let spoils: [(&str, Spoils); 5] = [
+        let spoils: [(&str, Spoils); 6] = [
+            ("an unfinished mark below the top", |dir| {
+                mark_unfinished(&dir.join("x"), JobId(7))
+            }),
             ("a file of no torrent", |dir| {
                 std::fs::write(dir.join("x/mine.txt"), b"mine")
             }),

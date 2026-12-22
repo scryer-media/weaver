@@ -925,7 +925,7 @@ async fn a_result_of_the_size_is_fetched_once() {
     assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
     assert_eq!(
         *searched.torrents.askers.lock().unwrap(),
-        [CrossSeedAsker::indexer(1)]
+        [CrossSeedAsker::indexer(1).for_item(searched.key("alike"))]
     );
     searched.restart().await;
     searched.run(SEARCH_AGAIN_SECS + SWEEP_EVERY_SECS).await;

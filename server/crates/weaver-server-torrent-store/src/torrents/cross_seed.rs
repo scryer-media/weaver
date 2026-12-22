@@ -25,7 +25,7 @@ use weaver_server_disk::operations::disk::reader::TurnStop;
 use weaver_torrent::core::Id32;
 use weaver_torrent::storage::FilesShut;
 
-use super::cross_place::Owners;
+use super::cross_place::{self, Owners};
 use super::file_index::{IndexedFile, TorrentFileIndexQueries};
 use super::files::Files;
 use super::persistence::stored;
@@ -133,13 +133,31 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
 // one look at it examines.
 const MOST_REACHED: usize = weaver_server_cross_seed::lookup::DEFAULT_EXAMINED;
 
-/// The torrents a candidate was found not to have the files of, for good
+/// Why a candidate is no cross-seed of one torrent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRefusal {
+    /// It is not proven to have the files.
+    Unproven(Refusal),
+    /// Its files could not be placed for the candidate.
+    Unplaced(cross_place::Refusal),
+}
+
+impl SourceRefusal {
+    pub fn is_final(self) -> bool {
+        match self {
+            Self::Unproven(refusal) => refusal.is_final(),
+            Self::Unplaced(refusal) => refusal.is_final(),
+        }
+    }
+}
+
+/// The torrents a candidate was found to be no cross-seed of, for good
 /// while each stays as it is: what was read to find out is not read again
 /// when the candidate is looked at again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reached {
     mode: Mode,
-    refused: Vec<(JobId, Refusal)>,
+    refused: Vec<(JobId, SourceRefusal)>,
 }
 
 impl Reached {
@@ -153,7 +171,7 @@ impl Reached {
         }
     }
 
-    pub fn of(&self, source: JobId) -> Option<Refusal> {
+    pub fn of(&self, source: JobId) -> Option<SourceRefusal> {
         self.refused
             .iter()
             .find(|(job_id, _)| *job_id == source)
@@ -161,7 +179,7 @@ impl Reached {
     }
 
     /// Kept when it is final, and while there is room.
-    pub fn keep(&mut self, source: JobId, refusal: Refusal) {
+    pub fn keep(&mut self, source: JobId, refusal: SourceRefusal) {
         if refusal.is_final() && self.of(source).is_none() && self.refused.len() < MOST_REACHED {
             self.refused.push((source, refusal));
         }
@@ -181,26 +199,66 @@ impl Reached {
 // The torrents of a database, by job.
 pub struct StoredTorrents<'a, T>(pub &'a T);
 
-// Whether a torrent, or a job in history, is `owner`, and whether one here
-// has files under `dir`: by its key, and by the index of what each holds.
-impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
-    fn known(&self, owner: JobId, dir: &Path) -> Result<bool, StateError> {
-        let id = SqlArg::I64(stored(owner.0)?);
+impl<T: TorrentDatabase> StoredTorrents<'_, T> {
+    // The metainfo kept for each of `jobs`, sealed as it is: one read. The
+    // caller bounds what they come to (`torrent_sizes_of`).
+    pub fn sealed(&self, jobs: &[JobId]) -> Result<HashMap<JobId, Vec<u8>>, StateError> {
+        let ids = jobs
+            .iter()
+            .map(|job_id| stored(job_id.0).map(SqlArg::I64))
+            .collect::<Result<Vec<_>, _>>()?;
         let datastore = self.0.borrow().datastore();
-        let stored = self.0.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_optional(
-                datastore.read_exec(),
-                "SELECT 1 AS found WHERE EXISTS (SELECT 1 FROM torrents WHERE job_id = {}) \
-                    OR EXISTS (SELECT 1 FROM job_history WHERE job_id = {})",
-                &[id.clone(), id],
-            )
-            .await
-            .map(|row| row.is_some())
-        })?;
-        Ok(stored
-            || !LiveHeld::under(self.0, &[dir.to_path_buf()])?
-                .paths
-                .is_empty())
+        self.0.borrow().run_sql_blocking_read(async move {
+            metainfo_among(&datastore, &binds(ids.len()), &ids)
+                .await
+                .map(|read| read.into_iter().collect())
+        })
+    }
+
+    // What `sealed`, kept for `job_id`, says. None for one that does not
+    // decrypt or read: that torrent matches nothing, and the others still
+    // may.
+    pub fn opened(&self, job_id: JobId, sealed: Vec<u8>) -> Option<Torrent> {
+        let metainfo = match super::sealed::open_metainfo(self.0.borrow().encryption_key(), sealed)
+        {
+            Ok(metainfo) => metainfo,
+            Err(error) => {
+                tracing::warn!(job_id = job_id.0, %error, "a torrent's stored metainfo does not decrypt, so nothing is matched against it");
+                return None;
+            }
+        };
+        Torrent::parse(&metainfo)
+            .inspect_err(|error| {
+                tracing::warn!(job_id = job_id.0, %error, "nothing is matched against a torrent");
+            })
+            .ok()
+    }
+}
+
+// Whether a torrent, a job in the queue or one in history is `owner`, and
+// whether a torrent here has files under `dir`, one being removed too: by
+// its key, and by the index of what each holds.
+impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
+    fn known(&self, owner: Option<JobId>, dir: &Path) -> Result<bool, StateError> {
+        if let Some(owner) = owner {
+            let id = SqlArg::I64(stored(owner.0)?);
+            let datastore = self.0.borrow().datastore();
+            let stored = self.0.borrow().run_sql_blocking_read(async move {
+                SqlRuntime::fetch_optional(
+                    datastore.read_exec(),
+                    "SELECT 1 AS found WHERE EXISTS (SELECT 1 FROM torrents WHERE job_id = {}) \
+                        OR EXISTS (SELECT 1 FROM active_jobs WHERE job_id = {}) \
+                        OR EXISTS (SELECT 1 FROM job_history WHERE job_id = {})",
+                    &[id.clone(), id.clone(), id],
+                )
+                .await
+                .map(|row| row.is_some())
+            })?;
+            if stored {
+                return Ok(true);
+            }
+        }
+        LiveHeld::any_under(self.0, dir)
     }
 }
 
@@ -242,33 +300,9 @@ impl<T: TorrentDatabase> Searchees for StoredTorrents<'_, T> {
             .map(pairs)
     }
 
-    // None too for a metainfo that does not decrypt or read: that torrent
-    // matches nothing, and the others still may.
     fn torrent(&self, job_id: JobId) -> Result<Option<Torrent>, StateError> {
-        let id = SqlArg::I64(stored(job_id.0)?);
-        let datastore = self.0.borrow().datastore();
-        let sealed = self
-            .0
-            .borrow()
-            .run_sql_blocking_read(async move { metainfo_among(&datastore, "{}", &[id]).await })?;
-        let Some((_, sealed)) = sealed.into_iter().next() else {
-            return Ok(None);
-        };
-        let metainfo = match super::sealed::open_metainfo(self.0.borrow().encryption_key(), sealed)
-        {
-            Ok(metainfo) => metainfo,
-            Err(error) => {
-                tracing::warn!(job_id = job_id.0, %error, "a torrent's stored metainfo does not decrypt, so nothing is matched against it");
-                return Ok(None);
-            }
-        };
-        match Torrent::parse(&metainfo) {
-            Ok(torrent) => Ok(Some(torrent)),
-            Err(error) => {
-                tracing::warn!(job_id = job_id.0, %error, "nothing is matched against a torrent");
-                Ok(None)
-            }
-        }
+        let sealed = self.sealed(&[job_id])?.remove(&job_id);
+        Ok(sealed.and_then(|sealed| self.opened(job_id, sealed)))
     }
 }
 

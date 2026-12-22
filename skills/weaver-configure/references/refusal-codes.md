@@ -29,14 +29,15 @@ and `reason` the exact cause.
 
 | `refusal.code` | Meaning | Do |
 |---|---|---|
-| `ALREADY_HELD` | The same torrent is `torrentId`, and it lists every tracker of the file that is of its own network (I2P or not), or is private | Nothing to add. |
+| `ALREADY_HELD` | The same torrent is `torrentId`, and it lists every tracker of the file, or is private | Nothing to add. |
 | `TORRENTS_OFF` | Torrents are off | The operator turns them on in the web UI. |
 | `INVALID` | The file is no torrent file | Ask for the right file. |
 | `NOT_ADMITTED` | An ordinary add of it would be refused | Report `reason`. |
 | `NOTHING_ALIKE` | No torrent held has a file as long as its largest | It is not held here; an ordinary add would download it. |
+| `NOT_ALL_SEEN` | None looked at has its files, and not all could be looked at. `FILES_BEING_INDEXED`: Weaver started lately and still reads what files the torrents have. `TORRENT_UNREAD`: one that may have them could not be read | Try again later; `TORRENT_UNREAD` still there: report it. |
 | `NO_MATCH` | No torrent held has all its files | Under `STRICT`, offer `FLEXIBLE`; under `FLEXIBLE`, `PARTIAL`. `TOO_MUCH_MISSING`: `torrentId` lacks `missingBytes` of `contentBytes`, over the 2 percent `PARTIAL` allows. |
 | `NOT_PROVEN` | Its files were paired, but not shown to be the same | `SOURCE_UNCHECKED`: the operator rechecks `torrentId`, then try again. `SOURCE_NOT_RESTORED`: `torrentId` is still loading, so try again later; still so, the operator resumes it. Else report `reason`. |
-| `NOT_PLACED` | Its files could not be linked | Report `reason`; `LINKS_NOT_SUPPORTED`: the disk can make no link there. `PATH_TAKEN`: the disk takes the names of two of its files for one. `SHARED_PIECE`: `file` would be a hard link and shares a piece with `missingFile`, so downloading that would write to it; a disk that clones files takes it. |
+| `NOT_PLACED` | Its files could not be linked | Report `reason`; `DESTINATION_UNREAD`: which torrent the folder there is of could not be read just now, so try again later. `LINKS_NOT_SUPPORTED`: the disk can make no link there. `PATH_TAKEN`: the disk takes the names of two of its files for one. `SHARED_PIECE`: `file` would be a hard link and shares a piece with `missingFile`, so downloading that would write to it; a disk that clones files takes it. |
 
 ## Indexers
 

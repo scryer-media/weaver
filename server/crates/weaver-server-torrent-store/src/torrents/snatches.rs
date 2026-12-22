@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine,
@@ -16,7 +17,8 @@ use weaver_torrent::core::hash_id::InfoHashes;
 
 use super::indexers::AskedIndexer;
 use super::model::CrossSeedOrigin;
-use super::queries::{TorrentDatabase, corrupt, hash};
+use super::persistence::stored;
+use super::queries::{TorrentDatabase, corrupt, count, hash};
 use super::sealed::{open_metainfo, seal_metainfo};
 
 /// The most of a .torrent that is fetched and kept.
@@ -197,6 +199,14 @@ impl SnatchKey {
     }
 }
 
+/// The item a torrent is added for, and what that decides of it: written
+/// with the torrent's own rows, or not at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnatchMade {
+    pub key: SnatchKey,
+    pub decision: SnatchDecision,
+}
+
 /// An item's row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snatch {
@@ -375,6 +385,39 @@ async fn put_tx(
     Ok(written > 0)
 }
 
+// Writes what came of an item, with the job added for it, and takes its
+// .torrent away.
+pub(super) async fn decide_tx(
+    tx: &mut SqlTx<'_>,
+    key: &SnatchKey,
+    decision: SnatchDecision,
+    hashes: Option<InfoHashes>,
+    made: Option<JobId>,
+) -> Result<(), StateError> {
+    let (v1, v2) = hashes.map_or((None, None), |hashes| (hashes.v1, hashes.v2));
+    tx.execute(
+        &format!(
+            "UPDATE cross_seed_snatches \
+                SET state = {{}}, decision = {{}}, \
+                    info_hash_v1 = {{}}, info_hash_v2 = {{}}, made_job_id = {{}} WHERE {AT_KEY}"
+        ),
+        &key.after([
+            SqlArg::Text(SnatchState::Fetched.code().to_owned()),
+            SqlArg::Text(decision.code().to_owned()),
+            SqlArg::OptBytes(v1.map(|hash| hash.0.to_vec())),
+            SqlArg::OptBytes(v2.map(|hash| hash.0.to_vec())),
+            SqlArg::OptI64(made.map(|job_id| stored(job_id.0)).transpose()?),
+        ]),
+    )
+    .await?;
+    tx.execute(
+        &format!("DELETE FROM cross_seed_snatch_metainfo WHERE {AT_KEY}"),
+        &key.args(),
+    )
+    .await
+    .map(drop)
+}
+
 // What of a source's a removal takes, at most as many rows as the third bind
 // says: its snatches go, each with its .torrent, and the torrents it asked
 // for forget it.
@@ -470,6 +513,8 @@ pub trait CrossSeedSnatches {
         hashes: Option<InfoHashes>,
     ) -> Result<(), StateError>;
     fn snatch(&self, key: SnatchKey) -> Result<Option<Snatch>, StateError>;
+    /// The torrent added for `key`, and how it was; None when none was.
+    fn snatch_made(&self, key: SnatchKey) -> Result<Option<(JobId, SnatchDecision)>, StateError>;
     /// At most `limit` rows after `after`, the newest first.
     fn list_snatches(
         &self,
@@ -722,34 +767,34 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         decision: SnatchDecision,
         hashes: Option<InfoHashes>,
     ) -> Result<(), StateError> {
-        let (v1, v2) = hashes.map_or((None, None), |hashes| (hashes.v1, hashes.v2));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, "decide_cross_seed_snatch", |tx| {
-                Box::pin(async move {
-                    tx.execute(
-                        &format!(
-                            "UPDATE cross_seed_snatches \
-                                SET state = {{}}, decision = {{}}, \
-                                    info_hash_v1 = {{}}, info_hash_v2 = {{}} WHERE {AT_KEY}"
-                        ),
-                        &key.after([
-                            SqlArg::Text(SnatchState::Fetched.code().to_owned()),
-                            SqlArg::Text(decision.code().to_owned()),
-                            SqlArg::OptBytes(v1.map(|hash| hash.0.to_vec())),
-                            SqlArg::OptBytes(v2.map(|hash| hash.0.to_vec())),
-                        ]),
-                    )
-                    .await?;
-                    tx.execute(
-                        &format!("DELETE FROM cross_seed_snatch_metainfo WHERE {AT_KEY}"),
-                        &key.args(),
-                    )
-                    .await
-                    .map(drop)
-                })
+                Box::pin(async move { decide_tx(tx, &key, decision, hashes, None).await })
             })
             .await
+        })
+    }
+
+    fn snatch_made(&self, key: SnatchKey) -> Result<Option<(JobId, SnatchDecision)>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let made = SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                &format!(
+                    "SELECT made_job_id, decision FROM cross_seed_snatches \
+                      WHERE {AT_KEY} AND made_job_id IS NOT NULL AND decision IS NOT NULL"
+                ),
+                &key.args(),
+            )
+            .await?;
+            made.map(|row| {
+                Ok((
+                    JobId(count(&row, "made_job_id")?),
+                    SnatchDecision::of_code(&row.text("decision")?),
+                ))
+            })
+            .transpose()
         })
     }
 

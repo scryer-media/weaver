@@ -15,13 +15,13 @@ use weaver_torrent::TorrentFormat;
 use super::cross_seed::{CrossSeedQueries, StoredTorrents};
 use super::file_index_tests::{add, execute, made};
 use super::persistence::{
-    FilesMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
-    TorrentsPersistenceInsertTorrentQueries,
+    BeginsWith, FilesMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
+    TorrentsPersistenceInsertTorrentQueries, TorrentsPersistenceMarkTorrentRetiringInternalQueries,
 };
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH, SnatchDecision,
-    SnatchKey, SnatchState, UndecidedFrom,
+    SnatchKey, SnatchMade, SnatchState, UndecidedFrom,
 };
 use super::test_fixture::torrent;
 use super::{TorrentInsert, TorrentRecord};
@@ -396,8 +396,9 @@ fn a_decided_item_keeps_no_torrent_file() {
     assert!(db.snatch_metainfo(snatch_key(1, 2)).unwrap().is_some());
 }
 
-// A folder is its job's while the job is stored or in history, or while a
-// torrent has a path in it; of any other job it is nobody's.
+// A folder is its job's while the job is queued, stored or in history, or
+// while a torrent has a path in it, one being removed too; of any other job
+// it is nobody's.
 #[test]
 fn a_folder_is_known_by_its_job_and_by_what_is_in_it() {
     let db = Database::open_in_memory().unwrap();
@@ -415,13 +416,26 @@ fn a_folder_is_known_by_its_job_and_by_what_is_in_it() {
     );
     let known = |id, dir: &str| {
         StoredTorrents(&db)
-            .known(JobId(id), std::path::Path::new(dir))
+            .known(id, std::path::Path::new(dir))
             .unwrap()
     };
-    assert!(known(1, "/data/other"));
-    assert!(known(2, "/data/other"));
-    assert!(known(3, "/data/one"));
-    assert!(!known(3, "/data/other"));
+    let job = |id| Some(JobId(id));
+    assert!(known(job(1), "/data/other"));
+    assert!(known(job(2), "/data/other"));
+    assert!(known(job(3), "/data/one"));
+    assert!(known(None, "/data/one"));
+    assert!(!known(job(3), "/data/other"));
+    assert!(!known(None, "/data/other"));
+    db.mark_torrent_retiring(JobId(1), false).unwrap();
+    assert!(known(job(3), "/data/one"));
+    assert!(known(None, "/data/one"));
+    execute(
+        &db,
+        "INSERT INTO active_jobs (job_id, nzb_hash, nzb_path, output_dir, created_at) \
+         VALUES (4, x'00', 'a.nzb', '/data/four', 1)",
+        vec![],
+    );
+    assert!(known(job(4), "/data/other"));
 }
 
 // The items fetched and not decided are read by page, the oldest first, those
@@ -651,4 +665,53 @@ fn the_list_of_snatches_pages_without_a_row_lost_or_twice() {
         skip(100 + paged.len() as u32, 1_000);
     }
     assert_eq!(paged, every);
+}
+
+// A torrent added for an item decides it in the write that stores it: with
+// neither, when the torrent is here already.
+#[test]
+fn a_torrent_and_its_item_are_stored_as_one() {
+    let db = Database::open_in_memory().unwrap();
+    let [first, second] = [1, 2].map(|guid| {
+        let key = SnatchKey {
+            origin: CrossSeedOrigin::Feed,
+            origin_id: 1,
+            guid_hash: [guid; 32],
+        };
+        assert_eq!(db.begin_snatch(key, 5).unwrap(), None);
+        db.keep_snatch(key, b"d4:infodee", 5).unwrap();
+        key
+    });
+    let add = |job_id, key| {
+        let snatch = Some(SnatchMade {
+            key,
+            decision: SnatchDecision::AddedPartly,
+        });
+        db.insert_placed_torrent(
+            &torrent(job_id, Some([5; 20]), Some([6; 32])),
+            &[],
+            &Default::default(),
+            None,
+            BeginsWith {
+                snatch,
+                ..BeginsWith::default()
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(add(5, first), TorrentInsert::Inserted);
+    let row = db.snatch(first).unwrap().unwrap();
+    assert_eq!(row.decision, Some(SnatchDecision::AddedPartly));
+    assert_eq!(
+        (row.info_hash_v1, row.info_hash_v2),
+        (Some([5; 20]), Some([6; 32]))
+    );
+    assert_eq!(db.snatch_metainfo(first).unwrap(), None);
+    let made = Some((JobId(5), SnatchDecision::AddedPartly));
+    assert_eq!(db.snatch_made(first).unwrap(), made);
+
+    assert_eq!(add(6, second), TorrentInsert::Duplicate(JobId(5)));
+    assert_eq!(db.snatch(second).unwrap().unwrap().decision, None);
+    assert_eq!(db.snatch_made(second).unwrap(), None);
+    assert!(db.snatch_metainfo(second).unwrap().is_some());
 }

@@ -24,13 +24,16 @@ use crate::torrents::admission::{Manifest, Refusal};
 use crate::torrents::identity::ClientIdentity;
 use crate::torrents::metrics::{FetchOutcome, TorrentEvent};
 use crate::torrents::model::Adopted;
-use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+use crate::torrents::persistence::{
+    BeginsWith, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
+};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::sessions::{RoutePlan, SessionError};
+use crate::torrents::snatches::SnatchMade;
 use crate::torrents::{
     ContentLayout, Infohash, KeptIntent, TorrentCounters, TorrentInsert, TorrentIntent,
     TorrentRecord, TorrentSource, TrackerEntry, admission, files, status,
@@ -277,6 +280,42 @@ pub enum AddError {
     // The caller may not save there (`may_place`).
     #[error("{0}")]
     Forbidden(String),
+}
+
+// What a torrent has from its add, written with it.
+#[derive(Default)]
+pub(super) struct Begins {
+    // The peers it begins with: a magnet's `x.pe` ones, kept from its add
+    // (libtorrent `parse_magnet_uri` makes them the add's peers, and
+    // `torrent::write_resume_data` saves them).
+    pub(super) peers: ResumePeers,
+    // A magnet's web seeds until its metainfo is in.
+    pub(super) pending: Vec<PendingWebSeed>,
+    // The item it is added for.
+    pub(super) snatch: Option<SnatchMade>,
+}
+
+// Why a torrent is not in the database.
+pub(super) enum NotInserted {
+    Refused(AddError),
+    // Its write was answered with this error, and whether it is there could
+    // not be read either.
+    Unsure(crate::StateError),
+}
+
+impl From<AddError> for NotInserted {
+    fn from(error: AddError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<NotInserted> for AddError {
+    fn from(why: NotInserted) -> Self {
+        match why {
+            NotInserted::Refused(error) => error,
+            NotInserted::Unsure(error) => Self::State(state_error(error)),
+        }
+    }
 }
 
 // Why a caller that only controls is refused a save location.
@@ -701,10 +740,10 @@ impl TorrentService {
                         &parsed.trackers,
                         &adopted,
                         Some(held),
-                        ResumePeers::default(),
-                        Vec::new(),
+                        Begins::default(),
                     )
                     .await
+                    .map_err(AddError::from)
                 {
                     Ok(torrent) => torrent,
                     Err(error) => {
@@ -802,10 +841,15 @@ impl TorrentService {
                 // Its `ws=` seeds are kept with it until its metainfo is in,
                 // whichever fetch brings it (libtorrent keeps a magnet's
                 // `url_seeds` with the torrent from its add).
-                let pending = link_web_seeds(&magnet.web_seeds);
+                let begins = Begins {
+                    peers,
+                    pending: link_web_seeds(&magnet.web_seeds),
+                    snatch: None,
+                };
                 let mut torrent = match self
-                    .insert(record, &trackers, &Adopted::default(), None, peers, pending)
+                    .insert(record, &trackers, &Adopted::default(), None, begins)
                     .await
+                    .map_err(AddError::from)
                 {
                     Ok(torrent) => torrent,
                     Err(error) => {
@@ -1393,13 +1437,13 @@ impl TorrentService {
         // What it holds where its files go; None for a magnet, which holds
         // its whole folder until its metainfo arrives.
         held: Option<Vec<String>>,
-        // The peers it begins with: a magnet's `x.pe` ones, kept from its
-        // add (libtorrent `parse_magnet_uri` makes them the add's peers,
-        // and `torrent::write_resume_data` saves them).
-        peers: ResumePeers,
-        // A magnet's web seeds until its metainfo is in, written with it.
-        pending: Vec<PendingWebSeed>,
-    ) -> Result<Live, AddError> {
+        begins: Begins,
+    ) -> Result<Live, NotInserted> {
+        let Begins {
+            peers,
+            pending,
+            snatch,
+        } = begins;
         // The table keeps a URL once in a tier, the first that names it:
         // the same list is written and held, so the two never differ.
         let trackers = once_a_tier(trackers);
@@ -1412,22 +1456,47 @@ impl TorrentService {
         let rule_id = rule.map(|rule| rule.id);
         let adopted = adopted.clone();
         let saved = peers.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        let seams = self.inner.holds.seams.clone();
         let inserted = self
             .db(move |db| {
-                let peers = Some(&saved).filter(|peers| **peers != ResumePeers::default());
-                db.insert_placed_torrent(
-                    &record,
-                    &trackers,
-                    &adopted,
-                    held.as_deref(),
-                    peers,
-                    &pending,
-                )
-                .map(|inserted| (inserted, record, trackers, pending))
+                let with = BeginsWith {
+                    peers: Some(&saved).filter(|peers| **peers != ResumePeers::default()),
+                    pending: &pending,
+                    snatch,
+                };
+                let insert =
+                    || db.insert_placed_torrent(&record, &trackers, &adopted, held.as_deref(), with);
+                #[cfg(any(test, feature = "test-support"))]
+                let insert = || seams.inserted(insert);
+                let committed = || {
+                    #[cfg(any(test, feature = "test-support"))]
+                    seams.insert_read()?;
+                    db.torrent_job_ids_among(&[record.job_id])
+                };
+                // An error may be of the answer alone: whether its row is
+                // there says what became of the add.
+                let inserted = match insert() {
+                    Ok(inserted) => Ok(inserted),
+                    Err(error) => match committed() {
+                        Ok(stored) if stored.contains(&record.job_id) => {
+                            tracing::warn!(job_id = record.job_id.0, %error, "a torrent was stored though its write was answered with an error");
+                            Ok(TorrentInsert::Inserted)
+                        }
+                        Ok(_) => Err(AddError::State(state_error(error)).into()),
+                        Err(unread) => {
+                            tracing::warn!(job_id = record.job_id.0, %error, %unread, "whether a torrent was stored could not be read");
+                            Err(NotInserted::Unsure(error))
+                        }
+                    },
+                };
+                Ok((inserted, record, trackers, pending))
             })
-            .await;
+            .await
+            .map_err(NotInserted::Unsure)?;
+        let (inserted, record, trackers, pending) = inserted;
         match inserted {
-            Ok((TorrentInsert::Inserted, record, trackers, pending)) => {
+            Ok(TorrentInsert::Inserted) => {
                 let now = self.inner.clock.unix_ms();
                 let mut torrent = Live::new(record, TorrentCounters::default(), peers, now);
                 torrent.rule_id = rule_id;
@@ -1435,8 +1504,8 @@ impl TorrentService {
                 torrent.pending_web_seeds = pending;
                 Ok(torrent)
             }
-            Ok((TorrentInsert::Duplicate(existing), ..)) => Err(self.already(existing).await),
-            Err(error) => Err(AddError::State(state_error(error))),
+            Ok(TorrentInsert::Duplicate(existing)) => Err(self.already(existing).await.into()),
+            Err(error) => Err(error),
         }
     }
 

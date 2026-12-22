@@ -255,6 +255,10 @@ pub trait TorrentFileIndexQueries {
     /// left; none once it has ended. One read by key.
     fn file_index_backfill(&self) -> Result<Option<FileIndexBackfill>, StateError>;
 
+    /// Whether the index holds every torrent it is going to: the pass has
+    /// ended, or has none left to look at.
+    fn file_index_filled(&self) -> Result<bool, StateError>;
+
     /// The next batch of `pass`. False when nothing is left of it. For a
     /// thread that may block: it opens and reads the batch's metainfo.
     fn index_stored_files(&self, pass: &mut FileIndexBackfill) -> Result<bool, StateError>;
@@ -420,6 +424,22 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
             unreadable: 0,
             sealed: 0,
         }))
+    }
+
+    fn file_index_filled(&self) -> Result<bool, StateError> {
+        let Some(after) = place_of_pass(self.borrow(), BACKFILL_KEY)? else {
+            return Ok(true);
+        };
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                BACKFILL_PAGE_SQL,
+                &[SqlArg::I64(after.unwrap_or(-1)), SqlArg::I64(1)],
+            )
+            .await
+            .map(|left| left.is_none())
+        })
     }
 
     fn index_stored_files(&self, pass: &mut FileIndexBackfill) -> Result<bool, StateError> {

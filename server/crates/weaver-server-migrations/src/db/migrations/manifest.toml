@@ -2819,3 +2819,20 @@ kind = "sql"
 file = "migrations/0180_cross_seed_indexer_generation/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 181
+description = "The torrent added for a cross-seed item, kept with what came of it"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0181_cross_seed_snatch_made/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0181_cross_seed_snatch_made/postgres.sql"
+engine = "postgres"
+scope = "all"

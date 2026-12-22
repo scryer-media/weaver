@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use tokio::sync::broadcast;
+use tokio::time::Instant;
 
 use super::searching::{IndexerFault, rung};
 use super::service::{NotAdded, RssService};
@@ -63,25 +64,37 @@ pub(super) struct Matched {
     pass: tokio::sync::Mutex<()>,
 }
 
+// Waits are measured on the clock that only goes on: one set back or forward
+// neither holds an item nor brings them all at once.
 struct Waiting {
     // The time of the oldest row to go through.
     since: Option<i64>,
     held: HashMap<SnatchKey, Held>,
     // The time of the oldest row that is not held for want of room, and when
     // they are gone through again.
-    over: Option<(i64, i64)>,
+    over: Option<(i64, Instant)>,
+    // How often something shared came: one looked at meanwhile may have
+    // missed it.
+    came: u64,
 }
 
 // An item looked at that nothing came of yet.
 struct Held {
     at: i64,
     tries: u32,
-    due: i64,
+    due: Instant,
     // The torrents that have to change before anything can.
     on: Vec<JobId>,
-    // Whether it waits for its route.
-    on_route: bool,
+    on_shared: Option<Shared>,
     reached: Reached,
+}
+
+// What every item that waits for it waits for together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shared {
+    Route,
+    // The files of the torrents stored before there was an index are in it.
+    Index,
 }
 
 impl Matched {
@@ -92,6 +105,7 @@ impl Matched {
                 since: Some(i64::MIN),
                 held: HashMap::new(),
                 over: None,
+                came: 0,
             }),
             rung: tokio::sync::Notify::new(),
             pass: tokio::sync::Mutex::new(()),
@@ -111,13 +125,13 @@ impl Waiting {
     }
 
     // When the next of those that wait is to be looked at again.
-    fn due(&self) -> Option<i64> {
+    fn due(&self) -> Option<Instant> {
         let held = self.held.values().map(|held| held.due);
         held.chain(self.over.map(|(_, due)| due)).min()
     }
 
     // Those to look at again at `now`, the oldest first.
-    fn take_due(&mut self, now: i64) -> Vec<(i64, SnatchKey)> {
+    fn take_due(&mut self, now: Instant) -> Vec<(i64, SnatchKey)> {
         if let Some((since, _)) = self.over.take_if(|(_, due)| *due <= now) {
             self.add(since);
         }
@@ -132,32 +146,56 @@ impl Waiting {
     }
 
     // Nothing came of `key` yet, which waits for `on`.
-    fn put_off(&mut self, key: SnatchKey, at: i64, now: i64, why: Later) {
+    fn put_off(&mut self, key: SnatchKey, at: i64, now: Instant, why: Later) {
         let was = self.held.get(&key).map(|held| held.tries);
         if was.is_none() && self.held.len() >= MOST_HELD {
-            let (since, due) = self.over.unwrap_or((at, now + OVER_WAIT_SECS));
+            let (since, due) = self.over.unwrap_or((at, now + secs(OVER_WAIT_SECS)));
             self.over = Some((since.min(at), due));
             return;
         }
         let tries = was.unwrap_or(0);
+        let missed = why.on_shared.is_some() && why.seen != self.came;
         let held = Held {
             at,
             tries: tries.saturating_add(1),
-            due: now + wait_after(tries),
+            due: if missed {
+                now
+            } else {
+                now + secs(wait_after(tries))
+            },
             on: why.on,
-            on_route: why.on_route,
+            on_shared: why.on_shared,
             reached: why.reached,
         };
         self.held.insert(key, held);
     }
 
+    // What those not held wait for is not known: anything that comes may be
+    // it.
+    fn over_due(&mut self, now: Instant) {
+        if let Some((_, due)) = &mut self.over {
+            *due = now;
+        }
+    }
+
+    // What `shared` is came: whoever waits for it is looked at now.
+    fn shared_came(&mut self, shared: Shared, now: Instant) {
+        self.came = self.came.wrapping_add(1);
+        self.over_due(now);
+        let held = self.held.values_mut();
+        for held in held.filter(|held| held.on_shared == Some(shared)) {
+            held.due = now;
+        }
+    }
+
     // `sources` changed: whoever waits for one, or was refused of one, is
-    // looked at now. None for any of them.
-    fn changed(&mut self, sources: Option<&HashSet<JobId>>) {
+    // looked at now. None when which did is not known: all are looked at,
+    // and what each was refused of for good stands.
+    fn changed(&mut self, sources: Option<&HashSet<JobId>>, now: Instant) {
+        self.over_due(now);
         for held in self.held.values_mut() {
             let Some(sources) = sources else {
-                held.reached = Reached::default();
-                held.due = i64::MIN;
+                held.due = now;
                 continue;
             };
             let refused: Vec<_> = held
@@ -166,7 +204,7 @@ impl Waiting {
                 .filter(|source| sources.contains(source))
                 .collect();
             if !refused.is_empty() || held.on.iter().any(|source| sources.contains(source)) {
-                held.due = i64::MIN;
+                held.due = now;
             }
             for source in refused {
                 held.reached.forget(source);
@@ -179,8 +217,31 @@ impl Waiting {
 #[derive(Default)]
 struct Later {
     on: Vec<JobId>,
-    on_route: bool,
+    on_shared: Option<Shared>,
+    // How often something shared had come when it was looked at.
+    seen: u64,
     reached: Reached,
+}
+
+const fn shared_of(cause: CrossSeedWait) -> Option<Shared> {
+    match cause {
+        CrossSeedWait::NoNetwork => Some(Shared::Route),
+        CrossSeedWait::Indexing => Some(Shared::Index),
+        CrossSeedWait::Removing
+        | CrossSeedWait::SourceNotRestored
+        | CrossSeedWait::SourceHeld
+        | CrossSeedWait::SourceIncomplete
+        | CrossSeedWait::SourceUnchecked
+        | CrossSeedWait::SourceUnread
+        | CrossSeedWait::NotPlaced
+        | CrossSeedWait::TorrentUnread
+        | CrossSeedWait::Store
+        | CrossSeedWait::Stopped => None,
+    }
+}
+
+fn secs(wait: i64) -> Duration {
+    Duration::from_secs(wait.unsigned_abs())
 }
 
 // Why nothing came of an item yet.
@@ -306,8 +367,11 @@ pub(super) enum Unmatched {
     NotYet,
     /// The fetch never left: it is made again, and was not counted.
     Unsent(FetchFault),
-    /// The fetch failed, and is made again.
-    Unfetched(FetchFault),
+    /// The fetch failed, and is made again from this time on.
+    Unfetched {
+        fault: FetchFault,
+        next_at: i64,
+    },
     /// The fetch failed, and was the last.
     GaveUp(FetchFault),
     Store(StateError),
@@ -325,7 +389,7 @@ impl std::fmt::Display for Unmatched {
             Self::NoSizeAlike => "no complete torrent here is of about the item's size",
             Self::AskedBefore => "the item's .torrent was asked for before",
             Self::NotYet => "the item's .torrent is not to be asked for again yet",
-            Self::Unsent(fault) | Self::Unfetched(fault) => {
+            Self::Unsent(fault) | Self::Unfetched { fault, .. } => {
                 return write!(f, "failed to fetch an item to match: {fault}");
             }
             Self::GaveUp(fault) => {
@@ -364,7 +428,7 @@ impl From<Unmatched> for NotAdded {
             | Unmatched::NoSizeAlike
             | Unmatched::AskedBefore => Self::Ignored(text),
             Unmatched::NotYet => Self::NotYet,
-            Unmatched::Unsent(_) | Unmatched::Unfetched(_) => Self::Unfetched(text),
+            Unmatched::Unsent(_) | Unmatched::Unfetched { .. } => Self::Unfetched(text),
             Unmatched::Cancelled | Unmatched::GaveUp(_) | Unmatched::Store(_) => Self::Failed(text),
         }
     }
@@ -444,7 +508,7 @@ impl RssService {
             Err(BodyFailure::Failed(fault)) => {
                 let next = self.ask(move |db| db.fail_snatch(key, now)).await?;
                 return Err(match next {
-                    Some(_) => Unmatched::Unfetched(fault),
+                    Some(next_at) => Unmatched::Unfetched { fault, next_at },
                     None => Unmatched::GaveUp(fault),
                 });
             }
@@ -476,23 +540,26 @@ impl RssService {
 
     // Whoever waits for `sources`, or for any with None, is looked at again.
     pub(super) fn sources_changed(&self, sources: Option<&HashSet<JobId>>) {
-        self.inner.matched.undecided().changed(sources);
+        let now = Instant::now();
+        self.inner.matched.undecided().changed(sources, now);
     }
 
-    // The routes changed: whoever waits for one is looked at again.
-    fn matched_routes_changed(&self) {
-        let mut undecided = self.inner.matched.undecided();
-        for held in undecided.held.values_mut().filter(|held| held.on_route) {
-            held.due = i64::MIN;
-        }
-        drop(undecided);
+    fn shared_came(&self, shared: Shared) {
+        let now = Instant::now();
+        self.inner.matched.undecided().shared_came(shared, now);
         self.inner.matched.rung.notify_one();
     }
 
     /// A route was saved: what waits for one is gone on with.
     pub fn routes_changed(&self) {
-        self.matched_routes_changed();
+        self.shared_came(Shared::Route);
         self.announced_routes_changed();
+    }
+
+    /// The files of the torrents stored before there was an index are in it:
+    /// what waits for that is gone on with.
+    pub fn files_indexed(&self) {
+        self.shared_came(Shared::Index);
     }
 
     pub(super) fn torrents_take_new(&self) -> bool {
@@ -539,10 +606,7 @@ impl RssService {
                 sources = made_ready(&mut ready) => self.sources_changed(sources.as_ref()),
                 () = async {
                     match due {
-                        Some(due) => {
-                            let wait = due.saturating_sub(self.now()).max(1).unsigned_abs();
-                            tokio::time::sleep(Duration::from_secs(wait)).await;
-                        }
+                        Some(due) => tokio::time::sleep_until(due).await,
                         None => std::future::pending().await,
                     }
                 } => {}
@@ -560,7 +624,7 @@ impl RssService {
         }
         let (due, since) = {
             let mut undecided = self.inner.matched.undecided();
-            (undecided.take_due(self.now()), undecided.since.take())
+            (undecided.take_due(Instant::now()), undecided.since.take())
         };
         for (at, key) in due {
             if !self.look_at(key, at).await {
@@ -585,7 +649,7 @@ impl RssService {
                 Ok(page) => page,
                 Err(error) => {
                     tracing::warn!(%error, "the items fetched to be matched could not be read");
-                    let due = self.now() + WAITS_SECS[0];
+                    let due = Instant::now() + secs(WAITS_SECS[0]);
                     let mut undecided = self.inner.matched.undecided();
                     undecided.over = Some(
                         undecided
@@ -615,13 +679,11 @@ impl RssService {
     // Hands an item to the torrents, and remembers what it waits for when
     // nothing came of it; false when they take none now.
     async fn look_at(&self, key: SnatchKey, at: i64) -> bool {
-        let reached = self
-            .inner
-            .matched
-            .undecided()
-            .held
-            .get(&key)
-            .map(|held| held.reached.clone());
+        let (reached, seen) = {
+            let undecided = self.inner.matched.undecided();
+            let held = undecided.held.get(&key);
+            (held.map(|held| held.reached.clone()), undecided.came)
+        };
         let first = reached.is_none();
         let service = self.clone();
         // A task of its own: one that panics costs its item alone.
@@ -643,7 +705,8 @@ impl RssService {
                 match why {
                     Undecided::NotYet(_, later) => later,
                     Undecided::Refused(refusal) => Later {
-                        on_route: refusal.reason == RefusalReason::NoNetwork,
+                        on_shared: (refusal.reason == RefusalReason::NoNetwork)
+                            .then_some(Shared::Route),
                         ..Later::default()
                     },
                     Undecided::Off | Undecided::Store(_) => Later::default(),
@@ -654,7 +717,7 @@ impl RssService {
                 Later::default()
             }
         };
-        let now = self.now();
+        let (now, later) = (Instant::now(), Later { seen, ..later });
         self.inner.matched.undecided().put_off(key, at, now, later);
         true
     }
@@ -679,16 +742,19 @@ impl RssService {
             CrossSeedOrigin::Announce => CrossSeedAsker::ANNOUNCE,
             // What the operator hands over is not fetched, and has no row.
             CrossSeedOrigin::Operator => CrossSeedAsker::OPERATOR,
-        };
+        }
+        .for_item(key);
         let answer = intake.cross_seed(metainfo, asker, reached).await?;
         let decision = match answer.came {
-            CrossSeedCame::Made(made) => made.decision,
+            // Written with the torrent.
+            CrossSeedCame::Made(_) => return Ok(()),
             CrossSeedCame::Refused(decision) => decision,
             CrossSeedCame::Waits { cause, on } => {
                 let later = Later {
                     on,
-                    on_route: cause == CrossSeedWait::NoNetwork,
+                    on_shared: shared_of(cause),
                     reached: answer.reached,
+                    ..Later::default()
                 };
                 return Err(Undecided::NotYet(cause, later));
             }
@@ -838,5 +904,49 @@ pub(super) fn fetchable(item: &FeedItem) -> Result<(&str, u64), NotFetchable> {
     match item.size_bytes {
         Some(size) if size > 0 => Ok((url, size)),
         _ => Err(NotFetchable::NoSize),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(at: usize) -> SnatchKey {
+        let mut guid_hash = [0; 32];
+        guid_hash[..8].copy_from_slice(&at.to_be_bytes());
+        SnatchKey {
+            origin: CrossSeedOrigin::Feed,
+            origin_id: 1,
+            guid_hash,
+        }
+    }
+
+    // What those past the most held wait for is not known, so whatever comes
+    // has them looked at.
+    #[tokio::test]
+    async fn those_not_held_are_looked_at_with_whatever_comes() {
+        let other = HashSet::from([JobId(1)]);
+        type Comes<'a> = &'a dyn Fn(&mut Waiting, Instant);
+        let comes: [Comes<'_>; 4] = [
+            &|waiting, now| waiting.shared_came(Shared::Route, now),
+            &|waiting, now| waiting.shared_came(Shared::Index, now),
+            &|waiting, now| waiting.changed(Some(&other), now),
+            &|waiting, now| waiting.changed(None, now),
+        ];
+        for comes in comes {
+            let matched = Matched::new();
+            let mut waiting = matched.undecided();
+            waiting.since = None;
+            let now = Instant::now();
+            for at in 0..=MOST_HELD {
+                waiting.put_off(key(at), 5, now, Later::default());
+            }
+            assert_eq!(waiting.held.len(), MOST_HELD);
+            waiting.take_due(now);
+            assert_eq!(waiting.since, None);
+            comes(&mut waiting, now);
+            waiting.take_due(now);
+            assert_eq!(waiting.since, Some(5));
+        }
     }
 }

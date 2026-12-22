@@ -323,6 +323,7 @@ fn cross_seed(metainfo: &str, extra: &str) -> String {
         r#"mutation {{ submitCrossSeed(input: {{ source: {{ metainfoBase64: "{metainfo}" }} {extra} }}) {{
             added {{ id sourceId proof link start bytesLeft }}
             trackersAdded {{ id count leftOut }}
+            trackersLeftOut {{ id leftOut }}
             refusal {{ code reason torrentId file }}
         }} }}"#
     )
@@ -396,6 +397,7 @@ async fn a_cross_seed_is_added_from_its_metainfo() {
         serde_json::json!({
             "added": null,
             "trackersAdded": null,
+            "trackersLeftOut": null,
             "refusal": {
                 "code": "ALREADY_HELD", "reason": "ALREADY_HELD",
                 "torrentId": id, "file": null,
@@ -428,6 +430,19 @@ async fn a_torrent_here_gains_the_trackers_of_one_submitted() {
         serde_json::json!({
             "added": null,
             "trackersAdded": { "id": held, "count": 1, "leftOut": 0 },
+            "trackersLeftOut": null,
+            "refusal": null,
+        })
+    );
+    // One of a network it is not on is left out, and said to be.
+    let hidden = tracked_metainfo(&bare, "http://tracker.i2p/announce");
+    let answer = data(rig.execute(&cross_seed(&hidden, "")).await);
+    assert_eq!(
+        answer["submitCrossSeed"],
+        serde_json::json!({
+            "added": null,
+            "trackersAdded": null,
+            "trackersLeftOut": { "id": held, "leftOut": 1 },
             "refusal": null,
         })
     );

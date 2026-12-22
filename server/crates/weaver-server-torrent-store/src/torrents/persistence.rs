@@ -352,10 +352,32 @@ pub struct TorrentSettingRows {
     pub policy_override: Vec<(JobId, Option<SeedingPolicy>)>,
 }
 
+/// Whose held paths are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holders {
+    Live,
+    /// Those a removal left retiring too.
+    All,
+}
+
 pub trait TorrentsPersistenceLiveHeldPathsInternalQueries {
     fn live_held_paths(
         &self,
         keys: &[PathBuf],
+    ) -> Result<std::collections::BTreeSet<PathBuf>, StateError> {
+        self.held_paths_of(keys, Holders::Live)
+    }
+    // The same of every torrent, one a removal left retiring too.
+    fn held_paths(
+        &self,
+        keys: &[PathBuf],
+    ) -> Result<std::collections::BTreeSet<PathBuf>, StateError> {
+        self.held_paths_of(keys, Holders::All)
+    }
+    fn held_paths_of(
+        &self,
+        keys: &[PathBuf],
+        holders: Holders,
     ) -> Result<std::collections::BTreeSet<PathBuf>, StateError>;
     fn set_torrents_held(&self, torrents: &[(JobId, Vec<String>)]) -> Result<(), StateError>;
     fn add_torrent_held(&self, job_id: JobId, held: &[String]) -> Result<(), StateError>;
@@ -372,9 +394,10 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
     // chunk of `keys`, and one for each chunk of the folders above them.
     // What comes back is bounded by what live torrents hold there, never by
     // how many share a folder above it.
-    fn live_held_paths(
+    fn held_paths_of(
         &self,
         keys: &[PathBuf],
+        holders: Holders,
     ) -> Result<std::collections::BTreeSet<PathBuf>, StateError> {
         use weaver_server_db::persistence::sql_runtime::SqlEngine;
         if keys.is_empty() {
@@ -409,9 +432,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
                 SqlEngine::Sqlite => "h.path".to_owned(),
                 SqlEngine::Postgres => "h.path COLLATE \"C\"".to_owned(),
             };
-            let select = "SELECT DISTINCT h.path FROM torrent_held_paths h \
-                          JOIN torrents t ON t.job_id = h.job_id \
-                          WHERE t.retiring IS NULL AND";
+            let select = match holders {
+                Holders::Live => {
+                    "SELECT DISTINCT h.path FROM torrent_held_paths h \
+                     JOIN torrents t ON t.job_id = h.job_id WHERE t.retiring IS NULL AND"
+                }
+                Holders::All => "SELECT DISTINCT h.path FROM torrent_held_paths h WHERE",
+            };
             let mut found = std::collections::BTreeSet::new();
             let rows_per = weaver_server_db::persistence::sql_runtime::max_rows_for_engine(
                 datastore.engine(),
@@ -1414,8 +1441,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             trackers,
             &super::model::Adopted::default(),
             None,
-            None,
-            &[],
+            BeginsWith::default(),
         )
     }
 
@@ -2190,6 +2216,17 @@ pub struct FilesMove<'a> {
     pub carried: Carried,
 }
 
+// What is written with a torrent's row as it is added.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BeginsWith<'a> {
+    // The peers and bans it has from its add.
+    pub peers: Option<&'a ResumePeers>,
+    // A magnet's web seeds before its metainfo.
+    pub pending: &'a [PendingWebSeed],
+    // The item it is added for, which the add decides.
+    pub snatch: Option<super::snatches::SnatchMade>,
+}
+
 pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
     fn insert_placed_torrent(
         &self,
@@ -2197,8 +2234,7 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         trackers: &[TrackerEntry],
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
-        peers: Option<&ResumePeers>,
-        pending: &[PendingWebSeed],
+        with: BeginsWith<'_>,
     ) -> Result<TorrentInsert, StateError>;
     fn write_torrent_seed_modes(&self, writes: TorrentSeedWrites) -> Result<(), StateError>;
     fn update_torrent_intents(&self, groups: &[(KeptIntent, &[JobId])]) -> Result<(), StateError>;
@@ -2318,11 +2354,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         trackers: &[TrackerEntry],
         adopted: &super::model::Adopted,
         held: Option<&[String]>,
-        // The peers and bans it begins with, written with it.
-        peers: Option<&ResumePeers>,
-        // A magnet's web seeds before its metainfo, written with it.
-        pending: &[PendingWebSeed],
+        with: BeginsWith<'_>,
     ) -> Result<TorrentInsert, StateError> {
+        let BeginsWith {
+            peers,
+            pending,
+            snatch,
+        } = with;
         check_pending_web_seeds(pending)?;
         let pending = pending.to_vec();
         let adopted = adopted_text(adopted)?;
@@ -2343,6 +2381,17 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             return Err(StateError::Database(
                 "a torrent needs a v1 or a v2 infohash".to_string(),
             ));
+        }
+        let mut hashes = weaver_torrent::core::hash_id::InfoHashes { v1: None, v2: None };
+        for infohash in &infohashes {
+            match infohash {
+                super::model::Infohash::V1(hash) => {
+                    hashes.v1 = Some(weaver_torrent::core::Id20::new(*hash))
+                }
+                super::model::Infohash::V2(hash) => {
+                    hashes.v2 = Some(weaver_torrent::core::Id32::new(*hash))
+                }
+            }
         }
         let job_id = torrent.job_id;
         let key = self.borrow().encryption_key().cloned();
@@ -2434,6 +2483,16 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                                 origin_id,
                                 linked_files,
                             ],
+                        )
+                        .await?;
+                    }
+                    if let Some(made) = snatch {
+                        super::snatches::decide_tx(
+                            tx,
+                            &made.key,
+                            made.decision,
+                            Some(hashes),
+                            Some(job_id),
                         )
                         .await?;
                     }

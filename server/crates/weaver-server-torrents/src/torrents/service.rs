@@ -1045,6 +1045,8 @@ pub struct Inner {
     pub ready: tokio::sync::broadcast::Sender<JobId>,
     // The cross-seeds whose files are being placed.
     placing: Arc<weaver_server_torrent_store::torrents::cross_place::Placing>,
+    // Whether the file index is known to hold every torrent it is going to.
+    files_indexed: AtomicBool,
     // How many views were built.
     #[cfg(any(test, feature = "test-support"))]
     views_built: std::sync::atomic::AtomicUsize,
@@ -1186,6 +1188,7 @@ impl TorrentService {
                 finished: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 ready: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
                 placing: Arc::default(),
+                files_indexed: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
@@ -2002,6 +2005,14 @@ pub type Tiers = Vec<Vec<String>>;
 pub struct Seams {
     // Lose the acknowledgement of the next committed tracker transaction.
     pub tracker_ack_lost: std::sync::atomic::AtomicBool,
+    // Lose the acknowledgement of the next torrent added.
+    pub insert_ack_lost: std::sync::atomic::AtomicBool,
+    // The next add that is not acknowledged is not committed either.
+    pub insert_undone: std::sync::atomic::AtomicBool,
+    // The next read of whether an add was committed fails.
+    pub insert_unread: std::sync::atomic::AtomicBool,
+    // The reads of this torrent's metainfo, to prove a cross-seed, fail.
+    pub proof_unread: Mutex<Option<JobId>>,
     // The write that ends a failed move of placed files, of what the
     // torrent made as the move left it, is refused once.
     pub move_undo_fails: std::sync::atomic::AtomicBool,
@@ -2052,6 +2063,34 @@ pub struct Seams {
     // A write of what a torrent holds is refused, 1 once its files moved
     // (`sync_held`), 2 before they move (`hold_destination`).
     pub sync_held_fails: std::sync::atomic::AtomicU8,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Seams {
+    // `insert`, with its answer lost when a test asks for that.
+    pub(crate) fn inserted(
+        &self,
+        insert: impl FnOnce() -> Result<crate::torrents::TorrentInsert, crate::StateError>,
+    ) -> Result<crate::torrents::TorrentInsert, crate::StateError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.insert_ack_lost.swap(false, SeqCst) {
+            return insert();
+        }
+        if !self.insert_undone.swap(false, SeqCst) {
+            insert()?;
+        }
+        Err(crate::StateError::Database("lost acknowledgement".into()))
+    }
+
+    pub(crate) fn insert_read(&self) -> Result<(), crate::StateError> {
+        if self
+            .insert_unread
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(crate::StateError::Database("unread".into()));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

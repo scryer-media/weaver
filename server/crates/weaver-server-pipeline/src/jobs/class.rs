@@ -20,7 +20,7 @@ use crate::proxies::ProxyRuntime;
 use crate::settings::SeedingPolicy;
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::CrossSeedOrigin;
-use crate::torrents::snatches::SnatchDecision;
+use crate::torrents::snatches::{SnatchDecision, SnatchKey};
 use tokio::sync::{broadcast, watch};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_torrent::core::hash_id::InfoHashes;
@@ -203,23 +203,29 @@ pub struct CrossSeedAsker {
     pub origin: CrossSeedOrigin,
     /// The source of that origin, for one that has several.
     pub id: Option<u32>,
+    /// The item it is asked for by: what comes of it is kept with the torrent
+    /// that is added.
+    pub item: Option<SnatchKey>,
 }
 
 impl CrossSeedAsker {
     pub const OPERATOR: Self = Self {
         origin: CrossSeedOrigin::Operator,
         id: None,
+        item: None,
     };
 
     pub const ANNOUNCE: Self = Self {
         origin: CrossSeedOrigin::Announce,
         id: None,
+        item: None,
     };
 
     pub const fn feed(id: u32) -> Self {
         Self {
             origin: CrossSeedOrigin::Feed,
             id: Some(id),
+            item: None,
         }
     }
 
@@ -227,6 +233,14 @@ impl CrossSeedAsker {
         Self {
             origin: CrossSeedOrigin::Indexer,
             id: Some(id),
+            item: None,
+        }
+    }
+
+    pub const fn for_item(self, item: SnatchKey) -> Self {
+        Self {
+            item: Some(item),
+            ..self
         }
     }
 }
@@ -281,6 +295,10 @@ pub enum CrossSeedWait {
     SourceUnread,
     #[error("its files could not be placed")]
     NotPlaced,
+    #[error("the files of the torrents stored before are still being indexed")]
+    Indexing,
+    #[error("a torrent that may have its files could not be read")]
+    TorrentUnread,
     #[error("the database could not be read or written")]
     Store,
     #[error("it was stopped")]

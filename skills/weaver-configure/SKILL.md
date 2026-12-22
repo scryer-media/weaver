@@ -153,7 +153,8 @@ a magnet.
    operator, who resumes it to download them. `trackersAdded` instead: the same torrent is held
    here as `id`, is public, and gained `count` trackers of the file; `leftOut`
    more were not added, for the torrent is on I2P and they are not, or the
-   other way round. Otherwise
+   other way round. `trackersLeftOut`: the same, but every tracker it lacks
+   was left out for that, so it gained none. Otherwise
    `refusal.code` says why, and nothing was added:
    `references/refusal-codes.md`, "Cross-seeds".
 
@@ -218,9 +219,10 @@ only if its files match and are proven. The answer waits for none of that:
 
 The same `tracker` and `guid` announced again is answered from what came of it
 and not asked for again, but for one whose .torrent did not come: that is
-asked for at an announce 1 hour or more after the first request and 6 hours or
-more after the second, and no more after the third. One Weaver stopped before
-it had is asked for again at the next announce, three times at most in all. A
+asked for again by itself 1 hour after the first request and 6 hours after the
+second, and no more after the third. One Weaver stopped before it had, or
+before it asked again, is asked for again at the next announce once that wait
+is over, three times at most in all. A
 request that never left, as with no route, does not count, and is made once
 there is a route.
 

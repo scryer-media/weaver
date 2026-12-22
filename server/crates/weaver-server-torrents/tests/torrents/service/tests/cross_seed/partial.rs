@@ -391,6 +391,7 @@ async fn a_partial_cross_seed_is_refused_past_its_bounds() {
                 linked: 1,
                 missing: 2,
             },
+            more: false,
         })
     );
     assert_eq!(

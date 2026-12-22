@@ -3,7 +3,8 @@
 # any: bytesLeft, by itself (start DOWNLOADS) or once resumed (WAITS). Left
 # out, matchMode is the setting's. Needs the operator's yes. Scope: CONTROL.
 # Variables: {"input": {"source": {"metainfoBase64": "<base64>"}, "matchMode": "STRICT"}}
-# A torrent held here already gains its new trackers: trackersAdded.
+# A torrent held here already gains its new trackers: trackersAdded, or
+# trackersLeftOut when all of them are of another network.
 # A refusal is an answer: the others are null, refusal has code and reason.
 mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
   submitCrossSeed(input: $input) {
@@ -18,6 +19,10 @@ mutation SubmitCrossSeed($input: SubmitCrossSeedInput!) {
     trackersAdded {
       id
       count
+      leftOut
+    }
+    trackersLeftOut {
+      id
       leftOut
     }
     refusal {

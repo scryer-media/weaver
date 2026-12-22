@@ -519,6 +519,7 @@ async fn a_cross_seed_refused_says_which_stage_refused_it() {
         CrossSeedRefusal::NotPlaced {
             source_job: held.source,
             refusal: cross_place::Refusal::NoLink,
+            more: false,
         }
     );
     held.assert_nothing_added().await;
@@ -1032,7 +1033,10 @@ async fn a_torrent_held_stays_on_its_network_whatever_it_gains() {
     let alone = announcing(&held_metainfo(), hidden);
     assert_eq!(
         asked_for(service, alone, CrossSeedAsker::OPERATOR).await,
-        Err(CrossSeedRefusal::AlreadyHeld(held.source))
+        Ok(CrossSeedOutcome::TrackersLeftOut {
+            job_id: held.source,
+            left_out: 1,
+        })
     );
     assert_eq!(listed(service, held.source).await, []);
     assert!(!i2p());
@@ -1095,4 +1099,6 @@ async fn a_private_torrent_held_gains_no_tracker() {
 
 mod feeds;
 mod partial;
+mod sources;
+mod stored;
 mod waits;

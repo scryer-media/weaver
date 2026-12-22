@@ -950,7 +950,7 @@ What a cross-seed was refused for.
 enum CrossSeedRefusalCode {
 	"""
 	The torrent is here already, and has nothing to gain: every tracker
-	submitted is one of its own or of another network, or it is private.
+	submitted is one of its own, or it is private.
 	"""
 	ALREADY_HELD
 	"""
@@ -969,6 +969,11 @@ enum CrossSeedRefusalCode {
 	No torrent here has a file of its largest file's length.
 	"""
 	NOTHING_ALIKE
+	"""
+	None of the torrents looked at has its files, and not all of those
+	here could be looked at yet. Asked for later, it may be added.
+	"""
+	NOT_ALL_SEEN
 	"""
 	No torrent here has all its files.
 	"""
@@ -1029,6 +1034,15 @@ enum CrossSeedRefusalReason {
 	`NOTHING_ALIKE`: no file here is as long as its largest.
 	"""
 	NO_FILE_ALIKE
+	"""
+	`NOT_ALL_SEEN`: the files of the torrents here are still being
+	indexed.
+	"""
+	FILES_BEING_INDEXED
+	"""
+	`NOT_ALL_SEEN`: a torrent that may have its files could not be read.
+	"""
+	TORRENT_UNREAD
 	"""
 	`NO_MATCH`: `torrentId` has no file for `file`.
 	"""
@@ -1108,6 +1122,11 @@ enum CrossSeedRefusalReason {
 	`NOT_PLACED`: the folder it would go in is there already.
 	"""
 	DESTINATION_EXISTS
+	"""
+	`NOT_PLACED`: the folder it would go in is there already, and which
+	torrent it is of could not be read just now.
+	"""
+	DESTINATION_UNREAD
 	"""
 	`NOT_PLACED`: the folder it would go in could not be made.
 	"""
@@ -1351,6 +1370,22 @@ type CrossSeedTrackersAdded {
 	"""
 	How many more it did not gain, for being of another network than the
 	one it is on: a torrent stays on I2P, or off it.
+	"""
+	leftOut: Int!
+}
+
+"""
+The same torrent is here, and gained none of the trackers of the one
+submitted: it lacks some, and those are of another network than the one
+it is on. A torrent stays on I2P, or off it.
+"""
+type CrossSeedTrackersLeftOut {
+	"""
+	The job id of the torrent here.
+	"""
+	id: Int!
+	"""
+	How many trackers it did not gain.
 	"""
 	leftOut: Int!
 }
@@ -8408,7 +8443,7 @@ input SubmitCrossSeedInput {
 }
 
 """
-What an add of a cross-seed answers: exactly one of the three.
+What an add of a cross-seed answers: exactly one of the four.
 """
 type SubmitCrossSeedResult {
 	"""
@@ -8419,6 +8454,10 @@ type SubmitCrossSeedResult {
 	The torrent already here, when it gained trackers instead.
 	"""
 	trackersAdded: CrossSeedTrackersAdded
+	"""
+	The torrent already here, when every tracker it lacks was left out.
+	"""
+	trackersLeftOut: CrossSeedTrackersLeftOut
 	"""
 	Why it was not, when it was refused.
 	"""

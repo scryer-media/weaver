@@ -250,7 +250,8 @@ only when its name says the same title, and the same season and episode, day
 or year, as a complete torrent held here; from there it goes the same way.
 One nothing here is like leaves no row. One accepted whose .torrent had not
 come when Weaver stopped stays `FETCHING` until it is announced again, and is
-then asked for again, three times at most in all.
+then asked for again, three times at most in all. A `FAILED` one is asked for
+again by itself while Weaver runs, and at an announce after a restart.
 
 `crossSeedSnatches` lists what came of each item, by `origin`. `state`:
 

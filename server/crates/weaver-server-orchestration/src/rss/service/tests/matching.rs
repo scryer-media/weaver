@@ -21,7 +21,7 @@ use crate::proxies::{Consumer, ProxiesPersistenceQueries, ProxyRuntime, RoutingP
 use crate::rss::matching::{Unmatched, WAITS_SECS};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
-use crate::torrents::cross_seed::{Reached, Refusal};
+use crate::torrents::cross_seed::{Reached, Refusal, SourceRefusal};
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Snatch, SnatchDecision, SnatchKey, SnatchState,
@@ -136,7 +136,7 @@ impl ClassIntake for Torrents {
             }
             Says::Waits(cause, on, refused) => {
                 for source in refused {
-                    reached.keep(JobId(source), Refusal::Unproven);
+                    reached.keep(JobId(source), SourceRefusal::Unproven(Refusal::Unproven));
                 }
                 CrossSeedCame::Waits {
                     cause,
@@ -563,6 +563,8 @@ async fn what_passes_decides_nothing() {
         CrossSeedWait::SourceUnchecked,
         CrossSeedWait::SourceUnread,
         CrossSeedWait::NotPlaced,
+        CrossSeedWait::Indexing,
+        CrossSeedWait::TorrentUnread,
         CrossSeedWait::Store,
         CrossSeedWait::Stopped,
     ] {
@@ -584,7 +586,8 @@ async fn what_passes_decides_nothing() {
 }
 
 // A torrent that changes has only those looked at that wait for it, or were
-// refused of it; and only that refusal is forgotten.
+// refused of it; and only that refusal is forgotten. With changes missed all
+// are looked at, and no refusal is.
 #[tokio::test]
 async fn an_item_is_looked_at_when_what_it_waits_for_changes() {
     let fed = Fed::new().await;
@@ -600,7 +603,7 @@ async fn an_item_is_looked_at_when_what_it_waits_for_changes() {
     }
     assert_eq!(
         *fed.torrents.refused.lock().unwrap(),
-        [vec![], vec![8, 9], vec![9], vec![]]
+        [vec![], vec![8, 9], vec![9], vec![9, 8]]
     );
     assert_eq!(fed.decided(), None);
 }
@@ -623,13 +626,14 @@ async fn the_worker_is_woken_by_a_torrent_that_is_ready() {
     running.abort();
 }
 
-// Once a route is saved, one that waits for its route is looked at, and no
-// other is.
+// Once a route is saved, or the files of the torrents here are indexed, one
+// that waits for that is looked at, and no other is.
 #[tokio::test]
-async fn a_route_saved_wakes_what_waits_for_one() {
+async fn what_many_wait_for_wakes_them() {
     for (cause, handed) in [
-        (CrossSeedWait::NoNetwork, 2),
-        (CrossSeedWait::SourceIncomplete, 1),
+        (CrossSeedWait::NoNetwork, [2, 2]),
+        (CrossSeedWait::Indexing, [1, 2]),
+        (CrossSeedWait::SourceIncomplete, [1, 1]),
     ] {
         let fed = Fed::new().await;
         fed.kept();
@@ -637,8 +641,47 @@ async fn a_route_saved_wakes_what_waits_for_one() {
         fed.service.decide_matched().await;
         fed.service.routes_changed();
         fed.service.decide_matched().await;
-        assert_eq!(fed.torrents.handed(), handed, "{cause:?}");
+        let mut came = [fed.torrents.handed(), 0];
+        fed.service.files_indexed();
+        fed.service.decide_matched().await;
+        came[1] = fed.torrents.handed();
+        assert_eq!(came, handed, "{cause:?}");
     }
+}
+
+// What an item waits for may come while it is looked at.
+#[tokio::test]
+async fn what_comes_while_an_item_is_looked_at_is_not_missed() {
+    let fed = Fed::new().await;
+    fed.kept();
+    fed.torrents.says.send_replace(Says::Nothing);
+    let service = fed.service.clone();
+    let looked = tokio::spawn(async move { service.decide_matched().await });
+    fed.torrents.handed_one().await;
+    fed.service.files_indexed();
+    fed.torrents.waits(CrossSeedWait::Indexing, &[], &[]);
+    looked.await.unwrap();
+    fed.torrents.says.send_replace(Says::NothingAlike);
+    fed.service.decide_matched().await;
+    assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+}
+
+// A wait is as long as it is, wherever the clock on the wall is put.
+#[tokio::test]
+async fn a_clock_set_back_holds_up_no_item() {
+    let fed = Fed::new().await;
+    fed.kept();
+    fed.torrents
+        .waits(CrossSeedWait::SourceIncomplete, &[7], &[]);
+    fed.service.decide_matched().await;
+    let wall = &fed.service.inner.clock_epoch;
+    wall.fetch_add(86_400, Ordering::SeqCst);
+    fed.service.decide_matched().await;
+    assert_eq!(fed.torrents.handed(), 1);
+    wall.fetch_sub(2 * 86_400, Ordering::SeqCst);
+    pass(WAITS_SECS[0]).await;
+    fed.service.decide_matched().await;
+    assert_eq!(fed.torrents.handed(), 2);
 }
 
 // Not decided for as long as its .torrent is kept, it ends with it.
@@ -703,6 +746,6 @@ async fn a_fetch_that_never_left_counts_as_none() {
     route(true).await;
     let came = fed.service.match_item_cancellable(&feed, &item, &stays);
     let came = came.await;
-    assert!(matches!(came, Err(Unmatched::Unfetched(_))), "{came:?}");
+    assert!(matches!(came, Err(Unmatched::Unfetched { .. })), "{came:?}");
     assert_eq!((fed.asked(), fed.snatch().unwrap().attempts), (1, 1));
 }

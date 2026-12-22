@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::cross_seed::{
-    CrossSeedOutcome, CrossSeedRefusal, CrossSeedStart, MatchRefusal, PlaceRefusal,
-};
+use super::cross_seed::{CrossSeedOutcome, CrossSeedRefusal, MatchRefusal, PlaceRefusal};
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
 use super::intake::{AddError, AddRequest};
@@ -14,7 +12,7 @@ use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
     AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker, CrossSeedCame,
-    CrossSeedMade, FinishedTorrent, JobClass, RefusalReason, Submission,
+    CrossSeedMade, CrossSeedWait, FinishedTorrent, JobClass, RefusalReason, Submission,
 };
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::Protocol;
@@ -27,7 +25,9 @@ use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError, Weak};
 use tokio::sync::{broadcast, watch};
-use weaver_server_torrent_store::torrents::snatches::SnatchDecision;
+use weaver_server_torrent_store::torrents::snatches::{
+    CrossSeedSnatches, SnatchDecision, SnatchKey,
+};
 
 // A snapshot of the download queue's end from the last pass, extended by
 // each torrent added since: the slots still free, the ranks given, and the
@@ -554,25 +554,26 @@ impl ClassIntake for TorrentClass {
         let came = match asked.came {
             Ok(CrossSeedOutcome::Added(added)) => CrossSeedCame::Made(CrossSeedMade {
                 job_id: added.job_id,
-                decision: match added.start {
-                    CrossSeedStart::Seeds => SnatchDecision::Added,
-                    CrossSeedStart::Fetches { .. } => SnatchDecision::AddedPartly,
-                    CrossSeedStart::Waits { .. } => SnatchDecision::AddedWaiting,
-                },
+                decision: added.start.decision(),
             }),
             // An automatic one adds no tracker.
-            Ok(CrossSeedOutcome::TrackersAdded { .. }) => {
-                CrossSeedCame::Refused(SnatchDecision::AlreadyHeld)
-            }
+            Ok(
+                CrossSeedOutcome::TrackersAdded { .. } | CrossSeedOutcome::TrackersLeftOut { .. },
+            ) => CrossSeedCame::Refused(SnatchDecision::AlreadyHeld),
             Err(CrossSeedRefusal::Add(AddError::Off)) => return Err(refusal(AddError::Off)),
             Err(refused) => {
-                tracing::debug!(asker = ?asker, refusal = %refused, "a cross-seed was not made");
-                match refused.wait() {
-                    Some(cause) => CrossSeedCame::Waits {
+                tracing::debug!(origin = ?asker.origin, id = asker.id, refusal = %refused, "a cross-seed was not made");
+                match (refused.wait(), service.made_for(&refused, asker.item).await) {
+                    (_, Ok(Some(made))) => CrossSeedCame::Made(made),
+                    (_, Err(cause)) => CrossSeedCame::Waits {
+                        cause,
+                        on: Vec::new(),
+                    },
+                    (Some(cause), Ok(None)) => CrossSeedCame::Waits {
                         cause,
                         on: asked.waits_on,
                     },
-                    None => CrossSeedCame::Refused(decision_of(&refused)),
+                    (None, Ok(None)) => CrossSeedCame::Refused(decision_of(&refused)),
                 }
             }
         };
@@ -581,6 +582,30 @@ impl ClassIntake for TorrentClass {
             came,
             reached: asked.reached,
         })
+    }
+}
+
+impl TorrentService {
+    // The torrent added for `item`, when that is the one `refused` says is
+    // here already.
+    async fn made_for(
+        &self,
+        refused: &CrossSeedRefusal,
+        item: Option<SnatchKey>,
+    ) -> Result<Option<CrossSeedMade>, CrossSeedWait> {
+        let (CrossSeedRefusal::AlreadyHeld(held), Some(item)) = (refused, item) else {
+            return Ok(None);
+        };
+        let made = self
+            .db(move |db| db.snatch_made(item))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "whether a cross-seed was added for an item could not be read");
+                CrossSeedWait::Store
+            })?;
+        Ok(made
+            .filter(|(job_id, _)| job_id == held)
+            .map(|(job_id, decision)| CrossSeedMade { job_id, decision }))
     }
 }
 
@@ -624,6 +649,7 @@ fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
             | PlaceRefusal::Path { .. }
             | PlaceRefusal::File { .. } => SnatchDecision::NotPlaced,
         },
+        CrossSeedRefusal::NotAllSeen(_) => SnatchDecision::NoMatch,
         CrossSeedRefusal::Failed(_) => SnatchDecision::NotPlaced,
     }
 }

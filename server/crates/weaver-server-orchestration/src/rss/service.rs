@@ -125,7 +125,7 @@ pub struct RssServiceInner {
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
     #[cfg(test)]
-    clock_epoch: i64,
+    pub(super) clock_epoch: std::sync::atomic::AtomicI64,
     // Full feed rows the due-sync path has loaded.
     #[cfg(test)]
     pub(super) full_feed_loads: std::sync::atomic::AtomicU64,
@@ -166,14 +166,17 @@ impl RssService {
     // Unit tests drive the poller with tokio's paused clock.
     #[cfg(test)]
     pub(super) fn now(&self) -> i64 {
-        self.inner.clock_epoch.saturating_add(
-            self.inner
-                .clock_origin
-                .elapsed()
-                .as_secs()
-                .try_into()
-                .unwrap_or(i64::MAX),
-        )
+        let epoch = &self.inner.clock_epoch;
+        epoch
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(
+                self.inner
+                    .clock_origin
+                    .elapsed()
+                    .as_secs()
+                    .try_into()
+                    .unwrap_or(i64::MAX),
+            )
     }
 
     pub fn new(handle: SchedulerHandle, config: SharedConfig, db: Database) -> Self {
@@ -205,7 +208,7 @@ impl RssService {
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
                 #[cfg(test)]
-                clock_epoch: unix_now_secs(),
+                clock_epoch: unix_now_secs().into(),
                 #[cfg(test)]
                 full_feed_loads: std::sync::atomic::AtomicU64::new(0),
             }),

@@ -17,7 +17,7 @@ use crate::jobs::class::{CrossSeedAnswer, CrossSeedAsker, CrossSeedCame, JobClas
 use crate::jobs::handle::QueueAction;
 use crate::jobs::model::Protocol;
 use crate::proxies::ProxyRuntime;
-use crate::rss::announcing::MAX_WAITING;
+use crate::rss::announcing::{MAX_PARKED, MAX_WAITING, STORE_WAIT_SECS};
 use crate::rss::matching::WAITS_SECS;
 use crate::rss::persistence::announce_hash;
 use crate::rss::{AnnounceRefusal, Announced, Announcement};
@@ -209,13 +209,13 @@ fn release(guid: &str) -> Announcement {
     }
 }
 
-// Announced as often as it likes, a release whose .torrent does not come is
-// asked for three times, no sooner than each wait is over.
+// Announced once or as often as it likes, a release whose .torrent does not
+// come is asked for three times, as each wait is over and no sooner.
 #[tokio::test]
 async fn a_release_whose_fetch_fails_is_asked_for_three_times() {
     let told = Told::new();
+    assert_eq!(told.told(release("a")).await, Announced::Taken);
     for (made, wait) in (1..).zip(FETCH_WAITS_SECS) {
-        assert_eq!(told.told(release("a")).await, Announced::Taken);
         assert_eq!(told.snatch("a").unwrap().state, SnatchState::Fetching);
         told.service.fetch_announced().await;
         assert_eq!(told.asked(), made);
@@ -230,10 +230,13 @@ async fn a_release_whose_fetch_fails_is_asked_for_three_times() {
         // for: its row stays as it is.
         pass(left - 60).await;
         assert_eq!(told.told(release("a")).await, Announced::Taken);
+        // Nor does a route saved bring it any sooner.
+        told.service.routes_changed();
+        told.service.unpark().await;
         assert_eq!(told.snatch("a").unwrap(), failed);
         pass(60).await;
+        told.service.unpark().await;
     }
-    assert_eq!(told.told(release("a")).await, Announced::Taken);
     told.service.fetch_announced().await;
     let gave_up = told.snatch("a").unwrap();
     assert_eq!((gave_up.state, gave_up.attempts), (SnatchState::GaveUp, 3));
@@ -298,7 +301,7 @@ async fn a_release_is_fetched_with_its_cookie_and_decided() {
     );
     assert_eq!(
         *told.torrents.askers.lock().unwrap(),
-        [CrossSeedAsker::ANNOUNCE]
+        [CrossSeedAsker::ANNOUNCE.for_item(key("a"))]
     );
 }
 
@@ -427,6 +430,76 @@ async fn a_release_whose_fetch_never_left_waits_for_its_route() {
         let came = told.snatch("a").unwrap();
         assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 1));
     }
+}
+
+// With as many to be fetched again as may be held, another is refused, and
+// none of those taken is let go.
+#[tokio::test]
+async fn a_release_past_the_most_held_is_refused() {
+    let told = Told::new();
+    for at in 0..MAX_PARKED {
+        assert_eq!(told.told(release(&at.to_string())).await, Announced::Taken);
+        // Taken before there were as many, it is held as well.
+        if at + 1 == MAX_PARKED {
+            assert_eq!(told.told(release("over")).await, Announced::Taken);
+            told.service.fetch_announced().await;
+        }
+        told.service.fetch_announced().await;
+    }
+    let refused = told.service.announce(release("late")).await;
+    assert!(matches!(refused, Err(AnnounceRefusal::Full)), "{refused:?}");
+    assert_eq!(told.snatch("late"), None);
+    assert_eq!(told.told(release("0")).await, Announced::Taken);
+    told.comes(Comes::Body);
+    pass(FETCH_WAITS_SECS[0] + 60).await;
+    tokio::join!(told.service.unpark(), async {
+        for _ in 0..=MAX_PARKED {
+            told.service.fetch_announced().await;
+        }
+    });
+    for guid in ["0", "over"] {
+        assert_eq!(told.snatch(guid).unwrap().state, SnatchState::Fetched);
+    }
+    assert_eq!(told.told(release("late")).await, Announced::Taken);
+}
+
+// A store that does not answer as a release is taken up again costs it
+// nothing but a wait.
+#[tokio::test]
+async fn a_release_outlasts_a_store_that_does_not_answer() {
+    let told = Told::new();
+    let sql = |sql: &'static str| {
+        let datastore = told.db.datastore();
+        told.db
+            .run_sql_blocking(
+                async move { SqlRuntime::execute(datastore.write_exec(), sql, &[]).await },
+            )
+            .unwrap();
+    };
+    assert_eq!(told.told(release("a")).await, Announced::Taken);
+    told.service.fetch_announced().await;
+    pass(FETCH_WAITS_SECS[0] + 60).await;
+    sql(
+        "CREATE TRIGGER broken BEFORE UPDATE ON cross_seed_snatches \
+         BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    );
+    told.service.unpark().await;
+    assert_eq!(told.snatch("a").unwrap().state, SnatchState::Failed);
+    sql("DROP TRIGGER broken");
+    // Begun by a write whose answer was lost, it is taken up all the same.
+    for state in ["failed", "fetching"] {
+        if state == "fetching" {
+            told.service.fetch_announced().await;
+            pass(FETCH_WAITS_SECS[1] + 60 - STORE_WAIT_SECS).await;
+            sql("UPDATE cross_seed_snatches SET state = 'fetching'");
+        }
+        pass(STORE_WAIT_SECS).await;
+        told.service.unpark().await;
+        assert_eq!(told.snatch("a").unwrap().state, SnatchState::Fetching);
+    }
+    told.comes(Comes::Body);
+    told.service.fetch_announced().await;
+    assert_eq!(told.snatch("a").unwrap().state, SnatchState::Fetched);
 }
 
 #[tokio::test]

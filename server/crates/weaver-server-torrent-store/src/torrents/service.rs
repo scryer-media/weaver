@@ -376,6 +376,13 @@ impl LiveHeld {
         Ok(held)
     }
 
+    // Whether any torrent, one a removal left retiring too, holds `dir`,
+    // something under it or a folder above it (`under`).
+    pub fn any_under<D: TorrentDatabase>(db: &D, dir: &Path) -> Result<bool, StateError> {
+        let keys = [held_key(dir), dir.to_path_buf()];
+        Ok(!db.held_paths(&keys)?.is_empty())
+    }
+
     // Whether a live torrent holds `path`, is in it, or, for one that goes
     // `whole`, holds anything in it, by the path as the filesystem spells it
     // or as given (`under`).
@@ -637,7 +644,9 @@ pub fn delete_written(deletion: &Deletion) {
     // and only while its marker names the torrent's job: never a folder the
     // marker does not prove, and never through a link.
     if let (Some(dir), Some(owner)) = (&deletion.download_dir, deletion.owner) {
-        use weaver_server_jobs::jobs::working_dir::{OutputDirOwner, output_dir_owner, remove_emptied_output_dir};
+        use weaver_server_jobs::jobs::working_dir::{
+            OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
+        };
         if output_dir_owner(dir) == Some(OutputDirOwner::Job(owner))
             && let Err(error) = remove_emptied_output_dir(dir, owner)
         {
