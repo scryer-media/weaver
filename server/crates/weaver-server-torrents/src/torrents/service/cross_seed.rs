@@ -39,6 +39,7 @@ use crate::jobs::class::CrossSeedAsker;
 use crate::persistence::Database;
 use crate::settings::model::CrossSeedMatch;
 use crate::torrents::model::{Adopted, CrossSeed, LinkKind};
+use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::{TorrentRecord, TorrentSource};
 
 pub use weaver_server_cross_seed::matcher::Refusal as MatchRefusal;
@@ -285,11 +286,25 @@ impl TorrentService {
             }
             let (standing, waits) = {
                 let live = self.inner.live.lock().await;
-                let source = live.get(&source_job);
-                (
-                    source.and_then(standing),
-                    source.is_some_and(Live::awaits_restore),
-                )
+                match live.get(&source_job) {
+                    Some(source) => (standing(source), Some(source.awaits_restore())),
+                    None => (None, None),
+                }
+            };
+            let waits = match waits {
+                Some(waits) => waits,
+                // One on its way out is not named, and is of no use. One that
+                // is has yet to be brought back.
+                None => {
+                    let named = self
+                        .db(move |db| db.torrent_sizes_of(&[source_job]))
+                        .await
+                        .map_err(state)?;
+                    if named.is_empty() {
+                        continue;
+                    }
+                    true
+                }
             };
             if waits {
                 // Nothing can be said of it: that decides nothing.

@@ -19,6 +19,7 @@ use weaver_server_torrents::torrents::status::Stated;
 use weaver_server_torrents::torrents::store::LinkedFault;
 
 use super::*;
+use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 
 const PIECE: usize = 16_384;
@@ -653,6 +654,72 @@ async fn a_source_still_to_be_restored_is_restored_for_it() {
         .cross_seed(renamed(&a, &b, false, None), Mode::default())
         .await
         .unwrap();
+    assert_eq!(added.source, held.source);
+    again.hold_load(false);
+    again.loaded().await;
+    again.stop().await;
+}
+
+// The same, its restore held by a store that cannot be read: nothing is
+// decided of the torrent asked for, and nothing of it is left. It is added
+// once the store reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_whose_restore_is_held_decides_nothing() {
+    let held = Held::new().await;
+    held.rig.service.stop().await;
+    let rig = &held.rig;
+    let rename = |from: &'static str, to: &'static str| {
+        let datastore = rig.db.datastore();
+        rig.db
+            .run_sql_blocking(async move {
+                SqlRuntime::execute(
+                    datastore.write_exec(),
+                    &format!("ALTER TABLE {from} RENAME TO {to}"),
+                    &[] as &[SqlArg],
+                )
+                .await?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    let [a, b] = content();
+    let asked = renamed(&a, &b, false, None);
+    let not_yet = CrossSeedRefusal::Add(AddError::State(format!(
+        "the files of torrent {} could not be looked at yet",
+        held.source
+    )));
+    let again = service_on(&rig.db, rig.dir.path(), &rig.routes, job_env(), set_clock());
+    again.hold_load(true);
+    again.start_loading().await.unwrap();
+
+    // Its rows do not read, so it is not brought back at all.
+    rename("torrent_counters", "torrent_counters_away");
+    let refused = again.cross_seed(asked.clone(), Mode::default()).await;
+    assert_eq!(refused, Err(not_yet.clone()));
+    assert!(!again.inner.live.lock().await.contains_key(&held.source));
+    rename("torrent_counters_away", "torrent_counters");
+
+    // Brought back, what it kept does not read: its restore is held.
+    assert!(again.torrent(held.source).await.is_some());
+    {
+        let mut live = again.inner.live.lock().await;
+        let source = live.get_mut(&held.source).unwrap();
+        assert!(source.store.is_none());
+        source.kept_at_boot = None;
+    }
+    rename("torrent_counters", "torrent_counters_away");
+    let refused = again.cross_seed(asked.clone(), Mode::default()).await;
+    assert_eq!(refused, Err(not_yet));
+    assert!(
+        again.inner.live.lock().await[&held.source]
+            .restore_held
+            .is_some()
+    );
+    rename("torrent_counters_away", "torrent_counters");
+
+    assert!(!held.place().exists());
+    assert_eq!(rig.db.list_torrents().unwrap().len(), 1);
+    let added = again.cross_seed(asked, Mode::default()).await.unwrap();
     assert_eq!(added.source, held.source);
     again.hold_load(false);
     again.loaded().await;
