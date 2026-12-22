@@ -227,6 +227,21 @@ fn old_style(stem: &str) -> Option<&str> {
     Rar30Rev::of(&stem[at..]).map(|_| &head[..at])
 }
 
+// Whether `name` is one RAR 3.0 gives a recovery volume of some set. The
+// name alone does not say where the set's own name ends (`rar30_rev`), so
+// each place it could end is tried: `b713_2_1.rev` fits `b7` and `b71`.
+pub(crate) fn rar30_named(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".rev") else {
+        return false;
+    };
+    let Some(head) = stem.rsplitn(3, '_').nth(2) else {
+        return false;
+    };
+    let digits = head.trim_end_matches(|ch: char| ch.is_ascii_digit()).len();
+    (digits.max(1)..head.len()).any(|at| Rar30Rev::of(&stem[at..]).is_some())
+}
+
 fn rev_count(digits: &str) -> Option<u32> {
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -342,6 +357,24 @@ mod tests {
             parse("archive.part2.rar").unwrap().stem(),
             parse("archive.r00").unwrap().stem()
         );
+    }
+
+    #[test]
+    fn a_rar_3_0_name_is_told_wherever_the_sets_own_name_may_end() {
+        for name in ["b713_02_01.rev", "Arc5_3_1.REV", "arc.part4_2_1.rev"] {
+            assert!(rar30_named(name), "{name}");
+        }
+        for name in [
+            "arc.part1.rev",
+            "arc3_1.rev",
+            "arc0_3_1.rev",
+            "arc200_100_1.rev",
+            "arc_3_1.rev",
+            "5_3_1.rev",
+            "arc5_3_1.rar",
+        ] {
+            assert!(!rar30_named(name), "{name}");
+        }
     }
 
     // RAR 3.0 wrote `<set><data>_<recovery>_<position>.rev`.

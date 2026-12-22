@@ -123,11 +123,25 @@ fn rar4_block(kind: u8, flags: u16, body: &[u8]) -> Vec<u8> {
     header
 }
 
-// A stored RAR 1.5 to 4.x volume of one member's `part`, every header under
-// its CRC16, its end-of-archive header stating the CRC32 of every byte
-// before it and the volume's number, and keeping seven zero bytes for a
-// recovery volume's footer, as RAR writes a volume.
+// What a volume's end-of-archive header holds, by the RAR that wrote it.
+#[derive(Clone, Copy)]
+enum End {
+    // RAR 3.0: nothing, so the volume ends in the header's own seven bytes.
+    Bare,
+    // RAR 3.1 to 3.3: the CRC32 of every byte before it, then seven zero
+    // bytes kept for a recovery volume's footer.
+    Reserved,
+    // RAR 3.4 on: the volume's number between the two.
+    Numbered(u16),
+}
+
 fn rar4_volume(part: &[u8], number: u16, last: bool) -> Vec<u8> {
+    rar4_volume_ending(part, End::Numbered(number), last)
+}
+
+// A stored RAR 1.5 to 4.x volume of one member's `part`, every header under
+// its CRC16.
+fn rar4_volume_ending(part: &[u8], end: End, last: bool) -> Vec<u8> {
     let name = b"lantern.bin";
     let mut file = Vec::new();
     file.extend_from_slice(&(part.len() as u32).to_le_bytes());
@@ -144,13 +158,55 @@ fn rar4_volume(part: &[u8], number: u16, last: bool) -> Vec<u8> {
     volume.extend(rar4_block(0x73, 0x0001 | 0x0010, &[0; 6]));
     volume.extend(rar4_block(0x74, 0x8000, &file));
     volume.extend_from_slice(part);
-    let crc = crc32(&volume);
-    let next = if last { 0 } else { 0x0001 };
-    let mut end = crc.to_le_bytes().to_vec();
-    end.extend_from_slice(&number.to_le_bytes());
-    end.extend_from_slice(&[0; RAR3_FOOTER]);
-    volume.extend(rar4_block(0x7b, 0x0002 | 0x0004 | 0x0008 | next, &end));
+    let crc = crc32(&volume).to_le_bytes();
+    let next = if last { 0x4000 } else { 0x4001 };
+    volume.extend(match end {
+        End::Bare => rar4_block(0x7b, next, &[]),
+        End::Reserved => {
+            let body = [&crc[..], &[0; RAR3_FOOTER]].concat();
+            rar4_block(0x7b, 0x0002 | 0x0004 | next, &body)
+        }
+        End::Numbered(number) => {
+            let body = [&crc[..], &number.to_le_bytes(), &[0; RAR3_FOOTER]].concat();
+            rar4_block(0x7b, 0x0002 | 0x0004 | 0x0008 | next, &body)
+        }
+    });
     volume
+}
+
+// Four RAR 3.0 volumes, the last short of the others.
+fn rar30_volumes() -> Vec<Vec<u8>> {
+    (0..4)
+        .map(|at| {
+            let part = payload(at + 1, if at == 3 { 90 } else { 200 });
+            rar4_volume_ending(&part, End::Bare, at == 3)
+        })
+        .collect()
+}
+
+fn rar30_name(place: usize) -> String {
+    format!("lantern.part4_2_{place}.rev")
+}
+
+// The two recovery volumes RAR 3.0 writes beside `volumes`: parity from the
+// first byte to the last. Each column of bytes is divided by the generator
+// (x + 2)(x + 4) = x^2 + 6x + 8 over GF(2^8) under 0x11d, and the remainder is
+// the column's two parity bytes, the high one first.
+fn rar30_revs(volumes: &[Vec<u8>]) -> [Vec<u8>; 2] {
+    let double = |byte: u8| (byte << 1) ^ if byte & 0x80 != 0 { 0x1d } else { 0 };
+    let width = volumes.iter().map(Vec::len).max().unwrap_or(0);
+    let mut revs = [Vec::new(), Vec::new()];
+    for at in 0..width {
+        let (mut high, mut low) = (0, 0);
+        for volume in volumes {
+            let by = volume.get(at).copied().unwrap_or(0) ^ high;
+            let (two, four) = (double(by), double(double(by)));
+            (high, low) = (low ^ four ^ two, double(four));
+        }
+        revs[0].push(high);
+        revs[1].push(low);
+    }
+    revs
 }
 
 // The one RAR3 recovery volume of `volumes`, which are as long as each
@@ -966,19 +1022,186 @@ fn of_two_copies_of_a_recovery_volume_the_good_one_is_used_and_two_good_ones_reb
     assert_eq!(repaired_beside(&[(first, &good), (second, &good)]), not);
 }
 
+// What RAR 3.0 set the recovery volumes `revs`, by their places, rebuild:
+// four data volumes but the ones at `lost`, each of those a member none of
+// which came, and none at all when `unposted`.
+fn rar30_job(revs: &[usize], lost: &[usize], unposted: bool) -> (Job<RarRecovery>, Vec<MemberId>) {
+    let volumes = rar30_volumes();
+    let parity = rar30_revs(&volumes);
+    let mut job = job();
+    job.store.aside = Some(Vec::new());
+    for place in revs {
+        rev(&mut job, &rar30_name(*place), &parity[place - 1]).expect("a volume of the set");
+    }
+    let mut gone = Vec::new();
+    for (at, bytes) in volumes.iter().enumerate() {
+        if !lost.contains(&at) {
+            volume(&mut job, &rar4_name(at), bytes);
+        } else if !unposted {
+            let length = bytes.len() as u64;
+            let member = job.namespace.announce(&rar4_name(at), Some(length));
+            job.namespace.get_mut(member).expect("announced").closed = true;
+            job.store.members.insert(member, vec![0; bytes.len()]);
+            job.store
+                .holes
+                .insert(member, vec![ByteRange::new(0, length)]);
+            gone.push(member);
+        }
+    }
+    (job, gone)
+}
+
+fn lets_go(object: &RarRecovery) -> bool {
+    let mut out = Vec::new();
+    object.let_refuted_go(true, &mut out);
+    out.contains(&Emit::Refuted)
+}
+
+fn counts(object: &RarRecovery) -> Option<(u32, u32)> {
+    object
+        .header()
+        .map(|header| (header.data_count, header.rec_count))
+}
+
 // A RAR 3.0 recovery volume states nothing: its name gives the counts and
-// its place, and its last bytes are parity like the rest.
+// its place, and its last bytes are parity like the rest. Read as a footer,
+// the first one's give counts no set has, and the second's a set of
+// twenty-eight. Neither is read: the set is the four the names count.
 #[test]
-fn a_rar_3_0_recovery_volume_is_placed_by_its_name() {
-    let volumes = rar4_volumes();
-    let mut old = rar3_rev(&volumes);
-    let parity = old.len() - RAR3_FOOTER;
-    // The parity of the zeros each volume ends in.
-    old[parity..].fill(0);
+fn a_rar_3_0_set_is_what_its_recovery_volumes_names_state() {
+    let parity = rar30_revs(&rar30_volumes());
+    let tail = |rev: &[u8]| *rev.last_chunk::<RAR3_FOOTER>().expect("a tail");
+    assert_eq!(tail(&parity[0]), [0x9e, 0xb6, 0xcf, 0x89, 0xfd, 0x98, 0]);
+    assert_eq!(tail(&parity[1]), [0x1b, 0xdd, 0x44, 0x37, 0x41, 0x85, 0]);
+    assert_eq!(Footer::of(&tail(&parity[0])), None);
     assert_eq!(
-        repaired_beside(&[("lantern.part3_1_1.rev", &old)]),
+        Footer::of(&tail(&parity[1])).map(|footer| footer.data_count),
+        Some(28)
+    );
+
+    let whole = rar30_volumes();
+    for revs in [&[1][..], &[2], &[1, 2]] {
+        for lost in [&[][..], &[1], &[3], &[0, 2]] {
+            let (mut job, gone) = rar30_job(revs, lost, false);
+            let case = format!("{revs:?} {lost:?}");
+            assert!(!lets_go(&job.object), "{case}: before a set is bound");
+            bind(&mut job);
+            assert!(!lets_go(&job.object), "{case}");
+            assert_eq!(counts(&job.object), Some((4, 2)), "{case}");
+            assert_eq!(job.object.slots(), 4, "{case}");
+            let mut absent = Vec::new();
+            job.object.absent(&mut absent);
+            assert_eq!(absent, [], "{case}");
+            let outcome = job
+                .object
+                .repair(&mut job.store, weaver_graph::Budget::default());
+            let (damaged, reachable) = (lost.len() as u64, revs.len() as u64);
+            let expected = match damaged {
+                0 => RepairOutcome::Clean,
+                _ if damaged > reachable => RepairOutcome::Impossible { damaged, reachable },
+                slices => RepairOutcome::Repaired { slices },
+            };
+            assert_eq!(outcome, expected, "{case}");
+            if damaged <= reachable {
+                for (at, member) in lost.iter().zip(&gone) {
+                    assert!(
+                        job.store.members[member] == whole[*at],
+                        "{case}: volume {at}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+// The last volume was never posted and no member carries it: the names alone
+// say the set has it.
+#[test]
+fn a_rar_3_0_set_names_the_last_volume_no_member_carries() {
+    for revs in [[1], [2]] {
+        let (mut job, _) = rar30_job(&revs, &[3], true);
+        bind(&mut job);
+        assert_eq!(job.object.slots(), 4);
+        let mut absent = Vec::new();
+        job.object.absent(&mut absent);
+        let width = rar30_volumes()[0].len() as u64;
+        assert_eq!(absent, [(rar4_name(3), width)]);
+    }
+}
+
+// Before a set is bound its own name is not known, so neither is where the
+// data count starts: a name of three numbers counts nothing, is refuted by
+// nothing, and has no footer to fetch.
+#[test]
+fn a_rar_3_0_name_says_nothing_until_a_set_is_bound() {
+    let parity = rar30_revs(&rar30_volumes());
+    for place in [1, 2] {
+        let mut job = job();
+        let volume = sampled(&mut job, &rar30_name(place), &parity[place - 1]);
+        let deferred = vec![Seek::deferred(volume, ByteRange::new(0, u64::MAX))];
+        assert_eq!(wants(&job.object), deferred);
+        assert_eq!(counts(&job.object), None);
+        assert_eq!(job.object.slots(), 0);
+        data(&mut job, "lantern.part01.rar");
+        bind(&mut job);
+        assert_eq!(wants(&job.object), deferred);
+        assert_eq!(counts(&job.object), Some((4, 2)));
+    }
+}
+
+// A set called `take_1_2_3` numbers its first recovery volume
+// `take_1_2_31.rev`, which reads as three numbers until the set is bound:
+// its own name then leaves one number, and the volume ends in a footer.
+#[test]
+fn a_set_whose_own_name_ends_in_numbers_is_read_by_its_footer_once_bound() {
+    let volumes = rar4_volumes();
+    let mut job = job();
+    job.store.aside = Some(Vec::new());
+    rev(&mut job, "take_1_2_31.rev", &rar3_rev(&volumes)).expect("the first volume of the set");
+    assert_eq!(counts(&job.object), None);
+    volume(&mut job, "take_1_2_3.rar", &volumes[0]);
+    volume(&mut job, "take_1_2_3.r01", &volumes[2]);
+    let length = volumes[1].len();
+    let lost = job
+        .namespace
+        .announce("take_1_2_3.r00", Some(length as u64));
+    job.namespace.get_mut(lost).expect("announced").closed = true;
+    job.store.members.insert(lost, vec![0; length]);
+    job.store
+        .holes
+        .insert(lost, vec![ByteRange::new(0, length as u64)]);
+    bind(&mut job);
+    assert_eq!(counts(&job.object), Some((3, 1)));
+    assert_eq!(
+        job.object
+            .repair(&mut job.store, weaver_graph::Budget::default()),
+        RepairOutcome::Repaired { slices: 1 }
+    );
+    assert!(job.store.members[&lost] == volumes[1]);
+}
+
+// RAR 3.1 to 3.3 keep the footer's seven bytes in each data volume but state
+// no volume number: their recovery volumes end in a footer, and are read by
+// it as any later set's.
+#[test]
+fn a_rar_3_1_set_is_read_by_its_footer() {
+    let volumes: Vec<Vec<u8>> = (0..3)
+        .map(|at| rar4_volume_ending(&payload(at + 1, 200), End::Reserved, at == 2))
+        .collect();
+    let good = rar3_rev(&volumes);
+    assert_eq!(
+        rebuilt_second(&volumes, &[("lantern.part1.rev", &good)]),
         (RepairOutcome::Repaired { slices: 1 }, true)
     );
+    let mut job = job();
+    second_lost(&mut job, &volumes, &[("lantern.part1.rev", &good)]);
+    assert_eq!(counts(&job.object), Some((3, 1)));
+    let mut none = good;
+    let footer = none.len() - RAR3_FOOTER;
+    none[footer..footer + 2].fill(0xff);
+    let mut job = self::job();
+    second_lost(&mut job, &volumes, &[("lantern.part1.rev", &none)]);
+    assert!(lets_go(&job.object), "a footer no set has refutes it");
 }
 
 // The same restore over volumes past the 1 MiB one is judged in: every

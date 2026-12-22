@@ -51,6 +51,18 @@ impl Header {
     pub(super) fn table(self) -> Option<Header> {
         (!self.crcs.is_empty()).then_some(self)
     }
+
+    // A RAR3 set's, by its counts and the length of its recovery volumes: no
+    // data volume is wider, and none but the last is narrower.
+    pub(super) fn wide(data_count: u32, rec_count: u32, width: u64) -> Self {
+        Self {
+            data_count,
+            rec_count,
+            sizes: vec![width; data_count as usize],
+            crcs: Vec::new(),
+            last_described: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -213,14 +225,7 @@ pub(super) fn rar3(footer: &[u8; RAR3_FOOTER], length: u64) -> Option<Header> {
         rec_count,
         ..
     } = Footer::of(footer)?;
-    let width = length;
-    Some(Header {
-        data_count,
-        rec_count,
-        sizes: vec![width; data_count as usize],
-        crcs: Vec::new(),
-        last_described: false,
-    })
+    Some(Header::wide(data_count, rec_count, length))
 }
 
 fn le_u16(bytes: &[u8]) -> u16 {

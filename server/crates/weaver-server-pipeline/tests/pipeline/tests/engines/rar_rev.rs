@@ -7,7 +7,7 @@
 // whole only when every volume is.
 
 use super::archive_scenario_fixtures::rar_rev::{
-    MEMBER, posted, rar5_set, records_and_recovery_volumes_rebuild,
+    MEMBER, posted, rar5_set, rar30_revs, records_and_recovery_volumes_rebuild,
 };
 pub(super) use super::archive_scenario_fixtures::rar_rev::{assert_lz_four_rebuilt, rar3_rev};
 use super::harness::run_holding;
@@ -19,8 +19,8 @@ use crate::pipeline::tests::direct_store::protected_rar4_store_set;
 use crate::pipeline::tests::direct_store::scenarios::{HeaderCheck, header_encrypted_store_set};
 use crate::pipeline::tests::direct_store::{protected_store_set, single_member_store_set};
 use crate::pipeline::tests::{
-    single_member_rar4_old_numbering_set, single_recovery_volume_for_rar4_set,
-    with_rar4_header_crcs,
+    single_member_rar4_old_numbering_set, single_member_rar4_old_numbering_set_ending,
+    single_recovery_volume_for_rar4_set, with_rar4_header_crcs,
 };
 use weaver_graph::recovery::RepairOutcome;
 
@@ -232,6 +232,56 @@ async fn rar_rev_rebuilds_one_absent_rar4_volume_from_its_recovery_volume() {
         "silver.horizon1.rev",
         single_recovery_volume_for_rar4_set(&bytes),
     );
+    let scenario = Scenario::new(posted(volumes, &[2], vec![rev]));
+    assert_rebuilt(&run(&scenario).await, &body, 1);
+}
+
+// A RAR 3.0 set, whose recovery volumes end in parity and are described by
+// their names alone: whole, it is delivered with nothing rebuilt; short of a
+// volume, the last included, or of two, it is rebuilt.
+#[tokio::test]
+async fn rar_rev_takes_a_rar_3_0_set_by_its_recovery_volumes_names() {
+    for absent in [&[][..], &[1], &[3], &[0, 2]] {
+        let body = body();
+        let volumes: Vec<(String, Vec<u8>)> =
+            single_member_rar4_old_numbering_set("silver.horizon", MEMBER, &body, 4)
+                .into_iter()
+                .map(|(name, bytes)| (name, with_rar4_header_crcs(bytes)))
+                .collect();
+        let bytes: Vec<&[u8]> = volumes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+        let revs = rar30_revs("silver.horizon", &bytes, 2);
+        for rev in &revs {
+            assert!(rev.bytes.ends_with(&[0]) && !rev.bytes.ends_with(&[0; 7]));
+        }
+        let outcome = run(&Scenario::new(posted(volumes, absent, revs))).await;
+        if !absent.is_empty() {
+            assert_rebuilt(&outcome, &body, absent.len() as u64);
+            continue;
+        }
+        assert_eq!(outcome.graph().outcomes, vec![Some(RepairOutcome::Clean)]);
+        assert!(
+            outcome.completed(),
+            "{:?} {:?}",
+            outcome.status,
+            outcome.failure
+        );
+        assert_eq!(
+            outcome.files.keys().cloned().collect::<Vec<_>>(),
+            vec![delivered(MEMBER)]
+        );
+        assert!(outcome.files[&delivered(MEMBER)] == body, "member bytes");
+    }
+}
+
+// A set as RAR 3.1 to 3.3 write it, its volumes stating no number: its
+// recovery volume ends in a footer, which is what describes it.
+#[tokio::test]
+async fn rar_rev_rebuilds_an_absent_volume_of_a_rar_3_1_set() {
+    let body = body();
+    let volumes =
+        single_member_rar4_old_numbering_set_ending("silver.horizon", MEMBER, &body, 4, None);
+    let bytes: Vec<&[u8]> = volumes.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+    let rev = Post::plain("silver.horizon1.rev", rar3_rev(&bytes));
     let scenario = Scenario::new(posted(volumes, &[2], vec![rev]));
     assert_rebuilt(&run(&scenario).await, &body, 1);
 }

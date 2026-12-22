@@ -67,6 +67,20 @@ struct Rev {
     footer_damaged: u8,
 }
 
+// What states the set a recovery volume is of, and its place in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    // A RAR5 volume's signed header. A front too short to tell is one still
+    // to come.
+    Header,
+    // The name RAR 3.0 gave it: its last bytes are parity and state nothing.
+    // `None` until a set is bound, whose own name says where the count of
+    // data volumes starts.
+    Name(Option<naming::Rar30Rev>),
+    // The footer RAR 3.10 and later end a volume in.
+    Footer,
+}
+
 impl Rev {
     fn new() -> Self {
         Self {
@@ -134,88 +148,110 @@ impl Rev {
         }
     }
 
-    // A volume whose front signs no RAR5 recovery volume and whose footer,
-    // every byte of it clean, gives counts no RAR3 recovery volume has: no
-    // RAR recovery volume at all, whatever its name. Read from the footer
-    // the volume carries in any case; nothing more of it is read.
-    fn refutes(&self) -> bool {
-        let rar3 = !self.front.is_empty()
-            && matches!(self.recovery_row(), Read::Not)
-            && !self.front.starts_with(REV5_SIGN);
-        let mut footer = [0; RAR3_FOOTER];
-        for (byte, have) in footer.iter_mut().zip(self.footer) {
-            let Some(have) = have else {
-                return false;
-            };
-            *byte = have;
+    // What states the volume's set, read against the set called `stem` once
+    // one is bound. UnRAR too tells a RAR 3.0 volume by its name alone.
+    fn source(&self, stem: Option<&str>) -> Source {
+        if self.front.starts_with(REV5_SIGN) || matches!(self.recovery_row(), Read::Short(_)) {
+            return Source::Header;
         }
-        rar3 && self.footer_damaged == 0
-            && self
-                .length
-                .is_some_and(|length| header::rar3(&footer, length).is_none())
+        match stem {
+            Some(stem) => match naming::rar30_rev(&self.name, stem) {
+                Some(named) => Source::Name(Some(named)),
+                None => Source::Footer,
+            },
+            None if naming::rar30_named(&self.name) => Source::Name(None),
+            None => Source::Footer,
+        }
     }
 
-    // Where a RAR3 volume's footer starts while it is still to come: a
-    // volume that is no RAR5 one says what it is at its end, so that much
-    // of it is wanted however the rest waits.
-    fn footer_wanted(&self) -> Option<u64> {
+    // The last seven bytes, once every one of them is in.
+    fn tail(&self) -> Option<[u8; RAR3_FOOTER]> {
+        let mut tail = [0; RAR3_FOOTER];
+        for (byte, have) in tail.iter_mut().zip(self.footer) {
+            *byte = have?;
+        }
+        Some(tail)
+    }
+
+    // A volume whose footer, every byte of it clean, gives counts no RAR3
+    // recovery volume has: no RAR recovery volume at all, whatever its name.
+    // Read from the footer the volume carries in any case; nothing more of it
+    // is read. One that ends in no footer is refuted by none.
+    fn refutes(&self, stem: Option<&str>) -> bool {
+        let (Some(footer), Some(length)) = (self.tail(), self.length) else {
+            return false;
+        };
+        self.footer_damaged == 0
+            && header::rar3(&footer, length).is_none()
+            && match self.source(stem) {
+                Source::Footer => true,
+                Source::Header | Source::Name(_) => false,
+            }
+    }
+
+    // Where a volume's footer starts while it is still to come: a volume
+    // that ends in one says what it is there, so that much of it is wanted
+    // however the rest waits.
+    fn footer_wanted(&self, stem: Option<&str>) -> Option<u64> {
         let length = self.length?;
-        let rar3 = matches!(self.recovery_row(), Read::Not) && !self.front.starts_with(REV5_SIGN);
-        (rar3 && self.footer.iter().any(Option::is_none))
-            .then(|| length.saturating_sub(RAR3_FOOTER as u64))
+        match self.source(stem) {
+            Source::Footer => self
+                .tail()
+                .is_none()
+                .then(|| length.saturating_sub(RAR3_FOOTER as u64)),
+            Source::Header | Source::Name(_) => None,
+        }
     }
 
-    fn header(&self) -> Option<Header> {
-        match header::rar5(&self.front) {
-            Read::Header(header) => return Some(header),
-            Read::Short(_) => return None,
-            Read::Not => {}
+    fn header(&self, stem: Option<&str>) -> Option<Header> {
+        match self.source(stem) {
+            Source::Header => match header::rar5(&self.front) {
+                Read::Header(header) => Some(header),
+                Read::Short(_) | Read::Not => None,
+            },
+            Source::Name(named) => {
+                let named = named?;
+                Some(Header::wide(named.data, named.recovery, self.length?))
+            }
+            Source::Footer => header::rar3(&self.tail()?, self.length?),
         }
-        if self.front.starts_with(REV5_SIGN) {
-            return None;
-        }
-        let mut footer = [0; RAR3_FOOTER];
-        for (byte, have) in footer.iter_mut().zip(self.footer) {
-            *byte = have?;
-        }
-        header::rar3(&footer, self.length?)
     }
 
-    // Where the volume stands in the set called `stem`, as it states it: a
-    // RAR5 one by its header, a RAR 3.0 one by its name, any other RAR3 one
-    // by its footer. `None` when it states nothing a restore can place.
+    // Where the volume stands in the set called `stem`, as it states it.
+    // `None` when it states nothing a restore can place.
     fn stated(&self, stem: Option<&str>) -> Option<Stated> {
-        if self.front.starts_with(REV5_SIGN) {
-            let Read::Header(row) = self.recovery_row() else {
-                return None;
-            };
-            let header = self.header()?;
-            return Some(Stated {
-                data_count: header.data_count,
-                rec_count: header.rec_count,
-                position: u32::from(*row).checked_sub(header.data_count)?,
-                by: StatedBy::Header,
-            });
+        match self.source(stem) {
+            Source::Header => {
+                let Read::Header(row) = self.recovery_row() else {
+                    return None;
+                };
+                let header = self.header(stem)?;
+                Some(Stated {
+                    data_count: header.data_count,
+                    rec_count: header.rec_count,
+                    position: u32::from(*row).checked_sub(header.data_count)?,
+                    by: StatedBy::Header,
+                })
+            }
+            Source::Name(named) => {
+                let named = named?;
+                Some(Stated {
+                    data_count: named.data,
+                    rec_count: named.recovery,
+                    position: named.position - 1,
+                    by: StatedBy::Name,
+                })
+            }
+            Source::Footer => {
+                let footer = Footer::of(&self.tail()?)?;
+                Some(Stated {
+                    data_count: footer.data_count,
+                    rec_count: footer.rec_count,
+                    position: footer.position,
+                    by: StatedBy::Footer,
+                })
+            }
         }
-        if let Some(named) = stem.and_then(|stem| naming::rar30_rev(&self.name, stem)) {
-            return Some(Stated {
-                data_count: named.data,
-                rec_count: named.recovery,
-                position: named.position - 1,
-                by: StatedBy::Name,
-            });
-        }
-        let mut footer = [0; RAR3_FOOTER];
-        for (byte, have) in footer.iter_mut().zip(self.footer) {
-            *byte = have?;
-        }
-        let footer = Footer::of(&footer)?;
-        Some(Stated {
-            data_count: footer.data_count,
-            rec_count: footer.rec_count,
-            position: footer.position,
-            by: StatedBy::Footer,
-        })
     }
 }
 
@@ -369,8 +405,13 @@ impl RarRecovery {
     // What the set's recovery volumes say of it: the first header with a
     // table of sizes, else any.
     fn header(&self) -> Option<Header> {
+        let stem = self.bound_stem();
+        let headers = self
+            .revs
+            .iter()
+            .filter_map(|rev| rev.header(stem.as_deref()));
         let mut found: Option<Header> = None;
-        for header in self.revs.iter().filter_map(Rev::header) {
+        for header in headers {
             if !header.sizes.is_empty() {
                 return Some(header);
             }
@@ -409,7 +450,7 @@ impl RarRecovery {
     // Every data volume of the set, by index: as many as the header counts,
     // or as the names reach. A RAR3 footer signs nothing, and any seven
     // bytes may read as one, so it counts the set's volumes only once the
-    // set covers one; a RAR5 header is signed and checksummed, and counts
+    // set covers one, as a RAR 3.0 name does; a RAR5 header is signed and checksummed, and counts
     // them always.
     fn slots(&self) -> u32 {
         let named = self.bound.keys().next_back().map_or(0, |last| last + 1);
@@ -547,11 +588,17 @@ impl RarRecovery {
         Some(reference.stem().to_owned())
     }
 
+    // Whether every recovery volume's own footer refutes it.
+    fn footers_refute(&self) -> bool {
+        let stem = self.bound_stem();
+        self.revs.iter().all(|rev| rev.refutes(stem.as_deref()))
+    }
+
     // A set its own footers refute lets its members go once each is in
     // whole, or, `quiet`, as they are.
     fn let_refuted_go(&self, quiet: bool, out: &mut Vec<Emit>) {
         if !self.revs.is_empty()
-            && self.revs.iter().all(Rev::refutes)
+            && self.footers_refute()
             && (quiet || self.revs.iter().all(|rev| rev.closed))
         {
             out.push(Emit::Refuted);
@@ -1441,7 +1488,8 @@ impl Recovery for RarRecovery {
         // A set its own footers refute is the files it was posted as: what
         // of them was deferred is wanted now, so each is whole when it is
         // given back.
-        let refuted = self.revs.iter().all(Rev::refutes);
+        let refuted = self.footers_refute();
+        let stem = self.bound_stem();
         let picked = self.picked(short);
         for (index, rev) in self.revs.iter().enumerate() {
             let volume = VolumeIndex(index as u32);
@@ -1461,7 +1509,7 @@ impl Recovery for RarRecovery {
             if rev.front.is_empty() || self.unnamed {
                 continue;
             }
-            let end = match rev.footer_wanted() {
+            let end = match rev.footer_wanted(stem.as_deref()) {
                 Some(start) => {
                     out.push(Seek::recovery(
                         volume,
