@@ -153,6 +153,59 @@ struct Reported {
     newest: Instant,
 }
 
+// The blank SACK that reached furthest, the latest of equals: a SACK field
+// with no bit set, which came at `at`. libtorrent sends a SACK only while it
+// holds packets past a hole, sizes the field by the span from the first of
+// them to the last, and writes it from two past the cumulative ACK
+// (v2.1.2 utp_stream.cpp:1510-1523, 1916-1935, packet_buffer.hpp:78). When
+// the hole is longer than that span, the field ends inside the hole: it names
+// no packet held, and says that none up to `reach` is.
+#[derive(Clone, Copy)]
+struct BlankSack {
+    reach: SeqNr,
+    at: Instant,
+}
+
+// What the packets reported delivered, and when they were sent, say of one
+// still out (RFC 8985 section 6.2 step 5).
+#[derive(Clone, Copy)]
+struct TimeEvidence {
+    snd_una: SeqNr,
+    newest_delivered: Option<Instant>,
+    reported: Option<Reported>,
+    blank: Option<BlankSack>,
+    rtt: Duration,
+    reorder_window: Duration,
+}
+
+impl TimeEvidence {
+    fn lost(&self, offset: usize, segment: &Segment) -> bool {
+        let Some(sent) = segment.last_sent() else {
+            return false;
+        };
+        let seq_nr = self.snd_una + offset as u16;
+        let newest = if offset == 0 {
+            self.newest_delivered
+        } else {
+            self.reported
+                .filter(|r| seq_nr.is_at_or_before(r.reach))
+                .map(|r| r.newest)
+        };
+        if newest.is_some_and(|newest| newest > sent + self.reorder_window) {
+            return true;
+        }
+        // A blank SACK says a packet past its reach came, and not which. One
+        // sent once was sent before that packet, so it is lost when the SACK
+        // came a round trip and the reordering allowance after it left. A
+        // resend may have left after the packet that came: no evidence.
+        segment.retransmit_count() == 0
+            && self.blank.is_some_and(|blank| {
+                seq_nr.is_at_or_before(blank.reach)
+                    && blank.at >= sent + self.rtt + self.reorder_window
+            })
+    }
+}
+
 pub struct Segments {
     segments: VecDeque<Segment>,
     // This is including unsent. So it's not FlightSize
@@ -193,6 +246,7 @@ pub struct Segments {
     // 6.2 step 2, RACK.xmit_ts).
     newest_delivered: Option<Instant>,
     reported: Option<Reported>,
+    blank: Option<BlankSack>,
 }
 
 pub struct SegmentForSending<'a> {
@@ -382,27 +436,6 @@ pub enum ExpiredProbe {
     Empty,
 }
 
-fn lost_by_time(
-    offset: usize,
-    snd_una: SeqNr,
-    segment: &Segment,
-    newest_delivered: Option<Instant>,
-    reported: Option<Reported>,
-    reorder_window: Duration,
-) -> bool {
-    let newest = if offset == 0 {
-        newest_delivered
-    } else {
-        reported
-            .filter(|r| (snd_una + offset as u16).is_at_or_before(r.reach))
-            .map(|r| r.newest)
-    };
-    match (newest, segment.last_sent()) {
-        (Some(newest), Some(sent)) => newest > sent + reorder_window,
-        _ => false,
-    }
-}
-
 impl Segments {
     pub fn new(snd_una: SeqNr) -> Self {
         Segments {
@@ -419,6 +452,7 @@ impl Segments {
             min_rtt: MinRtt::default(),
             newest_delivered: None,
             reported: None,
+            blank: None,
         }
     }
 
@@ -563,29 +597,33 @@ impl Segments {
     // (RFC 8985 section 6.2 steps 4 and 5). Every ACK says the oldest packet
     // is missing. Of the others only a SACK says so, and only as far as it
     // reaches: a receiver may hold packets its SACK has no room for.
-    fn is_lost_by_time(&self, offset: usize, segment: &Segment, rtt: Duration) -> bool {
-        lost_by_time(
-            offset,
-            self.snd_una,
-            segment,
-            self.newest_delivered,
-            self.reported,
-            self.min_rtt.get().unwrap_or(rtt) / 4,
-        )
+    fn time_evidence(&self, rtt: Duration) -> TimeEvidence {
+        TimeEvidence {
+            snd_una: self.snd_una,
+            newest_delivered: self.newest_delivered,
+            reported: self.reported,
+            blank: self.blank,
+            rtt,
+            reorder_window: self.min_rtt.get().unwrap_or(rtt) / 4,
+        }
     }
 
     // Whether any packet out is lost by time. Walks only as far as a SACK
     // reached past the cumulative ACK.
     pub fn any_lost_by_time(&self, rtt: Duration) -> bool {
-        let reach = self
-            .reported
-            .and_then(|r| r.reach.signed_offset_from(self.snd_una))
-            .map_or(0, |offset| offset.max(0) as usize);
+        let evidence = self.time_evidence(rtt);
+        let past = |reach: SeqNr| {
+            reach
+                .signed_offset_from(self.snd_una)
+                .map_or(0, |offset| offset.max(0) as usize)
+        };
+        let reported = self.reported.map_or(0, |r| past(r.reach));
+        let blank = self.blank.map_or(0, |b| past(b.reach));
         self.segments
             .iter()
-            .take(reach + 1)
+            .take(reported.max(blank) + 1)
             .enumerate()
-            .any(|(offset, s)| !s.is_delivered && self.is_lost_by_time(offset, s, rtt))
+            .any(|(offset, s)| !s.is_delivered && evidence.lost(offset, s))
     }
 
     pub fn sole_outstanding_is_mtu_probe(&self) -> bool {
@@ -860,14 +898,23 @@ impl Segments {
         self.newest_delivered = newest_delivered;
         // A SACK that reaches less far than one before it, as on a DATA
         // packet the peer built earlier, takes nothing back.
-        if let (Some(sack), Some(newest)) = (ack_header.extensions.selective_ack, newest_delivered)
+        if let Some(sack) = ack_header.extensions.selective_ack
+            && !sack.is_empty()
         {
             let reach = ack_header.ack_nr + 1 + sack.len() as u16;
-            if self
-                .reported
-                .is_none_or(|r| r.reach.is_before(self.snd_una) || reach.is_at_or_after(r.reach))
+            let furthest = |held: SeqNr| held.is_before(self.snd_una) || reach.is_at_or_after(held);
+            if let Some(newest) = newest_delivered
+                && self.reported.is_none_or(|r| furthest(r.reach))
             {
                 self.reported = Some(Reported { reach, newest });
+            }
+            // An ACK overtaken by a later one came late, so when it came
+            // says nothing of what the peer lacked then.
+            if sack.as_bitslice().not_any()
+                && ack_header.ack_nr + 1 == self.snd_una
+                && self.blank.is_none_or(|b| furthest(b.reach))
+            {
+                self.blank = Some(BlankSack { reach, at: now });
             }
         }
 
@@ -889,6 +936,7 @@ impl Segments {
         // longer, its reach would compare as ahead of the window once half
         // the sequence space has gone by, and hold back every later SACK's.
         self.reported = self.reported.filter(|r| !r.reach.is_before(self.snd_una));
+        self.blank = self.blank.filter(|b| !b.reach.is_before(self.snd_una));
         self.check_running_totals();
 
         self.removed_offset += payload_size as u64;
@@ -985,10 +1033,7 @@ impl Segments {
         // After this we don't consider the packet being in the network.
         // rtt/2 might be a bit too aggressive.
         let expiry_threshold = calc_pipe_expiry(rtt);
-        let snd_una = self.snd_una;
-        let newest_delivered = self.newest_delivered;
-        let reported = self.reported;
-        let reorder_window = self.min_rtt.get().unwrap_or(rtt) / 4;
+        let by_time = self.time_evidence(rtt);
 
         for (offset, seq_nr, segment, last_sent) in self
             .segments
@@ -1041,15 +1086,8 @@ impl Segments {
             } else {
                 delivered_segs > SACK_DUP_THRESH as usize
             };
-            segment.is_lost = (offset <= self.sack_depth + 1 && evidence)
-                || lost_by_time(
-                    offset,
-                    snd_una,
-                    segment,
-                    newest_delivered,
-                    reported,
-                    reorder_window,
-                );
+            segment.is_lost =
+                (offset <= self.sack_depth + 1 && evidence) || by_time.lost(offset, segment);
             if !counted {
                 continue;
             }

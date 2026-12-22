@@ -7,7 +7,7 @@
 // the stream sends on itself, and on one whose dispatcher sends for its
 // streams from one task.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{collections::BTreeSet, sync::atomic::Ordering, time::Duration};
 
 use tokio::io::AsyncWriteExt;
 
@@ -255,6 +255,172 @@ async fn the_probe_is_the_highest_packet_not_reported(outbox: bool) {
     assert_eq!(rtos(&t), 0);
 }
 
+// What libtorrent holds and says of it (v2.1.2 utp_stream.cpp:1510-1523,
+// 1916-1935): the field is sized by the span from the first packet held past
+// the hole to the last, and written from two past the cumulative ACK.
+struct Libtorrent {
+    ack_nr: u16,
+    held: BTreeSet<u16>,
+}
+
+impl Libtorrent {
+    fn take(&mut self, seq_nr: u16) {
+        if seq_nr > self.ack_nr {
+            self.held.insert(seq_nr);
+        }
+        while self.held.remove(&(self.ack_nr + 1)) {
+            self.ack_nr += 1;
+        }
+    }
+
+    fn field(&self) -> Option<Vec<u8>> {
+        let span = self.held.last()? - self.held.first()? + 1;
+        let mut field = vec![0u8; usize::from(span).div_ceil(8)];
+        for (index, byte) in field.iter_mut().enumerate() {
+            for bit in 0..8 {
+                let seq_nr = self.ack_nr + 2 + index as u16 * 8 + bit;
+                *byte |= u8::from(self.held.contains(&seq_nr)) << bit;
+            }
+        }
+        Some(field)
+    }
+
+    fn answer(&self, t: &mut TestVsock) {
+        let sack = self.field().map(|field| SelectiveAck::deserialize(&field));
+        ack_with(t, self.ack_nr, sack);
+    }
+}
+
+// A hole longer than the run held behind it: every SACK ends inside the hole
+// and names nothing. The probe's answer says that what the SACK covers is
+// lost, and the hole is filled with no retransmission timer.
+async fn a_hole_longer_than_the_run_behind_it_is_filled_without_the_timer(outbox: bool) {
+    // The burst's own answers are lost: the probe's is the first to come.
+    for round_trip in [Duration::from_micros(400), ROUND_TRIP] {
+        let mut t = in_flight(round_trip, 80, 61, outbox).await;
+        let window = t.vsock.congestion_controller.window();
+        let mut peer = Libtorrent {
+            ack_nr: 100,
+            held: (135..=161).collect(),
+        };
+        assert_eq!(peer.field(), Some(vec![0; 4]));
+
+        let (sent, _) = step_until_sent(&mut t).await;
+        assert_eq!(sent, [162]);
+        peer.take(162);
+        assert_eq!(peer.field(), Some(vec![0; 4]));
+        t.env.increment_now(round_trip);
+        peer.answer(&mut t);
+        let mut sent = pass(&mut t).await;
+        assert_eq!(sent[0], 101);
+        assert!(t.vsock.recovery.is_recovering());
+        assert_eq!(t.vsock.congestion_controller.window(), window / 2);
+
+        // Each packet is answered a round trip later, until the hole is
+        // full. Only what the peer lacks is sent again, each once.
+        let mut resent = Vec::new();
+        while peer.ack_nr < 162 {
+            if sent.is_empty() {
+                t.env.increment_now(Duration::from_micros(10));
+                sent = pass(&mut t).await;
+                continue;
+            }
+            t.env.increment_now(round_trip);
+            for seq_nr in std::mem::take(&mut sent) {
+                if seq_nr <= 162 {
+                    resent.push(seq_nr);
+                }
+                peer.take(seq_nr);
+                peer.answer(&mut t);
+            }
+            sent = pass(&mut t).await;
+            assert!(t.vsock.congestion_controller.window() >= window / 2);
+        }
+        assert_eq!(resent, (101..=134).collect::<Vec<_>>());
+        assert_eq!(rtos(&t), 0);
+    }
+}
+
+// A blank SACK that comes as soon as an answer can may have crossed the
+// packets it does not name: they are lost once it comes the reordering
+// allowance, a quarter of the round trip, later than that.
+async fn a_blank_sack_waits_the_reordering_allowance(outbox: bool) {
+    let mut t = in_flight(ROUND_TRIP, 4, 4, outbox).await;
+    let blank = Some(SelectiveAck::deserialize(&[0; 4]));
+    t.env.increment_now(ROUND_TRIP);
+    ack_with(&mut t, 100, blank);
+    assert_eq!(pass(&mut t).await, [0u16; 0]);
+    assert!(!t.vsock.recovery.is_recovering());
+    t.env.increment_now(ROUND_TRIP / 4);
+    ack_with(&mut t, 100, blank);
+    assert_eq!(pass(&mut t).await[0], 101);
+    assert!(t.vsock.recovery.is_recovering());
+}
+
+// A blank SACK speaks for the packets it covers and the first missing one,
+// and for none past them.
+async fn a_blank_sack_says_nothing_past_its_reach(outbox: bool) {
+    let mut t = in_flight(ROUND_TRIP, 80, 80, outbox).await;
+    t.env.increment_now(ROUND_TRIP * 2);
+    ack_with(&mut t, 100, Some(SelectiveAck::deserialize(&[0; 2])));
+    pass(&mut t).await;
+    let mut lost: Vec<u16> = t
+        .vsock
+        .user_tx_segments
+        .iter_mut_for_sending(None)
+        .filter(|s| s.is_lost())
+        .map(|s| s.seq_nr().0)
+        .collect();
+    lost.sort_unstable();
+    // Sixteen bits from 102 on, and 101. The five sent again are lost no
+    // more: a resend has its own evidence.
+    assert_eq!(lost.last(), Some(&117), "{lost:?}");
+    assert_eq!(rtos(&t), 0);
+}
+
+// A blank SACK on an ACK that a later one overtook may be as old as the
+// packets it does not name.
+async fn a_blank_sack_overtaken_is_no_evidence(outbox: bool) {
+    let mut t = in_flight(ROUND_TRIP, 40, 40, outbox).await;
+    t.env.increment_now(ROUND_TRIP);
+    ack_with(&mut t, 110, None);
+    pass(&mut t).await;
+    t.env.increment_now(ROUND_TRIP / 2);
+    ack_with(&mut t, 100, Some(SelectiveAck::deserialize(&[0; 4])));
+    pass(&mut t).await;
+    assert!(!t.vsock.recovery.is_recovering());
+}
+
+// The other way round: with the same hole and the same run behind it,
+// Weaver's own SACK reaches the last packet it holds.
+async fn weavers_sack_reaches_past_a_hole_longer_than_the_run_behind_it(outbox: bool) {
+    let mut t = in_flight(ROUND_TRIP, 1, 1, outbox).await;
+    let first = t.vsock.last_consumed_remote_seq_nr + 1;
+    for offset in 34..61 {
+        t.send_msg(
+            UtpHeader {
+                htype: Data,
+                seq_nr: first + offset,
+                ack_nr: 100.into(),
+                wnd_size: 1024 * 1024,
+                ..Default::default()
+            },
+            "a",
+        );
+    }
+    t.poll_once_assert_pending().await;
+    t.send_queued().await;
+    let sent = t.take_sent();
+    let last = sent.last().unwrap();
+    assert_eq!(last.header.ack_nr, first - 1);
+    // Bit 0 is `first + 1`, so the run is bits 33 to 59.
+    let sack = last.header.extensions.selective_ack.unwrap();
+    assert_eq!(
+        sack.as_bytes(),
+        [0, 0, 0, 0, 0b1111_1110, 0xff, 0xff, 0b0000_1111]
+    );
+}
+
 async fn no_probe_while_recovery_resends(outbox: bool) {
     let mut t = in_flight(ROUND_TRIP, 8, 8, outbox).await;
     t.env.increment_now(ROUND_TRIP);
@@ -361,6 +527,25 @@ async fn a_probe_from_long_ago_holds_none_back(outbox: bool) {
     }
 }
 
+// The same for a blank SACK.
+async fn a_blank_sack_from_long_ago_hides_no_loss(outbox: bool) {
+    for clean in [33_000, 65_000] {
+        let mut t = in_flight(ROUND_TRIP, 4, 4, outbox).await;
+        let blank = Some(SelectiveAck::deserialize(&[0; 4]));
+        t.env.increment_now(ROUND_TRIP);
+        ack_with(&mut t, 100, blank);
+        pass(&mut t).await;
+        ack_with(&mut t, 104, None);
+        pass(&mut t).await;
+        let acked = run_clean(&mut t, 104, clean).await;
+
+        send_more(&mut t, 5).await;
+        t.env.increment_now(ROUND_TRIP * 3 / 2);
+        ack_with(&mut t, acked, blank);
+        assert_filled(&mut t, acked, 5, clean).await;
+    }
+}
+
 // Each test above on both transports.
 macro_rules! on_both_transports {
     ($($name:ident),*) => {
@@ -386,7 +571,13 @@ on_both_transports!(
     a_packet_sent_about_the_same_time_is_not_lost,
     a_packet_past_the_sacks_reach_is_not_lost,
     the_probe_is_the_highest_packet_not_reported,
+    a_hole_longer_than_the_run_behind_it_is_filled_without_the_timer,
+    a_blank_sack_waits_the_reordering_allowance,
+    a_blank_sack_says_nothing_past_its_reach,
+    a_blank_sack_overtaken_is_no_evidence,
+    weavers_sack_reaches_past_a_hole_longer_than_the_run_behind_it,
     no_probe_while_recovery_resends,
     a_sack_from_long_ago_hides_no_loss,
-    a_probe_from_long_ago_holds_none_back
+    a_probe_from_long_ago_holds_none_back,
+    a_blank_sack_from_long_ago_hides_no_loss
 );
