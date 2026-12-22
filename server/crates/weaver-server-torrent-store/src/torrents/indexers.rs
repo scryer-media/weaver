@@ -19,7 +19,7 @@ use super::model::CrossSeedOrigin;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, corrupt, count, hash};
 use super::sealed::{open_api_key, seal_api_key};
-use super::snatches::forget_origin_tx;
+use super::snatches::{forget_origin, forget_origin_tx};
 
 /// The most indexers kept.
 pub const MAX_INDEXERS: usize = 100;
@@ -533,6 +533,7 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
     fn delete_cross_seed_indexer(&self, id: u32) -> Result<bool, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
+            forget_origin(&datastore, CrossSeedOrigin::Indexer, id).await?;
             SqlRuntime::run_in_transaction(&datastore, "delete_cross_seed_indexer", |tx| {
                 Box::pin(async move {
                     let gone = tx

@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 178);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 179);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3767,7 +3767,11 @@ mod tests {
             (COUNT_MADE_FROM_SQL, "idx_torrent_cross_seeds_source", false),
             // Only the rows of one second are put in order.
             (SNATCH_LIST_SQL, "idx_cross_seed_snatches_at", true),
-            (UNDECIDED_SNATCHES_SQL, "idx_cross_seed_snatches_at", true),
+            (
+                UNDECIDED_SNATCHES_SQL,
+                "idx_cross_seed_snatches_undecided",
+                false,
+            ),
         ] {
             let query = query.replace("{}", "7");
             let plan = explain(&pool, &query).await;

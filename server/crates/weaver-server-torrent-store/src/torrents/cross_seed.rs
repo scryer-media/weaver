@@ -7,13 +7,14 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::lookup::Searchees;
 use weaver_server_cross_seed::matcher::Pairing;
 use weaver_server_cross_seed::prover::{
-    Proof, ReadCause, Refusal, SearcheeFiles, SearcheeState, prove,
+    Checked, Proof, ReadCause, Refusal, SearcheeFiles, SearcheeState, prove,
 };
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_db::persistence::StateError;
@@ -23,10 +24,12 @@ use weaver_server_disk::operations::disk::reader::TurnStop;
 use weaver_torrent::core::Id32;
 use weaver_torrent::storage::FilesShut;
 
+use super::cross_place::Owners;
 use super::file_index::{IndexedFile, TorrentFileIndexQueries};
 use super::files::Files;
 use super::persistence::stored;
 use super::queries::{TorrentDatabase, binds, count, metainfo_among};
+use super::service::LiveHeld;
 use super::writes::TorrentDisk;
 
 // The most one read takes: a run of blocks on a solid-state volume, and a
@@ -127,6 +130,29 @@ impl<T: TorrentDatabase> CrossSeedQueries for T {
 
 // The torrents of a database, by job.
 pub struct StoredTorrents<'a, T>(pub &'a T);
+
+// Whether a torrent, or a job in history, is `owner`, and whether one here
+// has files under `dir`: by its key, and by the index of what each holds.
+impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
+    fn known(&self, owner: JobId, dir: &Path) -> Result<bool, StateError> {
+        let id = SqlArg::I64(stored(owner.0)?);
+        let datastore = self.0.borrow().datastore();
+        let stored = self.0.borrow().run_sql_blocking_read(async move {
+            SqlRuntime::fetch_optional(
+                datastore.read_exec(),
+                "SELECT 1 AS found WHERE EXISTS (SELECT 1 FROM torrents WHERE job_id = {}) \
+                    OR EXISTS (SELECT 1 FROM job_history WHERE job_id = {})",
+                &[id.clone(), id],
+            )
+            .await
+            .map(|row| row.is_some())
+        })?;
+        Ok(stored
+            || !LiveHeld::under(self.0, &[dir.to_path_buf()])?
+                .paths
+                .is_empty())
+    }
+}
 
 fn place(at: Option<(JobId, u32)>) -> Option<IndexedFile> {
     at.map(|(job_id, file)| IndexedFile { job_id, file })
@@ -258,13 +284,14 @@ pub struct ToProve {
 
 impl ToProve {
     // Proven on this thread, which may wait on a disk, until `stop` is
-    // raised.
-    pub fn run_here(self, stop: Arc<TurnStop>) -> Result<Proof, Refusal> {
+    // raised: what proved it, and the pairing it did.
+    pub fn run_here(self, stop: Arc<TurnStop>) -> Result<(Proof, Pairing), Refusal> {
         prove(
             &self.candidate,
             &self.searchee,
             &self.pairing,
             self.state,
+            &Checked::by_engine(&self.searchee),
             &OnDisk {
                 files: self.files,
                 disk: self.disk,
@@ -275,7 +302,7 @@ impl ToProve {
 
     // The same on a blocking thread, stopped at its next read when what
     // waits for it is dropped.
-    pub async fn run(self) -> Result<Result<Proof, Refusal>, tokio::task::JoinError> {
+    pub async fn run(self) -> Result<Result<(Proof, Pairing), Refusal>, tokio::task::JoinError> {
         struct StopOnDrop(Arc<TurnStop>);
         impl Drop for StopOnDrop {
             fn drop(&mut self) {
@@ -389,8 +416,8 @@ mod tests {
     async fn a_searchee_is_read_where_its_files_are_now() {
         let held = Held::new();
         assert_eq!(
-            held.proof().run().await.unwrap(),
-            Ok(Proof::ByReading { pieces: 8 })
+            held.proof().run().await.unwrap().map(|(proof, _)| proof),
+            Ok(Proof::ByReading { pieces: 10 })
         );
     }
 

@@ -354,7 +354,8 @@ async fn a_linked_file_found_changed_by_the_check_stops_a_partial_cross_seed() {
     let dir = PathBuf::from(view.storage_dir.unwrap());
     let changed = stamped(&held.dir.join("a.bin"));
     assert_eq!(changed.0[0], 0xff);
-    assert!(!dir.join("y/new.bin").exists());
+    // The placement made it, with nothing in it.
+    assert_eq!(std::fs::read(dir.join("y/new.bin")).unwrap(), b"");
     service.stop().await;
     assert_eq!(stamped(&held.dir.join("a.bin")), changed);
     assert!(heard.borrow().is_empty());

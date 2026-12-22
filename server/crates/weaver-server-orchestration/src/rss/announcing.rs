@@ -235,12 +235,14 @@ fn answer_of(was: &Snatch) -> Announced {
                 | SnatchDecision::TooMuchMissing
                 | SnatchDecision::NotProven
                 | SnatchDecision::NotPlaced
+                | SnatchDecision::PathTaken
                 | SnatchDecision::SharedPiece
                 | SnatchDecision::NotAdmitted
                 | SnatchDecision::FetchFailed
                 | SnatchDecision::NotATorrent
                 | SnatchDecision::TooLarge
                 | SnatchDecision::NoSize
+                | SnatchDecision::Expired
                 | SnatchDecision::Unknown,
             ) => Announced::Nothing,
         },

@@ -272,9 +272,11 @@ size), `NOTHING_ALIKE` (none has a file like its largest), `NO_MATCH` (none
 has all its files), `TOO_MUCH_MISSING` (one lacks more than the 2 percent a
 `PARTIAL` match allows), `NOT_PROVEN` (files paired but not shown to be the same;
 rechecking the torrent held may help), `NOT_PLACED` (its files could not be
-linked), `SHARED_PIECE` (a file that would be a hard link shares a piece with
+linked), `PATH_TAKEN` (the disk takes the names of two of its files for one),
+`SHARED_PIECE` (a file that would be a hard link shares a piece with
 one that is missing), `NOT_ADMITTED` (an ordinary add would be refused), `FETCH_FAILED`,
-`NOT_A_TORRENT`, `TOO_LARGE`. `UNKNOWN`: written by a newer version.
+`NOT_A_TORRENT`, `TOO_LARGE`, `EXPIRED` (nothing was decided in the 30 days its
+.torrent is kept). `UNKNOWN`: written by a newer version.
 
 Route `reason` (`TorrentRouteReason`, on a torrent as `routeReason`):
 

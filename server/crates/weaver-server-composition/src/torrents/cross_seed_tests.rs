@@ -5,6 +5,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::lookup::find;
 use weaver_server_cross_seed::matcher::{Decision, Mode, Refusal};
 use weaver_server_cross_seed::torrent::Torrent;
+use weaver_server_torrent_store::torrents::cross_place::Owners;
 use weaver_server_torrent_store::torrents::model::{
     CrossSeed, CrossSeedOrigin, LinkKind, WritePolicy,
 };
@@ -318,13 +319,109 @@ fn old_snatches_and_their_torrent_files_are_pruned() {
     let left =
         || ["cross_seed_snatch_metainfo", "cross_seed_snatches"].map(|table| count_of(&db, table));
     assert_eq!(db.prune_snatches(10, 10).unwrap(), 0);
-    assert_eq!(db.prune_snatches(50, 10).unwrap(), u64::from(old));
+    // Each ends undecided, and its file goes.
+    assert_eq!(db.prune_snatches(50, 10).unwrap(), 2 * u64::from(old));
     assert_eq!(left(), [2, i64::from(old) + 2]);
+    let ended = |item| db.snatch(snatch_key(1, item)).unwrap().unwrap().decision;
+    assert_eq!(ended(0), Some(SnatchDecision::Expired));
+    assert_eq!(ended(old), None);
     assert_eq!(db.prune_snatches(50, 50).unwrap(), u64::from(old));
     assert_eq!(left(), [2, 2]);
     // A row's file goes with it.
     db.prune_snatches(0, 51).unwrap();
     assert_eq!(left(), [0, 0]);
+}
+
+// A request that never left counts as none, and may be made at once.
+#[test]
+fn a_fetch_that_never_left_is_not_counted() {
+    let db = snatches_db();
+    let key = snatch_key(1, 1);
+    for at in 0..5 {
+        assert_eq!(db.begin_snatch(key, at).unwrap(), None);
+        db.unsent_snatch(key, at).unwrap();
+        let was = db.snatch(key).unwrap().unwrap();
+        assert_eq!((was.state, was.attempts), (SnatchState::Failed, 0));
+        assert!(was.due(at));
+    }
+    // Only a fetch begun is taken back.
+    db.unsent_snatch(key, 9).unwrap();
+    assert_eq!(db.snatch(key).unwrap().unwrap().attempts, 0);
+    for wait in FETCH_WAITS_SECS {
+        assert_eq!(db.begin_snatch(key, i64::MAX).unwrap(), None);
+        assert_eq!(db.fail_snatch(key, 0).unwrap(), Some(wait));
+    }
+}
+
+// A fetch nobody makes any more is made again twice, and then given up; one
+// that was answered or failed is not.
+#[test]
+fn a_fetch_begun_and_left_is_taken_up_twice() {
+    let db = snatches_db();
+    let key = snatch_key(1, 1);
+    assert!(!db.retake_snatch(key, 1).unwrap());
+    assert_eq!(db.begin_snatch(key, 1).unwrap(), None);
+    for (at, attempts) in [(2, 2), (3, 3)] {
+        assert!(db.retake_snatch(key, at).unwrap());
+        let was = db.snatch(key).unwrap().unwrap();
+        assert_eq!(
+            (was.state, was.attempts, was.at),
+            (SnatchState::Fetching, attempts, at)
+        );
+    }
+    assert!(!db.retake_snatch(key, 4).unwrap());
+    let was = db.snatch(key).unwrap().unwrap();
+    assert_eq!(
+        (was.state, was.decision, was.attempts),
+        (SnatchState::GaveUp, Some(SnatchDecision::FetchFailed), 3)
+    );
+    let key = snatch_key(1, 2);
+    assert_eq!(db.begin_snatch(key, 1).unwrap(), None);
+    db.keep_snatch(key, b"de", 1).unwrap();
+    assert!(!db.retake_snatch(key, 2).unwrap());
+    assert_eq!(db.snatch(key).unwrap().unwrap().state, SnatchState::Fetched);
+}
+
+// What came of an item takes its .torrent with it.
+#[test]
+fn a_decided_item_keeps_no_torrent_file() {
+    let db = snatches_db();
+    for item in [1, 2] {
+        assert_eq!(db.begin_snatch(snatch_key(1, item), 1).unwrap(), None);
+        db.keep_snatch(snatch_key(1, item), b"de", 1).unwrap();
+    }
+    db.decide_snatch(snatch_key(1, 1), SnatchDecision::NoMatch, None)
+        .unwrap();
+    assert_eq!(db.snatch_metainfo(snatch_key(1, 1)).unwrap(), None);
+    assert!(db.snatch_metainfo(snatch_key(1, 2)).unwrap().is_some());
+}
+
+// A folder is its job's while the job is stored or in history, or while a
+// torrent has a path in it; of any other job it is nobody's.
+#[test]
+fn a_folder_is_known_by_its_job_and_by_what_is_in_it() {
+    let db = Database::open_in_memory().unwrap();
+    let mut stored = torrent(1, Some([1; 20]), None);
+    stored.storage_dir = Some("/data/one".to_owned());
+    db.insert_torrent(&stored, &[]).unwrap();
+    execute(
+        &db,
+        "INSERT INTO job_history \
+            (job_id, name, status, total_bytes, downloaded_bytes, \
+             optional_recovery_bytes, optional_recovery_downloaded_bytes, \
+             failed_bytes, health, created_at, completed_at) \
+         VALUES (2, 'ended', 'complete', 0, 0, 0, 0, 0, 1000, 1, 2)",
+        vec![],
+    );
+    let known = |id, dir: &str| {
+        StoredTorrents(&db)
+            .known(JobId(id), std::path::Path::new(dir))
+            .unwrap()
+    };
+    assert!(known(1, "/data/other"));
+    assert!(known(2, "/data/other"));
+    assert!(known(3, "/data/one"));
+    assert!(!known(3, "/data/other"));
 }
 
 // The items fetched and not decided are read by page, the oldest first, those
@@ -403,6 +500,24 @@ fn count_of(db: &Database, table: &'static str) -> i64 {
 #[test]
 fn a_removed_feed_takes_its_snatches() {
     let db = snatches_db();
+    // More than one batch of them.
+    for table in ["cross_seed_snatches", "cross_seed_snatch_metainfo"] {
+        let (columns, values) = if table == "cross_seed_snatches" {
+            ("state, at", "'fetched', 1")
+        } else {
+            ("metainfo, at", "x'00', 1")
+        };
+        execute(
+            &db,
+            &format!(
+                "WITH RECURSIVE n (i) AS \
+                    (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= {PRUNE_BATCH}) \
+                 INSERT INTO {table} (origin, origin_id, guid_hash, {columns}) \
+                 SELECT 'feed', 1, CAST(printf('%032d', i) AS BLOB), {values} FROM n"
+            ),
+            vec![],
+        );
+    }
     for feed in [1, 2] {
         let key = snatch_key(feed, 7);
         assert_eq!(db.begin_snatch(key, 10).unwrap(), None);
@@ -416,6 +531,7 @@ fn a_removed_feed_takes_its_snatches() {
         db.insert_torrent(&asked, &[]).unwrap();
     }
     db.delete_rss_feed(1).unwrap();
+    assert_eq!(count_of(&db, "cross_seed_snatches"), 1);
     assert_eq!(db.snatch(snatch_key(1, 7)).unwrap(), None);
     assert_eq!(db.snatch_metainfo(snatch_key(1, 7)).unwrap(), None);
     assert!(db.snatch_metainfo(snatch_key(2, 7)).unwrap().is_some());

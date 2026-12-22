@@ -16,7 +16,9 @@ use crate::lookup::{Found, MAX_EXAMINED, Searchees, find};
 use crate::matcher::{
     Decision, MOST_MISSING_PERCENT, Mode, Pair, Pairing, Refusal as NoMatch, Tie, decide,
 };
-use crate::prover::{Proof, ReadCause, Refusal, SAMPLED, SearcheeFiles, SearcheeState, prove};
+use crate::prover::{
+    self, Checked, MOST_TRIES, Proof, ReadCause, Refusal, SPREAD, SearcheeFiles, SearcheeState,
+};
 use crate::torrent::Torrent;
 
 const PIECE: usize = 16 << 10;
@@ -157,6 +159,18 @@ fn exactly(candidate: &Torrent, searchee: &Torrent) -> Pairing {
 
 const DONE: SearcheeState = SearcheeState::Complete;
 
+// What proves `pairing`, the searchee checked as the engine does.
+fn prove(
+    candidate: &Torrent,
+    searchee: &Torrent,
+    pairing: &Pairing,
+    state: SearcheeState,
+    disk: &Disk,
+) -> Result<Proof, Refusal> {
+    let checked = Checked::by_engine(searchee);
+    prover::prove(candidate, searchee, pairing, state, &checked, disk).map(|(proof, _)| proof)
+}
+
 #[test]
 fn a_subset_is_matched_exactly_and_proven() {
     let all = content(&[
@@ -176,11 +190,11 @@ fn a_subset_is_matched_exactly_and_proven() {
             named(&candidate, &searchee, &pairing),
             [("e2.mkv", "e2.mkv", None)]
         );
-        // Seven whole pieces, every one read.
+        // Seven whole pieces and the rest, every one read.
         let disk = Disk::of(&searchee, &all);
         assert_eq!(
             prove(&candidate, &searchee, &pairing, DONE, &disk),
-            Ok(Proof::ByReading { pieces: 7 })
+            Ok(Proof::ByReading { pieces: 8 })
         );
     }
     // The other way round two files have no partner.
@@ -215,7 +229,7 @@ fn renamed_files_match_by_length_and_not_strictly() {
             DONE,
             &Disk::of(&searchee, &here)
         ),
-        Ok(Proof::ByReading { pieces: 3 })
+        Ok(Proof::ByReading { pieces: 4 })
     );
     assert_eq!(
         decide(&candidate, &searchee, Mode::Strict),
@@ -348,7 +362,6 @@ fn a_piece_a_missing_file_has_bytes_in_is_never_read() {
     for pair in &mut pairing.pairs {
         pair.tie = Some(Tie::ByName);
     }
-    let whole_pieces = candidate.total / PIECE as u64;
     assert_eq!(
         prove(
             &candidate,
@@ -358,11 +371,11 @@ fn a_piece_a_missing_file_has_bytes_in_is_never_read() {
             &Disk::of(&searchee, &held)
         ),
         Ok(Proof::ByReading {
-            pieces: whole_pieces as u32 - 1
+            pieces: candidate.piece_count() as u32 - 1
         })
     );
-    // One whose only whole piece is shared with a missing file proves nothing.
-    let whole = content(&[("a.nfo", bytes(1, PIECE)), ("b.nfo", bytes(2, 10))]);
+    // One whose only piece is shared with a missing file proves nothing.
+    let whole = content(&[("a.nfo", bytes(1, PIECE - 20)), ("b.nfo", bytes(2, 10))]);
     let mut shifted = whole.clone();
     shifted.insert("0.nfo".into(), bytes(3, 10));
     let searchee = torrent("here", &whole, TorrentFormat::V1, PIECE);
@@ -477,9 +490,9 @@ fn files_of_one_root_are_paired_before_those_of_one_path() {
 }
 
 // Volumes of one length under their own paths are chosen between by nothing,
-// so they are sampled and not read whole.
+// so they are not read whole: the ends of each, and a few pieces more.
 #[test]
-fn volumes_of_one_length_and_the_same_paths_are_sampled() {
+fn volumes_of_one_length_and_the_same_paths_are_not_read_whole() {
     let here: Content = (0..4)
         .map(|n| (format!("x.r{n:02}"), bytes(n, 40 * PIECE)))
         .collect();
@@ -487,17 +500,87 @@ fn volumes_of_one_length_and_the_same_paths_are_sampled() {
     let candidate = torrent("there", &here, TorrentFormat::V1, 2 * PIECE);
     let pairing = exactly(&candidate, &searchee);
     assert!(pairing.pairs().iter().all(|pair| pair.tie.is_none()));
-    let whole = 4 * 20;
+    assert_eq!(
+        prove(
+            &candidate,
+            &searchee,
+            &pairing,
+            DONE,
+            &Disk::of(&searchee, &here),
+        ),
+        Ok(Proof::ByReading {
+            pieces: 2 * 4 + SPREAD as u32
+        })
+    );
+}
+
+// However many files a candidate has, the pieces read are two of each at
+// most, and `SPREAD` more.
+#[test]
+fn a_candidate_of_a_thousand_files_is_read_at_their_ends() {
+    let mut here: Content = (0..999u32)
+        .map(|n| (format!("s/{n:03}.nfo"), bytes(n as u8, 100 + n as usize)))
+        .collect();
+    here.insert("film.mkv".into(), bytes(7, 1200 * PIECE));
+    let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
+    let candidate = torrent("there", &here, TorrentFormat::V1, 2 * PIECE);
+    let small = here.len() as u32 - 1;
+    let of_small = (small * 100 + small * (small - 1) / 2).div_ceil(2 * PIECE as u32) + 1;
     let Ok(Proof::ByReading { pieces }) = prove(
         &candidate,
         &searchee,
-        &pairing,
+        &exactly(&candidate, &searchee),
         DONE,
         &Disk::of(&searchee, &here),
     ) else {
         panic!("the files are the same");
     };
-    assert!(pieces < whole, "{pieces}");
+    assert!(pieces <= 2 + of_small + SPREAD as u32, "{pieces}");
+    assert!(pieces <= 2 * here.len() as u32 + SPREAD as u32);
+}
+
+// A small file that differs is found wherever it lies, whatever proves the
+// files beside it.
+#[test]
+fn a_small_file_that_differs_is_found() {
+    let (film, notes) = (bytes(1, 60 * PIECE), bytes(2, 700));
+    let tail = bytes(3, 40 * PIECE);
+    // The small file last, in the torrent's short last piece; between two
+    // others; and last after two others, of the same piece length.
+    let last = content(&[("a.mkv", film.clone()), ("b.nfo", notes.clone())]);
+    let between = content(&[
+        ("a.mkv", film.clone()),
+        ("b.nfo", notes.clone()),
+        ("c.mkv", tail.clone()),
+    ]);
+    let after = content(&[("a.mkv", film), ("b.mkv", tail), ("z.nfo", notes)]);
+    for (here, small, piece, at) in [
+        (&last, "b.nfo", 2 * PIECE, 30),
+        (&between, "b.nfo", PIECE, 60),
+        (&after, "z.nfo", PIECE, 100),
+    ] {
+        let searchee = torrent("here", here, TorrentFormat::V1, PIECE);
+        let same = torrent("same", here, TorrentFormat::V1, piece);
+        let disk = Disk::of(&searchee, here);
+        assert!(
+            prove(&same, &searchee, &exactly(&same, &searchee), DONE, &disk).is_ok(),
+            "{small}"
+        );
+        let mut there = here.clone();
+        there.insert(small.to_owned(), bytes(9, 700));
+        let differs = torrent("there", &there, TorrentFormat::V1, piece);
+        assert_eq!(
+            prove(
+                &differs,
+                &searchee,
+                &exactly(&differs, &searchee),
+                DONE,
+                &disk
+            ),
+            Err(Refusal::Mismatch { piece: at }),
+            "{small}"
+        );
+    }
 }
 
 // A name two files share under two folders settles nothing between them.
@@ -524,11 +607,11 @@ fn a_name_several_files_have_leaves_the_tie_arbitrary() {
     );
 }
 
-// Two files of one length: the pairing that takes the wrong one is refused
-// at a piece, whatever the piece, and the right one is proven, every whole
-// piece read.
+// Two files of one length: where the pairing took the wrong one, the other
+// is tried, and proven with every piece read. The pairing it is proven in is
+// the one with it.
 #[test]
-fn a_wrong_choice_between_files_of_one_length_is_refused() {
+fn a_wrong_choice_between_files_of_one_length_is_put_right() {
     let length = 40 * PIECE;
     let here = content(&[("a.bin", bytes(1, length)), ("b.bin", bytes(2, length))]);
     let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
@@ -545,10 +628,6 @@ fn a_wrong_choice_between_files_of_one_length_is_refused() {
         named(&candidate, &searchee, &wrong),
         [("x.bin", "a.bin", Some(Tie::Arbitrary))]
     );
-    assert_eq!(
-        prove(&candidate, &searchee, &wrong, DONE, &disk),
-        Err(Refusal::Mismatch { piece: 0 })
-    );
     let right = Pairing {
         pairs: vec![Pair {
             candidate: 0,
@@ -557,10 +636,13 @@ fn a_wrong_choice_between_files_of_one_length_is_refused() {
         }],
         missing: Vec::new(),
     };
-    assert_eq!(
-        prove(&candidate, &searchee, &right, DONE, &disk),
-        Ok(Proof::ByReading { pieces: 20 })
-    );
+    let checked = Checked::by_engine(&searchee);
+    for pairing in [&wrong, &right] {
+        assert_eq!(
+            prover::prove(&candidate, &searchee, pairing, DONE, &checked, &disk),
+            Ok((Proof::ByReading { pieces: 20 }, right.clone()))
+        );
+    }
     // With the tie settled, a byte wrong in any piece is found.
     for piece in 0..20 {
         let mut flipped = Disk::of(&searchee, &here);
@@ -577,11 +659,102 @@ fn a_wrong_choice_between_files_of_one_length_is_refused() {
     }
 }
 
-// Of forty pieces eight are read, the first and the last among them. A byte
-// that differs in one of those is found; in any other it is not, which is
-// the limit of a sample.
+// Files that change places are both read again, and one whose first pieces
+// are another's too is told from it by a later one.
 #[test]
-fn a_flipped_byte_is_found_in_a_sampled_piece_only() {
+fn files_of_one_length_take_each_others_place() {
+    let length = 6 * PIECE;
+    let mut like_one = bytes(1, length);
+    like_one[5 * PIECE] ^= 1;
+    let here = content(&[
+        ("a.bin", bytes(1, length)),
+        ("b.bin", bytes(2, length)),
+        ("c.bin", like_one.clone()),
+    ]);
+    let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
+    let candidate = torrent(
+        "there",
+        &content(&[
+            ("x.bin", like_one),
+            ("y.bin", bytes(1, length)),
+            ("z.bin", bytes(2, length)),
+        ]),
+        TorrentFormat::V1,
+        2 * PIECE,
+    );
+    let pairing = by_length(&candidate, &searchee);
+    let (proof, pairing) = prover::prove(
+        &candidate,
+        &searchee,
+        &pairing,
+        DONE,
+        &Checked::by_engine(&searchee),
+        &Disk::of(&searchee, &here),
+    )
+    .unwrap();
+    assert_eq!(proof, Proof::ByReading { pieces: 9 });
+    let tie = Some(Tie::Arbitrary);
+    assert_eq!(
+        named(&candidate, &searchee, &pairing),
+        [
+            ("x.bin", "c.bin", tie),
+            ("y.bin", "a.bin", tie),
+            ("z.bin", "b.bin", tie)
+        ]
+    );
+}
+
+// Eight others are tried and no more, by reading and by the hashes alike,
+// though the tenth is the one.
+#[test]
+fn no_more_than_eight_other_files_are_tried() {
+    let here: Content = (0..12)
+        .map(|n| (format!("{n:02}.bin"), bytes(n, 2 * PIECE)))
+        .collect();
+    let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
+    let of = |n: usize, piece| {
+        torrent(
+            "there",
+            &content(&[("x.bin", bytes(n as u8, 2 * PIECE))]),
+            TorrentFormat::V1,
+            piece,
+        )
+    };
+    for piece in [PIECE, 2 * PIECE] {
+        let disk = Disk::of(&searchee, &here);
+        let nearest = of(MOST_TRIES, piece);
+        assert!(
+            prove(
+                &nearest,
+                &searchee,
+                &by_length(&nearest, &searchee),
+                DONE,
+                &disk
+            )
+            .is_ok()
+        );
+        let farther = of(MOST_TRIES + 1, piece);
+        let disk = Disk::of(&searchee, &here);
+        assert_eq!(
+            prove(
+                &farther,
+                &searchee,
+                &by_length(&farther, &searchee),
+                DONE,
+                &disk
+            ),
+            Err(Refusal::Mismatch { piece: 0 })
+        );
+        let reads = if piece == PIECE { 0 } else { 1 + MOST_TRIES };
+        assert_eq!(disk.reads.get(), reads);
+    }
+}
+
+// Of forty-one pieces the two at the ends are read and eight between. A byte
+// that differs in one of those is found; in any other it is not, which is
+// the limit of not reading all.
+#[test]
+fn a_flipped_byte_is_found_in_a_piece_read_only() {
     let here = content(&[("a.bin", bytes(1, 80 * PIECE + 100))]);
     let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
     let candidate = torrent(
@@ -592,7 +765,7 @@ fn a_flipped_byte_is_found_in_a_sampled_piece_only() {
     );
     let pairing = by_length(&candidate, &searchee);
     let mut found = Vec::new();
-    for piece in 0..40 {
+    for piece in 0..41 {
         let mut disk = Disk::of(&searchee, &here);
         disk.files[0].as_mut().unwrap()[piece * 2 * PIECE + 77] ^= 0x80;
         match prove(&candidate, &searchee, &pairing, DONE, &disk) {
@@ -600,11 +773,45 @@ fn a_flipped_byte_is_found_in_a_sampled_piece_only() {
                 assert_eq!(at as usize, piece);
                 found.push(piece);
             }
-            Ok(Proof::ByReading { pieces }) => assert_eq!(pieces as usize, SAMPLED),
+            Ok(Proof::ByReading { pieces }) => assert_eq!(pieces as usize, 2 + SPREAD),
             other => panic!("{other:?}"),
         }
     }
-    assert_eq!(found, [0, 5, 11, 16, 22, 27, 33, 39]);
+    assert_eq!(found, [0, 1, 6, 11, 17, 22, 28, 33, 39, 40]);
+}
+
+// A torrent of both formats was checked by one kind of its hashes: the other
+// kind is only what its metainfo says, here of other bytes.
+#[test]
+fn hashes_a_searchee_was_not_checked_by_prove_nothing() {
+    let (own, others) = (bytes(1, 5 * PIECE), bytes(2, 5 * PIECE));
+    let here = content(&[("a.bin", own)]);
+    let claimed = content(&[("a.bin", others)]);
+    let hybrid = |content| torrent("here", content, TorrentFormat::Hybrid, PIECE);
+    let (mut by_v2, mut by_v1) = (hybrid(&here), hybrid(&here));
+    let claims = hybrid(&claimed);
+    // Its layers are there, so its v1 hashes were never looked at.
+    by_v2.v1 = claims.v1.clone();
+    // They are not, so nor was its root.
+    by_v1.files[0].root = claims.files[0].root;
+    by_v1.layers = Vec::new();
+    for (searchee, format) in [(&by_v2, TorrentFormat::V1), (&by_v1, TorrentFormat::V2)] {
+        let disk = Disk::of(searchee, &here);
+        let wrong = torrent("there", &claimed, format, PIECE);
+        assert_eq!(
+            prove(&wrong, searchee, &exactly(&wrong, searchee), DONE, &disk),
+            Err(Refusal::Mismatch { piece: 0 }),
+            "{format:?}"
+        );
+        assert_ne!(disk.reads.get(), 0);
+        // Nor do they refuse what the files hold.
+        let right = torrent("there", &here, format, PIECE);
+        assert_eq!(
+            prove(&right, searchee, &exactly(&right, searchee), DONE, &disk),
+            Ok(Proof::ByReading { pieces: 5 }),
+            "{format:?}"
+        );
+    }
 }
 
 #[test]
@@ -719,63 +926,60 @@ fn an_aligned_file_whose_end_shares_a_piece_is_read() {
             DONE,
             &disk
         ),
-        Ok(Proof::ByReading { pieces: 3 })
+        Ok(Proof::ByReading { pieces: 4 })
     );
 }
 
+// All there is of the candidate is its short last piece.
 #[test]
-fn a_file_with_no_whole_piece_is_refused_as_unproven() {
+fn a_file_of_less_than_a_piece_is_read() {
     let here = content(&[("a.nfo", bytes(1, 900)), ("b.bin", bytes(2, 3 * PIECE))]);
     let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
-    let candidate = torrent(
-        "there",
-        &content(&[("x.nfo", bytes(1, 900))]),
-        TorrentFormat::V1,
-        2 * PIECE,
-    );
+    for format in [TorrentFormat::V1, TorrentFormat::V2] {
+        for (seed, proven) in [
+            (1, Ok(Proof::ByReading { pieces: 1 })),
+            (5, Err(Refusal::Mismatch { piece: 0 })),
+        ] {
+            let candidate = torrent(
+                "there",
+                &content(&[("x.nfo", bytes(seed, 900))]),
+                format,
+                2 * PIECE,
+            );
+            let disk = Disk::of(&searchee, &here);
+            assert_eq!(
+                prove(
+                    &candidate,
+                    &searchee,
+                    &by_length(&candidate, &searchee),
+                    DONE,
+                    &disk
+                ),
+                proven
+            );
+        }
+    }
+}
+
+// A file whose piece hashes the metainfo leaves out has nothing to be proven
+// by, tie or not, whatever is proven of the files beside it.
+#[test]
+fn a_file_no_piece_can_be_checked_of_is_unproven() {
+    let here = content(&[
+        ("a.bin", bytes(1, 4 * PIECE)),
+        ("b.bin", bytes(2, 3 * PIECE)),
+    ]);
+    let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
+    let mut candidate = torrent("there", &here, TorrentFormat::V2, PIECE);
+    candidate.layers[1] = None;
+    let pairing = exactly(&candidate, &searchee);
+    assert!(pairing.pairs().iter().all(|pair| pair.tie.is_none()));
     let disk = Disk::of(&searchee, &here);
     assert_eq!(
-        prove(
-            &candidate,
-            &searchee,
-            &by_length(&candidate, &searchee),
-            DONE,
-            &disk
-        ),
+        prove(&candidate, &searchee, &pairing, DONE, &disk),
         Err(Refusal::Unproven)
     );
     assert_eq!(disk.reads.get(), 0);
-}
-
-// Files of a settled tie that no whole piece reaches have a name to go by
-// and nothing else, so what is proven of the other files does not carry
-// them.
-#[test]
-fn a_tied_file_no_whole_piece_reaches_is_unproven() {
-    let here = content(&[
-        ("a.bin", bytes(1, 4 * PIECE)),
-        ("y.srt", bytes(2, 90)),
-        ("z.srt", bytes(3, 90)),
-    ]);
-    let searchee = torrent("here", &here, TorrentFormat::V1, 2 * PIECE);
-    let candidate = torrent(
-        "there",
-        &content(&[("a.bin", bytes(1, 4 * PIECE)), ("sub/y.srt", bytes(9, 90))]),
-        TorrentFormat::V1,
-        PIECE,
-    );
-    let pairing = by_length(&candidate, &searchee);
-    assert_eq!(pairing.pairs()[1].tie, Some(Tie::ByName));
-    assert_eq!(
-        prove(
-            &candidate,
-            &searchee,
-            &pairing,
-            DONE,
-            &Disk::of(&searchee, &here)
-        ),
-        Err(Refusal::Unproven)
-    );
 }
 
 #[test]
@@ -837,17 +1041,17 @@ fn v2_and_padded_candidates_are_read_too() {
         ("c.bin", bytes(3, 70)),
     ]);
     let searchee = torrent("here", &here, TorrentFormat::V1, PIECE);
-    // Whole v2 pieces of 32 KiB: two of `a.bin`, and `b.bin`, one piece
-    // long, by its root. Hybrid ones: three of `a.bin`, one of `b.bin` and
-    // one of `c.bin`, the last of each file filled out by its padding.
-    for (format, whole) in [(TorrentFormat::V2, 3), (TorrentFormat::Hybrid, 5)] {
+    // Pieces of 32 KiB: three of `a.bin`, one of `b.bin` and one of `c.bin`.
+    // The last of each file stops at its end in v2, and is filled out by its
+    // padding in a hybrid.
+    for format in [TorrentFormat::V2, TorrentFormat::Hybrid] {
         let candidate = torrent("there", &here, format, 2 * PIECE);
         let pairing = exactly(&candidate, &searchee);
         let mut disk = Disk::of(&searchee, &here);
         disk.at_once = PIECE;
         assert_eq!(
             prove(&candidate, &searchee, &pairing, DONE, &disk),
-            Ok(Proof::ByReading { pieces: whole }),
+            Ok(Proof::ByReading { pieces: 5 }),
             "{format:?}"
         );
         assert_eq!(disk.largest.get(), PIECE);

@@ -378,6 +378,12 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
     fn delete_rss_feed(&self, id: u32) -> Result<bool, StateError> {
         let datastore = self.borrow().datastore();
         let result = self.borrow().run_sql_blocking(async move {
+            weaver_server_torrent_store::torrents::snatches::forget_origin(
+                &datastore,
+                CrossSeedOrigin::Feed,
+                id,
+            )
+            .await?;
             SqlRuntime::run_in_transaction(&datastore, "delete_routed_consumer", |tx| {
                 Box::pin(async move {
                     tx.execute(

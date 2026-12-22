@@ -582,7 +582,9 @@ impl ClassIntake for TorrentClass {
                     CrossSeedRefusal::NotProven { .. } => SnatchDecision::NotProven,
                     CrossSeedRefusal::NotPlaced { refusal, .. } => match refusal {
                         PlaceRefusal::SharedPiece { .. } => SnatchDecision::SharedPiece,
+                        PlaceRefusal::PathTaken { .. } => SnatchDecision::PathTaken,
                         PlaceRefusal::DestinationExists
+                        | PlaceRefusal::OwnerUnread
                         | PlaceRefusal::Folder(_)
                         | PlaceRefusal::NoLink
                         | PlaceRefusal::SourceClosed

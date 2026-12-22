@@ -409,7 +409,7 @@ impl TorrentService {
             let proof = ToProve {
                 candidate: Arc::clone(&candidate),
                 searchee: Arc::new(searchee),
-                pairing: pairing.clone(),
+                pairing,
                 state: standing.state,
                 files: Arc::clone(&standing.files),
                 disk: Arc::clone(&self.inner.env.disk),
@@ -418,7 +418,7 @@ impl TorrentService {
             .await
             .map_err(state)?;
             match proof {
-                Ok(proof) => {
+                Ok((proof, pairing)) => {
                     let left = pairing.left(&candidate);
                     return Ok(Proven {
                         source: source_job,
@@ -484,8 +484,10 @@ impl TorrentService {
             pairs: proven.pairing.pairs().to_vec(),
             missing: proven.pairing.missing().to_vec(),
             source: Arc::clone(&proven.files),
+            placing: Arc::clone(&self.inner.placing),
         };
-        let placement = tokio::task::spawn_blocking(move || to_place.run(&*links))
+        let placement = self
+            .db(move |db| Ok(to_place.run(&*links, &StoredTorrents(db))))
             .await
             .map_err(state)?
             .map_err(|refusal| CrossSeedRefusal::NotPlaced {

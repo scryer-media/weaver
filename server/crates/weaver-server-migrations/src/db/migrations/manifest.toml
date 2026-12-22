@@ -2785,3 +2785,20 @@ kind = "sql"
 file = "migrations/0178_torrent_title_key/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 179
+description = "The matched items not decided, in an index"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0179_cross_seed_undecided/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0179_cross_seed_undecided/postgres.sql"
+engine = "postgres"
+scope = "all"

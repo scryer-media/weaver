@@ -255,6 +255,8 @@ pub enum CrossSeedSnatchDecisionGql {
     NotProven,
     /// Its files could not be linked.
     NotPlaced,
+    /// Two of its files have one path on the disk it would go on.
+    PathTaken,
     /// A file that would be linked shares a piece with one not here.
     SharedPiece,
     /// Refused as an ordinary add of it would be.
@@ -267,6 +269,8 @@ pub enum CrossSeedSnatchDecisionGql {
     TooLarge,
     /// The item says no size.
     NoSize,
+    /// What it waited for never came while its .torrent was kept.
+    Expired,
     /// One this version does not know.
     Unknown,
 }
@@ -284,12 +288,14 @@ impl From<SnatchDecision> for CrossSeedSnatchDecisionGql {
             SnatchDecision::TooMuchMissing => Self::TooMuchMissing,
             SnatchDecision::NotProven => Self::NotProven,
             SnatchDecision::NotPlaced => Self::NotPlaced,
+            SnatchDecision::PathTaken => Self::PathTaken,
             SnatchDecision::SharedPiece => Self::SharedPiece,
             SnatchDecision::NotAdmitted => Self::NotAdmitted,
             SnatchDecision::FetchFailed => Self::FetchFailed,
             SnatchDecision::NotATorrent => Self::NotATorrent,
             SnatchDecision::TooLarge => Self::TooLarge,
             SnatchDecision::NoSize => Self::NoSize,
+            SnatchDecision::Expired => Self::Expired,
             SnatchDecision::Unknown => Self::Unknown,
         }
     }
@@ -595,6 +601,9 @@ pub enum CrossSeedRefusalReasonGql {
     SourceFileChanged,
     /// `NOT_PLACED`: `file` has no path of its own inside the folder.
     PathNotUsable,
+    /// `NOT_PLACED`: `file` has the same path as another of its files on the
+    /// disk it would go on, as names that differ in letter case can.
+    PathTaken,
     /// `NOT_PLACED`: `file` could not be linked.
     FileNotLinked,
     /// `NOT_PLACED`: `file`, which would be a hard link, shares a piece with
@@ -787,7 +796,11 @@ impl From<PlaceRefusal> for Why {
     fn from(refusal: PlaceRefusal) -> Self {
         use CrossSeedRefusalReasonGql as Reason;
         match refusal {
-            PlaceRefusal::DestinationExists => Self::of(Reason::DestinationExists),
+            // Which torrent has it, if any does, could not be read: it is
+            // left as one that does.
+            PlaceRefusal::DestinationExists | PlaceRefusal::OwnerUnread => {
+                Self::of(Reason::DestinationExists)
+            }
             PlaceRefusal::Folder(_) => Self::of(Reason::FolderNotMade),
             PlaceRefusal::NoLink => Self::of(Reason::LinksNotSupported),
             PlaceRefusal::SourceClosed => Self::of(Reason::SourceFilesClosed),
@@ -795,6 +808,7 @@ impl From<PlaceRefusal> for Why {
             PlaceRefusal::SourceOutside { file } => Self::file(Reason::SourceFileOutside, file),
             PlaceRefusal::SourceChanged { file } => Self::file(Reason::SourceFileChanged, file),
             PlaceRefusal::Path { file } => Self::file(Reason::PathNotUsable, file),
+            PlaceRefusal::PathTaken { file } => Self::file(Reason::PathTaken, file),
             PlaceRefusal::File { file, .. } => Self::file(Reason::FileNotLinked, file),
             PlaceRefusal::SharedPiece { linked, missing } => Self {
                 missing_file: Some(missing),

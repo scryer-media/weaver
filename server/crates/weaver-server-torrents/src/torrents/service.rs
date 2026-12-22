@@ -1041,6 +1041,8 @@ pub struct Inner {
     // Each torrent whose download ended, for whoever follows that. Sent
     // only while one listens.
     pub finished: tokio::sync::broadcast::Sender<FinishedTorrent>,
+    // The cross-seeds whose files are being placed.
+    placing: Arc<weaver_server_torrent_store::torrents::cross_place::Placing>,
     // How many views were built.
     #[cfg(any(test, feature = "test-support"))]
     views_built: std::sync::atomic::AtomicUsize,
@@ -1180,6 +1182,7 @@ impl TorrentService {
                 pass_counts: watch::channel(policy::PassCounts::default()).0,
                 snapshot: snapshot::Snapshot::default(),
                 finished: tokio::sync::broadcast::channel(FINISHED_TORRENTS_HELD).0,
+                placing: Arc::default(),
                 #[cfg(any(test, feature = "test-support"))]
                 views_built: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]

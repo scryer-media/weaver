@@ -1122,6 +1122,11 @@ enum CrossSeedRefusalReason {
 	"""
 	PATH_NOT_USABLE
 	"""
+	`NOT_PLACED`: `file` has the same path as another of its files on the
+	disk it would go on, as names that differ in letter case can.
+	"""
+	PATH_TAKEN
+	"""
 	`NOT_PLACED`: `file` could not be linked.
 	"""
 	FILE_NOT_LINKED
@@ -1212,6 +1217,10 @@ enum CrossSeedSnatchDecision {
 	"""
 	NOT_PLACED
 	"""
+	Two of its files have one path on the disk it would go on.
+	"""
+	PATH_TAKEN
+	"""
 	A file that would be linked shares a piece with one not here.
 	"""
 	SHARED_PIECE
@@ -1235,6 +1244,10 @@ enum CrossSeedSnatchDecision {
 	The item says no size.
 	"""
 	NO_SIZE
+	"""
+	What it waited for never came while its .torrent was kept.
+	"""
+	EXPIRED
 	"""
 	One this version does not know.
 	"""
