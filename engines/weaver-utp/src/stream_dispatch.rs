@@ -2462,7 +2462,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                             weaver_log_throttle::debug_throttled!(every = std::time::Duration::from_millis(500), header=%hdr.short_repr(), offset, ?self.last_consumed_remote_seq_nr, "out of order");
                         }
 
-                        self.restart_remote_inactivity_timer();
+                        self.on_remote_data();
                         self.last_consumed_remote_seq_nr += sequence_numbers as u16;
                     }
                     AssemblerAddRemoveResult::Unavailable => {
@@ -2542,6 +2542,19 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
     fn defer_ack(&mut self, reason: &'static str) {
         trace!(reason, "deferring ACK");
         self.ack_deferred = true;
+    }
+
+    // Data shows the remote alive. It has a time to keep only while it owes
+    // an ACK: silence after the last data is a remote with nothing to say,
+    // and libtorrent v2.0.15 counts no timeout then (utp_stream.cpp:3403).
+    fn on_remote_data(&mut self) {
+        if self.user_tx_segments.is_empty() && !self.state.is_local_fin_or_later() {
+            self.timers
+                .remote_inactivity_timer
+                .turn_off("the remote owes nothing");
+        } else {
+            self.restart_remote_inactivity_timer();
+        }
     }
 
     fn restart_remote_inactivity_timer(&mut self) {
