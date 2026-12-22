@@ -166,6 +166,8 @@ async fn a_name_is_found_with_and_without_its_one_files_ending() {
         for name in ["Some.Tool.Live.iso", "Some.Tool.Live.iso.torrent"] {
             assert_eq!(titled(db, name, None), [1, 2, 3, 4, 6], "{name}");
         }
+        // One that ends otherwise than the file's.
+        assert_eq!(titled(db, "Some.Tool.Live.zip", None), [1, 2, 3, 6]);
         assert_eq!(titled(db, "Some.Tool.Live", None), [1, 2, 3, 5, 6]);
         assert_eq!(titled(db, "Some.Tool.Live", Some(700)), [2, 3, 6]);
         assert_eq!(
