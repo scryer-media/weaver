@@ -244,12 +244,15 @@ impl JobMoves {
     // what a link there leads to, keeps its bytes. `src` may be `dst`
     // itself: its other names are then of another file. `go_on` is asked as
     // the bytes are copied, and once more before the rename; its error, or
-    // any other, leaves `dst` as it was and no copy behind.
+    // any other, leaves `dst` as it was and no copy behind. `let_go` is run
+    // right before the rename, for the caller to close what it holds open
+    // of `dst`: Windows may refuse to replace a file held open.
     pub fn copy_over(
         &self,
         src: &Path,
         dst: &Path,
         mut go_on: impl FnMut() -> io::Result<()>,
+        let_go: impl FnOnce(),
     ) -> io::Result<()> {
         self.sweep(dst);
         let copy = self.hidden_copy(dst, |copy| {
@@ -267,7 +270,10 @@ impl JobMoves {
                 let mode = std::fs::metadata(src)?.permissions();
                 apply_metadata_change(&copy, "copied mode", std::fs::set_permissions(&copy, mode))
             })
-            .and_then(|()| std::fs::rename(&copy, dst));
+            .and_then(|()| {
+                let_go();
+                std::fs::rename(&copy, dst)
+            });
         renamed_or_gone(&copy, over)
     }
 

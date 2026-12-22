@@ -438,7 +438,7 @@ fn move_files_using(
                     // it: what is there is never written into, for it may be
                     // another name of a file elsewhere, or a link to one. A
                     // copy that fails leaves it as it was.
-                    Existing::Replace => copies.copy_over(source, target, || Ok(())),
+                    Existing::Replace => copies.copy_over(source, target, || Ok(()), || {}),
                 };
                 match made {
                     Ok(()) if stays => shared.push(at),

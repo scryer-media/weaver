@@ -1257,14 +1257,17 @@ impl TorrentStore {
         if self.own[file].load(Ordering::Acquire) {
             return Ok(());
         }
-        let copied = self.writes.own(file, &placed.place(file)?, || {
+        let go_on = || {
             if self.gave_up(given_up) || self.writes.retired() {
                 return Err(io::Error::other(
                     "the torrent's writes were given up while its file was copied",
                 ));
             }
             Ok(())
-        })?;
+        };
+        let copied = self
+            .writes
+            .own(file, &placed.place(file)?, go_on, || placed.let_go(file))?;
         if copied {
             placed.renew(file);
             // Another file, with a time of its own.

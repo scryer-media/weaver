@@ -665,13 +665,15 @@ impl Writes {
     // takes its place, so the other name keeps what it had. True when it
     // was copied; one with no other name, or not there yet, is left as it
     // is for one look. `go_on` is asked as it is copied: its error, or any
-    // other, leaves the file as it was. For a thread that may wait on a
-    // disk.
+    // other, leaves the file as it was. `let_go` closes what else is held
+    // open of it, right before the copy takes its place. For a thread that
+    // may wait on a disk.
     pub fn own(
         &self,
         file: usize,
         place: &Place,
         go_on: impl FnMut() -> io::Result<()>,
+        let_go: impl FnOnce(),
     ) -> io::Result<bool> {
         let copies = lock(&self.current.copies);
         let name = beneath_name(&place.path, &place.within)?;
@@ -692,7 +694,7 @@ impl Writes {
         // opens it anew after.
         self.close(file);
         let real = beneath::real_path(&place.within, name)?;
-        copies.copy_over(&real, &real, go_on)?;
+        copies.copy_over(&real, &real, go_on, let_go)?;
         Ok(true)
     }
 

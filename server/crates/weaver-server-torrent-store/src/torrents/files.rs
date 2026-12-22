@@ -744,6 +744,13 @@ impl Placed<'_> {
         })
     }
 
+    // The handle held to read the file by is closed, once the reads under
+    // way with it end: the next read opens one again.
+    pub fn let_go(&self, file: usize) {
+        let held = self.at.reads[file].load(Ordering::Acquire);
+        self.files.pool.forget(&[held]);
+    }
+
     // Another file is at the file's path now: the next read opens that one.
     pub fn renew(&self, file: usize) {
         let old = self.at.reads[file].swap(key(), Ordering::AcqRel);
