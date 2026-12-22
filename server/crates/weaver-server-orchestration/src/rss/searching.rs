@@ -312,6 +312,33 @@ impl For {
     }
 }
 
+// What became of a result, or of all a search found, with no fault that ends
+// the search.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Came {
+    Over,
+    // A host that is to be left alone was not asked: nothing is noted of it,
+    // and the torrent is searched for again to find it.
+    ForLater,
+}
+
+impl Came {
+    // This, and then `next`.
+    const fn and(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Over, Self::Over) => Self::Over,
+            (Self::ForLater, _) | (_, Self::ForLater) => Self::ForLater,
+        }
+    }
+}
+
+// What a search found: what is left to be fetched from the indexer itself,
+// and what became of the rest.
+pub(super) struct Found {
+    pub(super) left: VecDeque<Wanted>,
+    came: Came,
+}
+
 // How a search ended that found nothing out: `answered` when the search
 // itself was put to the indexer and `fault` is what came of it.
 pub(super) struct Failed {
@@ -501,6 +528,7 @@ struct Under {
     searchee: Searchee,
     from: Of,
     left: VecDeque<Wanted>,
+    came: Came,
 }
 
 // A result worth fetching.
@@ -828,16 +856,20 @@ impl RssService {
         };
         let came = self.search(indexer, caps, &searchee, stop, &mut turn).await;
         let failed = match came {
-            Ok(left) if !left.is_empty() => {
+            Ok(Found { left, came }) if !left.is_empty() => {
                 let under = Under {
                     searchee,
                     from,
                     left,
+                    came,
                 };
                 searching.lane(id, |lane| lane.under = Some(under));
                 false
             }
-            came => self.settle(indexer, searchee, from, came.map(drop)).await,
+            came => {
+                let came = came.map(|found| found.came);
+                self.settle(indexer, searchee, from, came).await
+            }
         };
         self.stepped(&turn, failed)
     }
@@ -859,9 +891,13 @@ impl RssService {
         let searching = &self.inner.searching;
         let came = match under.left.pop_front() {
             Some(wanted) => self.fetch_result(indexer, wanted, turn).await,
-            None => Ok(()),
+            None => Ok(Came::Over),
         };
-        if came.is_ok() && !under.left.is_empty() {
+        let came = came.map(|came| under.came.and(came));
+        if let Ok(came) = came
+            && !under.left.is_empty()
+        {
+            under.came = came;
             searching.lane(indexer.id, |lane| lane.under = Some(under));
             return false;
         }
@@ -1009,20 +1045,22 @@ impl RssService {
     }
 
     // Notes what came of a search. One an indexer answered is of record,
-    // whatever it said; one it was not the indexer's to answer is made again.
+    // whatever it said; one it was not the indexer's to answer, or that left
+    // a result for later, is made again.
     // Whether it failed.
     async fn settle(
         &self,
         indexer: &Indexer,
         searchee: Searchee,
         from: Of,
-        came: Result<(), Failed>,
+        came: Result<Came, Failed>,
     ) -> bool {
         let (id, asked) = (indexer.id, indexer.asked());
         let now = self.now();
         let job_id = searchee.job_id;
         let noted = match &came {
-            Ok(()) => true,
+            Ok(Came::Over) => true,
+            Ok(Came::ForLater) => false,
             Err(failed) => failed.answered && failed.fault.is_of_the_search(),
         };
         let mut came = came.map_err(|failed| failed.fault);
@@ -1037,7 +1075,7 @@ impl RssService {
         let told = self.inner.searching.lane(id, |lane| {
             let was = lane.stalled.take().map(|(fault, _)| fault);
             let fault = match came {
-                Ok(()) => {
+                Ok(Came::Over | Came::ForLater) => {
                     lane.failures = 0;
                     return None;
                 }
@@ -1077,14 +1115,17 @@ impl RssService {
         searchee: &Searchee,
         stop: &watch::Receiver<bool>,
         turn: &mut Turn<'_>,
-    ) -> Result<VecDeque<Wanted>, Failed> {
+    ) -> Result<Found, Failed> {
         let id = indexer.id;
         if !caps.search {
             return Err(IndexerFault::NoSearch.into());
         }
         // A name that says nothing is not searched for.
         let Some(words) = search_words(&searchee.name) else {
-            return Ok(VecDeque::new());
+            return Ok(Found {
+                left: VecDeque::new(),
+                came: Came::Over,
+            });
         };
         let url = search_request(&indexer.url, key_of(indexer)?, &indexer.categories, &words)
             .ok_or(IndexerFault::Url)?;
@@ -1120,14 +1161,15 @@ impl RssService {
         let (mut left, others): (VecDeque<_>, VecDeque<_>) = wanted
             .into_iter()
             .partition(|(_, url)| url.host_str() == own.as_deref());
+        let mut came = Came::Over;
         for wanted in others {
             if *stop.borrow() {
                 left.push_back(wanted);
                 continue;
             }
-            self.fetch_result(indexer, wanted, turn).await?;
+            came = came.and(self.fetch_result(indexer, wanted, turn).await?);
         }
-        Ok(left)
+        Ok(Found { left, came })
     }
 
     // Fetches a result of `indexer`, once, and hands it to the worker. An
@@ -1138,10 +1180,9 @@ impl RssService {
         indexer: &Indexer,
         (guid_hash, url): Wanted,
         turn: &mut Turn<'_>,
-    ) -> Result<(), IndexerFault> {
-        // Nothing is noted of it: a later sweep finds it again.
+    ) -> Result<Came, IndexerFault> {
         if !For::Torrent.is_own(indexer, &url) && self.link_busy_for(&url).is_some() {
-            return Ok(());
+            return Ok(Came::ForLater);
         }
         let asked = indexer.asked();
         let now = self.now();
@@ -1150,7 +1191,7 @@ impl RssService {
             .await?;
         match begun {
             BegunSnatch::Begun => {}
-            BegunSnatch::Not => return Ok(()),
+            BegunSnatch::Not => return Ok(Came::Over),
             BegunSnatch::Changed => return Err(IndexerFault::Gone),
         }
         let key = SnatchKey {
@@ -1175,7 +1216,7 @@ impl RssService {
         }
         match fault.filter(|fault| fault.stalls().is_some()) {
             Some(fault) => Err(fault),
-            None => Ok(()),
+            None => Ok(Came::Over),
         }
     }
 
