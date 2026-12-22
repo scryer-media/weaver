@@ -46,20 +46,20 @@ fn keys(db: &Database) -> Vec<(i64, Option<Vec<u8>>)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_complete_torrent_is_found_by_what_its_name_says() {
+async fn a_complete_torrent_is_found_by_the_letters_and_digits_of_its_name() {
     on_each_engine("title_key_lookup", |db| {
         add(db, 1, "The.Show.S01E02.1080p.WEB-DL-GRP");
-        add(db, 2, "The Show S01E02 720p HDTV-OTHER");
-        add(db, 3, "The.Show.S01.1080p.WEB-DL-GRP");
+        add(db, 2, "the show - s01e02 [1080p] web dl grp.mkv");
+        add(db, 3, "The.Show.S01E02.720p.WEB-DL-GRP");
         add(db, 4, "...");
-        let asked = "the show s01e02 2160p";
+        let asked = "The Show S01E02 1080p WEB DL GRP";
         assert_eq!(titled(db, asked, None), [0; 0], "none is complete");
         complete(db);
         assert_eq!(titled(db, asked, None), [1, 2]);
         assert_eq!(db.torrents_titled(asked, None, 1).unwrap(), [JobId(1)]);
-        assert_eq!(titled(db, "The.Show.S01E03.1080p", None), [0; 0]);
-        assert_eq!(titled(db, "The Show S01 720p", None), [3]);
-        // A name that says nothing is like none, its own kind included.
+        assert_eq!(titled(db, "The.Show.S01E02", None), [0; 0]);
+        assert_eq!(titled(db, "The Show S01E02 720p WEB DL GRP", None), [3]);
+        // A name with no letter or digit is like none, its own kind included.
         assert_eq!(keys(db)[3], (4, None));
         assert_eq!(titled(db, "...", None), [0; 0]);
 
@@ -108,7 +108,7 @@ async fn a_magnet_is_keyed_by_the_name_its_metainfo_gives() {
             named.unwrap(),
             crate::torrents::file_paths::PathsWritten::Written
         );
-        assert_eq!(titled(db, "A Film (2020)", None), [1]);
+        assert_eq!(titled(db, "A Film (2020) 1080p GRP", None), [1]);
         assert_eq!(titled(db, "what the link says", None), [0; 0]);
     })
     .await;

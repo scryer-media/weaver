@@ -2771,7 +2771,7 @@ scope = "all"
 
 [[migration]]
 version = 178
-description = "What each torrent's name says it is"
+description = "What each torrent's name is compared by"
 checksum_algo = "blake3"
 
 [[migration.steps]]

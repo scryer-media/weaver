@@ -191,10 +191,6 @@ pub struct CrossSeedIndexerTestGql {
     pub http_status: Option<u16>,
     /// Until when it is not asked anything.
     pub snoozed_until: Option<DateTime<Utc>>,
-    /// Whether it answers searches for episodes and seasons.
-    pub searches_tv: bool,
-    /// Whether it answers searches for films.
-    pub searches_movies: bool,
 }
 
 impl CrossSeedIndexerTestGql {
@@ -203,15 +199,7 @@ impl CrossSeedIndexerTestGql {
         use CrossSeedIndexerStatusGql as Status;
         let (mut http_status, mut snoozed_until) = (None, None);
         let status = match tested {
-            Ok(caps) => {
-                return Ok(Self {
-                    status: Status::Ok,
-                    http_status: None,
-                    snoozed_until: None,
-                    searches_tv: caps.tv_search,
-                    searches_movies: caps.movie_search,
-                });
-            }
+            Ok(_) => Status::Ok,
             Err(IndexerFault::Gone) => return Err(gone()),
             Err(IndexerFault::Store) => {
                 return Err(crate::auth::internal_error("the database did not answer"));
@@ -247,8 +235,6 @@ impl CrossSeedIndexerTestGql {
             status,
             http_status,
             snoozed_until,
-            searches_tv: false,
-            searches_movies: false,
         })
     }
 }

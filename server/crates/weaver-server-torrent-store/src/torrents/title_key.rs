@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Which complete torrents are of a title. What a torrent's name says it is
-// (`weaver_server_cross_seed::title`) is kept beside the name as a digest and
+// Which complete torrents are of a name. What a torrent's name is compared by
+// (`weaver_server_cross_seed::title`) is kept beside it as a digest and
 // written with it, so a release that is announced by name is looked up in an
 // index.
 //
@@ -12,7 +12,8 @@
 // reads.
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_cross_seed::title::TitleKey;
+pub use weaver_server_cross_seed::title::stem;
+use weaver_server_cross_seed::title::title_key;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
 use weaver_server_jobs::jobs::duplicate::short_digest;
@@ -40,10 +41,10 @@ pub const BY_TITLE_AND_TOTAL_SQL: &str = "SELECT job_id FROM torrents \
         AND completed_at_ms IS NOT NULL AND retiring IS NULL \
       ORDER BY job_id LIMIT {}";
 
-// The key kept for a torrent called `name`; None for a name that says
-// nothing, which is like no other.
+// The key kept for a torrent called `name`; None for a name with no letter or
+// digit, which is like no other.
 fn key_of(name: &str) -> Option<[u8; 16]> {
-    TitleKey::of(name).map(|key| short_digest(&key.to_bytes()))
+    title_key(name).map(|key| short_digest(key.as_bytes()))
 }
 
 // The value of the column beside `name`.
@@ -60,8 +61,8 @@ pub struct TitleKeyBackfill {
 }
 
 pub trait TorrentTitleQueries {
-    /// At most `limit` complete torrents whose name says what `name` does,
-    /// and that are of about `size` bytes when it is known.
+    /// At most `limit` complete torrents of the letters and digits of
+    /// `name`, and that are of about `size` bytes when it is known.
     fn torrents_titled(
         &self,
         name: &str,

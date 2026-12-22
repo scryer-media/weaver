@@ -492,8 +492,9 @@ async fn pass(secs: i64) {
     tokio::time::resume();
 }
 
-// What an indexer answers is read once, and a kind of search it does not
-// answer is not asked for: a film is searched for as anything is.
+// What an indexer answers is read once, and a torrent is searched for by its
+// name as it is, within the categories saved: whatever kinds of search the
+// indexer has, and whatever the name may mean.
 #[tokio::test]
 async fn a_search_goes_by_the_caps_read_once() {
     let mut searched = Searched::new().await;
@@ -504,14 +505,19 @@ async fn a_search_goes_by_the_caps_read_once() {
     searched.run(3 * SEARCH_SPACING_SECS).await;
     let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
     let kinds: Vec<_> = asked.iter().map(|asked| asked["t"].as_str()).collect();
-    assert_eq!(kinds, ["caps", "tvsearch", "search"], "{asked:?}");
+    assert_eq!(kinds, ["caps", "search", "search"], "{asked:?}");
     for asked in &asked {
         assert_eq!(asked["apikey"], KEY);
-        assert!(asked.keys().all(|name| !name.ends_with("id")), "{asked:?}");
     }
-    let show = &asked[1];
-    let place = (&*show["q"], &*show["season"], &*show["ep"], &*show["cat"]);
-    assert_eq!(place, ("The Show", "1", "2", "2000,5000"));
+    for (asked, words) in asked[1..].iter().zip([
+        "The Show S01E02 1080p WEB GRP",
+        "The Film 2020 1080p BluRay x264 GRP",
+    ]) {
+        let mut said: Vec<_> = asked.keys().map(|name| &**name).collect();
+        said.sort_unstable();
+        assert_eq!(said, ["apikey", "cat", "q", "t"]);
+        assert_eq!((&*asked["q"], &*asked["cat"]), (words, "2000,5000"));
+    }
     // They are read again once they are old.
     pass(CAPS_KEPT_SECS).await;
     searched.step().await;

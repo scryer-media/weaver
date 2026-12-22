@@ -30,7 +30,7 @@ use crate::proxies::{
 };
 use crate::rss::persistence::guid_hash;
 use crate::rss::torznab::{
-    AnswerFault, SearchItem, caps_request, parse_caps, parse_results, search_query, search_request,
+    AnswerFault, SearchItem, caps_request, parse_caps, parse_results, search_request, search_words,
 };
 use crate::torrents::file_index::is_about;
 use crate::torrents::indexers::{
@@ -1065,10 +1065,10 @@ impl RssService {
             return Err(IndexerFault::NoSearch.into());
         }
         // A name that says nothing is not searched for.
-        let Some(query) = search_query(&searchee.name, caps) else {
+        let Some(words) = search_words(&searchee.name) else {
             return Ok(VecDeque::new());
         };
-        let url = search_request(&indexer.url, key_of(indexer)?, &indexer.categories, &query)
+        let url = search_request(&indexer.url, key_of(indexer)?, &indexer.categories, &words)
             .ok_or(IndexerFault::Url)?;
         let Told { body, elsewhere } = self
             .answer(indexer, &url, SEARCH_TIMEOUT, MAX_SEARCH_BYTES, turn)

@@ -7,7 +7,5 @@ mutation TestCrossSeedIndexer($id: Int!) {
     status
     httpStatus
     snoozedUntil
-    searchesTv
-    searchesMovies
   }
 }

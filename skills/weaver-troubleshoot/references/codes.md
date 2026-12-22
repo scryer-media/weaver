@@ -248,8 +248,8 @@ A search of the indexers (`weaver-configure`) treats each result as such an
 item, against the torrent it searched for alone.
 
 A release announced to `POST /api/announce` (`weaver-configure`) is asked for
-only when its name says the same title, and the same season and episode, day
-or year, as a complete torrent held here; from there it goes the same way.
+only when its name has the same letters and digits, in order, as that of a
+complete torrent held here; from there it goes the same way.
 One nothing here is like leaves no row. One accepted whose .torrent had not
 come when Weaver stopped stays `FETCHING` until it is announced again, and is
 then asked for again, three times at most in all. A `FAILED` one is asked for

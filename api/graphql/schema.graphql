@@ -814,14 +814,6 @@ type CrossSeedIndexerTest {
 	Until when it is not asked anything.
 	"""
 	snoozedUntil: DateTime
-	"""
-	Whether it answers searches for episodes and seasons.
-	"""
-	searchesTv: Boolean!
-	"""
-	Whether it answers searches for films.
-	"""
-	searchesMovies: Boolean!
 }
 
 """

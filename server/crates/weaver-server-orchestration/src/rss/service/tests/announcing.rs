@@ -197,10 +197,10 @@ fn key(guid: &str) -> SnatchKey {
     }
 }
 
-// The episode held, by another name.
+// The torrent held, its name written another way.
 fn release(guid: &str) -> Announcement {
     Announcement {
-        name: "Silver Horizon S01E02 2160p BluRay-OTHER".to_owned(),
+        name: "Silver Horizon S01E02 1080p [WEB] GRP".to_owned(),
         link: reqwest::Url::parse(LINK).unwrap(),
         tracker: "A tracker".to_owned(),
         guid: guid.to_owned(),
@@ -270,8 +270,9 @@ async fn a_release_like_nothing_held_is_not_asked_for() {
     };
     for unlike in [
         other("Silver Horizon S01E03 1080p WEB-GRP"),
-        other("Silver Horizon S01 1080p WEB-GRP"),
-        other("Another Title S01E02 1080p WEB-GRP"),
+        other("Silver Horizon S01E02 2160p WEB-GRP"),
+        other("Silver Horizon S01E02 1080p WEB-OTHER"),
+        other("Silver Horizon"),
         other("..."),
         sized(SIZE * 103 / 100),
         sized(SIZE * 97 / 100),

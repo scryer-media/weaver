@@ -7,7 +7,7 @@ use weaver_torrent::TorrentFormat;
 use super::file_index_tests::{add, execute, made};
 use super::indexers::{
     ApiKey, AskedIndexer, CrossSeedIndexers, IndexerCaps, IndexerEdit, IndexerState, KeyEdit,
-    MAX_INDEXERS, SearchAgain, SearchIds, SearchedPlace,
+    MAX_INDEXERS, SearchAgain, SearchedPlace,
 };
 use super::model::CrossSeedOrigin;
 use super::snatches::{BegunSnatch, CrossSeedSnatches, SnatchKey, SnatchState};
@@ -82,15 +82,7 @@ fn an_indexers_key_is_sealed() {
             .is_err()
     );
 
-    let caps = IndexerCaps {
-        search: true,
-        tv_search: true,
-        movie_ids: SearchIds {
-            imdb: true,
-            ..SearchIds::default()
-        },
-        ..IndexerCaps::default()
-    };
+    let caps = IndexerCaps { search: true };
     let learned = IndexerState {
         snoozed_until: Some(90),
         swept_at: Some(50),

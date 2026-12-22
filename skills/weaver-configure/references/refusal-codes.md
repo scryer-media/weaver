@@ -46,7 +46,7 @@ names the cause alone, never the URL or the key.
 
 | `status` | Meaning | Do |
 |---|---|---|
-| `OK` | It answered with what it searches | Nothing. `searchesTv` and `searchesMovies` say whether it takes searches of those kinds; a plain search is sent otherwise. |
+| `OK` | It answered with what it searches | Nothing |
 | `NO_ROUTE` | The cross-seed search route is closed or down | The operator saves or repairs **Cross-seed search** under **Settings → Networking → Routes**. |
 | `ROUTES_CHANGING` | The routes are being saved | Test again. |
 | `SNOOZED`, `RATE_LIMITED` | It asked not to be asked for now | Wait until `snoozedUntil`. |

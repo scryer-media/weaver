@@ -144,14 +144,13 @@ async fn a_test_says_what_is_in_the_way() {
     let h = TestHarness::new().await;
     assert_no_errors(&h.execute(&add("https://indexer.test/api")).await);
     let test = "mutation { testCrossSeedIndexer(id: 1) \
-                { status httpStatus snoozedUntil searchesTv searchesMovies } }";
+                { status httpStatus snoozedUntil } }";
     let said = h.execute(test).await;
     assert_no_errors(&said);
     assert_eq!(
         response_data(&said)["testCrossSeedIndexer"],
         json!({
             "status": "NO_ROUTE", "httpStatus": null, "snoozedUntil": null,
-            "searchesTv": false, "searchesMovies": false,
         })
     );
     let asked = h.db.cross_seed_indexer(1).unwrap().unwrap().asked();

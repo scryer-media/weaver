@@ -44,23 +44,14 @@ CREATE INDEX idx_cross_seed_searches_last ON cross_seed_searches (indexer_id, la
 --   swept_at       when the last pass over the torrents began: a restart
 --                  would begin another.
 --   caps_at        when the indexer said what it answers: it would be asked
---                  again at each start. NULL until it has, and the columns
---                  after it then say nothing.
---   searches_*     the kinds of search it answers.
---   tv_*, movie_*  the ids a search of that kind takes.
+--                  again at each start. NULL until it has, and searches
+--                  then says nothing.
+--   searches       whether it answers a search by words.
 CREATE TABLE cross_seed_indexer_state (
     indexer_id    BIGINT PRIMARY KEY NOT NULL
                   REFERENCES cross_seed_indexers (id) ON DELETE CASCADE,
     snoozed_until BIGINT,
     swept_at      BIGINT,
     caps_at       BIGINT,
-    searches_any   BIGINT NOT NULL DEFAULT 0,
-    searches_tv    BIGINT NOT NULL DEFAULT 0,
-    searches_movie BIGINT NOT NULL DEFAULT 0,
-    tv_tvdbid      BIGINT NOT NULL DEFAULT 0,
-    tv_tmdbid      BIGINT NOT NULL DEFAULT 0,
-    tv_imdbid      BIGINT NOT NULL DEFAULT 0,
-    tv_tvmazeid    BIGINT NOT NULL DEFAULT 0,
-    movie_tmdbid   BIGINT NOT NULL DEFAULT 0,
-    movie_imdbid   BIGINT NOT NULL DEFAULT 0
+    searches      BIGINT NOT NULL DEFAULT 0
 );

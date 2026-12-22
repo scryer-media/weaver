@@ -119,7 +119,7 @@ fn app(db: &Database, queue: &TestQueue) -> Router {
 
 fn release() -> serde_json::Value {
     serde_json::json!({
-        "name": "Silver Horizon S01E02 2160p WEB-GRP",
+        "name": "silver horizon s01e02 (1080p)",
         "link": LINK,
         "tracker": "A tracker",
     })

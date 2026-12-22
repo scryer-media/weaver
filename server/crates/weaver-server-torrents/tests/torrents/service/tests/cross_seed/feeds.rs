@@ -435,10 +435,7 @@ async fn a_result_of_a_search_is_added_and_seeds() {
         categories: Vec::new(),
     });
     let indexer = added.unwrap().unwrap();
-    let caps = IndexerCaps {
-        search: true,
-        ..IndexerCaps::default()
-    };
+    let caps = IndexerCaps { search: true };
     let now = chrono::Utc::now().timestamp();
     let asked = db.cross_seed_indexer(indexer).unwrap().unwrap().asked();
     db.keep_cross_seed_caps(asked, caps, now).unwrap();

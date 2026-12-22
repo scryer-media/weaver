@@ -120,23 +120,11 @@ pub struct IndexerEdit {
     pub categories: Vec<u32>,
 }
 
-/// Which ids a kind of search takes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SearchIds {
-    pub tvdb: bool,
-    pub tmdb: bool,
-    pub imdb: bool,
-    pub tvmaze: bool,
-}
-
 /// What an indexer says it answers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IndexerCaps {
+    /// A search by words.
     pub search: bool,
-    pub tv_search: bool,
-    pub movie_search: bool,
-    pub tv_ids: SearchIds,
-    pub movie_ids: SearchIds,
 }
 
 /// What was learned of an indexer.
@@ -226,9 +214,7 @@ pub const LAST_SEARCH_SQL: &str =
 
 const INDEXERS_SQL: &str =
     "SELECT id, generation, name, url, api_key, enabled FROM cross_seed_indexers";
-const STATE_SQL: &str = "SELECT indexer_id, snoozed_until, swept_at, caps_at, searches_any, \
-            searches_tv, searches_movie, tv_tvdbid, tv_tmdbid, tv_imdbid, tv_tvmazeid, \
-            movie_tmdbid, movie_imdbid \
+const STATE_SQL: &str = "SELECT indexer_id, snoozed_until, swept_at, caps_at, searches \
       FROM cross_seed_indexer_state";
 
 fn id_of(row: &SqlRow, column: &str) -> Result<u32, StateError> {
@@ -246,21 +232,7 @@ fn searchee_from_row(row: &SqlRow) -> Result<Searchee, StateError> {
 
 fn state_from_row(row: &SqlRow) -> Result<IndexerState, StateError> {
     let caps = IndexerCaps {
-        search: row.bool("searches_any")?,
-        tv_search: row.bool("searches_tv")?,
-        movie_search: row.bool("searches_movie")?,
-        tv_ids: SearchIds {
-            tvdb: row.bool("tv_tvdbid")?,
-            tmdb: row.bool("tv_tmdbid")?,
-            imdb: row.bool("tv_imdbid")?,
-            tvmaze: row.bool("tv_tvmazeid")?,
-        },
-        movie_ids: SearchIds {
-            tvdb: false,
-            tmdb: row.bool("movie_tmdbid")?,
-            imdb: row.bool("movie_imdbid")?,
-            tvmaze: false,
-        },
+        search: row.bool("searches")?,
     };
     Ok(IndexerState {
         snoozed_until: row.opt_i64("snoozed_until")?,
@@ -689,34 +661,20 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            let flags = [
-                ("searches_any", caps.search),
-                ("searches_tv", caps.tv_search),
-                ("searches_movie", caps.movie_search),
-                ("tv_tvdbid", caps.tv_ids.tvdb),
-                ("tv_tmdbid", caps.tv_ids.tmdb),
-                ("tv_imdbid", caps.tv_ids.imdb),
-                ("tv_tvmazeid", caps.tv_ids.tvmaze),
-                ("movie_tmdbid", caps.movie_ids.tmdb),
-                ("movie_imdbid", caps.movie_ids.imdb),
-            ];
-            let columns = flags.map(|(column, _)| column).join(", ");
-            let values = flags.map(|_| "CAST({} AS BIGINT)").join(", ");
-            let sets = flags
-                .map(|(column, _)| format!("{column} = excluded.{column}"))
-                .join(", ");
-            let mut args = vec![SqlArg::I64(at)];
-            args.extend(flags.map(|(_, has)| SqlArg::I64(i64::from(has))));
-            args.extend(indexer.args());
+            let [id, generation] = indexer.args();
             SqlRuntime::execute(
                 datastore.write_exec(),
-                &format!(
-                    "INSERT INTO cross_seed_indexer_state (indexer_id, caps_at, {columns}) \
-                     SELECT id, CAST({{}} AS BIGINT), {values} \
-                       FROM cross_seed_indexers WHERE id = {{}} AND generation = {{}} \
-                     ON CONFLICT (indexer_id) DO UPDATE SET caps_at = excluded.caps_at, {sets}"
-                ),
-                &args,
+                "INSERT INTO cross_seed_indexer_state (indexer_id, caps_at, searches) \
+                 SELECT id, CAST({} AS BIGINT), CAST({} AS BIGINT) \
+                   FROM cross_seed_indexers WHERE id = {} AND generation = {} \
+                 ON CONFLICT (indexer_id) DO UPDATE \
+                    SET caps_at = excluded.caps_at, searches = excluded.searches",
+                &[
+                    SqlArg::I64(at),
+                    SqlArg::I64(i64::from(caps.search)),
+                    id,
+                    generation,
+                ],
             )
             .await
             .map(drop)
