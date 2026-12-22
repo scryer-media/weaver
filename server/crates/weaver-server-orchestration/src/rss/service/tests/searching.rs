@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use axum::extract::Query;
+use axum::extract::{Query, Request};
+use axum::middleware::{self, Next};
+use axum::response::Redirect;
 use tokio::sync::{broadcast, watch};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Metadata, Subscriber, span};
@@ -25,8 +27,9 @@ use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{Consumer, ProxyKind, ProxyRuntime, RoutingPolicy};
 use crate::rss::persistence::guid_hash;
 use crate::rss::searching::{
-    CAPS_KEPT_SECS, IndexerFault, MAX_FETCHES, MAX_SNOOZE_SECS, SEARCH_AGAIN_SECS,
-    SEARCH_SPACING_SECS, SEARCHED_FOR_SECS, SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, Step,
+    CAPS_KEPT_SECS, IndexerFault, MAX_BUSY_SECS, MAX_FETCHES, MAX_SNOOZE_SECS, MOST_BUSY,
+    SEARCH_AGAIN_SECS, SEARCH_SPACING_SECS, SEARCHED_FOR_SECS, SNOOZE_SECS, SWEEP_EVERY_SECS,
+    SWEEP_SEARCHEES, Step, Turn,
 };
 use crate::rss::torznab::parse_caps;
 use crate::torrents::cross_seed::Reached;
@@ -193,6 +196,8 @@ struct Served {
     asked: StdMutex<Vec<Params>>,
     searches: watch::Sender<usize>,
     fetched: AtomicUsize,
+    // Where a request to its address goes on to, by name.
+    sent_on: StdMutex<Option<String>>,
 }
 
 impl Served {
@@ -262,10 +267,12 @@ impl Searched {
             asked: StdMutex::default(),
             searches: watch::Sender::new(0),
             fetched: AtomicUsize::new(0),
+            sent_on: StdMutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (api, dl) = (Arc::clone(&served), Arc::clone(&served));
+        let sends = Arc::clone(&served);
         let app = Router::new()
             .route(
                 "/api",
@@ -274,6 +281,18 @@ impl Searched {
             .fallback(get(move || async move {
                 dl.fetched.fetch_add(1, Ordering::SeqCst);
                 dl.torrent.lock().unwrap().give()
+            }))
+            .layer(middleware::from_fn(move |asked: Request, next: Next| {
+                let host = asked.headers()[header::HOST].to_str().unwrap();
+                let on = sends.sent_on.lock().unwrap().clone();
+                let on = on.filter(|_| host.starts_with("127.0.0.1"));
+                let on = on.map(|on| format!("{on}{}", asked.uri()));
+                async move {
+                    match on {
+                        Some(on) => Redirect::temporary(&on).into_response(),
+                        None => next.run(asked).await,
+                    }
+                }
             }));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let temp = TempDir::new().unwrap();
@@ -321,6 +340,10 @@ impl Searched {
     // Where the same server is another host.
     fn elsewhere(&self) -> String {
         self.base.replace("127.0.0.1", "localhost")
+    }
+
+    fn sends_on(&self, on: bool) {
+        *self.served.sent_on.lock().unwrap() = on.then(|| self.elsewhere());
     }
 
     async fn started(temp: &TempDir, db: &Database) -> (RssService, Arc<Torrents>) {
@@ -453,8 +476,9 @@ impl Searched {
         };
         let stop = watch::Sender::new(false);
         let caps = parse_caps(CAPS.as_bytes()).unwrap();
+        let mut turn = Turn::new(&self.service, 1, 0);
         self.service
-            .search(&indexer, caps, &searchee, &stop.subscribe())
+            .search(&indexer, caps, &searchee, &stop.subscribe(), &mut turn)
             .await
             .map(|left| left.len())
             .map_err(|failed| failed.fault)
@@ -679,38 +703,166 @@ async fn another_host_does_not_snooze_an_indexer() {
     assert_eq!((failed.state, failed.attempts), (SnatchState::Failed, 1));
 }
 
-// Another host that says so is asked for no other result until the next
-// sweep, whatever is found there: of those nothing is noted.
+// Another host that says so is asked for no result by any lane for as long as
+// it says, a sweep begun meanwhile or not, and no longer than a day: of those
+// not asked for nothing is noted.
 #[tokio::test]
-async fn another_host_asked_too_much_is_left_alone_until_the_next_sweep() {
-    for answer in [
-        Answer::status(StatusCode::TOO_MANY_REQUESTS),
-        Answer {
-            retry_after: Some("60".to_owned()),
-            ..Answer::status(StatusCode::SERVICE_UNAVAILABLE)
-        },
+async fn another_host_asked_too_much_is_left_alone_as_long_as_it_says() {
+    let too_much = StatusCode::TOO_MANY_REQUESTS;
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    for (status, said, waits) in [
+        (too_much, Some("7200"), 7_200),
+        (too_much, None, SNOOZE_SECS),
+        (unavailable, Some("7200"), 7_200),
+        (unavailable, Some("9999999"), MAX_BUSY_SECS),
     ] {
         let searched = Searched::known().await;
-        searched.holds(7, NAME);
-        searched.holds(8, "Another");
+        searched.swept();
+        assert_eq!(searched.indexer(true), 2);
+        searched.knows_caps(2);
+        let asks = searched.asks(2);
+        let now = searched.service.now();
+        searched.db.begin_cross_seed_sweep(asks, now).unwrap();
+        for id in 7..=10 {
+            searched.holds(id, NAME);
+        }
         let two = searched.item("a", SIZE) + &searched.item("b", SIZE);
         let two = two.replace(&searched.base, &searched.elsewhere());
         searched.served.set_search(Answer::ok(results(&two)));
-        *searched.served.torrent.lock().unwrap() = answer;
-        searched.run(3 * SEARCH_SPACING_SECS).await;
-        assert_eq!(
-            (searched.served.searches(), searched.served.fetched()),
-            (2, 1)
-        );
+        *searched.served.torrent.lock().unwrap() = Answer {
+            retry_after: said.map(str::to_owned),
+            ..Answer::status(status)
+        };
+        // Told an hour before the sweeps are due.
+        pass(SWEEP_EVERY_SECS - 3_600).await;
+        let indexers = searched.service.searched_indexers().await.unwrap();
+        searched.service.search_for(JobId(7));
+        let stop = watch::Sender::new(false);
+        let told = searched.service.now();
+        for indexer in &indexers {
+            let stop = stop.subscribe();
+            let step = searched.service.lane_step(indexer, &stop).await;
+            assert_eq!(step, Step::Asked);
+        }
+        assert_eq!(searched.served.searches(), 2);
+        assert_eq!(searched.served.fetched(), 1, "{status} {said:?}");
         assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
         *searched.served.torrent.lock().unwrap() = Answer::ok("d4:infodee");
-        searched.holds(9, "A third");
-        searched
-            .run(SWEEP_EVERY_SECS + 3 * SEARCH_SPACING_SECS)
-            .await;
-        assert_eq!(count(&searched.db, "cross_seed_snatches"), 2);
-        assert!(searched.served.fetched() >= 2);
+        for (at, fetched) in [(waits - 60, 1), (waits + 60, 3)] {
+            pass(told + at - searched.service.now()).await;
+            // Another of the sweep, or that ended, finds the same.
+            for id in 7..=10 {
+                execute(&searched.db, "DELETE FROM cross_seed_searches", vec![]);
+                searched.service.search_for(JobId(id));
+            }
+            assert_eq!(searched.step().await, Step::Asked);
+            assert_eq!(searched.served.fetched(), fetched, "{status} {said:?} {at}");
+        }
     }
+}
+
+// The hosts remembered are bounded: the one that would be asked first is let
+// go, and one that says so twice is held for the longer.
+#[tokio::test]
+async fn the_hosts_asked_too_much_are_bounded() {
+    let searched = Searched::known().await;
+    let searching = &searched.service.inner.searching;
+    let now = tokio::time::Instant::now();
+    let host = |at: usize| format!("{at}.test");
+    for at in 0..=MOST_BUSY {
+        let until = now + Duration::from_secs(3_600 + at as u64);
+        searching.note_busy(host(at), until);
+        searching.note_busy(host(at), now + Duration::from_secs(60));
+    }
+    let busy = (0..=MOST_BUSY).filter(|at| searching.is_busy(&host(*at)));
+    assert_eq!(busy.count(), MOST_BUSY);
+    assert!(!searching.is_busy(&host(0)));
+}
+
+// What another host says of a request sent on to it is of that host: the
+// link's own is still asked.
+#[tokio::test]
+async fn a_host_that_sends_on_is_not_the_one_asked_too_much() {
+    let searched = Searched::known().await;
+    searched.holds(7, NAME);
+    let two = searched.item("a", SIZE) + &searched.item("b", SIZE);
+    searched.served.set_search(Answer::ok(results(&two)));
+    *searched.served.torrent.lock().unwrap() = Answer {
+        retry_after: Some("7200".to_owned()),
+        ..Answer::status(StatusCode::TOO_MANY_REQUESTS)
+    };
+    searched.sends_on(true);
+    searched.run(3 * SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.served.fetched(), 2);
+    assert_eq!(searched.state().snoozed_until, None);
+    assert!(searched.service.inner.searching.is_busy("localhost"));
+    assert!(!searched.service.inner.searching.is_busy("127.0.0.1"));
+}
+
+// A search sent on to another host that has no answer to it says nothing of
+// the indexer, nor of the torrent: that is searched for again. One it does
+// answer counts.
+#[tokio::test]
+async fn a_search_another_host_refuses_does_not_count() {
+    let too_much = r#"<error code="500" description="Request limit reached"/>"#;
+    for (answer, busy) in [
+        (Answer::status(StatusCode::TOO_MANY_REQUESTS), true),
+        (Answer::status(StatusCode::INTERNAL_SERVER_ERROR), false),
+        (Answer::ok(too_much), true),
+        (Answer::ok("<html></html>"), false),
+    ] {
+        let searched = Searched::known().await;
+        searched.holds(7, NAME);
+        searched.sends_on(true);
+        searched.served.set_search(answer);
+        assert_eq!(searched.step().await, Step::Asked);
+        assert_eq!((searched.served.searches(), searched.last()), (1, None));
+        assert_eq!(searched.state().snoozed_until, None);
+        let searching = &searched.service.inner.searching;
+        assert_eq!(searching.is_busy("localhost"), busy);
+        searched.served.set_search(Answer::ok(results("")));
+        searched.service.search_for(JobId(7));
+        pass(SEARCH_SPACING_SECS).await;
+        assert_eq!(searched.step().await, Step::Asked);
+        assert!(searched.last().is_some());
+    }
+}
+
+// A turn nothing was asked in is given back, however it ended.
+#[tokio::test]
+async fn a_turn_nothing_is_asked_in_is_given_back() {
+    let searched = Searched::known().await;
+    searched.swept();
+    // It has nothing to search for.
+    searched.holds(1, "");
+    searched.holds(2, "Two");
+    searched.service.searched_indexers().await.unwrap();
+    let url = |url: &str| {
+        let url = SqlArg::Text(url.to_owned());
+        execute(
+            &searched.db,
+            "UPDATE cross_seed_indexers SET url = {}",
+            vec![url],
+        );
+    };
+    url("no URL");
+    for _ in 0..2 {
+        assert_eq!(
+            searched.service.test_indexer(1).await,
+            Err(IndexerFault::Url)
+        );
+    }
+    // Nor is a search that cannot be made followed by the next at once.
+    searched.service.search_for(JobId(2));
+    assert!(matches!(searched.step().await, Step::Wait(Some(_))));
+    url(&format!("{}/api", searched.base));
+    for id in [1, 2] {
+        searched.service.search_for(JobId(id));
+    }
+    assert_eq!(searched.step().await, Step::Asked);
+    assert_eq!(searched.served.requests(), 0);
+    assert_eq!(searched.step().await, Step::Asked);
+    assert_eq!(searched.served.searches(), 1);
 }
 
 // The lane and the test button at once: one request is made, and the other
