@@ -487,7 +487,7 @@ pub fn sqlite_connect_options(
             .pragma("cache_size", "-16000");
     } else {
         // A file database sits on whatever disk the user has, spinning ones
-        // included: a 64 MB page cache (4 MB on Android) keeps the hot tables
+        // included: a 64 MB page cache (2 MB on Android) keeps the hot tables
         // off the disk, a 16 MB WAL between checkpoints turns many small
         // commits into fewer long writes, and the size limit truncates the
         // WAL back after a checkpoint so one burst does not leave it large
@@ -579,7 +579,7 @@ mod tests {
             SqliteFilePool::on(true),
             SqliteFilePool {
                 connections: 8,
-                cache_kib: 4096
+                cache_kib: 2048
             }
         );
         assert_eq!(
