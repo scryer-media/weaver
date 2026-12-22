@@ -2138,6 +2138,8 @@ fn wanted(layout: Option<&PieceLayout>, levels: &[FilePriority], file_have: &[u6
 
 // A torrent as a job in `status`.
 pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
+    let set_apart = (view.cross_seed.as_ref()).is_some_and(super::model::CrossSeed::set_apart);
+    let metadata = marked(&view.metadata, set_apart);
     JobReport {
         job_id: view.job_id,
         protocol: Protocol::Torrent,
@@ -2157,9 +2159,22 @@ pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
             .detail
             .or_else(|| view.stated.map(|stated| stated.key().to_owned())),
         created_at_ms: view.added_at_ms,
-        metadata: view.metadata,
+        metadata: metadata.unwrap_or(view.metadata),
         shortfall: None,
         disk_need_bytes: view.disk_need_bytes,
         disk_free_bytes: view.disk_free_bytes,
     }
+}
+
+// `metadata` with the mark of a job reported apart from its category, or
+// without it: one added again from such a row brings the mark with it. None
+// when it is as it should be.
+fn marked(metadata: &[(String, String)], set_apart: bool) -> Option<Arc<[(String, String)]>> {
+    use crate::history::attributes;
+    if set_apart == attributes::set_apart(metadata) {
+        return None;
+    }
+    let mut marked = metadata.to_vec();
+    attributes::record_set_apart(&mut marked, set_apart);
+    Some(marked.into())
 }

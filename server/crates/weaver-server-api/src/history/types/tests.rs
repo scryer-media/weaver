@@ -506,3 +506,88 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
         serde_json::json!({ "history": { "state": "FAILED" }, "job": { "status": "FAILED" } })
     );
 }
+
+// `category` is what an app that watches one is told; `storedCategory` is
+// where the job is, and what a filter goes by. They differ for a cross-seed
+// Weaver made on its own, and for no other.
+#[tokio::test]
+async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
+    use crate::jobs::types::{Job, QueueItem, matches_queue_filter, queue_item_from_job};
+    struct Query(HistoryItem, QueueItem, Job);
+    #[async_graphql::Object]
+    impl Query {
+        async fn history(&self) -> HistoryItem {
+            self.0.clone()
+        }
+        async fn queue(&self) -> QueueItem {
+            self.1.clone()
+        }
+        async fn job(&self) -> Job {
+            self.2.clone()
+        }
+    }
+    for (category, automatic, reported) in [
+        (Some("tv"), true, Some("tv.cross-seed")),
+        (None, true, Some("cross-seed")),
+        (Some("tv"), false, Some("tv")),
+        (None, false, None),
+    ] {
+        let mut metadata = Vec::new();
+        weaver_server_core::history::attributes::record_set_apart(&mut metadata, automatic);
+        let row = JobHistoryRow {
+            job_id: 83,
+            job_hash: None,
+            name: "Lantern".to_string(),
+            status: "complete".to_string(),
+            error_message: None,
+            total_bytes: 2_000,
+            downloaded_bytes: 2_000,
+            optional_recovery_bytes: 0,
+            optional_recovery_downloaded_bytes: 0,
+            failed_bytes: 10,
+            health: 995,
+            category: category.map(str::to_string),
+            output_dir: None,
+            nzb_path: None,
+            created_at: 1_700_000_000,
+            completed_at: 1_700_000_100,
+            metadata: metadata.into(),
+            server_attribution: None,
+            protocol: weaver_server_core::Protocol::Torrent,
+            archived_at: None,
+        };
+        let info = crate::history::query::job_info_from_history_row(&row);
+        let (history, queue) = (
+            history_item_from_row(&row, None),
+            queue_item_from_job(&info),
+        );
+        let in_tv = QueueFilterInput {
+            category: Some("tv".into()),
+            ..Default::default()
+        };
+        let stored_in_tv = category == Some("tv");
+        assert_eq!(matches_queue_filter(&queue, Some(&in_tv)), stored_in_tv);
+        assert_eq!(matches_history_filter(&history, Some(&in_tv)), stored_in_tv);
+        let schema = async_graphql::Schema::new(
+            Query(history, queue, Job::from(&info)),
+            async_graphql::EmptyMutation,
+            async_graphql::EmptySubscription,
+        );
+        let response = schema
+            .execute(
+                "{ history { ...H } queue { ...Q } job { ...J } } \
+                 fragment H on HistoryItem { category storedCategory automaticCrossSeed } \
+                 fragment Q on QueueItem { category storedCategory automaticCrossSeed } \
+                 fragment J on Job { category storedCategory automaticCrossSeed }",
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let told = serde_json::json!({
+            "category": reported, "storedCategory": category, "automaticCrossSeed": automatic,
+        });
+        assert_eq!(
+            response.data.into_json().unwrap(),
+            serde_json::json!({ "history": told, "queue": told, "job": told })
+        );
+    }
+}

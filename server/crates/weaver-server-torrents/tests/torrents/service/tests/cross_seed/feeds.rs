@@ -276,8 +276,8 @@ async fn a_matched_item_is_fetched_once_and_seeds() {
     assert_eq!(events, ["started", "stopped"]);
 }
 
-// In history too an automatic cross-seed is in the category stored, and its
-// row is marked for the clients that are told of it apart. No other row is,
+// In the queue and in history an automatic cross-seed is in the category
+// stored, and its row is marked for the clients that are told of it apart. No other row is,
 // one added again from such a row among them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cross_seeds_history_is_marked_and_no_other() {
@@ -304,6 +304,11 @@ async fn a_cross_seeds_history_is_marked_and_no_other() {
         .await
         .unwrap();
     for (job_id, marked) in [(made, true), (fed.held.source, false), (again, false)] {
+        // As it is while it is here.
+        let view = service.torrent(job_id).await.unwrap();
+        let live = report(view, JobStatus::Seeding, 0);
+        assert_eq!(live.category.as_deref(), Some("tv"));
+        assert_eq!(set_apart(&live.metadata), marked, "job {}", job_id.0);
         service.remove(job_id, false).await.unwrap();
         let row = fed.held.rig.db.get_job_history(job_id.0).unwrap().unwrap();
         assert_eq!(row.category.as_deref(), Some("tv"));

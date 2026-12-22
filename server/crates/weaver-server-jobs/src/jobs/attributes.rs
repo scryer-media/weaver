@@ -39,9 +39,9 @@ pub fn existing_dir(metadata: &[(String, String)]) -> Option<&str> {
         .filter(|value| !value.trim().is_empty())
 }
 
-// Set on the history row of a torrent Weaver made on its own from another's
-// files: the API of another download client reports it apart from its
-// category, as it did while it was seeded.
+// Set on a torrent Weaver made on its own from another's files, in the queue
+// and in history: an app that watches a category is told it apart from the
+// one it is stored in.
 pub const SET_APART_ATTRIBUTE_KEY: &str = "__weaver_set_apart";
 
 // Whether a job's metadata says it is reported apart from its category.

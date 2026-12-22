@@ -232,11 +232,12 @@ blocks), `HARD_LINKED` (the same files under other names), `COPIED` (hard
 links once, copied since by a move to another disk).
 
 One from a feed, a search or an announce in category `tv` is reported in
-`tv.cross-seed` by the qBittorrent and NZBGet APIs, so an app that watches `tv`
-through them does not import it. `category` here, on the torrent, in the queue
-and in history, is `tv`, and its folder, route and
-seeding goals are that category's. One in no category is reported in
-`cross-seed`.
+`tv.cross-seed`, so an app that watches `tv` does not import it: by the
+qBittorrent and NZBGet APIs, and as `category` of a queue or history item
+here, where `automaticCrossSeed` is true. It is stored in `tv`: that is
+`storedCategory`, the `category` of the torrent and what filters go by, and
+its folder, route and seeding goals are that category's. One in no category is
+reported in `cross-seed`.
 
 A `MATCH` rule adds no download: it asks for an item's .torrent only when the
 item says a size within 2 percent of a complete torrent held here, then adds

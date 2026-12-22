@@ -33,7 +33,7 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     metadata: attributes {
       key
@@ -79,7 +79,7 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     metadata: attributes {
       key
@@ -104,7 +104,7 @@ export const FACADE_HISTORY_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     outputDir
     createdAt
@@ -133,7 +133,7 @@ export const HISTORY_TABLE_ITEM_FIELDS = `
     status: state
     totalBytes
     health
-    category
+    category: storedCategory
     completedAt
     deleteOperation {
       operationId

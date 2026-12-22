@@ -179,3 +179,23 @@ test("the categories typed are numbers, or nothing is sent", () => {
   assert.equal(categoryNumbers("2000, tv"), null);
   assert.equal(categoryNumbers("-1"), null);
 });
+
+test("the queue and history are read in the category a job is stored in", () => {
+  // `category` of either is what an app that watches one is told.
+  for (const [file, rows] of [
+    ["../src/graphql/queries.ts", 4],
+    ["../src/next/data/queries.ts", 1],
+  ] as const) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    const read = [
+      ...text.matchAll(
+        /^( *)(?:fragment \w+ on (?:Queue|History)Item|items) \{\n([\s\S]*?)\n\1\}$/gm,
+      ),
+    ].map((row) => row[2].split("\n").map((line) => line.trim()));
+    const stored = read.filter((row) =>
+      row.includes("category: storedCategory"),
+    );
+    assert.equal(stored.length, rows, file);
+    assert.ok(!read.some((row) => row.includes("category")), file);
+  }
+});

@@ -8,6 +8,7 @@ use async_graphql::{Enum, InputObject, SimpleObject, Upload};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use weaver_server_core::history::attributes::set_apart;
 use weaver_server_core::jobs::duplicate::DuplicateJobSnapshot;
 use weaver_server_core::jobs::handle::{DownloadBlockState, HoldOrigin, HoldOwner, HoldSet};
 use weaver_server_core::jobs::{
@@ -403,7 +404,14 @@ pub struct QueueItem {
     #[serde(default)]
     pub remaining_par_count: u32,
     pub has_password: bool,
+    /// The category it is stored in, which filters and counts go by.
+    /// GraphQL answers it as `storedCategory`, and `category` as another
+    /// download client is told it.
+    #[graphql(skip)]
     pub category: Option<String>,
+    /// Whether Weaver made it on its own from the files of another torrent.
+    #[serde(default)]
+    pub automatic_cross_seed: bool,
     /// The job's public attributes. GraphQL answers them through the
     /// `attributes` resolver, which adds the RSS link for an admin.
     #[graphql(skip)]
@@ -478,6 +486,15 @@ pub(crate) fn attach_disk_writes(
     }
 }
 
+/// The category a job is reported in to an app that watches one, for one
+/// stored in `category`: apart from it when Weaver made it on its own from
+/// another torrent's files.
+pub(crate) fn reported_category(category: Option<&str>, automatic: bool) -> Option<String> {
+    use weaver_server_core::torrents::model::{CrossSeed, reported_category};
+    let placed = automatic.then_some(&CrossSeed::SET_APART);
+    reported_category(category.map(Into::into), placed).map(Into::into)
+}
+
 #[async_graphql::ComplexObject]
 impl QueueItem {
     /// The job's torrent as the torrent list's rows show it; null for an
@@ -498,6 +515,19 @@ impl QueueItem {
     /// for an admin only.
     async fn attributes(&self, ctx: &async_graphql::Context<'_>) -> Vec<Attribute> {
         attributes_for_caller(ctx, &self.attributes, &self.rss_link)
+    }
+
+    /// The category it is reported in to an app that watches one: the one
+    /// it is stored in, and for an automatic cross-seed that one with
+    /// `.cross-seed` after it, or `cross-seed` alone when it is in none.
+    async fn category(&self) -> Option<String> {
+        reported_category(self.category.as_deref(), self.automatic_cross_seed)
+    }
+
+    /// The category it is stored in, which filters, counts and changes of
+    /// category go by.
+    async fn stored_category(&self) -> Option<&str> {
+        self.category.as_deref()
     }
 
     /// The job's tags, in tag order.
@@ -1449,7 +1479,13 @@ pub struct Job {
     pub failed_bytes: u64,
     pub health: u32,
     pub has_password: bool,
+    /// The category it is stored in, which filters and counts go by.
+    /// GraphQL answers it as `storedCategory`, and `category` as another
+    /// download client is told it.
+    #[graphql(skip)]
     pub category: Option<String>,
+    /// Whether Weaver made it on its own from the files of another torrent.
+    pub automatic_cross_seed: bool,
     /// The job's public metadata. GraphQL answers it through the
     /// `metadata` resolver, which adds the RSS link for an admin.
     #[graphql(skip)]
@@ -1464,6 +1500,19 @@ pub struct Job {
 
 #[async_graphql::ComplexObject]
 impl Job {
+    /// The category it is reported in to an app that watches one: the one
+    /// it is stored in, and for an automatic cross-seed that one with
+    /// `.cross-seed` after it, or `cross-seed` alone when it is in none.
+    async fn category(&self) -> Option<String> {
+        reported_category(self.category.as_deref(), self.automatic_cross_seed)
+    }
+
+    /// The category it is stored in, which filters, counts and changes of
+    /// category go by.
+    async fn stored_category(&self) -> Option<&str> {
+        self.category.as_deref()
+    }
+
     /// The job's metadata. An RSS job's item link and id are in it for an
     /// admin only.
     async fn metadata(&self, ctx: &async_graphql::Context<'_>) -> Vec<MetadataEntry> {
@@ -1503,6 +1552,7 @@ impl From<&weaver_server_core::JobInfo> for Job {
             health: info.health,
             has_password: info.password.is_some() || info.metadata.iter().any(|(key, _)| key == weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY),
             category: info.category.clone(),
+            automatic_cross_seed: set_apart(&info.metadata),
             metadata: info
                 .metadata
                 .iter()
@@ -1826,6 +1876,7 @@ fn queue_item_from_display(
             key == weaver_server_core::history::attributes::VALIDATED_ARCHIVE_PASSWORD_ATTRIBUTE_KEY
         }),
         category: info.category.clone(),
+        automatic_cross_seed: set_apart(&info.metadata),
         attributes,
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(&info.metadata),
         client_request_id,
@@ -1879,6 +1930,7 @@ pub fn queue_item_from_submission(
         remaining_par_count: submitted.summary.remaining_par_count,
         has_password: submitted.summary.password.is_some(),
         category: submitted.summary.category.clone(),
+        automatic_cross_seed: false,
         attributes,
         rss_link: weaver_server_core::history::attributes::rss_link_pairs(
             &submitted.summary.metadata,

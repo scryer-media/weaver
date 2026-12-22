@@ -2500,7 +2500,10 @@ type HistoryItem {
 	failedBytes: Int!
 	health: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
 	createdAt: DateTime!
@@ -2518,6 +2521,17 @@ type HistoryItem {
 	for an admin only.
 	"""
 	attributes: [Attribute!]!
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's tags, in tag order.
 	"""
@@ -3143,9 +3157,23 @@ type Job {
 	failedBytes: Int!
 	health: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	outputDir: String
 	createdAt: Float
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's metadata. An RSS job's item link and id are in it for an
 	admin only.
@@ -6461,7 +6489,10 @@ type QueueItem {
 	"""
 	remainingParCount: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
 	createdAt: DateTime!
@@ -6484,6 +6515,17 @@ type QueueItem {
 	for an admin only.
 	"""
 	attributes: [Attribute!]!
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's tags, in tag order.
 	"""
