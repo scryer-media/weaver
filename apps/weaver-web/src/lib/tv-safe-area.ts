@@ -8,8 +8,7 @@ import { androidApp } from "./android-bridge.ts";
  * edges while their ground runs to them. theme.css insets each by the two
  * `--wv-safe-*` properties, which only the TV app's page gives a size.
  */
-export type SafePart =
-  "rail" | "header" | "page" | "footer" | "overlay" | "screen";
+export type SafePart = "overlay" | "screen";
 
 /** The class that insets `part` in the TV app; none in any other browser. */
 export function tvSafe(part: SafePart): string | undefined {

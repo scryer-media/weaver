@@ -338,7 +338,15 @@ export function PanelFrame({
  * dismissal holds for that one report: the same words reported again, told
  * by a new `noteId` or after a gap with no report, show again.
  */
-function Snackbar({ note, noteId }: { note: ReactNode; noteId?: number }) {
+export function Snackbar({
+  note,
+  noteId,
+  className,
+}: {
+  note: ReactNode;
+  noteId?: number;
+  className?: string;
+}) {
   const t = useTranslate();
   const [dismissed, setDismissed] = useState<{
     note: ReactNode;
@@ -355,7 +363,10 @@ function Snackbar({ note, noteId }: { note: ReactNode; noteId?: number }) {
     <div
       role="status"
       data-testid={testIds.shellSnackbar}
-      className="absolute inset-x-3 bottom-3 z-20 flex min-h-[52px] items-center gap-2 rounded-wv-control bg-wv-fg py-1 pr-1 pl-4 text-[14px] leading-5 text-wv-app shadow-wv-float"
+      className={cn(
+        "absolute inset-x-3 bottom-3 z-20 flex min-h-[52px] items-center gap-2 rounded-wv-control bg-wv-fg py-1 pr-1 pl-4 text-[14px] leading-5 text-wv-app shadow-wv-float",
+        className,
+      )}
     >
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{note}</span>
       <button

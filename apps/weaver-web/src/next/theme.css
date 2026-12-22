@@ -41,9 +41,6 @@
   @media (width >= 64rem) {
     @slot;
   }
-  :where(:root[data-weaver-android="tv"]) & {
-    @slot;
-  }
 }
 
 /*
@@ -641,42 +638,18 @@ html[data-weaver-android="tv"] :focus-visible {
 }
 
 /*
- * The TV's safe area, 5% at each edge. Each part of the page is inset by it on
- * the sides where it meets the edge, and its ground runs on to the edge. What
- * the page puts above and below its content, and a screen of its own, have
- * padding of their own, so there the inset is a clear border around it.
+ * The TV's safe area, 2.5% at each edge. Text, icons and controls keep inside
+ * it. Grounds, rules and lists run on to the edge of the screen, so what
+ * carries one is padded by the inset, never bordered or set in by it.
  */
 html[data-weaver-android="tv"] {
-  --wv-safe-x: 5vw;
-  --wv-safe-y: 5vh;
+  --wv-safe-x: 2.5vw;
+  --wv-safe-y: 2.5vh;
 }
 
-html[data-weaver-android="tv"] .wv-safe-rail {
-  box-sizing: content-box;
-  padding: var(--wv-safe-y) 0 var(--wv-safe-y) var(--wv-safe-x);
-}
-
-html[data-weaver-android="tv"] .wv-safe-header {
-  padding: var(--wv-safe-y) var(--wv-safe-x) 0 0;
-  background: var(--color-wv-chrome);
-  box-shadow: inset 0 -1px var(--color-wv-line-strong);
-}
-
-html[data-weaver-android="tv"]
-  .wv-safe-page
-  > :not(.wv-safe-header, .wv-safe-footer, main) {
-  border-right: var(--wv-safe-x) solid transparent;
-}
-
-html[data-weaver-android="tv"] .wv-safe-page > main {
+/* A page the TV app shows as any browser does ends where the TV's own do. */
+html[data-weaver-android="tv"] .wv-tv-page .sm\:px-6 {
   padding-right: var(--wv-safe-x);
-  background: var(--color-wv-list);
-}
-
-html[data-weaver-android="tv"] .wv-safe-footer {
-  box-sizing: content-box;
-  padding-right: calc(var(--spacing) * 6 + var(--wv-safe-x));
-  padding-bottom: var(--wv-safe-y);
 }
 
 html[data-weaver-android="tv"] .wv-safe-overlay {
@@ -684,8 +657,7 @@ html[data-weaver-android="tv"] .wv-safe-overlay {
 }
 
 html[data-weaver-android="tv"] .wv-safe-screen {
-  border: solid transparent;
-  border-width: var(--wv-safe-y) var(--wv-safe-x);
+  padding: var(--wv-safe-y) var(--wv-safe-x);
 }
 
 html[data-weaver-android="tv"] .bg-wv-accent:focus-visible {

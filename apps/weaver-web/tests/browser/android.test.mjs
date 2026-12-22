@@ -458,81 +458,21 @@ test("the TV app has the rail and no drawer button at any width", async () => {
   ]) {
     const { page, context, errors } = await open({ viewport });
     await page.getByTestId("nav-downloads").waitFor();
-    const { rail, menu } = await shellParts(page);
-    assert.notEqual(rail, null);
-    assert.equal(menu, null, `at ${viewport.width}px`);
+    assert.equal(await page.locator("aside").isVisible(), true);
+    assert.equal(
+      await page.getByTestId("shell-open-navigation").count(),
+      0,
+      `at ${viewport.width}px`,
+    );
     assert.deepEqual(errors, []);
     await context.close();
   }
 });
 
-test("on a TV the grounds reach the edges and every control and text stays 5% inside", async () => {
-  const { page, context, errors } = await open();
-  await page.getByText("Fixture Release 1 1080p").waitFor();
-  const { rail, header, main, footer } = await shellParts(page);
-  const bar = await page.evaluate(() => {
-    const row = document.querySelector("header").parentElement.parentElement;
-    const { top, right } = row.getBoundingClientRect();
-    return { top, right, padding: getComputedStyle(row).padding };
-  });
-  assert.deepEqual([rail.left, rail.top, rail.bottom], [0, 0, 720]);
-  assert.deepEqual(bar, { top: 0, right: 1280, padding: "36px 64px 0px 0px" });
-  assert.deepEqual([header.top, header.right], [36, 1216]);
-  assert.equal(main.right, 1280);
-  assert.deepEqual([footer.right, footer.bottom], [1280, 720]);
-
-  for (const [path, ready] of [
-    ["/", page.getByText("Fixture Release 1 1080p")],
-    ["/history", page.getByTestId("history-row-902")],
-    ["/settings/general", page.getByLabel("Article retries")],
-  ]) {
-    await page.evaluate((path) => window.androidFixture.navigate(path), path);
-    await ready.waitFor();
-    const outside = await page.evaluate(() => {
-      const found = [];
-      const check = (box, name) => {
-        if (box.width === 0 || box.height === 0) return;
-        if (box.left < 64 || box.right > 1216 || box.top < 36)
-          found.push(`${name} at ${JSON.stringify(box)}`);
-      };
-      // What a scrolling area holds below its edge is not on the screen.
-      const seen = (element) =>
-        element.checkVisibility({ visibilityProperty: true }) &&
-        !element.closest(".sr-only");
-      for (const control of document.querySelectorAll(
-        "button, a[href], input, [tabindex='0']",
-      ))
-        if (seen(control) && !control.hasAttribute("data-remote-scroll"))
-          check(control.getBoundingClientRect(), control.outerHTML);
-      const texts = document.createTreeWalker(
-        document.body,
-        NodeFilter.SHOW_TEXT,
-      );
-      while (texts.nextNode()) {
-        const node = texts.currentNode;
-        if (node.data.trim() === "" || !seen(node.parentElement)) continue;
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        check(range.getBoundingClientRect(), node.data);
-      }
-      for (const area of [
-        ...document.querySelectorAll("main, aside > div"),
-        document.querySelector('[data-testid="shell-connection"]'),
-      ])
-        if (area.getBoundingClientRect().bottom > 684)
-          found.push(`below the safe area: ${area.outerHTML.slice(0, 120)}`);
-      return found;
-    });
-    assert.deepEqual(outside, [], path);
-  }
-  assert.deepEqual(errors, []);
-  await context.close();
-});
-
 test("on a TV a dialog's scrim covers the screen and its panel is centred in the safe area", async () => {
   const { page, context, errors } = await open();
-  await page.getByTestId("add-open").click();
-  const dialog = page.getByTestId("dialog-add");
+  await page.getByTestId("tv-speed-limit").click();
+  const dialog = page.getByRole("dialog");
   await dialog.waitFor();
   const scrim = await dialog.evaluate((panel) => {
     const { x, y, right, bottom } = panel.parentElement.getBoundingClientRect();
@@ -542,7 +482,7 @@ test("on a TV a dialog's scrim covers the screen and its panel is centred in the
   const panel = await dialog.boundingBox();
   assert.equal(panel.x + panel.width / 2, 640);
   assert.equal(panel.y + panel.height / 2, 360);
-  assert.ok(panel.y >= 36, `the panel starts at ${panel.y}`);
+  assert.ok(panel.y >= 18, `the panel starts at ${panel.y}`);
   assert.deepEqual(errors, []);
   await context.close();
 });
@@ -564,25 +504,18 @@ test("a TV opens on the current page's rail entry, and left and right go between
   await page.keyboard.press("ArrowLeft");
   assert.equal(await focused(page), "nav-downloads");
 
-  // From the far end of a row, left passes the row's controls first.
-  await page
-    .getByTestId("queue-row-2")
-    .getByRole("button", { name: "Cancel download" })
-    .focus();
+  // From the far end of the title bar, left passes the page's controls first.
+  await page.getByTestId("tv-speed-limit").focus();
   const stops = [];
   do {
     await page.keyboard.press("ArrowLeft");
     stops.push(await focused(page));
   } while (await inPage());
-  assert.equal(stops[0], "queue-entry-pause");
-  assert.ok(
-    stops.includes("Select Fixture Release 2 1080p"),
-    stops.join(" > "),
-  );
+  assert.equal(stops[0], "queue-pause-all");
   assert.equal(stops.at(-1), "nav-downloads");
 
   // Down at the foot of the page stays in the page.
-  await page.getByTestId("pagination-page-size-option-50").focus();
+  await page.getByTestId("queue-row-6").getByRole("button").focus();
   await page.keyboard.press("ArrowDown");
   assert.equal(await inPage(), true);
 
@@ -640,7 +573,7 @@ test("on a TV the arrows reach every control in the rail and the title bar", asy
     '[data-testid="nav-downloads"]',
     '[data-remote-region="rail"] :is(a[href], button:not([disabled])), header :is(a[href], button:not([disabled]), input)',
   );
-  assert.ok(wanted > 15, `${wanted} controls`);
+  assert.equal(wanted, 8);
   assert.deepEqual(missed, []);
   assert.deepEqual(errors, []);
   await context.close();
@@ -648,10 +581,10 @@ test("on a TV the arrows reach every control in the rail and the title bar", asy
 
 test("a remote keeps to an open dialog, and Back closes it onto its opener", async () => {
   const { page, context, errors } = await open();
-  const add = page.getByRole("button", { name: "Add", exact: true });
-  await add.focus();
+  const limit = page.getByTestId("tv-speed-limit");
+  await limit.focus();
   await page.keyboard.press("Enter");
-  const dialog = page.getByTestId("dialog-add");
+  const dialog = page.getByRole("dialog");
   await dialog.waitFor();
   await page.waitForFunction(
     focusInside('[role="dialog"]').fn,
@@ -673,9 +606,7 @@ test("a remote keeps to an open dialog, and Back closes it onto its opener", asy
   const before = await page.evaluate(() => history.length);
   await page.goBack();
   await dialog.waitFor({ state: "detached" });
-  await page.waitForFunction(
-    () => document.activeElement?.textContent.trim() === "Add",
-  );
+  await page.waitForFunction(isFocused("tv-speed-limit").fn, "tv-speed-limit");
   assert.equal(
     await page.evaluate(() => location.pathname),
     "/tests/browser/android.html",
@@ -688,24 +619,21 @@ test("a remote keeps to an open dialog, and Back closes it onto its opener", asy
 test("a remote reaches the rows inside the scrolling list", async () => {
   const { page, context, errors } = await open();
   await page.getByText("Fixture Release 1 1080p").waitFor();
-  await page.getByPlaceholder("Search downloads").focus();
-  // The list is one stop; the next press goes on to its first control.
+  await page.getByTestId("queue-tab-all").focus();
   for (let step = 0; step < 6; step++) {
     if (await focusedIn(page, '[data-testid^="queue-row"], [role="row"]'))
       break;
     await page.keyboard.press("ArrowDown");
   }
   const row = await page.evaluate(() => document.activeElement.textContent);
-  assert.match(row, /Fixture Release 1|In progress/);
+  assert.match(row, /Fixture Release 1/);
   assert.deepEqual(errors, []);
   await context.close();
 });
 
 test("focus stays near a row the queue drops", async () => {
   const { page, context, errors } = await open();
-  const row = page.getByRole("button", {
-    name: "Select Fixture Release 2 1080p",
-  });
+  const row = page.getByTestId("queue-row-2").getByRole("button");
   await row.focus();
   await page.evaluate(() => window.androidFixture.removeJob(2));
   await row.waitFor({ state: "detached" });
@@ -725,12 +653,13 @@ test("focus stays near a row the queue drops", async () => {
 test("focus follows a row the queue moves", async () => {
   const { page, context, errors } = await open();
   const row = page.getByTestId("queue-row-2");
-  await row.getByRole("button", { name: "Pause", exact: true }).focus();
+  await row.getByRole("button").focus();
   await page.evaluate(() => window.androidFixture.pauseJob(2));
   await page.waitForFunction(
     () =>
-      document.activeElement?.getAttribute("aria-label") === "Resume" &&
-      document.activeElement.closest('[data-testid="queue-row-2"]') !== null,
+      document.activeElement
+        ?.closest('[data-testid="queue-row-2"]')
+        ?.textContent.includes("Paused") === true,
   );
   assert.deepEqual(errors, []);
   await context.close();
@@ -738,17 +667,18 @@ test("focus follows a row the queue moves", async () => {
 
 test("focus comes back to a control that was disabled while it worked", async () => {
   const { page, context, errors } = await open();
-  const add = page.getByTestId("add-open");
-  await add.focus();
-  await add.evaluate((button) => {
+  const limit = page.getByTestId("tv-speed-limit");
+  await limit.focus();
+  await limit.evaluate((button) => {
     button.disabled = true;
   });
   await page.waitForFunction(() => document.activeElement === document.body);
-  await add.evaluate((button) => {
+  await limit.evaluate((button) => {
     button.disabled = false;
   });
   await page.waitForFunction(
-    () => document.activeElement?.getAttribute("data-testid") === "add-open",
+    () =>
+      document.activeElement?.getAttribute("data-testid") === "tv-speed-limit",
   );
   assert.deepEqual(errors, []);
   await context.close();
@@ -756,13 +686,13 @@ test("focus comes back to a control that was disabled while it worked", async ()
 
 test("focus moves on when a control is disabled and then taken away", async () => {
   const { page, context, errors } = await open();
-  const add = page.getByTestId("add-open");
-  await add.focus();
-  await add.evaluate((button) => {
+  const limit = page.getByTestId("tv-speed-limit");
+  await limit.focus();
+  await limit.evaluate((button) => {
     button.disabled = true;
   });
   await page.waitForFunction(() => document.activeElement === document.body);
-  await add.evaluate((button) => button.remove());
+  await limit.evaluate((button) => button.remove());
   await page.waitForFunction(
     () =>
       document.activeElement !== document.body &&
@@ -854,11 +784,11 @@ test("a downloaded file to open goes to the app by its path, and the app's refus
 
 test("a press with nothing focused only brings focus back", async () => {
   const { page, context, errors } = await open();
-  const add = page.getByTestId("add-open");
-  await add.focus();
+  const limit = page.getByTestId("tv-speed-limit");
+  await limit.focus();
   await page.evaluate(() => document.activeElement.blur());
   await page.keyboard.press("Enter");
-  assert.equal(await focused(page), "add-open");
+  assert.equal(await focused(page), "tv-speed-limit");
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.deepEqual(errors, []);
   await context.close();
@@ -889,7 +819,7 @@ test("a remote goes down the whole of a settings page, past what is out of sight
     window.androidFixture.navigate("/settings/general"),
   );
   await page.getByLabel("Article retries").waitFor();
-  await page.locator("main button").first().focus();
+  await page.locator("main button:enabled").first().focus();
   await page.evaluate(() => {
     window.walked = [];
     document.addEventListener("focusin", (event) =>
@@ -918,38 +848,17 @@ test("a remote goes down the whole of a settings page, past what is out of sight
   await context.close();
 });
 
-test("a remote goes sideways along a row's buttons and down to the last row", async () => {
+test("a remote goes down the queue's lines to the last", async () => {
   const { page, context, errors } = await open();
-  const select = (n) =>
-    page.getByRole("checkbox", { name: `Select Fixture Release ${n} 1080p` });
-  await select(1).focus();
-  // Presses one arrow until focus stays put, and names every stop.
-  const walk = async (key) => {
-    const at = () =>
-      page.evaluate(() => {
-        const element = document.activeElement;
-        return {
-          index: [...document.querySelectorAll("*")].indexOf(element),
-          name: element.getAttribute("aria-label") ?? element.textContent,
-        };
-      });
-    const stops = [await at()];
-    for (;;) {
-      await page.keyboard.press(key);
-      const next = await at();
-      if (next.index === stops.at(-1).index) return stops;
-      stops.push(next);
-    }
-  };
-  const along = (await walk("ArrowRight")).map((stop) => stop.name);
-  assert.ok(along.includes("Pause"), along.join(" > "));
-  assert.equal(along.at(-1), "Cancel download");
-  await select(1).focus();
-  const down = (await walk("ArrowDown")).map((stop) => stop.name);
-  assert.ok(
-    down.some((name) => name.includes("Fixture Release 6 1080p")),
-    down.join(" > "),
-  );
+  await page.getByTestId("queue-row-1").getByRole("button").focus();
+  for (let line = 2; line <= 6; line++) {
+    await page.keyboard.press("ArrowDown");
+    assert.equal(
+      await focusedIn(page, `[data-testid="queue-row-${line}"]`),
+      true,
+      `line ${line}`,
+    );
+  }
   assert.deepEqual(errors, []);
   await context.close();
 });

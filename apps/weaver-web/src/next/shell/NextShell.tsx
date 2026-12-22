@@ -6,7 +6,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -20,11 +19,9 @@ import {
 } from "@/lib/android-bridge";
 import { announceDesktopReady } from "@/lib/desktop-bridge";
 import { useBackDismiss } from "@/lib/android-back";
-import { remoteRegion, useRemoteStart } from "@/lib/android-focus";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
 import { useCanSignOut } from "@/lib/login-required";
-import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
@@ -37,6 +34,7 @@ import {
 import { torrentsAvailable } from "../data/torrents-shown";
 import { splitSpeed } from "../data/format";
 import { Eyebrow } from "../components/chrome";
+import { onTv } from "../components/tv";
 import { Icon, type IconName } from "../components/icons";
 import { RateCounter } from "../components/RateCounter";
 import {
@@ -53,6 +51,7 @@ import { PanelListBlock } from "./rail-blocks";
 import { settingsIds } from "@/next/testids";
 import { RailShortcuts } from "./RailShortcuts";
 import { PhoneShell } from "./PhoneShell";
+import { TvShell, type TvPlace } from "./TvShell";
 import { ShellLayout, useShellLayout } from "./shell-layout";
 import { useSignOut } from "./use-sign-out";
 
@@ -72,9 +71,7 @@ import { useTouchLayout } from "../components/use-touch-layout";
  * the same blocks, and the top bar grows the button that opens it. The button
  * lives here rather than in the header markup so a screen that replaces the
  * whole title bar (job detail) keeps it without knowing the drawer exists.
- * `ShellLayout` says which of the two it is; the TV app has the rail at any
- * width, and there the shell keeps its text and controls inside the TV's safe
- * area while its grounds run to the edges.
+ * `ShellLayout` says which of the two it is.
  *
  * Throughput is the one rail block that is not the screen's to choose: it is
  * pinned to the foot of the rail, outside the part that scrolls, so the download
@@ -85,7 +82,8 @@ import { useTouchLayout } from "../components/use-touch-layout";
  *
  * In the touch layout none of this is drawn: the screen gets `PhoneShell`,
  * with a compact top bar, the More screen in place of the rail's blocks, and
- * a bottom bar on a phone or a narrow rail on a tablet.
+ * a bottom bar on a phone or a narrow rail on a tablet. The TV app has a shell
+ * of its own too, `TvShell`.
  */
 
 interface NavEntry {
@@ -100,6 +98,7 @@ interface NavEntry {
 export function NextShell(props: NextShellProps) {
   const touch = useTouchLayout();
   useAndroidOpenRedirect();
+  if (onTv()) return <TvShell {...props} />;
   return touch ? <PhoneShell {...props} /> : <WideShell {...props} />;
 }
 
@@ -174,6 +173,10 @@ export interface NextShellProps {
    */
   aside?: ReactNode;
   asideOnly?: boolean;
+  /** What the TV app's title bar carries beside the title. */
+  tvControls?: ReactNode;
+  /** The entry of the TV app's rail this screen is under, when its address is not one. */
+  tvPlace?: TvPlace;
   /** What a tablet rail's Add does, for a screen with its own Add dialog. */
   onAdd?: () => void;
   children: ReactNode;
@@ -224,9 +227,6 @@ function WideShell({
   // In the Android app Back closes the drawer and the actions panel first.
   useBackDismiss(navOpen, closeNav);
   useBackDismiss(controlsOpen, closeControls);
-  // The TV app opens with the remote on the current page's entry in the rail.
-  const rail = useRef<HTMLElement>(null);
-  useRemoteStart(rail);
   const layout = useShellLayout();
   useEffect(() => {
     if (layout === ShellLayout.Rail) setNavOpen(false);
@@ -308,14 +308,7 @@ function WideShell({
 
   return (
     <div className="flex h-dvh overflow-hidden bg-wv-app text-wv-fg">
-      <aside
-        ref={rail}
-        {...remoteRegion("rail")}
-        className={cn(
-          "hidden min-h-0 w-[236px] flex-none flex-col border-r border-wv-line-strong bg-wv-rail wv-rail:flex",
-          tvSafe("rail"),
-        )}
-      >
+      <aside className="hidden min-h-0 w-[236px] flex-none flex-col border-r border-wv-line-strong bg-wv-rail wv-rail:flex">
         {renderRail()}
       </aside>
 
@@ -331,10 +324,7 @@ function WideShell({
         </div>
       ) : null}
 
-      <div
-        {...remoteRegion("page")}
-        className={cn("relative flex min-w-0 flex-1 flex-col", tvSafe("page"))}
-      >
+      <div className="relative flex min-w-0 flex-1 flex-col">
         <button
           type="button"
           onClick={() => {
@@ -357,7 +347,7 @@ function WideShell({
         </button>
 
         {/* Below `sm` sign out is in the drawer, not beside the title bar. */}
-        <div className={cn("relative flex flex-none", tvSafe("header"))}>
+        <div className="relative flex flex-none">
           <div className="min-w-0 flex-1">
             {header ?? (
               /*
@@ -471,10 +461,7 @@ function WideShell({
 
         <footer
           data-testid={testIds.shellFooter}
-          className={cn(
-            "flex h-[34px] flex-none items-center gap-3 border-t border-wv-line-strong bg-wv-chrome px-4 font-wv-mono text-[11px] text-wv-muted sm:gap-4 sm:px-6",
-            tvSafe("footer"),
-          )}
+          className="flex h-[34px] flex-none items-center gap-3 border-t border-wv-line-strong bg-wv-chrome px-4 font-wv-mono text-[11px] text-wv-muted sm:gap-4 sm:px-6"
         >
           <span
             data-testid={testIds.shellConnection}

@@ -25,7 +25,7 @@ import { NumberField, TextField } from "./controls";
  * spacing utility counts in, is a share of the width here, so `h-15` is 60 of
  * those 1280 on every TV; type and corners count in the same step.
  */
-const TV_SCALE = { "--spacing": "calc(100vw / 320)" } as CSSProperties;
+export const TV_SCALE = { "--spacing": "calc(100vw / 320)" } as CSSProperties;
 
 /** For ordinary controls inside a TV screen, which are drawn at their own size. */
 export const PAGE_SCALE = { "--spacing": "0.25rem" } as CSSProperties;

@@ -16,6 +16,7 @@ export const WV = {
   ok: "var(--color-wv-ok)",
   info: "var(--color-wv-info)",
   warn: "var(--color-wv-warn)",
+  orange: "var(--color-wv-orange)",
   error: "var(--color-wv-error)",
   violet: "var(--color-wv-violet)",
   green: "var(--color-wv-green)",

@@ -4,26 +4,44 @@
 import { useSyncExternalStore } from "react";
 import { androidApp, type AndroidForm } from "../../lib/android-bridge.ts";
 
-/** Where the wide shell keeps its rail: always beside the page, or in a drawer over it. */
+/**
+ * How the wide shell is laid out: its rail beside the page or in a drawer over
+ * it, or the TV app's own rail and pages, drawn for a remote.
+ */
 export const ShellLayout = {
   Drawer: "drawer",
   Rail: "rail",
+  Tv: "tv",
 } as const;
 export type ShellLayout = (typeof ShellLayout)[keyof typeof ShellLayout];
 
+/** The CSS pixels a TV's page is wide, whatever density the device claims. */
+export const TV_VIEWPORT_WIDTH = 1280;
+
 /**
- * The width from which the rail stands beside the page, and the page that has
- * it at any width: the TV app's. The `wv-rail:` variant in theme.css asks the
- * same two; they change together, and a test holds them to it.
+ * Gives the TV app's page its width, before anything is drawn. Every other
+ * page keeps the viewport its document asks for.
+ */
+export function applyTvViewport(target: Document = document) {
+  if (androidApp() !== "tv") return;
+  target
+    .querySelector('meta[name="viewport"]')
+    ?.setAttribute("content", `width=${TV_VIEWPORT_WIDTH}`);
+}
+
+/**
+ * The width from which the rail stands beside the page. The `wv-rail:` variant
+ * in theme.css asks the same; the two change together, and a test holds them
+ * to it.
  */
 export const RAIL_MEDIA = "(width >= 64rem)";
-export const RAIL_ALWAYS = '[data-weaver-android="tv"]';
 
 export function shellLayoutOf(
   form: AndroidForm | null,
   wide: boolean,
 ): ShellLayout {
-  return form === "tv" || wide ? ShellLayout.Rail : ShellLayout.Drawer;
+  if (form === "tv") return ShellLayout.Tv;
+  return wide ? ShellLayout.Rail : ShellLayout.Drawer;
 }
 
 function subscribe(changed: () => void): () => void {

@@ -24,6 +24,7 @@ import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { NextDataContext, type NextData } from "@/next/data/next-data";
+import type { QueueStateCount } from "@/next/data/queue-page";
 import { nextEn } from "@/next/i18n/en";
 import { AnalyzerPage } from "@/next/pages/AnalyzerPage";
 import { DownloadsPage } from "@/next/pages/DownloadsPage";
@@ -36,7 +37,19 @@ import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import { SettingsPage } from "@/next/pages/settings/SettingsPage";
 import SetupPage from "@/next/pages/SetupPage";
 import { FirstRunGate } from "@/next/features/FirstRunSetup";
+import { LinkPage } from "@/next/pages/TvLinkPage";
 import { SystemInfoPage } from "@/next/pages/SystemInfoPage";
+import { applyTvViewport } from "@/next/shell/shell-layout";
+import {
+  tvHistory,
+  tvOutputFiles,
+  tvPeers,
+  tvQueue,
+  tvSnapshot,
+  tvStateCounts,
+  tvTorrentFiles,
+  tvTorrents,
+} from "./tv-jobs";
 import "@/next/fonts.css";
 import "@/next/theme.css";
 
@@ -44,7 +57,8 @@ import "@/next/theme.css";
  * The whole interface as the Android app's WebView shows it, on synthetic
  * data: every screen under one browser router, the bridge started as the app
  * starts it, and a daemon that answers each read with an empty or small
- * result. Nothing leaves the page.
+ * result. `?tv-jobs` gives it one job of every kind, in the queue and in
+ * history, torrents included. Nothing leaves the page.
  */
 
 const query = new URLSearchParams(location.search);
@@ -67,6 +81,7 @@ const fixture = (
 
 applyAppearance({ ...readEntryAppearance(), progressColors: [] });
 startAndroidBridge();
+applyTvViewport();
 if (androidApp() === "tv") {
   keepFocusOnRemoval();
   steerRemoteArrows();
@@ -127,6 +142,7 @@ const deviceMutations: Record<string, (variables: never) => unknown> = {
   ClosePairing: () => ({ closePairing: true }),
 };
 
+const TV_JOBS = query.has("tv-jobs");
 const JOB_COUNT = Number(query.get("jobs") ?? "6");
 const jobs: GraphqlJobData[] = Array.from(
   { length: JOB_COUNT },
@@ -157,14 +173,20 @@ const pageOf = (items: GraphqlJobData[]) => ({
   totalCount: items.length,
   categoryCounts: [],
   protocolCounts: [{ protocol: "USENET", count: items.length }],
-  stateCounts: [],
+  stateCounts: [] as QueueStateCount[],
   remainingBytes: 0,
   etaTotalBytes: 0,
   etaDownloadedBytes: 0,
   etaThrough: [],
   latestCursor: String(items.length),
 });
-let queuePage = pageOf(jobs);
+let queuePage = TV_JOBS
+  ? {
+      ...pageOf(tvQueue),
+      stateCounts: tvStateCounts,
+      remainingBytes: 2_800_000_000,
+    }
+  : pageOf(jobs);
 // Every follower of the queue hears a change the test makes, as from the daemon.
 const queueFollowers = new Set<(page: typeof queuePage) => void>();
 Object.assign(fixture, {
@@ -189,7 +211,7 @@ Object.assign(fixture, {
     ]);
     for (const follower of queueFollowers) follower(queuePage);
   },
-  appearance: (mode: "LIGHT" | "DARK") =>
+  appearance: (mode: "SYSTEM" | "LIGHT" | "DARK") =>
     applyAppearance({ ...readEntryAppearance(), mode, progressColors: [] }),
 });
 
@@ -330,10 +352,12 @@ const answers: Record<string, unknown> = {
   },
   NextHistoryPage: {
     historyPage: {
-      items: [
-        historyItem(901, "Finished.Release.2026", "COMPLETE"),
-        historyItem(902, "Broken.Release.2026", "FAILED"),
-      ],
+      items: TV_JOBS
+        ? tvHistory
+        : [
+            historyItem(901, "Finished.Release.2026", "COMPLETE"),
+            historyItem(902, "Broken.Release.2026", "FAILED"),
+          ],
       totalCount: 2,
       counts: { all: 2, success: 1, failure: 1 },
       categoryCounts: [],
@@ -396,6 +420,42 @@ Object.assign(fixture, {
     answers.SmbServerSearch = { smbServerSearch: smbSearch("DONE") };
   },
 });
+/** What a read of one job is answered, with `?tv-jobs`. */
+function jobAnswer(name: string, { id, jobId }: Record<string, unknown>) {
+  if (!TV_JOBS) return undefined;
+  const job = Number(id ?? jobId);
+  if (name === "TvJob" || name === "JobDetail")
+    return { jobDetailSnapshot: tvSnapshot(queuePage.items, job) };
+  if (name === "JobOutputFiles") return { jobOutputFiles: tvOutputFiles(job) };
+  if (name === "TorrentPeers")
+    return { torrent: { id: job, peerConnections: tvPeers } };
+  return undefined;
+}
+
+/** What a subscription is first told, with `?tv-jobs`. */
+function firstUpdate(name: string, { id }: Record<string, unknown>) {
+  if (!TV_JOBS) return undefined;
+  if (name === "TorrentSummaryUpdates")
+    return {
+      torrentRowUpdates: {
+        fullUpdate: true,
+        torrents: tvTorrents,
+        removedIds: [],
+      },
+    };
+  if (name === "TorrentUpdates")
+    return {
+      torrentUpdates: tvTorrents.find((torrent) => torrent.id === id) ?? null,
+    };
+  if (name === "TorrentFileUpdates") {
+    const items = tvTorrentFiles(Number(id));
+    return {
+      torrentFileUpdates: { items, totalCount: items.length, nextCursor: null },
+    };
+  }
+  return undefined;
+}
+
 /** What a change that went through leaves behind. */
 function applied(name: string, variables: Record<string, unknown>) {
   if (name === "AddSmbShare") {
@@ -427,6 +487,19 @@ const client = new Client({
           if (operation.kind === "teardown") return empty;
           if (operation.kind === "subscription")
             return make<OperationResult>((observer) => {
+              const first = firstUpdate(
+                name,
+                operation.variables as Record<string, unknown>,
+              );
+              if (first !== undefined)
+                queueMicrotask(() =>
+                  observer.next({
+                    operation,
+                    data: first,
+                    stale: false,
+                    hasNext: true,
+                  }),
+                );
               if (name !== "QueuePageUpdates") return () => {};
               const follower = (page: typeof queuePage) =>
                 observer.next({
@@ -459,6 +532,7 @@ const client = new Client({
             operation,
             data:
               deviceMutations[name]?.(operation.variables as never) ??
+              jobAnswer(name, operation.variables as Record<string, unknown>) ??
               answers[name],
             stale: false,
             hasNext: false,
@@ -502,12 +576,12 @@ const nextData: NextData = {
   },
   queue: {
     summary: {
-      totalItems: jobs.length,
+      totalItems: queuePage.totalCount,
       queuedItems: jobs.length - 1,
       activeItems: 1,
       pausedItems: 0,
     },
-    stateCounts: [],
+    stateCounts: queuePage.stateCounts,
     categories: [],
     totalCount: jobs.length,
     isLoading: false,
@@ -529,6 +603,7 @@ const basename = "/tests/browser/android.html";
 const router = createBrowserRouter(
   [
     { index: true, element: <DownloadsPage /> },
+    { path: "link", element: <LinkPage /> },
     { path: "history", element: <HistoryPage /> },
     { path: "jobs/:id", element: <JobDetailPage /> },
     { path: "monitoring/:dashboard?", element: <MonitoringRoute /> },
@@ -565,7 +640,9 @@ function TouchProbe() {
 }
 
 function Root() {
-  const [torrents, setTorrents] = useState<"on" | "off" | "unknown">("off");
+  const [torrents, setTorrents] = useState<"on" | "off" | "unknown">(
+    TV_JOBS ? "on" : "off",
+  );
   const [downloadBlock, setBlock] = useState(nextData.downloadBlock);
   // A hold on every download, as the daemon reports one: "WIFI", "SERVER_QUOTA".
   const holdDownloads = (kind: NextData["downloadBlock"]["kind"]) =>

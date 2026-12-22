@@ -257,6 +257,28 @@ function GeneralGrid({ fields }: { fields: TorrentField[] }) {
   );
 }
 
+/** A torrent's peer connections, read as they are first shown and again each time the torrent pushes an update. */
+export function useTorrentPeers(torrent: TorrentData) {
+  const [{ data }, reread] = useQuery<{
+    torrent: { id: number; peerConnections: TorrentPeerData[] } | null;
+  }>({
+    query: TORRENT_PEERS_QUERY,
+    variables: { id: torrent.id },
+    requestPolicy: "network-only",
+  });
+  // The query reads the peers at mount; each later push of the torrent
+  // reads them again, once.
+  const readFor = useRef(torrent);
+  useEffect(() => {
+    if (readFor.current === torrent) {
+      return;
+    }
+    readFor.current = torrent;
+    reread({ requestPolicy: "network-only" });
+  }, [torrent, reread]);
+  return { peers: data?.torrent?.peerConnections ?? NO_PEERS, reread };
+}
+
 /**
  * A torrent's peer connections, read again each time the torrent pushes an
  * update, each with its ban. They are read whole and shown a page of 25 at a
@@ -271,30 +293,13 @@ function PeersBlock({
   onReport: (message: string) => void;
 }) {
   const t = useTranslate();
-  const [{ data }, reread] = useQuery<{
-    torrent: { id: number; peerConnections: TorrentPeerData[] } | null;
-  }>({
-    query: TORRENT_PEERS_QUERY,
-    variables: { id: torrent.id },
-    requestPolicy: "network-only",
-  });
+  const { peers, reread } = useTorrentPeers(torrent);
   const [banState, banPeer] = useMutation(BAN_TORRENT_PEER_MUTATION);
   const [addState, addPeers] = useMutation(ADD_TORRENT_PEERS_MUTATION);
   const touch = useTouchLayout();
   // The addresses being typed while the add is open, else null.
   const [adding, setAdding] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
-  // The query reads the peers at mount; each later push of the torrent
-  // reads them again, once.
-  const readFor = useRef(torrent);
-  useEffect(() => {
-    if (readFor.current === torrent) {
-      return;
-    }
-    readFor.current = torrent;
-    reread({ requestPolicy: "network-only" });
-  }, [torrent, reread]);
-  const peers = data?.torrent?.peerConnections ?? NO_PEERS;
   // Null until a heading is clicked: the order then follows the torrent, so
   // a download that finishes turns to its uploads by itself.
   const [chosen, setChosen] = useState<PeerSort | null>(null);
@@ -1075,7 +1080,7 @@ const isPriority = (value: string): value is TorrentFilePriority =>
  * is visible: sent at once and again each time its files move. Shown again,
  * the tab reads the page afresh.
  */
-function useTorrentFilePage(
+export function useTorrentFilePage(
   id: number,
   after: string | null,
 ): { page: TorrentFilePageData; current: boolean } | null {

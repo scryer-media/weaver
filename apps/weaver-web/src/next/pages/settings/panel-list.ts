@@ -180,6 +180,17 @@ export const PANEL_ENTRIES = [
 
 export type PanelSlug = (typeof PANEL_ENTRIES)[number]["slug"];
 
+/** The panels the TV app lists, in its order; a group's goes by the group's name. */
+export const TV_PANELS: readonly PanelSlug[] = [
+  "general",
+  "servers",
+  "shares",
+  "categories",
+  "torrents/general",
+  "networking/overview",
+  "devices",
+];
+
 /**
  * Settings addresses that have moved, under /settings, and where each lands
  * now. Proxies live in Networking, the former post-processing panel in

@@ -45,6 +45,8 @@ import {
 } from "./panels";
 import { SearchRegistry, searchOutcome } from "./search";
 import { settingsIds } from "@/next/testids";
+import { onTv } from "../../components/tv";
+import { TvSettings } from "./TvSettings";
 
 /**
  * The search's answer when no panel has a match: still loading, or nothing.
@@ -263,6 +265,61 @@ export function SettingsScreen({
     />
   );
 
+  const page = (
+    <SettingsShellProvider
+      search={search}
+      actionsRef={actionsRef}
+      setFlags={setFlags}
+      controlsHost={controlsHost}
+      registry={registry}
+    >
+      {/*
+        One list keyed by slug in both modes, so the open panel is the
+        same instance with or without a query and keeps its unsaved edits.
+      */}
+      {mounted.map((entry) => (
+        <PanelSlot
+          key={entry.slug}
+          entry={entry}
+          active={entry.slug === panel?.slug}
+          title={panelSearchTitle(t, entry)}
+        />
+      ))}
+      {searching ? (
+        <SearchOutcomeState
+          search={search.trim()}
+          registry={registry}
+          slugs={slugs}
+        />
+      ) : null}
+      {!searching && !panel && !awaited ? (
+        <EmptyState
+          title={t("next.settings.noPanel")}
+          body={t("next.settings.noPanelBody")}
+        />
+      ) : null}
+    </SettingsShellProvider>
+  );
+
+  if (onTv()) {
+    return (
+      <Frame title={t("nav.settings")}>
+        <TvSettings
+          panels={panels}
+          open={panel?.slug}
+          setControlsHost={setControlsHost}
+          flags={flags}
+          saveLabel={saveLabel}
+          saveTestId={saveTestId}
+          onSave={() => actionsRef.current?.save()}
+          onRevert={() => actionsRef.current?.revert()}
+        >
+          {page}
+        </TvSettings>
+      </Frame>
+    );
+  }
+
   return (
     <Frame
       title={title}
@@ -381,39 +438,7 @@ export function SettingsScreen({
           touch ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]" : "bg-wv-list",
         )}
       >
-        <SettingsShellProvider
-          search={search}
-          actionsRef={actionsRef}
-          setFlags={setFlags}
-          controlsHost={controlsHost}
-          registry={registry}
-        >
-          {/*
-            One list keyed by slug in both modes, so the open panel is the
-            same instance with or without a query and keeps its unsaved edits.
-          */}
-          {mounted.map((entry) => (
-            <PanelSlot
-              key={entry.slug}
-              entry={entry}
-              active={entry.slug === panel?.slug}
-              title={panelSearchTitle(t, entry)}
-            />
-          ))}
-          {searching ? (
-            <SearchOutcomeState
-              search={search.trim()}
-              registry={registry}
-              slugs={slugs}
-            />
-          ) : null}
-          {!searching && !panel && !awaited ? (
-            <EmptyState
-              title={t("next.settings.noPanel")}
-              body={t("next.settings.noPanelBody")}
-            />
-          ) : null}
-        </SettingsShellProvider>
+        {page}
       </div>
     </Frame>
   );

@@ -1034,6 +1034,65 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
   ${FACADE_HISTORY_ITEM_FIELDS}
 `;
 
+/** What the TV app's page of a job shows of it: no event log, no providers, and of the summary its counts. */
+const TV_JOB_FIELDS = `
+      queueItem {
+        ...FacadeQueueItemFields
+        outcome
+        error
+        outputDir
+        outputShare {
+          host
+          share
+          path
+        }
+        createdAt
+      }
+      historyItem {
+        ...FacadeHistoryItemFields
+        outcome
+        error
+        failedForMemory
+        archivedAt
+        deleteOperation {
+          action
+          archiveOutcome
+        }
+      }
+      jobTimeline {
+        ...JobTimelineFields
+      }
+      downloadSummary {
+        recovery {
+          sets {
+            blocksReachable
+            damagedSlices
+          }
+        }
+        post {
+          missingArticles
+        }
+      }
+`;
+
+export const TV_JOB_QUERY = gql`
+  query TvJob($id: Int!) {
+    jobDetailSnapshot(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
+export const TV_JOB_UPDATES_SUBSCRIPTION = gql`
+  subscription TvJobUpdates($id: Int!) {
+    jobDetailUpdates(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
 export const METRICS_QUERY = gql`
   query Metrics {
     metrics {

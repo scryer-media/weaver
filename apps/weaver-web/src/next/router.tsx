@@ -109,6 +109,10 @@ export const nextRouter = createBrowserRouter(
           element: <Navigate to="/tools/analyzer" replace />,
         },
         {
+          path: "link",
+          ...lazyRoute(() => import("./pages/TvLinkPage"), "LinkPage"),
+        },
+        {
           path: "settings",
           children: [
             { index: true, element: <Navigate to="general" replace /> },

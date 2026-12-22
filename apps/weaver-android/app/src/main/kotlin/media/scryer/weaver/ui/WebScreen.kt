@@ -5,10 +5,8 @@ package media.scryer.weaver.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
-import android.view.ContextThemeWrapper
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
@@ -33,7 +31,6 @@ import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.LinkTarget
 import media.scryer.weaver.core.OpenItem
 import media.scryer.weaver.core.Origins
-import media.scryer.weaver.core.TvViewport
 import media.scryer.weaver.core.WebMessage
 
 /**
@@ -75,7 +72,7 @@ class WebScreen(
         if (webView != null) return true
         if (WebViewCompat.getCurrentWebViewPackage(context) == null) return false
         val view = try {
-            WebView(if (isTv) tvContext() else context)
+            WebView(context)
         } catch (_: RuntimeException) {
             // MissingWebViewPackageException and friends arrive as runtime exceptions.
             return false
@@ -85,16 +82,6 @@ class WebScreen(
         webView = view
         listenerOrigin = null
         return true
-    }
-
-    /**
-     * The activity at the density that lays the page out at the TV width. It
-     * wraps the activity, which the pickers the page opens need to show in.
-     */
-    private fun tvContext(): Context {
-        val override = Configuration(context.resources.configuration)
-        override.densityDpi = TvViewport.densityDpi(context.resources.displayMetrics.widthPixels)
-        return ContextThemeWrapper(context, 0).apply { applyOverrideConfiguration(override) }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -110,6 +97,12 @@ class WebScreen(
             setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
             setGeolocationEnabled(false)
+            if (isTv) {
+                // The page names the width it is laid out at in its viewport
+                // tag, and is drawn at the scale that fits it to the screen.
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
             userAgentString = userAgentString + " WeaverAndroid/1 (" + (if (isTv) "tv" else "phone") + ")"
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {

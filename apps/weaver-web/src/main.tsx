@@ -13,6 +13,7 @@ import { watchForSignOut } from "./lib/login-required";
 import { installShiftClickRange } from "./lib/shift-click-range";
 import "./next/fonts.css";
 import { androidApp, startAndroidBridge } from "./lib/android-bridge";
+import { applyTvViewport } from "./next/shell/shell-layout";
 import { startDesktopBridge } from "./lib/desktop-bridge";
 import {
   holdKeyboardUntilEnter,
@@ -27,6 +28,7 @@ import {
 
 applyAppearance(readEntryAppearance());
 startAndroidBridge();
+applyTvViewport();
 startDesktopBridge();
 if (androidApp() === "tv") {
   keepFocusOnRemoval();
