@@ -246,6 +246,9 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
         2 => vsetq_lane_u8::<1>(2, zero),
         _ => zero,
     };
+    // Whether `next_mask_mix` holds a carried dot, as a scalar the loop can
+    // branch on.
+    let mut mix_live = entry_next_mask != 0;
 
     // Set when the SEARCH_END probe aborts a window (oracle `len += i; break;`):
     // the window is left unconsumed and the exit state comes from the
@@ -371,7 +374,10 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                 state.state = DecoderState::CrLfEq;
                 broke = true;
             }
-            5 => next_mask_mix = vld1q_u8(nmm_buf.as_ptr()),
+            5 => {
+                next_mask_mix = vld1q_u8(nmm_buf.as_ptr());
+                mix_live = true;
+            }
             _ => {}
         }
     }
@@ -380,11 +386,12 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
     // compaction, but on article data whether a window is that clean depends
     // on where the escapes fall: about one window in five, at random, which
     // the branch predictor cannot learn on data it has not seen. In `dense`
-    // mode the clean test is skipped and every window takes the compaction
-    // path, which decodes a clean window to the same bytes. The mode follows
-    // the data: after the first 64 windows of a call, and every 256 after, it
-    // is dense while at least one input byte in `SPARSE_BELOW` was removed.
-    // Line breaks alone remove 2 in 130 and article data about 1 in 32.
+    // mode there is no clean test: `neon64_dense_run` compacts every ordinary
+    // window, which decodes a clean one to the same bytes, and returns at a
+    // window it leaves to the body below. The mode follows the data: after
+    // the first 64 windows of a call, and every 256 after, it is dense while
+    // at least one input byte in `SPARSE_BELOW` was removed. Line breaks
+    // alone remove 2 in 130 and article data about 1 in 32.
     const FIRST_DECISION: isize = 64 * WIDTH as isize;
     const DECISION: isize = 256 * WIDTH as isize;
     const SPARSE_BELOW: usize = 37;
@@ -393,17 +400,41 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
     let mut mark_out = out;
     let mut decide_at = i.saturating_add(FIRST_DECISION);
 
-    if !broke {
-        while i != 0 {
-            if i == decide_at {
-                let seen = (i - mark_i) as usize;
-                let written = out.offset_from(mark_out) as usize;
-                dense = (seen - written) * SPARSE_BELOW >= seen;
-                mark_i = i;
-                mark_out = out;
-                decide_at = i + DECISION;
+    // The general loop below holds its constants and carries in registers, so
+    // it must contain no call: the mode decision and the dense run sit out
+    // here, and the general loop comes back out for them.
+    loop {
+        if broke {
+            break;
+        }
+        if i == decide_at {
+            let seen = (i - mark_i) as usize;
+            let written = out.offset_from(mark_out) as usize;
+            dense = (seen - written) * SPARSE_BELOW >= seen;
+            mark_i = i;
+            mark_out = out;
+            decide_at = i + DECISION;
+        }
+        if dense && !mix_live && pending_tail == 0 && i != 0 {
+            // Everything goes in and comes back by value: a local whose
+            // address is passed would leave its register in the loop below.
+            (i, out, esc_first) =
+                neon64_dense_run::<SEARCH_END>(sp, i, decide_at.min(0), out, esc_first, table);
+            if i != 0 && i == decide_at {
+                continue;
             }
+        }
 
+        // Dense mode comes here for the one window the dense run left (and
+        // again while a dot is carried); sparse mode runs to the next
+        // decision. `dense_bit` folds the mode into the clean test.
+        let dense_bit = dense as u64;
+        let general_stop = if dense {
+            i + (i != 0) as isize * WIDTH as isize
+        } else {
+            decide_at.min(0)
+        };
+        while i != general_stop {
             // Straddle resolution for the previous window's tail classification.
             // `src + 2 < input.len()` holds by the loop bound (src + 131 <=
             // input.len()). Everything before `src` is already consumed and
@@ -470,7 +501,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
             // loop-carried through this path (see the `yencOffset` note above).
             // The `| esc_first` is one scalar `orr` off the vector dependency
             // chain; `esc_first` is already 0 here, so it needs no reset.
-            if !dense && (any_bits | esc_first) == 0 {
+            if (any_bits | esc_first | dense_bit) == 0 {
                 vst1q_u8_x4(
                     out,
                     uint8x16x4_t(
@@ -481,7 +512,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                     ),
                 );
                 out = out.add(WIDTH);
-            } else if dense || any_bits != 0 {
+            } else if (any_bits | dense_bit) != 0 {
                 // Fused bit-weight reduction: lane 0 → specials mask, lane 1 →
                 // `=` mask (oracle lines 102-125).
                 let merged = neon64_addp(
@@ -671,6 +702,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                         // Carry a straddling dot (CR at byte 62/63) to the next
                         // window's byte 0/1 (oracle line 252).
                         next_mask_mix = vextq_u8::<14>(m2nldot_d, zero);
+                        mix_live = (kill_dots >> 62) != 0;
                     } else {
                         // Terminator probe without a stuffed dot in the window
                         // (oracle lines 253-287): only `\r\n=y` is reachable —
@@ -777,6 +809,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                         }
                         // `\r\n` present but no stuffed dot: reset the carry.
                         next_mask_mix = zero;
+                        mix_live = false;
                     }
                 }
                 // If `mask == mask_eq`, `next_mask_mix` was already zero (a
@@ -886,6 +919,9 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
             }
             i += WIDTH as isize;
         }
+        if broke || i == 0 {
+            break;
+        }
     }
 
     // Materialise the index pair the (cold) epilogue below works in. `i` is in
@@ -969,6 +1005,156 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
         written: dst,
         end: state.end.into(),
     })
+}
+
+// The dense loop of [`decode_kernel_neon64_raw`]: windows from `i` up to
+// `stop`, every one through the compaction stores, with no test for a window
+// that needs none. It takes the ordinary window only: no carried line-start
+// dot on entry (the caller checks), no stuffed dot to strip, no end sequence,
+// and no escaped `=`, CR or LF. It returns at the first window that is not,
+// leaving it unconsumed for the caller's general body, or at `stop`.
+//
+// A stuffed dot and an end sequence both start with two adjacent line-break
+// bytes, so those are the candidates, with the bits past the window forced
+// on as in the general body. One candidate is settled by the bytes after it
+// (the deepest read is the window's byte 66, inside the 67 the span allows);
+// two candidates leave the window to the general body.
+//
+// The escape select is carried as the previous window's last `=` compare:
+// this loop is small enough to keep that vector in a register.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn neon64_dense_run<const SEARCH_END: bool>(
+    sp: *const u8,
+    mut i: isize,
+    stop: isize,
+    mut out: *mut u8,
+    mut esc: u64,
+    table: &[[u8; 16]; 32768],
+) -> (isize, *mut u8, u64) {
+    use std::arch::aarch64::*;
+    const WIDTH: isize = 64;
+
+    let constants = Neon64Constants::new();
+    let eq = constants.eq;
+    let crlf_table = constants.crlf_table;
+    let bit_weights = constants.bit_weights;
+    let normal_offset = constants.normal_offset;
+    let escaped_offset = constants.escaped_offset;
+
+    let mut carry_eq = vdupq_n_u8((esc as u8).wrapping_neg());
+    while i != stop {
+        let win = sp.offset(i);
+        let data = vld1q_u8_x4(win);
+        let (a, b, c, d) = (data.0, data.1, data.2, data.3);
+
+        let eq_a = vceqq_u8(a, eq);
+        let eq_b = vceqq_u8(b, eq);
+        let eq_c = vceqq_u8(c, eq);
+        let eq_d = vceqq_u8(d, eq);
+        let cmp_a = vqtbx1q_u8(eq_a, crlf_table, a);
+        let cmp_b = vqtbx1q_u8(eq_b, crlf_table, b);
+        let cmp_c = vqtbx1q_u8(eq_c, crlf_table, c);
+        let cmp_d = vqtbx1q_u8(eq_d, crlf_table, d);
+
+        // Lane 0: `=`, CR and LF. Lane 1: `=`.
+        let merged = neon64_addp(
+            neon64_addp(
+                neon64_addp(vandq_u8(cmp_a, bit_weights), vandq_u8(cmp_b, bit_weights)),
+                neon64_addp(vandq_u8(cmp_c, bit_weights), vandq_u8(cmp_d, bit_weights)),
+            ),
+            neon64_addp(
+                neon64_addp(vandq_u8(eq_a, bit_weights), vandq_u8(eq_b, bit_weights)),
+                neon64_addp(vandq_u8(eq_c, bit_weights), vandq_u8(eq_d, bit_weights)),
+            ),
+        );
+        let mask = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(merged));
+        let mask_eq = vgetq_lane_u64::<1>(vreinterpretq_u64_u8(merged));
+
+        // Bit i: line-break bytes at i and i + 1.
+        let breaks = mask & !mask_eq;
+        let pairs = breaks & ((breaks >> 1) | 1 << 63);
+        // `\r\n.`: the byte after the pair is not a special.
+        let dot_cand = pairs & (!(mask >> 2) | 3 << 62);
+        let dot_j = (dot_cand | 1 << 63).trailing_zeros() as usize;
+        let dot_maybe = ((dot_cand != 0) & (*win.add(dot_j + 2) == b'.'))
+            | ((dot_cand & dot_cand.wrapping_sub(1)) != 0);
+        // `\r\n=y`: the byte after the pair is a `=`.
+        let end_maybe = if SEARCH_END {
+            let cand = pairs & ((mask_eq >> 2) | 3 << 62);
+            let j = (cand | 1 << 63).trailing_zeros() as usize;
+            let at_j = u32::from_le_bytes((win.add(j) as *const [u8; 4]).read());
+            (at_j == u32::from_le_bytes(*b"\r\n=y")) | ((cand & cand.wrapping_sub(1)) != 0)
+        } else {
+            false
+        };
+        // Bit i: byte i follows an unescaped `=`, while no escaped byte is a
+        // special (the exit below).
+        let escaped = (mask_eq << 1) | esc;
+        if dot_maybe | end_maybe | ((mask & escaped) != 0) {
+            break;
+        }
+
+        let dec_a = vsubq_u8(
+            a,
+            vbslq_u8(
+                vextq_u8::<15>(carry_eq, eq_a),
+                escaped_offset,
+                normal_offset,
+            ),
+        );
+        let dec_b = vsubq_u8(
+            b,
+            vbslq_u8(vextq_u8::<15>(eq_a, eq_b), escaped_offset, normal_offset),
+        );
+        let dec_c = vsubq_u8(
+            c,
+            vbslq_u8(vextq_u8::<15>(eq_b, eq_c), escaped_offset, normal_offset),
+        );
+        let dec_d = vsubq_u8(
+            d,
+            vbslq_u8(vextq_u8::<15>(eq_c, eq_d), escaped_offset, normal_offset),
+        );
+        carry_eq = eq_d;
+        esc = mask_eq >> 63;
+
+        // Bytes kept in each group of 16: `mask` is all that is removed, so
+        // the counts come from the vector that already holds it.
+        let removed = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(vget_low_u8(merged))));
+        let mut kept = 0x0808_0808_0808_0808u64 - removed;
+        kept += kept >> 8;
+        out = compact_store_16_at(
+            dec_a,
+            (mask & 0xffff) as u16,
+            (kept & 0xff) as usize,
+            table,
+            out,
+        );
+        out = compact_store_16_at(
+            dec_b,
+            ((mask >> 16) & 0xffff) as u16,
+            ((kept >> 16) & 0xff) as usize,
+            table,
+            out,
+        );
+        out = compact_store_16_at(
+            dec_c,
+            ((mask >> 32) & 0xffff) as u16,
+            ((kept >> 32) & 0xff) as usize,
+            table,
+            out,
+        );
+        out = compact_store_16_at(
+            dec_d,
+            ((mask >> 48) & 0xffff) as u16,
+            ((kept >> 48) & 0xff) as usize,
+            table,
+            out,
+        );
+        i += WIDTH;
+    }
+    (i, out, esc)
 }
 
 // "Is any lane of `v` nonzero?" — the oracle's `neon_vect_is_nonzero`
@@ -2784,5 +2970,161 @@ mod window_boundary_tests {
                 }
             }
         }
+    }
+}
+
+// The dense run and the mode decision against the scalar machine: every
+// window shape the dense run must hand back, at every byte of a window, and
+// bodies long enough to cross the decision in both directions.
+#[cfg(all(test, target_arch = "aarch64"))]
+mod dense_mode_tests {
+    use super::*;
+
+    fn run(input: &[u8], start: DecoderState, search_end: bool, neon: bool) -> (String, Vec<u8>) {
+        let mut output = vec![0u8; input.len() + 64];
+        let mut state = KernelState {
+            state: start,
+            ..KernelState::body()
+        };
+        let out = if neon {
+            unsafe { decode_kernel_neon(input, &mut output, &mut state, true, true, search_end) }
+        } else {
+            decode_kernel_scalar(input, &mut output, &mut state, true, true, search_end)
+        };
+        if let Ok(o) = &out {
+            output.truncate(o.written);
+        }
+        (format!("{out:?} {state:?}"), output)
+    }
+
+    fn assert_same(input: &[u8], what: &str) {
+        for start in [DecoderState::CrLf, DecoderState::None] {
+            for search_end in [false, true] {
+                let neon = run(input, start, search_end, true);
+                let scalar = run(input, start, search_end, false);
+                assert_eq!(neon.0, scalar.0, "{what} {start:?} end={search_end}");
+                assert!(
+                    neon.1 == scalar.1,
+                    "{what} {start:?} end={search_end}: bytes differ"
+                );
+            }
+        }
+    }
+
+    // Lines of `width` bytes with an escape about every `escape_every` bytes
+    // (0 for none): above one removed byte in 37 the kernel stays dense,
+    // below it goes sparse.
+    fn lines(len: usize, width: usize, escape_every: usize, seed: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len + width + 4);
+        let mut x = seed | 1;
+        let mut column = 0;
+        while out.len() < len {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            if escape_every != 0 && (x as usize).is_multiple_of(escape_every) {
+                out.extend_from_slice(b"=J");
+                column += 2;
+            } else {
+                out.push(b'a' + (x >> 8) as u8 % 26);
+                column += 1;
+            }
+            if column >= width {
+                out.extend_from_slice(b"\r\n");
+                column = 0;
+            }
+        }
+        out
+    }
+
+    // Shapes the dense run leaves to the general body, and ones it must not
+    // mistake for them.
+    const SHAPES: [&[u8]; 16] = [
+        b"\r\n..",
+        b"\r\n.a",
+        b"\r\n.\r\na",
+        b"\r\n.=J",
+        b"\r\n=J",
+        b"\r\n=.",
+        b"\ra.",
+        b"\n\n.",
+        b"\r\r.",
+        b"==",
+        b"=\r\n",
+        b"=\n",
+        b"=\r\n..",
+        b"===",
+        b"\r\n\r\n..",
+        b"\r\n..\r\n..",
+    ];
+
+    #[test]
+    fn each_shape_at_every_window_offset_matches_scalar() {
+        for shape in SHAPES {
+            for at in 0..200 {
+                let mut input = lines(at, 128, 30, 7);
+                input.truncate(at);
+                input.extend_from_slice(shape);
+                input.extend_from_slice(&lines(260, 128, 30, 11));
+                assert_same(&input, &format!("{shape:?} at {at}"));
+            }
+        }
+    }
+
+    #[test]
+    fn end_sequences_in_dense_data_match_scalar() {
+        for trailer in [&b"\r\n=yend\r\n"[..], b"\r\n.\r\n", b"\r\n.=yend"] {
+            for at in 0..200 {
+                let mut input = lines(at, 128, 30, 3);
+                input.truncate(at);
+                input.extend_from_slice(trailer);
+                input.extend_from_slice(&lines(200, 128, 30, 5));
+                assert_same(&input, &format!("{trailer:?} at {at}"));
+            }
+        }
+    }
+
+    // Dense, then sparse for more than two decisions, then dense again, with
+    // the shapes scattered through each part and the whole body shifted so
+    // they meet every window offset over the runs.
+    #[test]
+    fn bodies_that_cross_the_mode_decision_match_scalar() {
+        let part = 700 * 64;
+        for shift in [0usize, 1, 2, 3, 31, 61, 62, 63] {
+            for with_end in [false, true] {
+                let mut input = vec![b'q'; shift];
+                for (escape_every, seed) in [(30usize, 1u32), (0, 2), (30, 3), (0, 4)] {
+                    let mut filled = 0;
+                    let mut k = 0;
+                    while filled < part {
+                        let run = 900 + 37 * k;
+                        input.extend_from_slice(&lines(run, 128, escape_every, seed + k as u32));
+                        input.extend_from_slice(SHAPES[k % SHAPES.len()]);
+                        filled += run;
+                        k += 1;
+                    }
+                }
+                if with_end {
+                    input.extend_from_slice(b"\r\n=yend size=1\r\n");
+                    input.extend_from_slice(&lines(300, 128, 30, 9));
+                }
+                assert_same(&input, &format!("shift {shift} end {with_end}"));
+            }
+        }
+    }
+
+    // The decision itself: escape-rich lines keep the dense run, lines with
+    // no escapes leave it after the first decision.
+    #[test]
+    fn decision_follows_the_removed_share() {
+        let removed = |escape_every| {
+            let body = lines(64 * 64, 128, escape_every, 21);
+            let specials = body.iter().filter(|b| matches!(b, b'=' | b'\r' | b'\n'));
+            (specials.count(), body.len())
+        };
+        let (dense, len) = removed(30);
+        assert!(dense * 37 >= len, "escape-rich lines must stay dense");
+        let (sparse, len) = removed(0);
+        assert!(sparse * 37 < len, "escape-free lines must go sparse");
     }
 }
