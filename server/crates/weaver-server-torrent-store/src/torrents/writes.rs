@@ -30,6 +30,7 @@ use tokio::sync::Notify;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_disk::operations::disk::VolumeBuffers;
 use weaver_server_disk::operations::disk::beneath::{self, Access};
+use weaver_server_disk::operations::disk::reader::VolumeReads;
 use weaver_server_disk::operations::disk::volume::{Reservation, Volume};
 use weaver_server_disk::operations::disk::writer::{
     Barrier, Create, DiskOwner, Failure, OpenSteps, Opened, Owner, Submitter, VolumeWriters,
@@ -122,6 +123,24 @@ impl TorrentDisk {
         match &self.capacity {
             Some(capacity) => capacity.volume(dir),
             None => Arc::clone(&self.unread),
+        }
+    }
+
+    // The same, read on this thread when memory does not know it: for a
+    // thread that may wait on a disk.
+    pub(super) fn read_volume(&self, dir: &Path) -> Arc<Volume> {
+        match &self.capacity {
+            Some(capacity) => capacity.read_volume(dir),
+            None => Arc::clone(&self.unread),
+        }
+    }
+
+    // The read turns of `volume`, which every reader of it shares. A volume
+    // whose kind is not known reads as a solid-state one.
+    pub(super) fn reads<'v>(&self, volume: &'v Volume) -> &'v VolumeReads {
+        match &self.capacity {
+            Some(capacity) => capacity.volume_reads(volume),
+            None => volume.reads(|| weaver_server_disk::operations::disk::StorageKind::Unknown),
         }
     }
 
@@ -551,10 +570,7 @@ impl Writes {
         let dir = lock(&self.current.state).dir.clone();
         let disk = &self.current.disk;
         let volume = disk.volume(&dir);
-        let reads = match &disk.capacity {
-            Some(capacity) => capacity.volume_reads(&volume),
-            None => volume.reads(|| weaver_server_disk::operations::disk::StorageKind::Unknown),
-        };
+        let reads = disk.reads(&volume);
         weaver_torrent::storage::ReadTurns::new(Arc::clone(reads.turns()), reads.whole_pieces())
     }
 

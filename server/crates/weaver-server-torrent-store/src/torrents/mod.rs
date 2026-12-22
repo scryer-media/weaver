@@ -3,6 +3,7 @@
 
 pub mod admission;
 pub mod availability;
+pub mod cross_seed;
 pub mod file_index;
 pub mod files;
 pub mod history_persistence;

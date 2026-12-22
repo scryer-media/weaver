@@ -25,7 +25,7 @@ use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 const PIECE: u32 = 16 << 10;
 
 // A torrent file of the files `files` names, each of the bytes given.
-fn made(files: &[(&str, &[u8])], format: TorrentFormat) -> Bytes {
+pub(super) fn made(files: &[(&str, &[u8])], format: TorrentFormat) -> Bytes {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("payload");
     for (name, bytes) in files {
@@ -72,7 +72,7 @@ fn v1(files: &[(&str, u64, bool)]) -> Bytes {
     Bytes::from(out)
 }
 
-fn add(db: &Database, job_id: u64, metainfo: &Bytes) {
+pub(super) fn add(db: &Database, job_id: u64, metainfo: &Bytes) {
     let mut hash = [0; 20];
     hash[..8].copy_from_slice(&job_id.to_be_bytes());
     let mut record = torrent(job_id, Some(hash), None);
@@ -87,7 +87,7 @@ fn at(job_id: u64, file: u32) -> IndexedFile {
     }
 }
 
-fn execute(db: &Database, sql: &str, args: Vec<SqlArg>) {
+pub(super) fn execute(db: &Database, sql: &str, args: Vec<SqlArg>) {
     let datastore = db.datastore();
     let sql = sql.to_owned();
     db.run_sql_blocking(
