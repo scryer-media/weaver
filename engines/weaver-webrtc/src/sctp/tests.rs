@@ -737,24 +737,215 @@ fn data_probe_grows_only_the_confirmed_path_and_retries_at_base_size() {
     }
 }
 
+struct Sent {
+    len: usize,
+    /// Of the first chunk.
+    tsn: Tsn,
+    lost: bool,
+}
+
+/// Send what `a` holds until all of it has arrived, 20 ms each way. `lose`
+/// is asked about every datagram from `a`.
+fn carry(
+    a: &mut Association,
+    b: &mut Association,
+    now: &mut Instant,
+    mut lose: impl FnMut(&[u8]) -> bool,
+) -> Vec<Sent> {
+    let mut sent = Vec::new();
+    let mut buf = [0; 1500];
+    while !a.tx.empty() {
+        let mut arriving = Vec::new();
+        while let Some(n) = a.transmit(&mut buf, *now) {
+            let lost = lose(&buf[..n]);
+            sent.push(Sent {
+                len: n,
+                tsn: Tsn(u32_at(&buf, 16)),
+                lost,
+            });
+            if !lost {
+                arriving.push(buf[..n].to_vec());
+            }
+        }
+        *now += Duration::from_millis(20);
+        let mut answers = Vec::new();
+        for mut datagram in arriving {
+            b.receive(&mut datagram, *now);
+            answers.extend(next_packet(b, *now));
+            while b.read().is_some() {}
+        }
+        if let Some(at) = b.deadline() {
+            *now = at.max(*now);
+            b.timeout(*now);
+        }
+        answers.extend(std::iter::from_fn(|| next_packet(b, *now)));
+        *now += Duration::from_millis(20);
+        if answers.is_empty() {
+            *now = a.deadline().unwrap().max(*now);
+            a.timeout(*now);
+        }
+        for mut answer in answers {
+            a.receive(&mut answer, *now);
+        }
+    }
+    sent
+}
+
 #[test]
-fn lost_probe_does_not_enable_large_datagrams() {
-    let now = Instant::now();
+fn a_path_that_loses_each_probe_keeps_the_base_size() {
+    let mut now = Instant::now();
     let (mut a, mut b) = pair(now, true);
-    assert!(a.write(Bytes::from(vec![1; 8192])).is_none());
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        assert!(a.write(Bytes::from(vec![1; 60 * 1024])).is_none());
+        sent.extend(carry(&mut a, &mut b, &mut now, |datagram| {
+            datagram.len() > MTU
+        }));
+    }
+    // One at a time, each chunk of one is sent again before the next.
+    let probes: Vec<_> = (0..sent.len()).filter(|&i| sent[i].len > MTU).collect();
+    assert_eq!(probes.len(), 3);
+    for (i, &probe) in probes.iter().enumerate() {
+        let end = probes.get(i + 1).copied().unwrap_or(sent.len());
+        for tsn in [sent[probe].tsn, sent[probe].tsn.next()] {
+            assert!(sent[probe + 1..end].iter().any(|sent| sent.tsn == tsn));
+        }
+    }
+    assert!(sent.len() > probes[2] + 40);
+}
+
+#[test]
+fn a_loss_during_the_first_probe_still_ends_at_the_large_size() {
+    #[derive(Clone, Copy)]
+    enum Lost {
+        /// A datagram that left before the probe.
+        Before,
+        /// The first probes themselves.
+        Probes(usize),
+    }
+    for lost in [Lost::Before, Lost::Probes(1), Lost::Probes(2)] {
+        let mut now = Instant::now();
+        let (mut a, mut b) = pair(now, true);
+        // Too little to probe with.
+        assert!(a.write(Bytes::from_static(&[1; 100])).is_none());
+        let mut first = [0; 1500];
+        let n = a.transmit(&mut first, now).unwrap();
+        assert!(n < MTU);
+        if matches!(lost, Lost::Probes(_)) {
+            b.receive(&mut first[..n], now);
+        }
+        assert!(a.write(Bytes::from(vec![2; 60 * 1024])).is_none());
+        let mut probes = 0;
+        let sent = carry(&mut a, &mut b, &mut now, |datagram| {
+            probes += usize::from(datagram.len() > MTU);
+            matches!(lost, Lost::Probes(n) if datagram.len() > MTU && probes <= n)
+        });
+        match lost {
+            // Its retransmission leaves while the probe is unanswered.
+            Lost::Before => {
+                assert_eq!(sent[0].len, 1408);
+                let tsn = sent[0].tsn.prev();
+                assert_eq!(sent.iter().filter(|sent| sent.tsn == tsn).count(), 1);
+            }
+            Lost::Probes(n) => {
+                assert_eq!(sent.iter().filter(|sent| sent.lost).count(), n);
+            }
+        }
+        assert!(sent.iter().filter(|sent| sent.len == 1408).count() > 10);
+        assert!(a.write(Bytes::from(vec![3; 8192])).is_none());
+        let mut buf = [0; 1500];
+        assert_eq!(a.transmit(&mut buf, now), Some(1408));
+    }
+}
+
+#[test]
+fn a_proven_packet_size_outlives_lost_packets() {
+    let mut now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    assert!(a.write(Bytes::from(vec![1; 32 * 1024])).is_none());
+    carry(&mut a, &mut b, &mut now, |_| false);
+
+    // Each time, more large datagrams are lost together than would show a
+    // black hole one by one, and a later one arrives.
+    let mut last = None;
+    for _ in 0..4 {
+        assert!(a.write(Bytes::from(vec![2; 48 * 1024])).is_none());
+        let mut seen = 0;
+        let sent = carry(&mut a, &mut b, &mut now, |datagram| {
+            seen += 1;
+            datagram.len() == 1408 && (2..7).contains(&seen)
+        });
+        let lost: Vec<_> = sent.iter().filter(|sent| sent.lost).collect();
+        assert!(lost.len() > 3);
+        let newest = sent
+            .iter()
+            .map(|sent| sent.tsn)
+            .fold(lost[0].tsn, |a, b| if b.after(a) { b } else { a });
+        // A chunk sent again travels alone.
+        let mut fresh = sent[0].tsn.prev();
+        for &Sent { len, tsn, .. } in &sent {
+            if tsn.after(fresh) {
+                fresh = tsn;
+            } else {
+                assert!(len <= MTU);
+            }
+        }
+        assert_eq!(fresh, newest);
+        let end = sent.iter().rposition(|sent| sent.lost).unwrap();
+        assert!(sent[end + 1..].iter().any(|sent| sent.len == 1408));
+        last = Some(newest);
+    }
+    // The next datagram with enough to say is a large one at once.
+    assert!(a.write(Bytes::from(vec![3; 8192])).is_none());
     let mut buf = [0; 1500];
     assert_eq!(a.transmit(&mut buf, now), Some(1408));
-    let retry = a.deadline().unwrap();
-    a.timeout(retry);
-    // The loss probe is new data. Its SACK shows that both chunks of the
-    // larger datagram are lost, and each goes again by itself.
-    assert_eq!(a.transmit(&mut buf, retry), Some(MTU));
-    b.receive(&mut buf[..MTU], retry);
-    let ack = retry + Duration::from_millis(20);
-    assert_eq!(transfer(&mut b, &mut a, ack)[12], SACK);
-    assert_eq!(a.transmit(&mut buf, ack), Some(MTU));
-    assert_eq!(a.transmit(&mut buf, ack), Some(1408 - MTU + 12));
-    assert_eq!(a.transmit(&mut buf, ack), Some(MTU));
+    assert!(Tsn(u32_at(&buf, 16)).after(last.unwrap()));
+}
+
+#[test]
+fn a_black_hole_ends_the_large_size_after_three_losses_in_a_row() {
+    let mut now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    assert!(a.write(Bytes::from(vec![1; 32 * 1024])).is_none());
+    let sent = carry(&mut a, &mut b, &mut now, |_| false);
+    assert!(sent.iter().any(|sent| sent.len == 1408));
+
+    // The path now drops every datagram above the base size.
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        assert!(a.write(Bytes::from(vec![2; 60 * 1024])).is_none());
+        sent.extend(carry(&mut a, &mut b, &mut now, |datagram| {
+            datagram.len() > MTU
+        }));
+    }
+    // One run of large datagrams between retransmissions for each loss
+    // counted, then one probe.
+    let (mut runs, mut retried) = (Vec::new(), true);
+    let mut fresh = sent[0].tsn.prev();
+    for &Sent { len, tsn, .. } in &sent {
+        if !tsn.after(fresh) {
+            retried = true;
+            continue;
+        }
+        fresh = tsn;
+        if len > MTU {
+            if std::mem::take(&mut retried) {
+                runs.push(0);
+            }
+            *runs.last_mut().unwrap() += 1;
+        }
+    }
+    assert_eq!(runs.len(), 4);
+    assert_eq!(runs[3], 1);
+    let end = sent.iter().rposition(|sent| sent.len > MTU).unwrap();
+    assert!(sent[end + 1..].len() > 10);
+
+    // The base size stands until the path changes, and is then probed.
+    let mut buf = [0; 1500];
+    assert!(a.write(Bytes::from(vec![3; 8192])).is_none());
+    assert_eq!(a.transmit(&mut buf, now), Some(MTU));
+    a.path_changed();
+    assert_eq!(a.transmit(&mut buf, now), Some(1408));
 }
 
 #[test]

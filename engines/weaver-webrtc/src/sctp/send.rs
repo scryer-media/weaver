@@ -19,6 +19,9 @@ pub(super) const PAYLOAD: usize = MTU - DATA_HEADERS;
 const RTO_MIN: Duration = Duration::from_millis(200);
 const RTO_MAX: Duration = Duration::from_secs(10);
 pub(super) const INITIAL_CWND: usize = 10 * PAYLOAD;
+/// Losses in a row that show a path no longer carries a packet size
+/// (RFC 8899 section 5.1.2).
+const MAX_PROBES: u8 = 3;
 /// RFC 9260 section 6.2 lets a peer hold a SACK this long.
 const PEER_ACK_DELAY: Duration = Duration::from_millis(200);
 /// Below this a timer measures the host's scheduling, not the path.
@@ -45,6 +48,8 @@ struct Piece {
     retries: u8,
     in_flight: bool,
     resend: bool,
+    /// What its first transmission left in.
+    packet: Packet,
 }
 
 // The four queues charge at most one slot each per BYTES_PER_SLOT.
@@ -72,10 +77,30 @@ impl Piece {
 }
 
 #[derive(Clone, Copy)]
-enum PacketSize {
-    Untried,
-    Pending(Tsn),
+enum Packet {
+    Base,
+    Probe,
     Large,
+}
+
+#[derive(Clone, Copy)]
+enum PacketSize {
+    /// `lost` probes in a row were lost, or their arrival was not shown.
+    Untried {
+        lost: u8,
+    },
+    /// The packet that ends with this TSN is the probe.
+    Pending {
+        end: Tsn,
+        lost: u8,
+    },
+    /// Large packets arrive. `lost` counts the times in a row that one did
+    /// not. Only a packet sent after `since` can add to it: later than every
+    /// large packet known to have arrived, and than the last loss counted.
+    Large {
+        since: Tsn,
+        lost: u8,
+    },
     Base,
 }
 
@@ -156,7 +181,7 @@ struct Path {
 impl Path {
     fn new() -> Self {
         Self {
-            size: PacketSize::Untried,
+            size: PacketSize::Untried { lost: 0 },
             cwnd: INITIAL_CWND,
             threshold: MAX_WINDOW,
             partial: 0,
@@ -172,6 +197,51 @@ impl Path {
             srtt: None,
             variation: Duration::ZERO,
             rto: Duration::from_secs(1),
+        }
+    }
+
+    /// A chunk sent only once has arrived, and with it the whole packet it
+    /// left in. That shows the size, however late it is.
+    fn carried(&mut self, packet: Packet, tsn: Tsn) {
+        if matches!(packet, Packet::Base) {
+            return;
+        }
+        let since = match self.size {
+            PacketSize::Large { since, .. } if since.after(tsn) => since,
+            _ => tsn,
+        };
+        self.size = PacketSize::Large { since, lost: 0 };
+    }
+
+    /// A chunk sent only once is lost. `last` is the newest TSN sent.
+    ///
+    /// Congestion and reordering lose packets of any size, so one loss says
+    /// little about the size. A probe is sent again until MAX_PROBES in a row
+    /// are lost. A size that has arrived stands until large packets are lost
+    /// that many times in a row with none arriving (RFC 8899 section 4.3),
+    /// and is then probed once more.
+    fn refused(&mut self, packet: Packet, tsn: Tsn, last: Tsn) {
+        match (packet, &mut self.size) {
+            // The probe's two chunks are one loss.
+            (Packet::Probe, &mut PacketSize::Pending { end, lost }) if end.offset(tsn) < 2 => {
+                self.size = if lost + 1 == MAX_PROBES {
+                    PacketSize::Base
+                } else {
+                    PacketSize::Untried { lost: lost + 1 }
+                };
+            }
+            (Packet::Probe | Packet::Large, PacketSize::Large { since, lost })
+                if tsn.after(*since) =>
+            {
+                *since = last;
+                *lost += 1;
+                if *lost == MAX_PROBES {
+                    self.size = PacketSize::Untried {
+                        lost: MAX_PROBES - 1,
+                    };
+                }
+            }
+            _ => {}
         }
     }
 
@@ -664,11 +734,7 @@ impl Sender {
             if index == 0 {
                 self.deadline = Some(now + self.path.rto);
             }
-            // Retries always fit the original path. A retry makes the
-            // probe's ACK ambiguous, and a smaller path may have taken over.
-            if index >= self.old_path && !matches!(self.path.size, PacketSize::Untried) {
-                self.path.size = PacketSize::Base;
-            }
+            // Retries always fit the original path.
             let n = 12 + self.pieces[index].encode(&mut out[12..], tsn);
             header.finish_packet(&mut out[..n]);
             return Some(n);
@@ -687,14 +753,30 @@ impl Sender {
             return None;
         };
         let mut n = 12 + n;
-        // Probe using two independently recoverable DATA chunks. A
-        // cumulative ACK covering the second proves the whole packet arrived.
-        // A narrow path can always take each retransmission on its own.
-        let probing = matches!(self.path.size, PacketSize::Untried) && bulk && n == MTU;
-        if limit >= PROBE_MTU && (probing || matches!(self.path.size, PacketSize::Large)) {
+        // Probe using two independently recoverable DATA chunks. Either one
+        // acknowledged from this packet proves that all of it arrived. A
+        // narrow path can always take each retransmission on its own.
+        let probing = match self.path.size {
+            PacketSize::Untried { lost } if bulk && n == MTU => Some(lost),
+            _ => None,
+        };
+        if limit >= PROBE_MTU
+            && (probing.is_some() || matches!(self.path.size, PacketSize::Large { .. }))
+        {
             n += self.fresh(&mut out[n..PROBE_MTU], now, queue).unwrap_or(0);
-            if probing && n == PROBE_MTU {
-                self.path.size = PacketSize::Pending(self.last);
+            let packet = match probing {
+                Some(lost) if n == PROBE_MTU => {
+                    let end = self.last;
+                    self.path.size = PacketSize::Pending { end, lost };
+                    Some(Packet::Probe)
+                }
+                None if n > MTU => Some(Packet::Large),
+                _ => None,
+            };
+            if let Some(packet) = packet {
+                for piece in self.pieces.iter_mut().rev().take(2) {
+                    piece.packet = packet;
+                }
             }
         }
         self.pacer.sent(self.flight - before);
@@ -757,10 +839,6 @@ impl Sender {
             (n, false)
         } else {
             self.resend(index, now);
-            // A retry makes the packet size probe's ACK ambiguous.
-            if matches!(self.path.size, PacketSize::Pending(_)) {
-                self.path.size = PacketSize::Base;
-            }
             (self.pieces[index].encode(out, self.last), true)
         };
         self.tail = Tail::Sent {
@@ -864,6 +942,7 @@ impl Sender {
             retries: 0,
             in_flight: true,
             resend: false,
+            packet: Packet::Base,
         };
         if flags & END != 0 {
             self.next_ssn = self.next_ssn.wrapping_add(1);
@@ -898,11 +977,6 @@ impl Sender {
         // A peer that answers keeps a closed window without spending the
         // loss budget (RFC 9260 section 6.1, rule A).
         self.unanswered = 0;
-        if let PacketSize::Pending(probe) = self.path.size
-            && probe.offset(self.cumulative) <= count
-        {
-            self.path.size = PacketSize::Large;
-        }
         self.window = ack.window.min(MAX_WINDOW);
         let full = self.filled.is_some_and(|last| last.after(self.cumulative));
         self.unjudged = true;
@@ -953,8 +1027,13 @@ impl Sender {
             }
             if self.old_path > 0 {
                 self.old_path -= 1;
-            } else if piece.in_flight {
-                let tsn = self.cumulative.plus(i + 1);
+                continue;
+            }
+            let tsn = self.cumulative.plus(i + 1);
+            if piece.retries == 0 {
+                self.path.carried(piece.packet, tsn);
+            }
+            if piece.in_flight {
                 self.path.arrived(&mut news, &piece, tsn, self.highest, now);
                 if piece.retries == 0 && sample.is_none() {
                     sample = Some(now.saturating_duration_since(piece.sent));
@@ -1041,6 +1120,9 @@ impl Sender {
                 if bits & (1 << bit) != 0 {
                     self.sacked += 1;
                     self.expired = 0;
+                    if i >= self.old_path && piece.retries == 0 {
+                        self.path.carried(piece.packet, tsn);
+                    }
                     if piece.in_flight {
                         self.flight -= piece.bytes.len();
                         piece.in_flight = false;
@@ -1101,7 +1183,11 @@ impl Sender {
                 self.queued.push_back(tsn);
                 self.tail = Tail::Idle;
                 self.prompt |= self.path.recovery.is_none();
-                self.path.lost(self.last, Loss::Chunk, now);
+                self.path.refused(piece.packet, tsn, self.last);
+                // A probe can be lost to its size alone (RFC 8899 section 3).
+                if !matches!(piece.packet, Packet::Probe) {
+                    self.path.lost(self.last, Loss::Chunk, now);
+                }
             }
             index += 1;
         }
@@ -1173,6 +1259,9 @@ impl Sender {
             let tsn = self.cumulative.plus(index + 1);
             if chunk.resend {
                 self.queued.push_back(tsn);
+                if chunk.retries == 0 {
+                    self.path.refused(chunk.packet, tsn, self.last);
+                }
             }
         }
         self.path.rto = (self.path.rto * 2).min(RTO_MAX);
@@ -1190,6 +1279,100 @@ mod tests {
         tx.measured = false;
         tx.timeout(tx.deadline.unwrap()).unwrap();
         assert!(tx.path.restart.is_some());
+    }
+
+    #[test]
+    fn a_lost_probe_costs_no_window() {
+        let mut now = Instant::now();
+        let mut tx = Sender::new(Tsn(u32::MAX - 1), 0);
+        tx.unpaced();
+        tx.window = MAX_WINDOW;
+        assert!(tx.write(Bytes::from(vec![1; 32 * 1024])).is_none());
+        let header = Header {
+            source: 5000,
+            destination: 5000,
+            tag: 1,
+            zero: false,
+        };
+        let mut out = [0; PROBE_MTU];
+        let mut send = |tx: &mut Sender, now| {
+            let n = tx.transmit(&mut out, header, now, PROBE_MTU, WEBRTC_QUEUE)?;
+            Some((n, Tsn(u32_at(&out, 16))))
+        };
+        let probe = tx.first;
+        assert_eq!(send(&mut tx, now), Some((PROBE_MTU, probe)));
+        while send(&mut tx, now).is_some() {}
+        now += Duration::from_millis(20);
+        let report = |tx: &mut Sender, from: u16, end: u16| {
+            let mut gaps = [0; 4];
+            put16(&mut gaps, 0, from);
+            put16(&mut gaps, 2, end);
+            tx.sack(
+                Sack {
+                    cumulative: tx.cumulative,
+                    window: MAX_WINDOW,
+                    gaps: &gaps,
+                    duplicates: &[],
+                },
+                now,
+            )
+            .unwrap();
+        };
+        // Only the probe's two chunks are missing, and both are sent again.
+        for end in 3..=5 {
+            report(&mut tx, 3, end);
+        }
+        for tsn in [probe, probe.next()] {
+            assert_eq!(send(&mut tx, now).unwrap().1, tsn);
+        }
+        assert!(matches!(tx.path.size, PacketSize::Untried { lost: 1 }));
+        assert!(tx.path.recovery.is_none());
+        assert!(tx.path.cwnd >= INITIAL_CWND);
+        assert_eq!(tx.path.threshold, MAX_WINDOW);
+    }
+
+    // One chunk of the probe arrives and proves the size, the other is lost.
+    #[test]
+    fn a_probe_chunk_lost_after_the_size_is_proven_counts_and_costs_no_window() {
+        let mut now = Instant::now();
+        let mut tx = Sender::new(Tsn(u32::MAX - 1), 0);
+        tx.window = MAX_WINDOW;
+        assert!(tx.write(Bytes::from(vec![1; 32 * 1024])).is_none());
+        let header = Header {
+            source: 5000,
+            destination: 5000,
+            tag: 1,
+            zero: false,
+        };
+        let mut out = [0; PROBE_MTU];
+        let probe = tx.first;
+        // The probe, then packets of the base size.
+        let sent = tx.transmit(&mut out, header, now, PROBE_MTU, WEBRTC_QUEUE);
+        assert_eq!(sent, Some(PROBE_MTU));
+        for _ in 0..4 {
+            let sent = tx.transmit(&mut out, header, now, MTU, WEBRTC_QUEUE);
+            assert_eq!(sent, Some(MTU));
+        }
+        now += Duration::from_millis(20);
+        for end in 2..=4 {
+            let mut gaps = [0; 4];
+            put16(&mut gaps, 0, 2);
+            put16(&mut gaps, 2, end);
+            let ack = Sack {
+                cumulative: probe,
+                window: MAX_WINDOW,
+                gaps: &gaps,
+                duplicates: &[],
+            };
+            tx.sack(ack, now).unwrap();
+        }
+        let sent = tx.transmit(&mut out, header, now, MTU, WEBRTC_QUEUE);
+        assert!(sent.is_some());
+        assert_eq!(Tsn(u32_at(&out, 16)), probe.next());
+        assert!(matches!(tx.path.size, PacketSize::Large { lost: 1, .. }));
+        assert!(tx.path.recovery.is_none());
+        assert!(tx.path.cwnd >= INITIAL_CWND);
+        assert_eq!(tx.path.threshold, MAX_WINDOW);
     }
 
     #[test]
@@ -1411,7 +1594,10 @@ mod tests {
             let mut tx = Sender::new(Tsn(1), 16384);
             tx.grant(MAX_WINDOW);
             tx.path.cwnd = MAX_WINDOW;
-            tx.path.size = PacketSize::Large;
+            tx.path.size = PacketSize::Large {
+                since: tx.last,
+                lost: 0,
+            };
             tx.window = MAX_WINDOW;
             let mut out = [0; PROBE_MTU];
             let mut rest = Some(Bytes::from(vec![1; MAX_WINDOW]));
