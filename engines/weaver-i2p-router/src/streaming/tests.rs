@@ -1315,6 +1315,107 @@ async fn a_choke_weaver_sends_carries_60001() {
     assert_eq!(delays, [60_001]);
 }
 
+// Packets `seqs` arrive at the one stream of `pair.a`, all at once; returns
+// the packets the peer receives in answer.
+async fn answers(pair: &mut Pair, seqs: impl IntoIterator<Item = u32>) -> Vec<Packet> {
+    let now = pair.env.now();
+    let flow = pair.a.flows.values_mut().next().unwrap();
+    for seq in seqs {
+        let packet = Packet {
+            seq,
+            ..Packet::default()
+        };
+        flow.input(packet, now, &pair.budget).unwrap();
+    }
+    let due = flow.ack.unwrap();
+    pair.sim.advance(due.saturating_duration_since(now));
+    pair.a.ready.push(pair.a.flows.values().next().unwrap().id);
+    let (a, b) = (pair.a.local.hash(), pair.b.local.hash());
+    let mut sent = Vec::new();
+    while let Some(out) = pair.a.output(&pair.env).await.unwrap() {
+        let decoded = Decoded::standalone(&out.data, a, b, 1).unwrap();
+        sent.push(decoded.received.packet);
+    }
+    assert!(!sent.is_empty());
+    sent
+}
+
+fn missing(packet: &Packet) -> Vec<u32> {
+    packet.nacks.iter().collect()
+}
+
+// i2pd's sender runs up to three windows past a packet it has not seen
+// acknowledged. Told nothing, it resends one packet per timeout and sends a
+// new one after each, so the missing run never shrinks (Streaming.cpp:
+// 1818-1849). Told of the drop, it sends nothing new and repairs from its
+// oldest packet at its paced rate (Streaming.cpp:500-504, 1871-1888).
+#[tokio::test]
+async fn a_sender_that_ran_past_the_window_is_choked_until_the_gap_closes() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let hole = pair.a.flows.values().next().unwrap().rx.next();
+    let lost = hole + 436;
+    // The sender runs 849 past the hole. What lies past the window is
+    // dropped, and every ACK says so and still names the hole.
+    for packet in answers(&mut pair, hole + 1..lost).await {
+        assert_eq!((packet.ack, packet.delay), (Some(lost - 1), None));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    for seq in [hole + 512, hole + 760, hole + 849, hole + 2] {
+        for packet in answers(&mut pair, [seq]).await {
+            assert_eq!((packet.ack, packet.delay), (Some(lost - 1), Some(65_535)));
+            assert_eq!(missing(&packet), [hole]);
+        }
+    }
+    // The hole closes, and the dropped packets are within the window.
+    for packet in answers(&mut pair, [hole]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(lost - 1), Some(0)));
+        assert!(packet.nacks.is_empty());
+    }
+    // The next packet shows 414 missing, more than one ACK lists.
+    let top = hole + 850;
+    for packet in answers(&mut pair, [top]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(lost + 254), Some(60_001)));
+        assert!(missing(&packet).into_iter().eq(lost..lost + 255));
+    }
+    for seq in lost..top {
+        let left = top - seq - 1;
+        for packet in answers(&mut pair, [seq]).await {
+            if left == 0 {
+                assert_eq!(packet.ack, Some(top));
+                assert!(packet.nacks.is_empty());
+            } else if left > 255 {
+                assert_eq!(packet.ack, Some(seq + 255));
+                assert_eq!(packet.delay, Some(60_001));
+                assert!(missing(&packet).into_iter().eq(seq + 1..seq + 256));
+            } else {
+                assert_eq!(packet.ack, Some(top));
+                assert!(packet.delay.is_none_or(|delay| delay == 0));
+                assert!(missing(&packet).into_iter().eq(seq + 1..top));
+            }
+        }
+    }
+}
+
+// A dropped packet chokes the sender when nothing is held past the hole,
+// too, and the choke is lifted as a full reader's is.
+#[tokio::test]
+async fn a_dropped_packet_chokes_with_nothing_held_and_is_lifted_on_seven_packets() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let next = pair.a.flows.values().next().unwrap().rx.next();
+    for packet in answers(&mut pair, [next + 512]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(next - 1), Some(65_535)));
+        assert!(packet.nacks.is_empty());
+    }
+    let mut delays = Vec::new();
+    for seq in next..next + 9 {
+        delays.extend(answers(&mut pair, [seq]).await.iter().map(|p| p.delay));
+    }
+    assert_eq!(delays[..7], [Some(0); 7]);
+    assert!(delays[7..].iter().all(Option::is_none));
+}
+
 // Reads that leave the receiver holding no more than half its bound.
 fn reads_to_reopen(sent: usize) -> usize {
     let cost = MTU + window::RECEIVE_OVERHEAD;

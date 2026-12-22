@@ -90,6 +90,37 @@ pub(super) const CHOKE_DELAY: u16 = 60_000;
 /// a Java peer (`DELAY_CHOKING_JAVA`, Streaming.h). A stream given the wide
 /// span narrows to `SPAN` on it for good.
 const JAVA_CHOKE_DELAY: u16 = 61_000;
+/// The choke i2pd sends for a packet it dropped past its receive window
+/// (`DELAY_CHOKING_2`, Streaming.h:78, Streaming.cpp:351-379, 1363). Its
+/// sender then sends nothing new and resends from its oldest packet at its
+/// paced rate, its window unchanged (Streaming.cpp:500-504, 1871-1888).
+const DROP_CHOKE_DELAY: u16 = 65_535;
+/// The most holes one ACK lists: its count is one byte.
+const LISTED: u32 = 255;
+
+/// Why this side holds the peer's fresh data back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Choke {
+    /// The reader has yet to take what the stream may hold.
+    ReaderFull,
+    /// A packet arrived `WINDOW` or more past the one next in order and
+    /// was dropped.
+    Dropped,
+    /// More sequences are missing than one ACK lists.
+    Unlisted,
+}
+
+impl Choke {
+    /// The delay option that states it. Java recognizes a choke above 60 s
+    /// (`MIN_DELAY_CHOKE`, Packet.java:192) and i2pd from 60 s on. The exact
+    /// value 61 s also identifies a Java peer to i2pd and changes its limits.
+    pub fn delay(self) -> u16 {
+        match self {
+            Self::ReaderFull | Self::Unlisted => CHOKE_DELAY + 1,
+            Self::Dropped => DROP_CHOKE_DELAY,
+        }
+    }
+}
 
 fn slot(n: u32) -> usize {
     n as usize % WINDOW
@@ -248,34 +279,6 @@ impl Bits {
         }
         None
     }
-
-    /// The highest sequence in `from..=to` whose bit is `on`, a word at a
-    /// time from the top.
-    fn last(&self, on: bool, from: u32, to: u32) -> Option<u32> {
-        if to < from {
-            return None;
-        }
-        let mut top = to;
-        loop {
-            let i = slot(top);
-            let shift = (i % 64) as u32;
-            let lowest = top - shift.min(top - from);
-            let width = top - lowest + 1;
-            let word = self.0[i / 64];
-            let word = if on { word } else { !word };
-            let mut part = word >> (shift + 1 - width);
-            if width < 64 {
-                part &= (1u64 << width) - 1;
-            }
-            if part != 0 {
-                return Some(lowest + 63 - part.leading_zeros());
-            }
-            if lowest == from {
-                return None;
-            }
-            top = lowest - 1;
-        }
-    }
 }
 
 struct Segment {
@@ -356,6 +359,8 @@ pub(super) struct Receive {
     bitmap: Bits,
     next: u32,
     highest: u32,
+    // The highest sequence dropped for lying past the window.
+    refused: Option<u32>,
     // Charged bytes held ahead of a hole, and those queued for the reader
     // as of the last delivery (reads only lower it).
     ahead: usize,
@@ -387,6 +392,7 @@ impl Receive {
             bitmap: Bits::default(),
             next: 0,
             highest: 0,
+            refused: None,
             ahead: 0,
             queued: 0,
             counted: 0,
@@ -435,7 +441,11 @@ impl Receive {
             }
             return Err(Error::Ended);
         }
-        if seq < self.next || seq - self.next >= WINDOW as u32 || self.held(seq) {
+        if self.past_window(seq) {
+            self.refused = self.refused.max(Some(seq));
+            return Ok(true);
+        }
+        if seq < self.next || self.held(seq) {
             return Ok(true);
         }
         if seq == u32::MAX {
@@ -496,6 +506,34 @@ impl Receive {
         self.highest = self.highest.max(seq);
         self.taken += packet.payload.len() as u64;
         Ok(seq != self.next || packet.syn || packet.close)
+    }
+
+    /// Why the peer must send nothing new, if it must not: a full reader
+    /// first, then a dropped packet, as i2pd orders its own
+    /// (Streaming.cpp:1361-1366). A drop holds until the hole that caused
+    /// it closes to within the window.
+    pub fn choke(&self) -> Option<Choke> {
+        if self.blocked {
+            Some(Choke::ReaderFull)
+        } else if self.closed {
+            None
+        } else if self.refused.is_some_and(|seq| self.past_window(seq)) {
+            Some(Choke::Dropped)
+        } else if self.unlisted().is_some() {
+            Some(Choke::Unlisted)
+        } else {
+            None
+        }
+    }
+
+    fn past_window(&self, seq: u32) -> bool {
+        seq.checked_sub(self.next)
+            .is_some_and(|ahead| ahead >= WINDOW as u32)
+    }
+
+    /// The lowest hole one ACK has no room to list.
+    fn unlisted(&self) -> Option<u32> {
+        self.bitmap.nth(false, self.next, self.highest, LISTED)
     }
 
     pub fn has_gaps(&self) -> bool {
@@ -579,27 +617,22 @@ impl Receive {
         changed || self.next != before
     }
 
-    /// The ACK through and the holes below it, at most 255 of them as the
-    /// wire allows; with more, the ACK stops short of the first hole that
-    /// does not fit. Read a word of the bitmap at a time; the holes are a
-    /// copy of its span, listed only as the packet is encoded.
+    /// The ACK through and the holes up to it, as many as one ACK lists,
+    /// lowest first. With more, the ACK stops just short of the first that
+    /// does not fit and may name its own last sequence missing: i2pd
+    /// (Streaming.cpp:791-812) and Java (Connection.java:531-552) take a
+    /// listed sequence as missing wherever the ACK ends. Read a word of the
+    /// bitmap at a time; the holes are a copy of its span, listed only as
+    /// the packet is encoded.
     pub fn ack(&self, selective: bool) -> (Option<u32>, Nacks) {
-        let through = self.next.checked_sub(1);
-        if !selective || self.blocked || self.closed || self.next > self.highest {
-            return (through, Nacks::default());
+        // Nothing is held past `next` until a packet arrives there.
+        if !selective || !self.has_gaps() || !self.held(self.highest) {
+            return (self.next.checked_sub(1), Nacks::default());
         }
-        let bound = match self.bitmap.nth(false, self.next, self.highest, 255) {
-            Some(hole) => hole.checked_sub(1),
-            None => Some(self.highest),
-        };
-        // The newest held packet below the first hole that does not fit.
-        match bound.and_then(|bound| self.bitmap.last(true, self.next, bound)) {
-            Some(held) => {
-                let holes = self.bitmap.holes(self.next, (held - self.next) as usize);
-                (Some(held), Nacks::Holes(holes))
-            }
-            None => (through, Nacks::default()),
-        }
+        let through = self.unlisted().map_or(self.highest, |hole| hole - 1);
+        let span = (through - self.next + 1) as usize;
+        let holes = self.bitmap.holes(self.next, span);
+        (Some(through), Nacks::Holes(holes))
     }
 }
 
@@ -2538,22 +2571,19 @@ mod tests {
         (through, nacks.iter().collect())
     }
 
-    // The per-sequence walk the word-at-a-time ACK replaced.
+    // The ACK, walked one sequence at a time.
     fn walked_ack(rx: &Receive) -> (Option<u32>, Vec<u32>) {
         let mut through = rx.next.checked_sub(1);
         let mut gaps = Vec::new();
-        let mut committed = 0;
         for n in rx.next..=rx.highest {
-            if rx.held(n) {
-                through = Some(n);
-                committed = gaps.len();
-            } else if gaps.len() < 255 {
+            if !rx.held(n) {
+                if gaps.len() == 255 {
+                    break;
+                }
                 gaps.push(n);
-            } else {
-                break;
             }
+            through = Some(n);
         }
-        gaps.truncate(committed);
         (through, gaps)
     }
 
@@ -2594,9 +2624,8 @@ mod tests {
                 };
                 rx.bitmap.set(seq, held);
             }
-            if round % 2 == 0 {
-                rx.bitmap.set(next + span, true);
-            }
+            // The highest sequence seen is always a held one.
+            rx.bitmap.set(next + span, true);
             let walked = walked_ack(&rx);
             assert_eq!(listed(&rx), walked, "round {round}");
             // The packet carrying the copied holes encodes byte for byte as
@@ -2615,10 +2644,6 @@ mod tests {
                 encode(&packet(Nacks::Listed(walked.1))),
                 "round {round}"
             );
-            assert_eq!(
-                rx.bitmap.last(false, next, next + span),
-                (next..=next + span).rev().find(|&n| !rx.held(n)),
-            );
         }
         // An empty receiver acknowledges nothing.
         let fresh = Receive::new(
@@ -2627,7 +2652,6 @@ mod tests {
             Arc::default(),
         );
         assert_eq!(listed(&fresh), (None, Vec::new()));
-        assert_eq!(listed(&fresh), walked_ack(&fresh));
     }
 
     fn nacked(through: u32, nacks: &[u32]) -> Packet {
@@ -2644,6 +2668,19 @@ mod tests {
         tx.remember(message(), start, false);
         tx.acknowledge(&ack(0), start + rtt).unwrap();
         (tx, start + rtt)
+    }
+
+    #[test]
+    fn a_packet_named_missing_at_the_end_of_an_ack_is_not_acknowledged() {
+        let mut tx = SendWindow::new();
+        let now = Instant::now();
+        for _ in 0..6 {
+            tx.remember(message(), now, false);
+        }
+        tx.acknowledge(&nacked(4, &[2, 3, 4]), now + Duration::from_millis(100))
+            .unwrap();
+        let kept: Vec<_> = (0..6).filter(|&seq| tx.slots.get(seq).is_some()).collect();
+        assert_eq!(kept, [2, 3, 4, 5]);
     }
 
     #[test]
