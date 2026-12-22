@@ -778,7 +778,10 @@ fn recovery_whole_window_one_expiry() {
         }
         // Only receiver ACK deadlines may advance the clock from here.
         at = b.deadline().unwrap();
-        assert_eq!(transfer(&mut b, &mut a, at)[12], SACK);
+        while let Some(mut ack) = next_packet(&mut b, at) {
+            assert_eq!(ack[12], SACK);
+            a.receive(&mut ack, at);
+        }
     }
     let received: Vec<u8> = std::iter::from_fn(|| b.read()).flatten().collect();
     assert_eq!(received.as_slice(), payload.as_ref());
@@ -1400,9 +1403,11 @@ fn forward_preserves_received_data() {
     b.receive(&mut forward, now);
     assert_eq!(b.read().unwrap(), "onetwoend");
     assert!(b.read().is_none());
-    let ack = packet(&mut b, now);
-    assert_eq!(ack[12], SACK);
-    assert_eq!(u32_at(&ack, 16), base.plus(5).0);
+    // One for each of the five packets, the last covering all of them.
+    let acks: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+    assert_eq!(acks.len(), 5);
+    assert!(acks.iter().all(|ack| ack[12] == SACK));
+    assert_eq!(u32_at(&acks[4], 16), base.plus(5).0);
 }
 
 #[test]
@@ -1440,6 +1445,82 @@ fn invalid_sack_ranges_do_not_release_sent_data() {
     let n = b.header.finish(&mut report, SACK, 0, 12);
     a.receive(&mut report[..n], now);
     assert_eq!(packet(&mut a, now)[12], ABORT);
+}
+
+// A caller may take every packet that has arrived before it sends.
+#[test]
+fn a_batch_of_packets_is_acknowledged_two_at_a_time() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let first = a.tx.last;
+    let packets = 33;
+    for _ in 0..packets {
+        assert!(a.write(Bytes::from_static(b"x")).is_none());
+        transfer(&mut a, &mut b, now);
+    }
+    let acked: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now))
+        .map(|mut sack| {
+            assert_eq!(sack[12], SACK);
+            assert_eq!(sack.len(), 28);
+            a.receive(&mut sack, now);
+            Tsn(u32_at(&sack, 16)).offset(first)
+        })
+        .collect();
+    assert_eq!(acked, (1..=16).map(|n| 2 * n).collect::<Vec<_>>());
+    // The odd packet waits for its partner or the delay, as it would alone.
+    let due = now + Duration::from_millis(20);
+    assert_eq!(b.deadline(), Some(due));
+    assert_eq!(transfer(&mut b, &mut a, due)[12], SACK);
+    assert!(a.tx.empty());
+}
+
+#[test]
+fn a_batch_acknowledges_each_gap_and_duplicate_at_once() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let first = a.tx.last;
+    let mut sent = Vec::new();
+    for _ in 0..6 {
+        assert!(a.write(Bytes::from_static(b"x")).is_none());
+        sent.push(packet(&mut a, now));
+    }
+    // The first packet is lost, the last arrives twice.
+    let last = sent[5].clone();
+    for p in sent[1..].iter_mut().chain([&mut last.clone()]) {
+        b.receive(p, now);
+    }
+    let sacks: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+    // One for each packet, so three reports of the loss reach the sender
+    // as three (RFC 9260 section 7.2.4).
+    assert_eq!(sacks.len(), 6);
+    for (n, sack) in sacks.iter().enumerate() {
+        assert_eq!(sack[12], SACK);
+        assert_eq!(u32_at(sack, 16), first.0);
+        assert_eq!(u16_at(sack, 24), 1, "one gap block");
+        assert_eq!(u16_at(sack, 28), 2);
+        assert_eq!(usize::from(u16_at(sack, 30)), (n + 2).min(6));
+        assert_eq!(u16_at(sack, 26), u16::from(n == 5), "duplicates");
+    }
+    assert_eq!(u32_at(&sacks[5], 32), first.plus(6).0);
+}
+
+#[test]
+fn acknowledgements_held_for_a_silent_caller_are_bounded() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let mut last = Vec::new();
+    assert!(a.write(Bytes::from_static(b"x")).is_none());
+    transfer(&mut a, &mut b, now);
+    assert!(a.write(Bytes::from_static(b"x")).is_none());
+    last.extend(transfer(&mut a, &mut b, now));
+    // Every repeat is owed a SACK of its own.
+    for _ in 0..1000 {
+        b.receive(&mut last, now);
+    }
+    let sacks: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+    assert_eq!(sacks.len(), 65, "the held ones and the one due now");
+    assert_eq!(u32_at(sacks.last().unwrap(), 16), a.tx.last.0);
+    assert_eq!(b.deadline(), None);
 }
 
 #[test]

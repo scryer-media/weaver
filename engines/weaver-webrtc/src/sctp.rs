@@ -159,6 +159,9 @@ pub struct Association {
     channel: Channel,
     tx: Sender,
     rx: Receiver,
+    // The packet ceiling of the last send, for a SACK set aside until the
+    // next one.
+    limit: usize,
     state: State,
     expires: Option<Instant>,
     flight: Option<Flight>,
@@ -240,6 +243,7 @@ impl Association {
             channel: Channel::new(offerer, dtls_client),
             tx: Sender::new(first, max_message_size),
             rx: Receiver::new(),
+            limit: MTU,
             state: State::Opening,
             expires: Some(now + Duration::from_secs(30)),
             flight: None,
@@ -409,6 +413,7 @@ impl Association {
         {
             return;
         }
+        self.rx.hold_due(now, self.limit, self.header);
         let mut rest = &packet[12..];
         while let Some((raw, next)) = take(rest) {
             let result = match Chunk::parse(raw) {
@@ -844,6 +849,7 @@ impl Association {
         if out.len() < MTU || limit < 32 || matches!(self.state, State::Closed(_)) {
             return None;
         }
+        self.limit = limit.min(MTU);
         if self.state == State::Closing && self.final_packet.is_none() {
             self.closing(now);
         }
@@ -889,6 +895,10 @@ impl Association {
             }
         }
         // Delayed acknowledgements have a separate packet and timer rule.
+        if let Some(ack) = self.rx.held_ack() {
+            out[..ack.len()].copy_from_slice(&ack);
+            return Some(ack.len());
+        }
         if self.rx.due(now) {
             return Some(self.rx.sack(&mut out[..limit.min(MTU)], self.header));
         }
