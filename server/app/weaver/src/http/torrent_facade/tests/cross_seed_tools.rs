@@ -786,6 +786,57 @@ async fn a_skip_check_add_of_missing_or_short_files_claims_no_seed() {
     }
 }
 
+// What happens today, pinned and not endorsed: a tool hard-links a file of the
+// same length but other bytes, the recheck finds its piece wrong, and the
+// piece that arrives is written through the link, so the first torrent's own
+// file changes on disk. A change of that behaviour has to change this test.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn today_a_download_writes_through_a_tools_hard_link_into_the_first_torrents_file() {
+    let client = client_of_a_tool().await;
+    let [(first, at_first), _] = pair("show", "show").await;
+    client.downloaded(&first, &at_first).await;
+    let folder = client.complete.join("tv").join("show");
+
+    let at_second = Tracker::start().await;
+    let mut notes = first.files[1].1.clone();
+    notes[1_500] ^= 0xff;
+    let files: [(&str, &[u8]); 2] = [("a.mkv", &first.files[0].1), ("b.nfo", &notes)];
+    let second = made("show", &files, &at_second);
+    let links = client.complete.parent().unwrap().join("links/tracker");
+    link_files(&second, &folder, &links.join("show"));
+    injected(
+        &client,
+        &second,
+        links.to_str().unwrap(),
+        "cross-seed-link",
+        "cross-seed",
+        true,
+    )
+    .await;
+    let hash = format!("hashes={}", second.hex());
+    client.done("torrents/recheck", &hash).await;
+    client
+        .row_when(&second, |row| {
+            row["state"] == "stoppedDL" && row["progress"].as_f64().is_some_and(|at| at > 0.0)
+        })
+        .await;
+    assert!(first.whole_in(&folder), "the recheck wrote");
+
+    client.done("torrents/start", &hash).await;
+    client.operator_names_its_tracker(&second).await;
+    at_second.heard("started").await;
+    seed_to(client.port().await, &second).await;
+    client.seeding(&second).await;
+    assert!(second.whole_in(&links.join("show")));
+    assert_eq!(
+        std::fs::read(folder.join("b.nfo")).unwrap(),
+        notes,
+        "the first torrent's file has the second's bytes today"
+    );
+    assert!(!first.whole_in(&folder));
+}
+
 // One rename of qui's and its check that it is applied: the files list has
 // the new name and not the old (aligner.go:93-172).
 async fn renamed_by_qui(client: &Client, torrent: &Made, call: &str, old: &str, new: &str) {
