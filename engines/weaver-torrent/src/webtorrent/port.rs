@@ -649,17 +649,67 @@ fn try_send<F: Future>(send: F) -> Option<F::Output> {
     tokio::task::unconstrained(send).now_or_never()
 }
 
+// How many of `parts` from the first one call for a run can send: all to
+// one address, each as long as the first but the last, which may be shorter.
+fn run(parts: &[(usize, SocketAddr)], most: usize) -> usize {
+    let (segment, to) = parts[0];
+    let mut count = 1;
+    for &(len, addr) in parts.iter().take(most).skip(1) {
+        if addr != to || len > segment {
+            break;
+        }
+        count += 1;
+        if len < segment {
+            break;
+        }
+    }
+    count
+}
+
 fn unsent(
     socket: &dyn DatagramSocket,
-    bytes: &[u8],
-    parts: &[(usize, SocketAddr)],
+    mut bytes: &[u8],
+    mut parts: &[(usize, SocketAddr)],
 ) -> io::Result<usize> {
-    let send = std::future::poll_fn(|cx| socket.poll_send_many(cx, bytes, parts));
-    match try_send(send) {
-        Some(Ok(n)) => Ok(parts.len().saturating_sub(n)),
-        Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
-        _ => Ok(parts.len()),
+    let whole = parts.len();
+    let most = socket.send_run_most();
+    let length = |parts: &[(usize, SocketAddr)]| parts.iter().map(|(len, _)| *len).sum::<usize>();
+    while !parts.is_empty() {
+        let mut count = run(parts, most);
+        if count > 1 {
+            let (segment, to) = parts[0];
+            let datagrams = &bytes[..length(&parts[..count])];
+            let send = std::future::poll_fn(|cx| socket.poll_send_run(cx, datagrams, segment, to));
+            match try_send(send) {
+                // Fewer than asked is all one call takes, not a full socket.
+                Some(Ok(n)) if n > 0 => {
+                    bytes = &bytes[length(&parts[..n])..];
+                    parts = &parts[n..];
+                    continue;
+                }
+                // It failed as a whole. One by one, the first names why.
+                Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock => {}
+                _ => break,
+            }
+        } else {
+            while count < parts.len() && run(&parts[count..], most) == 1 {
+                count += 1;
+            }
+        }
+        let send = std::future::poll_fn(|cx| socket.poll_send_many(cx, bytes, &parts[..count]));
+        match try_send(send) {
+            Some(Ok(n)) if n == count => {
+                bytes = &bytes[length(&parts[..n])..];
+                parts = &parts[n..];
+            }
+            Some(Ok(n)) => return Ok(parts.len() - n.min(count)),
+            Some(Err(e)) if e.kind() != io::ErrorKind::WouldBlock && parts.len() == whole => {
+                return Err(e);
+            }
+            _ => break,
+        }
     }
+    Ok(parts.len())
 }
 
 #[cfg(test)]
@@ -796,6 +846,119 @@ mod tests {
         let parts = [(2, socket.bind_addr()), (1, socket.bind_addr())];
         assert_eq!(unsent(&socket, &[1, 2, 3], &parts).unwrap(), 1);
         assert_eq!(unsent(&socket, &[1, 2, 3], &parts).unwrap(), 2);
+    }
+
+    // What each call to a socket was given: a run's segment, or none, and
+    // the datagrams it took.
+    struct Calls {
+        runs: io::Result<usize>,
+        made: Mutex<Vec<(Option<usize>, Vec<Vec<u8>>)>>,
+    }
+
+    impl DatagramSocket for Calls {
+        fn bind_addr(&self) -> SocketAddr {
+            ([127, 0, 0, 1], 1).into()
+        }
+        fn recv_from<'a>(
+            &'a self,
+            _: &'a mut [u8],
+        ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+            unreachable!()
+        }
+        fn send_to<'a>(&'a self, _: &'a [u8], _: SocketAddr) -> BoxFuture<'a, io::Result<usize>> {
+            unreachable!()
+        }
+        fn poll_send_to(
+            &self,
+            _: &mut Context<'_>,
+            _: &[u8],
+            _: SocketAddr,
+        ) -> Poll<io::Result<usize>> {
+            unreachable!()
+        }
+        fn send_run_most(&self) -> usize {
+            64
+        }
+        fn poll_send_run(
+            &self,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+            segment: usize,
+            _: SocketAddr,
+        ) -> Poll<io::Result<usize>> {
+            let all: Vec<_> = bytes.chunks(segment).map(<[u8]>::to_vec).collect();
+            Poll::Ready(match &self.runs {
+                Ok(most) => {
+                    let taken = all.len().min(*most);
+                    self.made
+                        .lock()
+                        .push((Some(segment), all[..taken].to_vec()));
+                    Ok(taken)
+                }
+                Err(error) => Err(error.kind().into()),
+            })
+        }
+        fn poll_send_many(
+            &self,
+            _: &mut Context<'_>,
+            mut bytes: &[u8],
+            parts: &[(usize, SocketAddr)],
+        ) -> Poll<io::Result<usize>> {
+            let mut all = Vec::new();
+            for &(len, _) in parts {
+                let (datagram, rest) = bytes.split_at(len);
+                all.push(datagram.to_vec());
+                bytes = rest;
+            }
+            self.made.lock().push((None, all));
+            Poll::Ready(Ok(parts.len()))
+        }
+    }
+
+    #[test]
+    fn datagrams_of_one_length_to_one_address_leave_as_a_run() {
+        let [one, two] = [1, 2].map(|port| SocketAddr::from(([11, 0, 1, 1], port)));
+        // Two runs, the second ended by a longer datagram, and singles.
+        let parts = [
+            (3, one),
+            (3, one),
+            (3, one),
+            (2, one),
+            (4, one),
+            (4, one),
+            (5, one),
+            (4, two),
+            (1, one),
+            (5, two),
+        ];
+        let datagrams: Vec<_> = (0u8..)
+            .zip(parts)
+            .map(|(i, (len, _))| vec![i; len])
+            .collect();
+        let bytes = datagrams.concat();
+        let sent = |runs, lengths: &[(Option<usize>, usize)]| {
+            let socket = Calls {
+                runs,
+                made: Mutex::default(),
+            };
+            assert_eq!(unsent(&socket, &bytes, &parts).unwrap(), 0);
+            let made = socket.made.into_inner();
+            let calls: Vec<_> = made.iter().map(|(run, sent)| (*run, sent.len())).collect();
+            assert_eq!(calls, lengths);
+            let all: Vec<_> = made.into_iter().flat_map(|(_, sent)| sent).collect();
+            assert_eq!(all, datagrams);
+        };
+        sent(Ok(64), &[(Some(3), 4), (Some(4), 2), (None, 4)]);
+        // A socket may take fewer in one call than it was given.
+        sent(
+            Ok(2),
+            &[(Some(3), 2), (Some(3), 2), (Some(4), 2), (None, 4)],
+        );
+        // A device that takes no run still sends every datagram.
+        sent(
+            Err(io::ErrorKind::InvalidInput.into()),
+            &[(None, 4), (None, 2), (None, 4)],
+        );
     }
 
     #[test]
