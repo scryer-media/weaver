@@ -106,11 +106,21 @@ impl TitleKey {
     }
 }
 
-// A word of a name, in lower case, and whether a dash joins it to the last.
+// A word of a name, in lower case, and what is between it and the last.
 #[derive(Debug, Clone)]
 struct Word {
     text: String,
-    dashed: bool,
+    gap: Gap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gap {
+    // No dash.
+    Apart,
+    // A dash among other things: ` - `.
+    Spaced,
+    // A dash and nothing else.
+    Joined,
 }
 
 fn bounded(name: &str) -> &str {
@@ -153,7 +163,8 @@ fn words(name: &str) -> Vec<Word> {
 
 fn split(name: &str) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
-    let (mut text, mut dashed) = (String::new(), false);
+    let mut text = String::new();
+    let (mut between, mut dashes) = (0_usize, 0_usize);
     // The space ends the last word.
     for ch in name.chars().chain([' ']) {
         match ch {
@@ -163,11 +174,17 @@ fn split(name: &str) -> Vec<Word> {
             ch if ch.is_alphanumeric() => fold(ch, &mut text),
             ch => {
                 if !text.is_empty() {
+                    let gap = match (between, dashes) {
+                        (_, 0) => Gap::Apart,
+                        (1, _) => Gap::Joined,
+                        _ => Gap::Spaced,
+                    };
                     let text = std::mem::take(&mut text);
-                    words.push(Word { text, dashed });
-                    dashed = false;
+                    words.push(Word { text, gap });
+                    (between, dashes) = (0, 0);
                 }
-                dashed |= ch == '-';
+                between += 1;
+                dashes += usize::from(ch == '-');
             }
         }
     }
@@ -302,12 +319,15 @@ fn series_part(words: &[Word]) -> Option<TitlePart> {
             episodes,
         });
     }
-    // `S01-S03`, `S01-03`.
+    // `S01-S03`, `S01-03`; what follows ` - ` with no `S` is a title.
     let mut seasons = vec![season];
     for word in rest {
-        let numbered = word.text.strip_prefix('s').unwrap_or(&word.text);
+        let (numbered, goes_on) = match word.text.strip_prefix('s') {
+            Some(numbered) => (numbered, word.gap != Gap::Apart),
+            None => (word.text.as_str(), word.gap == Gap::Joined),
+        };
         match number(numbered, 2) {
-            Some(season) if word.dashed => seasons.push(season),
+            Some(season) if goes_on => seasons.push(season),
             _ => break,
         }
     }
@@ -331,12 +351,13 @@ fn episodes_of(mut text: &str) -> Option<Vec<u16>> {
     (whole && !episodes.is_empty()).then_some(episodes)
 }
 
-// The episodes that go on from the last word: `-E03`, `.E03`, `-03`.
+// The episodes that go on from the last word: `-E03`, `.E03`, `-03`. A bare
+// number after ` - ` begins the title of the episode.
 fn more_episodes(episodes: &mut Vec<u16>, rest: &[Word]) {
     for word in rest {
         if let Some(more) = episodes_of(&word.text) {
             episodes.extend(more);
-        } else if word.dashed
+        } else if word.gap == Gap::Joined
             && word.text.len() >= 2
             && let Some(episode) = number(&word.text, 3)
         {
@@ -411,6 +432,29 @@ mod tests {
                 "The.Show.S01E02E03.1080p-GRP",
                 "The.Show.S01E02-E03.720p",
                 "The Show S01E02-03",
+            ],
+            &[
+                "The.Show.S01E05.11.Something.1080p-GRP",
+                "The Show - S01E05 - 11 Something [1080p]",
+                "The Show S01E05 - 11 - Something",
+                "The_Show_-_S01E05_-_11_Something",
+                "The.Show.S01E05.1080p-GRP",
+            ],
+            &[
+                "The.Show.S02.10.Something.1080p-GRP",
+                "The Show S02 - 10 Something [1080p]",
+                "The.Show.S02.1080p-GRP",
+            ],
+            &[
+                "The.Show.S01E05E06.1080p-GRP",
+                "The Show - S01E05-E06 - 11 Something",
+                "The Show S01E05-06 - 11 Something",
+                "The Show S01E05 - E06",
+            ],
+            &[
+                "The.Show.S01-S02.1080p-GRP",
+                "The Show S01-02",
+                "The Show S01 - S02",
             ],
             &["The.Show.2024.01.31.1080p-GRP", "The Show 2024-01-31 720p"],
             &["Bob's.Film.1999", "Bobs Film 1999", "BOB’S FILM (1999)"],
