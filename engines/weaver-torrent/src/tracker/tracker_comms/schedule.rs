@@ -37,7 +37,7 @@ fn earlier<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
 
 impl Summary {
     fn entry(e: &Entry, cx: Context) -> Self {
-        if e.tracker.not_used.is_some() {
+        if e.tracker.not_used.is_some() || e.uncarried {
             return Self::default();
         }
         let waiting = e.waits();

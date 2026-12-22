@@ -340,7 +340,9 @@ impl AddTorrentOptions {
 /// the last two stay connected and may show later that they can serve it
 /// (`MetadataFetch::unable` in `peer_info_reader`). A WebSocket tracker is
 /// one tracker among the others: an announce it accepted is an answer that
-/// named no peer, and one listed but not used is skipped.
+/// named no peer, and one listed but not used is skipped. A tracker on I2P
+/// waiting for our destination has not been asked, so it has not failed:
+/// the fetch stays on its trackers until it has been.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchPhase {
     /// Its own trackers, until one answers or every one fails, and then
@@ -379,7 +381,7 @@ impl FetchPhase {
             // the fetch on its trackers.
             .any(|peer| peer.addr().is_none_or(|addr| !unable.contains(&addr)));
         let done = results().any(|r| matches!(r, Some(Ok(_))))
-            || results().all(|r| matches!(r, Some(Err(_))));
+            || results().all(|r| matches!(r, Some(Err(e)) if e.kind.is_failure()));
         match (done && !may_serve, discovery) {
             (false, _) => Self::Trackers,
             (true, true) => Self::Discovery,

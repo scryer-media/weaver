@@ -171,6 +171,12 @@ pub(crate) trait AnnounceContribution: Send + Sync {
     fn udp(&self) -> Option<&crate::i2p::udp::UdpTrackers> {
         None
     }
+
+    /// Ready once it has a destination to announce to I2P trackers, at once
+    /// while it has one; never for a transport that has none to have.
+    fn i2p_ready(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
 }
 
 /// The query of an HTTP announce, which a contribution adds arguments to,
@@ -221,10 +227,8 @@ impl AnnounceContributions {
 
     /// Whether an announce to `tracker` may go out now. A tracker whose host
     /// is on I2P is reached only over the I2P transport, and only while it
-    /// has a destination to announce (libtorrent 2.0.15
-    /// `http_tracker_connection::start` fails it with `no_i2p_endpoint`
-    /// while the SAM session has none, src/http_tracker_connection.cpp:
-    /// 175-179); any other tracker may.
+    /// has a destination to announce (see [`Self::i2p_ready`]); any other
+    /// tracker may.
     pub(crate) fn may_announce(&self, tracker: &Url) -> bool {
         !on_i2p(tracker) || self.0.iter().any(|c| c.carries(tracker))
     }
@@ -235,6 +239,17 @@ impl AnnounceContributions {
     /// v2.0.15).
     pub(crate) fn reaches(&self, tracker: &Url) -> bool {
         !on_i2p(tracker) || self.0.iter().any(|c| c.takes(tracker))
+    }
+
+    /// Ready once a transport has a destination to announce to I2P
+    /// trackers.
+    pub(super) async fn i2p_ready(&self) {
+        let mut ready: futures::stream::FuturesUnordered<_> =
+            self.0.iter().map(|c| c.i2p_ready()).collect();
+        if futures::StreamExt::next(&mut ready).await.is_none() {
+            // No transport reaches I2P.
+            std::future::pending::<()>().await;
+        }
     }
 
     /// The handle of `peer`, a peer a tracker named: one at an address as

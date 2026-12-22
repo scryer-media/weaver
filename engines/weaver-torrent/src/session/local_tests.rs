@@ -1248,6 +1248,16 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         ..Default::default()
     };
     let unasked = TrackerAnnounce::default;
+    let awaiting = || TrackerAnnounce {
+        last: Some(LastAnnounce {
+            at: std::time::SystemTime::UNIX_EPOCH,
+            result: Err(AnnounceError {
+                kind: AnnounceErrorKind::AwaitsDestination,
+                message: "waiting".to_owned(),
+            }),
+        }),
+        ..Default::default()
+    };
     // Listed, and never announced to.
     let unsupported = || TrackerAnnounce {
         unannounced: Some(crate::Unannounced::UnsupportedProtocol),
@@ -1269,6 +1279,11 @@ fn a_fetch_goes_on_from_its_trackers_once_they_named_no_peer_that_may_serve() {
         (vec![failed(), unasked()], none(), true, Trackers),
         (vec![failed(), failed()], none(), true, Discovery),
         (vec![failed(), failed()], none(), false, Waiting),
+        // One waiting for our I2P destination is not asked yet.
+        (vec![awaiting()], none(), true, Trackers),
+        (vec![failed(), awaiting()], none(), true, Trackers),
+        (vec![awaiting()], none(), false, Trackers),
+        (vec![answered(&[]), awaiting()], none(), true, Discovery),
         // A tracker never announced to is not waited on.
         (vec![unsupported()], none(), true, Discovery),
         (vec![failed(), unsupported()], none(), true, Discovery),
