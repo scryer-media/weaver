@@ -431,7 +431,7 @@ fn token_hash(alg: SigningAlgorithm, access_token: &str) -> String {
     URL_SAFE_NO_PAD.encode(&bytes[..bytes.len() / 2])
 }
 
-fn required_text<'a>(claims: &'a Object, claim: TokenClaim) -> Result<&'a str, OidcError> {
+fn required_text(claims: &Object, claim: TokenClaim) -> Result<&str, OidcError> {
     match claims.get(claim.as_str()) {
         None => Err(OidcError::TokenClaimMissing { claim }),
         Some(serde_json::Value::String(value)) => Ok(value),
