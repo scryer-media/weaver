@@ -1427,10 +1427,11 @@ async fn a_sender_that_ran_past_the_span_is_choked_until_the_gap_closes() {
         assert_eq!((packet.ack, packet.delay), (Some(lost - 1), Some(0)));
         assert!(packet.nacks.is_empty());
     }
-    // The next packet shows 1,438 missing, more than one ACK lists.
+    // The next packet shows 1,438 missing, more than one ACK lists. Each
+    // ACK lists the lowest 255 and states no choke.
     let top = hole + 1_874;
     for packet in answers(&mut pair, [top]).await {
-        assert_eq!((packet.ack, packet.delay), (Some(lost + 254), Some(65_535)));
+        assert_eq!((packet.ack, packet.delay), (Some(lost + 254), Some(0)));
         assert!(missing(&packet).into_iter().eq(lost..lost + 255));
     }
     for seq in lost..top {
@@ -1441,7 +1442,7 @@ async fn a_sender_that_ran_past_the_span_is_choked_until_the_gap_closes() {
                 assert!(packet.nacks.is_empty());
             } else if left > 255 {
                 assert_eq!(packet.ack, Some(seq + 255));
-                assert_eq!(packet.delay, Some(65_535));
+                assert!(packet.delay.is_none_or(|delay| delay == 0));
                 assert!(missing(&packet).into_iter().eq(seq + 1..seq + 256));
             } else {
                 assert_eq!(packet.ack, Some(top));
@@ -1546,14 +1547,16 @@ async fn a_window_released_at_once_is_no_slow_reader_and_loses_no_arrival() {
         assert!(packet.nacks.is_empty());
     }
     assert_eq!(holds(&pair), (1_001_752, 1_001_752));
-    // The five open a hole too wide for one ACK to list, and that alone is
-    // what the peer is told to stop for.
+    // The five open a hole too wide for one ACK to list. The ACK stops
+    // short of the first sequence it cannot list and the peer is not told
+    // to stop.
     for packet in answers_to(&mut pair, (next + 402..next + 407).map(|seq| (seq, MTU))).await {
-        assert_eq!((packet.ack, packet.delay), (Some(next + 254), Some(65_535)));
+        assert_eq!(packet.ack, Some(next + 254));
+        assert!(packet.delay.is_none_or(|delay| delay == 0));
         assert!(missing(&packet).into_iter().eq(next..next + 255));
     }
     let rx = &pair.a.flows.values().next().unwrap().rx;
-    assert_eq!(rx.choke(), Some(window::Choke::Unlisted));
+    assert_eq!(rx.choke(), None);
     assert_eq!(holds(&pair), (1_001_752, 1_001_752 + 5 * FULL));
     // The reader's turn, then the missing run: the ACK covers the five.
     let mut bytes = vec![0; 136 + 512 * MTU];
