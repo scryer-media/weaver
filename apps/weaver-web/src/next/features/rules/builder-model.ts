@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+/**
+ * The rule builder's form as plain data, and the changes made to it.
+ *
+ * The server's schema says what a condition may read and what an output may
+ * set. Numbers stay the text that was typed: a byte count can be larger than
+ * a JavaScript number holds exactly. Every change returns a new model.
+ */
+
+export type ScalarKind =
+  "BOOL" | "INT" | "UINT" | "FLOAT" | "TEXT" | "TEXT_LIST";
+export type RuleSection = "SUBJECT" | "FACTS";
+export type Comparison =
+  | "IS_TRUE"
+  | "IS_FALSE"
+  | "EQUALS"
+  | "NOT_EQUALS"
+  | "GREATER_THAN"
+  | "GREATER_OR_EQUAL"
+  | "LESS_THAN"
+  | "LESS_OR_EQUAL"
+  | "IS_ONE_OF"
+  | "IS_NOT_ONE_OF"
+  | "CONTAINS"
+  | "NOT_CONTAINS"
+  | "CONTAINS_ANY"
+  | "CONTAINS_NONE"
+  | "IS_EMPTY"
+  | "IS_NOT_EMPTY"
+  | "HAS_VALUE"
+  | "HAS_NO_VALUE";
+export type OperandKind = "NONE" | "NUMBER" | "TEXT" | "TEXT_SET";
+export type HeadKind = "FLAG" | "UINT" | "TEXT" | "TEXT_LIST";
+export type RuleJoin = "ALL" | "ANY";
+
+export type BuilderField = {
+  section: RuleSection;
+  name: string;
+  kind: ScalarKind;
+  comparisons: readonly { comparison: Comparison; operand: OperandKind }[];
+  /** When not empty, a TEXT operand is picked from these. */
+  choices: readonly string[];
+};
+export type BuilderHead = {
+  name: string;
+  kind: HeadKind;
+  /** UINT: the largest value, as a decimal string. */
+  max: string | null;
+  /** TEXT and TEXT_LIST: bytes of UTF-8 per text. */
+  maxLength: number | null;
+  /** TEXT_LIST: the most items. */
+  maxItems: number | null;
+  destructive: boolean;
+};
+export type BuilderSchema = {
+  fields: readonly BuilderField[];
+  heads: readonly BuilderHead[];
+  maxConditions: number;
+  /** The most items in a TEXT_SET operand. */
+  maxSetItems: number;
+  /** Bytes of UTF-8 in one operand text. */
+  maxOperandLength: number;
+};
+
+export type BuilderCondition = {
+  /** Empty while the row is unfinished. */
+  section: RuleSection | "";
+  name: string;
+  comparison: Comparison | "";
+  /** NUMBER and TEXT operands, as typed. */
+  value: string;
+  /** TEXT_SET operand. */
+  values: string[];
+};
+export type BuilderOutput = {
+  /** Empty while the row is unfinished. */
+  head: string;
+  /** UINT and TEXT heads, as typed. */
+  value: string;
+  /** TEXT_LIST head. */
+  values: string[];
+};
+export type BuilderModel = {
+  join: RuleJoin;
+  conditions: BuilderCondition[];
+  outputs: BuilderOutput[];
+};
+
+export type RowProblem = { row: number; code: BuilderProblemCode };
+export type BuilderProblemCode =
+  | "UNFINISHED"
+  | "NOT_A_NUMBER"
+  | "NOT_WHOLE"
+  | "NEGATIVE"
+  | "TOO_LARGE"
+  | "TOO_LONG"
+  | "TOO_MANY"
+  | "EMPTY"
+  | "NOT_A_CHOICE";
+
+/** The most digits a FLOAT operand takes after its point. */
+const MAX_FRACTION_DIGITS = 6;
+
+function unreachable(value: never): never {
+  throw new Error(`Unhandled member: ${String(value)}`);
+}
+
+function emptyCondition(): BuilderCondition {
+  return { section: "", name: "", comparison: "", value: "", values: [] };
+}
+
+function emptyOutput(): BuilderOutput {
+  return { head: "", value: "", values: [] };
+}
+
+export function emptyModel(): BuilderModel {
+  return {
+    join: "ALL",
+    conditions: [emptyCondition()],
+    outputs: [emptyOutput()],
+  };
+}
+
+/* ------------------------------------------------------------------ lookups */
+
+/** The field a condition reads, or null while it names none the schema lists. */
+export function fieldOf(
+  schema: BuilderSchema,
+  condition: Pick<BuilderCondition, "section" | "name">,
+): BuilderField | null {
+  return (
+    schema.fields.find(
+      (field) =>
+        field.section === condition.section && field.name === condition.name,
+    ) ?? null
+  );
+}
+
+/** The head an output sets, or null while it names none the schema lists. */
+export function headOf(
+  schema: BuilderSchema,
+  output: Pick<BuilderOutput, "head">,
+): BuilderHead | null {
+  return schema.heads.find((head) => head.name === output.head) ?? null;
+}
+
+/** What a field's comparison takes, or null when the field does not offer it. */
+function operandIn(
+  field: BuilderField | null,
+  comparison: Comparison | "",
+): OperandKind | null {
+  return (
+    field?.comparisons.find((entry) => entry.comparison === comparison)
+      ?.operand ?? null
+  );
+}
+
+/** What a condition's comparison takes, or null while the row is unfinished. */
+export function operandOf(
+  schema: BuilderSchema,
+  condition: BuilderCondition,
+): OperandKind | null {
+  return operandIn(fieldOf(schema, condition), condition.comparison);
+}
+
+/* --------------------------------------------------------------- conditions */
+
+/** `rows` with one row changed, or the same array when there is no such row. */
+function changeRow<T>(rows: T[], row: number, change: (entry: T) => T): T[] {
+  return row in rows
+    ? rows.map((entry, at) => (at === row ? change(entry) : entry))
+    : rows;
+}
+
+function changeCondition(
+  model: BuilderModel,
+  row: number,
+  change: (condition: BuilderCondition) => BuilderCondition,
+): BuilderModel {
+  return { ...model, conditions: changeRow(model.conditions, row, change) };
+}
+
+/**
+ * Reads another field. The rest of the row stays only when the new field is
+ * of the same kind and offers the comparison with the same operand.
+ */
+export function setConditionField(
+  model: BuilderModel,
+  row: number,
+  section: RuleSection,
+  name: string,
+  schema: BuilderSchema,
+): BuilderModel {
+  return changeCondition(model, row, (condition) => {
+    const before = fieldOf(schema, condition);
+    const after = fieldOf(schema, { section, name });
+    const operand = operandIn(after, condition.comparison);
+    const kept =
+      before !== null &&
+      after !== null &&
+      before.kind === after.kind &&
+      operand !== null &&
+      operand === operandIn(before, condition.comparison);
+    return kept
+      ? { ...condition, section, name }
+      : { ...emptyCondition(), section, name };
+  });
+}
+
+/** Compares another way. The operand is cleared when the new one is of another kind. */
+export function setConditionComparison(
+  model: BuilderModel,
+  row: number,
+  comparison: Comparison,
+  schema: BuilderSchema,
+): BuilderModel {
+  return changeCondition(model, row, (condition) => {
+    const field = fieldOf(schema, condition);
+    return operandIn(field, comparison) ===
+      operandIn(field, condition.comparison)
+      ? { ...condition, comparison }
+      : { ...condition, comparison, value: "", values: [] };
+  });
+}
+
+export function setConditionValue(
+  model: BuilderModel,
+  row: number,
+  value: string,
+): BuilderModel {
+  return changeCondition(model, row, (condition) => ({ ...condition, value }));
+}
+
+export function setConditionValues(
+  model: BuilderModel,
+  row: number,
+  values: readonly string[],
+): BuilderModel {
+  return changeCondition(model, row, (condition) => ({
+    ...condition,
+    values: [...values],
+  }));
+}
+
+/** Adds an unfinished condition; the same model once there are as many as the schema takes. */
+export function addCondition(
+  model: BuilderModel,
+  schema: BuilderSchema,
+): BuilderModel {
+  return model.conditions.length >= schema.maxConditions
+    ? model
+    : { ...model, conditions: [...model.conditions, emptyCondition()] };
+}
+
+/** `rows` without one row; the only row there is gives way to an empty one. */
+function withoutRow<T>(rows: T[], row: number, empty: () => T): T[] {
+  if (!(row in rows)) {
+    return rows;
+  }
+  return rows.length === 1 ? [empty()] : rows.filter((_, at) => at !== row);
+}
+
+export function removeCondition(
+  model: BuilderModel,
+  row: number,
+): BuilderModel {
+  return {
+    ...model,
+    conditions: withoutRow(model.conditions, row, emptyCondition),
+  };
+}
+
+export function setJoin(model: BuilderModel, join: RuleJoin): BuilderModel {
+  return { ...model, join };
+}
+
+/* ------------------------------------------------------------------ outputs */
+
+/** The heads a row may set: those no other row has, in the schema's order. */
+export function availableHeads(
+  model: BuilderModel,
+  schema: BuilderSchema,
+  row: number,
+): BuilderHead[] {
+  const taken = new Set(
+    model.outputs.filter((_, at) => at !== row).map((output) => output.head),
+  );
+  return schema.heads.filter((head) => !taken.has(head.name));
+}
+
+/** Whether every head the schema lists is set by some row. */
+export function everyHeadChosen(
+  model: BuilderModel,
+  schema: BuilderSchema,
+): boolean {
+  const chosen = new Set(model.outputs.map((output) => output.head));
+  return schema.heads.every((head) => chosen.has(head.name));
+}
+
+function changeOutput(
+  model: BuilderModel,
+  row: number,
+  change: (output: BuilderOutput) => BuilderOutput,
+): BuilderModel {
+  return { ...model, outputs: changeRow(model.outputs, row, change) };
+}
+
+/**
+ * Sets another head. The value is cleared when the new head is of another
+ * kind. A head another row has is refused: the same model comes back.
+ */
+export function setOutputHead(
+  model: BuilderModel,
+  row: number,
+  head: string,
+  schema: BuilderSchema,
+): BuilderModel {
+  if (model.outputs.some((output, at) => at !== row && output.head === head)) {
+    return model;
+  }
+  return changeOutput(model, row, (output) => {
+    const before = headOf(schema, output);
+    const after = headOf(schema, { head });
+    return before !== null && before.kind === after?.kind
+      ? { ...output, head }
+      : { ...emptyOutput(), head };
+  });
+}
+
+export function setOutputValue(
+  model: BuilderModel,
+  row: number,
+  value: string,
+): BuilderModel {
+  return changeOutput(model, row, (output) => ({ ...output, value }));
+}
+
+export function setOutputValues(
+  model: BuilderModel,
+  row: number,
+  values: readonly string[],
+): BuilderModel {
+  return changeOutput(model, row, (output) => ({
+    ...output,
+    values: [...values],
+  }));
+}
+
+/** Adds an unfinished output; the same model once every head is chosen. */
+export function addOutput(
+  model: BuilderModel,
+  schema: BuilderSchema,
+): BuilderModel {
+  return everyHeadChosen(model, schema)
+    ? model
+    : { ...model, outputs: [...model.outputs, emptyOutput()] };
+}
+
+export function removeOutput(model: BuilderModel, row: number): BuilderModel {
+  return { ...model, outputs: withoutRow(model.outputs, row, emptyOutput) };
+}
+
+/* ----------------------------------------------------------------- problems */
+
+const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
+
+const encoder = new TextEncoder();
+
+function byteLength(text: string): number {
+  return encoder.encode(text).length;
+}
+
+/** Whether one whole decimal is larger than another, whatever their size. */
+function exceeds(digits: string, max: string): boolean {
+  const left = digits.replace(/^0+(?=\d)/, "");
+  const right = max.replace(/^0+(?=\d)/, "");
+  return left.length === right.length
+    ? left > right
+    : left.length > right.length;
+}
+
+type NumberRule = {
+  whole: boolean;
+  signed: boolean;
+  max: string | null;
+};
+
+function numberProblem(
+  value: string,
+  rule: NumberRule,
+): BuilderProblemCode | null {
+  // Nothing typed is a missing value rather than a malformed one.
+  if (value === "") {
+    return "EMPTY";
+  }
+  const parts = DECIMAL.exec(value);
+  if (parts === null) {
+    return "NOT_A_NUMBER";
+  }
+  const [, sign, whole = "", fraction] = parts;
+  if (rule.whole && fraction !== undefined) {
+    return "NOT_WHOLE";
+  }
+  if (!rule.signed && sign === "-") {
+    return "NEGATIVE";
+  }
+  if (rule.max !== null && exceeds(whole, rule.max)) {
+    return "TOO_LARGE";
+  }
+  if (fraction !== undefined && fraction.length > MAX_FRACTION_DIGITS) {
+    return "TOO_LONG";
+  }
+  return null;
+}
+
+function textProblem(
+  value: string,
+  maxLength: number | null,
+  choices: readonly string[],
+): BuilderProblemCode | null {
+  if (maxLength !== null && byteLength(value) > maxLength) {
+    return "TOO_LONG";
+  }
+  if (value === "") {
+    return "EMPTY";
+  }
+  return choices.length > 0 && !choices.includes(value) ? "NOT_A_CHOICE" : null;
+}
+
+function textsProblem(
+  values: readonly string[],
+  maxLength: number | null,
+  maxItems: number | null,
+): BuilderProblemCode | null {
+  if (
+    maxLength !== null &&
+    values.some((value) => byteLength(value) > maxLength)
+  ) {
+    return "TOO_LONG";
+  }
+  if (maxItems !== null && values.length > maxItems) {
+    return "TOO_MANY";
+  }
+  return values.length === 0 || values.includes("") ? "EMPTY" : null;
+}
+
+/** What a number compared with a field of this kind may be. */
+function operandRule(kind: ScalarKind): NumberRule {
+  switch (kind) {
+    case "FLOAT":
+      return { whole: false, signed: true, max: null };
+    case "UINT":
+      return { whole: true, signed: false, max: null };
+    case "INT":
+    case "BOOL":
+    case "TEXT":
+    case "TEXT_LIST":
+      return { whole: true, signed: true, max: null };
+    default:
+      return unreachable(kind);
+  }
+}
+
+function conditionProblem(
+  condition: BuilderCondition,
+  schema: BuilderSchema,
+): BuilderProblemCode | null {
+  const field = fieldOf(schema, condition);
+  const operand = operandIn(field, condition.comparison);
+  if (field === null || operand === null) {
+    return "UNFINISHED";
+  }
+  switch (operand) {
+    case "NONE":
+      return null;
+    case "NUMBER":
+      return numberProblem(condition.value, operandRule(field.kind));
+    case "TEXT":
+      return textProblem(
+        condition.value,
+        schema.maxOperandLength,
+        field.choices,
+      );
+    case "TEXT_SET":
+      return textsProblem(
+        condition.values,
+        schema.maxOperandLength,
+        schema.maxSetItems,
+      );
+    default:
+      return unreachable(operand);
+  }
+}
+
+function outputProblem(
+  output: BuilderOutput,
+  schema: BuilderSchema,
+): BuilderProblemCode | null {
+  const head = headOf(schema, output);
+  if (head === null) {
+    return "UNFINISHED";
+  }
+  switch (head.kind) {
+    case "FLAG":
+      return null;
+    case "UINT":
+      return numberProblem(output.value, {
+        whole: true,
+        signed: false,
+        max: head.max,
+      });
+    case "TEXT":
+      return textProblem(output.value, head.maxLength, []);
+    case "TEXT_LIST":
+      return textsProblem(output.values, head.maxLength, head.maxItems);
+    default:
+      return unreachable(head.kind);
+  }
+}
+
+function rowProblems<T>(
+  rows: readonly T[],
+  problemOf: (entry: T) => BuilderProblemCode | null,
+): RowProblem[] {
+  return rows.flatMap((entry, row) => {
+    const code = problemOf(entry);
+    return code === null ? [] : [{ row, code }];
+  });
+}
+
+/** What is wrong with the conditions, at most one problem for a row. */
+export function conditionProblems(
+  model: BuilderModel,
+  schema: BuilderSchema,
+): RowProblem[] {
+  return rowProblems(model.conditions, (condition) =>
+    conditionProblem(condition, schema),
+  );
+}
+
+/** What is wrong with the outputs, at most one problem for a row. */
+export function outputProblems(
+  model: BuilderModel,
+  schema: BuilderSchema,
+): RowProblem[] {
+  return rowProblems(model.outputs, (output) => outputProblem(output, schema));
+}
+
+/** Whether the form describes a whole rule. */
+export function isComplete(
+  model: BuilderModel,
+  schema: BuilderSchema,
+): boolean {
+  return (
+    model.conditions.length > 0 &&
+    model.outputs.length > 0 &&
+    conditionProblems(model, schema).length === 0 &&
+    outputProblems(model, schema).length === 0
+  );
+}
