@@ -614,6 +614,31 @@ mod tests {
         .await;
     }
 
+    // 0185: history's files are no longer looked up by path; what each entry
+    // lists stays.
+    #[tokio::test]
+    async fn postgres_0185_drops_the_lookup_of_history_files_by_path_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 184, |pool| async move {
+                let indexes = indexes_of(&pool, "job_history_files").await;
+                assert!(indexes.contains_key("idx_job_history_files_path"));
+                sqlx::query("INSERT INTO job_history_files (job_id, path) VALUES (1, '/files/a')")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            let indexes = indexes_of(&pool, "job_history_files").await;
+            assert!(!indexes.contains_key("idx_job_history_files_path"));
+            let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_history_files")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kept, 1);
+        })
+        .await;
+    }
+
     // 0135: signing keys are derived from the master key, so the stored
     // signing secret goes, whether it was written plain or sealed.
     #[tokio::test]
