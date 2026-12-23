@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn a_missing_folder_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(list_output_files(&Location::local(&dir.path().join("absent")), 10).is_err());
+        assert!(list_output_files(&Location::local(dir.path().join("absent")), 10).is_err());
     }
 
     use weaver_server_disk::store::test_shares::TestShare;
