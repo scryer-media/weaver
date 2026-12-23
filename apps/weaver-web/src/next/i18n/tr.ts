@@ -19,6 +19,7 @@ export const nextTr: LocaleDictionary = {
   "next.shell.signOutFailed": "Oturum kapatılamadı",
   "next.shell.reconnectingPolling": "Yeniden bağlanılıyor — yoklama",
   "next.shell.reconnecting": "Yeniden bağlanılıyor",
+  "next.shell.tooManyTabs": "Çok fazla sekme açık",
   "next.shell.connected": "Bağlı",
   "next.shell.updateAvailable": "Güncelleme var",
   "next.shell.updateVersion": "v{{version}} yayımlandı",

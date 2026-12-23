@@ -20,6 +20,7 @@ export const nextCs: LocaleDictionary = {
   "next.shell.signOutFailed": "Odhlášení se nezdařilo",
   "next.shell.reconnectingPolling": "Opětovné připojování — dotazování",
   "next.shell.reconnecting": "Opětovné připojování",
+  "next.shell.tooManyTabs": "Příliš mnoho otevřených karet",
   "next.shell.connected": "Připojeno",
   "next.shell.updateAvailable": "Dostupná aktualizace",
   "next.shell.updateVersion": "Vyšla verze v{{version}}",

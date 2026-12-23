@@ -19,6 +19,7 @@ export const nextDa: LocaleDictionary = {
   "next.shell.signOutFailed": "Kunne ikke logge ud",
   "next.shell.reconnectingPolling": "Genopretter forbindelse — polling",
   "next.shell.reconnecting": "Genopretter forbindelse",
+  "next.shell.tooManyTabs": "For mange åbne faner",
   "next.shell.connected": "Forbundet",
   "next.shell.updateAvailable": "Opdatering tilgængelig",
   "next.shell.updateVersion": "v{{version}} er udkommet",

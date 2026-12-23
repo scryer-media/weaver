@@ -19,6 +19,7 @@ export const nextFi: LocaleDictionary = {
   "next.shell.signOutFailed": "Uloskirjautuminen epäonnistui",
   "next.shell.reconnectingPolling": "Yhdistetään uudelleen – kysellään",
   "next.shell.reconnecting": "Yhdistetään uudelleen",
+  "next.shell.tooManyTabs": "Liian monta välilehteä auki",
   "next.shell.connected": "Yhdistetty",
   "next.shell.updateAvailable": "Päivitys saatavilla",
   "next.shell.updateVersion": "v{{version}} on julkaistu",

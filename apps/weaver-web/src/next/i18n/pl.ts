@@ -19,6 +19,7 @@ export const nextPl: LocaleDictionary = {
   "next.shell.signOutFailed": "Wylogowanie nie powiodło się",
   "next.shell.reconnectingPolling": "Ponowne łączenie — odpytywanie",
   "next.shell.reconnecting": "Ponowne łączenie",
+  "next.shell.tooManyTabs": "Zbyt wiele otwartych kart",
   "next.shell.connected": "Połączono",
   "next.shell.updateAvailable": "Dostępna aktualizacja",
   "next.shell.updateVersion": "Dostępna jest v{{version}}",

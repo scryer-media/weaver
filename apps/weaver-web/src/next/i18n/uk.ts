@@ -19,6 +19,7 @@ export const nextUk: LocaleDictionary = {
   "next.shell.signOutFailed": "Не вдалося вийти",
   "next.shell.reconnectingPolling": "Повторне з'єднання — опитування",
   "next.shell.reconnecting": "Повторне з'єднання",
+  "next.shell.tooManyTabs": "Відкрито забагато вкладок",
   "next.shell.connected": "З'єднано",
   "next.shell.updateAvailable": "Доступне оновлення",
   "next.shell.updateVersion": "Вийшла v{{version}}",

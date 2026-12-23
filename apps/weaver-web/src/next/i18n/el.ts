@@ -19,6 +19,7 @@ export const nextEl: LocaleDictionary = {
   "next.shell.signOutFailed": "Η αποσύνδεση απέτυχε",
   "next.shell.reconnectingPolling": "Επανασύνδεση — περιοδικός έλεγχος",
   "next.shell.reconnecting": "Επανασύνδεση",
+  "next.shell.tooManyTabs": "Πάρα πολλές ανοιχτές καρτέλες",
   "next.shell.connected": "Συνδέθηκε",
   "next.shell.updateAvailable": "Διαθέσιμη ενημέρωση",
   "next.shell.updateVersion": "Κυκλοφόρησε η v{{version}}",
