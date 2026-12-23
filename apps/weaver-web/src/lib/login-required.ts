@@ -3,6 +3,7 @@
 
 import { useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Translate } from "@/lib/context/translate-context";
+import { androidApp, type AndroidForm } from "./android-bridge.ts";
 
 /**
  * Whether this browser has to sign in before the interface can do anything.
@@ -32,6 +33,20 @@ export interface SignInWays {
 }
 
 let ways: SignInWays = { provider: null, password: true };
+
+/**
+ * The ways in that a status answer gives this page. The Android app opens no
+ * other site in its page, so it offers no provider.
+ */
+export function signInWaysOf(
+  status: AuthStatus,
+  app: AndroidForm | null,
+): SignInWays {
+  return {
+    provider: app === null ? (status.oidc?.displayName ?? null) : null,
+    password: status.passwordLogin ?? true,
+  };
+}
 
 /** The ways in, as the last status answer gave them. */
 export function useSignInWays(): SignInWays {
@@ -64,10 +79,7 @@ function noteSignInWays(next: SignInWays) {
 export function noteAuthStatus(status: AuthStatus) {
   if (typeof status.enabled === "boolean") {
     noteLoginEnabled(status.enabled);
-    noteSignInWays({
-      provider: status.oidc?.displayName ?? null,
-      password: status.passwordLogin ?? true,
-    });
+    noteSignInWays(signInWaysOf(status, androidApp()));
   }
   if (required || !status.enabled || status.authenticated) {
     return;
