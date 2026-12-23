@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+pub mod deliveries;
 pub mod directives;
 pub mod listing;
 #[cfg(test)]
@@ -16,9 +17,11 @@ pub mod admission_persistence;
 pub mod callbacks;
 pub mod database;
 pub mod effects;
+mod event_queue;
 pub mod events;
 pub mod executor;
 pub mod feed;
+pub mod handlers;
 pub mod instance_model;
 pub mod instances;
 pub mod job_repository;

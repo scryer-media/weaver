@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use weaver_server_history::history::job_history_queries::HistoryQueries;
 use weaver_server_history::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_jobs::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
-use weaver_server_postproc::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
+use weaver_server_postproc::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
-use weaver_server_postproc::post_processing::events::{EventContext, wake_queue};
+use weaver_server_postproc::post_processing::events::{EventContext, raise_queue_event};
 use weaver_server_postproc::post_processing::model::{PipelineOutcome, QueueEvent};
 use weaver_server_postproc::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 
@@ -72,28 +72,23 @@ pub async fn url_completed<D: PostprocDatabase>(
     category: Option<&str>,
     status: UrlStatus,
 ) -> Result<(), StateError> {
+    if !db.queue_events_possible() {
+        return Ok(());
+    }
     let worker_db = db.clone();
     let category = category.map(str::to_string);
     let url = url.to_string();
-    let admitted = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let mut context = context(&worker_db, category, QueueEvent::UrlCompleted)?;
         context.job_id = None;
         context.env.insert("NZBNA_URL".into(), url);
         context
             .env
             .insert("NZBNA_URLSTATUS".into(), status.as_env().into());
-        Ok::<_, StateError>(
-            worker_db
-                .enqueue_script_event(&context, chrono::Utc::now().timestamp_millis())?
-                .is_some(),
-        )
+        raise_queue_event(&worker_db, context)
     })
     .await
-    .map_err(|error| StateError::Database(error.to_string()))??;
-    if admitted {
-        wake_queue(db.clone());
-    }
-    Ok(())
+    .map_err(|error| StateError::Database(error.to_string()))?
 }
 
 pub fn mark_history_good<D: PostprocDatabase>(db: &D, job_id: JobId) -> Result<bool, StateError> {
@@ -122,6 +117,9 @@ pub fn mark_history<D: PostprocDatabase>(
         weaver_server_history::history::nzbget_state::NzbgetMarkStatus::Success => false,
     };
     db.set_nzbget_history_mark(job_id.0, mark)?;
+    if !db.queue_events_possible() {
+        return Ok(changed);
+    }
     let Some(history) = db.get_job_history(job_id.0)? else {
         return Ok(changed);
     };
@@ -148,11 +146,6 @@ pub fn mark_history<D: PostprocDatabase>(
         }
     }
     context.facts.parameters = history.metadata.to_vec();
-    if db
-        .enqueue_script_event(&context, chrono::Utc::now().timestamp_millis())?
-        .is_some()
-    {
-        wake_queue(db.clone());
-    }
+    raise_queue_event(db, context)?;
     Ok(changed)
 }

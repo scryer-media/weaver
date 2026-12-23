@@ -3,7 +3,14 @@
 
 use weaver_server_composition::post_processing::{
     effects::{JobScriptEffects, PostProcessingEffectsQueries},
-    events::PostProcessingEventsCancelEventScriptsQueries,
+    events::{
+        PostProcessingEventsCancelEventScriptsQueries,
+        PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries, refresh_admission_hint,
+    },
+    handlers::{
+        ClaimedCall, EventHandler, HandlerFuture, HandlerKind, HandlerTarget, RaisedEvent, RunEnd,
+        WebhookId, install_handler,
+    },
     instances::{InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft},
     model::{PostProcessingSettings, QueueEvent, ScriptEventLabel, ScriptName, ScriptStatus},
     output::PostProcessingOutputQueries,
@@ -473,4 +480,82 @@ async fn an_nzb_job_raises_its_nzb_events_and_their_job_twins() {
     assert_eq!(generic.env["NZBNA_EVENT"], "JOB_DELETED");
     assert_eq!(generic.env["NZBNA_DELETESTATUS"], "MANUAL");
     assert_eq!(generic.env["NZBNA_NZBNAME"], "deleted");
+}
+
+// Wants every event, and tells each to `told` as it is called.
+struct EveryEvent {
+    told: tokio::sync::mpsc::UnboundedSender<QueueEvent>,
+}
+
+impl EventHandler for EveryEvent {
+    fn kind(&self) -> HandlerKind {
+        HandlerKind::Webhook
+    }
+    fn possible(&self) -> bool {
+        true
+    }
+    fn targets(&self, _raised: &RaisedEvent) -> Result<Vec<HandlerTarget>, StateError> {
+        Ok(vec![HandlerTarget::Webhook(WebhookId(1))])
+    }
+    fn payload(&self, _raised: &RaisedEvent) -> Result<String, StateError> {
+        Ok(String::new())
+    }
+    fn owed_limit(&self) -> Option<u32> {
+        None
+    }
+    fn overflowed(
+        &self,
+        _target: HandlerTarget,
+        _raised: &RaisedEvent,
+        _now_ms: i64,
+    ) -> Result<(), StateError> {
+        Ok(())
+    }
+    fn concurrency(&self) -> Result<usize, StateError> {
+        Ok(1)
+    }
+    fn run(&self, call: ClaimedCall) -> HandlerFuture<Result<RunEnd, StateError>> {
+        let _ = self.told.send(call.event);
+        Box::pin(std::future::ready(Ok(RunEnd::Finished)))
+    }
+}
+
+// With no script set up, a webhook is told of a job's arrival and of its
+// download's end by the same raises, and neither holds the job for it.
+#[tokio::test]
+async fn a_webhook_is_told_of_a_jobs_events_and_holds_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, _, _) = new_direct_pipeline(&temp).await;
+    let (sender, mut told) = tokio::sync::mpsc::unbounded_channel();
+    refresh_admission_hint(database(&pipeline)).unwrap();
+    assert!(!database(&pipeline).queue_events_possible());
+    let _installed = install_handler(
+        database(&pipeline),
+        std::sync::Arc::new(EveryEvent { told: sender }),
+    );
+    let job_id = JobId(173);
+    insert_active_job(&mut pipeline, job_id, standalone_job_spec("told", &[])).await;
+    database(&pipeline).flush_write_queue().await.unwrap();
+
+    raise_arrival(&mut pipeline, job_id);
+    assert!(!holds_arrival(&pipeline, job_id));
+    assert_eq!(told.recv().await, Some(QueueEvent::NzbAdded));
+    assert_eq!(told.recv().await, Some(QueueEvent::JobAdded));
+
+    check_completion(&mut pipeline, job_id).await;
+    // The first thing the pass hears is that it may go on: no run was
+    // admitted for it to wait for.
+    let Some((id, result)) = receive_queue_done(&mut pipeline).await else {
+        panic!("a webhook's event must not be waited for");
+    };
+    assert_eq!(id, job_id);
+    result.as_ref().unwrap();
+    assert_ne!(
+        installed_status(&pipeline, job_id),
+        Some(&JobStatus::AwaitingQueueScripts)
+    );
+    queue_scripts_done(&mut pipeline, id, result).await;
+    assert!(queue_script_completed(&pipeline, job_id));
+    assert_eq!(told.recv().await, Some(QueueEvent::NzbDownloaded));
+    assert_eq!(told.recv().await, Some(QueueEvent::JobDownloaded));
 }

@@ -126,6 +126,10 @@ impl QueueEvent {
         }
     }
 
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|event| event.as_str() == name)
+    }
+
     // The event every kind of job raises beside this one, if any.
     pub fn generic(self) -> Option<Self> {
         match self {
@@ -282,10 +286,7 @@ impl<'de> Deserialize<'de> for ScriptEventLabel {
             "post_processing" => Some(Self::PostProcessing),
             "scan" => Some(Self::Scan),
             _ => value.split_once(':').and_then(|(kind, value)| match kind {
-                "queue" => QueueEvent::ALL
-                    .into_iter()
-                    .find(|event| event.as_str() == value)
-                    .map(Self::Queue),
+                "queue" => QueueEvent::from_name(value).map(Self::Queue),
                 "scheduler" => value.parse().ok().map(Self::Scheduler),
                 "feed" => value.parse().ok().map(Self::Feed),
                 _ => None,

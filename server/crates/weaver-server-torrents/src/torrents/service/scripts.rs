@@ -139,14 +139,14 @@ impl TorrentService {
     }
 
     // `event` as `torrent`'s job raises it now, to be queued once the job
-    // is where the queue finds it; none while no script could run.
+    // is where the queue finds it; none while nothing could act on it.
     pub(super) fn script_event(
         &self,
         torrent: &Live,
         event: QueueEvent,
         env: &[(&str, &str)],
     ) -> Option<EventContext> {
-        if !self.inner.db.queue_scripts_possible() {
+        if !self.inner.db.queue_events_possible() {
             return None;
         }
         let mut view = self.view(&self.settings(), torrent, self.inner.clock.unix_ms());
@@ -184,7 +184,7 @@ impl TorrentService {
 
     // TORRENT_DOWNLOADED and its JOB_ twin for the `occurrence`th end of
     // `torrent`'s download, counted from 0: what answers once they are
-    // stored, when a script may run for them.
+    // stored, when anything may act on them.
     pub(super) fn raise_download_end(
         &self,
         torrent: &Live,

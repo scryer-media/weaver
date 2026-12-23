@@ -63,7 +63,7 @@ pub fn spawn_quota_events<D: PostprocDatabase>(
                     ("download", before.download, after.download),
                     ("upload", before.upload, after.upload),
                 ] {
-                    if before != after && db.queue_scripts_possible() {
+                    if before != after && db.queue_events_possible() {
                         drop(db.admit_queue_script_event(
                             quota_event(*egress_id, direction, after, &dirs),
                             false,

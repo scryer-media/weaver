@@ -26,7 +26,7 @@ pub fn spawn_route_events<D: PostprocDatabase>(
     dirs: QuotaEventDirs,
 ) -> tokio::task::JoinHandle<()> {
     follow_routes(health, move |event| {
-        if db.queue_scripts_possible() {
+        if db.queue_events_possible() {
             drop(db.admit_queue_script_event(route_event(event, &dirs), false));
         }
     })

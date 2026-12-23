@@ -74,7 +74,7 @@ impl Pipeline {
         event: QueueEvent,
         delete_status: Option<&str>,
     ) {
-        if !self.jobs.contains_key(&job_id) || !self.db.queue_scripts_possible() {
+        if !self.jobs.contains_key(&job_id) || !self.db.queue_events_possible() {
             return;
         }
         if event == QueueEvent::FileDownloaded
@@ -109,7 +109,7 @@ impl Pipeline {
     // a provisional hold. A script that could not run decides nothing.
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
     pub(crate) fn raise_added_script_event(&mut self, job_id: JobId) {
-        if !self.jobs.contains_key(&job_id) || !self.db.queue_scripts_possible() {
+        if !self.jobs.contains_key(&job_id) || !self.db.queue_events_possible() {
             return;
         }
         let Some(context) = self.queue_script_context(job_id, QueueEvent::NzbAdded) else {
@@ -125,7 +125,7 @@ impl Pipeline {
         job_id: JobId,
         add: &crate::pipeline::queue::PreparedAdd,
     ) {
-        if !self.db.queue_scripts_possible() {
+        if !self.db.queue_events_possible() {
             return;
         }
         let context =
@@ -152,7 +152,7 @@ impl Pipeline {
             })
             .try_fold(false, |blocks, event| Some(blocks || event?));
         let (own, generic) = self.db.admit_queue_script_events(context, false);
-        if cached_blocks == Some(false) {
+        if cached_blocks == Some(false) || !self.db.queue_scripts_possible() {
             return;
         }
         self.added_script_holds.insert(job_id);
@@ -243,7 +243,12 @@ impl Pipeline {
         if self.queue_scripts_completed.contains(&job_id) {
             return false;
         }
-        if self.jobs.contains_key(&job_id) && !self.db.queue_barrier_possible(job_id.0) {
+        // The pass yields until the event is stored, and past that only for
+        // scripts.
+        if self.jobs.contains_key(&job_id)
+            && !self.db.queue_events_possible()
+            && !self.db.queue_barrier_possible(job_id.0)
+        {
             return false;
         }
         let Some(context) = self.queue_script_context(job_id, QueueEvent::NzbDownloaded) else {
