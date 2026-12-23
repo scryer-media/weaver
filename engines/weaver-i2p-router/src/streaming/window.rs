@@ -20,9 +20,16 @@ use super::{
 };
 use crate::budget::{Budget, Charge, Class};
 
+/// The slots of a send window.
 pub(super) const WINDOW: usize = 512;
-// A receive window's holes go out as a copy of its bitmap span.
-const _: () = assert!(WINDOW <= HOLE_SPAN);
+/// The sequences taken past the one next in order: three of i2pd's
+/// 512-packet windows, as its own receiver takes (`m_MaxWindowSize*3`,
+/// Streaming.cpp:351). Its sender counts a window in packets not
+/// acknowledged, so selective ACKs let it run on well past a hole that has
+/// not closed (Streaming.cpp:777-835).
+pub(super) const RECEIVE_SPAN: usize = 3 * 512;
+// The holes go out as a copy of the receive bitmap's span, in whole words.
+const _: () = assert!(RECEIVE_SPAN <= HOLE_SPAN && RECEIVE_SPAN.is_multiple_of(64));
 /// The sequences a peer accepts past its lowest missing one unless it is
 /// known to take more: Java's `Connection.MAX_WINDOW_SIZE` (128), past
 /// which `MessageInputStream.canAccept` drops a packet.
@@ -105,8 +112,8 @@ pub(super) enum Choke {
     /// The reader has left [`UNREAD_BOUND`] unread, or the destination's
     /// streams hold its share.
     ReaderFull,
-    /// A packet arrived `WINDOW` or more past the one next in order and
-    /// was dropped.
+    /// A packet arrived [`RECEIVE_SPAN`] or more past the one next in
+    /// order and was dropped.
     Dropped,
     /// More sequences are missing than one ACK lists.
     Unlisted,
@@ -127,27 +134,25 @@ impl Choke {
     }
 }
 
-fn slot(n: u32) -> usize {
-    n as usize % WINDOW
+fn slot(seq: u32, slots: usize) -> usize {
+    seq as usize % slots
 }
 
-fn ring<T>() -> Vec<Option<Box<T>>> {
-    (0..WINDOW).map(|_| None).collect()
+/// Bytes of the slot table of a window of `slots`.
+pub(super) const fn table_bytes(slots: usize) -> usize {
+    slots * size_of::<Option<Box<()>>>()
 }
 
-/// Bytes of one window's slot table.
-pub(super) const TABLE_BYTES: usize = WINDOW * size_of::<Option<Box<()>>>();
-
-/// Packets by sequence. The `WINDOW` slots exist only while the window
-/// holds a packet: its owner charges them with `reserve` before the first
-/// is put and `release` frees them once the last is gone. A window used
-/// without a budget, as its own tests do, allocates them uncharged.
-struct Table<T> {
+/// Packets by sequence. The `N` slots exist only while the window holds a
+/// packet: its owner charges them with `reserve` before the first is put
+/// and `release` frees them once the last is gone. A window used without a
+/// budget, as its own tests do, allocates them uncharged.
+struct Table<T, const N: usize> {
     slots: Vec<Option<Box<T>>>,
     charge: Option<Charge>,
 }
 
-impl<T> Default for Table<T> {
+impl<T, const N: usize> Default for Table<T, N> {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
@@ -156,24 +161,28 @@ impl<T> Default for Table<T> {
     }
 }
 
-impl<T> Table<T> {
+impl<T, const N: usize> Table<T, N> {
+    fn ring() -> Vec<Option<Box<T>>> {
+        (0..N).map(|_| None).collect()
+    }
+
     fn get(&self, seq: u32) -> Option<&T> {
-        self.slots.get(slot(seq))?.as_deref()
+        self.slots.get(slot(seq, N))?.as_deref()
     }
 
     fn get_mut(&mut self, seq: u32) -> Option<&mut T> {
-        self.slots.get_mut(slot(seq))?.as_deref_mut()
+        self.slots.get_mut(slot(seq, N))?.as_deref_mut()
     }
 
     fn take(&mut self, seq: u32) -> Option<Box<T>> {
-        self.slots.get_mut(slot(seq))?.take()
+        self.slots.get_mut(slot(seq, N))?.take()
     }
 
     fn put(&mut self, seq: u32, value: Box<T>) {
         if self.slots.is_empty() {
-            self.slots = ring();
+            self.slots = Self::ring();
         }
-        self.slots[slot(seq)] = Some(value);
+        self.slots[slot(seq, N)] = Some(value);
     }
 
     fn allocated(&self) -> bool {
@@ -182,10 +191,10 @@ impl<T> Table<T> {
 
     fn reserve(&mut self, budget: &Budget) -> std::result::Result<(), crate::budget::Error> {
         if self.charge.is_none() {
-            self.charge = Some(budget.charge(Class::Streams, TABLE_BYTES)?);
+            self.charge = Some(budget.charge(Class::Streams, table_bytes(N))?);
         }
         if self.slots.is_empty() {
-            self.slots = ring();
+            self.slots = Self::ring();
         }
         Ok(())
     }
@@ -197,18 +206,24 @@ impl<T> Table<T> {
     }
 }
 
-/// One bit per ring slot.
-#[derive(Clone, Default)]
-struct Bits([u64; WINDOW / 64]);
+/// One bit per ring slot, in `W` words.
+#[derive(Clone)]
+struct Bits<const W: usize>([u64; W]);
 
-impl Bits {
+impl<const W: usize> Default for Bits<W> {
+    fn default() -> Self {
+        Self([0; W])
+    }
+}
+
+impl<const W: usize> Bits<W> {
     fn get(&self, seq: u32) -> bool {
-        let i = slot(seq);
+        let i = slot(seq, W * 64);
         self.0[i / 64] & (1 << (i % 64)) != 0
     }
 
     fn set(&mut self, seq: u32, on: bool) {
-        let i = slot(seq);
+        let i = slot(seq, W * 64);
         let bit = 1u64 << (i % 64);
         if on {
             self.0[i / 64] |= bit;
@@ -222,7 +237,7 @@ impl Bits {
     fn nth(&self, on: bool, from: u32, to: u32, mut n: u32) -> Option<u32> {
         let mut seq = from;
         while seq <= to {
-            let i = slot(seq);
+            let i = slot(seq, W * 64);
             let shift = i % 64;
             let take = ((64 - shift) as u32).min(to - seq + 1);
             let word = self.0[i / 64] >> shift;
@@ -256,7 +271,7 @@ impl Bits {
     /// The 64 bits from `seq` on, bit `i` for `seq + i`, across the ring's
     /// end.
     fn word_at(&self, seq: u32) -> u64 {
-        let i = slot(seq);
+        let i = slot(seq, W * 64);
         let (word, shift) = (i / 64, i % 64);
         let low = self.0[word] >> shift;
         if shift == 0 {
@@ -270,7 +285,7 @@ impl Bits {
     fn first(&self, from: u32, to: u32) -> Option<u32> {
         let mut seq = from;
         while seq <= to {
-            let i = slot(seq);
+            let i = slot(seq, W * 64);
             let shift = i % 64;
             let take = ((64 - shift) as u32).min(to - seq + 1);
             let mut word = self.0[i / 64] >> shift;
@@ -332,15 +347,13 @@ impl Reserve {
     }
 }
 
-/// Charged bytes one stream holds ahead of a hole: a full window of full
-/// packets. That covers the largest window either reference sends into
-/// (i2pd 512 packets; Java 128, with a 130-packet receive buffer). A
-/// packet past it is dropped unacknowledged. A reader that left
+/// Charged bytes one stream holds ahead of a hole: the receive span in full
+/// packets. A packet past it is dropped unacknowledged. A reader that left
 /// [`UNREAD_BOUND`] is no longer full once no more than half of this is
 /// unread.
-pub(super) const RECEIVE_BOUND: usize = WINDOW * (super::MTU + RECEIVE_OVERHEAD);
+pub(super) const RECEIVE_BOUND: usize = RECEIVE_SPAN * (super::MTU + RECEIVE_OVERHEAD);
 /// Charged bytes received in order and not yet read that choke the peer.
-/// More than the window a closed hole can release at once, which the
+/// More than the span a closed hole can release at once, which the
 /// reader has had no turn to read and must not read as a slow reader: i2pd
 /// too keeps its unread limit above its window (Streaming.cpp:273).
 const UNREAD_BOUND: usize = RECEIVE_BOUND + RECEIVE_BOUND / 2;
@@ -361,7 +374,7 @@ pub(super) fn destination_hold(budget: &Budget) -> usize {
 
 pub(super) struct Receive {
     // Packets ahead of a hole, and those next in order while there is one.
-    slots: Table<Segment>,
+    slots: Table<Segment, RECEIVE_SPAN>,
     // The packet next in order while no hole holds the table.
     head: Option<Box<Segment>>,
     // Held by the stream's packet taken next in order, until its reader
@@ -369,10 +382,10 @@ pub(super) struct Receive {
     // and passes the stream's ceilings.
     progress: Arc<()>,
     reserve: Arc<Reserve>,
-    bitmap: Bits,
+    bitmap: Bits<{ RECEIVE_SPAN / 64 }>,
     next: u32,
     highest: u32,
-    // The highest sequence dropped for lying past the window.
+    // The highest sequence dropped for lying past the span.
     refused: Option<u32>,
     // Charged bytes held ahead of a hole, and those queued for the reader
     // as of the last delivery (reads only lower it).
@@ -454,7 +467,7 @@ impl Receive {
             }
             return Err(Error::Ended);
         }
-        if self.past_window(seq) {
+        if self.past_span(seq) {
             self.refused = self.refused.max(Some(seq));
             return Ok(true);
         }
@@ -526,13 +539,13 @@ impl Receive {
     /// Why the peer must send nothing new, if it must not: a full reader
     /// first, then a dropped packet, as i2pd orders its own
     /// (Streaming.cpp:1361-1366). A drop holds until the hole that caused
-    /// it closes to within the window.
+    /// it closes to within the span.
     pub fn choke(&self) -> Option<Choke> {
         if self.blocked {
             Some(Choke::ReaderFull)
         } else if self.closed {
             None
-        } else if self.refused.is_some_and(|seq| self.past_window(seq)) {
+        } else if self.refused.is_some_and(|seq| self.past_span(seq)) {
             Some(Choke::Dropped)
         } else if self.unlisted().is_some() {
             Some(Choke::Unlisted)
@@ -541,9 +554,9 @@ impl Receive {
         }
     }
 
-    fn past_window(&self, seq: u32) -> bool {
+    fn past_span(&self, seq: u32) -> bool {
         seq.checked_sub(self.next)
-            .is_some_and(|ahead| ahead >= WINDOW as u32)
+            .is_some_and(|ahead| ahead >= RECEIVE_SPAN as u32)
     }
 
     /// The lowest hole one ACK has no room to list.
@@ -653,7 +666,7 @@ impl Receive {
         let through = self.unlisted().map_or(self.highest, |hole| hole - 1);
         let span = (through - self.next + 1) as usize;
         let holes = self.bitmap.holes(self.next, span);
-        (Some(through), Nacks::Holes(holes))
+        (Some(through), Nacks::Holes(Box::new(holes)))
     }
 }
 
@@ -820,7 +833,7 @@ pub(super) struct Signals {
 
 pub(super) struct SendWindow {
     pub signals: Signals,
-    slots: Table<Sent>,
+    slots: Table<Sent, WINDOW>,
     base: u32,
     pub next: u32,
     pub delivered: u64,
@@ -868,11 +881,11 @@ pub(super) struct SendWindow {
     // slots at or below it still held: holes, and packets not yet sent.
     // A report visits only these and what it newly covers.
     reported: Option<u32>,
-    held: Bits,
+    held: Bits<{ WINDOW / 64 }>,
     // Packets marked lost and not yet repaired or acknowledged, and their
     // slots, so the lowest is repaired first.
     fast_count: usize,
-    lost: Bits,
+    lost: Bits<{ WINDOW / 64 }>,
     recovery: Option<Recovery>,
     timer: Timer,
     newest: Option<Newest>,
@@ -1841,10 +1854,10 @@ mod tests {
             rx.insert(&data(last + 1, size), &budget),
             Err(Error::Held)
         ));
-        // The run is the stream's bound, inside the sequence window.
+        // The run is the stream's bound, inside the receive span.
         assert!(last as usize * cost <= RECEIVE_BOUND);
         assert!((last as usize + 1) * cost > RECEIVE_BOUND);
-        assert!((last as usize) < WINDOW);
+        assert!((last as usize) < RECEIVE_SPAN);
         // The peer hears of every held segment and of the hole, never of
         // the refused one.
         assert_eq!(listed(&rx), (Some(last), vec![0]));
@@ -1860,7 +1873,7 @@ mod tests {
 
     #[test]
     fn unread_data_and_data_past_a_hole_are_acked_up_to_the_bound() {
-        let budget = Budget::new(64).unwrap();
+        let budget = Budget::new(256).unwrap();
         let mut rx = Receive::new(
             &budget,
             Arc::new(Reserve::new(&budget).unwrap()),
@@ -1884,19 +1897,19 @@ mod tests {
         }
         assert_eq!(listed(&rx), (Some(149), vec![100]));
         arrive(&mut rx, 100).unwrap();
-        // The choke comes at a window and a half of full packets.
+        // The choke comes at a span and a half of full packets.
         let mut seq = 150;
         while !rx.blocked {
             arrive(&mut rx, seq).unwrap();
             seq += 1;
         }
-        assert_eq!(seq as usize, WINDOW + WINDOW / 2);
+        assert_eq!(seq as usize, RECEIVE_SPAN + RECEIVE_SPAN / 2);
         assert_eq!(listed(&rx), (Some(seq - 1), vec![]));
         // A peer that sends on through the choke is held to the ceiling.
         while arrive(&mut rx, seq).is_ok() {
             seq += 1;
         }
-        assert_eq!(seq as usize, 2 * WINDOW);
+        assert_eq!(seq as usize, 2 * RECEIVE_SPAN);
         assert!(matches!(arrive(&mut rx, seq), Err(Error::Held)));
         assert_eq!(listed(&rx), (Some(seq - 1), vec![]));
     }
@@ -1905,10 +1918,10 @@ mod tests {
     // ceiling on both.
     #[test]
     fn unread_data_and_data_past_a_hole_share_only_the_ceiling() {
-        let budget = Budget::new(64).unwrap();
+        let budget = Budget::new(256).unwrap();
         let size = weaver_i2p_proto::streaming::MTU;
         let cost = Receive::cost(&vec![0; size]);
-        for (unread, ahead) in [(1, 511), (512, 511), (767, 257)] {
+        for (unread, ahead) in [(1, 1535), (1536, 1535), (2303, 769)] {
             let held = Arc::new(AtomicUsize::new(0));
             let mut rx = Receive::new(
                 &budget,
@@ -1921,7 +1934,7 @@ mod tests {
                 rx.deliver(&mail);
             }
             let mut kept = 0;
-            for seq in unread + 1..unread + WINDOW as u32 {
+            for seq in unread + 1..unread + RECEIVE_SPAN as u32 {
                 match rx.insert(&data(seq, size), &budget) {
                     Ok(_) => kept += 1,
                     Err(Error::Held) => {}
@@ -1952,14 +1965,14 @@ mod tests {
                 held.clone(),
             );
             let mail = Mail::new(id, budget.clone(), Arc::default()).unwrap();
-            // The peer sends until choked, then a window more.
+            // The peer sends until choked, then a span more.
             let mut seq = 0;
             while !rx.blocked {
                 rx.insert(&data(seq, size), &budget).unwrap();
                 rx.deliver(&mail);
                 seq += 1;
             }
-            for _ in 0..WINDOW {
+            for _ in 0..RECEIVE_SPAN {
                 if rx.insert(&data(seq, size), &budget).is_ok() {
                     rx.deliver(&mail);
                 }
@@ -2003,7 +2016,7 @@ mod tests {
                 Arc::new(Reserve::new(&budget).unwrap()),
                 held.clone(),
             );
-            for seq in 1..WINDOW as u32 {
+            for seq in 1..RECEIVE_SPAN as u32 {
                 match rx.insert(&data(seq, size), &budget) {
                     Ok(_) => {}
                     Err(Error::Held) => {
@@ -2389,7 +2402,7 @@ mod tests {
             tx.acknowledge(&ack(n), due).unwrap();
         }
         let next = tx.remember_pending(item, false);
-        assert_eq!(slot(next), slot(seq));
+        assert_eq!(slot(next, WINDOW), slot(seq, WINDOW));
         assert!(!tx.complete(seq, None));
         assert!(tx.complete(next, Some(due)));
     }
@@ -2667,7 +2680,7 @@ mod tests {
         };
         for round in 0..4000u32 {
             let next = u32::try_from(draw() % 3000).unwrap();
-            let span = u32::try_from(draw() % WINDOW as u64).unwrap();
+            let span = u32::try_from(draw() % RECEIVE_SPAN as u64).unwrap();
             // From sparse to dense, and runs longer than one word.
             let density = draw() % 8;
             rx.bitmap = Bits::default();

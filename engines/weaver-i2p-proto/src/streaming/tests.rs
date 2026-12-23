@@ -215,13 +215,13 @@ fn holes_encode_exactly_as_the_list_they_name() {
             7 => u64::MAX,
             d => (0..d).fold(0, |bits, _| bits | draw()),
         });
-        let holes = Holes::new(from, len, bits);
+        let holes = Box::new(Holes::new(from, len, bits));
         let list: Vec<u32> = (0..len)
             .filter(|&i| bits[i / 64] >> (i % 64) & 1 == 0)
             .map(|i| from + i as u32)
             .collect();
         assert!(
-            Nacks::Holes(holes).iter().eq(list.iter().copied()),
+            Nacks::Holes(holes.clone()).iter().eq(list.iter().copied()),
             "round {round}"
         );
         let packet = |nacks| Packet {

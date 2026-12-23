@@ -348,7 +348,7 @@ pub struct Packet {
 }
 
 /// The most sequences a [`Holes`] spans.
-pub const HOLE_SPAN: usize = 512;
+pub const HOLE_SPAN: usize = 1536;
 const HOLE_WORDS: usize = HOLE_SPAN / 64;
 
 /// The sequences a packet names missing, ascending, at most 255 of them
@@ -357,8 +357,9 @@ const HOLE_WORDS: usize = HOLE_SPAN / 64;
 pub enum Nacks {
     /// One by one, as a peer's packet lists them.
     Listed(Vec<u32>),
-    /// Read from a receive window as the packet is encoded.
-    Holes(Holes),
+    /// Read from a receive window as the packet is encoded. Boxed, so a
+    /// packet that names none carries no room for them.
+    Holes(Box<Holes>),
 }
 
 impl Default for Nacks {
