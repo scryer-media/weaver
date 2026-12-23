@@ -27,9 +27,9 @@ pub use parser::{
 };
 pub use post_check::{
     HashKind, HeaderProblem, INCOMPLETE_META, INCOMPLETE_META_VALUE, MessageIdProblem,
-    NzbCheckFault, ParseProblem, PasswordProblem, PostedFile, PostedManifest, PostedPart,
-    RoundTripBreak, SizeProblem, check_nzb_well_formed, check_posted_nzb, file_hash_tags,
-    is_incomplete, par2_pin_tags, parse_file_hash,
+    NzbCheckFault, ParseProblem, PasswordProblem, PostedCut, PostedFile, PostedManifest,
+    PostedPart, RoundTripBreak, SizeProblem, check_nzb_well_formed, check_posted_nzb,
+    file_hash_tags, is_incomplete, par2_pin_tags, parse_file_hash,
 };
 pub use types::{Nzb, NzbFile, NzbMeta, NzbSegment};
 pub use writer::{SEGMENT_BYTES_LIMIT, write_nzb};

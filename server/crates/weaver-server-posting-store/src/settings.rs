@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use weaver_posting::{
-    DEFAULT_ARTICLE_BYTES, DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH, DEFAULT_RECOVERY_PERCENT,
-    IdentityPlan, JobSeed, JobSettings, Obfuscation, Packaging, PostLimits, Recovery,
-    SettingsError, SevenZSettings, validate_settings,
+    CutStyle, DEFAULT_ARTICLE_BYTES, DEFAULT_CHECK_DELAY, DEFAULT_LINE_LENGTH,
+    DEFAULT_RECOVERY_PERCENT, IdentityPlan, JobSeed, JobSettings, Obfuscation, Packaging,
+    PostLimits, Recovery, SettingsError, SevenZSettings, validate_settings,
 };
 
 // The settings key the saved defaults are kept under.
@@ -405,6 +405,7 @@ impl ResolvedSettings {
     pub fn job_settings(&self, seed: JobSeed, date_unix: u64) -> JobSettings {
         JobSettings {
             article_bytes: self.article_bytes.value,
+            par2_cut: CutStyle::Par2PacketAligned,
             line_length: self.line_length.value as usize,
             identity: IdentityPlan {
                 seed,
