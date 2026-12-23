@@ -2683,3 +2683,20 @@ kind = "sql"
 file = "migrations/0172_oauth_server/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 173
+description = "One-time codes, recovery codes and passkeys"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_one_time_codes_and_passkeys/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_one_time_codes_and_passkeys/postgres.sql"
+engine = "postgres"
+scope = "all"

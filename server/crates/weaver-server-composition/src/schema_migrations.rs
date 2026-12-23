@@ -871,6 +871,90 @@ mod tests {
         }
     }
 
+    // One secret, one row for each recovery code, one passkey for each
+    // credential, and an index behind every lookup.
+    #[tokio::test]
+    async fn the_one_time_code_and_passkey_migration_keys_its_tables() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("One-time codes"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        let code = "INSERT INTO one_time_code (id, secret, algorithm, digits, period_seconds)
+                    VALUES";
+        let recovery = "INSERT INTO one_time_recovery_codes (code_hash) VALUES";
+        let passkey = "INSERT INTO passkeys (credential_id, name, rp_id, user_handle, created_at,
+                           credential_format, credential) VALUES";
+        for (statement, kept) in [
+            (format!("{code} (1, 's', 'SHA1', 6, 30)"), true),
+            (format!("{code} (1, 's', 'SHA1', 6, 30)"), false),
+            (format!("{code} (2, 's', 'SHA1', 6, 30)"), false),
+            (format!("{recovery} (x'01'), (x'02')"), true),
+            (format!("{recovery} (x'01')"), false),
+            (
+                format!("{passkey} (x'01', 'n', 'h', x'02', 1, 1, x'03')"),
+                true,
+            ),
+            (
+                format!("{passkey} (x'01', 'n', 'i', x'02', 1, 1, x'03')"),
+                false,
+            ),
+        ] {
+            let saved = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                .execute(&pool)
+                .await;
+            assert_eq!(saved.is_ok(), kept, "{statement}");
+        }
+        for (statement, index) in [
+            (
+                "SELECT id FROM passkeys WHERE credential_id = x'01'",
+                "idx_passkeys_credential",
+            ),
+            (
+                "SELECT id FROM passkeys WHERE rp_id = 'h' ORDER BY id LIMIT 1",
+                "idx_passkeys_rp",
+            ),
+            (
+                "UPDATE one_time_recovery_codes SET used_at = 1
+                 WHERE code_hash = x'01' AND used_at IS NULL",
+                "sqlite_autoindex_one_time_recovery_codes_1",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {statement}"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(
+                plan.iter()
+                    .all(|(.., step)| step.contains(index) && !step.contains("TEMP B-TREE")),
+                "{statement}: {plan:?}"
+            );
+        }
+    }
+
     // Sessions kept before the sign-in provider were signed in with the
     // password, and there is at most one provider.
     #[tokio::test]
@@ -1812,7 +1896,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 172);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 173);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

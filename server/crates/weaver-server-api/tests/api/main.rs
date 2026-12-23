@@ -26,6 +26,7 @@ mod script_run;
 mod security_policy;
 mod server_management;
 mod settings;
+mod sign_in_methods;
 mod speed_test;
 mod submit_and_lifecycle;
 mod submit_any;

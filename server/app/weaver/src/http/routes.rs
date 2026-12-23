@@ -281,6 +281,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         .route("/api/auth/csrf", get(super::auth::csrf_handler))
         .route("/api/auth/status", get(super::auth::auth_status_handler))
         .merge(super::oidc::routes())
+        .merge(super::passkey::routes())
         .merge(super::oauth::routes())
         .route("/", get(super::assets::static_handler))
         .fallback(get(super::assets::static_handler))
@@ -298,6 +299,14 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             schema
                 .data::<weaver_server_core::auth::oidc_sign_in::OidcSignIn>()
                 .cloned(),
+        ))
+        // The ceremonies under way are shared with the settings that add
+        // passkeys.
+        .layer(Extension(
+            schema
+                .data::<weaver_server_core::auth::Passkeys>()
+                .cloned()
+                .unwrap_or_default(),
         ))
         .layer(Extension(schema))
         .layer(Extension(backup))

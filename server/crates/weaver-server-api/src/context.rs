@@ -207,6 +207,8 @@ pub fn build_schema_with_backup(
     .data(context.usage_recorder)
     .data(context.vpn_accounts)
     .data(context.torrent_availability)
+    .data(weaver_server_core::auth::OneTimeCodes::default())
+    .data(weaver_server_core::auth::Passkeys::default())
     .data(replay)
     .data(history_delete_manager)
     .data(staged_upload_manager)

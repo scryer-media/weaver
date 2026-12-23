@@ -3137,6 +3137,49 @@ type MutationRoot {
 	provider and makes that account the only one that may sign in.
 	"""
 	startOidcSubjectLink: String!
+	"""
+	Make a one-time code secret that waits for `confirmOneTimeCodes`.
+	Sign-in stays as it is until then, and a second start replaces the
+	first.
+	"""
+	startOneTimeCodes: OneTimeCodeEnrolment!
+	"""
+	Turn one-time codes on with a code of the started secret. Returns the
+	recovery codes, which cannot be shown again.
+	"""
+	confirmOneTimeCodes(code: String!): [String!]!
+	"""
+	Replace every recovery code. Returns the new ones, which cannot be
+	shown again.
+	"""
+	regenerateRecoveryCodes: [String!]!
+	"""
+	Turn one-time codes off and delete the secret and the recovery codes.
+	False when there was nothing to delete.
+	"""
+	turnOffOneTimeCodes: Boolean!
+	"""
+	Start adding a passkey for the host of the page that asks.
+	"""
+	startPasskeyRegistration: PasskeyRegistration!
+	"""
+	Add the passkey the browser's authenticator made.
+	"""
+	finishPasskeyRegistration(		ceremony: String!,
+		"""
+		The browser's public key credential, bytes in base64url.
+		"""
+		credential: JSON!,		name: String!
+	): Passkey!
+	"""
+	Give a passkey another name.
+	"""
+	renamePasskey(id: Int!, name: String!): Passkey!
+	"""
+	Remove a passkey. Sessions it signed in go on. False when there was no
+	such passkey.
+	"""
+	removePasskey(id: Int!): Boolean!
 	previewRssFeed(id: Int!): [RssSeenItem!]!
 	"""
 	Add a new RSS feed.
@@ -4237,6 +4280,34 @@ type OidcSettings {
 	provider: OidcProviderSettings
 }
 
+"""
+What an authenticator app takes to make one-time codes. Shown once.
+"""
+type OneTimeCodeEnrolment {
+	"""
+	The `otpauth` address a QR code carries.
+	"""
+	authenticatorUrl: String!
+	"""
+	The same secret in base32, to type.
+	"""
+	secret: String!
+}
+
+"""
+One-time codes at password sign-in.
+"""
+type OneTimeCodeStatus {
+	"""
+	When they were turned on, in milliseconds since 1970. Null while off.
+	"""
+	enabledAt: Float
+	"""
+	Recovery codes not used yet.
+	"""
+	recoveryCodesLeft: Int!
+}
+
 enum OperatingSystemGql {
 	LINUX
 	MACOS
@@ -4268,6 +4339,41 @@ type P2pTestResult {
 	rungs: [P2pRung!]!
 	mappedPort: Int
 	exposure: TorrentExposure
+}
+
+"""
+A passkey that signs in on one host.
+"""
+type Passkey {
+	id: Int!
+	name: String!
+	"""
+	The host it signs in on.
+	"""
+	host: String!
+	"""
+	When it was added, in milliseconds since 1970.
+	"""
+	addedAt: Float!
+	"""
+	When it last signed in, in milliseconds since 1970.
+	"""
+	lastUsedAt: Float
+}
+
+"""
+A passkey that waits for the browser's authenticator.
+"""
+type PasskeyRegistration {
+	"""
+	Sent back with the authenticator's answer, within five minutes.
+	"""
+	ceremony: String!
+	"""
+	The browser's `navigator.credentials.create` options, bytes in
+	base64url.
+	"""
+	options: JSON!
 }
 
 type PathOverride {
@@ -5177,6 +5283,28 @@ type QueryRoot {
 	The sign-in provider's settings.
 	"""
 	oidcSettings: OidcSettings!
+	"""
+	Whether password sign-in asks for a one-time code.
+	"""
+	oneTimeCodeStatus: OneTimeCodeStatus!
+	"""
+	The passkeys that sign in, newest first.
+	"""
+	passkeys(
+		"""
+		Passkeys per page: 50 when absent, at most 200.
+		"""
+		limit: Int,
+		"""
+		Passkeys to skip.
+		"""
+		offset: Int
+	): [Passkey!]!
+	"""
+	Whether the page that asks can add a passkey: passkeys need `https` on
+	a host name, or `localhost`.
+	"""
+	passkeysAvailable: Boolean!
 	"""
 	The apps linked with OAuth, newest first.
 	"""

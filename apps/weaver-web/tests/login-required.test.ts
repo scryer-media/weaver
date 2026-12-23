@@ -46,6 +46,8 @@ test("browser refusals recheck sign-in without replaying the refused request", a
       ["http://localhost:9090/graphql", 500],
       ["http://localhost:8080/graphql", 403],
       ["http://localhost:9090/api/login", 403],
+      ["http://localhost:9090/api/auth/passkey/start", 401],
+      ["http://localhost:9090/api/auth/passkey/finish", 401],
     ] as const) {
       status = responseStatus;
       calls.length = 0;

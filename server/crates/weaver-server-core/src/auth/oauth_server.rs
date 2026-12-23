@@ -17,7 +17,7 @@ use weaver_server_db::persistence::connection::Database;
 use weaver_server_oidc::pkce::{S256, random_urlsafe, s256_challenge};
 use weaver_server_oidc::{OidcError, OsRandom, RandomSource, Secret};
 
-use super::oidc_sign_in::{Clock, SystemClock, unix};
+use super::clock::{Clock, SystemClock, unix};
 use super::{
     AccessGrant, CodeRefusal, NewClient, NewCode, NewTokenPair, OauthQueries, OauthScope,
     PresentedCode, PresentedToken, RefreshRefusal, StoredClient, hash_api_key,

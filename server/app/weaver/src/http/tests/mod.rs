@@ -2253,6 +2253,7 @@ mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
+mod sign_in_steps;
 mod torrent_graphql;
 mod upload_nzb_tests;
 mod upload_torrent_tests;

@@ -2,13 +2,18 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod api_keys;
+pub mod clock;
 pub mod model;
 pub mod oauth;
 pub mod oidc;
+pub mod one_time_codes;
+pub mod passkeys;
 pub mod password;
 pub mod repository;
 pub mod service;
 pub mod signing;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use api_keys::{ApiKeyAuthRow, ApiKeyRow};
 pub use model::{ApiKeyCache, CachedLoginAuth, CallerScope, LoginAuthCache};
@@ -20,6 +25,10 @@ pub use oauth::{
 pub use oidc::{
     MAX_CA_PEM_BYTES, OidcProviderNames, OidcProviderQueries, OidcSignInPage, StoredOidcProvider,
 };
+pub use one_time_codes::{
+    CodeCheck, Enrolment, OneTimeCodeError, OneTimeCodeRefusal, OneTimeCodes, OneTimeCodesOn,
+};
+pub use passkeys::{PasskeyError, PasskeyRefusal, Passkeys, StoredPasskey};
 pub use password::{MIN_PASSWORD_CHARS, check_password_length, hash_password, verify_password};
 pub use repository::{AuthCredentials, BrowserSession, SignInMethod};
 pub use service::{

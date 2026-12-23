@@ -361,6 +361,27 @@ pub(super) fn page_origin(
             .is_websocket_origin_allowed(&origin, Some(&host), Some(peer), headers)
             .then_some(origin);
     }
+    requested_origin(security, peer, headers)
+}
+
+// The address the asking page is on, as the browser or the request names it,
+// for an answer that depends on it but grants nothing.
+pub(super) fn asking_origin(
+    security: &RuntimeSecurityConfig,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Option<String> {
+    if headers.contains_key(header::ORIGIN) || headers.contains_key(header::REFERER) {
+        return named_origin(headers);
+    }
+    requested_origin(security, peer, headers)
+}
+
+fn requested_origin(
+    security: &RuntimeSecurityConfig,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Option<String> {
     let secure = browser_cookie_secure(security, peer, headers, "").ok()?;
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let scheme = if secure { "https" } else { "http" };

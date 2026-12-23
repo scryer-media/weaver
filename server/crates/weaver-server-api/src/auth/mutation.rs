@@ -8,6 +8,8 @@ use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 
 use crate::auth::oidc::{self, OidcProviderInput, OidcProviderTest, OidcSettings};
+use crate::auth::one_time_codes::{self, OneTimeCodeEnrolment};
+use crate::auth::passkeys::{self, Passkey, PasskeyRegistration};
 use crate::auth::types::{ApiKey, ApiKeyScope, CreateApiKeyResult};
 use crate::auth::{
     AdminGuard, FreshAdminGuard, generate_api_key, graphql_error, hash_api_key, invalid_input,
@@ -603,5 +605,65 @@ impl AuthMutation {
     #[graphql(guard = "FreshAdminGuard")]
     async fn start_oidc_subject_link(&self, ctx: &Context<'_>) -> Result<String> {
         oidc::start_subject_link(ctx).await
+    }
+    /// Make a one-time code secret that waits for `confirmOneTimeCodes`.
+    /// Sign-in stays as it is until then, and a second start replaces the
+    /// first.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn start_one_time_codes(&self, ctx: &Context<'_>) -> Result<OneTimeCodeEnrolment> {
+        one_time_codes::start(ctx).await
+    }
+
+    /// Turn one-time codes on with a code of the started secret. Returns the
+    /// recovery codes, which cannot be shown again.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn confirm_one_time_codes(&self, ctx: &Context<'_>, code: String) -> Result<Vec<String>> {
+        one_time_codes::confirm(ctx, code).await
+    }
+
+    /// Replace every recovery code. Returns the new ones, which cannot be
+    /// shown again.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn regenerate_recovery_codes(&self, ctx: &Context<'_>) -> Result<Vec<String>> {
+        one_time_codes::regenerate_recovery_codes(ctx).await
+    }
+
+    /// Turn one-time codes off and delete the secret and the recovery codes.
+    /// False when there was nothing to delete.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn turn_off_one_time_codes(&self, ctx: &Context<'_>) -> Result<bool> {
+        one_time_codes::turn_off(ctx).await
+    }
+
+    /// Start adding a passkey for the host of the page that asks.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn start_passkey_registration(&self, ctx: &Context<'_>) -> Result<PasskeyRegistration> {
+        passkeys::start_registration(ctx).await
+    }
+
+    /// Add the passkey the browser's authenticator made.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn finish_passkey_registration(
+        &self,
+        ctx: &Context<'_>,
+        ceremony: String,
+        #[graphql(desc = "The browser's public key credential, bytes in base64url.")]
+        credential: async_graphql::Json<serde_json::Value>,
+        name: String,
+    ) -> Result<Passkey> {
+        passkeys::finish_registration(ctx, ceremony, credential.0, name).await
+    }
+
+    /// Give a passkey another name.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn rename_passkey(&self, ctx: &Context<'_>, id: i64, name: String) -> Result<Passkey> {
+        passkeys::rename(ctx, id, name).await
+    }
+
+    /// Remove a passkey. Sessions it signed in go on. False when there was no
+    /// such passkey.
+    #[graphql(guard = "FreshAdminGuard")]
+    async fn remove_passkey(&self, ctx: &Context<'_>, id: i64) -> Result<bool> {
+        passkeys::remove(ctx, id).await
     }
 }

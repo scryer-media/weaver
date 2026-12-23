@@ -3,6 +3,7 @@
 
 import { useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Translate } from "@/lib/context/translate-context";
+import { answerWithPasskey, type RequestOptions } from "./passkeys.ts";
 
 /**
  * Whether this browser has to sign in before the interface can do anything.
@@ -23,15 +24,18 @@ export interface AuthStatus {
   setupRequired?: boolean;
   oidc?: { displayName: string } | null;
   passwordLogin?: boolean;
+  passkey?: boolean;
 }
 
 /** How this server lets a browser sign in. */
 export interface SignInWays {
   provider: string | null;
   password: boolean;
+  /** Whether a passkey made for this address may sign in. */
+  passkey: boolean;
 }
 
-let ways: SignInWays = { provider: null, password: true };
+let ways: SignInWays = { provider: null, password: true, passkey: false };
 
 /** The ways in, as the last status answer gave them. */
 export function useSignInWays(): SignInWays {
@@ -50,8 +54,16 @@ function loginUrl(): string {
   return new URL("api/login", document.baseURI).href;
 }
 
+function passkeyUrl(step: "start" | "finish"): string {
+  return new URL(`api/auth/passkey/${step}`, document.baseURI).href;
+}
+
 function noteSignInWays(next: SignInWays) {
-  if (next.provider === ways.provider && next.password === ways.password) {
+  if (
+    next.provider === ways.provider &&
+    next.password === ways.password &&
+    next.passkey === ways.passkey
+  ) {
     return;
   }
   ways = next;
@@ -67,6 +79,7 @@ export function noteAuthStatus(status: AuthStatus) {
     noteSignInWays({
       provider: status.oidc?.displayName ?? null,
       password: status.passwordLogin ?? true,
+      passkey: status.passkey ?? false,
     });
   }
   if (required || !status.enabled || status.authenticated) {
@@ -104,7 +117,12 @@ export function recheckLoginRequired(): Promise<void> {
  */
 export function watchForSignOut() {
   const origin = new URL(document.baseURI).origin;
-  const ownEndpoints = new Set([authStatusUrl(), loginUrl()]);
+  const ownEndpoints = new Set([
+    authStatusUrl(),
+    loginUrl(),
+    passkeyUrl("start"),
+    passkeyUrl("finish"),
+  ]);
   const nativeFetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const response = await nativeFetch(input, init);
@@ -170,44 +188,69 @@ export function useLoginEnabled(): boolean {
   );
 }
 
-/** The answer to a password sign-in while only the provider signs people in. */
-const PASSWORD_LOGIN_DISABLED = "PASSWORD_LOGIN_DISABLED";
+/** The refusals a sign-in page answers in its own words or with a next step. */
+type SignInRefusal =
+  | "PASSWORD_LOGIN_DISABLED"
+  | "ONE_TIME_CODE_REQUIRED"
+  | "ONE_TIME_CODE_INVALID"
+  | "PASSKEY_REFUSED"
+  | "PASSKEY_CEREMONY_EXPIRED";
 
-type SignInOutcome =
-  | { ok: true }
-  | { ok: false; passwordOff: boolean; status: number; message: string };
+/** The message each refusal shows; null where the page asks for a code instead. */
+const REFUSAL_TEXT: Record<SignInRefusal, string | null> = {
+  PASSWORD_LOGIN_DISABLED: "next.login.passwordOff",
+  ONE_TIME_CODE_REQUIRED: null,
+  ONE_TIME_CODE_INVALID: "next.login.codeInvalid",
+  PASSKEY_REFUSED: "next.login.passkeyRefused",
+  PASSKEY_CEREMONY_EXPIRED: "next.oidc.reason.SIGN_IN_EXPIRED",
+};
 
-/** Post the credentials; rejects only when Weaver cannot be reached at all. */
-async function signIn(
-  username: string,
-  password: string,
-  remember: boolean,
-): Promise<SignInOutcome> {
-  const response = await fetch(loginUrl(), {
+function refusalOf(code: string | undefined): SignInRefusal | null {
+  return code !== undefined && Object.hasOwn(REFUSAL_TEXT, code)
+    ? (code as SignInRefusal)
+    : null;
+}
+
+type Refused = {
+  ok: false;
+  refusal: SignInRefusal | null;
+  status: number;
+  message: string;
+};
+
+/** One sign-in request; rejects only when Weaver cannot be reached at all. */
+async function post<T>(
+  url: string,
+  body: object,
+): Promise<{ ok: true; answer: T } | Refused> {
+  const response = await fetch(url, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password, remember }),
+    body: JSON.stringify(body),
   });
   if (response.ok) {
-    return { ok: true };
+    return { ok: true, answer: (await response.json()) as T };
   }
   const payload = (await response.json().catch(() => ({}))) as {
     error?: string;
     code?: string;
   };
-  const passwordOff = payload.code === PASSWORD_LOGIN_DISABLED;
-  if (passwordOff) {
+  const refusal = refusalOf(payload.code);
+  if (refusal === "PASSWORD_LOGIN_DISABLED") {
     // Turned off since this page loaded: the status answer brings the new ways in.
     void recheckLoginRequired();
   }
   return {
     ok: false,
-    passwordOff,
+    refusal,
     status: response.status,
     message: payload.error ?? `HTTP ${response.status}`,
   };
 }
+
+/** What the page asks for: the credentials, or a code once those were right. */
+export type SignInStep = "credentials" | "code" | "recoveryCode";
 
 /**
  * Both interfaces' sign-in pages: the same form state and the same outcome,
@@ -221,37 +264,100 @@ export function useSignInForm(t: Translate) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
+  const [step, setStep] = useState<SignInStep>("credentials");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) {
-      return;
-    }
+  const refused = (outcome: Refused, unauthorized: string) => {
+    const known = outcome.refusal && REFUSAL_TEXT[outcome.refusal];
+    setError(
+      known
+        ? t(known)
+        : outcome.status === 401
+          ? t(unauthorized)
+          : outcome.status === 429
+            ? t("next.login.tooMany")
+            : t("next.login.failed", { error: outcome.message }),
+    );
+  };
+
+  /** Runs one sign-in; it resolves to true once the page is signed in. */
+  const attempt = (work: () => Promise<boolean>) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
-    void signIn(username, password, remember)
-      .catch(() => null)
-      .then((outcome) => {
-        if (outcome?.ok) {
-          window.location.reload();
-          return;
-        }
-        setBusy(false);
-        setError(
-          outcome === null
-            ? t("next.login.unreachable")
-            : outcome.passwordOff
-              ? t("next.login.passwordOff")
-              : outcome.status === 401
-                ? t("next.login.invalid")
-                : outcome.status === 429
-                  ? t("next.login.tooMany")
-                  : t("next.login.failed", { error: outcome.message }),
-        );
+    void work()
+      .catch(() => {
+        setError(t("next.login.unreachable"));
+        return false;
+      })
+      .then((signedIn) => {
+        if (signedIn) window.location.reload();
+        else setBusy(false);
       });
   };
+
+  const askFor = (next: SignInStep) => {
+    setStep(next);
+    setCode("");
+    setError(null);
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    attempt(async () => {
+      const outcome = await post(loginUrl(), {
+        username,
+        password,
+        remember,
+        ...(step === "credentials" ? {} : { code }),
+      });
+      if (outcome.ok) return true;
+      setCode("");
+      switch (outcome.refusal) {
+        case "ONE_TIME_CODE_REQUIRED":
+          setStep("code");
+          return false;
+        case "ONE_TIME_CODE_INVALID":
+          break;
+        case "PASSWORD_LOGIN_DISABLED":
+        case "PASSKEY_REFUSED":
+        case "PASSKEY_CEREMONY_EXPIRED":
+        case null:
+          // Anything but the code: the credentials are what to look at again.
+          if (outcome.status === 401) setStep("credentials");
+      }
+      refused(outcome, "next.login.invalid");
+      return false;
+    });
+  };
+
+  const signInWithPasskey = () =>
+    attempt(async () => {
+      const started = await post<{ ceremony: string; options: RequestOptions }>(
+        passkeyUrl("start"),
+        {},
+      );
+      if (!started.ok) {
+        refused(started, "next.login.passkeyRefused");
+        return false;
+      }
+      const { ceremony, options } = started.answer;
+      const given = await answerWithPasskey(options);
+      if (!given.ok) {
+        setError(t("next.passkeys.notUsed"));
+        return false;
+      }
+      const finished = await post(passkeyUrl("finish"), {
+        ceremony,
+        credential: given.credential,
+        remember,
+      });
+      if (finished.ok) return true;
+      refused(finished, "next.login.passkeyRefused");
+      return false;
+    });
 
   return {
     username,
@@ -260,10 +366,19 @@ export function useSignInForm(t: Translate) {
     setPassword,
     remember,
     setRemember,
+    step,
+    askFor,
+    code,
+    setCode,
     busy,
     error,
-    canSubmit: !busy && username.length > 0 && password.length > 0,
+    canSubmit:
+      !busy &&
+      username.length > 0 &&
+      password.length > 0 &&
+      (step === "credentials" || code.trim().length > 0),
     submit,
+    signInWithPasskey,
   };
 }
 

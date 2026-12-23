@@ -4,6 +4,8 @@
 pub mod guards;
 pub mod oauth;
 pub mod oidc;
+pub mod one_time_codes;
+pub mod passkeys;
 pub mod types;
 
 pub use crate::schema::auth_mutation as mutation;

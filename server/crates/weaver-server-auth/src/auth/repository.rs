@@ -39,6 +39,7 @@ pub enum SignInMethod {
     Password,
     // By the provider, as the account its `sub` names.
     Oidc { subject: String },
+    Passkey,
 }
 
 impl SignInMethod {
@@ -47,13 +48,14 @@ impl SignInMethod {
         match self {
             Self::Password => PASSWORD_SIGN_IN,
             Self::Oidc { .. } => OIDC_SIGN_IN,
+            Self::Passkey => PASSKEY_SIGN_IN,
         }
     }
 
     // What `browser_sessions.sign_in_subject` holds.
     pub fn subject(&self) -> Option<&str> {
         match self {
-            Self::Password => None,
+            Self::Password | Self::Passkey => None,
             Self::Oidc { subject } => Some(subject),
         }
     }
@@ -64,6 +66,7 @@ impl SignInMethod {
         match sign_in {
             PASSWORD_SIGN_IN => Some(Self::Password),
             OIDC_SIGN_IN => subject.map(|subject| Self::Oidc { subject }),
+            PASSKEY_SIGN_IN => Some(Self::Passkey),
             _ => None,
         }
     }
@@ -71,6 +74,7 @@ impl SignInMethod {
 
 const PASSWORD_SIGN_IN: &str = "password";
 pub(super) const OIDC_SIGN_IN: &str = "oidc";
+const PASSKEY_SIGN_IN: &str = "passkey";
 
 // Server-side record for one browser credential. Raw credentials and CSRF
 // values never enter this type: callers pass their one-way verifiers only.
@@ -146,7 +150,9 @@ impl AuthRepositoryQueries for Database {
                             &[SqlArg::Text(key.to_string()), SqlArg::Text(value.to_string())],
                         ).await?;
                     }
-                    super::oidc::restore_password_login(tx).await
+                    super::oidc::restore_password_login(tx).await?;
+                    super::one_time_codes::delete_all(tx).await?;
+                    Ok(())
                 })
             }).await
         })
@@ -330,7 +336,9 @@ impl AuthRepositoryQueries for Database {
                         &[SqlArg::Text(SETUP_COMPLETED_SETTING_KEY.to_string())],
                     )
                     .await?;
-                    super::oidc::restore_password_login(tx).await
+                    super::oidc::restore_password_login(tx).await?;
+                    super::one_time_codes::delete_all(tx).await?;
+                    Ok(())
                 })
             })
             .await

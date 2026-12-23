@@ -287,6 +287,7 @@ impl WebSocketAuthorization {
                 headers: headers.clone(),
             },
         );
+        data.insert(browser_origin(headers));
         data
     }
 }
@@ -560,10 +561,18 @@ pub(super) async fn graphql_handler(
     }
     let mut request = read_request(&headers, body, body_limit(&request_auth.security)).await?;
     request = request
+        .data(browser_origin(&headers))
         .data(resolved.scope)
         .data(resolved.identity)
         .data(weaver_server_api::auth::types::NetworkRequestSecurityContext { peer, headers });
     Ok(schema.execute(request).await.into())
+}
+
+// The page a request comes from, which is where a passkey is made.
+fn browser_origin(headers: &HeaderMap) -> weaver_server_api::auth::types::BrowserOrigin {
+    weaver_server_api::auth::types::BrowserOrigin(
+        super::auth::canonical_browser_origin(headers).ok(),
+    )
 }
 
 // Whether the page that opened this socket is this application.

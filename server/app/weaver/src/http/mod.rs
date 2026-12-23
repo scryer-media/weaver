@@ -13,6 +13,7 @@ mod metrics;
 mod nzbget;
 mod oauth;
 mod oidc;
+mod passkey;
 mod request_metrics;
 mod routes;
 mod setup_code;
