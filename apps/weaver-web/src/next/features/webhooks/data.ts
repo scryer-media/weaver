@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useClient, type Client, type OperationResult } from "urql";
+import {
+  useClient,
+  type Client,
+  type OperationContext,
+  type OperationResult,
+} from "urql";
 import {
   ADD_WEBHOOK_MUTATION,
+  NEW_WEBHOOK_SECRET_QUERY,
   PREVIEW_WEBHOOK_TEMPLATE_QUERY,
   REMOVE_WEBHOOK_MUTATION,
   SET_WEBHOOK_ENABLED_MUTATION,
@@ -46,9 +52,12 @@ export function webhookApi(client: Client): WebhookApi {
     name: Name,
     document: typeof WEBHOOKS_QUERY,
     variables: Record<string, unknown> = {},
+    context?: Partial<OperationContext>,
   ) =>
     result(
-      await client.query<Answer<Name>>(document, variables).toPromise(),
+      await client
+        .query<Answer<Name>>(document, variables, context)
+        .toPromise(),
       (data) => data[name],
     );
   const mutate = async <Name extends keyof WebhookApi>(
@@ -81,6 +90,16 @@ export function webhookApi(client: Client): WebhookApi {
     webhookRoutes: () => query("webhookRoutes", WEBHOOK_ROUTES_QUERY),
     previewWebhookTemplate: (preview) =>
       query("previewWebhookTemplate", PREVIEW_WEBHOOK_TEMPLATE_QUERY, preview),
+    // Another one each time, whatever policy the client reads by.
+    newWebhookSecret: () =>
+      query(
+        "newWebhookSecret",
+        NEW_WEBHOOK_SECRET_QUERY,
+        {},
+        {
+          requestPolicy: "network-only",
+        },
+      ),
     addWebhook: (input) =>
       mutate("addWebhook", ADD_WEBHOOK_MUTATION, { input }),
     updateWebhook: (id, input) =>

@@ -25,11 +25,11 @@ import {
   routeKey,
   webhookForm,
   webhookInput,
-  type SecretEdit,
   type WebhookForm,
 } from "./form";
 import { HeaderRows, type HeaderRowProblem } from "./HeaderRows";
 import { webhookFieldRefusal } from "./refusal";
+import { SigningSecretField } from "./SigningSecretField";
 import { TemplateField } from "./TemplateField";
 import {
   WEBHOOK_CONTENT_TYPES,
@@ -166,37 +166,39 @@ export function WebhookEditor({
     setError(refusalMessage(t, result.error));
   };
 
-  const secretField = (
-    fieldId: string,
-    label: string,
-    stored: boolean,
-    edit: SecretEdit,
-    onEdit: (next: SecretEdit) => void,
-  ): FieldSpec => ({
-    id: fieldId,
-    label,
-    control: stored
-      ? {
-          kind: "custom",
-          control: (
-            <StoredSecret
-              label={label}
-              edit={edit}
-              password
-              onText={(next) => onEdit(next === "" ? undefined : next)}
-              onCleared={(cleared) => onEdit(cleared ? null : undefined)}
-              testId={testIds.field(fieldId)}
-            />
-          ),
-        }
-      : {
-          kind: "text",
-          type: "password",
-          secret: true,
-          value: edit ?? "",
-          onChange: (next) => onEdit(next === "" ? undefined : next),
-        },
-  });
+  const passwordField = (stored: boolean): FieldSpec => {
+    const id = "webhookPassword";
+    const label = t("next.rss.password");
+    const type = (text: string) =>
+      patch({ password: text === "" ? undefined : text });
+    return {
+      id,
+      label,
+      control: stored
+        ? {
+            kind: "custom",
+            control: (
+              <StoredSecret
+                label={label}
+                edit={form.password}
+                password
+                onText={type}
+                onCleared={(cleared) =>
+                  patch({ password: cleared ? null : undefined })
+                }
+                testId={testIds.field(id)}
+              />
+            ),
+          }
+        : {
+            kind: "text",
+            type: "password",
+            secret: true,
+            value: form.password ?? "",
+            onChange: type,
+          },
+    };
+  };
 
   const sections = (): EditorSection[] => {
     if (loaded === null) return [];
@@ -419,20 +421,29 @@ export function WebhookEditor({
               onChange: (username) => patch({ username }),
             },
           },
-          secretField(
-            "webhookPassword",
-            t("next.rss.password"),
-            loaded.detail?.hasPassword === true,
-            form.password,
-            (password) => patch({ password }),
-          ),
-          secretField(
-            "webhookSigningSecret",
-            t("next.webhooks.signingSecret"),
-            loaded.detail?.hasSigningSecret === true,
-            form.signingSecret,
-            (signingSecret) => patch({ signingSecret }),
-          ),
+          passwordField(loaded.detail?.hasPassword === true),
+          {
+            id: "webhookSigningSecret",
+            label: t("next.webhooks.signingSecret"),
+            control: {
+              kind: "custom",
+              control: (
+                <SigningSecretField
+                  id="webhookSigningSecret"
+                  stored={loaded.detail?.hasSigningSecret === true}
+                  edit={form.signingSecret}
+                  onEdit={(signingSecret) => patch({ signingSecret })}
+                  make={async () => {
+                    setError(null);
+                    const made = await api.newWebhookSecret();
+                    if (made.ok) return made.data;
+                    setError(refusalMessage(t, made.error));
+                    return null;
+                  }}
+                />
+              ),
+            },
+          },
         ],
       },
     ];

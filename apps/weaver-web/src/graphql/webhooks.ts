@@ -112,6 +112,11 @@ export const PREVIEW_WEBHOOK_TEMPLATE_QUERY = gql`
     }
   }
 `;
+export const NEW_WEBHOOK_SECRET_QUERY = gql`
+  query NewWebhookSecret {
+    newWebhookSecret
+  }
+`;
 export const ADD_WEBHOOK_MUTATION = gql`
   mutation AddWebhook($input: WebhookInput!) {
     addWebhook(input: $input) { ${ROW_FIELDS} }

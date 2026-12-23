@@ -251,6 +251,8 @@ export interface WebhookApi {
     /** The event whose sample facts fill the template. */
     sample: WebhookEvent;
   }): Promise<WebhookResult<WebhookPreview>>;
+  /** A fresh signing secret, which the server keeps nothing of. */
+  newWebhookSecret(): Promise<WebhookResult<string>>;
   addWebhook(input: WebhookInput): Promise<WebhookResult<WebhookRow>>;
   updateWebhook(
     id: number,

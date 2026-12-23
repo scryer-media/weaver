@@ -3998,6 +3998,10 @@ export const nextKo: LocaleDictionary = {
   "next.webhooks.headerValue": "Header value",
   "next.webhooks.addHeader": "Add header",
   "next.webhooks.signingSecret": "Signing secret",
+  "next.webhooks.generateSecret": "Generate",
+  "next.webhooks.showSecret": "Show secret",
+  "next.webhooks.hideSecret": "Hide secret",
+  "next.webhooks.copySecret": "Copy secret",
   "next.webhooks.facts": "Facts",
   "next.webhooks.factList": "List",
   "next.webhooks.factSomeEvents": "Some events",
@@ -4086,7 +4090,9 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.WEBHOOK_BASIC_LENGTH":
     "The user name or password is longer than {{limit}} bytes.",
   "next.refusal.WEBHOOK_SECRET_LENGTH":
-    "The signing secret must have {{minimum}} to {{maximum}} bytes.",
+    "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
+  "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
+    "Write the signing secret in base64, with or without whsec_ ahead of it.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
 };

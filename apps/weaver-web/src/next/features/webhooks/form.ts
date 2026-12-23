@@ -95,9 +95,10 @@ export const lostStoredValue = (row: HeaderRow) =>
 /**
  * The request header names a row can pick from. Any other can be typed. Not
  * here: the ones the server refuses because it sets them itself (Host,
- * Connection, Upgrade, Transfer-Encoding, Content-Length, Content-Type and the
- * X-Weaver- ones), and those that name one request, such as Idempotency-Key,
- * since a webhook sends the same value every time.
+ * Connection, Upgrade, Transfer-Encoding, Content-Length, Content-Type,
+ * webhook-id, webhook-timestamp and webhook-signature), and those that name one
+ * request, such as Idempotency-Key, since a webhook sends the same value every
+ * time.
  */
 export const HEADER_NAMES = [
   "Accept",

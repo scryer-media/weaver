@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { GraphQLEnumType } from "graphql";
-import { Client, fetchExchange } from "urql";
+import { cacheExchange, Client, fetchExchange } from "urql";
 import { webhookApi } from "../src/next/features/webhooks/data.ts";
 import {
   EVENT_GROUPS,
@@ -41,6 +41,7 @@ import {
   type WebhookDetail,
   type WebhookEvent,
   type WebhookEventFacts,
+  type WebhookInput,
   type WebhookResult,
 } from "../src/next/features/webhooks/types.ts";
 import {
@@ -64,14 +65,14 @@ import {
 } from "./webhook-server.ts";
 
 /** The screens' own reads and writes, over a server that answers by the served schema. */
-function connected() {
+function connected(caching = false) {
   const server = webhookServer();
   let down = false;
   const client = new Client({
     url: "http://weaver.invalid/graphql",
-    exchanges: [fetchExchange],
+    exchanges: caching ? [cacheExchange, fetchExchange] : [fetchExchange],
     preferGetMethod: false,
-    requestPolicy: "network-only",
+    requestPolicy: caching ? "cache-first" : "network-only",
     fetch: async (_input, init) => {
       if (down) throw new TypeError("no network");
       const request = JSON.parse(String(init?.body)) as WebhookRequest;
@@ -336,9 +337,9 @@ test("a header row offers the standard names, no other row's and none the server
     "transfer-encoding",
     "connection",
     "upgrade",
-    "x-weaver-timestamp",
-    "x-weaver-signature",
-    "x-weaver-delivery",
+    "webhook-id",
+    "webhook-timestamp",
+    "webhook-signature",
   ];
   for (const name of HEADER_NAMES)
     assert.equal(refused.includes(name.toLowerCase()), false, name);
@@ -595,6 +596,75 @@ test("a refused template or header is placed at its field, and an unknown reason
     null,
   );
   assert.equal(unplaced("WEBHOOK_LIMIT_REACHED", { limit: 100 }), null);
+});
+
+test("a signing secret is refused by the key it stands for, and a blank header value on add and update", async () => {
+  const { api } = connected();
+  const saves = (form: Partial<WebhookForm>) => {
+    const input = webhookInput({ ...VALID, ...form });
+    return [() => api.addWebhook(input), () => api.updateWebhook(1, input)];
+  };
+  const key = (bytes: number) => Buffer.alloc(bytes, 0xfb).toString("base64");
+  const unpadded = (bytes: number) => key(bytes).replace(/=+$/, "");
+  const length =
+    "The signing secret must hold 16 to 512 bytes once decoded from base64.";
+  const notBase64 =
+    "Write the signing secret in base64, with or without whsec_ ahead of it.";
+  for (const [signingSecret, said] of [
+    // Long enough as text, and too short as a key.
+    [key(15), length],
+    [`whsec_${key(15)}`, length],
+    [key(16), null],
+    [`whsec_${key(16)}`, null],
+    [unpadded(16), null],
+    [`whsec_${unpadded(16)}`, null],
+    // Too long as text, and not as a key.
+    [key(512), null],
+    [key(513), length],
+    ["correct horse battery staple", notBase64],
+    ["whsec_this is not base64", notBase64],
+    // The URL alphabet is another one.
+    [key(16).replaceAll("+", "-").replaceAll("/", "_"), notBase64],
+  ] as const) {
+    for (const save of saves({ signingSecret })) {
+      const result = await save();
+      assert.equal(
+        result.ok ? null : refusalMessage(englishTranslate, result.error),
+        said,
+        signingSecret,
+      );
+    }
+  }
+  for (const value of ["", " \t"]) {
+    const headers = [{ key: 1, name: "X-Blank", value, storedAs: null }];
+    for (const save of saves({ headers })) {
+      const result = await save();
+      const refusal = result.ok ? null : webhookFieldRefusal(result.error);
+      assert.equal(refusal?.code, "WEBHOOK_HEADER_INVALID");
+      if (refusal?.code !== "WEBHOOK_HEADER_INVALID") return;
+      assert.equal(refusal.problem.reason, "VALUE_MISSING");
+    }
+  }
+});
+
+test("a made signing secret is another one each time, is taken as it is, and is nowhere but in the save", async () => {
+  // Of a client that would answer again from what it holds.
+  const { api, asked, last } = connected(true);
+  const first = answered(await api.newWebhookSecret());
+  const second = answered(await api.newWebhookSecret());
+  assert.match(first, /^whsec_[A-Za-z0-9+/]{43}=$/);
+  assert.notEqual(second, first);
+  assert.deepEqual(asked(), ["NewWebhookSecret", "NewWebhookSecret"]);
+  const row = answered(
+    await api.addWebhook(webhookInput({ ...VALID, signingSecret: second })),
+  );
+  assert.equal((last().input as WebhookInput).signingSecret, second);
+  // Once saved it is only said to be there, and a save of the rest leaves it out.
+  const held = answered(await api.webhook(row.id));
+  assert.ok(held);
+  assert.equal(held.hasSigningSecret, true);
+  assert.equal(JSON.stringify(held).includes("whsec_"), false);
+  assert.equal(webhookForm(held).signingSecret, undefined);
 });
 
 test("every outcome, cause and content type has words, and the server says each", async () => {

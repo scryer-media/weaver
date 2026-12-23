@@ -124,7 +124,7 @@ test("a refused header is marked on its own row", async () => {
   try {
     const editor = await edit(page, "Chat");
     await id(editor, "webhook-header-add").click();
-    await id(editor, "webhook-header-2-name").fill("X-Weaver-Delivery");
+    await id(editor, "webhook-header-2-name").fill("webhook-id");
     await id(editor, "webhook-header-2-value").fill("value");
     await save(editor).click();
     const problem = id(editor, "webhook-header-problem");

@@ -189,7 +189,7 @@ export const HEADER_FAULTS: Record<
   NAME_TOO_LONG: { name: "X-Name-Too-Long", value: "value", limit: 128 },
   NAME_LINE_BREAK: { name: "X-Name\nBreak", value: "value", limit: null },
   NAME_NOT_TOKEN: { name: "X Name", value: "value", limit: null },
-  SET_BY_SENDER: { name: "X-Weaver-Delivery", value: "value", limit: null },
+  SET_BY_SENDER: { name: "webhook-id", value: "value", limit: null },
   VALUE_TOO_LONG: { name: "X-Value", value: "too long", limit: 8192 },
   VALUE_LINE_BREAK: { name: "X-Value", value: "one\ntwo", limit: null },
   VALUE_NOT_VISIBLE_ASCII: { name: "X-Value", value: "café", limit: null },
@@ -215,7 +215,7 @@ const templateProblem = (template: string): WebhookTemplateProblem | null => {
 
 const SAMPLE: Record<string, string> = {
   time: "2026-12-23T09:30:00-07:00",
-  delivery_id: "webhook-event-1",
+  delivery_id: "msg_0123456789abcdef0123456789abcdef",
   job_id: "1",
   name: "linux-image-26.04-amd64",
   category: "images",
@@ -388,6 +388,17 @@ function destinationOf(address: string): string | null {
   return `${scheme}://${host}:${port ?? (scheme === "https" ? 443 : 80)}`;
 }
 
+/** The bytes of the key a signing secret stands for: base64, padded or not, with or without `whsec_`. */
+function signingKey(secret: string): Buffer {
+  const encoded = secret.replace(/^whsec_/, "");
+  const key = Buffer.from(encoded, "base64");
+  // Node reads past what is not base64; the server refuses it.
+  const padded = key.toString("base64");
+  if (encoded !== padded && encoded !== padded.replace(/=+$/, ""))
+    throw refused("WEBHOOK_SECRET_NOT_BASE64");
+  return key;
+}
+
 /** Throws the refusal a save meets, if any. */
 function check(input: WebhookInput, held: Stored | undefined) {
   if (input.name === "") throw refused("WEBHOOK_NAME_REQUIRED");
@@ -420,18 +431,20 @@ function check(input: WebhookInput, held: Stored | undefined) {
     const stored = held?.headers.some(
       ({ name }) => name.toLowerCase() === header.name.toLowerCase(),
     );
-    if (header.value === undefined && !stored)
+    const given =
+      header.value === undefined ? stored : header.value.trim() !== "";
+    if (!given)
       throw refused("WEBHOOK_HEADER_INVALID", {
         index,
         reason: "VALUE_MISSING",
         limit: null,
       });
   }
-  if (
-    typeof input.signingSecret === "string" &&
-    (input.signingSecret.length < 16 || input.signingSecret.length > 512)
-  )
-    throw refused("WEBHOOK_SECRET_LENGTH", { minimum: 16, maximum: 512 });
+  if (typeof input.signingSecret === "string") {
+    const { length } = signingKey(input.signingSecret);
+    if (length < 16 || length > 512)
+      throw refused("WEBHOOK_SECRET_LENGTH", { minimum: 16, maximum: 512 });
+  }
 }
 
 export interface WebhookRequest {
@@ -444,6 +457,7 @@ export interface WebhookRequest {
 export function webhookServer() {
   let stored = storedWebhooks();
   let nextId = 5;
+  let secretsMade = 0;
   const log = deliveries();
   const logOf = (id: number) => (id === 1 ? log : []);
   const requests: WebhookRequest[] = [];
@@ -558,6 +572,8 @@ export function webhookServer() {
         problem: null,
       };
     },
+    newWebhookSecret: () =>
+      `whsec_${Buffer.alloc(32, ++secretsMade).toString("base64")}`,
     addWebhook: ({ input }: { input: WebhookInput }) => keep(nextId++, input),
     updateWebhook: ({ id, input }: { id: number; input: WebhookInput }) =>
       keep(id, input, find(id)),
