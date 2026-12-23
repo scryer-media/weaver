@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type MouseEvent,
 } from "react";
 import { useMutation, useQuery, type CombinedError } from "urql";
@@ -644,7 +643,6 @@ export function ScriptListPanel() {
   // A control inside a row acts for itself; the row under it must not open as well.
   const own = {
     onClick: (event: MouseEvent) => event.stopPropagation(),
-    onKeyDown: (event: KeyboardEvent) => event.stopPropagation(),
   };
 
   const instanceRow = (

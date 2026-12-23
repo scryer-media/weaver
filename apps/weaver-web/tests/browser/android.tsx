@@ -5,7 +5,7 @@
 import "@/lib/setup-fragment";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, Navigate } from "react-router";
+import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { Client, CombinedError, Provider, type OperationResult } from "urql";
 import { empty, fromValue, make, mergeMap, pipe } from "wonka";
@@ -23,7 +23,11 @@ import type { PairedDevicePlatform, PairingAnswer } from "@/lib/pairing";
 import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
-import { NextDataContext, type NextData } from "@/next/data/next-data";
+import {
+  NextDataContext,
+  useDnsProfileReads,
+  type NextData,
+} from "@/next/data/next-data";
 import type { QueueStateCount } from "@/next/data/queue-page";
 import { nextEn } from "@/next/i18n/en";
 import { AnalyzerPage } from "@/next/pages/AnalyzerPage";
@@ -50,6 +54,7 @@ import {
   tvTorrentFiles,
   tvTorrents,
 } from "./tv-jobs";
+import { applyRss, tvNetworkFlow, tvNetworking, tvRss } from "./tv-settings";
 import "@/next/fonts.css";
 import "@/next/theme.css";
 
@@ -58,7 +63,8 @@ import "@/next/theme.css";
  * data: every screen under one browser router, the bridge started as the app
  * starts it, and a daemon that answers each read with an empty or small
  * result. `?tv-jobs` gives it one job of every kind, in the queue and in
- * history, torrents included. Nothing leaves the page.
+ * history, torrents included; `?tv-settings` a network and RSS feeds. Nothing
+ * leaves the page.
  */
 
 const query = new URLSearchParams(location.search);
@@ -143,6 +149,7 @@ const deviceMutations: Record<string, (variables: never) => unknown> = {
 };
 
 const TV_JOBS = query.has("tv-jobs");
+const TV_SETTINGS = query.has("tv-settings");
 const JOB_COUNT = Number(query.get("jobs") ?? "6");
 const jobs: GraphqlJobData[] = Array.from(
   { length: JOB_COUNT },
@@ -420,6 +427,14 @@ Object.assign(fixture, {
     answers.SmbServerSearch = { smbServerSearch: smbSearch("DONE") };
   },
 });
+if (TV_SETTINGS) {
+  answers.Networking = tvNetworking;
+  answers.NetworkFlow = { networkFlow: tvNetworkFlow };
+  Object.defineProperty(answers, "RssSettings", {
+    get: tvRss,
+    configurable: true,
+  });
+}
 /** What a read of one job is answered, with `?tv-jobs`. */
 function jobAnswer(name: string, { id, jobId }: Record<string, unknown>) {
   if (!TV_JOBS) return undefined;
@@ -432,8 +447,10 @@ function jobAnswer(name: string, { id, jobId }: Record<string, unknown>) {
   return undefined;
 }
 
-/** What a subscription is first told, with `?tv-jobs`. */
+/** What a subscription is first told, with `?tv-jobs` or `?tv-settings`. */
 function firstUpdate(name: string, { id }: Record<string, unknown>) {
+  if (TV_SETTINGS && name === "NetworkFlowUpdates")
+    return { networkFlow: tvNetworkFlow };
   if (!TV_JOBS) return undefined;
   if (name === "TorrentSummaryUpdates")
     return {
@@ -532,6 +549,7 @@ const client = new Client({
             operation,
             data:
               deviceMutations[name]?.(operation.variables as never) ??
+              applyRss(name, operation.variables) ??
               jobAnswer(name, operation.variables as Record<string, unknown>) ??
               answers[name],
             stale: false,
@@ -614,7 +632,7 @@ const router = createBrowserRouter(
     {
       path: "settings",
       children: [
-        { index: true, element: <Navigate to="general" replace /> },
+        { index: true, element: <SettingsPage /> },
         { path: ":panel/*", element: <SettingsPage /> },
       ],
     },
@@ -644,6 +662,7 @@ function Root() {
     TV_JOBS ? "on" : "off",
   );
   const [downloadBlock, setBlock] = useState(nextData.downloadBlock);
+  const dnsProfiles = useDnsProfileReads();
   // A hold on every download, as the daemon reports one: "WIFI", "SERVER_QUOTA".
   const holdDownloads = (kind: NextData["downloadBlock"]["kind"]) =>
     setBlock({ ...nextData.downloadBlock, kind });
@@ -680,6 +699,7 @@ function Root() {
     <NextDataContext.Provider
       value={{
         ...nextData,
+        ...dnsProfiles,
         downloadBlock,
         torrents,
         torrentPresence:

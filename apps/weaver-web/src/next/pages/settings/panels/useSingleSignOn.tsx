@@ -15,6 +15,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { oidcAddresses, oidcReasonText, oidcRefusalText } from "@/lib/oidc";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { RecordEditor } from "../../../components/RecordEditor";
+import { onTv } from "../../../components/tv";
 import { useOidcReason } from "../../../components/use-oidc-reason";
 import {
   DangerButton,
@@ -234,19 +235,21 @@ export function useSingleSignOn(
           <span className="min-w-0 font-wv-mono text-[12px] break-all text-wv-fg select-text">
             {addresses[which]}
           </span>
-          <SecondaryButton
-            icon={copied === which ? "copied" : "copy"}
-            testId={testId}
-            onClick={() => {
-              void copyText(addresses[which]).then((taken) =>
-                setCopied(taken ? which : null),
-              );
-            }}
-          >
-            {copied === which
-              ? t("next.security.copied")
-              : t("next.oidc.copyAddress")}
-          </SecondaryButton>
+          {onTv() ? null : (
+            <SecondaryButton
+              icon={copied === which ? "copied" : "copy"}
+              testId={testId}
+              onClick={() => {
+                void copyText(addresses[which]).then((taken) =>
+                  setCopied(taken ? which : null),
+                );
+              }}
+            >
+              {copied === which
+                ? t("next.security.copied")
+                : t("next.oidc.copyAddress")}
+            </SecondaryButton>
+          )}
         </div>
       ),
     },

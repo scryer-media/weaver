@@ -12,6 +12,7 @@ export const nextSr: LocaleDictionary = {
   "next.nav.logs": "Дневници",
   "next.nav.analyzer": "Анализатор",
   "next.nav.linkDevice": "Повежи уређај",
+  "next.settings.browserSetup": "Подеси у прегледачу",
   "next.job.details": "Детаљи",
   "next.job.took": "Трајање",
   "next.job.damaged": "Оштећено",

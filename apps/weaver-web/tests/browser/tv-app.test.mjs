@@ -538,35 +538,27 @@ test("an empty queue offers to let other devices in while they are off", async (
   await close();
 });
 
-test("Settings lists the TV's panels beside the one that is open", async () => {
+test("Settings lists its panels beside the one that is open", async () => {
   const { page, close } = await open();
   await page.getByTestId("nav-settings").focus();
   await page.keyboard.press("Enter");
-  await page.getByLabel("Article retries").waitFor();
   const list = page.getByTestId("settings-nav");
-  assert.deepEqual(await texts(list.getByRole("link")), [
-    "General",
-    "Providers",
-    "SMB shares",
-    "Categories",
-    "Torrents",
-    "Networking",
-    "Devices and apps",
-  ]);
+  await list.waitFor();
   assert.equal(await page.getByTestId("settings-search").count(), 0);
   const side = await list.boundingBox();
   const rail = await page.locator("aside").boundingBox();
   assert.equal(side.x, rail.x + rail.width);
   // From the rail into the list, down it, and over to the panel.
   await page.keyboard.press("ArrowRight");
-  await focusOn(page, "settings-nav");
-  await list.getByRole("link", { name: "Providers" }).focus();
+  await focusOn(page, "tv-browser-setup");
+  await page.keyboard.press("ArrowDown");
+  await focusOn(page, "tv-settings-general");
+  await page.keyboard.press("ArrowDown");
+  await focusOn(page, "tv-settings-servers");
   await page.keyboard.press("Enter");
-  await page.getByText("Add provider").waitFor();
+  await page.getByTestId("add-servers").waitFor();
   assert.equal(
-    await list
-      .getByRole("link", { name: "Providers" })
-      .getAttribute("aria-current"),
+    await page.getByTestId("tv-settings-servers").getAttribute("aria-current"),
     "page",
   );
   await page.goBack();

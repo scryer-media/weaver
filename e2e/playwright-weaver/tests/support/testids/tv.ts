@@ -26,5 +26,13 @@ export const tvIds = {
   location: "tv-location",
   action: (id: string) => `tv-action-${id}`,
   reannounce: "tv-reannounce",
+  /** Settings' first row: the way in from another device's browser. */
+  browserSetup: "tv-browser-setup",
+  /** One row of Settings' list, by the address of the panel it opens after `/settings/`. */
+  settingsRow: (slug: string) => `tv-settings-${slug}`,
+  /** The tabs of a group of settings pages, each keyed by its page's address. */
+  settingsPages: "tv-settings-pages",
+  /** The frame of a group of settings pages that takes the whole screen. */
+  wholeScreen: "tv-whole-screen",
 } as const;
 // testids:end

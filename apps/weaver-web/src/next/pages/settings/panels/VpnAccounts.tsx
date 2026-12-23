@@ -55,6 +55,7 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { RecordStatus, TouchFact } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDayClock } from "../../../data/format";
@@ -554,27 +555,31 @@ function LinkAccountDialog({
                     onChange={setConfig}
                     testId={testIds.field("vpnConfig")}
                   />
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept=".conf,.txt,text/plain"
-                    aria-label={t("next.vpn.chooseConfig")}
-                    className="hidden"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      // Cleared so the same file, corrected, can be chosen again.
-                      event.target.value = "";
-                      if (file) {
-                        void readConfigFile(file);
-                      }
-                    }}
-                  />
-                  <SecondaryButton
-                    icon="chooseFile"
-                    onClick={() => fileRef.current?.click()}
-                  >
-                    {t("next.vpn.chooseConfig")}
-                  </SecondaryButton>
+                  {onTv() ? null : (
+                    <>
+                      <input
+                        ref={fileRef}
+                        type="file"
+                        accept=".conf,.txt,text/plain"
+                        aria-label={t("next.vpn.chooseConfig")}
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          // Cleared so the same file, corrected, can be chosen again.
+                          event.target.value = "";
+                          if (file) {
+                            void readConfigFile(file);
+                          }
+                        }}
+                      />
+                      <SecondaryButton
+                        icon="chooseFile"
+                        onClick={() => fileRef.current?.click()}
+                      >
+                        {t("next.vpn.chooseConfig")}
+                      </SecondaryButton>
+                    </>
+                  )}
                 </div>
               ),
             },

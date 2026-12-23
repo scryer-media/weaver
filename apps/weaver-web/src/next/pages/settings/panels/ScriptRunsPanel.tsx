@@ -30,6 +30,7 @@ import { PhoneChips } from "../../../components/phone-chips";
 import { useTouchLayout } from "../../../components/use-touch-layout";
 import { SecondaryButton, Select } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { EM_DASH, formatDate } from "../../../data/format";
 import {
   SCRIPT_KINDS,
@@ -201,7 +202,7 @@ function RunDetail({
             .filter((part) => part !== null)
             .join(" · ")}
         </span>
-        {shown ? (
+        {shown && !onTv() ? (
           <SecondaryButton
             size="compact"
             icon="copy"
@@ -533,7 +534,6 @@ export function ScriptRunsPanel() {
                 to={`/jobs/${run.jobId}`}
                 title={jobLabel(run)}
                 onClick={(event) => event.stopPropagation()}
-                onKeyDown={(event) => event.stopPropagation()}
                 className="min-w-0 truncate text-wv-accent hover:underline"
               >
                 {jobLabel(run)}

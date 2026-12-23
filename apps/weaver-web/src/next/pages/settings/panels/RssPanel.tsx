@@ -1220,6 +1220,7 @@ export function RssPanel() {
           icon="refresh"
           onClick={() => void sync()}
           disabled={feeds.length === 0}
+          testId={settingsIds.rssPollAll}
         >
           {t("next.rss.pollAll")}
         </SecondaryButton>

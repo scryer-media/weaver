@@ -12,6 +12,7 @@ export const nextFi: LocaleDictionary = {
   "next.nav.logs": "Lokit",
   "next.nav.analyzer": "Analysaattori",
   "next.nav.linkDevice": "Yhdistä laite",
+  "next.settings.browserSetup": "Määritä selaimessa",
   "next.job.details": "Tiedot",
   "next.job.took": "Kesto",
   "next.job.damaged": "Vioittunut",

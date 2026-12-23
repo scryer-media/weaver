@@ -652,6 +652,11 @@ html[data-weaver-android="tv"] .wv-tv-page .sm\:px-6 {
   padding-right: var(--wv-safe-x);
 }
 
+/* With no rail beside it, a page starts at the screen's edge too. */
+html[data-weaver-android="tv"] .wv-tv-whole .sm\:px-6 {
+  padding-left: var(--wv-safe-x);
+}
+
 html[data-weaver-android="tv"] .wv-safe-overlay {
   padding: var(--wv-safe-y) var(--wv-safe-x);
 }

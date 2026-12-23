@@ -69,6 +69,7 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { WV } from "../../../data/palette";
 import {
   SettingsBlocks,
@@ -749,9 +750,11 @@ export function ProxyEditor({
   const [{ data: support }] = useQuery<{
     i2pRouterStatus: { supported: boolean };
   }>({ query: I2P_SUPPORT_QUERY, pause: form.kind !== "I2P" });
+  // The TV has no files to choose from.
+  const files = !onTv();
   // A stored profile opens on its details; a new one on the file most people have them in.
   const [start, setStart] = useState<WireguardStart>(
-    editing ? "manual" : "upload",
+    editing ? "manual" : files ? "upload" : "paste",
   );
   const [dragging, setDragging] = useState(false);
   const fileNameId = useId();
@@ -1395,12 +1398,14 @@ export function ProxyEditor({
         // Labels wrap inside their segment; four options sit two to a row.
         className={cn(
           "w-full [&>button]:h-auto [&>button]:min-h-8 [&>button]:justify-center [&>button]:py-1 [&>button]:text-center [&>button]:whitespace-normal",
-          fromAccountOffered
+          fromAccountOffered && files
             ? "grid grid-cols-2 [&>button:nth-child(n+3)]:border-t [&>button:nth-child(odd)]:border-l-0"
             : "[&>button]:flex-auto",
         )}
         options={[
-          { value: "upload", label: t("next.proxies.wgUpload") },
+          ...(files
+            ? [{ value: "upload", label: t("next.proxies.wgUpload") }]
+            : []),
           { value: "paste", label: t("next.proxies.wgPaste") },
           { value: "manual", label: t("next.proxies.wgManual") },
           ...(fromAccountOffered

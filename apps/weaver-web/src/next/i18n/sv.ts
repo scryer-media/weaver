@@ -12,6 +12,7 @@ export const nextSv: LocaleDictionary = {
   "next.nav.logs": "Loggar",
   "next.nav.analyzer": "Analysverktyg",
   "next.nav.linkDevice": "Länka en enhet",
+  "next.settings.browserSetup": "Konfigurera i en webbläsare",
   "next.job.details": "Detaljer",
   "next.job.took": "Varaktighet",
   "next.job.damaged": "Skadat",

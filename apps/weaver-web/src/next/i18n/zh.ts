@@ -13,6 +13,7 @@ export const nextZh: LocaleDictionary = {
   "next.nav.logs": "日志",
   "next.nav.analyzer": "分析器",
   "next.nav.linkDevice": "关联设备",
+  "next.settings.browserSetup": "在浏览器中设置",
   "next.job.details": "详情",
   "next.job.took": "用时",
   "next.job.damaged": "已损坏",

@@ -12,6 +12,7 @@ export const nextRo: LocaleDictionary = {
   "next.nav.logs": "Jurnale",
   "next.nav.analyzer": "Analizor",
   "next.nav.linkDevice": "Asociază un dispozitiv",
+  "next.settings.browserSetup": "Configurează într-un browser",
   "next.job.details": "Detalii",
   "next.job.took": "Durată",
   "next.job.damaged": "Deteriorat",

@@ -115,7 +115,13 @@ export const nextRouter = createBrowserRouter(
         {
           path: "settings",
           children: [
-            { index: true, element: <Navigate to="general" replace /> },
+            {
+              index: true,
+              ...lazyRoute(
+                () => import("./pages/settings/SettingsPage"),
+                "SettingsPage",
+              ),
+            },
             ...SETTINGS_REDIRECTS,
             {
               path: ":panel/*",

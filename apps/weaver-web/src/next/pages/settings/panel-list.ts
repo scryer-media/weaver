@@ -18,9 +18,18 @@ export type PanelGroup = "networking" | "torrents" | "scripts";
 /** The rail row each group of panels nests under: its name and its one icon. */
 export const PANEL_GROUPS: Record<
   PanelGroup,
-  { label: string; icon: IconName }
+  {
+    label: string;
+    icon: IconName;
+    /** The TV app gives the group's pages the whole screen, with no rail and no list of panels. */
+    tvWholeScreen?: true;
+  }
 > = {
-  networking: { label: "settings.networking", icon: "networking" },
+  networking: {
+    label: "settings.networking",
+    icon: "networking",
+    tvWholeScreen: true,
+  },
   torrents: { label: "next.settings.panel.torrents", icon: "downloads" },
   scripts: { label: "next.settings.panel.scripts", icon: "postProcessing" },
 };
@@ -65,12 +74,6 @@ export const PANEL_ENTRIES = [
     slug: "security",
     label: "next.settings.panel.security",
     icon: "security",
-  },
-  {
-    slug: "devices",
-    label: "next.settings.panel.devices",
-    icon: "devices",
-    tvOnly: true,
   },
   {
     slug: "rss",
@@ -176,20 +179,15 @@ export const PANEL_ENTRIES = [
     label: "next.settings.panel.backup",
     icon: "backup",
   },
+  {
+    slug: "devices",
+    label: "next.settings.panel.devices",
+    icon: "devices",
+    tvOnly: true,
+  },
 ] as const satisfies readonly PanelEntry[];
 
 export type PanelSlug = (typeof PANEL_ENTRIES)[number]["slug"];
-
-/** The panels the TV app lists, in its order; a group's goes by the group's name. */
-export const TV_PANELS: readonly PanelSlug[] = [
-  "general",
-  "servers",
-  "shares",
-  "categories",
-  "torrents/general",
-  "networking/overview",
-  "devices",
-];
 
 /**
  * Settings addresses that have moved, under /settings, and where each lands

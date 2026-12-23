@@ -191,6 +191,8 @@ export const settingsIds = {
   /** A proxy row's line naming the profile that finds its address, shown only when it is not System. */
   proxyDnsProfile: (proxyId: number) => `proxy-dns-profile-${proxyId}`,
   // RSS: a feed row's poll button and state cell, a rule's action cell, the seen list's clear button.
+  /** Polls every feed. */
+  rssPollAll: "rss-poll-all",
   rssFeedPoll: "rss-feed-poll",
   rssFeedState: "rss-feed-state",
   /** A rule's action cell, by the product's action value (ACCEPT, REJECT). */

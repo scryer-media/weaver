@@ -64,6 +64,7 @@ import {
 } from "../../../components/controls";
 import { RecordEditor } from "../../../components/RecordEditor";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { EM_DASH } from "../../../data/format";
 import { useNextData } from "../../../data/next-data";
 import {
@@ -580,7 +581,14 @@ function HostPicker({
             disabled: known.length === 0,
           },
           { value: "custom", label: t("next.torrents.trackerRuleHostCustom") },
-          { value: "file", label: t("next.torrents.trackerRuleHostFile") },
+          ...(onTv()
+            ? []
+            : [
+                {
+                  value: "file" as const,
+                  label: t("next.torrents.trackerRuleHostFile"),
+                },
+              ]),
         ]}
       />
       {source === "known" ? (
@@ -1405,7 +1413,7 @@ function useTrackerRules(
       label: t("next.torrents.trackerRuleAdd"),
       onClick: () => open(null),
     },
-    footer: (
+    footer: onTv() ? undefined : (
       <SecondaryButton
         icon="chooseFile"
         onClick={() => {

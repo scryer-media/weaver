@@ -13,6 +13,7 @@ export const nextNl: LocaleDictionary = {
   "next.nav.logs": "Logboeken",
   "next.nav.analyzer": "Analyse",
   "next.nav.linkDevice": "Apparaat koppelen",
+  "next.settings.browserSetup": "Instellen in een browser",
   "next.job.details": "Details",
   "next.job.took": "Duur",
   "next.job.damaged": "Beschadigd",

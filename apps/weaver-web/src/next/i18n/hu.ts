@@ -12,6 +12,7 @@ export const nextHu: LocaleDictionary = {
   "next.nav.logs": "Naplók",
   "next.nav.analyzer": "Elemző",
   "next.nav.linkDevice": "Eszköz társítása",
+  "next.settings.browserSetup": "Beállítás böngészőben",
   "next.job.details": "Részletek",
   "next.job.took": "Időtartam",
   "next.job.damaged": "Sérült",

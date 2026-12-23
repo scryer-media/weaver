@@ -40,6 +40,7 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv";
 import { settingsIds, testIds } from "../../../testids";
 import { WV } from "../../../data/palette";
 import { formatDate } from "../../../data/format";
@@ -1430,12 +1431,14 @@ function SecurityPanelBody({
         onDismiss={() => setCreatedKey(null)}
         footer={
           <>
-            <SecondaryButton
-              icon={copied === "copied" ? "copied" : "copy"}
-              onClick={() => void copyCreatedKey()}
-            >
-              {copyLabel}
-            </SecondaryButton>
+            {onTv() ? null : (
+              <SecondaryButton
+                icon={copied === "copied" ? "copied" : "copy"}
+                onClick={() => void copyCreatedKey()}
+              >
+                {copyLabel}
+              </SecondaryButton>
+            )}
             <PrimaryButton
               onClick={() => setCreatedKey(null)}
               testId={settingsIds.keyCreatedDone}
@@ -1460,15 +1463,20 @@ function SecurityPanelBody({
               secret
               className="w-full pr-10"
             />
-            <button
-              type="button"
-              title={copyLabel}
-              aria-label={copyLabel}
-              onClick={() => void copyCreatedKey()}
-              className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-wv-dim hover:text-wv-fg"
-            >
-              <Icon name={copied === "copied" ? "copied" : "copy"} size={15} />
-            </button>
+            {onTv() ? null : (
+              <button
+                type="button"
+                title={copyLabel}
+                aria-label={copyLabel}
+                onClick={() => void copyCreatedKey()}
+                className="absolute inset-y-0 right-0 flex w-10 cursor-pointer items-center justify-center text-wv-dim hover:text-wv-fg"
+              >
+                <Icon
+                  name={copied === "copied" ? "copied" : "copy"}
+                  size={15}
+                />
+              </button>
+            )}
           </div>
         </div>
       </Dialog>

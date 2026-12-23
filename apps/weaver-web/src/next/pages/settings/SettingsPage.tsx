@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type ComponentType,
 } from "react";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { PasswordManagersKeptOut } from "@/lib/password-manager";
 import { NextShell, type NextShellProps } from "../../shell/NextShell";
@@ -152,8 +152,14 @@ const PanelSlot = memo(function PanelSlot({
   );
 });
 
+/**
+ * Settings at its own address and at each panel's. With no panel named the TV
+ * app has a screen of its own; every other browser goes on to General.
+ */
 export function SettingsPage() {
   const { panel: root, "*": nested } = useParams();
+  if (root === undefined && !onTv())
+    return <Navigate to="/settings/general" replace />;
   return <SettingsScreen slug={nested ? `${root}/${nested}` : root} />;
 }
 
@@ -303,20 +309,25 @@ export function SettingsScreen({
 
   if (onTv()) {
     return (
-      <Frame title={t("nav.settings")}>
-        <TvSettings
-          panels={panels}
-          open={panel?.slug}
-          setControlsHost={setControlsHost}
-          flags={flags}
-          saveLabel={saveLabel}
-          saveTestId={saveTestId}
-          onSave={() => actionsRef.current?.save()}
-          onRevert={() => actionsRef.current?.revert()}
-        >
-          {page}
-        </TvSettings>
-      </Frame>
+      <TvSettings
+        Frame={Frame}
+        panels={panels}
+        place={
+          slug === undefined
+            ? { kind: "browserSetup" }
+            : { kind: "panel", entry: panel }
+        }
+        bar={{
+          setControlsHost,
+          flags,
+          saveLabel,
+          saveTestId,
+          onSave: () => actionsRef.current?.save(),
+          onRevert: () => actionsRef.current?.revert(),
+        }}
+      >
+        {page}
+      </TvSettings>
     );
   }
 

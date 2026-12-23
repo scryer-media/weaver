@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import {
   closedPath,
   isDown,
@@ -906,6 +907,7 @@ export const NetworkFlow = memo(function NetworkFlow({
 }) {
   const t = useTranslate();
   const [hover, setHover] = useState<Focus | null>(null);
+  const tv = androidApp() === "tv";
   const {
     checks: publicChecks,
     heldCheck,
@@ -1427,6 +1429,10 @@ export const NetworkFlow = memo(function NetworkFlow({
   const point = (target: Focus) => ({
     onPointerEnter: () => setHover(target),
     onPointerLeave: () => setHover(null),
+    // On a TV the remote points by moving focus.
+    ...(tv
+      ? { onFocus: () => setHover(target), onBlur: () => setHover(null) }
+      : {}),
   });
   /**
    * A box that opens the editor for what it stands for. It is a real link to that thing's page; on
@@ -1438,6 +1444,7 @@ export const NetworkFlow = memo(function NetworkFlow({
     children: ReactNode,
     label?: string,
     key?: number,
+    testId?: string,
   ) {
     if (!onEdit || !target) {
       return <g key={key}>{children}</g>;
@@ -1447,6 +1454,7 @@ export const NetworkFlow = memo(function NetworkFlow({
         key={key}
         href={href}
         aria-label={label}
+        data-testid={testId}
         onClick={(event) => {
           event.preventDefault();
           // The editor covers the box, so the pointer leaves it without saying so.
@@ -2154,7 +2162,13 @@ export const NetworkFlow = memo(function NetworkFlow({
           ))}
         </div>
       ) : null}
-      <div className="min-w-0 overflow-x-auto bg-wv-app">
+      <div
+        className={cn(
+          "min-w-0 bg-wv-app",
+          // The drawing holds 16px of its own at each side.
+          tv ? "px-[calc(var(--wv-safe-x)-16px)]" : "overflow-x-auto",
+        )}
+      >
         <svg
           xmlns="http://www.w3.org/2000/svg"
           viewBox={`0 0 ${span} ${drawnHeight}`}
@@ -2168,8 +2182,9 @@ export const NetworkFlow = memo(function NetworkFlow({
               : {
                   background: INK.ground,
                   fontFamily: FONT,
-                  width: `${(100 * span) / WIDTH}%`,
-                  minWidth: (1160 * span) / WIDTH,
+                  // A TV has no sideways scroll: the drawing shrinks to fit.
+                  width: `${tv ? Math.min(100, (100 * span) / WIDTH) : (100 * span) / WIDTH}%`,
+                  minWidth: tv ? undefined : (1160 * span) / WIDTH,
                 }
           }
         >
@@ -2646,6 +2661,9 @@ export const NetworkFlow = memo(function NetworkFlow({
                       );
                     })}
                   </>,
+                  undefined,
+                  undefined,
+                  networkIds.flowBox("egress", egress.id),
                 )}
               </g>
             );
@@ -3133,6 +3151,9 @@ export const NetworkFlow = memo(function NetworkFlow({
                         </>
                       ) : null}
                     </>,
+                    undefined,
+                    undefined,
+                    networkIds.flowBox("endpoint", consumer.key),
                   )}
                 </g>
               );

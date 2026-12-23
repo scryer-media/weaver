@@ -13,6 +13,7 @@ export const nextCs: LocaleDictionary = {
   "next.nav.logs": "Protokoly",
   "next.nav.analyzer": "Analyzátor",
   "next.nav.linkDevice": "Propojit zařízení",
+  "next.settings.browserSetup": "Nastavit v prohlížeči",
   "next.job.details": "Podrobnosti",
   "next.job.took": "Trvání",
   "next.job.damaged": "Poškozeno",
