@@ -92,70 +92,61 @@ async fn history_cleanup_rejects_a_valid_marker_for_a_replacement_job() {
     assert!(!path.exists());
 }
 
-#[cfg(unix)]
-// Writes a v1 marker for `path` computed with `dev`, the way a binary that
-// still hashed the device number would have.
-fn write_v1_marker(path: &Path, dev: Option<u64>, job_id: JobId) {
-    let ino = std::fs::metadata(path).unwrap().ino();
+// Writes the marker an older version left: one for `job_id`, its hash of
+// numbers this folder no longer has.
+fn write_older_marker(path: &Path, version: &str, job_id: JobId) {
     std::fs::write(
         working_dir_marker_path(&Location::local(path)),
-        format!(
-            "{MARKER_V1_PREFIX}{}:{}\n",
-            job_id.0,
-            marker_hash(&Location::local(path), dev, ino, job_id)
-        ),
+        format!("{version}{}:{}\n", job_id.0, "0".repeat(64)),
     )
     .unwrap();
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_v1_marker_for_the_same_directory_is_accepted_and_rewritten_as_v2() {
-    let temp = tempfile::tempdir().unwrap();
-    for (name, with_dev) in [("current-dev", true), ("no-dev", false)] {
-        let path = temp.path().join(name);
-        std::fs::create_dir(&path).unwrap();
-        let dev = with_dev.then(|| std::fs::metadata(&path).unwrap().dev());
-        write_v1_marker(&path, dev, JobId(21));
-
-        assert_eq!(
-            prepare_history_working_dir(
-                &Location::local(temp.path()),
-                &Location::local(&path),
-                JobId(21)
-            )
-            .await
-            .unwrap(),
-            HistoryWorkingDir::Owned,
-            "{name}: a v1 marker this directory could have written is its owner"
-        );
-        let rewritten =
-            std::fs::read_to_string(working_dir_marker_path(&Location::local(&path))).unwrap();
-        assert!(
-            rewritten.starts_with(MARKER_V2_PREFIX),
-            "{name}: an accepted v1 marker is rewritten as v2, got {rewritten:?}"
-        );
-        assert!(is_weaver_owned_working_dir(&Location::local(&path)));
-        assert_eq!(
-            remove_job_working_dir(
-                &Location::local(temp.path()),
-                &Location::local(&path),
-                JobId(21)
-            )
-            .unwrap(),
-            HistoryWorkingDir::Owned
-        );
-        assert!(!path.exists());
-    }
+fn stored_marker(path: &Path) -> String {
+    std::fs::read_to_string(working_dir_marker_path(&Location::local(path))).unwrap()
 }
 
-#[cfg(unix)]
+#[tokio::test]
+async fn an_older_marker_for_the_job_is_accepted_and_rewritten() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path());
+    // As a new folder of the same path and job is marked.
+    let path = temp.path().join("job");
+    let at = Location::local(&path);
+    std::fs::create_dir(&path).unwrap();
+    mark_weaver_owned_working_dir(&root, &at, JobId(21)).unwrap();
+    let current = stored_marker(&path);
+    assert!(current.starts_with(MARKER_V3_PREFIX), "{current:?}");
+
+    for version in [MARKER_V1_PREFIX, MARKER_V2_PREFIX] {
+        write_older_marker(&path, version, JobId(21));
+        assert!(is_job_working_dir(&root, &at, JobId(21)).unwrap());
+        assert_eq!(
+            prepare_history_working_dir(&root, &at, JobId(21))
+                .await
+                .unwrap(),
+            HistoryWorkingDir::Owned
+        );
+        assert_eq!(stored_marker(&path), current);
+        assert!(is_weaver_owned_working_dir(&at));
+
+        write_older_marker(&path, version, JobId(21));
+        mark_weaver_owned_working_dir(&root, &at, JobId(21)).unwrap();
+        assert_eq!(stored_marker(&path), current);
+    }
+    assert_eq!(
+        remove_job_working_dir(&root, &at, JobId(21)).unwrap(),
+        HistoryWorkingDir::Owned
+    );
+    assert!(!path.exists());
+}
+
 #[tokio::test]
 async fn a_temporary_left_by_an_interrupted_upgrade_does_not_block_the_next_one() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("interrupted");
     std::fs::create_dir(&path).unwrap();
-    write_v1_marker(&path, None, JobId(25));
+    write_older_marker(&path, MARKER_V1_PREFIX, JobId(25));
     std::fs::write(path.join(WORKING_DIR_MARKER_UPGRADE), b"partial").unwrap();
 
     assert_eq!(
@@ -168,10 +159,9 @@ async fn a_temporary_left_by_an_interrupted_upgrade_does_not_block_the_next_one(
         .unwrap(),
         HistoryWorkingDir::Owned
     );
-    let rewritten =
-        std::fs::read_to_string(working_dir_marker_path(&Location::local(&path))).unwrap();
+    let rewritten = stored_marker(&path);
     assert!(
-        rewritten.starts_with(MARKER_V2_PREFIX),
+        rewritten.starts_with(MARKER_V3_PREFIX),
         "the upgrade completes over the stale temporary, got {rewritten:?}"
     );
     assert!(
@@ -180,15 +170,13 @@ async fn a_temporary_left_by_an_interrupted_upgrade_does_not_block_the_next_one(
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn an_upgrade_that_cannot_write_keeps_the_v1_marker() {
+async fn an_upgrade_that_cannot_write_keeps_the_older_marker() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("unwritable");
     std::fs::create_dir(&path).unwrap();
-    write_v1_marker(&path, None, JobId(26));
-    let original =
-        std::fs::read_to_string(working_dir_marker_path(&Location::local(&path))).unwrap();
+    write_older_marker(&path, MARKER_V1_PREFIX, JobId(26));
+    let original = stored_marker(&path);
     // A directory where the temporary goes cannot be removed as a file,
     // so the upgrade fails before it has written anything.
     std::fs::create_dir(path.join(WORKING_DIR_MARKER_UPGRADE)).unwrap();
@@ -203,79 +191,64 @@ async fn an_upgrade_that_cannot_write_keeps_the_v1_marker() {
         .is_err()
     );
     assert_eq!(
-        std::fs::read_to_string(working_dir_marker_path(&Location::local(&path))).unwrap(),
+        stored_marker(&path),
         original,
-        "a failed upgrade leaves the v1 marker as it was"
+        "a failed upgrade leaves the older marker as it was"
     );
-    let dir =
-        open_working_directory(&Location::local(temp.path()), &Location::local(&path)).unwrap();
     assert_eq!(
-        match_marker(&dir, &Location::local(&path), &original, JobId(26)).unwrap(),
+        match_marker(&Location::local(&path), &original, JobId(26)),
         MarkerMatch::Legacy
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
-async fn a_marker_for_this_job_that_no_longer_matches_leaves_the_directory_in_place() {
-    // A v1 marker written under a device number the filesystem has since
-    // renumbered: it names the right job, and its hash cannot be
-    // reproduced from the directory as it is now.
+async fn a_marker_for_this_job_at_another_path_leaves_the_directory_in_place() {
     let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("renumbered");
-    std::fs::create_dir(&path).unwrap();
-    let dev = std::fs::metadata(&path).unwrap().dev();
-    write_v1_marker(&path, Some(dev.wrapping_add(1)), JobId(22));
-    std::fs::write(path.join("payload"), b"kept").unwrap();
+    let root = Location::local(temp.path());
+    let (first, copy) = (temp.path().join("job"), temp.path().join("copy"));
+    let at = Location::local(&copy);
+    std::fs::create_dir(&first).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    mark_weaver_owned_working_dir(&root, &Location::local(&first), JobId(22)).unwrap();
+    std::fs::write(
+        working_dir_marker_path(&Location::local(&copy)),
+        stored_marker(&first),
+    )
+    .unwrap();
+    std::fs::write(copy.join("payload"), b"kept").unwrap();
 
     assert_eq!(
-        prepare_history_working_dir(
-            &Location::local(temp.path()),
-            &Location::local(&path),
-            JobId(22)
-        )
-        .await
-        .unwrap(),
+        prepare_history_working_dir(&root, &at, JobId(22))
+            .await
+            .unwrap(),
         HistoryWorkingDir::LeftInPlace
     );
     assert_eq!(
-        remove_job_working_dir(
-            &Location::local(temp.path()),
-            &Location::local(&path),
-            JobId(22)
-        )
-        .unwrap(),
+        remove_job_working_dir(&root, &at, JobId(22)).unwrap(),
         HistoryWorkingDir::LeftInPlace
     );
-    assert_eq!(std::fs::read(path.join("payload")).unwrap(), b"kept");
+    assert_eq!(std::fs::read(copy.join("payload")).unwrap(), b"kept");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_marker_naming_another_job_is_still_refused() {
     let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path());
     let path = temp.path().join("foreign");
+    let at = Location::local(&path);
     std::fs::create_dir(&path).unwrap();
-    write_v1_marker(&path, None, JobId(23));
     std::fs::write(path.join("payload"), b"not yours").unwrap();
 
-    assert!(
-        prepare_history_working_dir(
-            &Location::local(temp.path()),
-            &Location::local(&path),
-            JobId(24)
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        remove_job_working_dir(
-            &Location::local(temp.path()),
-            &Location::local(&path),
-            JobId(24)
-        )
-        .is_err()
-    );
+    for version in [MARKER_V1_PREFIX, MARKER_V2_PREFIX, MARKER_V3_PREFIX] {
+        write_older_marker(&path, version, JobId(23));
+        assert!(
+            prepare_history_working_dir(&root, &at, JobId(24))
+                .await
+                .is_err()
+        );
+        assert!(remove_job_working_dir(&root, &at, JobId(24)).is_err());
+        assert!(!is_job_working_dir(&root, &at, JobId(24)).unwrap());
+    }
     assert_eq!(std::fs::read(path.join("payload")).unwrap(), b"not yours");
 }
 

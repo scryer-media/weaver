@@ -52,7 +52,7 @@ pub fn rename_job_working_dir<D: JobsDatabase>(
 }
 
 // The journal precedes the atomic move. Either name can survive a process
-// interruption; the marker binds the same inode and job under both names.
+// interruption; the marker names the job, and its path is one of the two.
 pub fn recover_working_dir_rename<D: JobsDatabase>(
     db: &D,
     root: &Location,
@@ -114,13 +114,8 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
     let dir = open_working_directory(root, &new)?;
     let stored = read_working_marker(&dir)?;
     if marker_job_id(&stored) != Some(id)
-        || (matches!(
-            match_marker(&dir, &old, &stored, id)?,
-            MarkerMatch::Mismatch
-        ) && matches!(
-            match_marker(&dir, &new, &stored, id)?,
-            MarkerMatch::Mismatch
-        ))
+        || (matches!(match_marker(&old, &stored, id), MarkerMatch::Mismatch)
+            && matches!(match_marker(&new, &stored, id), MarkerMatch::Mismatch))
     {
         return Err(
             std::io::Error::other("rename destination has a foreign ownership marker").into(),

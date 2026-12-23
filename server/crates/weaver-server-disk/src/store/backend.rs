@@ -193,6 +193,29 @@ impl Listed {
 
 pub type Listing = Box<dyn Iterator<Item = Result<Listed>> + Send>;
 
+// What a sync came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Synced {
+    // What was written is on the disk.
+    Durable,
+    // The filesystem has no sync: what was written can be read back, and
+    // when it is on the disk is not told.
+    Unconfirmed,
+}
+
+impl Synced {
+    // Goes on either way; a sync not confirmed is noted for `at`.
+    pub fn noted(self, at: &Location) {
+        match self {
+            Self::Durable => {}
+            Self::Unconfirmed => {
+                tracing::trace!(path = %at, "the filesystem has no sync; going on without one");
+            }
+        }
+    }
+}
+
 pub(crate) trait Backend: Send + Sync + 'static {
     // A look at what the location leads to, through links.
     fn stat(&self, at: &Location) -> Result<Stat>;
@@ -229,8 +252,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn set_permissions(&self, at: &Location, permissions: Permissions) -> Result<()>;
     // Of the entry itself, never what a link leads to.
     fn set_owner(&self, at: &Location, owner: Owner) -> Result<()>;
-    // What was written at `at` is on the disk; for a folder, its entries.
-    fn sync(&self, at: &Location) -> Result<()>;
+    // What was written at `at` is on the disk, or as near it as the
+    // filesystem says; for a folder, its entries.
+    fn sync(&self, at: &Location) -> Result<Synced>;
     fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>>;
     fn open_folder(&self, at: &Location) -> Result<Box<dyn Folder>>;
     // A file opened by code that does not open through a backend yet.
@@ -268,11 +292,12 @@ pub(crate) trait Handle: Send + Sync {
     fn hint(&self, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer>;
     // Disk space for `len` bytes from the start, the file that long after.
     fn reserve(&self, len: u64) -> Result<()>;
-    // Everything written is on the disk, the file's own record with it.
-    fn sync(&self) -> Result<()>;
+    // Everything written is on the disk, the file's own record with it, or
+    // the filesystem has no sync.
+    fn sync(&self) -> Result<Synced>;
     // Everything written can be read back after a crash, the file's length
     // with it; its times may lag. No more than `sync` does.
-    fn sync_data(&self) -> Result<()>;
+    fn sync_data(&self) -> Result<Synced>;
     // The first `len` bytes as memory.
     fn map(&self, len: usize) -> Result<Mapping>;
     // Whether the file must be told to send its written pages on

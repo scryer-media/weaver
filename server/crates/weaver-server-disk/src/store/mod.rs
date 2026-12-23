@@ -50,6 +50,7 @@ mod tests;
 pub(crate) use backend::{Backend, Folder, Handle, Walk};
 pub use backend::{
     CacheHint, EntryKind, FileId, HintAnswer, LinkTo, Listed, Listing, Look, OpenMode, Owner, Stat,
+    Synced,
 };
 #[cfg(all(
     test,
@@ -325,9 +326,10 @@ impl Disk {
         self.serving(at)?.set_owner(at, owner)
     }
 
-    // What was written at `at` is on the disk when it returns; for a folder,
-    // its entries, where the platform opens one.
-    pub fn sync_blocking(&self, at: &Location) -> Result<()> {
+    // What was written at `at` is on the disk when it returns, unless the
+    // filesystem has no sync; for a folder, its entries, where the platform
+    // opens one.
+    pub fn sync_blocking(&self, at: &Location) -> Result<Synced> {
         self.serving(at)?.sync(at)
     }
 
@@ -690,14 +692,15 @@ impl DiskFile {
         self.0.reserve(len)
     }
 
-    // Everything written is on the disk when it returns.
-    pub fn sync(&self) -> Result<()> {
+    // Everything written is on the disk when it returns, unless the filesystem
+    // has no sync.
+    pub fn sync(&self) -> Result<Synced> {
         self.0.sync()
     }
 
     // `sync` for the bytes and the length alone: the file's times may still
     // be on their way. On a share the two are one.
-    pub fn sync_data(&self) -> Result<()> {
+    pub fn sync_data(&self) -> Result<Synced> {
         self.0.sync_data()
     }
 

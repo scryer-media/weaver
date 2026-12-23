@@ -110,9 +110,11 @@ impl AtomicOutputWriter {
             .map_err(|error| error.error)?;
         set_file_owner_only(&self.destination)?;
         #[cfg(unix)]
-        Disk::local().sync_blocking(&Location::local(
-            self.destination.parent().unwrap_or_else(|| Path::new(".")),
-        ))?;
+        {
+            let parent = self.destination.parent().unwrap_or_else(|| Path::new("."));
+            let parent = Location::local(parent);
+            Disk::local().sync_blocking(&parent)?.noted(&parent);
+        }
         Ok(())
     }
 }
@@ -1039,7 +1041,7 @@ fn decrypt_archive(input: &Path, output: &Path, password: &str) -> Result<(), Ba
         .map_err(io_err)?;
     let result = set_file_owner_only(output)
         .and_then(|()| Ok(file.write_all_at(0, &plaintext)?))
-        .and_then(|()| Ok(file.sync()?))
+        .and_then(|()| Ok(file.sync()?.noted(&decrypted)))
         .map_err(io_err);
     if result.is_err() {
         drop(file);

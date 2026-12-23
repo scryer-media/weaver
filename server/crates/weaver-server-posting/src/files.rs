@@ -78,7 +78,7 @@ pub(crate) fn write_atomic_by(
     let written = || -> std::io::Result<()> {
         let mut file = disk.open_blocking(&temp, OpenMode::Replace)?.cursor(0);
         write(&mut file, nzb)?;
-        file.file().sync()?;
+        file.file().sync()?.noted(&temp);
         // Closed first: an open file is not renamed on every platform.
         drop(file);
         Ok(disk.rename_blocking(&temp, &Location::local(path))?)

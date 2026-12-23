@@ -106,7 +106,8 @@ pub(super) fn write_metadata(dir: &Path, info: &BackupInfo) -> Result<(), Backup
     #[cfg(unix)]
     Disk::local()
         .sync_blocking(&Location::local(dir))
-        .map_err(io_err)?;
+        .map_err(io_err)?
+        .noted(&Location::local(dir));
     Ok(())
 }
 

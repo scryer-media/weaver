@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_disk::store::{Cause, Disk, DiskFolder, EntryKind, FileId, Location, OpenMode};
+use weaver_server_disk::store::{Cause, Disk, DiskFolder, EntryKind, Location, OpenMode};
 
 pub use crate::jobs::dir_markers::{OUTPUT_DIR_MARKER, UNFINISHED_DIR_MARK, WORKING_DIR_MARKER};
 // The folder under a destination that holds each job's staging directory,
@@ -204,10 +204,7 @@ pub fn check_script_directory_owner(path: &Location, job_id: JobId) -> std::io::
         Err(error) => Err(error),
         Ok(stored)
             if marker_job_id(&stored) == Some(job_id)
-                && !matches!(
-                    match_marker(&dir, path, &stored, job_id)?,
-                    MarkerMatch::Mismatch
-                ) =>
+                && !matches!(match_marker(path, &stored, job_id), MarkerMatch::Mismatch) =>
         {
             Ok(())
         }
@@ -258,11 +255,7 @@ pub fn working_dir_owner(root: &Location, path: &Location) -> std::io::Result<Op
     let Some(job_id) = marker_job_id(&stored) else {
         return Ok(None);
     };
-    Ok((!matches!(
-        match_marker(&dir, path, &stored, job_id)?,
-        MarkerMatch::Mismatch
-    ))
-    .then_some(job_id))
+    Ok((!matches!(match_marker(path, &stored, job_id), MarkerMatch::Mismatch)).then_some(job_id))
 }
 
 // Every working directory under `root` whose ownership marker is one of
@@ -338,10 +331,9 @@ pub fn scan_working_dirs(root: &Location) -> std::io::Result<RootScan> {
         let Some(owner) = marker_job_id(&stored) else {
             continue;
         };
-        match match_marker(&dir, &path, &stored, owner) {
-            Ok(MarkerMatch::Mismatch) => {}
-            Ok(_) => scan.marked.push((owner, path)),
-            Err(_) => scan.unreadable += 1,
+        match match_marker(&path, &stored, owner) {
+            MarkerMatch::Mismatch => {}
+            MarkerMatch::Current | MarkerMatch::Legacy => scan.marked.push((owner, path)),
         }
     }
     Ok(scan)
@@ -401,62 +393,33 @@ pub fn open_working_directory(root: &Location, path: &Location) -> std::io::Resu
 
 pub const MARKER_V1_PREFIX: &str = "weaver-job-v1:";
 pub const MARKER_V2_PREFIX: &str = "weaver-job-v2:";
+pub const MARKER_V3_PREFIX: &str = "weaver-job-v3:";
 
-// The marker's identity hash.
-//
-// v2 binds the directory's path, inode and owning job. v1 also bound the
-// device number, which is not stable on every filesystem: pooled and layered
-// filesystems renumber it across reboots or dataset recreation, and every
-// marker written before the renumbering then stopped matching its own
-// directory. `dev` is only passed when recomputing a v1 marker.
-pub fn marker_hash(path: &Location, dev: Option<u64>, ino: u64, job_id: JobId) -> String {
+// A marker's hash binds the directory's path and the job that owns it, and
+// nothing the filesystem numbers: some give a file a new number at each
+// mount, and some none at all. v1 bound the device's number and the file's
+// too, v2 the file's, so neither can be told right or wrong from the
+// directory as it is numbered now.
+fn working_marker_value(path: &Location, job_id: JobId) -> String {
     let mut hash = blake3::Hasher::new();
     hash.update(&path.stable_bytes());
-    if let Some(dev) = dev {
-        hash.update(&dev.to_le_bytes());
-    }
-    hash.update(&ino.to_le_bytes());
     hash.update(&job_id.0.to_le_bytes());
-    hash.finalize().to_hex().to_string()
-}
-
-// Where the storage says no identity a marker can be neither written nor
-// matched: nothing would bind it to its directory.
-fn working_marker_value(
-    identity: Option<FileId>,
-    path: &Location,
-    job_id: JobId,
-) -> std::io::Result<String> {
-    let id = identity.ok_or_else(identity_mismatch)?;
-    Ok(format!(
-        "{MARKER_V2_PREFIX}{}:{}\n",
+    format!(
+        "{MARKER_V3_PREFIX}{}:{}\n",
         job_id.0,
-        marker_hash(path, None, id.file, job_id)
-    ))
+        hash.finalize().to_hex()
+    )
 }
 
 fn identity_mismatch() -> std::io::Error {
     std::io::Error::other("working directory ownership does not match its identity")
 }
 
-// The v1 markers this directory could legitimately carry for `job_id`: the
-// hash with the device number as it reads now, and with none at all.
-fn legacy_marker_values(id: FileId, path: &Location, job_id: JobId) -> [String; 2] {
-    let line = |dev| {
-        format!(
-            "{MARKER_V1_PREFIX}{}:{}\n",
-            job_id.0,
-            marker_hash(path, dev, id.file, job_id)
-        )
-    };
-    [line(Some(id.volume)), line(None)]
-}
-
-// The job a marker names, from either marker version.
+// The job a marker names, from any marker version.
 pub fn marker_job_id(stored: &str) -> Option<JobId> {
-    stored
-        .strip_prefix(MARKER_V2_PREFIX)
-        .or_else(|| stored.strip_prefix(MARKER_V1_PREFIX))
+    [MARKER_V3_PREFIX, MARKER_V2_PREFIX, MARKER_V1_PREFIX]
+        .iter()
+        .find_map(|version| stored.strip_prefix(version))
         .and_then(|value| value.split(':').next())
         .and_then(|value| value.parse().ok())
         .map(JobId)
@@ -466,42 +429,27 @@ pub fn marker_job_id(stored: &str) -> Option<JobId> {
 // the job it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkerMatch {
-    // A v2 marker for this directory and job.
+    // A v3 marker for this path and job.
     Current,
-    // A v1 marker for this directory and job, to be rewritten as v2.
+    // A v1 or v2 marker for this job, to be rewritten as v3.
     Legacy,
-    // The marker names this job but its hash does not match the directory.
+    // A marker for another path or another job, or no marker at all.
     Mismatch,
 }
 
-pub fn match_marker(
-    dir: &DiskFolder,
-    path: &Location,
-    stored: &str,
-    job_id: JobId,
-) -> std::io::Result<MarkerMatch> {
-    judge_marker(dir.identity()?, path, stored, job_id)
-}
-
-fn judge_marker(
-    identity: Option<FileId>,
-    path: &Location,
-    stored: &str,
-    job_id: JobId,
-) -> std::io::Result<MarkerMatch> {
-    let Some(id) = identity else {
-        return Ok(MarkerMatch::Mismatch);
-    };
-    if stored == working_marker_value(identity, path, job_id)? {
-        return Ok(MarkerMatch::Current);
+// What `stored`, read from the directory opened at `path` with no link
+// followed, says of it. Where a v1 or v2 marker sits is all there is to say
+// that it is for this path.
+pub fn match_marker(path: &Location, stored: &str, job_id: JobId) -> MarkerMatch {
+    if marker_job_id(stored) != Some(job_id) {
+        MarkerMatch::Mismatch
+    } else if stored == working_marker_value(path, job_id) {
+        MarkerMatch::Current
+    } else if stored.starts_with(MARKER_V3_PREFIX) {
+        MarkerMatch::Mismatch
+    } else {
+        MarkerMatch::Legacy
     }
-    if legacy_marker_values(id, path, job_id)
-        .iter()
-        .any(|legacy| legacy == stored)
-    {
-        return Ok(MarkerMatch::Legacy);
-    }
-    Ok(MarkerMatch::Mismatch)
 }
 
 fn write_working_marker(dir: &DiskFolder, value: &str) -> std::io::Result<()> {
@@ -510,15 +458,15 @@ fn write_working_marker(dir: &DiskFolder, value: &str) -> std::io::Result<()> {
         .write_all_at(0, value.as_bytes())?)
 }
 
-// Where the v2 form of a marker is written before it replaces the v1 one.
+// Where the v3 form of a marker is written before it replaces an older one.
 // Never read as a marker.
 pub const WORKING_DIR_MARKER_UPGRADE: &str = ".weaver-job-dir.upgrade";
 
-// Replaces a verified v1 marker with its v2 form, so the directory stops
-// depending on a device number that may change.
+// Replaces an accepted v1 or v2 marker with its v3 form, so the directory
+// stops depending on numbers that may change.
 //
-// The v2 value is written and synced under another name and then renamed
-// over the marker, so a crash or a failed write leaves the v1 marker in
+// The v3 value is written and synced under another name and then renamed
+// over the marker, so a crash or a failed write leaves the older marker in
 // place rather than a directory with no marker at all. A temporary left by
 // an earlier attempt is removed first.
 pub fn upgrade_legacy_marker(
@@ -526,14 +474,14 @@ pub fn upgrade_legacy_marker(
     path: &Location,
     job_id: JobId,
 ) -> std::io::Result<()> {
-    let current = working_marker_value(dir.identity()?, path, job_id)?;
+    let current = working_marker_value(path, job_id);
     match dir.remove_file(WORKING_DIR_MARKER_UPGRADE) {
         Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
         _ => {}
     }
     let file = dir.create_new(WORKING_DIR_MARKER_UPGRADE)?;
     file.write_all_at(0, current.as_bytes())?;
-    file.sync()?;
+    file.sync()?.noted(&path.join(WORKING_DIR_MARKER_UPGRADE));
     drop(file);
     Ok(dir.rename(WORKING_DIR_MARKER_UPGRADE, WORKING_DIR_MARKER)?)
 }
@@ -565,7 +513,7 @@ pub fn owned_working_directory(root: &Location, path: &Location) -> std::io::Res
     let stored = read_working_marker(&dir)?;
     let job_id = marker_job_id(&stored)
         .ok_or_else(|| std::io::Error::other("working directory has no valid ownership marker"))?;
-    match match_marker(&dir, path, &stored, job_id)? {
+    match match_marker(path, &stored, job_id) {
         MarkerMatch::Current => {}
         MarkerMatch::Legacy => upgrade_legacy_marker(&dir, path, job_id)?,
         MarkerMatch::Mismatch => {
@@ -586,7 +534,7 @@ pub fn mark_weaver_owned_working_dir(
 fn mark_open_working_dir(dir: &DiskFolder, path: &Location, job_id: JobId) -> std::io::Result<()> {
     match read_working_marker(dir) {
         Ok(stored) if marker_job_id(&stored) == Some(job_id) => {
-            match match_marker(dir, path, &stored, job_id)? {
+            match match_marker(path, &stored, job_id) {
                 MarkerMatch::Current => return Ok(()),
                 MarkerMatch::Legacy => return upgrade_legacy_marker(dir, path, job_id),
                 MarkerMatch::Mismatch => {
@@ -605,7 +553,7 @@ fn mark_open_working_dir(dir: &DiskFolder, path: &Location, job_id: JobId) -> st
             ));
         }
     }
-    write_working_marker(dir, &working_marker_value(dir.identity()?, path, job_id)?)
+    write_working_marker(dir, &working_marker_value(path, job_id))
 }
 
 // A job's staging directory is `<destination>/.weaver-staging/<job id>`, and
@@ -823,7 +771,7 @@ fn judge_history_marker(
             "working directory no longer belongs to the expected job",
         ));
     }
-    match match_marker(dir, path, stored, job_id)? {
+    match match_marker(path, stored, job_id) {
         MarkerMatch::Current => Ok(HistoryWorkingDir::Owned),
         MarkerMatch::Legacy => {
             upgrade_legacy_marker(dir, path, job_id)?;
@@ -1019,7 +967,7 @@ fn holds_only_its_marker(
     };
     if marker_job_id(&stored) != Some(job_id)
         || !matches!(
-            match_marker(dir, path, &stored, job_id)?,
+            match_marker(path, &stored, job_id),
             MarkerMatch::Current | MarkerMatch::Legacy
         )
     {
@@ -1642,41 +1590,50 @@ mod marker_tests {
     use super::*;
 
     const PATH: &str = "/srv/weaver/incomplete/Show.S01E01";
-    const ID: FileId = FileId {
-        volume: 0x0102,
-        file: 0x0a0b_0c0d,
-    };
-    // Of the path, the inode and the job, and in V1 of the device too. A v1
-    // marker made without the device has the hash of V2.
-    const V2: &str = "e6e83ebe4b480eff1224e62b945d1411ea927fcca579f05041a782a1b7b83eb8";
-    const V1: &str = "ab9322b149c01c394373c14a8b73620559add436a1592dc632ebdff2b1133ed6";
+    // Of the path and the job, as `b3sum` gives it.
+    const V3: &str = "a7ef6059083a82615f0cc915c545f6f1473c356222e8b41c8f7f75be7eeb0153";
 
-    fn line(prefix: &str, hash: &str) -> String {
-        format!("{prefix}26:{hash}\n")
+    fn line(prefix: &str, job: u64) -> String {
+        format!("{prefix}{job}:{V3}\n")
     }
 
     #[test]
-    fn a_marker_already_written_still_matches_its_directory() {
+    fn a_marker_is_of_the_path_and_the_job_alone() {
         let path = &Location::local(PATH);
-        let v2 = line(MARKER_V2_PREFIX, V2);
-        assert_eq!(working_marker_value(Some(ID), path, JobId(26)).unwrap(), v2);
-        for (stored, judged) in [
-            (v2, MarkerMatch::Current),
-            (line(MARKER_V1_PREFIX, V1), MarkerMatch::Legacy),
-            (line(MARKER_V1_PREFIX, V2), MarkerMatch::Legacy),
-            (line(MARKER_V2_PREFIX, V1), MarkerMatch::Mismatch),
+        let written = working_marker_value(path, JobId(26));
+        assert_eq!(written, line(MARKER_V3_PREFIX, 26));
+        // At another path, for another job, and with a hash that is not its own.
+        let elsewhere = path.parent().unwrap().join("Show.S01E01.copy");
+        for (path, stored, job_id, judged) in [
+            (path, written.clone(), 26, MarkerMatch::Current),
+            (&elsewhere, written.clone(), 26, MarkerMatch::Mismatch),
+            (path, written, 27, MarkerMatch::Mismatch),
+            (path, line(MARKER_V3_PREFIX, 27), 27, MarkerMatch::Mismatch),
         ] {
+            assert_eq!(match_marker(path, &stored, JobId(job_id)), judged);
+        }
+    }
+
+    // Their hashes held the numbers the filesystem gave the folder, which may
+    // have changed since: the job they name is what they are taken by.
+    #[test]
+    fn an_older_marker_is_taken_by_the_job_it_names() {
+        let path = &Location::local(PATH);
+        for prefix in [MARKER_V1_PREFIX, MARKER_V2_PREFIX] {
+            let stored = line(prefix, 26);
+            assert_eq!(match_marker(path, &stored, JobId(26)), MarkerMatch::Legacy);
             assert_eq!(
-                judge_marker(Some(ID), path, &stored, JobId(26)).unwrap(),
-                judged,
-                "{stored}"
+                match_marker(path, &stored, JobId(27)),
+                MarkerMatch::Mismatch
             );
         }
-        let moved = FileId { file: 1, ..ID };
-        assert_eq!(
-            judge_marker(Some(moved), path, &line(MARKER_V2_PREFIX, V2), JobId(26)).unwrap(),
-            MarkerMatch::Mismatch
-        );
+        for stored in ["", "weaver-job-v2:", "weaver-job-v2:x:00\n", "26:00\n"] {
+            assert_eq!(
+                match_marker(path, stored, JobId(26)),
+                MarkerMatch::Mismatch,
+                "{stored:?}"
+            );
+        }
     }
 
     // The digests of these two texts as `b3sum` gives them. The first is in
@@ -1693,24 +1650,6 @@ mod marker_tests {
             output_path_digest(&share),
             "9875ba36bfaa841ccd4a301a1802d8fd7627aae16e69c38957cb2d125c0ccd0d"
         );
-    }
-
-    #[test]
-    fn a_directory_without_an_identity_never_matches_and_is_never_marked() {
-        let path = &Location::local(PATH);
-        for stored in [
-            line(MARKER_V2_PREFIX, V2),
-            line(MARKER_V1_PREFIX, V1),
-            line(MARKER_V1_PREFIX, V2),
-        ] {
-            assert_eq!(
-                judge_marker(None, path, &stored, JobId(26)).unwrap(),
-                MarkerMatch::Mismatch
-            );
-        }
-        let refused = working_marker_value(None, path, JobId(26)).unwrap_err();
-        assert_eq!(refused.kind(), identity_mismatch().kind());
-        assert_eq!(refused.to_string(), identity_mismatch().to_string());
     }
 }
 

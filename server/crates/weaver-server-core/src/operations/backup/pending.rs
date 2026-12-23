@@ -858,6 +858,7 @@ fn write_promotion_phase(
 fn sync_file(path: &Path) -> Result<(), BackupServiceError> {
     Disk::local()
         .sync_blocking(&Location::local(path))
+        .map(|synced| synced.noted(&Location::local(path)))
         .map_err(io_err)
 }
 
@@ -1143,7 +1144,8 @@ fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), BackupServiceError>
         .map_err(io_err)?;
     let result = set_file_owner_only(path)
         .and_then(|()| file.write_all_at(0, bytes).map_err(io_err))
-        .and_then(|()| file.sync().map_err(io_err));
+        .and_then(|()| file.sync().map_err(io_err))
+        .map(|synced| synced.noted(&Location::local(path)));
     if result.is_err() {
         drop(file);
         let _ = remove_file(path);
@@ -1194,6 +1196,7 @@ fn create_dir_all_durable(path: &Path) -> Result<(), BackupServiceError> {
 fn sync_directory(path: &Path) -> Result<(), BackupServiceError> {
     Disk::local()
         .sync_blocking(&Location::local(path))
+        .map(|synced| synced.noted(&Location::local(path)))
         .map_err(io_err)
 }
 

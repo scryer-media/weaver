@@ -15,7 +15,7 @@ use weaver_posting::{
     Entry, EntryKind, FileId, JobError, ListedEntry, Listing, Looks, MoveError, SourceFile,
     SourceFiles, StagingFiles, WalkError, WritableFile,
 };
-use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode, Stat};
+use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode, Stat, Synced};
 
 // Where a path given or saved as text is: one that names a share is on it.
 pub(crate) fn location_of(path: &Path) -> Location {
@@ -345,6 +345,9 @@ impl WritableFile for OpenFile {
     }
 
     fn sync_data(&self) -> io::Result<()> {
-        Ok(self.0.sync_data()?)
+        // The engine is told of a failure alone.
+        match self.0.sync_data()? {
+            Synced::Durable | Synced::Unconfirmed => Ok(()),
+        }
     }
 }

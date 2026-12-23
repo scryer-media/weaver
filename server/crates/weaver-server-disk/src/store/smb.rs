@@ -23,7 +23,7 @@ use tokio::runtime::{Handle as Threads, RuntimeFlavor};
 
 use super::backend::{
     Backend, CacheHint, EntryKind, FileId, Folder, Handle, HintAnswer, LinkTo, Listed, ListedEntry,
-    Listing, Look, OpenMode, Owner, Stat, Walk,
+    Listing, Look, OpenMode, Owner, Stat, Synced, Walk,
 };
 use super::error::{Cause, DiskError, Result};
 use super::folder::Names;
@@ -379,7 +379,7 @@ impl Backend for SmbBackend {
         Err(unsupported())
     }
 
-    fn sync(&self, at: &Location) -> Result<()> {
+    fn sync(&self, at: &Location) -> Result<Synced> {
         let (wire, path) = self.reach(at)?;
         if path.components().is_empty() {
             return Err(unsupported());
@@ -393,7 +393,10 @@ impl Backend for SmbBackend {
         match synced {
             // A server flushes files, and a folder's entries never.
             Err(ShareError::IsADirectory) => Err(unsupported()),
-            synced => Ok(synced?),
+            synced => {
+                synced?;
+                Ok(Synced::Durable)
+            }
         }
     }
 
@@ -594,12 +597,13 @@ impl Handle for ShareFile {
         Ok(self.runtime.block_on(self.work()?.reserve(len))?)
     }
 
-    fn sync(&self) -> Result<()> {
-        Ok(self.runtime.block_on(self.work()?.flush())?)
+    fn sync(&self) -> Result<Synced> {
+        self.runtime.block_on(self.work()?.flush())?;
+        Ok(Synced::Durable)
     }
 
     // A share has the one flush.
-    fn sync_data(&self) -> Result<()> {
+    fn sync_data(&self) -> Result<Synced> {
         self.sync()
     }
 

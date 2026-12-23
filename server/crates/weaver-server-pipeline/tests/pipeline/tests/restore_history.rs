@@ -103,7 +103,7 @@ async fn delete_history_with_a_stale_marker_removes_the_row_and_keeps_the_dir() 
         weaver_server_pipeline::jobs::working_dir::working_dir_marker_path(&Location::local(
             &output_dir,
         )),
-        format!("weaver-job-v1:{}:{}\n", job_id.0, "0".repeat(64)),
+        format!("weaver-job-v3:{}:{}\n", job_id.0, "0".repeat(64)),
     )
     .await
     .unwrap();

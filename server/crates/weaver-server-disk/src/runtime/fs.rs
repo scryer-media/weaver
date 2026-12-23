@@ -272,7 +272,7 @@ impl JobMoves {
         })?;
         let over = || {
             // The bytes of the copy are on the disk.
-            disk.sync_blocking(&copy)?;
+            disk.sync_blocking(&copy)?.noted(&copy);
             go_on()?;
             if let Some(mode) = disk.stat_blocking(src)?.permissions {
                 let kept = disk.set_permissions_blocking(&copy, mode);

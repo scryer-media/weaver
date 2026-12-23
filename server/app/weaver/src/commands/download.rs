@@ -347,9 +347,11 @@ fn write_report(
     };
     let mut contents = serde_json::to_vec_pretty(&report).map_err(std::io::Error::other)?;
     contents.push(b'\n');
-    let file = Disk::local().open_blocking(&Location::local(path), OpenMode::CreateNew)?;
+    let at = Location::local(path);
+    let file = Disk::local().open_blocking(&at, OpenMode::CreateNew)?;
     file.write_all_at(0, &contents)?;
-    Ok(file.sync()?)
+    file.sync()?.noted(&at);
+    Ok(())
 }
 
 async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {

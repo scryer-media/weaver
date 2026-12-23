@@ -77,7 +77,8 @@ impl KeyStore for KeyFile {
 
         let write_result = file
             .write_all_at(0, key.as_bytes())
-            .and_then(|()| file.sync());
+            .and_then(|()| file.sync())
+            .map(|synced| synced.noted(&self.at()));
         if let Err(e) = write_result {
             let _ = Disk::local().remove_file_blocking(&self.at());
             return Err(format!(
@@ -126,6 +127,7 @@ impl KeyStore for KeyFile {
         #[cfg(unix)]
         Disk::local()
             .sync_blocking(&Location::local(parent))
+            .map(|synced| synced.noted(&Location::local(parent)))
             .map_err(|error| format!("failed to sync encryption key directory: {error}"))?;
         Ok(true)
     }

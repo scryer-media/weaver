@@ -2206,7 +2206,10 @@ pub fn append_table_objects(
         serde_json::to_writer(&mut file, row).map_err(db_err)?;
         file.write_all(b"\n").map_err(db_err)?;
     }
-    file.file().sync().map_err(db_err)?;
+    file.file()
+        .sync()
+        .map_err(db_err)?
+        .noted(&Location::local(path.as_path()));
 
     let mut source = open(&path, OpenMode::Read)?;
     let mut hasher = blake3_scryer_media::Hasher::new();

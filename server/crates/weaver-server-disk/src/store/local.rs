@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::backend::{
     Backend, CacheHint, EntryKind, FileId, Folder, Handle, HintAnswer, LinkTo, Listed, ListedEntry,
-    Listing, Look, OpenMode, Owner, Stat, Walk,
+    Listing, Look, OpenMode, Owner, Stat, Synced, Walk,
 };
 use super::error::{self, Result};
 use super::folder::Names;
@@ -31,6 +31,46 @@ use super::mapping::Mapping;
 use super::space::{self, Space};
 
 pub(crate) struct LocalBackend;
+
+// `full`, or the plainest sync there is where the filesystem has no full one.
+fn sync_file(file: &File, full: impl Fn(&File) -> io::Result<()>) -> Result<Synced> {
+    synced(&[
+        &|| full(file),
+        // The standard library's syncs ask macOS to empty the disk's own
+        // cache, which a network or FUSE mount may refuse where it still
+        // takes a plain one.
+        #[cfg(target_os = "macos")]
+        &|| plain_sync(file),
+    ])
+}
+
+#[cfg(target_os = "macos")]
+fn plain_sync(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    loop {
+        // SAFETY: `file` holds the descriptor open for the call.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+// The first of `ways` the filesystem has. Any other failure is one.
+fn synced(ways: &[&dyn Fn() -> io::Result<()>]) -> Result<Synced> {
+    for way in ways {
+        match way() {
+            Ok(()) => return Ok(Synced::Durable),
+            Err(error) if error::has_no_sync(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(Synced::Unconfirmed)
+}
 
 // The path of `at`: only locations on this machine are asked about here.
 fn path(at: &Location) -> Result<&Path> {
@@ -254,13 +294,13 @@ impl Backend for LocalBackend {
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
     }
 
-    fn sync(&self, at: &Location) -> Result<()> {
+    fn sync(&self, at: &Location) -> Result<Synced> {
         let mut options = OpenOptions::new();
         options.read(true);
         // Windows refuses to flush a file through a read-only handle.
         #[cfg(windows)]
         options.write(true);
-        Ok(options.open(path(at)?)?.sync_all()?)
+        sync_file(&options.open(path(at)?)?, File::sync_all)
     }
 
     fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>> {
@@ -677,12 +717,12 @@ impl Handle for File {
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
     }
 
-    fn sync(&self) -> Result<()> {
-        Ok(self.sync_all()?)
+    fn sync(&self) -> Result<Synced> {
+        sync_file(self, File::sync_all)
     }
 
-    fn sync_data(&self) -> Result<()> {
-        Ok(File::sync_data(self)?)
+    fn sync_data(&self) -> Result<Synced> {
+        sync_file(self, File::sync_data)
     }
 
     fn map(&self, len: usize) -> Result<Mapping> {
@@ -940,5 +980,51 @@ fn walk(source: io::Error) -> Walk {
     match left {
         true => Walk::Outside,
         false => Walk::Failed(source.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use crate::store::Cause;
+
+    // A sync the filesystem does not have goes to the next one, and with
+    // none left what was written is unconfirmed. One that failed is an error.
+    #[test]
+    fn a_filesystem_without_a_sync_is_told_from_one_whose_sync_failed() {
+        let none = || Err(io::Error::from(io::ErrorKind::Unsupported));
+        let failed = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        let asked = Cell::new(0);
+        let made = || {
+            asked.set(asked.get() + 1);
+            Ok(())
+        };
+
+        assert_eq!(synced(&[&made, &made]).unwrap(), Synced::Durable);
+        assert_eq!(asked.take(), 1);
+        assert_eq!(synced(&[&none, &made]).unwrap(), Synced::Durable);
+        assert_eq!(asked.take(), 1);
+        assert_eq!(synced(&[&none, &none]).unwrap(), Synced::Unconfirmed);
+        assert_eq!(synced(&[&none]).unwrap(), Synced::Unconfirmed);
+        for ways in [[&failed as &dyn Fn() -> _, &made], [&none, &failed]] {
+            assert_eq!(synced(&ways).unwrap_err().cause(), Cause::Permission);
+        }
+        assert_eq!(asked.take(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_code_for_no_sync_is_read_as_none() {
+        for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS] {
+            let refused = || Err(io::Error::from_raw_os_error(code));
+            assert_eq!(synced(&[&refused]).unwrap(), Synced::Unconfirmed);
+        }
+        let failed = || Err(io::Error::from_raw_os_error(libc::EIO));
+        assert_eq!(
+            synced(&[&failed]).unwrap_err().io().raw_os_error(),
+            Some(libc::EIO)
+        );
     }
 }

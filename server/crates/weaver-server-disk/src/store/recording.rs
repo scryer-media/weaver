@@ -209,7 +209,7 @@ impl Backend for Recording {
         LocalBackend.set_owner(at, owner)
     }
 
-    fn sync(&self, at: &Location) -> Result<()> {
+    fn sync(&self, at: &Location) -> Result<Synced> {
         self.0.note(Op::SyncAt(name(at)));
         LocalBackend.sync(at)
     }
@@ -304,12 +304,12 @@ impl Handle for RecordedFile {
         self.file.reserve(len)
     }
 
-    fn sync(&self) -> Result<()> {
+    fn sync(&self) -> Result<Synced> {
         self.shared.note(Op::Sync);
         self.file.sync()
     }
 
-    fn sync_data(&self) -> Result<()> {
+    fn sync_data(&self) -> Result<Synced> {
         self.shared.note(Op::SyncData);
         self.file.sync_data()
     }

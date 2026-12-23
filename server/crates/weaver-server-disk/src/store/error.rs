@@ -27,8 +27,8 @@ pub enum Cause {
     // to having failed at it.
     Unsupported,
     CrossDevice,
-    // The share holding it cannot be reached now. The same call may do once
-    // it is back.
+    // The share or the mount holding it cannot be reached now. The same call
+    // may do once it is back.
     Offline,
     Other(io::ErrorKind),
 }
@@ -61,7 +61,21 @@ impl Cause {
         if is_out_of_space(error) {
             return Self::NoSpace;
         }
+        // The one answer of a mount whose server is gone that has no kind.
+        #[cfg(unix)]
+        if error.raw_os_error() == Some(libc::EHOSTDOWN) {
+            return Self::Offline;
+        }
         match error.kind() {
+            // A file handle the server no longer knows, a FUSE mount whose
+            // program is gone, and a server that cannot be reached or does
+            // not answer.
+            io::ErrorKind::StaleNetworkFileHandle
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkDown
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::TimedOut => Self::Offline,
             io::ErrorKind::NotFound => Self::NotFound,
             io::ErrorKind::AlreadyExists => Self::Exists,
             io::ErrorKind::PermissionDenied => Self::Permission,
@@ -212,6 +226,18 @@ pub(crate) fn reserve_or_map(source: io::Error) -> DiskError {
     )
 }
 
+// Whether a sync failed because the filesystem has none, as opposed to having
+// failed at it.
+pub(super) fn has_no_sync(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if let Some(code) = error.raw_os_error()
+        && [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS].contains(&code)
+    {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,9 +254,10 @@ mod tests {
             (io::ErrorKind::PermissionDenied, Cause::Permission),
             (io::ErrorKind::Unsupported, Cause::Unsupported),
             (io::ErrorKind::CrossesDevices, Cause::CrossDevice),
+            (io::ErrorKind::TimedOut, Cause::Offline),
             (
-                io::ErrorKind::TimedOut,
-                Cause::Other(io::ErrorKind::TimedOut),
+                io::ErrorKind::BrokenPipe,
+                Cause::Other(io::ErrorKind::BrokenPipe),
             ),
         ] {
             let error = DiskError::from(io::Error::new(kind, "as told"));
@@ -241,6 +268,28 @@ mod tests {
             assert_eq!(back.kind(), kind);
             assert_eq!(back.to_string(), "as told");
         }
+    }
+
+    // What a mount on this machine answers once its server or its program is
+    // gone, each by its code. A disk that fails to read is not away.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_mount_is_offline() {
+        for code in [
+            libc::ESTALE,
+            libc::ENOTCONN,
+            libc::EHOSTDOWN,
+            libc::EHOSTUNREACH,
+            libc::ENETDOWN,
+            libc::ENETUNREACH,
+            libc::ETIMEDOUT,
+        ] {
+            let error = DiskError::from(io::Error::from_raw_os_error(code));
+            assert_eq!(error.cause(), Cause::Offline, "{error}");
+            assert_eq!(error.io().raw_os_error(), Some(code));
+        }
+        let failed = io::Error::from_raw_os_error(libc::EIO);
+        assert!(matches!(DiskError::from(failed).cause(), Cause::Other(_)));
     }
 
     // One code, read by the call that gave it, its number kept.

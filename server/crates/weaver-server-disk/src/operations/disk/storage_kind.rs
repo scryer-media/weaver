@@ -163,15 +163,24 @@ fn cached_rotates(disk: Option<String>, ask: impl FnOnce() -> Option<bool>) -> O
     rotates
 }
 
-// Filesystem magic numbers `statfs` reports for shares: NFS, SMB, CIFS,
-// SMB2 and FUSE, which network filesystems such as sshfs and rclone mount
-// through.
-#[cfg(target_os = "linux")]
-const NETWORK_MAGIC: [u64; 5] = [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42, 0x6573_5546];
-// On Android FUSE is how the device's own shared storage is mounted, so it
-// is no share there.
-#[cfg(target_os = "android")]
-const NETWORK_MAGIC: [u64; 4] = [0x6969, 0x517B, 0xFF53_4D42, 0xFE53_4D42];
+// The filesystem numbers `statfs` reports for shares. FUSE is one, as network
+// filesystems such as sshfs and rclone mount through it, but not on Android,
+// where it is how the device's own shared storage is mounted.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NETWORK_MAGIC: &[u64] = &[
+    libc::NFS_SUPER_MAGIC as u64,
+    libc::SMB_SUPER_MAGIC as u64,
+    // CIFS and SMB2, which `libc` has no names for.
+    0xFF53_4D42,
+    0xFE53_4D42,
+    libc::AFS_SUPER_MAGIC as u64,
+    libc::CODA_SUPER_MAGIC as u64,
+    libc::NCP_SUPER_MAGIC as u64,
+    #[cfg(target_os = "linux")]
+    {
+        libc::FUSE_SUPER_MAGIC as u64
+    },
+];
 
 // Whether the open `file` lies on a share, by the filesystem its handle is
 // on: one `fstatfs`, and no path walked. False when the call fails. Asked
