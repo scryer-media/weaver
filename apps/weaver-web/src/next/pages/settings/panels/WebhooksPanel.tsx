@@ -5,7 +5,7 @@ import { useCallback, useState } from "react";
 import { useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
-import { settingsIds } from "@/next/testids";
+import { settingsIds, testIds } from "@/next/testids";
 import { TouchFact } from "../../../components/cards";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import {
@@ -300,6 +300,7 @@ export function WebhooksPanel() {
         <WebhookTestDialog webhook={testing} onClose={() => setTesting(null)} />
       )}
       <ConfirmDialog
+        testId={testIds.dialog("webhook-remove")}
         open={removing !== null}
         title={t("next.webhooks.remove")}
         busy={busy}

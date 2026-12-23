@@ -7,7 +7,7 @@ import { CheckBox } from "../../components/controls";
 import { toggledEvents } from "./form";
 import type { WebhookEvent, WebhookEventFacts } from "./types";
 
-/** The events a webhook is sent for: every one the server offers, each with its box. */
+/** The events a webhook is sent for: each of those offered with its box. */
 export function EventChecks({
   offered,
   chosen,

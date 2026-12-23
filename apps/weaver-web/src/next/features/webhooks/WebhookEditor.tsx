@@ -11,11 +11,13 @@ import {
   type EditorSection,
 } from "../../components/RecordEditor";
 import { StoredSecret } from "../../components/StoredSecret";
+import { useTorrentsAvailable } from "../../data/use-torrents-shown";
 import type { FieldSpec } from "../../pages/settings/framework";
 import { useWebhookApi } from "./data";
 import { EventChecks } from "./EventChecks";
 import {
   filledHeaders,
+  listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
@@ -71,6 +73,7 @@ export function WebhookEditor({
 }) {
   const t = useTranslate();
   const api = useWebhookApi();
+  const torrentsAvailable = useTorrentsAvailable();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [form, setForm] = useState<WebhookForm>(NEW_WEBHOOK);
   const [edited, setEdited] = useState(false);
@@ -253,7 +256,12 @@ export function WebhookEditor({
         fields: [],
         body: (
           <EventChecks
-            offered={loaded.facts}
+            // The stored ones stay for as long as the editor is open, so that
+            // one taken out by mistake can be put back.
+            offered={listedEvents(loaded.facts, torrentsAvailable, [
+              ...(loaded.detail?.events ?? []),
+              ...form.events,
+            ])}
             chosen={form.events}
             onChange={(events) => {
               // Which facts a template may name goes by the events.

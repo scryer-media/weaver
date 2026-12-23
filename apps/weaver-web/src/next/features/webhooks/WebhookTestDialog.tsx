@@ -8,11 +8,18 @@ import { settingsIds, testIds } from "@/next/testids";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import { Dialog } from "../../components/Dialog";
 import { EM_DASH } from "../../data/format";
+import { useTorrentsAvailable } from "../../data/use-torrents-shown";
 import { formatRunDuration } from "../../data/script-runs";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { useWebhookApi } from "./data";
+import { listedEvents } from "./form";
 import { OutcomeMark } from "./OutcomeMark";
-import type { WebhookEvent, WebhookRow, WebhookTestResult } from "./types";
+import type {
+  WebhookEvent,
+  WebhookEventFacts,
+  WebhookRow,
+  WebhookTestResult,
+} from "./types";
 
 /**
  * A sample event sent to a saved webhook, once each time it is asked for, and
@@ -27,7 +34,8 @@ export function WebhookTestDialog({
 }) {
   const t = useTranslate();
   const api = useWebhookApi();
-  const [offered, setOffered] = useState<readonly WebhookEvent[]>([]);
+  const torrentsAvailable = useTorrentsAvailable();
+  const [offered, setOffered] = useState<readonly WebhookEventFacts[]>([]);
   const [event, setEvent] = useState<WebhookEvent | null>(
     webhook.events[0] ?? null,
   );
@@ -43,7 +51,7 @@ export function WebhookTestDialog({
     open.current = true;
     void api.webhookEventFacts().then((answer) => {
       if (!open.current) return;
-      if (answer.ok) setOffered(answer.data.map((entry) => entry.event));
+      if (answer.ok) setOffered(answer.data);
       else setError(refusalMessage(t, answer.error));
     });
     return () => {
@@ -54,7 +62,9 @@ export function WebhookTestDialog({
   // The webhook's own events come first: those are what it will be sent for.
   const events = [
     ...webhook.events,
-    ...offered.filter((entry) => !webhook.events.includes(entry)),
+    ...listedEvents(offered, torrentsAvailable, webhook.events)
+      .map((entry) => entry.event)
+      .filter((entry) => !webhook.events.includes(entry)),
   ];
 
   const send = async () => {

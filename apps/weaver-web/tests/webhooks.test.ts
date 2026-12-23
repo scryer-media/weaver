@@ -9,6 +9,7 @@ import { webhookApi } from "../src/next/features/webhooks/data.ts";
 import {
   filledHeaders,
   keepsStoredValue,
+  listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
@@ -32,6 +33,7 @@ import {
   WEBHOOK_TEMPLATE_FIELDS,
   WEBHOOK_TEMPLATE_PROBLEMS,
   type WebhookDetail,
+  type WebhookEvent,
   type WebhookEventFacts,
   type WebhookResult,
 } from "../src/next/features/webhooks/types.ts";
@@ -42,7 +44,10 @@ import {
   OUTCOME_LABELS,
   templateProblemText,
 } from "../src/next/features/webhooks/words.ts";
-import { QUEUE_EVENTS } from "../src/next/data/script-instances.ts";
+import {
+  isTorrentQueueEvent,
+  QUEUE_EVENTS,
+} from "../src/next/data/script-instances.ts";
 import { englishTranslate } from "./english-translate.ts";
 import {
   HEADER_FAULTS,
@@ -211,6 +216,45 @@ test("the facts offered are those of any chosen event, marked where one lacks th
   assert.deepEqual(
     toggledEvents(["JOB_FINISHED", "NZB_ADDED"], "NZB_ADDED", false, offered),
     ["JOB_FINISHED"],
+  );
+});
+
+test("on a server without torrents only the torrent events a webhook already has are listed", () => {
+  const offered: WebhookEventFacts[] = QUEUE_EVENTS.map((event) => ({
+    event,
+    facts: [],
+  }));
+  const listed = (available: boolean, kept: readonly WebhookEvent[] = []) =>
+    listedEvents(offered, available, kept).map((entry) => entry.event);
+  assert.deepEqual(listed(true), [...QUEUE_EVENTS]);
+  assert.deepEqual(
+    listed(false),
+    QUEUE_EVENTS.filter((event) => !isTorrentQueueEvent(event)),
+  );
+  // A stored one stays in its place, ticked, and can be taken out alone.
+  const stored: WebhookEvent[] = ["SEEDING_STOPPED", "JOB_FINISHED"];
+  assert.deepEqual(
+    listed(false, stored).filter((event) => isTorrentQueueEvent(event)),
+    ["SEEDING_STOPPED"],
+  );
+  assert.deepEqual(
+    toggledEvents(
+      stored,
+      "SEEDING_STOPPED",
+      false,
+      listedEvents(offered, false, stored),
+    ),
+    ["JOB_FINISHED"],
+  );
+  // Another event ticked beside it leaves it as it is.
+  assert.deepEqual(
+    toggledEvents(
+      stored,
+      "NZB_ADDED",
+      true,
+      listedEvents(offered, false, stored),
+    ),
+    ["NZB_ADDED", "SEEDING_STOPPED", "JOB_FINISHED"],
   );
 });
 

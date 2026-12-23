@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { isTorrentQueueEvent } from "../../data/script-instances.ts";
+import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
 import type {
   WebhookContentType,
   WebhookDetail,
@@ -130,6 +132,23 @@ export function routeKey(route: WebhookRoute): string {
     case "RSS_FEED":
       return `${route.kind}:${route.feedId}`;
   }
+}
+
+/**
+ * The events a screen lists: without the torrents' own on a server that has
+ * no torrents. One in `kept`, which a webhook is already sent for, stays
+ * listed either way.
+ */
+export function listedEvents(
+  offered: readonly WebhookEventFacts[],
+  torrentsAvailable: boolean,
+  kept: readonly WebhookEvent[],
+): WebhookEventFacts[] {
+  return withoutTorrentOnly(
+    offered,
+    torrentsAvailable,
+    ({ event }) => isTorrentQueueEvent(event) && !kept.includes(event),
+  );
 }
 
 /** `event` added to those chosen, or taken out, in the order the server lists them. */
