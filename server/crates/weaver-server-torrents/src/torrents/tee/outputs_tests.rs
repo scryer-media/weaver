@@ -28,7 +28,7 @@ fn outputs_are_placed_in_the_order_the_walk_lists_them() {
         std::fs::write(&path, b"x").unwrap();
         match index % 5 {
             0 => listed.push(relative),
-            1 => spent.push(path),
+            1 => spent.push(Location::local(path)),
             _ => {}
         }
     }
@@ -42,7 +42,7 @@ fn outputs_are_placed_in_the_order_the_walk_lists_them() {
         })
         .collect();
     let mut walked = Vec::new();
-    walk(&work, Path::new(""), &mut walked);
+    walk(&Location::local(&work), Path::new(""), &mut walked);
     let expected: Vec<String> = walked
         .into_iter()
         .map(|relative| relative.to_string_lossy().into_owned())
@@ -50,20 +50,17 @@ fn outputs_are_placed_in_the_order_the_walk_lists_them() {
         .collect();
 
     let placed = place_outputs(
-        &work,
-        &dir,
+        &Location::local(&work),
+        &Location::local(&dir),
         &listed.iter().cloned().collect(),
         &spent.iter().cloned().collect(),
         &[],
-        |from, to| {
-            weaver_server_disk::runtime::fs::JobMoves::of(1)
-                .move_file(&Location::local(from), &Location::local(to))
-        },
+        |from, to| weaver_server_disk::runtime::fs::JobMoves::of(1).move_file(from, to),
     );
     assert!(placed.failed.is_none());
     assert_eq!(expected.len(), 1_200);
     assert_eq!(placed.names, expected);
     let mut there = Vec::new();
-    walk(&dir, Path::new(""), &mut there);
+    walk(&Location::local(&dir), Path::new(""), &mut there);
     assert_eq!(there.len(), 1_200, "one file for each, and no other");
 }

@@ -375,12 +375,7 @@ pub async fn recover_server_state_with(
     // One that cannot be written, or all of them when they do not read,
     // stays retiring: never live, its folders kept, finished and written by
     // the torrent service through the kept archives.
-    // So do they when the working root is a share: a torrent's files lie on
-    // this machine.
-    let torrent_work = intermediate_dir
-        .local_path()
-        .filter(|_| torrents_available)
-        .map(Path::to_path_buf);
+    let torrent_work = torrents_available.then(|| intermediate_dir.clone());
     let finishing = if let Some(work) = torrent_work {
         let db = db.clone();
         tokio::task::spawn_blocking(move || crate::torrents::service::finish_retiring(&db, &work))

@@ -19,8 +19,8 @@ use super::queries::{
 };
 use super::saved_peers::{PeersDelta, PeersSaved};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::Location;
 use weaver_server_settings::settings::SeedingPolicy;
 use weaver_torrent::ResumePeers;
 
@@ -352,8 +352,8 @@ pub struct TorrentSettingRows {
 pub trait TorrentsPersistenceLiveHeldPathsInternalQueries {
     fn live_held_paths(
         &self,
-        keys: &[PathBuf],
-    ) -> Result<std::collections::BTreeSet<PathBuf>, StateError>;
+        keys: &[Location],
+    ) -> Result<std::collections::BTreeSet<Location>, StateError>;
     fn set_torrents_held(&self, torrents: &[(JobId, Vec<String>)]) -> Result<(), StateError>;
     fn add_torrent_held(&self, job_id: JobId, held: &[String]) -> Result<(), StateError>;
     fn held_rows(&self, jobs: &[JobId]) -> Result<Vec<(JobId, String)>, StateError>;
@@ -371,18 +371,21 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
     // how many share a folder above it.
     fn live_held_paths(
         &self,
-        keys: &[PathBuf],
-    ) -> Result<std::collections::BTreeSet<PathBuf>, StateError> {
+        keys: &[Location],
+    ) -> Result<std::collections::BTreeSet<Location>, StateError> {
         use weaver_server_db::persistence::sql_runtime::SqlEngine;
         if keys.is_empty() {
             return Ok(Default::default());
         }
-        let separator = std::path::MAIN_SEPARATOR;
-        let after = char::from_u32(u32::from(separator) + 1).unwrap_or(separator);
         let under: Vec<(String, String, String)> = keys
             .iter()
             .map(|key| {
-                let key = key.to_string_lossy().trim_end_matches(separator).to_owned();
+                let separator = match key.share_key() {
+                    Some(_) => '/',
+                    None => std::path::MAIN_SEPARATOR,
+                };
+                let after = char::from_u32(u32::from(separator) + 1).unwrap_or(separator);
+                let key = key.to_string().trim_end_matches(separator).to_owned();
                 (
                     key.clone(),
                     format!("{key}{separator}"),
@@ -393,7 +396,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
         let above: Vec<String> = keys
             .iter()
             .flat_map(|key| key.ancestors().skip(1))
-            .map(|key| key.to_string_lossy().into_owned())
+            .map(|key| key.to_string())
             .filter(|key| !key.is_empty())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -437,7 +440,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
                 )
                 .await?;
                 for row in rows {
-                    found.insert(PathBuf::from(row.text("path")?));
+                    found.insert(Location::from_text(&row.text("path")?));
                 }
             }
             let rows_per = weaver_server_db::persistence::sql_runtime::max_rows_for_engine(
@@ -454,7 +457,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceLiveHeldPathsInternalQueries for T {
                 )
                 .await?;
                 for row in rows {
-                    found.insert(PathBuf::from(row.text("path")?));
+                    found.insert(Location::from_text(&row.text("path")?));
                 }
             }
             Ok(found)

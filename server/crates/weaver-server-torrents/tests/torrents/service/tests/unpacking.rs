@@ -450,7 +450,7 @@ async fn unpacked_files_that_cannot_be_placed_are_kept_and_said_on_the_unpacking
         .unwrap();
     let work = rig.service.unpacking_dir(job_id);
     let whole: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
-    let mut dir = PathBuf::new();
+    let mut dir = Location::local("");
     fetch_pieces(&rig.service, job_id, &whole, None, |torrent| {
         dir = torrent.store.as_ref().unwrap().files().dir();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();

@@ -6,7 +6,7 @@
 
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -274,7 +274,7 @@ pub struct JobEnv {
     pub written: mpsc::UnboundedSender<Said>,
     pub outside: Arc<Outside>,
     // Where a torrent's tee unpacks, each in a directory of its own.
-    pub work: PathBuf,
+    pub work: Location,
     // The repair slots every torrent job shares, as the pipeline's jobs
     // share theirs.
     pub repairs: Arc<Mutex<RepairSlots>>,
@@ -313,7 +313,7 @@ impl JobEnv {
             mail: budget.mail,
             written: budget.written,
             outside: budget.outside,
-            work: work_folder(&budget.work, &budget.data_dir.0),
+            work: budget.work,
             data_dir: Some(budget.data_dir),
             repairs: Arc::default(),
             alone: Arc::default(),
@@ -330,11 +330,11 @@ impl JobEnv {
     pub fn unbounded() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mail = RunMail::default();
-        let work = std::env::temp_dir().join(format!(
+        let work = Location::local(std::env::temp_dir().join(format!(
             "weaver-torrent-work-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        )));
         Self {
             accountant: Arc::new(HoldsAccountant::new(HoldBudgets {
                 resident_limit: u64::MAX,
@@ -1784,19 +1784,12 @@ fn held_by(error: SessionError) -> Held {
     }
 }
 
-// Where torrents unpack and keep their side stores: the intermediate root,
-// or Weaver's data folder when that root is on a network share, which a
-// torrent does not write to.
-fn work_folder(intermediate: &Location, data_dir: &Path) -> PathBuf {
-    intermediate.local_path().unwrap_or(data_dir).to_path_buf()
-}
-
 // Give back a directory claimed for a torrent that was not added, when
 // nothing went into it.
 async fn give_back(dir: &str, job_id: JobId) {
-    let path = PathBuf::from(dir);
+    let path = Location::from_text(dir);
     let removed = tokio::task::spawn_blocking(move || {
-        crate::jobs::working_dir::remove_emptied_output_dir(&Location::local(&path), job_id)
+        crate::jobs::working_dir::remove_emptied_output_dir(&path, job_id)
     })
     .await;
     match removed {
@@ -1814,15 +1807,15 @@ async fn give_back(dir: &str, job_id: JobId) {
 // marker does not prove that job's stays, empty or not: a download path an
 // add named is the caller's. Off the runtime.
 pub(super) async fn drop_download_dir(dir: String, job_id: JobId) {
-    let path = PathBuf::from(&dir);
+    let path = Location::from_text(&dir);
     let removed = tokio::task::spawn_blocking(move || {
         use crate::jobs::working_dir::{
             OutputDirOwner, output_dir_owner, remove_emptied_output_dir,
         };
-        if output_dir_owner(&Location::local(&path)) != Some(OutputDirOwner::Job(job_id)) {
+        if output_dir_owner(&path) != Some(OutputDirOwner::Job(job_id)) {
             return Ok(false);
         }
-        remove_emptied_output_dir(&Location::local(&path), job_id)
+        remove_emptied_output_dir(&path, job_id)
     })
     .await;
     match removed {
@@ -1868,17 +1861,17 @@ fn ignored_of(levels: &[FilePriority]) -> Vec<bool> {
 
 // The directory the torrent's files are in: where they were placed, or else
 // the directory claimed for it.
-pub fn files_dir(torrent: &Live) -> PathBuf {
+pub fn files_dir(torrent: &Live) -> Location {
     files_dir_of(&torrent.record)
 }
 
 // `files_dir` of a torrent with `record`.
-pub(crate) fn files_dir_of(record: &TorrentRecord) -> PathBuf {
-    PathBuf::from(
+pub(crate) fn files_dir_of(record: &TorrentRecord) -> Location {
+    Location::from_text(
         record
             .files_dir
-            .clone()
-            .or_else(|| record.storage_dir.clone())
+            .as_deref()
+            .or(record.storage_dir.as_deref())
             .unwrap_or_default(),
     )
 }
@@ -2044,14 +2037,13 @@ pub struct Seams {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub type OutputMeets = Box<dyn FnMut(&Path) + Send>;
+pub type OutputMeets = Box<dyn FnMut(&Location) + Send>;
 
 // Why a torrent's unpacked files are not all beside its own, and where
 // they are.
-fn unplaced(work: &Path, error: &impl std::fmt::Display) -> String {
+fn unplaced(work: &Location, error: &impl std::fmt::Display) -> String {
     format!(
-        "the unpacked files could not be placed beside the torrent's files ({error}); they are kept in {}",
-        work.display()
+        "the unpacked files could not be placed beside the torrent's files ({error}); they are kept in {work}"
     )
 }
 

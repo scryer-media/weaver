@@ -50,7 +50,6 @@ use bytes::Bytes;
 use std::collections::{HashMap, HashSet};
 use std::mem::DropGuard;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
@@ -288,7 +287,7 @@ impl TorrentService {
     // The tee's job's storage, in its own directory `work`.
     fn storage(
         &self,
-        work: PathBuf,
+        work: Location,
         layout: &PieceLayout,
         plan: &Plan,
         passwords: Vec<ArchivePasswordCandidate>,
@@ -301,7 +300,7 @@ impl TorrentService {
         });
         let env = &self.inner.env;
         Storage {
-            working_dir: Location::local(work),
+            working_dir: work,
             output: None,
             accountant: Arc::clone(&env.accountant),
             decode: Arc::clone(&env.decode),
@@ -524,7 +523,7 @@ impl TorrentService {
         let storage = || self.storage(work.clone(), layout, &plan, passwords.clone());
         // The directory is claimed the job's before anything reads or writes
         // in it; one another job's marker holds is never taken.
-        let (root, own) = (Location::local(&env.work), Location::local(&work));
+        let (root, own) = (env.work.clone(), work.clone());
         let claimed = crate::jobs::working_dir::claim_named_working_dir(&root, &own, job_id);
         if let (Some(rows), Ok(_)) = (rows, &claimed) {
             match Tee::restore(parts(), storage(), rows) {
@@ -2825,7 +2824,7 @@ impl TorrentService {
                 .held_rows(&jobs)?
                 .into_iter()
                 .filter_map(|(job_id, was)| {
-                    let now = held_key(Path::new(&was)).to_string_lossy().into_owned();
+                    let now = held_key(&Location::from_text(&was)).to_string();
                     (now != was).then_some((job_id, was, now))
                 })
                 .collect();
@@ -3111,7 +3110,7 @@ enum Then {
 // its layout, whether it unpacks into a tee, and the archive passwords the
 // tee takes.
 struct Making {
-    files: PathBuf,
+    files: Location,
     layout: Arc<PieceLayout>,
     tee: bool,
     passwords: Vec<ArchivePasswordCandidate>,
@@ -3119,7 +3118,7 @@ struct Making {
     // as their seed-mode check passes.
     seeded: bool,
     // Its side store, and the files set aside in it.
-    side: PathBuf,
+    side: Location,
     ignored: Vec<bool>,
     // The pieces it kept as the boot read them; none to read its row.
     kept: Option<Option<Kept>>,

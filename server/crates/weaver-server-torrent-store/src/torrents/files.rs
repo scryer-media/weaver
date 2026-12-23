@@ -29,8 +29,8 @@ use super::layout::PieceLayout;
 use super::model::Renamed;
 use weaver_server_disk::operations::disk::beneath::{self, Access};
 #[cfg(any(target_os = "linux", target_os = "android"))]
-use weaver_server_disk::store::{CacheHint, Cause};
-use weaver_server_disk::store::{Disk, DiskFile, Location};
+use weaver_server_disk::store::CacheHint;
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location};
 
 // What every torrent's file calls and the handle pool did since the process
 // started: one relaxed add per call, read by a scrape without a lock. The
@@ -264,7 +264,7 @@ impl HandlePool {
 // Where the files are, what each is named there, and the keys their
 // handles to read are open under.
 struct At {
-    dir: PathBuf,
+    dir: Location,
     // Each file's path under the directory now; none for padding, which is
     // never on disk. Changed only under the write lock, by a rename.
     names: Arc<Vec<Option<PathBuf>>>,
@@ -279,7 +279,7 @@ struct At {
 }
 
 impl At {
-    fn new(dir: PathBuf, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
+    fn new(dir: Location, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
         Self {
             dir,
             reads: (0..names.len()).map(|_| key()).collect(),
@@ -409,14 +409,14 @@ fn names_of(layout: &PieceLayout, renamed: &Renamed) -> io::Result<(Names, Names
 impl Files {
     // The files of `layout`, named as `renamed` says where it names them,
     // under `dir`: the one way a torrent's files are made.
-    pub fn new(layout: &PieceLayout, renamed: &Renamed, dir: PathBuf) -> io::Result<Self> {
+    pub fn new(layout: &PieceLayout, renamed: &Renamed, dir: Location) -> io::Result<Self> {
         Self::in_pool(layout, renamed, dir, &SHARED)
     }
 
     pub(crate) fn in_pool(
         layout: &PieceLayout,
         renamed: &Renamed,
-        dir: PathBuf,
+        dir: Location,
         pool: &'static HandlePool,
     ) -> io::Result<Self> {
         let (original, names) = names_of(layout, renamed)?;
@@ -434,7 +434,7 @@ impl Files {
     }
 
     // The directory the files are under now.
-    pub fn dir(&self) -> PathBuf {
+    pub fn dir(&self) -> Location {
         self.at().dir.clone()
     }
 
@@ -451,7 +451,7 @@ impl Files {
 
     // Where the file is now; none for padding.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn path(&self, file: usize) -> Option<PathBuf> {
+    pub fn path(&self, file: usize) -> Option<Location> {
         let at = self.at();
         let name = at.names.get(file)?.as_ref()?;
         Some(at.dir.join(name))
@@ -474,7 +474,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open_file(&Location::local(&at.dir), name, Access::Read)
+            beneath::open_file(&at.dir, name, Access::Read)
         })?;
         counted(
             &self.ends[file].read,
@@ -485,7 +485,7 @@ impl Files {
         );
         #[cfg(any(test, feature = "test-support"))]
         READS.with(|reads| reads.set(reads.get() + 1));
-        Ok(handle.read_exact_at(offset, out)?)
+        self.told(at.reads[file], handle.read_exact_at(offset, out))
     }
 
     // The file's `len` bytes from `offset` are about to be read in order:
@@ -500,7 +500,7 @@ impl Files {
             return;
         }
         if let Ok(handle) = self.pool.open(at.reads[file], || {
-            beneath::open_file(&Location::local(&at.dir), name, Access::Read)
+            beneath::open_file(&at.dir, name, Access::Read)
         }) {
             advise_will_need(&handle, offset, len);
         }
@@ -513,7 +513,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let handle = self.pool.open(at.reads[file], || {
-            beneath::open_file(&Location::local(&at.dir), name, Access::Read)
+            beneath::open_file(&at.dir, name, Access::Read)
         })?;
         let len = outs.iter().map(|out| out.len()).sum();
         counted(
@@ -525,7 +525,19 @@ impl Files {
         );
         #[cfg(any(test, feature = "test-support"))]
         READS.with(|reads| reads.set(reads.get() + 1));
-        Ok(handle.read_exact_vectored_at(offset, outs)?)
+        self.told(at.reads[file], handle.read_exact_vectored_at(offset, outs))
+    }
+
+    // What a read through the handle under `key` came to. One whose storage
+    // went away answers nothing again, so it is let go, and the next read
+    // opens the file afresh.
+    fn told(&self, key: u64, read: weaver_server_disk::store::Result<()>) -> io::Result<()> {
+        read.map_err(|error| {
+            if error.cause() == Cause::Offline {
+                self.pool.forget(&[key]);
+            }
+            error.into()
+        })
     }
 
     // How many bytes the file holds on disk, by its size alone: none when
@@ -545,7 +557,7 @@ impl Files {
         };
         #[cfg(any(test, feature = "test-support"))]
         LOOKS.with(|looks| looks.set(looks.get() + 1));
-        match beneath::look(&Location::local(&dir), &name) {
+        match beneath::look(&dir, &name) {
             Ok(found) if found.is_file => Some((found.len, stamp(found.modified))),
             Ok(_) => Some((0, None)),
             // Something is there, but through a link that leads out of the
@@ -557,7 +569,7 @@ impl Files {
 
     // Where the files are now, or none while a move holds them: a caller
     // that must not wait out a move asks this.
-    pub fn dir_unless_moving(&self) -> Option<PathBuf> {
+    pub fn dir_unless_moving(&self) -> Option<Location> {
         match self.at.try_read() {
             Ok(at) => Some(at.dir.clone()),
             Err(std::sync::TryLockError::Poisoned(at)) => Some(at.into_inner().dir.clone()),
@@ -567,7 +579,7 @@ impl Files {
 
     // The files `files` names under `dir`, to have their times taken off
     // this thread.
-    pub fn stamping(&self, dir: PathBuf, files: Vec<u32>) -> Stamping {
+    pub fn stamping(&self, dir: Location, files: Vec<u32>) -> Stamping {
         let at = self.at();
         let names = files
             .into_iter()
@@ -581,7 +593,7 @@ impl Files {
     pub fn release(&self) {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         self.pool.forget(&at.reads);
-        let dir = std::mem::take(&mut at.dir);
+        let dir = at.dir.clone();
         *at = At::new(dir, Arc::clone(&at.names), at.shut);
     }
 
@@ -599,7 +611,7 @@ impl Files {
     // bytes is served, from the moment the lock is let go.
     pub fn relocate<T, E>(
         &self,
-        relocate: impl FnOnce(&Path) -> Result<(PathBuf, T), E>,
+        relocate: impl FnOnce(&Location) -> Result<(Location, T), E>,
         shut: impl FnOnce(Result<&T, &E>) -> bool,
     ) -> Result<T, E> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
@@ -629,7 +641,7 @@ impl Files {
         &self,
         changes: &[(usize, String)],
         outputs: &[String],
-        kept_dirs: &HashSet<PathBuf>,
+        kept_dirs: &HashSet<Location>,
         before: impl FnOnce(),
         record: impl FnOnce(&super::rename::Done<'_>) -> Result<(), String>,
     ) -> Result<(), super::rename::RenameRefusal> {
@@ -640,7 +652,7 @@ impl Files {
         // Every handle was let go: fresh keys whatever the outcome.
         let names = names.map(Arc::new);
         let kept = Arc::clone(&at.names);
-        let dir = std::mem::take(&mut at.dir);
+        let dir = at.dir.clone();
         *at = At::new(dir, names.as_ref().map_or(kept, Arc::clone), at.shut);
         names.map(|_| ())
     }
@@ -667,7 +679,7 @@ pub struct Placed<'a> {
 
 impl Placed<'_> {
     // Where the file is; an error for padding, which is never on disk.
-    pub fn path(&self, file: usize) -> io::Result<PathBuf> {
+    pub fn path(&self, file: usize) -> io::Result<Location> {
         Ok(self.at.dir.join(self.at.name(file)?))
     }
 
@@ -696,11 +708,11 @@ impl Placed<'_> {
 // folders they go in is already under `dir`, before Weaver writes any: those
 // are never Weaver's to delete. A name that cannot be a path under `dir` is
 // never written, so it is not looked for.
-pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
+pub fn adopted(dir: &Location, names: &[String]) -> super::model::Adopted {
     let mut adopted = super::model::Adopted::default();
-    let is_folder = |path: &Path| {
+    let is_folder = |at: &Location| {
         Disk::local()
-            .stat_blocking(&Location::local(path))
+            .stat_blocking(at)
             .is_ok_and(|found| found.is_folder())
     };
     if !is_folder(dir) {
@@ -712,7 +724,7 @@ pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
         let Ok(path) = relative(name) else {
             continue;
         };
-        let at = Location::local(dir.join(&path));
+        let at = dir.join(&path);
         if Disk::local().stat_entry_blocking(&at).is_ok() {
             adopted.files.push(name.clone());
         }
@@ -755,7 +767,7 @@ pub fn stamp(modified: Option<std::time::SystemTime>) -> Option<i64> {
 
 // Files whose times a checkpoint takes, where they are as it is taken.
 pub struct Stamping {
-    dir: PathBuf,
+    dir: Location,
     names: Vec<(u32, PathBuf)>,
 }
 
@@ -768,7 +780,7 @@ impl Stamping {
             .map(|(file, name)| {
                 #[cfg(any(test, feature = "test-support"))]
                 LOOKS.with(|looks| looks.set(looks.get() + 1));
-                let time = beneath::look(&Location::local(&self.dir), name)
+                let time = beneath::look(&self.dir, name)
                     .ok()
                     .filter(|found| found.is_file)
                     .and_then(|found| stamp(found.modified));
@@ -856,7 +868,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a/b.bin", 8), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -881,7 +893,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 8), (".pad/4", 4), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -916,7 +928,7 @@ mod tests {
                 Files::in_pool(
                     &layout(&[(name, 1)]),
                     &Renamed::new(),
-                    dir.path().into(),
+                    Location::local(dir.path()),
                     pool()
                 )
                 .is_err(),
@@ -934,7 +946,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool,
         )
         .unwrap();
@@ -981,7 +993,7 @@ mod tests {
                 ("in/ok.bin", 6),
             ]),
             &Renamed::new(),
-            save.clone(),
+            Location::local(save.clone()),
             pool(),
         )
         .unwrap();
@@ -1066,7 +1078,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a/b.bin", 4), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1094,7 +1106,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1113,7 +1125,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), (".pad/4", 4), ("s/b.bin", 4), ("c.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1160,7 +1172,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), ("b.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1180,7 +1192,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), ("b.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1215,7 +1227,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("k/a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1227,7 +1239,7 @@ mod tests {
             .rename(
                 &[(0, "empty/a.bin".to_owned())],
                 &[],
-                &HashSet::from([dir.path().join("k")]),
+                &HashSet::from([Location::local(dir.path().join("k"))]),
                 || {},
                 |done| {
                     found = done.found_dirs.to_vec();
@@ -1238,7 +1250,7 @@ mod tests {
         assert_eq!(found, vec![PathBuf::from("empty")]);
         assert!(dir.path().join("k").is_dir());
         // Its caller keeps what was found with what was there before.
-        let kept = HashSet::from([dir.path().join("k"), dir.path().join("empty")]);
+        let kept = HashSet::from(["k", "empty"].map(|name| Location::local(dir.path().join(name))));
         files
             .rename(
                 &[(0, "theirs/a.bin".to_owned())],
@@ -1267,7 +1279,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4)]),
             &Renamed::new(),
-            dir.path().into(),
+            Location::local(dir.path()),
             pool(),
         )
         .unwrap();
@@ -1298,7 +1310,7 @@ mod tests {
         let files = Files::in_pool(
             &layout(&[("a.bin", 4), ("out/b.bin", 4)]),
             &Renamed::new(),
-            save.clone(),
+            Location::local(save.clone()),
             pool(),
         )
         .unwrap();
@@ -1320,13 +1332,23 @@ mod tests {
     fn a_kept_name_is_read_back_and_a_bad_one_refused() {
         let dir = tempfile::tempdir().unwrap();
         let kept = Renamed::from([(0, "x/y.bin".to_owned())]);
-        let files =
-            Files::in_pool(&layout(&[("a.bin", 4)]), &kept, dir.path().into(), pool()).unwrap();
+        let files = Files::in_pool(
+            &layout(&[("a.bin", 4)]),
+            &kept,
+            Location::local(dir.path()),
+            pool(),
+        )
+        .unwrap();
         assert_eq!(files.placed().path(0).unwrap(), dir.path().join("x/y.bin"));
         let bad = Renamed::from([(0, "../y.bin".to_owned())]);
-        let error = Files::in_pool(&layout(&[("a.bin", 4)]), &bad, dir.path().into(), pool())
-            .err()
-            .unwrap();
+        let error = Files::in_pool(
+            &layout(&[("a.bin", 4)]),
+            &bad,
+            Location::local(dir.path()),
+            pool(),
+        )
+        .err()
+        .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

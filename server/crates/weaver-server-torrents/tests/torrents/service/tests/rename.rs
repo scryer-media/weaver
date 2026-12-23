@@ -304,7 +304,10 @@ async fn a_rename_and_a_move_refuse_each_other() {
             .moving = moving;
     };
 
-    set_moving(Some(Moving::Dir(rig.dir.path().join("elsewhere")))).await;
+    set_moving(Some(Moving::Dir(Location::local(
+        rig.dir.path().join("elsewhere"),
+    ))))
+    .await;
     for refused in [
         rig.service.rename_file(job_id, 0, "x.bin").await,
         rig.service.rename_folder(job_id, "sub", "x").await,

@@ -20,7 +20,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use bytes::Bytes;
@@ -100,15 +99,15 @@ impl TorrentDisk {
 
     // The writes of the torrent `key` to its files under `dir`. Reads the
     // disk the first time `dir` is asked after: never on the async runtime.
-    pub fn writes(self: &Arc<Self>, key: u64, dir: &Path) -> Writes {
+    pub fn writes(self: &Arc<Self>, key: u64, dir: &Location) -> Writes {
         if let Some(capacity) = &self.capacity {
-            capacity.read_volume(&Location::local(dir));
+            capacity.read_volume(dir);
         }
         let current = Arc::new(Current {
             disk: Arc::clone(self),
             key,
             state: Mutex::new(State {
-                dir: dir.to_path_buf(),
+                dir: dir.clone(),
                 generation: None,
                 retired: false,
             }),
@@ -118,9 +117,9 @@ impl TorrentDisk {
     }
 
     // The volume `dir` lies on, from memory alone.
-    fn volume(&self, dir: &Path) -> Arc<Volume> {
+    fn volume(&self, dir: &Location) -> Arc<Volume> {
         match &self.capacity {
-            Some(capacity) => capacity.volume(&Location::local(dir)),
+            Some(capacity) => capacity.volume(dir),
             None => Arc::clone(&self.unread),
         }
     }
@@ -188,7 +187,7 @@ struct Current {
 struct State {
     // The directory its files are under, whose volume a new generation
     // writes to.
-    dir: PathBuf,
+    dir: Location,
     generation: Option<Arc<Generation>>,
     // The torrent went away (`Writes::retire`): no generation is made for
     // it again, so nothing, however late, writes to its files or makes one.
@@ -536,11 +535,11 @@ impl Writes {
     // The files are under `dir` from now on; for a thread that may wait on
     // a disk, which reads the volume `dir` is on. Called once the writes
     // were drained.
-    pub fn moved(&self, dir: &Path) {
+    pub fn moved(&self, dir: &Location) {
         if let Some(capacity) = &self.current.disk.capacity {
-            capacity.read_volume(&Location::local(dir));
+            capacity.read_volume(dir);
         }
-        lock(&self.current.state).dir = dir.to_path_buf();
+        lock(&self.current.state).dir = dir.clone();
     }
 
     // The read turns of the volume the files are under now, from memory
@@ -560,8 +559,8 @@ impl Writes {
 
     // The same, for a torrent that writes nothing and whose volume is read
     // when it next does.
-    pub fn placed(&self, dir: &Path) {
-        lock(&self.current.state).dir = dir.to_path_buf();
+    pub fn placed(&self, dir: &Location) {
+        lock(&self.current.state).dir = dir.clone();
     }
 
     // Whatever is still queued is given up: it is not written, the pieces
@@ -626,11 +625,7 @@ impl Writes {
                 "the torrent's writes were given up before its file was made whole",
             ));
         };
-        let grown = generation.submitter.grow(
-            Location::local(place.path),
-            Location::local(place.within),
-            length,
-        );
+        let grown = generation.submitter.grow(place.path, place.within, length);
         drop(generation);
         match grown.wait() {
             Some(grown) => Ok(grown?),
@@ -654,7 +649,7 @@ impl Writes {
     // The writes of a test's torrent, through writers of their own.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test() -> Self {
-        TorrentDisk::alone().writes(1, Path::new(""))
+        TorrentDisk::alone().writes(1, &Location::local(""))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -693,8 +688,8 @@ pub struct Batch<'a> {
 // Where a torrent's file is: its path, and the save folder it must resolve
 // inside, through any link on the way.
 pub struct Place {
-    pub path: PathBuf,
-    pub within: PathBuf,
+    pub path: Location,
+    pub within: Location,
 }
 
 impl Batch<'_> {
@@ -725,10 +720,10 @@ impl Batch<'_> {
                 }
                 let Place { path, within } = place();
                 Some(Create {
-                    path: Location::local(path),
+                    path,
                     length: None,
                     open: open_piece_file,
-                    within: Some(Arc::new(Location::local(within))),
+                    within: Some(Arc::new(within)),
                 })
             }
         };

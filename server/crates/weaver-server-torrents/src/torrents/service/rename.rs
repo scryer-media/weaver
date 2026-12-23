@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::store::Location;
 
 // `path` as a name is kept and shown: its parts joined by `/`.
 fn slashed(path: &Path) -> String {
@@ -194,8 +195,7 @@ impl TorrentService {
                     .record
                     .storage_dir
                     .as_deref()
-                    .and_then(|dir| Path::new(dir).parent())
-                    .map(Path::to_path_buf))
+                    .and_then(|dir| Location::from_text(dir).parent()))
             })
             .await?;
         let Some(parent) = parent else {
@@ -203,17 +203,13 @@ impl TorrentService {
                 "the torrent has no files to move yet".to_owned(),
             ));
         };
-        if !self.may_place(caller, &parent) {
+        let parent = parent.to_string();
+        if !self.may_place(caller, Path::new(&parent)) {
             return Err(ActionError::Forbidden(
                 super::intake::OUTSIDE_SAVE_FOLDERS.to_owned(),
             ));
         }
-        self.rename_storage(
-            job_id,
-            parent.to_string_lossy().into_owned(),
-            name.to_owned(),
-        )
-        .await
+        self.rename_storage(job_id, parent, name.to_owned()).await
     }
 
     // The files `changes` picks from the names they go by now renamed,
@@ -337,7 +333,7 @@ impl TorrentService {
             let dir = store.files().dir();
             // What was there before stays; where that is not known, every
             // folder a file leaves does.
-            let kept: HashSet<PathBuf> = match &adopted {
+            let kept: HashSet<Location> = match &adopted {
                 Some(adopted) => adopted.dirs.iter().map(|folder| dir.join(folder)).collect(),
                 None => store
                     .files()

@@ -870,7 +870,10 @@ fn ledger_wait(service: &TorrentService, job_id: JobId) -> Option<u64> {
 }
 
 // Until the torrent's disk is known: where its pieces land.
-async fn placed(service: &TorrentService, job_id: JobId) -> crate::torrents::intake::Place {
+pub(super) async fn placed(
+    service: &TorrentService,
+    job_id: JobId,
+) -> crate::torrents::intake::Place {
     let mut moved = service.inner.disk_waits_moved.subscribe();
     loop {
         let place = service.inner.live.lock().await[&job_id]
@@ -1441,7 +1444,7 @@ struct Restart {
     disk: OnDisk,
     again: TorrentService,
     capacity: Arc<StorageCapacity>,
-    dir: PathBuf,
+    dir: Location,
 }
 
 async fn downloaded_then_stopped() -> Restart {
@@ -1997,13 +2000,13 @@ async fn a_folder_named_during_a_look_is_placed_by_that_look() {
         let live = service.inner.live.lock().await;
         live[&job_id].intake.clone().unwrap()
     };
-    assert!(intake.room().aim(&before));
+    assert!(intake.room().aim(&Location::local(&before)));
     assert!(intake.room().begin_placing());
-    service.spawn_place(job_id, &intake, before.clone(), false);
+    service.spawn_place(job_id, &intake, Location::local(before.clone()), false);
     assert_eq!(reads.recv().await.unwrap(), before);
 
     // The folder moves while the look of the one before is held.
-    assert!(intake.room().aim(&after));
+    assert!(intake.room().aim(&Location::local(&after)));
     assert!(!intake.room().begin_placing(), "one look at a time");
     drop(hold);
     let mut moved = service.inner.disk_waits_moved.subscribe();
@@ -2147,7 +2150,7 @@ fn looked_disks(dir: &Path) -> Arc<StorageCapacity> {
 }
 
 // `LOOKS` torrents added with their route down, each with its folder.
-async fn add_looked(service: &TorrentService) -> Vec<(JobId, PathBuf)> {
+async fn add_looked(service: &TorrentService) -> Vec<(JobId, Location)> {
     let mut added = Vec::new();
     for n in 0..LOOKS {
         let source = AddSource::Metainfo(plain(&format!("look{n}"), n as u8));
@@ -2175,7 +2178,7 @@ async fn passes_settled(service: &TorrentService) {
 // at a time, each settled before the next. The views built meanwhile.
 async fn views_of_looks(
     service: &TorrentService,
-    added: &[(JobId, PathBuf)],
+    added: &[(JobId, Location)],
     mut holds: Vec<(
         weaver_server_disk::runtime::fs::test_devices::HeldDevice,
         tokio::sync::mpsc::UnboundedReceiver<PathBuf>,

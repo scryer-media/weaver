@@ -873,10 +873,11 @@ async fn a_removal_finished_at_a_start_takes_its_incomplete_folder() {
 
     let db = rig.db.clone();
     let work = rig.dir.path().join("work");
-    let finished = tokio::task::spawn_blocking(move || finish_retiring(&db, &work))
-        .await
-        .unwrap()
-        .unwrap();
+    let finished =
+        tokio::task::spawn_blocking(move || finish_retiring(&db, &Location::local(&work)))
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(finished.len(), 1);
     assert!(!folder.exists(), "its own folder went with its files");
     assert!(sibling.is_dir() && empty.is_dir(), "unmarked folders stay");
@@ -1481,7 +1482,7 @@ fn relative_paths_resolve_under_the_default_save_path() {
                 layout: Some(ContentLayout::NoSubfolder),
                 seed_mode: false,
             },
-            &default,
+            &Location::local(&default),
         );
         assert_eq!(placement.layout, Some(ContentLayout::NoSubfolder));
         (placement.save_path, placement.download_path)

@@ -6,7 +6,6 @@ use crate::torrents::history_persistence::TorrentsPersistenceTorrentHistoryLists
 use crate::torrents::live::ProtocolLiveAmong;
 use crate::torrents::queries::TorrentDatabase;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 use weaver_server_base::jobs::ids::JobId;
@@ -525,7 +524,7 @@ async fn listed_files<D: DeleteFilesDatabase>(
 // every listed file of the call where it is.
 async fn live_held<D: DeleteFilesDatabase>(
     db: &D,
-    listed: &BTreeMap<JobId, (PathBuf, Vec<HistoryFile>)>,
+    listed: &BTreeMap<JobId, (Location, Vec<HistoryFile>)>,
 ) -> Result<std::sync::Arc<crate::torrents::service::LiveHeld>, String> {
     if listed.is_empty() {
         return Ok(Default::default());
@@ -552,11 +551,11 @@ async fn live_held<D: DeleteFilesDatabase>(
 async fn remove_listed_files(
     job_id: JobId,
     intermediate_dir: &Location,
-    dir: PathBuf,
+    dir: Location,
     files: Vec<HistoryFile>,
     held: std::sync::Arc<crate::torrents::service::LiveHeld>,
 ) -> std::io::Result<crate::torrents::service::ListedRemoval> {
-    let intermediate = intermediate_dir.on_this_machine()?.to_path_buf();
+    let intermediate = intermediate_dir.clone();
     tokio::task::spawn_blocking(move || {
         crate::torrents::service::remove_history_files(job_id, &intermediate, &dir, &files, &held)
     })
@@ -797,7 +796,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
                     {
                         Ok(listed) if !listed.not_managed.is_empty() => info!(
                             job_id = job_id.0,
-                            left = ?listed.not_managed,
+                            left = ?listed.not_managed.iter().map(Location::to_string).collect::<Vec<_>>(),
                             "a deleted torrent's files stay where nothing proves Weaver may remove them"
                         ),
                         Ok(_) => {}
@@ -1198,7 +1197,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                     {
                         Ok(listed) => {
                             removal.removed += listed.removed;
-                            for left in listed.not_managed.into_iter().map(Location::local) {
+                            for left in listed.not_managed {
                                 if !removal.not_managed.contains(&left) {
                                     removal.not_managed.push(left);
                                 }
@@ -1329,11 +1328,9 @@ struct JobFilesRemoval {
 fn take_listed(
     recorded: Option<Location>,
     files: Option<Vec<HistoryFile>>,
-) -> (Option<Location>, Option<(PathBuf, Vec<HistoryFile>)>) {
+) -> (Option<Location>, Option<(Location, Vec<HistoryFile>)>) {
     match (recorded, files) {
-        // A torrent's files lie on this machine, so a list names none on a
-        // share.
-        (Some(dir), Some(files)) => (None, dir.into_local().ok().map(|dir| (dir, files))),
+        (Some(dir), Some(files)) => (None, Some((dir, files))),
         (recorded, _) => (recorded, None),
     }
 }
