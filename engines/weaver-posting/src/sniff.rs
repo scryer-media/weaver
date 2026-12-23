@@ -13,9 +13,10 @@
 //! an ID3 tag must be skipped, and [`TOTAL_BYTES`] for one job. A file past
 //! the job budget is compressed, as an unknown file is.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::Path;
+
+use crate::files::{SourceFile, SourceFiles};
 
 /// Bytes read from the start of each member.
 pub const HEAD_BYTES: usize = 4096;
@@ -110,16 +111,21 @@ impl Sniffer {
         }
     }
 
-    /// Detects one member. Blocking: call it off the async runtime.
+    /// Detects one member, `name` below `files`. Blocking: call it off the async runtime.
     ///
     /// # Errors
     /// The member cannot be opened or read.
-    pub fn sniff(&mut self, path: &Path, file_size: u64) -> io::Result<Kind> {
+    pub fn sniff(
+        &mut self,
+        files: &dyn SourceFiles,
+        name: &Path,
+        file_size: u64,
+    ) -> io::Result<Kind> {
         if file_size == 0 {
             return Ok(Kind::Empty);
         }
-        let mut file = File::open(path)?;
-        let head = self.read(&mut file, 0, HEAD_BYTES, file_size)?;
+        let file = files.open(name)?;
+        let head = self.read(&*file, 0, HEAD_BYTES, file_size)?;
         let Some(head) = head else {
             return Ok(Kind::Unknown);
         };
@@ -130,7 +136,7 @@ impl Sniffer {
         // detector that skips ID3 tags does, within the per-file bound.
         if end >= head.len() && end < BYTES_PER_FILE && (end as u64) < file_size {
             let want = (BYTES_PER_FILE - end).min(HEAD_BYTES);
-            if let Some(after) = self.read(&mut file, end as u64, want, file_size)? {
+            if let Some(after) = self.read(&*file, end as u64, want, file_size)? {
                 // A container after the tag is recognised but not media.
                 let media =
                     !container(&after) && matches!(media_type(&after), Some(Media::Compressed));
@@ -146,7 +152,7 @@ impl Sniffer {
 
     fn read(
         &mut self,
-        file: &mut File,
+        file: &dyn SourceFile,
         at: u64,
         want: usize,
         file_size: u64,
@@ -159,10 +165,9 @@ impl Sniffer {
         }
         self.budget -= len;
         let mut bytes = vec![0_u8; usize::try_from(len).unwrap_or(want)];
-        file.seek(SeekFrom::Start(at))?;
         let mut filled = 0;
         while filled < bytes.len() {
-            let read = file.read(&mut bytes[filled..])?;
+            let read = file.read_at(at + filled as u64, &mut bytes[filled..])?;
             if read == 0 {
                 break;
             }

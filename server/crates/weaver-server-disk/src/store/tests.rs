@@ -217,6 +217,7 @@ fn an_existing_file_is_added_to_and_never_made() {
             opened(OpenMode::Existing),
             Op::Write { offset: 7, len: 4 },
             Op::Write { offset: 11, len: 4 },
+            Op::SyncData,
             Op::Sync,
             opened(OpenMode::Read),
         ]

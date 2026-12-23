@@ -71,9 +71,9 @@ impl ScratchLedger {
     }
 }
 
-// The data folder's subfolder of scratch files: decode windows, and the
-// repeated-article caches of jobs whose own folder is on a share. Nothing
-// else is put there.
+// The data folder's subfolder of scratch files: decode windows, and, for jobs
+// whose own folder is on a share, the repeated-article caches and what a
+// posting job builds. Nothing else is put there.
 // The names are the ones decode windows first had, kept so a file a past
 // process left is still swept.
 pub const SPARE_DIR: &str = ".weaver-windows";

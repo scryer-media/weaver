@@ -11,6 +11,7 @@ use weaver_nzb::parse_nzb;
 
 use super::*;
 use crate::driver::tests::{Event, Harness, MANUAL_CLOCK_EPOCH, Script, ServerState, key};
+use crate::files::local_files::{LocalFiles, below};
 use crate::geometry::MIN_ARTICLE_BYTES;
 use crate::identity::{JobSeed, Obfuscation};
 use crate::lanes::PoolLanes;
@@ -96,8 +97,32 @@ pub(crate) fn settings(obfuscation: Obfuscation) -> JobSettings {
     settings
 }
 
+// `plan_job` over the folder `base` of this machine.
+pub(crate) fn plan_job(
+    name: &str,
+    base: &Path,
+    inputs: &[PathBuf],
+    settings: JobSettings,
+) -> Result<JobPlan, JobError> {
+    super::plan_job(name, &LocalFiles::new(base), &below(base, inputs), settings)
+}
+
+// The folder of this machine `plan`'s files are below.
+pub(crate) fn source_of(plan: &JobPlan) -> Arc<dyn SourceFiles> {
+    Arc::new(LocalFiles::new(&plan.base))
+}
+
+// `run_job` with the plan's files read from its folder on this machine.
+pub(crate) fn run_job<L: PostingLanes, C: Clock>(
+    plan: &JobPlan,
+    options: &RunOptions,
+    context: &JobContext<'_, L, C>,
+) -> JobRun {
+    super::run_job(plan, &source_of(plan), options, context)
+}
+
 pub(crate) fn options(staging: &Path) -> RunOptions {
-    RunOptions::new(staging.to_path_buf(), 16 * 1024 * 1024)
+    RunOptions::new(Arc::new(LocalFiles::new(staging)), 16 * 1024 * 1024)
 }
 
 pub(crate) fn run(harness: &Harness, plan: &JobPlan, options: &RunOptions) -> JobRun {
@@ -1150,7 +1175,8 @@ fn par2_creation_plans_its_buffers_within_the_budget() {
     let staged = crate::recovery::create_par2(
         &plan.files,
         &crate::recovery::Par2Request {
-            staging: &staging.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&staging.0),
             stem: "big",
             shape: &shape,
             memory_limit: limit,
@@ -1180,11 +1206,13 @@ fn a_cancel_while_hashing_leaves_no_file_unlisted() {
     .unwrap();
     let shape = plan.par2.clone().unwrap();
     let cancel = PostCancel::new();
-    let mut staging = crate::staging::Staging::open(&staging_dir.0).unwrap();
+    let staging_files = LocalFiles::new(&staging_dir.0);
+    let mut staging = crate::staging::Staging::open(&staging_files).unwrap();
     let made = crate::recovery::create_par2(
         &plan.files,
         &crate::recovery::Par2Request {
-            staging: &staging_dir.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&staging_dir.0),
             stem: "big",
             shape: &shape,
             memory_limit: 1024 * 1024,

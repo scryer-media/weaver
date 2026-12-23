@@ -185,6 +185,7 @@ pub(super) fn an_existing_file_is_added_to_and_never_made(disk: &Disk, folder: &
     let mut cursor = file.cursor(end);
     io::Write::write_all(&mut cursor, b" and").unwrap();
     io::Write::write_all(&mut cursor, b" oil").unwrap();
+    cursor.file().sync_data().unwrap();
     cursor.file().sync().unwrap();
     assert_eq!(
         disk.read_to_string_blocking(&at).unwrap(),

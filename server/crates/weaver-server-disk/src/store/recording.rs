@@ -34,6 +34,7 @@ pub(crate) enum Op {
     Write { offset: u64, len: usize },
     SetLen(u64),
     Sync,
+    SyncData,
     SyncAt(String),
 }
 
@@ -292,6 +293,11 @@ impl Handle for RecordedFile {
     fn sync(&self) -> Result<()> {
         self.shared.note(Op::Sync);
         self.file.sync()
+    }
+
+    fn sync_data(&self) -> Result<()> {
+        self.shared.note(Op::SyncData);
+        self.file.sync_data()
     }
 
     fn map(&self, len: usize) -> Result<Mapping> {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -36,6 +36,8 @@ use crate::service::{
     CreateRequest, LiveJob, PostingEnv, PostingFolders, PostingService, RunMemory,
 };
 
+mod on_a_share;
+
 // The date every job here is planned at.
 const DATE: Duration = Duration::from_secs(1_700_000_000);
 
@@ -44,6 +46,8 @@ const DATE: Duration = Duration::from_secs(1_700_000_000);
 struct Received {
     // Every Message-ID posted, in order, repeats included.
     posted: Vec<String>,
+    // Each article posted, as it was sent, by its Message-ID.
+    bodies: BTreeMap<String, Vec<u8>>,
     held: HashSet<String>,
     // The ordinal of the post whose reply waits until the gate opens.
     hold_at: Option<usize>,
@@ -136,6 +140,10 @@ impl Server {
         self.received.0.lock().unwrap().posted.clone()
     }
 
+    fn bodies(&self) -> BTreeMap<String, Vec<u8>> {
+        self.received.0.lock().unwrap().bodies.clone()
+    }
+
     fn stats(&self) -> usize {
         self.received.0.lock().unwrap().stats
     }
@@ -221,12 +229,13 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
             if !say("340 send article\r\n") {
                 return;
             }
-            let Some(id) = article(&mut reader) else {
+            let Some((id, body)) = article(&mut reader) else {
                 return;
             };
             let (lock, cond) = shared;
             let mut received = lock.lock().unwrap();
             received.posted.push(id.clone());
+            received.bodies.insert(id.clone(), body);
             received.posted_on.push(tag);
             if received
                 .reject_from
@@ -271,9 +280,10 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
     }
 }
 
-// Read one article up to its end line: its Message-ID.
-fn article(reader: &mut BufReader<TcpStream>) -> Option<String> {
+// Read one article up to its end line: its Message-ID, and all of it.
+fn article(reader: &mut BufReader<TcpStream>) -> Option<(String, Vec<u8>)> {
     let mut id = None;
+    let mut all = Vec::new();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -281,8 +291,9 @@ fn article(reader: &mut BufReader<TcpStream>) -> Option<String> {
             return None;
         }
         if line == b".\r\n" {
-            return id;
+            return Some((id?, all));
         }
+        all.extend_from_slice(&line);
         if id.is_none()
             && let Some(rest) = line.strip_prefix(b"Message-ID: ")
         {
@@ -664,7 +675,7 @@ async fn a_sevenz_job_without_a_checkpoint_names_its_recovery_files() {
     service.shutdown().await;
     let plan = plan_job(
         "show",
-        root.path(),
+        &crate::sources::JobFolder::new(root.path()),
         &[PathBuf::from("show")],
         preview
             .settings
@@ -3361,7 +3372,7 @@ async fn a_job_saved_with_a_format_3_plan_posts() {
         .collect();
     let plan = plan_job(
         "show",
-        &show,
+        &crate::sources::JobFolder::new(&show),
         &names,
         preview
             .settings

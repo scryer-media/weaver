@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use weaver_posting::SystemClock;
 use weaver_posting::bench::{BenchArgs, USAGE, bench_client, run_bench};
+use weaver_posting::files::local_files::LocalFiles;
 
 fn main() -> ExitCode {
     let args = match BenchArgs::parse(std::env::args().skip(1)) {
@@ -16,14 +17,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let client = match bench_client(&args) {
+    // Each path is opened as given.
+    let files = LocalFiles::new("");
+    let client = match bench_client(&args, &files) {
         Ok(client) => client,
         Err(error) => {
             eprintln!("post_bench failed: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match run_bench(&args, &client, &SystemClock::new()) {
+    match run_bench(&args, &files, &client, &SystemClock::new()) {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS

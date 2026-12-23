@@ -27,7 +27,7 @@ const CRATES: &[(&str, usize)] = &[
     ("engines/weaver-nntp", 3),
     ("engines/weaver-nzb", 0),
     ("engines/weaver-objects", 3),
-    ("engines/weaver-posting", 33),
+    ("engines/weaver-posting", 0),
     ("engines/weaver-torrent", 45),
     ("engines/weaver-tunnel", 2),
     ("engines/weaver-utp", 0),

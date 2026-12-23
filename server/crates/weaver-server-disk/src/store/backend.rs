@@ -143,7 +143,7 @@ pub struct Listed {
 pub(crate) enum ListedEntry {
     Local(std::fs::DirEntry),
     // The listing said it.
-    Share(EntryKind),
+    Share(Stat),
 }
 
 impl Listed {
@@ -151,7 +151,15 @@ impl Listed {
     pub fn kind_blocking(&self) -> Result<EntryKind> {
         match &self.entry {
             ListedEntry::Local(entry) => Ok(super::local::kind_of(entry.file_type()?)),
-            ListedEntry::Share(kind) => Ok(*kind),
+            ListedEntry::Share(stat) => Ok(stat.kind),
+        }
+    }
+
+    // A look at the entry itself: on a share, what the listing said of it.
+    pub fn stat_blocking(&self) -> Result<Stat> {
+        match &self.entry {
+            ListedEntry::Local(entry) => super::local::entry_stat(entry),
+            ListedEntry::Share(stat) => Ok(stat.clone()),
         }
     }
 }
@@ -226,6 +234,9 @@ pub(crate) trait Handle: Send + Sync {
     fn reserve(&self, len: u64) -> Result<()>;
     // Everything written is on the disk, the file's own record with it.
     fn sync(&self) -> Result<()>;
+    // Everything written can be read back after a crash, the file's length
+    // with it; its times may lag. No more than `sync` does.
+    fn sync_data(&self) -> Result<()>;
     // The first `len` bytes as memory.
     fn map(&self, len: usize) -> Result<Mapping>;
     // Whether the file must be told to send its written pages on
