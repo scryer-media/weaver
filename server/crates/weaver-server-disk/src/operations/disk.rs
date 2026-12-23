@@ -3452,7 +3452,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let device = std::fs::metadata(dir.path()).unwrap().dev();
-        let place = nearest_device(&Location::local(&dir.path().join("not/yet/made"))).unwrap();
+        let place = nearest_device(&Location::local(dir.path().join("not/yet/made"))).unwrap();
         assert_eq!(
             (place.disk, place.device),
             (DiskId::Device(device), Some(device))

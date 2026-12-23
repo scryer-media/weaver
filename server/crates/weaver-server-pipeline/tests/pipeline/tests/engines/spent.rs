@@ -6,7 +6,6 @@
 
 use super::harness::{ARTICLE, JOB, Post, Scenario, par2_set, payload, run, run_then};
 use crate::jobs::model::JobStatus;
-use weaver_server_disk::store::Location;
 use weaver_server_pipeline::pipeline::tests::engines::spent_fixtures::{
     owned_working_dirs, pin_spent,
 };

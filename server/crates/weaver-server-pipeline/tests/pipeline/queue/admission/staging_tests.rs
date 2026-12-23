@@ -159,7 +159,7 @@ fn a_staging_directory_is_made_and_marked_the_job_s() {
     ));
     assert!(
         crate::jobs::working_dir::is_job_working_dir(
-            &Location::local(&complete.path().join(".weaver-staging")),
+            &Location::local(complete.path().join(".weaver-staging")),
             &staging,
             JobId(9)
         )

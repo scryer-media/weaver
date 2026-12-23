@@ -177,7 +177,7 @@ async fn a_torrent_whose_history_still_waits_at_a_stop_is_archived_by_the_next_s
     let recovered = crate::operations::recover_server_state(
         &rig.db,
         &data,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
     )
     .await
     .unwrap();
@@ -371,7 +371,7 @@ async fn a_history_delete_with_files_of_a_removed_torrent_takes_what_it_listed()
 
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -499,7 +499,7 @@ async fn a_history_files_list_past_the_bind_limit_is_written_whole() {
 pub(super) async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryResult {
     crate::history::delete_files::archive_history(
         &rig.db,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         5,
@@ -515,7 +515,7 @@ pub(super) async fn archive(rig: &Rig, job_id: JobId) -> crate::ArchiveHistoryRe
 async fn delete_entry(rig: &Rig, job_id: JobId, files: bool) {
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         files,
@@ -1096,7 +1096,7 @@ async fn a_retiring_torrent_the_start_could_not_archive_is_shown_and_written_lat
     crate::operations::recover_server_state(
         &rig.db,
         &data,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
     )
     .await
     .unwrap();
@@ -1467,7 +1467,7 @@ async fn a_stop_after_a_removals_files_went_brings_it_back_retiring() {
     crate::operations::recover_server_state(
         &rig.db,
         &data,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
     )
     .await
     .unwrap();
@@ -1856,7 +1856,7 @@ async fn a_crash_after_the_mark_leaves_what_a_live_torrent_holds() {
     crate::operations::recover_server_state(
         &rig.db,
         &data,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
     )
     .await
     .unwrap();

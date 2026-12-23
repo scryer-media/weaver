@@ -178,7 +178,7 @@ pub fn job_disk(
             writing.join(&other);
             capacity.volume_reads(&other);
             let output = writers.submitter(&other, key);
-            probes.first_seen(writers, &writers.owner, &other, &dir);
+            probes.first_seen(writers, &writers.owner, &other, dir);
             (dir.clone(), output)
         })
     });

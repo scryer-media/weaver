@@ -24,7 +24,14 @@ pub struct Location {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Local(PathBuf),
-    Share { key: ShareKey, place: SharePlace },
+    // Boxed, so a location is no larger than the path it is for most.
+    Share(Box<OnShare>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct OnShare {
+    key: ShareKey,
+    place: SharePlace,
 }
 
 // What storage a location is on. Two on the same one can be renamed and
@@ -41,11 +48,9 @@ impl Ord for Location {
     fn cmp(&self, other: &Self) -> Ordering {
         match (&self.kind, &other.kind) {
             (Kind::Local(path), Kind::Local(other)) => path.cmp(other),
-            (Kind::Local(_), Kind::Share { key: _, place: _ }) => Ordering::Less,
-            (Kind::Share { key: _, place: _ }, Kind::Local(_)) => Ordering::Greater,
-            (Kind::Share { key: _, place: _ }, Kind::Share { key: _, place: _ }) => {
-                self.to_string().cmp(&other.to_string())
-            }
+            (Kind::Local(_), Kind::Share(_)) => Ordering::Less,
+            (Kind::Share(_), Kind::Local(_)) => Ordering::Greater,
+            (Kind::Share(_), Kind::Share(_)) => self.to_string().cmp(&other.to_string()),
         }
     }
 }
@@ -66,12 +71,7 @@ impl Location {
 
     // A path on a share of the network.
     pub fn share(key: ShareKey, path: SharePath) -> Self {
-        Self {
-            kind: Kind::Share {
-                key,
-                place: SharePlace::at(path),
-            },
-        }
+        Self::on(key, SharePlace::at(path))
     }
 
     // What `Display` writes, read back:
@@ -96,14 +96,14 @@ impl Location {
     pub fn exact_text(&self) -> Option<String> {
         match &self.kind {
             Kind::Local(path) => path.to_str().map(str::to_owned),
-            Kind::Share { key: _, place: _ } => Some(self.to_string()),
+            Kind::Share(_) => Some(self.to_string()),
         }
     }
 
     pub(super) fn storage(&self) -> Storage<'_> {
         match &self.kind {
             Kind::Local(_) => Storage::Local,
-            Kind::Share { key, place: _ } => Storage::Share(key),
+            Kind::Share(on) => Storage::Share(&on.key),
         }
     }
 
@@ -111,7 +111,7 @@ impl Location {
     pub(super) fn on_share(&self) -> Option<(&ShareKey, &SharePlace)> {
         match &self.kind {
             Kind::Local(_) => None,
-            Kind::Share { key, place } => Some((key, place)),
+            Kind::Share(on) => Some((&on.key, &on.place)),
         }
     }
 
@@ -120,16 +120,13 @@ impl Location {
     pub fn join(&self, name: impl AsRef<Path>) -> Self {
         match &self.kind {
             Kind::Local(path) => Self::local(path.join(name)),
-            Kind::Share { key, place } => Self::on(key, place.join(name.as_ref())),
+            Kind::Share(on) => Self::on(on.key.clone(), on.place.join(name.as_ref())),
         }
     }
 
-    fn on(key: &ShareKey, place: SharePlace) -> Self {
+    fn on(key: ShareKey, place: SharePlace) -> Self {
         Self {
-            kind: Kind::Share {
-                key: key.clone(),
-                place,
-            },
+            kind: Kind::Share(Box::new(OnShare { key, place })),
         }
     }
 
@@ -137,7 +134,10 @@ impl Location {
     pub fn parent(&self) -> Option<Self> {
         match &self.kind {
             Kind::Local(path) => path.parent().map(Self::local),
-            Kind::Share { key, place } => place.parent().map(|above| Self::on(key, above)),
+            Kind::Share(on) => {
+                let above = on.place.parent()?;
+                Some(Self::on(on.key.clone(), above))
+            }
         }
     }
 
@@ -145,7 +145,7 @@ impl Location {
     pub fn file_name(&self) -> Option<&OsStr> {
         match &self.kind {
             Kind::Local(path) => path.file_name(),
-            Kind::Share { key: _, place } => place.file_name(),
+            Kind::Share(on) => on.place.file_name(),
         }
     }
 
@@ -153,15 +153,10 @@ impl Location {
     pub fn lies_in(&self, folder: &Self) -> bool {
         match (&self.kind, &folder.kind) {
             (Kind::Local(path), Kind::Local(folder)) => path.starts_with(folder),
-            (
-                Kind::Share { key, place },
-                Kind::Share {
-                    key: folder_key,
-                    place: folder,
-                },
-            ) => key == folder_key && place.lies_in(folder),
-            (Kind::Local(_), Kind::Share { key: _, place: _ })
-            | (Kind::Share { key: _, place: _ }, Kind::Local(_)) => false,
+            (Kind::Share(on), Kind::Share(folder)) => {
+                on.key == folder.key && on.place.lies_in(&folder.place)
+            }
+            (Kind::Local(_), Kind::Share(_)) | (Kind::Share(_), Kind::Local(_)) => false,
         }
     }
 
@@ -177,14 +172,10 @@ impl Location {
             (Kind::Local(path), Kind::Local(folder)) => {
                 path.strip_prefix(folder).ok().map(Path::to_path_buf)
             }
-            (
-                Kind::Share { key, place },
-                Kind::Share {
-                    key: folder_key,
-                    place: folder,
-                },
-            ) if key == folder_key => place.strip_prefix(folder),
-            (Kind::Local(_) | Kind::Share { key: _, place: _ }, _) => None,
+            (Kind::Share(on), Kind::Share(folder)) if on.key == folder.key => {
+                on.place.strip_prefix(&folder.place)
+            }
+            (Kind::Local(_) | Kind::Share(_), _) => None,
         }
     }
 
@@ -193,7 +184,7 @@ impl Location {
     pub fn stable_bytes(&self) -> Cow<'_, [u8]> {
         match &self.kind {
             Kind::Local(path) => Cow::Borrowed(path.as_os_str().as_encoded_bytes()),
-            Kind::Share { key: _, place: _ } => Cow::Owned(self.to_string().into_bytes()),
+            Kind::Share(_) => Cow::Owned(self.to_string().into_bytes()),
         }
     }
 
@@ -201,7 +192,7 @@ impl Location {
     pub fn share_key(&self) -> Option<&ShareKey> {
         match &self.kind {
             Kind::Local(_) => None,
-            Kind::Share { key, place: _ } => Some(key),
+            Kind::Share(on) => Some(&on.key),
         }
     }
 
@@ -210,7 +201,7 @@ impl Location {
     pub fn local_path(&self) -> Option<&Path> {
         match &self.kind {
             Kind::Local(path) => Some(path),
-            Kind::Share { key: _, place: _ } => None,
+            Kind::Share(_) => None,
         }
     }
 
@@ -224,7 +215,7 @@ impl Location {
     pub fn into_local(self) -> io::Result<PathBuf> {
         match self.kind {
             Kind::Local(path) => Ok(path),
-            Kind::Share { key: _, place: _ } => Err(io::ErrorKind::Unsupported.into()),
+            Kind::Share(_) => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 }
@@ -234,7 +225,7 @@ impl fmt::Display for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             Kind::Local(path) => path.display().fmt(f),
-            Kind::Share { key, place } => shares::write(f, key, place),
+            Kind::Share(on) => shares::write(f, &on.key, &on.place),
         }
     }
 }

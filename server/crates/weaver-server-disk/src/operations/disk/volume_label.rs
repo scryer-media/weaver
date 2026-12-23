@@ -147,7 +147,7 @@ mod tests {
         let label = volume_label(&Location::local(root.path()));
         assert!(!label.is_empty());
         assert_eq!(
-            volume_label(&Location::local(&root.path().join("not/yet/made"))),
+            volume_label(&Location::local(root.path().join("not/yet/made"))),
             label
         );
     }

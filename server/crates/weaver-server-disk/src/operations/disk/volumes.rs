@@ -209,13 +209,9 @@ impl StorageCapacity {
             let known = self.volumes.lock();
             match known.folders.is_empty() {
                 true => None,
-                false => path.ancestors().find_map(|at| {
-                    known
-                        .folders
-                        .get(&at)
-                        .map(|disk| disk.clone())
-                        .map(|disk| (at, disk))
-                }),
+                false => path
+                    .ancestors()
+                    .find_map(|at| known.folders.get(&at).cloned().map(|disk| (at, disk))),
             }
         };
         let cache = lock_paths(&self.paths);
@@ -604,10 +600,10 @@ mod tests {
         let before = looks();
 
         let working = storage.volume(&Location::local(
-            &dir.path().join("intermediate").join("job-1"),
+            dir.path().join("intermediate").join("job-1"),
         ));
         let output = storage.volume(&Location::local(
-            &dir.path().join("complete").join("movies").join("job-1"),
+            dir.path().join("complete").join("movies").join("job-1"),
         ));
 
         assert_eq!((working.device, output.device), (Some(5), Some(6)));
@@ -700,7 +696,7 @@ mod tests {
         // A directory of the root's beside the folder is still the root's.
         assert_eq!(
             storage
-                .volume(&Location::local(&complete.join("films").join("job-2")))
+                .volume(&Location::local(complete.join("films").join("job-2")))
                 .device,
             Some(6)
         );
@@ -712,7 +708,7 @@ mod tests {
         let read = storage.volume(&Location::local(&job));
         assert_eq!(read.device, Some(8));
         assert!(Arc::ptr_eq(
-            &storage.volume(&Location::local(&shows.join("job-3"))),
+            &storage.volume(&Location::local(shows.join("job-3"))),
             &read
         ));
         assert!(Arc::ptr_eq(
@@ -744,15 +740,13 @@ mod tests {
         assert_eq!(entered.blocking_recv().as_deref(), Some(inner.as_path()));
         assert!(
             storage
-                .known_volume(&Location::local(&inner.join("job-1")))
+                .known_volume(&Location::local(inner.join("job-1")))
                 .is_none()
         );
         drop(release);
         storage.reread_roots();
         assert_eq!(
-            storage
-                .volume(&Location::local(&inner.join("job-1")))
-                .device,
+            storage.volume(&Location::local(inner.join("job-1"))).device,
             Some(4)
         );
     }
@@ -773,13 +767,13 @@ mod tests {
         let under = |index: usize| dir.path().join("intermediate").join(format!("job-{index}"));
 
         for index in 0..REMEMBERED_PATHS - 1 {
-            storage.volume(&Location::local(&under(index)));
+            storage.volume(&Location::local(under(index)));
         }
         assert_eq!(storage.volumes.lock().by_path.len(), REMEMBERED_PATHS);
         // Asked after again, the path is no longer the oldest.
         assert!(Arc::ptr_eq(&storage.volume(&Location::local(&live)), &read));
         for index in REMEMBERED_PATHS..REMEMBERED_PATHS + 8 {
-            storage.volume(&Location::local(&under(index)));
+            storage.volume(&Location::local(under(index)));
         }
 
         let known = storage.volumes.lock();
@@ -790,13 +784,13 @@ mod tests {
         );
         assert!(known.by_path.contains_key(&Location::local(&live)));
         assert!(
-            !known.by_path.contains_key(&Location::local(&under(0))),
+            !known.by_path.contains_key(&Location::local(under(0))),
             "the oldest went"
         );
         assert!(
             known
                 .by_path
-                .contains_key(&Location::local(&under(REMEMBERED_PATHS - 2)))
+                .contains_key(&Location::local(under(REMEMBERED_PATHS - 2)))
         );
         drop(known);
         assert!(Arc::ptr_eq(&storage.volume(&Location::local(&live)), &read));
@@ -884,8 +878,8 @@ mod tests {
         let library = on("library", 46, MacDisk::Main);
         let storage = owner(dir.path());
 
-        let staging_volume = storage.read_volume(&Location::local(&staging.join("job")));
-        let other_volume = storage.read_volume(&Location::local(&other.join("job")));
+        let staging_volume = storage.read_volume(&Location::local(staging.join("job")));
+        let other_volume = storage.read_volume(&Location::local(other.join("job")));
         assert!(!Arc::ptr_eq(&staging_volume, &other_volume));
         assert_eq!(
             staging_volume.disk,
@@ -903,9 +897,9 @@ mod tests {
         staging_volume.set_buffer_limits(1 << 20, 2 << 20);
         assert_eq!(other_volume.buffer_limits(), (u64::MAX, u64::MAX));
 
-        let config_volume = storage.read_volume(&Location::local(&config.join("db")));
+        let config_volume = storage.read_volume(&Location::local(config.join("db")));
         assert!(Arc::ptr_eq(
-            &storage.read_volume(&Location::local(&library.join("a"))),
+            &storage.read_volume(&Location::local(library.join("a"))),
             &config_volume
         ));
         assert_eq!(config_volume.disk, Some(DiskId::Mac(MacDisk::Main)));

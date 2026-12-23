@@ -541,7 +541,7 @@ fn a_job_on_two_volumes_waits_for_both() {
     }
     assert!(Arc::ptr_eq(
         disk.under(&weaver_server_disk::store::Location::local(
-            &output_dir.join("lantern.bin")
+            output_dir.join("lantern.bin")
         ))
         .volume(),
         &other
@@ -599,14 +599,14 @@ fn a_volume_is_probed_once_when_a_job_first_writes_to_it() {
         &through.writers,
         through.writers.test_owner(),
         &through.volume,
-        &weaver_server_disk::store::Location::local(&working_dir.join("one")),
+        &weaver_server_disk::store::Location::local(working_dir.join("one")),
     );
     assert_eq!(probed.recv().unwrap(), (None, Location::local(dir.path())));
     probes.first_seen(
         &through.writers,
         through.writers.test_owner(),
         &through.volume,
-        &weaver_server_disk::store::Location::local(&working_dir.join("two")),
+        &weaver_server_disk::store::Location::local(working_dir.join("two")),
     );
     // The job's directory is there: the probe is given the one above it.
     probes.first_seen(

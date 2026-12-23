@@ -1209,7 +1209,7 @@ mod tests {
         std::fs::create_dir(&made).expect("dir");
         assert!(super::same_device(
             &Location::local(&made),
-            &Location::local(&root.path().join("not/yet/made"))
+            &Location::local(root.path().join("not/yet/made"))
         ));
     }
 
@@ -1741,8 +1741,8 @@ mod tests {
         std::fs::write(from.join("a.bin"), b"moved").unwrap();
         JobMoves::of(7)
             .move_file_using(
-                &Location::local(&from.join("a.bin")),
-                &Location::local(&to.join("a.bin")),
+                &Location::local(from.join("a.bin")),
+                &Location::local(to.join("a.bin")),
                 across,
             )
             .unwrap();
@@ -1813,7 +1813,7 @@ mod tests {
         let error = JobMoves::of(7)
             .move_file_using(
                 &Location::local(&src),
-                &Location::local(&dir.path().join("to/a.bin")),
+                &Location::local(dir.path().join("to/a.bin")),
                 across,
             )
             .unwrap_err();
@@ -1834,7 +1834,7 @@ mod tests {
         let error = JobMoves::of(7)
             .move_file_using(
                 &Location::local(&src),
-                &Location::local(&to.join("a.bin")),
+                &Location::local(to.join("a.bin")),
                 across,
             )
             .unwrap_err();
@@ -1862,8 +1862,8 @@ mod tests {
         std::fs::create_dir(to.join(move_copy_name(7, 1))).unwrap();
         JobMoves::of(7)
             .move_file_using(
-                &Location::local(&from.join("a.bin")),
-                &Location::local(&to.join("a.bin")),
+                &Location::local(from.join("a.bin")),
+                &Location::local(to.join("a.bin")),
                 across,
             )
             .unwrap();

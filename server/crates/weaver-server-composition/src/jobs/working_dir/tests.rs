@@ -625,7 +625,7 @@ fn a_claim_given_up_spares_a_directory_that_was_there() {
     let (old_root, root) = (temp.path().join("old"), temp.path().join("new"));
     let made = follow_intermediate_dir(
         &Location::local(&root),
-        &Location::local(&old_root.join("job")),
+        &Location::local(old_root.join("job")),
         JobId(4),
         "job",
     )
@@ -641,7 +641,7 @@ fn a_claim_given_up_spares_a_directory_that_was_there() {
     std::fs::write(earlier.join("kept.bin"), b"kept").unwrap();
     let found = follow_intermediate_dir(
         &Location::local(&root),
-        &Location::local(&old_root.join("job")),
+        &Location::local(old_root.join("job")),
         JobId(4),
         "job",
     )

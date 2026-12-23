@@ -470,7 +470,7 @@ impl Volumes for RunVolumes {
             };
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
             self.files.in_read();
-            read_exact_at(&*file, offset, &mut into[..len])?;
+            read_exact_at(&file, offset, &mut into[..len])?;
             Ok(opened)
         };
         let read = read();

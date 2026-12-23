@@ -633,7 +633,7 @@ async fn a_written_file_renamed_is_deleted_at_its_new_name() {
     rig.service.stop().await;
     let (deleted, outcome) = crate::history::delete_files::delete_history_rows(
         &rig.db,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
         &[],
         std::collections::BTreeSet::from([job_id]),
         true,
@@ -664,7 +664,7 @@ async fn names_given_stay_through_a_retiring_start_and_go_with_the_row() {
     crate::operations::recover_server_state(
         &rig.db,
         &data,
-        &Location::local(&rig.dir.path().join("work")),
+        &Location::local(rig.dir.path().join("work")),
     )
     .await
     .unwrap();

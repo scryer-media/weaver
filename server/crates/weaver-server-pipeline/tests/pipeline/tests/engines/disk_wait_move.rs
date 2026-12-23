@@ -454,7 +454,7 @@ async fn a_failing_path_on_a_disk_not_known_is_waited_on_as_itself() {
     let below = complete_dir.join("ember").join("a.bin");
     assert_eq!(capacity.known_root_of(&Location::local(&below)), None);
     assert_eq!(
-        capacity.known_root_of(&Location::local(&intermediate_directory(&pipeline).join("ember"))),
+        capacity.known_root_of(&Location::local(intermediate_directory(&pipeline).join("ember"))),
         None
     );
     assert_eq!(capacity.known_root_of(&Location::local(&unseen)), None);

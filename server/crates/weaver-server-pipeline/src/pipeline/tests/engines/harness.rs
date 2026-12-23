@@ -2430,7 +2430,7 @@ pub(in crate::pipeline::tests) fn observe(
             continue;
         }
         for (member, path) in job.writer().files(node) {
-            let Ok(look) = Disk::local().stat_blocking(&path) else {
+            let Ok(look) = Disk::local().stat_blocking(path) else {
                 continue;
             };
             let seen = view.member_files.entry((node, member)).or_default();

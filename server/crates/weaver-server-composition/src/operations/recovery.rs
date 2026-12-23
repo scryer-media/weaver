@@ -992,7 +992,7 @@ mod tests {
         let mut recovered = recover_server_state(
             &db,
             temp.path(),
-            &Location::local(&temp.path().join("intermediate")),
+            &Location::local(temp.path().join("intermediate")),
         )
         .await
         .unwrap();
@@ -1031,7 +1031,7 @@ mod tests {
         let recovered = recover_server_state(
             &db,
             temp.path(),
-            &Location::local(&temp.path().join("intermediate")),
+            &Location::local(temp.path().join("intermediate")),
         )
         .await
         .unwrap();
@@ -1072,7 +1072,7 @@ mod tests {
             recover_server_state(
                 &db,
                 temp.path(),
-                &Location::local(&temp.path().join("intermediate")),
+                &Location::local(temp.path().join("intermediate")),
             )
             .await
             .unwrap();
@@ -1084,7 +1084,7 @@ mod tests {
             recover_server_state(
                 &db,
                 temp.path(),
-                &Location::local(&temp.path().join("intermediate")),
+                &Location::local(temp.path().join("intermediate")),
             )
             .await
             .unwrap();
@@ -1296,7 +1296,7 @@ mod tests {
         let recovered = recover_server_state(
             &db,
             temp.path(),
-            &Location::local(&temp.path().join("intermediate")),
+            &Location::local(temp.path().join("intermediate")),
         )
         .await
         .unwrap();
@@ -1351,7 +1351,7 @@ mod tests {
         let recovered = recover_server_state(
             &db,
             temp.path(),
-            &Location::local(&temp.path().join("intermediate")),
+            &Location::local(temp.path().join("intermediate")),
         )
         .await
         .unwrap();

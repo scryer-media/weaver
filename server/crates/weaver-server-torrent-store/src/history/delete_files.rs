@@ -70,7 +70,7 @@ impl JobCleanupDirs {
         path: Location,
     ) -> Result<(), weaver_server_jobs::jobs::error::SchedulerError> {
         let judged = weaver_server_jobs::jobs::working_dir::prepare_history_working_dir(
-            &intermediate_dir,
+            intermediate_dir,
             &path,
             job_id,
         )

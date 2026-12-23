@@ -387,28 +387,28 @@ mod tests {
         assert!(
             resolves_inside(
                 &Location::local(&save),
-                &Location::local(&save.join("in/a.bin"))
+                &Location::local(save.join("in/a.bin"))
             )
             .unwrap()
         );
         assert!(
             resolves_inside(
                 &Location::local(&save),
-                &Location::local(&save.join("new/deeper/a.bin"))
+                &Location::local(save.join("new/deeper/a.bin"))
             )
             .unwrap()
         );
         assert!(
             !resolves_inside(
                 &Location::local(&save),
-                &Location::local(&save.join("out/a.bin"))
+                &Location::local(save.join("out/a.bin"))
             )
             .unwrap()
         );
         assert!(
             !resolves_inside(
                 &Location::local(&save),
-                &Location::local(&away.join("a.bin"))
+                &Location::local(away.join("a.bin"))
             )
             .unwrap()
         );

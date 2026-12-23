@@ -24,7 +24,7 @@ fn a_recorded_destination_root_is_never_a_working_dir() {
     assert_eq!(
         working_dir_on_record(
             &Location::local(intermediate),
-            &Location::local(&complete.join("show")),
+            &Location::local(complete.join("show")),
             &destinations
         ),
         None
