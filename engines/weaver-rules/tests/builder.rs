@@ -72,6 +72,15 @@ fn case(field: &Field) -> Case {
             &["am", "sofa"],
             ["am", "lamp", "sofa", ""].map(text).to_vec(),
         ),
+        ScalarKind::TextList if !field.choices.is_empty() => case(
+            field.choices[0],
+            &field.choices[..1],
+            vec![
+                texts(&field.choices[..2]),
+                texts(&field.choices[1..]),
+                texts(&[]),
+            ],
+        ),
         ScalarKind::TextList => case(
             "red",
             &["red", "blue"],
@@ -409,6 +418,40 @@ fn a_set_reports_its_first_problem() {
         let found = found.map(|problems| problems.conditions[0].problem);
         assert_eq!(found, expected, "{values:?}");
     }
+}
+
+#[test]
+fn an_item_of_a_list_must_be_a_choice() {
+    use Problem::*;
+    let statuses = schema::<Job>();
+    let statuses = statuses
+        .fields
+        .iter()
+        .find(|field| field.name == "tracker_statuses")
+        .unwrap();
+    for choice in statuses.choices {
+        assert_eq!(status_problem(&[choice]), [None; 4], "{choice}");
+    }
+    assert_eq!(status_problem(&["Working"]), [Some(NotAChoice); 4]);
+    assert_eq!(status_problem(&[""]), [Some(Unfinished); 4]);
+}
+
+/// What is wrong with a tracker status in each comparison that takes one.
+fn status_problem(typed: &[&str]) -> [Option<Problem>; 4] {
+    [
+        Comparison::Contains,
+        Comparison::NotContains,
+        Comparison::ContainsAny,
+        Comparison::ContainsNone,
+    ]
+    .map(|comparison| {
+        let row = weaver_rules::builder::Condition {
+            value: typed[0].to_owned(),
+            ..among(Section::Facts, "tracker_statuses", comparison, typed)
+        };
+        let problems = write::<Job>(ID, &all(vec![row], vec![output("pause", "")])).err()?;
+        Some(problems.conditions[0].problem)
+    })
 }
 
 #[test]

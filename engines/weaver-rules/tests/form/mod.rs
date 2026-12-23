@@ -65,10 +65,15 @@ pub fn sound<F: Family>(model: &Model) -> String {
     rego
 }
 
-/// What comes of a form on one input, with time for any machine to finish.
+/// What comes of a form on one input.
 #[track_caller]
 pub fn judge<F: Family>(model: &Model, input: &Input<F>) -> Outcome<F> {
-    let rego = sound::<F>(model);
+    judge_rego(&sound::<F>(model), input)
+}
+
+/// What comes of a rule on one input, with time for any machine to finish.
+#[track_caller]
+pub fn judge_rego<F: Family>(rego: &str, input: &Input<F>) -> Outcome<F> {
     let limits = Limits {
         eval_time: Duration::from_secs(3600),
         ..F::limits()
@@ -76,7 +81,7 @@ pub fn judge<F: Family>(model: &Model, input: &Input<F>) -> Outcome<F> {
     let rule = RuleSource {
         id: ID,
         revision: Revision(1),
-        rego: &rego,
+        rego,
     };
     let (engine, refused) = Engine::<F>::build_with_limits(&[rule], limits);
     assert_eq!(refused, []);

@@ -6,13 +6,13 @@ use std::fmt::Write;
 
 use super::operand::{Range, TextRules, number, text, texts};
 use super::{
-    Comparison, Condition, Join, MAX_CONDITIONS, MAX_OPERAND_BYTES, MAX_SET_ITEMS, Model,
-    OperandKind, Output, Problem, Problems, RowProblem, Section, comparisons,
+    Comparison, Condition, FormOutput, Join, MAX_CONDITIONS, MAX_OPERAND_BYTES, MAX_SET_ITEMS,
+    Model, OperandKind, Output, Problem, Problems, RowProblem, Section, comparisons,
 };
 use crate::family::{Family, Field, HeadKind};
 use crate::references::FACTS;
 use crate::rule::{RuleId, rule_package};
-use crate::value::ScalarKind;
+use crate::value::{Scalar, ScalarKind};
 
 /// The rule that holds when the conditions do.
 const MATCHED: &str = "matched";
@@ -36,46 +36,63 @@ pub fn write<F: Family>(id: RuleId, model: &Model) -> Result<String, Problems> {
     let mut taken = BTreeSet::new();
     let outputs = rows(&model.outputs, &mut problems.outputs, |output| {
         let first = taken.insert(output.head.as_str());
-        let written = write_output::<F>(output)?;
+        let output = read_output::<F>(output)?;
         if first {
-            Ok(written)
+            Ok(output)
         } else {
             Err(Problem::Duplicate)
         }
     });
+    refuse_by_family::<F>(&outputs, &mut problems.outputs);
     if problems != Problems::default() {
         return Err(problems);
     }
 
     let mut rego = format!("package {}\n\nimport rego.v1\n", rule_package::<F>(id));
     let bodies = match model.join {
-        Join::All => vec![conditions.concat()],
-        Join::Any => conditions,
+        Join::All => vec![conditions.into_iter().map(|(_, lines)| lines).collect()],
+        Join::Any => conditions.into_iter().map(|(_, lines)| lines).collect(),
     };
     for body in bodies {
         // Writing to a string cannot fail.
         let _ = write!(rego, "\n{MATCHED} if {{\n{body}}}\n");
     }
-    for output in outputs {
-        let _ = write!(rego, "\n{output} if {MATCHED}\n");
+    for (_, ReadOutput { head, literal, .. }) in outputs {
+        let _ = write!(rego, "\n{head} := {literal} if {MATCHED}\n");
     }
     Ok(rego)
 }
 
-/// Writes every row that can be and notes what is wrong with the others.
-fn rows<'m, R>(
+/// Reads every row that can be, with its place, and notes what is wrong with
+/// the others.
+fn rows<'m, R, T>(
     rows: &'m [R],
     problems: &mut Vec<RowProblem>,
-    mut write: impl FnMut(&'m R) -> Result<String, Problem>,
-) -> Vec<String> {
-    let mut written = Vec::with_capacity(rows.len());
+    mut read: impl FnMut(&'m R) -> Result<T, Problem>,
+) -> Vec<(usize, T)> {
+    let mut good = Vec::with_capacity(rows.len());
     for (row, content) in rows.iter().enumerate() {
-        match write(content) {
-            Ok(text) => written.push(text),
+        match read(content) {
+            Ok(content) => good.push((row, content)),
             Err(problem) => problems.push(RowProblem { row, problem }),
         }
     }
-    written
+    good
+}
+
+/// Adds what the family refuses in the rows that have no problem so far.
+fn refuse_by_family<F: Family>(good: &[(usize, ReadOutput)], problems: &mut Vec<RowProblem>) {
+    let outputs: Vec<_> = good
+        .iter()
+        .map(|(row, output)| FormOutput {
+            row: *row,
+            head: output.head,
+            value: &output.value,
+        })
+        .collect();
+    problems.extend(F::form_problems(&outputs));
+    problems.sort_by_key(|found| (found.row, found.problem));
+    problems.dedup_by_key(|found| found.row);
 }
 
 /// The lines of a rule body that hold when a condition does.
@@ -185,8 +202,14 @@ fn write_operand(
     }
 }
 
-/// The head of a rule that sets an output.
-fn write_output<F: Family>(output: &Output) -> Result<String, Problem> {
+struct ReadOutput {
+    head: &'static str,
+    value: Scalar,
+    /// The value as Rego.
+    literal: String,
+}
+
+fn read_output<F: Family>(output: &Output) -> Result<ReadOutput, Problem> {
     let head = F::HEADS
         .iter()
         .find(|head| head.name == output.head)
@@ -196,13 +219,26 @@ fn write_output<F: Family>(output: &Output) -> Result<String, Problem> {
         choices: &[],
         may_be_empty: false,
     };
-    let value = match head.kind {
-        HeadKind::Flag => "true".to_owned(),
-        HeadKind::Uint { max } => number(&output.value, Range::Uint { max })?,
-        HeadKind::Text { max_len } => text(&output.value, rules(max_len))?,
+    let (value, literal) = match head.kind {
+        HeadKind::Flag => (Scalar::Bool(true), "true".to_owned()),
+        HeadKind::Uint { max } => {
+            let literal = number(&output.value, Range::Uint { max })?;
+            let value = literal.parse().map_err(|_| Problem::TooLarge)?;
+            (Scalar::Uint(value), literal)
+        }
+        HeadKind::Text { max_len } => {
+            let literal = text(&output.value, rules(max_len))?;
+            (Scalar::Text(output.value.as_str().into()), literal)
+        }
         HeadKind::TextList { max_items, max_len } => {
-            format!("[{}]", texts(&output.values, max_items, rules(max_len))?)
+            let literals = texts(&output.values, max_items, rules(max_len))?;
+            let items = output.values.iter().map(|item| item.as_str().into());
+            (Scalar::TextList(items.collect()), format!("[{literals}]"))
         }
     };
-    Ok(format!("{} := {value}", head.name))
+    Ok(ReadOutput {
+        head: head.name,
+        value,
+        literal,
+    })
 }

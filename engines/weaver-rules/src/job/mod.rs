@@ -7,10 +7,11 @@ use core::num::NonZeroU64;
 use core::time::Duration;
 use std::sync::Arc;
 
+use crate::builder::{FormOutput, Problem, RowProblem};
 use crate::family::{Family, Field, Head, HeadKind};
 use crate::limits::Limits;
 use crate::output::{Heads, OutputProblem, OutputProblemKind};
-use crate::value::ScalarKind;
+use crate::value::{Scalar, ScalarKind};
 
 mod templates;
 
@@ -30,6 +31,15 @@ const SOURCES: &[&str] = &["magnet", "metainfo"];
 const VERSIONS: &[&str] = &["v1", "v2", "hybrid"];
 /// Who paused it.
 const PAUSERS: &[&str] = &["manual", "scheduled", "speed_test", "wifi"];
+const TRACKER_STATUSES: &[&str] = &[
+    "not_contacted",
+    "working",
+    "not_working",
+    "tracker_error",
+    "unreachable",
+    "disabled",
+    "unsupported",
+];
 const STATES: &[&str] = &[
     "queued",
     "checking",
@@ -102,6 +112,10 @@ impl RateLimit {
 pub enum Hold {
     Pause,
     Resume,
+}
+
+impl Hold {
+    pub const ALL: [Self; 2] = [Self::Pause, Self::Resume];
 }
 
 const fn field(name: &'static str, kind: ScalarKind) -> Field {
@@ -204,7 +218,10 @@ impl Family for Job {
         fact("comment", ScalarKind::Text),
         fact("created_by", ScalarKind::Text),
         fact("tracker_hosts", ScalarKind::TextList),
-        fact("tracker_statuses", ScalarKind::TextList),
+        Field {
+            choices: TRACKER_STATUSES,
+            ..fact("tracker_statuses", ScalarKind::TextList)
+        },
         fact("tracker_rule", ScalarKind::Text),
         fact("queue_position", ScalarKind::Uint),
         // What holds it, and where it is.
@@ -245,7 +262,7 @@ impl Family for Job {
             core::num::NonZeroUsize::MIN.saturating_add(value - 1)
         }
         Limits {
-            eval_time: Duration::from_millis(50),
+            eval_time: Duration::from_millis(250),
             timer_check_interval: core::num::NonZeroU32::MIN.saturating_add(63),
             // Room for the largest form that can be stored. Written as Rego,
             // a text grows to at most twice its length and a set is one line.
@@ -279,6 +296,41 @@ impl Family for Job {
             run_script: heads.text("run_script")?.map(Arc::from),
         })
     }
+
+    fn form_problems(outputs: &[FormOutput<'_>]) -> Vec<RowProblem> {
+        let find = |head| outputs.iter().find(|output| output.head == head);
+        let mut problems = Vec::new();
+        let mut added = Vec::new();
+        for (head, both_ways) in [("add_tags", false), ("remove_tags", true)] {
+            let Some(output) = find(head) else { continue };
+            let Scalar::TextList(items) = output.value else {
+                continue;
+            };
+            for item in items.iter() {
+                let problem = match read_tag(item) {
+                    Err(problem) => problem,
+                    Ok(tag) if both_ways && added.contains(&tag) => Problem::Duplicate,
+                    Ok(tag) => {
+                        if !both_ways {
+                            added.push(tag);
+                        }
+                        continue;
+                    }
+                };
+                problems.push(RowProblem {
+                    row: output.row,
+                    problem,
+                });
+            }
+        }
+        if let (Some(pause), Some(resume)) = (find("pause"), find("resume")) {
+            problems.push(RowProblem {
+                row: pause.row.max(resume.row),
+                problem: Problem::Duplicate,
+            });
+        }
+        problems
+    }
 }
 
 fn refused(head: &'static str) -> OutputProblem {
@@ -288,15 +340,23 @@ fn refused(head: &'static str) -> OutputProblem {
     }
 }
 
-/// The tags of an output, each trimmed and each once. An empty one, or one
-/// with a comma, is no tag.
+/// A tag as it is kept: trimmed. An empty one, or one with a comma, is no tag.
+fn read_tag(typed: &str) -> Result<&str, Problem> {
+    let tag = typed.trim();
+    if tag.is_empty() {
+        Err(Problem::Empty)
+    } else if tag.contains(',') {
+        Err(Problem::Unrepresentable)
+    } else {
+        Ok(tag)
+    }
+}
+
+/// The tags of an output, each once.
 fn tags(heads: &Heads<'_>, head: &'static str) -> Result<Vec<Arc<str>>, OutputProblem> {
     let mut tags: Vec<Arc<str>> = Vec::new();
     for tag in heads.text_list(head)? {
-        let tag = tag.trim();
-        if tag.is_empty() || tag.contains(',') {
-            return Err(refused(head));
-        }
+        let tag = read_tag(tag).map_err(|_| refused(head))?;
         if !tags.iter().any(|known| **known == *tag) {
             tags.push(tag.into());
         }

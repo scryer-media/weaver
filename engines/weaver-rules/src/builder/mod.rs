@@ -4,7 +4,7 @@
 //! A rule described as a form. This crate alone writes it as Rego.
 
 use crate::family::{Family, Field, HeadKind};
-use crate::value::ScalarKind;
+use crate::value::{Scalar, ScalarKind};
 
 mod binary;
 mod codes;
@@ -60,6 +60,16 @@ pub struct RowProblem {
     /// Counted from 0 within its own list.
     pub row: usize,
     pub problem: Problem,
+}
+
+/// An output of a form, read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FormOutput<'a> {
+    /// Its place among the outputs of the form, counted from 0.
+    pub row: usize,
+    pub head: &'static str,
+    /// A flag is `Bool(true)`.
+    pub value: &'a Scalar,
 }
 
 /// Why a form cannot be written as a rule.

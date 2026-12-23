@@ -45,6 +45,31 @@ pub enum Coded {
     Comparison,
 }
 
+impl EncodeError {
+    pub const ALL: [Self; 1] = [Self::TooLarge];
+}
+
+impl DecodeError {
+    pub const ALL: [Self; 8] = [
+        Self::UnknownVersion,
+        Self::Truncated,
+        Self::TooLarge,
+        Self::UnknownCode { what: Coded::Join },
+        Self::UnknownCode {
+            what: Coded::Section,
+        },
+        Self::UnknownCode {
+            what: Coded::Comparison,
+        },
+        Self::NotText,
+        Self::Trailing,
+    ];
+}
+
+impl Coded {
+    pub const ALL: [Self; 3] = [Self::Join, Self::Section, Self::Comparison];
+}
+
 pub fn encode(model: &Model) -> Result<Vec<u8>, EncodeError> {
     let mut out = Writer(vec![VERSION, model.join as u8]);
     out.length(model.conditions.len())?;
