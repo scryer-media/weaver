@@ -207,6 +207,15 @@ export const settingsIds = {
   storedBackupStatus: (status: "ready" | "creating" | "failed") => `stored-backup-status-${status}`,
 } as const;
 
+/** The first-run setup's scripts step. */
+export const firstRunIds = {
+  /** The key a control shared with the scripts settings page takes here, for that page's own builders. */
+  key: (id: string) => `first-run-${id}`,
+  scriptsBack: "first-run-scripts-back",
+  scriptsSkip: "first-run-scripts-skip",
+  scriptsContinue: "first-run-scripts-continue",
+} as const;
+
 /** The runtime screens: monitoring, logs and the NZB analyzer. */
 export const runtimeIds = {
   monitoringPipeline: "monitoring-pipeline",
