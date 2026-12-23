@@ -39,6 +39,7 @@ use crate::Identity;
 use crate::tests::test_util::LogLines as Lines;
 use crate::tracker::tracker_comms_http::{MAX_INTERVAL, TrackerRequestEvent};
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
+use crate::tracker::{AnnounceTiers, TierRule};
 
 pub(super) fn http(name: &str) -> SupportedTracker {
     let url = Url::parse(&format!("http://{name}/announce")).unwrap();
@@ -112,11 +113,14 @@ pub(super) fn inert() -> TrackerProtocols {
 
 // Tiers of trackers the operator named: the test trackers listen on
 // loopback.
-pub(super) fn op(tiers: Vec<Vec<Url>>) -> Vec<Vec<Tracker>> {
-    tiers
-        .into_iter()
-        .map(|tier| tier.into_iter().map(Tracker::operator).collect())
-        .collect()
+pub(super) fn op(tiers: Vec<Vec<Url>>) -> AnnounceTiers {
+    AnnounceTiers {
+        tiers: tiers
+            .into_iter()
+            .map(|tier| tier.into_iter().map(Tracker::operator).collect())
+            .collect(),
+        rule: TierRule::OnePerTier,
+    }
 }
 
 /// A private tracker's URL: a user, a passkey in the path, one in the

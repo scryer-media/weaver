@@ -178,7 +178,7 @@ async fn restricted(i2p: bool) {
             AddTorrent::from_bytes(bytes),
             Some(AddTorrentOptions {
                 i2p,
-                tracker_tiers: Some(op(vec![vec![ws()]])),
+                tracker_tiers: Some(op(vec![vec![ws()]]).tiers),
                 storage_factory: Some(MemoryStorageFactory::default().clone_box()),
                 ..Default::default()
             }),

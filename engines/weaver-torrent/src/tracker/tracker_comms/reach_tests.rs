@@ -28,6 +28,7 @@ use super::{
     AnnounceOk, StoppedAnnounces, ToldPorts, Tracker, TrackerComms, TrackerSetup, TrackerTask,
     UdpTrackerResolveResult, udp_tracker_to_socket_addrs,
 };
+use crate::tracker::AnnounceTiers;
 use crate::tracker::tracker_comms_udp::{ACTION_CONNECT, CONNECTION_ID_MAGIC, UdpTrackerClient};
 
 /// Resolves every name to `at`'s address.
@@ -385,7 +386,10 @@ fn start_through(
     TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity: identity(),
-        tiers,
+        tiers: AnnounceTiers {
+            tiers,
+            ..Default::default()
+        },
         stats: Box::new(()),
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
@@ -821,11 +825,7 @@ async fn an_operators_tracker_resolved_at_the_exit_may_not_move_an_announce_to_a
     let TrackerTask { mut peers, status } = TrackerComms::start_with_tiers(TrackerSetup {
         info_hashes: v1_hash(),
         identity: identity(),
-        tiers: vec![vec![Tracker {
-            url: url.clone(),
-            named_by: NamedBy::Operator,
-            host: None,
-        }]],
+        tiers: op(vec![vec![url.clone()]]),
         stats: Box::new(()),
         force_interval: None,
         listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
@@ -1338,7 +1338,10 @@ mod golden {
         TrackerComms::start_with_tiers(TrackerSetup {
             info_hashes: v1_hash(),
             identity,
-            tiers,
+            tiers: AnnounceTiers {
+                tiers,
+                ..Default::default()
+            },
             stats,
             force_interval: None,
             listen_port: tokio::sync::watch::channel(ToldPorts::both(Some(6881))).1,
