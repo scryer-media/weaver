@@ -17,6 +17,7 @@ import {
   isDown,
   CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
   type DownTarget,
   type Egress,
   type FailingHop,
@@ -306,12 +307,14 @@ const MAX_CELLS = 100;
 const ENDPOINT_HEIGHT = 106;
 const ENDPOINT_GAP = 20;
 // Only a server's card counts its connections. A feed's card is its name over
-// what it is; Default outbound's and the cross-seed search's are their names,
-// which already say it.
+// what it is; Default outbound's, the sign-in provider's and the cross-seed
+// search's are their names, which already say it.
 const FEED_HEIGHT = 56;
 const OUTBOUND_HEIGHT = 38;
 const nameOnly = (consumer: string) =>
-  consumer === OUTBOUND_CONSUMER || consumer === CROSS_SEED_SEARCH_CONSUMER;
+  consumer === OUTBOUND_CONSUMER ||
+  consumer === SIGN_IN_CONSUMER ||
+  consumer === CROSS_SEED_SEARCH_CONSUMER;
 
 type EndpointCard = {
   cap: number;

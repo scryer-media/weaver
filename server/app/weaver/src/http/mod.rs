@@ -12,6 +12,7 @@ mod jobs;
 mod mcp;
 mod metrics;
 mod nzbget;
+mod oidc;
 mod request_metrics;
 mod routes;
 mod setup_code;

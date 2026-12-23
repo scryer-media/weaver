@@ -372,7 +372,10 @@ pub fn socket_ledger(
                                 *asks.entry((key, *id)).or_default() += usize::from(ask);
                             }
                         }
-                        Consumer::Rss(_) | Consumer::Outbound | Consumer::CrossSeedSearch => {}
+                        Consumer::Rss(_)
+                        | Consumer::Outbound
+                        | Consumer::SignIn
+                        | Consumer::CrossSeedSearch => {}
                     }
                 }
             }

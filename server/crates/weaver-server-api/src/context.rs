@@ -95,6 +95,9 @@ pub struct SchemaContext {
     pub posting: Option<weaver_server_core::posting::PostingService>,
     // The torrent creation service; `None` where there is none (tests).
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
+    // Signing in with an OpenID Connect provider; `None` where there is none
+    // (tests).
+    pub oidc_sign_in: Option<weaver_server_core::auth::oidc_sign_in::OidcSignIn>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -219,6 +222,9 @@ pub fn build_schema_with_backup(
     }
     if let Some(torrent_create) = context.torrent_create {
         schema = schema.data(torrent_create);
+    }
+    if let Some(oidc_sign_in) = context.oidc_sign_in {
+        schema = schema.data(oidc_sign_in);
     }
     schema.finish()
 }

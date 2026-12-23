@@ -125,6 +125,13 @@ export const settingsIds = {
 
   // Sign-in and Security.
   loginSubmit: "login-submit",
+  loginProvider: "login-provider",
+  oidcEdit: "security-oidc-edit",
+  oidcRemove: "security-oidc-remove",
+  oidcLink: "security-oidc-link",
+  oidcTest: "security-oidc-test",
+  oidcCopyCallback: "security-oidc-copy-callback",
+  oidcCopyLogout: "security-oidc-copy-logout",
   loginSetup: "security-login-setup",
   loginOff: "security-login-off",
   passwordChange: "security-password-change",

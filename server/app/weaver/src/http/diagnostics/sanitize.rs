@@ -13,7 +13,8 @@
 //
 // - The table is read from the database once, after the package is
 //   collected: the servers, categories, schedules, proxies, proxy pools,
-//   egress interfaces, scripts, feeds, the login and every account; every
+//   egress interfaces, scripts, feeds, the login, the sign-in provider and
+//   every account; every
 //   active job and the 2,000 most recently finished, with their names,
 //   files, metadata, NZB title and posted files, and the title the API
 //   derives from each name; and the host's directories, user and host name.
@@ -77,6 +78,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Anchored, Input, MatchKind, 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use weaver_nzb::NzbNames;
+use weaver_server_core::auth::OidcProviderNames;
 use weaver_server_core::bandwidth::ScheduleEntry;
 use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::jobs::diagnostic_names::JobNameRecord;
@@ -264,6 +266,7 @@ pub(super) struct StoredNames {
     pub(super) history_total: u64,
     pub(super) categories: Vec<CategoryConfig>,
     pub(super) logins: Vec<String>,
+    pub(super) sign_in_provider: Option<OidcProviderNames>,
     pub(super) servers: Vec<ServerConfig>,
     pub(super) schedules: Vec<ScheduleEntry>,
     pub(super) proxies: Vec<ProxyProfile>,
@@ -1482,6 +1485,23 @@ impl StandIns {
         // The login, the user, the log file's name and the host name.
         for login in &stored.logins {
             table.identity(login, "<login>");
+        }
+        if let Some(provider) = &stored.sign_in_provider {
+            table.name(&provider.display_name, "<sign-in-provider>");
+            table.name(&provider.client_id, "<sign-in-client>");
+            if let Some(subject) = &provider.allowed_subject {
+                table.identity(subject, "<sign-in-account>");
+            }
+            if let Some(group) = &provider.required_group {
+                table.name(group, "<sign-in-group>");
+            }
+            if let Some(host) = provider
+                .issuer
+                .split_once("://")
+                .and_then(|(_, rest)| url_host(rest.as_bytes()))
+            {
+                table.identity(&host, "sign-in-host");
+            }
         }
         if let Some(user) = &local.user {
             table.identity(user, "<user>");

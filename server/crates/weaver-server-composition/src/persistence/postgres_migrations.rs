@@ -639,6 +639,44 @@ mod tests {
         .await;
     }
 
+    // 0186: sessions kept before the sign-in provider were signed in with the
+    // password, and there is at most one provider.
+    #[tokio::test]
+    async fn postgres_0186_keeps_password_sessions_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 185, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO browser_sessions
+                        (token_hash, csrf_verifier, origin, remembered, created_at, expires_at)
+                     VALUES ('session', 'verifier', 'http://localhost', TRUE, 1, 4102444800)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kept: (String, Option<String>) =
+                sqlx::query_as("SELECT sign_in, sign_in_subject FROM browser_sessions")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept, ("password".to_owned(), None));
+            for (id, kept) in [(1_i64, true), (1, false), (2, false)] {
+                let saved = sqlx::query(
+                    "INSERT INTO oidc_provider
+                        (id, display_name, issuer, client_id, client_secret, extra_scopes,
+                         groups_claim, enabled, password_login_disabled)
+                     VALUES ($1, 'n', 'i', 'c', 's', '', 'groups', FALSE, FALSE)",
+                )
+                .bind(id)
+                .execute(&pool)
+                .await;
+                assert_eq!(saved.is_ok(), kept, "id {id}");
+            }
+        })
+        .await;
+    }
+
     // 0135: signing keys are derived from the master key, so the stored
     // signing secret goes, whether it was written plain or sealed.
     #[tokio::test]

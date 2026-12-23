@@ -17,6 +17,7 @@ import {
   closedPath,
   CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
   type ConsumerKind,
   type Egress,
   type LegFlow,
@@ -97,11 +98,12 @@ export const canCheck = (leg: LegFlow, publicLookup: boolean) =>
 
 /**
  * Whether a consumer's legs hold connections open to download over, as a
- * server's do. A feed, a search or Default outbound opens one only for a moment, so its
+ * server's do. A feed, the sign-in provider, a search or Default outbound opens one only for a moment, so its
  * legs show no count, speed or plan of connections.
  */
 export const sustained = (consumer: string) =>
   consumer !== OUTBOUND_CONSUMER &&
+  consumer !== SIGN_IN_CONSUMER &&
   consumer !== CROSS_SEED_SEARCH_CONSUMER &&
   !consumer.startsWith("rss:");
 
@@ -224,7 +226,7 @@ export function hopState(
   return position < failingAt ? "UP" : "UNREACHED";
 }
 
-/** What a consumer carries: HTTP (Default outbound, the feeds, the search for cross-seeds), Usenet (the servers), Usenet posting (a server's posting) or torrents. */
+/** What a consumer carries: HTTP (Default outbound, the feeds, the sign-in provider, the search for cross-seeds), Usenet (the servers), Usenet posting (a server's posting) or torrents. */
 export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "TORRENT";
 
 export function consumerType(kind: ConsumerKind): ConsumerType {
@@ -235,6 +237,7 @@ export function consumerType(kind: ConsumerKind): ConsumerType {
       return "POSTING";
     case "RSS":
     case "OUTBOUND":
+    case "SIGN_IN":
     case "CROSS_SEED_SEARCH":
       return "HTTP";
     case "TORRENT_DEFAULT":
@@ -579,7 +582,9 @@ export function endpointIcon(kind: ConsumerKind): IconName {
     ? "downloads"
     : kind === "SERVER" || kind === "SERVER_POSTING"
       ? "providers"
-      : "rss";
+      : kind === "SIGN_IN"
+        ? "security"
+        : "rss";
 }
 
 /** The names a way's boxes go by: a proxy's own, or its number; a pool's, or the word for one. */

@@ -8,6 +8,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import {
   CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
   TORRENT_DEFAULT_CONSUMER,
 } from "@/lib/networking";
 import {
@@ -62,8 +63,9 @@ export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
         route: (key) => {
           const name = routes.get(key);
           if (name !== undefined) return consumerName(t, key, name);
-          // Default outbound, the cross-seed search and the torrent default are named by key; any other route with no name is gone.
+          // Default outbound, the sign-in provider, the cross-seed search and the torrent default are named by key; any other route with no name is gone.
           return key === OUTBOUND_CONSUMER ||
+            key === SIGN_IN_CONSUMER ||
             key === CROSS_SEED_SEARCH_CONSUMER ||
             key === TORRENT_DEFAULT_CONSUMER
             ? consumerName(t, key, key)

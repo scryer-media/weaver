@@ -4173,4 +4173,156 @@ export const nextEl: LocaleDictionary = {
   "next.menu.nameCopied": "Το όνομα αντιγράφηκε",
   "next.menu.copyFailed": "Δεν ήταν δυνατή η αντιγραφή",
   "next.menu.actionsFor": "Ενέργειες για: {{name}}",
+  "next.oidc.reason.unknown": "Η σύνδεση απέτυχε.",
+  "next.oidc.title": "Ενιαία σύνδεση",
+  "next.oidc.on": "Ενεργό",
+  "next.oidc.off": "Ανενεργό",
+  "next.oidc.provider": "Πάροχος",
+  "next.oidc.setUp": "Ρύθμιση παρόχου",
+  "next.oidc.edit": "Επεξεργασία παρόχου",
+  "next.oidc.remove": "Αφαίρεση παρόχου",
+  "next.oidc.removeBody":
+    "Αφαίρεση του παρόχου {{name}}; Όσοι συνδέθηκαν με αυτόν θα αποσυνδεθούν.",
+  "next.oidc.account": "Επιτρεπόμενος λογαριασμός",
+  "next.oidc.useMyAccount": "Χρήση του λογαριασμού μου",
+  "next.oidc.callbackAddress": "Διεύθυνση επιστροφής",
+  "next.oidc.logoutAddress": "Διεύθυνση αποσύνδεσης από τον πάροχο",
+  "next.oidc.copyAddress": "Αντιγραφή διεύθυνσης",
+  "next.oidc.enabled": "Να επιτρέπεται η σύνδεση με αυτόν τον πάροχο",
+  "next.oidc.displayName": "Όνομα",
+  "next.oidc.issuer": "Εκδότης",
+  "next.oidc.clientId": "Αναγνωριστικό πελάτη",
+  "next.oidc.clientSecret": "Μυστικό πελάτη",
+  "next.oidc.saved": "Αποθηκεύτηκε",
+  "next.oidc.caCertificate": "Πιστοποιητικό CA",
+  "next.oidc.caRemove": "Αφαίρεση αποθηκευμένου πιστοποιητικού",
+  "next.oidc.extraScopes": "Πρόσθετα scopes",
+  "next.oidc.access": "Ποιος μπορεί να συνδεθεί",
+  "next.oidc.requiredGroup": "Απαιτούμενη ομάδα",
+  "next.oidc.groupsClaim": "Claim ομάδων",
+  "next.oidc.providerOnly": "Απενεργοποίηση σύνδεσης με κωδικό",
+  "next.oidc.test": "Δοκιμή παρόχου",
+  "next.oidc.testing": "Δοκιμή…",
+  "next.oidc.testOk": "Ο πάροχος λειτουργεί.",
+  "next.login.withProvider": "Σύνδεση με {{name}}",
+  "next.login.passwordOff": "Η σύνδεση με κωδικό είναι απενεργοποιημένη.",
+  "next.networking.signInProvider": "Πάροχος σύνδεσης",
+  "next.oidc.reason.SIGN_IN_NOT_AVAILABLE":
+    "Η ενιαία σύνδεση είναι απενεργοποιημένη.",
+  "next.oidc.reason.SIGN_IN_REQUEST_REFUSED":
+    "Η σύνδεση ξεκίνησε από άλλον ιστότοπο.",
+  "next.oidc.reason.SIGN_IN_EXPIRED": "Η σύνδεση έληξε. Δοκιμάστε ξανά.",
+  "next.oidc.reason.SIGN_IN_PROVIDER_CHANGED":
+    "Οι ρυθμίσεις του παρόχου άλλαξαν κατά τη σύνδεση. Δοκιμάστε ξανά.",
+  "next.oidc.reason.SIGN_IN_ACCOUNT_NOT_ALLOWED":
+    "Αυτός ο λογαριασμός δεν επιτρέπεται να συνδεθεί.",
+  "next.oidc.reason.SIGN_IN_GROUP_REQUIRED":
+    "Αυτός ο λογαριασμός δεν ανήκει στην απαιτούμενη ομάδα.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MISSING":
+    "Ο πάροχος δεν έστειλε ομάδες για αυτόν τον λογαριασμό.",
+  "next.oidc.reason.SIGN_IN_GROUPS_MALFORMED":
+    "Ο πάροχος έστειλε τις ομάδες σε μορφή που το Weaver δεν μπορεί να διαβάσει.",
+  "next.oidc.reason.SIGN_IN_GROUPS_TOO_MANY":
+    "Ο πάροχος έστειλε πάρα πολλές ομάδες.",
+  "next.oidc.reason.SIGN_IN_REAUTH_REQUIRED":
+    "Επιβεβαιώστε τον κωδικό σας και δοκιμάστε ξανά.",
+  "next.oidc.reason.SIGN_IN_SESSION_ENDED":
+    "Η συνεδρία σας έληξε πριν συνδεθεί ο λογαριασμός με το Weaver.",
+  "next.oidc.reason.SIGN_IN_RATE_LIMITED":
+    "Πάρα πολλές προσπάθειες. Δοκιμάστε ξανά αργότερα.",
+  "next.oidc.reason.SIGN_IN_FAILED":
+    "Το Weaver δεν μπόρεσε να ολοκληρώσει τη σύνδεση.",
+  "next.oidc.reason.OIDC_NAME_INVALID": "Εισαγάγετε όνομα έως 64 χαρακτήρων.",
+  "next.oidc.reason.OIDC_SETTING_TOO_LONG": "Μια ρύθμιση είναι πολύ μεγάλη.",
+  "next.oidc.reason.OIDC_GATE_REQUIRED":
+    "Εισαγάγετε απαιτούμενη ομάδα ή επιτρεπόμενο λογαριασμό.",
+  "next.oidc.reason.OIDC_SESSION_REQUIRED":
+    "Συνδεθείτε με τον πάροχο πριν απενεργοποιήσετε τον κωδικό.",
+  "next.oidc.reason.OIDC_ISSUER_INVALID":
+    "Ο εκδότης δεν είναι έγκυρη διεύθυνση HTTPS.",
+  "next.oidc.reason.OAUTH_CLIENT_ID_INVALID":
+    "Το αναγνωριστικό πελάτη δεν είναι έγκυρο.",
+  "next.oidc.reason.OAUTH_CLIENT_SECRET_INVALID":
+    "Το μυστικό πελάτη λείπει ή δεν είναι έγκυρο.",
+  "next.oidc.reason.OAUTH_REDIRECT_URI_INVALID":
+    "Η διεύθυνση επιστροφής δεν είναι έγκυρη.",
+  "next.oidc.reason.OAUTH_SCOPE_INVALID": "Ένα scope δεν είναι έγκυρο.",
+  "next.oidc.reason.OIDC_GROUPS_CLAIM_NAME_INVALID":
+    "Το claim ομάδων δεν είναι έγκυρο.",
+  "next.oidc.reason.OAUTH_CA_CERTIFICATE_INVALID":
+    "Δεν είναι δυνατή η ανάγνωση του πιστοποιητικού CA.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNREACHABLE":
+    "Δεν είναι δυνατή η πρόσβαση στον πάροχο.",
+  "next.oidc.reason.OAUTH_PROVIDER_TIMEOUT": "Ο πάροχος δεν απάντησε εγκαίρως.",
+  "next.oidc.reason.OAUTH_PROVIDER_TLS":
+    "Το πιστοποιητικό του παρόχου δεν είναι αξιόπιστο.",
+  "next.oidc.reason.OAUTH_PROVIDER_ADDRESS_REFUSED":
+    "Η διεύθυνση του παρόχου δεν επιτρέπεται.",
+  "next.oidc.reason.OAUTH_PROVIDER_UNAVAILABLE":
+    "Ο πάροχος δεν είναι διαθέσιμος.",
+  "next.oidc.reason.OAUTH_PROVIDER_HTTP_STATUS":
+    "Ο πάροχος απάντησε με σφάλμα.",
+  "next.oidc.reason.OAUTH_RESPONSE_TOO_LARGE":
+    "Η απάντηση του παρόχου είναι πολύ μεγάλη.",
+  "next.oidc.reason.OAUTH_RESPONSE_MALFORMED":
+    "Δεν είναι δυνατή η ανάγνωση της απάντησης του παρόχου.",
+  "next.oidc.reason.OIDC_DISCOVERY_INVALID":
+    "Το έγγραφο discovery του παρόχου δεν είναι έγκυρο.",
+  "next.oidc.reason.OIDC_DISCOVERY_ISSUER_MISMATCH":
+    "Ο πάροχος δηλώνει διαφορετικό εκδότη.",
+  "next.oidc.reason.OIDC_DISCOVERY_UNSUPPORTED":
+    "Από τον πάροχο λείπει μια λειτουργία που χρειάζεται το Weaver.",
+  "next.oidc.reason.OIDC_JWKS_INVALID":
+    "Τα κλειδιά υπογραφής του παρόχου δεν είναι έγκυρα.",
+  "next.oidc.reason.OIDC_KEY_UNKNOWN": "Ο πάροχος υπέγραψε με άγνωστο κλειδί.",
+  "next.oidc.reason.OAUTH_CALLBACK_MALFORMED":
+    "Η επιστροφή από τον πάροχο δεν είναι έγκυρη.",
+  "next.oidc.reason.OAUTH_STATE_MISMATCH":
+    "Η σύνδεση δεν ανήκει σε αυτό το πρόγραμμα περιήγησης. Δοκιμάστε ξανά.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISSING":
+    "Η επιστροφή από τον πάροχο δεν αναφέρει τον εκδότη.",
+  "next.oidc.reason.OAUTH_ISS_PARAMETER_MISMATCH":
+    "Η επιστροφή ήρθε από διαφορετικό εκδότη.",
+  "next.oidc.reason.OAUTH_AUTHORIZATION_REFUSED":
+    "Ο πάροχος αρνήθηκε τη σύνδεση.",
+  "next.oidc.reason.OAUTH_TOKEN_REQUEST_REFUSED":
+    "Ο πάροχος απέρριψε τον πελάτη. Ελέγξτε το αναγνωριστικό και το μυστικό πελάτη.",
+  "next.oidc.reason.OAUTH_TOKEN_RESPONSE_INVALID":
+    "Η απάντηση token του παρόχου δεν είναι έγκυρη.",
+  "next.oidc.reason.OIDC_TOKEN_MALFORMED":
+    "Δεν είναι δυνατή η ανάγνωση του token του παρόχου.",
+  "next.oidc.reason.OIDC_TOKEN_HEADER_UNSUPPORTED":
+    "Το token του παρόχου έχει κεφαλίδα που δεν υποστηρίζεται.",
+  "next.oidc.reason.OIDC_TOKEN_TYPE_REJECTED":
+    "Ο πάροχος έστειλε λάθος τύπο token.",
+  "next.oidc.reason.OIDC_TOKEN_ALGORITHM_REJECTED":
+    "Το token του παρόχου χρησιμοποιεί αλγόριθμο που δεν επιτρέπεται.",
+  "next.oidc.reason.OIDC_TOKEN_SIGNATURE_INVALID":
+    "Το token του παρόχου έχει μη έγκυρη υπογραφή.",
+  "next.oidc.reason.OIDC_TOKEN_ISSUER_MISMATCH":
+    "Το token του παρόχου αναφέρει διαφορετικό εκδότη.",
+  "next.oidc.reason.OIDC_TOKEN_AUDIENCE_MISMATCH":
+    "Το token του παρόχου προορίζεται για άλλη εφαρμογή.",
+  "next.oidc.reason.OIDC_TOKEN_AZP_MISMATCH":
+    "Το token του παρόχου εκδόθηκε για άλλη εφαρμογή.",
+  "next.oidc.reason.OIDC_TOKEN_EXPIRED":
+    "Το token του παρόχου έληξε. Ελέγξτε και τα δύο ρολόγια.",
+  "next.oidc.reason.OIDC_TOKEN_NOT_YET_VALID":
+    "Το token του παρόχου δεν ισχύει ακόμη. Ελέγξτε και τα δύο ρολόγια.",
+  "next.oidc.reason.OIDC_TOKEN_TOO_OLD":
+    "Το token του παρόχου είναι πολύ παλιό. Ελέγξτε και τα δύο ρολόγια.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_MISSING":
+    "Από το token του παρόχου λείπει ένα απαιτούμενο claim.",
+  "next.oidc.reason.OIDC_TOKEN_CLAIM_INVALID":
+    "Το token του παρόχου έχει ένα μη έγκυρο claim.",
+  "next.oidc.reason.OIDC_NONCE_MISMATCH":
+    "Το token του παρόχου ανήκει σε άλλη σύνδεση. Δοκιμάστε ξανά.",
+  "next.oidc.reason.OIDC_AT_HASH_MISMATCH":
+    "Τα tokens του παρόχου δεν ταιριάζουν μεταξύ τους.",
+  "next.oidc.reason.OIDC_USERINFO_SUBJECT_MISMATCH":
+    "Τα στοιχεία χρήστη του παρόχου ανήκουν σε άλλον λογαριασμό.",
+  "next.oidc.reason.OIDC_USERINFO_FORMAT_UNSUPPORTED":
+    "Τα στοιχεία χρήστη του παρόχου έχουν μορφή που δεν υποστηρίζεται.",
+  "next.oidc.reason.OAUTH_RANDOM_UNAVAILABLE":
+    "Το Weaver δεν μπόρεσε να δημιουργήσει ασφαλή σύνδεση.",
 };

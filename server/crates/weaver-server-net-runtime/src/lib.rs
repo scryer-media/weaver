@@ -25,6 +25,7 @@ pub mod proxies;
 pub mod rss;
 pub mod servers;
 pub mod settings;
+pub mod sign_in;
 pub mod speed_test;
 pub mod torrents;
 pub mod vpn_providers;

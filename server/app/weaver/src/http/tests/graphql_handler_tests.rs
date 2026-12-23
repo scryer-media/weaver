@@ -140,6 +140,7 @@ async fn browser_session_without_csrf_is_refused_with_browser_verification_code(
         created_at: now,
         expires_at: now + 3_600,
         revoked_at: None,
+        sign_in: weaver_server_core::auth::SignInMethod::Password,
     })
     .unwrap();
     let app = graphql_router(db, security);
