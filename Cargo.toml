@@ -43,6 +43,7 @@ members = [
     "engines/weaver-i2p-proto",
     "engines/weaver-i2p-router",
     "engines/weaver-i2p-router/tests/interop",
+    "engines/weaver-rules",
 ]
 exclude = ["fuzz"]
 resolver = "2"
@@ -99,6 +100,7 @@ bitvec = { version = "1.1", default-features = false, features = ["std"] }
 weaver-torrent = { path = "engines/weaver-torrent" }
 weaver-webrtc = { path = "engines/weaver-webrtc" }
 weaver-utp = { path = "engines/weaver-utp" }
+weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 anyhow = "1"
 arc-swap = "1.9"
