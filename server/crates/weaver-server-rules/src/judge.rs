@@ -84,7 +84,7 @@ enum Request {
     },
     Write {
         model: Model,
-        reply: oneshot::Sender<Result<String, Problems>>,
+        reply: oneshot::Sender<Result<String, Rejected>>,
     },
     Try {
         source: NewSource,
@@ -159,7 +159,7 @@ impl Judge {
     pub(crate) async fn write(
         &self,
         model: Model,
-    ) -> Result<Result<String, Problems>, JudgeStopped> {
+    ) -> Result<Result<String, Rejected>, JudgeStopped> {
         self.ask(|reply| Request::Write { model, reply }).await
     }
 
@@ -217,7 +217,7 @@ fn serve(waiting: &mpsc::Receiver<Request>, limits: Limits) {
                 let _ = reply.send(prepare(id, source));
             }
             Request::Write { model, reply } => {
-                let _ = reply.send(builder::write::<Job>(NEW_RULE, &model));
+                let _ = reply.send(write(NEW_RULE, &model).map(|(rego, _)| rego));
             }
             Request::Try {
                 source,
@@ -230,13 +230,18 @@ fn serve(waiting: &mpsc::Receiver<Request>, limits: Limits) {
     }
 }
 
+// A form as the text of a rule and as it is stored.
+fn write(id: RuleId, model: &Model) -> Result<(String, Vec<u8>), Rejected> {
+    let rego = builder::write::<Job>(id, model).map_err(Rejected::Form)?;
+    let model = builder::encode(model).map_err(Rejected::FormTooLarge)?;
+    Ok((rego, model))
+}
+
 fn prepare(id: Option<RuleId>, source: NewSource) -> Result<Prepared, Rejected> {
     let (rego, model) = match source {
         NewSource::Rego(rego) => (rego, None),
         NewSource::Model(model) => {
-            let rego =
-                builder::write::<Job>(id.unwrap_or(NEW_RULE), &model).map_err(Rejected::Form)?;
-            let model = builder::encode(&model).map_err(Rejected::FormTooLarge)?;
+            let (rego, model) = write(id.unwrap_or(NEW_RULE), &model)?;
             (rego, Some(model))
         }
     };

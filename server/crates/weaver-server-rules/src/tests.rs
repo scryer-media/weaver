@@ -398,14 +398,18 @@ impl Bench {
         self.add_capped(name, rego, 1_000).await
     }
 
-    async fn enable(&self, id: RuleId) -> RuleRow {
+    // Enables a rule without waiting for what comes of it.
+    async fn confirm(&self, id: RuleId) -> RuleRow {
         self.settle().await;
         let counts = self.service.enable_counts(id).await.unwrap();
-        let row = self
-            .service
+        self.service
             .confirm_enable(id, counts.revision, counts.matches)
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn enable(&self, id: RuleId) -> RuleRow {
+        let row = self.confirm(id).await;
         self.settle().await;
         row
     }

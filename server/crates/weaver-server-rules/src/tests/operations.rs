@@ -426,3 +426,31 @@ async fn the_pass_ends_with_the_service() {
     drop(bench.service);
     subscribed.closed().await;
 }
+
+#[tokio::test]
+async fn a_form_too_large_to_store_is_refused_when_it_is_checked() {
+    let bench = Bench::new().await;
+    let values = (0..32).map(|nth| format!("{nth:0>250}")).collect();
+    let row = Condition {
+        section: Section::Subject,
+        name: "name".to_owned(),
+        comparison: Comparison::IsOneOf,
+        value: String::new(),
+        values,
+    };
+    let form = Model {
+        conditions: vec![row; 16],
+        ..model("1")
+    };
+    let checked = bench.service.check_model(form.clone()).await;
+    assert!(
+        matches!(checked, Err(RulesError::FormTooLarge(_))),
+        "{checked:?}"
+    );
+    let made = bench
+        .service
+        .create("wide".to_owned(), NewSource::Model(form), LIMITS)
+        .await;
+    assert!(matches!(made, Err(RulesError::FormTooLarge(_))));
+    assert_eq!(bench.store.writes(), 0);
+}

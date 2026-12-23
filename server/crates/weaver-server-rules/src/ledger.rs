@@ -17,10 +17,8 @@ use crate::facts::FactMask;
 use crate::ruleset::{Held, RuleSet, engine_id};
 use crate::writes::TurnWrites;
 
-/// An enabled rule that matches this many jobs or more, and over one in
-/// `MASS_MATCH_SHARE` of all, goes back to a dry run.
-pub(crate) const MASS_MATCH_JOBS: usize = 50;
-const MASS_MATCH_SHARE: usize = 4;
+/// How many more jobs than were confirmed a rule must match to match too much.
+const MASS_MATCH_JOBS: usize = 50;
 /// Times in a row a rule may run out of time on a job before it is let be.
 const TIME_LIMITS: u32 = 3;
 
@@ -69,19 +67,21 @@ struct JobMemo {
     source: u32,
 }
 
-/// How a rule stands since the rules were last loaded.
+/// How a rule stands since its text or its mode was last set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Standing {
     pub(crate) revision: Revision,
+    mode: RuleMode,
     pub(crate) matches: u32,
     pub(crate) held: BTreeMap<Unmeasured, u32>,
     pub(crate) failing: Option<(Failure, u32)>,
 }
 
 impl Standing {
-    fn new(revision: Revision) -> Self {
+    fn new(revision: Revision, mode: RuleMode) -> Self {
         Self {
             revision,
+            mode,
             matches: 0,
             held: BTreeMap::new(),
             failing: None,
@@ -123,6 +123,8 @@ pub(crate) struct Ledger {
     pairs: Pairs,
     // Every rule there is, disabled ones too.
     standing: BTreeMap<RuleId, Standing>,
+    // How many matches of a rule were confirmed, or were there at the start.
+    baselines: BTreeMap<RuleId, usize>,
     // Jobs a rule had no action left for.
     capped: BTreeMap<RuleId, BTreeSet<JobId>>,
     // How often in a row a rule ran out of time on a job.
@@ -140,15 +142,29 @@ enum Step {
 
 fn on_decided(mode: RuleMode, held: Option<CandidateState>) -> Step {
     match (held, mode) {
-        // A match is taken up once, as it starts.
-        (
-            Some(CandidateState::Matched | CandidateState::Waiting | CandidateState::Acted),
-            RuleMode::Disabled | RuleMode::DryRun | RuleMode::Enabled,
-        )
-        | (None, RuleMode::Disabled) => Step::Nothing,
         (None, RuleMode::DryRun) => Step::Record,
-        (None, RuleMode::Enabled) => Step::Act,
+        // What a dry run matched is acted on once the rule is enabled.
+        (None | Some(CandidateState::Matched | CandidateState::Waiting), RuleMode::Enabled) => {
+            Step::Act
+        }
+        // A match is acted on once.
+        (Some(CandidateState::Acted), RuleMode::Enabled)
+        | (
+            Some(CandidateState::Matched | CandidateState::Waiting | CandidateState::Acted),
+            RuleMode::DryRun,
+        )
+        | (
+            None | Some(CandidateState::Matched | CandidateState::Waiting | CandidateState::Acted),
+            RuleMode::Disabled,
+        ) => Step::Nothing,
     }
+}
+
+// Whether a rule matches far more of the `total` jobs than the operator saw.
+pub(crate) fn too_much(matches: usize, baseline: usize, total: usize) -> bool {
+    matches >= baseline.saturating_add(MASS_MATCH_JOBS)
+        && matches.saturating_mul(4) > baseline.saturating_mul(5)
+        && matches.saturating_mul(4) > total
 }
 
 // The record of actions takes no text with a NUL byte, so neither does a job.
@@ -171,7 +187,7 @@ fn unrecordable(decision: &JobDecision) -> Option<Failure> {
 
 fn anew(rows: &[RuleRow]) -> BTreeMap<RuleId, Standing> {
     rows.iter()
-        .map(|row| (row.id, Standing::new(row.revision)))
+        .map(|row| (row.id, Standing::new(row.revision, row.mode)))
         .collect()
 }
 
@@ -179,6 +195,10 @@ impl Ledger {
     /// Starts from the matches read of `rows`.
     pub(crate) fn new(pairs: Pairs, rows: &[RuleRow]) -> Self {
         Self {
+            baselines: rows
+                .iter()
+                .map(|row| (row.id, pairs.count(row.id)))
+                .collect(),
             pairs,
             standing: anew(rows),
             ..Self::default()
@@ -187,10 +207,21 @@ impl Ledger {
 
     /// Takes up the rules as they are now. The matches of a rule that was
     /// saved or deleted went with its old text; what was owed is owed anew,
-    /// for every job is judged again.
-    pub(crate) fn take_rules(&mut self, rows: &[RuleRow]) {
-        let before = std::mem::replace(&mut self.standing, anew(rows));
+    /// for every job is judged again. `confirmed` is how many matches each
+    /// rule was confirmed with since the last time.
+    pub(crate) fn take_rules(&mut self, rows: &[RuleRow], confirmed: BTreeMap<RuleId, usize>) {
+        let mut before = std::mem::replace(&mut self.standing, anew(rows));
+        for (rule, now) in &mut self.standing {
+            if let Some(before) = before.get_mut(rule)
+                && (before.revision, before.mode) == (now.revision, now.mode)
+            {
+                now.held = std::mem::take(&mut before.held);
+                now.failing = before.failing;
+            }
+        }
+        self.baselines.extend(confirmed);
         let standing = &self.standing;
+        self.baselines.retain(|rule, _| standing.contains_key(rule));
         self.pairs
             .0
             .retain(|rule, _| match (before.get(rule), standing.get(rule)) {
@@ -381,11 +412,20 @@ impl Ledger {
                 RuleMode::Disabled | RuleMode::DryRun => continue,
                 RuleMode::Enabled => {}
             }
-            let matches = self.pairs.count(rule.id) + decided.len();
-            if matches >= MASS_MATCH_JOBS && matches * MASS_MATCH_SHARE > total {
+            // Some are matches already, from a dry run.
+            let new = |job: JobId| self.pairs.state(rule.id, job).is_none();
+            let matches =
+                self.pairs.count(rule.id) + decided.iter().filter(|(job, _)| new(*job)).count();
+            let baseline = self.baselines.get(&rule.id).copied().unwrap_or(0);
+            if too_much(matches, baseline, total) {
                 rule.mode = RuleMode::DryRun;
+                self.standing
+                    .insert(rule.id, Standing::new(rule.revision, rule.mode));
                 writes.mass_matched.insert(rule.id, rule.revision);
                 for (job, _) in decided {
+                    if self.pairs.state(rule.id, job).is_some() {
+                        continue;
+                    }
                     self.note(
                         (rule.id, rule.revision),
                         job,

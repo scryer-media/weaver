@@ -80,7 +80,8 @@ pub enum Health {
     Healthy,
     /// It did not pass its check and judges nothing.
     Refused(Vec<Diagnostic>),
-    /// Its last failure, and how many there were since the rules were loaded.
+    /// Its last failure, and how many there were since its text or its mode
+    /// was last set.
     Failing {
         failure: Failure,
         count: u32,
@@ -94,7 +95,7 @@ pub struct RuleView {
     pub matches: u32,
     pub last_action_ms: Option<i64>,
     pub health: Health,
-    /// How often it was held since the rules were loaded, by reason.
+    /// How often it was held since its text or its mode was last set, by reason.
     pub held: Vec<(Unmeasured, u32)>,
 }
 
@@ -190,6 +191,8 @@ pub(crate) struct Shared<S, A, C, D> {
     /// Held by whoever changes a rule, for the length of the change.
     pub(crate) changes: Arc<tokio::sync::Mutex<()>>,
     board: Mutex<Board>,
+    // The matches a rule was confirmed with, until the pass takes them up.
+    confirmed: Arc<Mutex<BTreeMap<RuleId, usize>>>,
     #[cfg(test)]
     pub(crate) seen: crate::tests::Seen,
 }
@@ -197,6 +200,12 @@ pub(crate) struct Shared<S, A, C, D> {
 impl<S, A, C, D> Shared<S, A, C, D> {
     pub(crate) fn board(&self) -> MutexGuard<'_, Board> {
         self.board.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn confirmed(&self) -> MutexGuard<'_, BTreeMap<RuleId, usize>> {
+        self.confirmed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -247,6 +256,7 @@ where
             rules_changed: Arc::new(watch::channel(0).0),
             changes: Arc::default(),
             board: Mutex::default(),
+            confirmed: Arc::default(),
             #[cfg(test)]
             seen: crate::tests::Seen::default(),
         });
@@ -355,7 +365,11 @@ where
 
     /// Writes a form as the text of a rule. The inner result is the form's.
     pub async fn check_model(&self, model: Model) -> Result<Result<String, Problems>, RulesError> {
-        Ok(self.shared.judge.write(model).await?)
+        match self.shared.judge.write(model).await? {
+            Ok(rego) => Ok(Ok(rego)),
+            Err(Rejected::Form(problems)) => Ok(Err(problems)),
+            Err(error @ (Rejected::Rego(_) | Rejected::FormTooLarge(_))) => Err(error.into()),
+        }
     }
 
     async fn prepare(&self, id: Option<RuleId>, source: NewSource) -> Result<Prepared, RulesError> {
@@ -487,6 +501,7 @@ where
         revision: Revision,
         matches: u32,
     ) -> Result<RuleRow, RulesError> {
+        let baselines = Arc::clone(&self.shared.confirmed);
         self.change(move |store, now_ms| {
             let found = store.rule(id)?.revision;
             if found != revision {
@@ -506,6 +521,12 @@ where
                     found,
                 });
             }
+            // Before the rule is enabled, so that the pass never sees it so
+            // without.
+            baselines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(id, matches as usize);
             let confirmed = Confirmed {
                 revision,
                 count: matches,

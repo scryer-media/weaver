@@ -215,7 +215,8 @@ where
         self.sets_built += 1;
         self.set = Some(RuleSet::new(engine, &rows, self.sets_built));
         if let Some(ledger) = &mut self.ledger {
-            ledger.take_rules(&rows);
+            let confirmed = std::mem::take(&mut *self.shared.confirmed());
+            ledger.take_rules(&rows, confirmed);
             self.shared.board().load(refused, ledger.standing());
         }
         for cursor in &mut self.cursors {

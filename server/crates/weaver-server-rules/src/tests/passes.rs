@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::future::{Future, poll_fn};
 use std::num::NonZeroU32;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::task::Poll;
 use std::time::Duration;
 
 use weaver_rules::job::{Job, RateLimit, Unmeasured};
@@ -13,7 +16,7 @@ use weaver_server_rules_store::{
     ActionKind, ActionResult, ActionValue, CandidateState, DryRunReason, JobId, RuleId, RuleMode,
 };
 
-use super::{Bench, Entry, FakeSource, fact, limits, open_store, planned, size, text};
+use super::{Bench, Entry, FakeSource, Gate, fact, limits, open_store, planned, size, text};
 use crate::judge::NewSource;
 use crate::pass::PASS_JOBS;
 use crate::ports::Action;
@@ -88,14 +91,117 @@ async fn an_enabled_rule_acts_once_for_each_time_a_job_starts_to_match() {
     assert_eq!(bench.done().await.len(), 2);
 }
 
+// The jobs acted on, in order of their ids.
+fn acted_on(bench: &Bench) -> Vec<u64> {
+    let mut jobs: Vec<u64> = bench.actions.all().iter().map(|done| done.job.0).collect();
+    jobs.sort_unstable();
+    jobs
+}
+
 #[tokio::test]
-async fn enabling_a_rule_does_not_act_on_what_it_already_matched() {
+async fn enabling_a_rule_acts_once_on_all_that_it_matched() {
     let bench = Bench::new().await;
-    bench.jobs().put(1, &[size(200)]);
-    let id = bench.add_enabled("big", BIG).await;
+    for job in 0..450 {
+        bench.jobs().put(job, &[size(200)]);
+    }
+    bench.jobs().ring();
+    let id = bench.add_capped("big", BIG, 40).await.id;
+    bench.enable(id).await;
+    assert_eq!(acted_on(&bench), (0..450).collect::<Vec<_>>());
+    assert!(bench.actions.calls().iter().all(|call| call.len() <= 40));
+    assert!(bench.turns().iter().all(|jobs| *jobs <= PASS_JOBS));
     assert_eq!(bench.mode(id).await, RuleMode::Enabled);
-    assert_eq!(bench.pairs(id).await, [(1, Matched)]);
-    assert_eq!(bench.actions.all(), []);
+    let acted = bench
+        .db(move |store| store.candidates_page(id, Some(JobId(400)), 200).unwrap())
+        .await;
+    assert_eq!(acted.len(), 49);
+    assert!(acted.iter().all(|pair| pair.state == Acted));
+
+    // Nor does it act again on them after another dry run.
+    bench
+        .service
+        .set_mode(id, UnconfirmedMode::DryRun)
+        .await
+        .unwrap();
+    bench.settle().await;
+    assert!(
+        bench
+            .pairs(id)
+            .await
+            .iter()
+            .all(|(_, state)| *state == Acted)
+    );
+    bench.enable(id).await;
+    assert_eq!(bench.actions.all().len(), 450);
+}
+
+#[tokio::test]
+async fn a_match_that_ended_before_its_turn_is_not_acted_on() {
+    let bench = Bench::new().await;
+    for job in 1..=3 {
+        bench.jobs().put(job, &[size(200)]);
+    }
+    let id = bench.add_capped("big", BIG, 1).await.id;
+    bench.settle().await;
+    let gate = bench.actions.close_gate();
+    bench.confirm(id).await;
+    gate.begun.acquire().await.unwrap().forget();
+    bench.jobs().set(2, &[size(1)]);
+    gate.go_on.add_permits(1);
+    bench.settle().await;
+    assert_eq!(bench.actions.all(), [big(1), big(3)]);
+    assert_eq!(bench.pairs(id).await, [(1, Acted), (3, Acted)]);
+}
+
+// Stops the service while a turn waits at `gate`, then lets that turn end.
+async fn stop_during_turn(bench: &Bench, gate: &Gate) {
+    let mut stopping = pin!(bench.service.shutdown());
+    // The first poll tells the pass to stop.
+    poll_fn(|cx| {
+        assert!(stopping.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    gate.go_on.add_permits(1);
+    stopping.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_goes_on_with_what_was_left() {
+    let bench = Bench::new().await;
+    for job in 1..=5 {
+        bench.jobs().put(job, &[size(200)]);
+    }
+    let id = bench.add_capped("big", BIG, 1).await.id;
+    bench.settle().await;
+    let gate = bench.actions.close_gate();
+    bench.confirm(id).await;
+    gate.begun.acquire().await.unwrap().forget();
+    stop_during_turn(&bench, &gate).await;
+    assert_eq!(bench.actions.all(), [big(1)]);
+    let mut pairs = vec![(1, Acted)];
+    pairs.extend((2..=5).map(|job| (job, Matched)));
+    assert_eq!(bench.pairs(id).await, pairs);
+
+    let bench = bench.restart().await;
+    bench.settle().await;
+    assert_eq!(bench.actions.all(), [big(2), big(3), big(4), big(5)]);
+}
+
+#[tokio::test]
+async fn what_is_owed_to_a_job_without_a_match_outlives_a_restart() {
+    let bench = Bench::new().await;
+    let id = bench.add_capped("big", BIG, 1).await.id;
+    bench.enable(id).await;
+    let gate = bench.actions.close_gate();
+    bench.jobs().put(1, &[size(200)]);
+    bench.jobs().set(2, &[size(200)]);
+    gate.begun.acquire().await.unwrap().forget();
+    stop_during_turn(&bench, &gate).await;
+    assert_eq!(bench.pairs(id).await, [(1, Acted)]);
+    let bench = bench.restart().await;
+    bench.settle().await;
+    assert_eq!(bench.actions.all(), [big(2)]);
 }
 
 #[tokio::test]
@@ -144,6 +250,9 @@ async fn a_rule_does_not_repeat_what_a_person_undid() {
     assert_eq!(bench.pairs(id).await, [(1, Acted)]);
 }
 
+// A change of a job, and the rules it has judged.
+type Case<'c> = (&'c [(&'static str, Entry)], &'c [RuleId]);
+
 #[tokio::test]
 async fn only_a_change_a_rule_reads_judges_it() {
     let bench = Bench::new().await;
@@ -159,7 +268,7 @@ async fn only_a_change_a_rule_reads_judges_it() {
     bench.settle().await;
     bench.take_judged();
 
-    let cases: [(&[(&'static str, Entry)], &[RuleId]); 4] = [
+    let cases: [Case<'_>; 4] = [
         (&[text("name", "two")], &[]),
         (&[uploaded(2)], &[]),
         (&[uploaded(20 << 20)], &[by_upload]),
@@ -329,6 +438,64 @@ async fn a_quarter_of_the_jobs_is_not_too_much() {
     bench.settle().await;
     assert_eq!(bench.mode(id).await, RuleMode::Enabled);
     assert_eq!(bench.actions.all().len(), 50);
+}
+
+// Has the jobs in `jobs` match, and waits until that is taken up.
+async fn grow(bench: &Bench, jobs: std::ops::Range<u64>) {
+    for job in jobs {
+        bench.jobs().put(job, &[size(200)]);
+    }
+    bench.jobs().ring();
+    bench.settle().await;
+}
+
+#[tokio::test]
+async fn a_rule_may_match_what_it_was_confirmed_with_and_a_quarter_more() {
+    let bench = Bench::new().await;
+    for job in 0..200 {
+        bench.jobs().put(job, &[size(1)]);
+    }
+    let id = bench.add("big", BIG).await.id;
+    grow(&bench, 0..120).await;
+    bench.enable(id).await;
+    assert_eq!(bench.mode(id).await, RuleMode::Enabled);
+    assert_eq!(acted_on(&bench), (0..120).collect::<Vec<_>>());
+
+    grow(&bench, 120..169).await;
+    assert_eq!(bench.mode(id).await, RuleMode::Enabled);
+    assert_eq!(bench.actions.all().len(), 169);
+    grow(&bench, 169..170).await;
+    let row = bench.rule(id).await;
+    assert_eq!(
+        (row.mode, row.dry_run_reason),
+        (RuleMode::DryRun, Some(DryRunReason::MassMatch))
+    );
+    assert_eq!(bench.actions.all().len(), 169);
+
+    // Confirmed anew, it goes on from there.
+    bench.enable(id).await;
+    assert_eq!(bench.mode(id).await, RuleMode::Enabled);
+    assert_eq!(acted_on(&bench), (0..170).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_restart_counts_from_the_matches_it_finds() {
+    let bench = Bench::new().await;
+    for job in 0..250 {
+        bench.jobs().put(job, &[size(1)]);
+    }
+    let id = bench.add("big", BIG).await.id;
+    grow(&bench, 0..120).await;
+    bench.enable(id).await;
+    grow(&bench, 120..160).await;
+    let bench = bench.restart().await;
+    // Far over what was confirmed, not over what was there at the start.
+    grow(&bench, 160..200).await;
+    assert_eq!(bench.mode(id).await, RuleMode::Enabled);
+    assert_eq!(bench.actions.all().len(), 40);
+    grow(&bench, 200..215).await;
+    assert_eq!(bench.mode(id).await, RuleMode::DryRun);
+    assert_eq!(bench.actions.all().len(), 40);
 }
 
 #[tokio::test]
@@ -540,8 +707,10 @@ async fn a_rule_out_of_time_is_tried_three_times_and_then_let_be() {
         "pause if {{\n    n := count([1 | some a in {digits}; some b in {digits}; a != b])\n    \
          n + input.job.size_bytes > 100\n}}"
     );
-    bench.jobs().put(1, &[size(200), text("name", "one")]);
     let id = bench.add("slow", &rego).await.id;
+    // A turn is judged anew when the rules change during it.
+    bench.settle().await;
+    bench.jobs().set(1, &[size(200), text("name", "one")]);
     bench.settle().await;
     assert_eq!(bench.take_judged(), vec![(JobId(1), id); 3]);
     let failing = |count| Health::Failing {
@@ -723,6 +892,7 @@ async fn a_job_removed_while_a_rule_is_slow_on_it_is_let_be() {
             "pause if count([1 | some a in [1, 2, 3, 4]; a > input.job.size_bytes]) > 9",
         )
         .await;
+    bench.settle().await;
     for job in 0..300 {
         bench.jobs().put(job, &[size(1)]);
     }
@@ -742,4 +912,46 @@ async fn a_job_removed_while_a_rule_is_slow_on_it_is_let_be() {
             .all(|(job, _)| *job == JobId(1_000))
     );
     assert!(judged <= 900);
+}
+
+#[tokio::test]
+async fn counts_outlast_a_change_of_another_rule() {
+    let bench = Bench::new().await;
+    let failing = bench
+        .add("div", "set_upload_limit := 1000 / input.job.size_bytes")
+        .await
+        .id;
+    let held = bench
+        .add("seeds", "pause if input.facts.swarm_seeds > 5")
+        .await
+        .id;
+    let unknown = Entry::Fact(Observation::Unknown(Unmeasured::NoTrackerAnswer));
+    bench.jobs().set(1, &[size(0), ("swarm_seeds", unknown)]);
+    bench.settle().await;
+    let counts = async || {
+        let views = bench.service.list().await.unwrap();
+        let failures = match views[0].health {
+            Health::Failing { count, .. } => count,
+            Health::Healthy | Health::Refused(_) => 0,
+        };
+        let holds = views[1].held.iter().map(|(_, count)| *count).sum::<u32>();
+        (failures, holds)
+    };
+    assert_eq!(counts().await, (1, 1));
+    // Every job is judged again when a rule changes, and counts again.
+    bench.add("other", BIG).await;
+    bench.settle().await;
+    assert_eq!(counts().await, (2, 2));
+    bench
+        .service
+        .set_mode(failing, UnconfirmedMode::Disabled)
+        .await
+        .unwrap();
+    bench.settle().await;
+    assert_eq!(counts().await, (0, 3));
+    let text = NewSource::Rego("pause if input.facts.swarm_seeds > 6".to_owned());
+    let revision = bench.rule(held).await.revision;
+    bench.service.save(held, revision, text).await.unwrap();
+    bench.settle().await;
+    assert_eq!(counts().await, (0, 1));
 }

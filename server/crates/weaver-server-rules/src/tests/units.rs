@@ -10,6 +10,7 @@ use weaver_rules::{Family, Observation, Scalar, ScalarKind};
 use weaver_server_rules_store::{ActionKind, ActionValue, JobId};
 
 use crate::facts::{BUCKETS, Bucket, CATALOG, FactMask, JobFacts, catalog};
+use crate::ledger::too_much;
 use crate::plan::plan;
 use crate::ports::Action;
 
@@ -98,6 +99,20 @@ fn the_mask_covers_the_whole_catalog() {
     }
     assert!(!FactMask::ALL.has_field("ratio"));
     assert!(!FactMask::ALL.has_fact("kind"));
+}
+
+#[test]
+fn a_rule_matches_too_much_only_past_all_three_bounds() {
+    // With nothing confirmed: fifty, and over a quarter of all.
+    assert!(!too_much(49, 0, 100));
+    assert!(too_much(50, 0, 199));
+    assert!(!too_much(50, 0, 200));
+    // Fifty more than confirmed, and over a quarter more.
+    assert!(!too_much(149, 100, 200));
+    assert!(too_much(150, 100, 200));
+    assert!(!too_much(500, 400, 600));
+    assert!(too_much(501, 400, 600));
+    assert!(!too_much(150, 100, 600));
 }
 
 fn tags(tags: &[&str]) -> Vec<Arc<str>> {
