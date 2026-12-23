@@ -41,8 +41,9 @@ pub use tracker_url::TrackerUrl;
 use metainfo::Metainfo;
 use resume::ResumeData;
 
-/// Largest resume data read.
-pub const MAX_RESUME_BYTES: usize = 16 * 1024 * 1024;
+/// Largest resume data read. A verified v2 torrent saves 32 bytes of hash
+/// per 16 KiB of content, so this covers about 128 GiB.
+pub const MAX_RESUME_BYTES: usize = 256 * 1024 * 1024;
 /// Largest `.torrent` read: the limit an added torrent file has
 /// (`MAX_TORRENT_FILE_BYTES`,
 /// engines/weaver-torrent/src/core/torrent_metainfo.rs:51).
