@@ -8,7 +8,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use weaver_rules::job::RateLimit;
-use weaver_server_rules_store::{ActionKind, ActionResult, ActionValue, JobId};
+use weaver_server_rules_store::{ActionKind, ActionResult, ActionValue, JobId, RuleId};
 
 use crate::facts::{FactMask, JobFacts};
 
@@ -22,7 +22,14 @@ pub trait JobSource: Send + Sync + 'static {
         self.len() == 0
     }
     /// Jobs changed after `revision`, at most `limit`, gathering only the
-    /// entries in `wanted`. After revision 0 that is every job.
+    /// entries in `wanted`.
+    ///
+    /// - `revision == 0` asks for every job. The answer's revision is asked
+    ///   with next, until `more` is false.
+    /// - `removed` may omit a job removed long ago: once every source has given
+    ///   all its jobs from revision 0, the service drops those no source has.
+    /// - The source may pace its own rings. A change it has not rung for yet is
+    ///   taken up with the next ring.
     fn changed_since(&self, revision: u64, wanted: FactMask, limit: usize) -> Changed;
     /// The jobs of `ids` that exist, gathering only the entries in `wanted`.
     fn facts_of(&self, ids: &[JobId], wanted: FactMask) -> Vec<JobFacts>;
@@ -68,6 +75,8 @@ pub trait JobActions: Send + Sync + 'static {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Planned {
+    /// The rule that decided it.
+    pub rule: RuleId,
     pub job: JobId,
     pub action: Action,
 }
@@ -111,4 +120,6 @@ impl From<Action> for (ActionKind, ActionValue) {
 pub trait Clock: Send + Sync + 'static {
     /// Milliseconds since the Unix epoch.
     fn now_ms(&self) -> i64;
+    /// Rings when the hour changes.
+    fn hours(&self) -> tokio::sync::watch::Receiver<u64>;
 }

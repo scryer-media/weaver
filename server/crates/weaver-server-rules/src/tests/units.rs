@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use weaver_rules::job::{Hold, Job, JobDecision, RateLimit, Unmeasured};
-use weaver_rules::{Family, Observation, Scalar, ScalarKind};
+use weaver_rules::{Family, Observation, Reads, Scalar, ScalarKind};
 use weaver_server_rules_store::{ActionKind, ActionValue, JobId};
 
 use crate::facts::{BUCKETS, Bucket, CATALOG, FactMask, JobFacts, catalog};
@@ -30,6 +30,21 @@ fn every_catalog_entry_has_a_bucket_that_takes_its_kind() {
             }
         }
     }
+}
+
+#[test]
+fn every_entry_in_hours_moves_with_the_hour() {
+    let named = |catalog: &'static [weaver_rules::Field]| {
+        catalog
+            .iter()
+            .map(|field| field.name)
+            .filter(|name| name.ends_with("_hours"))
+    };
+    let hours = Reads {
+        fields: named(Job::FIELDS).collect(),
+        facts: named(Job::FACTS).collect(),
+    };
+    assert_eq!(FactMask::of(&hours), FactMask::HOURS);
 }
 
 type Value = Observation<Scalar, Unmeasured>;

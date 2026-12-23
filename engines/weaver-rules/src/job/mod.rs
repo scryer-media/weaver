@@ -46,12 +46,15 @@ const STATES: &[&str] = &[
     "fetching_metadata",
     "downloading",
     "stalled",
+    "needs_certificate",
     "seeding",
     "paused",
+    "files_missing",
     "stopped",
     "moving",
     "processing",
     "complete",
+    "partial",
     "failed",
 ];
 

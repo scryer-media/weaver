@@ -69,6 +69,11 @@ impl RuleSet {
         }
     }
 
+    /// Whether any rule reads how many hours something is ago or took.
+    pub(crate) fn reads_hours(&self) -> bool {
+        !(self.wanted() & FactMask::HOURS).is_empty()
+    }
+
     /// Everything any rule reads.
     pub fn wanted(&self) -> FactMask {
         self.rules

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,12 +41,17 @@ pub(crate) struct Seen {
 #[derive(Debug, Clone, Default)]
 struct Rings {
     rules: u64,
+    hours: u64,
     sources: Vec<u64>,
 }
 
 impl Seen {
-    pub(crate) fn taking_up(&self, rules: u64, sources: Vec<u64>) {
-        *self.taking_up.lock().unwrap() = Rings { rules, sources };
+    pub(crate) fn taking_up(&self, rules: u64, hours: u64, sources: Vec<u64>) {
+        *self.taking_up.lock().unwrap() = Rings {
+            rules,
+            hours,
+            sources,
+        };
     }
 
     pub(crate) fn settled(&self) {
@@ -92,6 +97,8 @@ struct Jobs {
 struct FakeSource {
     jobs: Mutex<Jobs>,
     signal: Mutex<watch::Sender<u64>>,
+    // How often it was asked for jobs.
+    asked: AtomicUsize,
 }
 
 impl FakeSource {
@@ -102,6 +109,7 @@ impl FakeSource {
                 ..Jobs::default()
             }),
             signal: Mutex::new(watch::channel(0).0),
+            asked: AtomicUsize::new(0),
         })
     }
 
@@ -185,6 +193,7 @@ impl JobSource for FakeSource {
     }
 
     fn changed_since(&self, revision: u64, wanted: FactMask, limit: usize) -> Changed {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         let jobs = self.jobs.lock().unwrap();
         let mut changed = jobs.order.range(revision + 1..);
         let given: Vec<_> = changed.by_ref().take(limit).collect();
@@ -211,6 +220,7 @@ impl JobSource for FakeSource {
     }
 
     fn facts_of(&self, ids: &[JobId], wanted: FactMask) -> Vec<JobFacts> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         let jobs = self.jobs.lock().unwrap();
         ids.iter()
             .filter_map(|id| Some(gather(*id, jobs.jobs.get(id)?, wanted)))
@@ -282,11 +292,24 @@ impl JobActions for FakeActions {
 }
 
 #[derive(Clone)]
-struct StepClock(Arc<AtomicI64>);
+struct StepClock {
+    now_ms: Arc<AtomicI64>,
+    hours: watch::Sender<u64>,
+}
+
+impl StepClock {
+    fn next_hour(&self) {
+        self.hours.send_modify(|hour| *hour += 1);
+    }
+}
 
 impl Clock for StepClock {
     fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
+        self.now_ms.load(Ordering::SeqCst)
+    }
+
+    fn hours(&self) -> watch::Receiver<u64> {
+        self.hours.subscribe()
     }
 }
 
@@ -321,7 +344,10 @@ impl Bench {
 
     fn over(sources: Vec<Arc<FakeSource>>, store: RulesStore<Database>, limits: Limits) -> Self {
         let actions = FakeActions::default();
-        let clock = StepClock(Arc::new(AtomicI64::new(1_000)));
+        let clock = StepClock {
+            now_ms: Arc::new(AtomicI64::new(1_000)),
+            hours: watch::channel(0).0,
+        };
         let service = RulesService::start_with(
             sources.clone(),
             actions.clone(),
@@ -354,6 +380,7 @@ impl Bench {
     async fn settle(&self) {
         let shared = self.service.shared();
         let rules = *shared.rules_changed.borrow();
+        let hours = *self.clock.hours.borrow();
         let sources: Vec<u64> = self.sources.iter().map(|source| source.rung()).collect();
         shared
             .seen
@@ -362,6 +389,7 @@ impl Bench {
             .wait_for(|settled| {
                 settled.as_ref().is_some_and(|settled| {
                     settled.rules >= rules
+                        && settled.hours >= hours
                         && settled
                             .sources
                             .iter()
@@ -459,8 +487,9 @@ impl Bench {
     }
 }
 
-fn planned(job: u64, action: Action) -> Planned {
+fn planned(rule: RuleId, job: u64, action: Action) -> Planned {
     Planned {
+        rule,
         job: JobId(job),
         action,
     }

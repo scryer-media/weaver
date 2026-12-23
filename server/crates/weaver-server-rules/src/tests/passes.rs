@@ -24,8 +24,8 @@ use crate::service::{Health, UnconfirmedMode};
 
 const BIG: &str = "add_tags := [\"big\"] if input.job.size_bytes > 100";
 
-fn big(job: u64) -> crate::ports::Planned {
-    planned(job, Action::AddTag("big".into()))
+fn big(rule: RuleId, job: u64) -> crate::ports::Planned {
+    planned(rule, job, Action::AddTag("big".into()))
 }
 
 use CandidateState::{Acted, Matched};
@@ -59,10 +59,10 @@ async fn a_dry_run_records_a_match_and_drops_it_when_it_ends() {
 async fn an_enabled_rule_acts_once_for_each_time_a_job_starts_to_match() {
     let bench = Bench::new().await;
     let id = bench.add_enabled("big", BIG).await;
-    bench.clock.0.store(5_000, Ordering::SeqCst);
+    bench.clock.now_ms.store(5_000, Ordering::SeqCst);
     bench.jobs().set(1, &[size(200)]);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1)]);
+    assert_eq!(bench.actions.all(), [big(id, 1)]);
     assert_eq!(bench.pairs(id).await, [(1, Acted)]);
     let done = bench.done().await;
     assert_eq!(done.len(), 1);
@@ -87,7 +87,7 @@ async fn an_enabled_rule_acts_once_for_each_time_a_job_starts_to_match() {
     assert_eq!(bench.pairs(id).await, []);
     bench.jobs().set(1, &[size(200)]);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1), big(1)]);
+    assert_eq!(bench.actions.all(), [big(id, 1), big(id, 1)]);
     assert_eq!(bench.done().await.len(), 2);
 }
 
@@ -149,7 +149,7 @@ async fn a_match_that_ended_before_its_turn_is_not_acted_on() {
     bench.jobs().set(2, &[size(1)]);
     gate.go_on.add_permits(1);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1), big(3)]);
+    assert_eq!(bench.actions.all(), [big(id, 1), big(id, 3)]);
     assert_eq!(bench.pairs(id).await, [(1, Acted), (3, Acted)]);
 }
 
@@ -178,14 +178,17 @@ async fn a_restart_goes_on_with_what_was_left() {
     bench.confirm(id).await;
     gate.begun.acquire().await.unwrap().forget();
     stop_during_turn(&bench, &gate).await;
-    assert_eq!(bench.actions.all(), [big(1)]);
+    assert_eq!(bench.actions.all(), [big(id, 1)]);
     let mut pairs = vec![(1, Acted)];
     pairs.extend((2..=5).map(|job| (job, Matched)));
     assert_eq!(bench.pairs(id).await, pairs);
 
     let bench = bench.restart().await;
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(2), big(3), big(4), big(5)]);
+    assert_eq!(
+        bench.actions.all(),
+        [big(id, 2), big(id, 3), big(id, 4), big(id, 5)]
+    );
 }
 
 #[tokio::test]
@@ -201,7 +204,7 @@ async fn what_is_owed_to_a_job_without_a_match_outlives_a_restart() {
     assert_eq!(bench.pairs(id).await, [(1, Acted)]);
     let bench = bench.restart().await;
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(2)]);
+    assert_eq!(bench.actions.all(), [big(id, 2)]);
 }
 
 #[tokio::test]
@@ -241,7 +244,7 @@ async fn a_rule_does_not_repeat_what_a_person_undid() {
         .jobs()
         .set(1, &[size(200), text("state", "downloading")]);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [planned(1, Action::Pause)]);
+    assert_eq!(bench.actions.all(), [planned(id, 1, Action::Pause)]);
     bench.jobs().set(1, &[text("state", "paused")]);
     bench.settle().await;
     bench.jobs().set(1, &[text("state", "downloading")]);
@@ -317,11 +320,11 @@ async fn the_first_rule_wins_and_a_pause_beats_a_resume() {
     assert_eq!(
         bench.actions.all(),
         [
-            planned(1, Action::AddTag("a".into())),
-            planned(1, Action::SetUploadLimit(rate(10))),
-            planned(1, Action::RemoveTag("b".into())),
-            planned(1, Action::SetDownloadLimit(rate(5))),
-            planned(1, Action::Pause),
+            planned(first, 1, Action::AddTag("a".into())),
+            planned(first, 1, Action::SetUploadLimit(rate(10))),
+            planned(second, 1, Action::RemoveTag("b".into())),
+            planned(second, 1, Action::SetDownloadLimit(rate(5))),
+            planned(third, 1, Action::Pause),
         ]
     );
     let owners: Vec<_> = bench.done().await.iter().map(|done| done.rule_id).collect();
@@ -335,11 +338,11 @@ async fn the_first_rule_wins_and_a_pause_beats_a_resume() {
     assert_eq!(
         of_second,
         [
-            planned(2, Action::AddTag("b".into())),
-            planned(2, Action::SetDownloadLimit(rate(6))),
-            planned(2, Action::Pause),
-            planned(2, Action::AddTag("a".into())),
-            planned(2, Action::SetUploadLimit(rate(10))),
+            planned(third, 2, Action::AddTag("b".into())),
+            planned(third, 2, Action::SetDownloadLimit(rate(6))),
+            planned(third, 2, Action::Pause),
+            planned(first, 2, Action::AddTag("a".into())),
+            planned(first, 2, Action::SetUploadLimit(rate(10))),
         ]
     );
 }
@@ -381,7 +384,7 @@ async fn a_capped_job_that_stops_matching_is_let_be() {
     bench.jobs().remove(3);
     gate.go_on.add_permits(1);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1)]);
+    assert_eq!(bench.actions.all(), [big(id, 1)]);
     assert_eq!(bench.pairs(id).await, [(1, Acted)]);
 }
 
@@ -788,7 +791,7 @@ async fn a_rule_saved_while_it_acts_loses_its_match() {
         .unwrap();
     gate.go_on.add_permits(1);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1)]);
+    assert_eq!(bench.actions.all(), [big(id, 1)]);
     let candidates = bench.candidates(id).await;
     assert_eq!(candidates.len(), 1);
     assert_eq!(
@@ -840,15 +843,15 @@ async fn what_the_database_did_not_take_is_written_before_anything_else() {
     rename_table(&bench, "rule_actions", "rule_actions_away").await;
     bench.jobs().set(1, &[size(200)]);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1)]);
+    assert_eq!(bench.actions.all(), [big(id, 1)]);
     bench.jobs().set(2, &[size(200)]);
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1)], "nothing goes unrecorded");
+    assert_eq!(bench.actions.all(), [big(id, 1)], "nothing goes unrecorded");
 
     rename_table(&bench, "rule_actions_away", "rule_actions").await;
     bench.jobs().ring();
     bench.settle().await;
-    assert_eq!(bench.actions.all(), [big(1), big(2)]);
+    assert_eq!(bench.actions.all(), [big(id, 1), big(id, 2)]);
     let done: Vec<_> = bench
         .done()
         .await
@@ -954,4 +957,132 @@ async fn counts_outlast_a_change_of_another_rule() {
     bench.service.save(held, revision, text).await.unwrap();
     bench.settle().await;
     assert_eq!(counts().await, (0, 1));
+}
+
+const OLD: &str = "add_tags := [\"old\"] if input.job.age_hours > 48";
+
+fn age(hours: u64) -> (&'static str, Entry) {
+    ("age_hours", Entry::Field(Scalar::Uint(hours)))
+}
+
+#[tokio::test]
+async fn a_still_job_is_judged_by_its_hours_when_the_hour_changes() {
+    let bench = Bench::new().await;
+    let old = bench.add("old", OLD).await.id;
+    let by_size = bench.add("big", BIG).await.id;
+    bench.settle().await;
+    for job in 0..250 {
+        bench.jobs().put(job, &[size(200), age(1)]);
+    }
+    bench.jobs().put(250, &[size(200), age(48)]);
+    bench.jobs().ring();
+    bench.settle().await;
+    assert_eq!(bench.pairs(old).await, []);
+    bench.take_judged();
+    let turns = bench.turns().len();
+
+    // It grows older without a ring of its source.
+    bench.jobs().put(250, &[age(49)]);
+    let before = bench.store.writes();
+    bench.clock.next_hour();
+    bench.settle().await;
+    assert_eq!(bench.pairs(old).await, [(250, Matched)]);
+    // The others are looked at, not judged, and so is the other rule.
+    assert_eq!(bench.take_judged(), [(JobId(250), old)]);
+    assert_eq!(bench.turns()[turns..].iter().sum::<usize>(), 251);
+    assert!(bench.turns().iter().all(|jobs| *jobs <= PASS_JOBS));
+    assert_eq!(bench.store.writes(), before + 1);
+    assert_eq!(bench.pairs(by_size).await.len(), 200, "a full page");
+
+    // An hour in which nothing grew older writes nothing.
+    bench.clock.next_hour();
+    bench.settle().await;
+    assert_eq!(bench.take_judged(), []);
+    assert_eq!(bench.store.writes(), before + 1);
+}
+
+#[tokio::test]
+async fn an_enabled_rule_acts_as_a_job_grows_old() {
+    let bench = Bench::new().await;
+    bench.jobs().set(1, &[age(48)]);
+    let id = bench.add_enabled("old", OLD).await;
+    bench.jobs().put(1, &[age(49)]);
+    bench.clock.next_hour();
+    bench.settle().await;
+    let tag = planned(id, 1, Action::AddTag("old".into()));
+    assert_eq!(bench.actions.all(), std::slice::from_ref(&tag));
+    bench.jobs().put(1, &[age(50)]);
+    bench.clock.next_hour();
+    bench.settle().await;
+    assert_eq!(bench.actions.all(), [tag]);
+    assert_eq!(bench.pairs(id).await, [(1, Acted)]);
+}
+
+#[tokio::test]
+async fn the_hour_asks_for_nothing_when_no_rule_reads_it() {
+    let bench = Bench::new().await;
+    bench.add("big", BIG).await;
+    let old = bench.add("old", OLD).await.id;
+    bench
+        .service
+        .set_mode(old, UnconfirmedMode::Disabled)
+        .await
+        .unwrap();
+    bench.settle().await;
+    bench.jobs().set(1, &[size(200), age(100)]);
+    bench.settle().await;
+    let counts = || {
+        (
+            bench.jobs().asked.load(Ordering::SeqCst),
+            bench.store.reads(),
+            bench.store.writes(),
+            bench.turns().len(),
+        )
+    };
+    let before = counts();
+    bench.clock.next_hour();
+    bench.settle().await;
+    assert_eq!(counts(), before);
+}
+
+#[tokio::test]
+async fn matches_of_jobs_no_source_has_go_after_the_first_sweep() {
+    let (torrents, queue) = (FakeSource::new(true), FakeSource::new(true));
+    let bench = Bench::over(vec![torrents, queue], open_store(), limits());
+    let id = bench.add("big", BIG).await.id;
+    for job in 0..450 {
+        bench.sources[0].put(job, &[size(200)]);
+    }
+    bench.sources[0].ring();
+    bench.sources[1].set(1_000, &[size(200)]);
+    bench.settle().await;
+    let count = async |bench: &Bench| {
+        bench
+            .db(|store| store.candidate_counts().unwrap())
+            .await
+            .into_iter()
+            .find_map(|(rule, count)| (rule == id).then_some(count))
+    };
+    assert_eq!(count(&bench).await, Some(451));
+    bench.service.shutdown().await.unwrap();
+
+    let (torrents, queue) = (FakeSource::new(true), FakeSource::new(false));
+    torrents.put(7, &[size(200)]);
+    let bench = Bench::over(vec![torrents, queue], bench.store, limits());
+    bench.sources[0].ring();
+    bench.settle().await;
+    assert_eq!(count(&bench).await, Some(451));
+
+    let before = bench.store.writes();
+    bench.sources[1].put(1_000, &[size(200)]);
+    bench.sources[1].get_ready();
+    bench.settle().await;
+    assert_eq!(
+        bench.pairs(id).await,
+        [(7, Matched), (1_000, Matched)],
+        "only the jobs that are left"
+    );
+    // A hundred jobs at a time.
+    assert_eq!(bench.store.writes(), before + 5);
+    assert_eq!(bench.service.list().await.unwrap()[0].matches, 2);
 }

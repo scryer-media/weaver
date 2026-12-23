@@ -583,6 +583,11 @@ where
             .await
     }
 
+    /// Where the rules are kept, for a caller that only reads.
+    pub fn store(&self) -> &RulesStore<D> {
+        &self.shared.store
+    }
+
     #[cfg(test)]
     pub(crate) fn shared(&self) -> &Shared<S, A, C, D> {
         &self.shared

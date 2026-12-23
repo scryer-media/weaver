@@ -64,6 +64,10 @@ pub(crate) struct Pass<S, A, C, D> {
     rules_signal: watch::Receiver<u64>,
     // The rules changed since `set` was built.
     stale: bool,
+    // None once the clock is gone.
+    hours_signal: Option<watch::Receiver<u64>>,
+    // The hour changed since the jobs were last looked at for it.
+    new_hour: bool,
     cursors: Vec<Cursor>,
     // The source asked first in the next turn.
     first: usize,
@@ -102,6 +106,8 @@ where
             .collect();
         Self {
             rules_signal: shared.rules_changed.subscribe(),
+            hours_signal: Some(shared.clock.hours()),
+            new_hour: false,
             shared,
             stop,
             stale: true,
@@ -144,6 +150,16 @@ where
         let rules = take_up(&mut self.rules_signal);
         self.stale |= rules.changed;
         #[cfg(test)]
+        let mut hours = u64::MAX;
+        if let Some(signal) = &mut self.hours_signal {
+            let taken = take_up(signal);
+            self.new_hour |= taken.changed;
+            #[cfg(test)]
+            {
+                hours = taken.value;
+            }
+        }
+        #[cfg(test)]
         let mut sources = Vec::new();
         for cursor in &mut self.cursors {
             // One that is gone has nothing more to take up.
@@ -163,13 +179,14 @@ where
             }
         }
         #[cfg(test)]
-        self.shared.seen.taking_up(rules.value, sources);
+        self.shared.seen.taking_up(rules.value, hours, sources);
     }
 
     async fn wait(&mut self) {
         tokio::select! {
             _ = self.stop.changed() => {}
             _ = self.rules_signal.changed() => self.stale = true,
+            () = rung(&mut self.hours_signal) => self.new_hour = true,
             () = any_changed(&mut self.cursors) => {}
         }
     }
@@ -180,6 +197,12 @@ where
         }
         if self.stale {
             self.load_rules().await?;
+        }
+        if std::mem::take(&mut self.new_hour)
+            && let (Some(set), Some(ledger)) = (&self.set, &mut self.ledger)
+            && set.reads_hours()
+        {
+            ledger.note_hour();
         }
         if !self.shared.sources.iter().all(JobSource::ready) || !self.due() {
             return Ok(Step::Wait);
@@ -344,6 +367,16 @@ fn stopping(stop: &watch::Receiver<bool>) -> bool {
     *stop.borrow() || stop.has_changed().is_err()
 }
 
+// Rings when a signal does, or closes, after which it is none and never rings.
+async fn rung(signal: &mut Option<watch::Receiver<u64>>) {
+    let Some(open) = signal else {
+        return pending().await;
+    };
+    if open.changed().await.is_err() {
+        *signal = None;
+    }
+}
+
 // Rings when any source does, or is gone.
 async fn any_changed(cursors: &mut [Cursor]) {
     type Ring<'c> = Pin<Box<dyn Future<Output = ()> + Send + 'c>>;
@@ -351,12 +384,7 @@ async fn any_changed(cursors: &mut [Cursor]) {
         .iter_mut()
         .map(|cursor| -> Ring<'_> {
             Box::pin(async move {
-                let Some(signal) = &mut cursor.signal else {
-                    return pending().await;
-                };
-                if signal.changed().await.is_err() {
-                    cursor.signal = None;
-                }
+                rung(&mut cursor.signal).await;
                 cursor.due = true;
             })
         })
@@ -399,8 +427,8 @@ fn load_matches<D: RulesDatabase>(store: &RulesStore<D>) -> Result<Ledger, Rules
     Ok(Ledger::new(pairs, &rows))
 }
 
-// The jobs of one turn: those owed another look, those that may be gone, and
-// those that changed, no more than `PASS_JOBS` in all.
+// The jobs of one turn: those owed another look, those that may be gone, those
+// not looked at this hour and those that changed, no more than `PASS_JOBS` in all.
 fn take<S: JobSource>(
     sources: &[S],
     cursors: &mut [Cursor],
@@ -411,6 +439,8 @@ fn take<S: JobSource>(
 ) -> Taken {
     let mut owed = ledger.owed(set, OWED_JOBS);
     let missing = ledger.take_missing(OWED_JOBS - owed.len());
+    let hourly = ledger.take_hourly(OWED_JOBS - owed.len() - missing.len());
+    owed.extend(hourly);
     let mut left = PASS_JOBS - owed.len() - missing.len();
 
     let mut jobs = BTreeMap::new();
@@ -476,6 +506,7 @@ async fn act<S, A: JobActions, C: Clock, D>(
         for (owner, action) in plan(&act.decided) {
             owners.push(owner);
             planned.push(Planned {
+                rule: owner.0,
                 job: act.job,
                 action,
             });

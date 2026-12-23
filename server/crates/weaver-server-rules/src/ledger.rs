@@ -131,6 +131,8 @@ pub(crate) struct Ledger {
     slow: BTreeMap<(JobId, RuleId), u32>,
     // Jobs no source gave when all were asked for.
     missing: BTreeSet<JobId>,
+    // Jobs to look at since the hour changed.
+    hourly: BTreeSet<JobId>,
 }
 
 // What a decision on a job comes to.
@@ -231,6 +233,27 @@ impl Ledger {
         self.capped.clear();
         self.slow.clear();
         self.missing.clear();
+        self.hourly.clear();
+    }
+
+    /// The hour changed: every job is to be looked at, for its hours may have
+    /// though it is still. Its prints tell which rules it concerns.
+    pub(crate) fn note_hour(&mut self) {
+        self.hourly = self.jobs.keys().copied().collect();
+    }
+
+    /// Takes out at most `limit` jobs not looked at since the hour changed,
+    /// each with its source.
+    pub(crate) fn take_hourly(&mut self, limit: usize) -> BTreeMap<JobId, u32> {
+        let mut taken = BTreeMap::new();
+        while taken.len() < limit
+            && let Some(job) = self.hourly.pop_first()
+        {
+            if let Some(memo) = self.jobs.get(&job) {
+                taken.insert(job, memo.source);
+            }
+        }
+        taken
     }
 
     /// How each rule stands, its matches counted now.
@@ -257,7 +280,10 @@ impl Ledger {
 
     /// Whether a job must be looked at though it did not change.
     pub(crate) fn owes(&self) -> bool {
-        !self.capped.is_empty() || !self.slow.is_empty() || !self.missing.is_empty()
+        !self.capped.is_empty()
+            || !self.slow.is_empty()
+            || !self.missing.is_empty()
+            || !self.hourly.is_empty()
     }
 
     /// At most `limit` jobs to judge again though they did not change, each
@@ -330,6 +356,7 @@ impl Ledger {
     pub(crate) fn forget(&mut self, job: JobId) -> bool {
         self.jobs.remove(&job);
         self.missing.remove(&job);
+        self.hourly.remove(&job);
         self.let_be(job);
         self.pairs.remove_job(job)
     }

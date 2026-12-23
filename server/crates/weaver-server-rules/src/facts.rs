@@ -23,6 +23,28 @@ fn slot_in(catalog: &[Field], name: &str) -> Option<usize> {
     catalog.iter().position(|field| field.name == name)
 }
 
+// `slot_in` for a constant. A name that is no entry does not compile.
+const fn const_slot(catalog: &[Field], name: &str) -> usize {
+    let name = name.as_bytes();
+    let mut slot = 0;
+    while slot < catalog.len() {
+        let entry = catalog[slot].name.as_bytes();
+        let mut at = 0;
+        while at < name.len() && at < entry.len() && name[at] == entry[at] {
+            at += 1;
+        }
+        if at == name.len() && at == entry.len() {
+            return slot;
+        }
+        slot += 1;
+    }
+    panic!("not an entry of the catalog")
+}
+
+const fn fact_bit(name: &str) -> u128 {
+    1 << (const_slot(Job::FACTS, name) + Job::FIELDS.len())
+}
+
 fn field_slot(name: &str) -> Option<usize> {
     slot_in(Job::FIELDS, name)
 }
@@ -42,6 +64,17 @@ pub struct FactMask(u128);
 impl FactMask {
     pub const EMPTY: Self = Self(0);
     pub const ALL: Self = Self(u128::MAX >> (u128::BITS as usize - CATALOG));
+
+    /// The entries that count hours, which move while the job is still.
+    pub const HOURS: Self = Self(
+        (1 << const_slot(Job::FIELDS, "age_hours"))
+            | fact_bit("active_hours")
+            | fact_bit("seeding_hours")
+            | fact_bit("consecutive_seeding_hours")
+            | fact_bit("idle_hours")
+            | fact_bit("completed_hours")
+            | fact_bit("last_seen_complete_hours"),
+    );
 
     fn slot(slot: usize) -> Self {
         Self(1 << slot)
