@@ -2,10 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::MAX_DEPTH;
-use crate::bencode::{Fault, Value, decode};
+use crate::bencode::{Fault, NotADictionary, Value, decode};
 
 fn fault(input: &[u8]) -> Option<Fault> {
-    decode(input, 100).err()
+    decode(input, 1000).err()
 }
 
 #[test]
@@ -91,4 +91,22 @@ fn nests_to_the_bound_and_no_deeper() {
 fn counts_the_end_of_a_container_as_a_token() {
     assert!(decode(b"li1ei2ee", 4).is_ok());
     assert_eq!(decode(b"li1ei2ee", 3).err(), Some(Fault::TooManyTokens));
+}
+
+#[test]
+fn walks_the_leaves_of_a_tree_in_order() {
+    let Ok(Value::Dict(root)) = decode(b"d1:ad0:i1ee1:bd1:cd0:i2ee1:ddeee", 100) else {
+        panic!("a dictionary");
+    };
+    let leaves: Vec<_> = root
+        .leaves()
+        .map(|leaf| leaf.ok().and_then(Value::int))
+        .collect();
+    assert_eq!(leaves, [Some(1), Some(2)]);
+    let Ok(Value::Dict(root)) = decode(b"d1:ai1e1:bd0:i2eee", 100) else {
+        panic!("a dictionary");
+    };
+    let mut leaves = root.leaves();
+    assert!(matches!(leaves.next(), Some(Err(NotADictionary))));
+    assert!(leaves.next().is_none());
 }

@@ -57,18 +57,45 @@ pub struct ImportedTorrent {
     /// The resume data says every piece is held. A claim, not a check.
     pub have_all: bool,
     pub piece_count: Option<u32>,
-    /// By file index. Empty when every file has the normal priority.
+    /// By file index, as `renamed_files`: that of libtorrent, which in a v2
+    /// torrent also counts the padding after a file that ends inside a piece.
+    /// Empty when every file has the normal priority.
     pub file_priorities: Vec<FilePriority>,
-    /// By file index: where a file is under `current_path` when that is not
+    /// Where a file is under `current_path` when that is not
     /// where the info dictionary puts it. Shorter than the file list when no
-    /// later file was renamed. A name keeps the `.!qB` ending and `.unwanted`
-    /// folder qBittorrent put on it, as that is the file on disk.
+    /// later file was renamed.
+    /// [`read_disk_name`](crate::read_disk_name) takes off what qBittorrent
+    /// adds to a name on disk.
     pub renamed_files: Vec<Option<String>>,
+    /// The hashes of a v2 torrent's files, in the order of its file tree and
+    /// without padding. Empty for a v1 torrent and without metadata.
+    pub file_hashes: Vec<FileHashes>,
     /// The tiers that hold a tracker, in order.
     pub trackers: Vec<Vec<TrackerUrl>>,
     pub url_seeds: Vec<TrackerUrl>,
     /// Every top-level resume key left out, in the order written.
     pub skipped: Vec<SkippedKey>,
+}
+
+/// The name qBittorrent saves a torrent under and queues it by: its v1
+/// info-hash, or the start of its v2 one when it has no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TorrentId(pub [u8; 20]);
+
+/// The hashes a file of a v2 torrent is checked with. Those of pieces add up
+/// to the root, and the root is from the info dictionary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileHashes {
+    /// An empty file or a link.
+    Empty,
+    /// The root is the hash of the only piece.
+    OnePiece { root: [u8; 32] },
+    Pieces {
+        root: [u8; 32],
+        pieces: Vec<[u8; 32]>,
+    },
+    /// The resume data does not hold the hash of every piece.
+    Missing { root: [u8; 32] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,7 +121,7 @@ pub enum ContentLayout {
     Original,
     Subfolder,
     NoSubfolder,
-    /// Not saved, or a layout of another version.
+    /// A layout of another version.
     Unknown,
 }
 
@@ -159,9 +186,47 @@ pub enum SkipReason {
     PieceState,
     /// Counts and times that are stale once the client stops.
     TransientStatistic,
-    /// No field here stands for it: a name no supported version writes, or a
-    /// [`SkippedName::Known`] setting or text that is not carried.
+    /// A setting or text with no field here.
+    NoField,
+    /// Its value is of another type than the key has. The field has the value
+    /// it has without the key.
+    WrongType,
+    /// A name no supported version writes.
     UnknownKey,
+}
+
+impl ImportedTorrent {
+    /// None only for a description without either info-hash.
+    pub fn id(&self) -> Option<TorrentId> {
+        let truncated = |v2: [u8; 32]| v2.first_chunk().copied();
+        self.info_hash_v1
+            .or_else(|| self.info_hash_v2.and_then(truncated))
+            .map(TorrentId)
+    }
+}
+
+impl TorrentId {
+    pub(crate) fn from_hex(text: &[u8]) -> Option<Self> {
+        let (digits, rest) = text.as_chunks::<2>();
+        let digits = <&[[u8; 2]; 20]>::try_from(digits).ok()?;
+        if !rest.is_empty() {
+            return None;
+        }
+        let mut id = [0; 20];
+        for (byte, &[high, low]) in id.iter_mut().zip(digits) {
+            *byte = (hex_digit(high)? << 4) | hex_digit(low)?;
+        }
+        Some(Self(id))
+    }
+}
+
+fn hex_digit(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        b'A'..=b'F' => Some(digit - b'A' + 10),
+        _ => None,
+    }
 }
 
 impl ContentLayout {

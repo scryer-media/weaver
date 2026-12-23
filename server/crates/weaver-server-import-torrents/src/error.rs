@@ -17,7 +17,7 @@ pub enum TorrentImportError {
     NotADictionary { blob: Blob },
     #[error("{blob} is nested too deep")]
     TooDeep { blob: Blob },
-    #[error("the saved torrent has too many {0}")]
+    #[error("there are too many {0}")]
     TooMany(Bound),
     #[error("{0} is missing")]
     MissingKey(Key),
@@ -31,11 +31,12 @@ pub enum TorrentImportError {
     InfoHashMismatch,
 }
 
-/// Which of the pair a fault is in.
+/// Which input a fault is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Blob {
     ResumeData,
     Torrent,
+    Queue,
 }
 
 /// What there was too much of.
@@ -49,6 +50,7 @@ pub enum Bound {
     Trackers,
     UrlSeeds,
     Tags,
+    QueuedTorrents,
 }
 
 /// A key of either blob.
@@ -63,6 +65,7 @@ impl fmt::Display for Blob {
         f.write_str(match self {
             Self::ResumeData => "the resume data",
             Self::Torrent => "the torrent file",
+            Self::Queue => "the queue file",
         })
     }
 }
@@ -78,6 +81,7 @@ impl fmt::Display for Bound {
             Self::Trackers => "trackers",
             Self::UrlSeeds => "web seeds",
             Self::Tags => "tags",
+            Self::QueuedTorrents => "queued torrents",
         })
     }
 }

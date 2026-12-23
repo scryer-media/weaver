@@ -58,13 +58,12 @@ fn an_error_met_with_trackers_present_holds_no_url_or_path() {
         .with("save_path", text("/secret/folder"))
         .with("trackers", Ben::List(vec![texts(&[TRACKER])]));
     let blobs = [
-        base.clone().with("trackers", texts(&[TRACKER])),
         base.clone()
-            .with("trackers", repeated(&texts(&[TRACKER]).write(), 65)),
+            .with("trackers", repeated(&texts(&[TRACKER]).write(), 1025)),
         base.clone().with("qBt-ratioLimit", text(TRACKER)),
         base.clone().with("file-format", text(TRACKER)),
         base.clone().with("info-hash", text(TRACKER)),
-        base.clone().with("qBt-tags", text(TRACKER)),
+        base.clone().with("info-hash2", text(TRACKER)),
         base.clone().with("info-hash", Ben::Bytes(vec![1; 20])),
         base.with(TRACKER, Ben::Raw(b"x".to_vec())),
     ];

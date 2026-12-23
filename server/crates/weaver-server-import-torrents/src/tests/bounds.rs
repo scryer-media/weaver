@@ -2,14 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::fixtures::{
-    parse_single, parse_with, resume, single_file_info, torrent, tree_file, v1_resume, v2_hash,
-    v2_info,
+    PIECE_LENGTH, parse_single, parse_with, resume, single_file_info, torrent, tree_file,
+    v1_resume, v2_hash, v2_info,
 };
 use super::writer::{Ben, repeated, text, texts};
 use crate::{
-    Blob, Bound, MAX_BENCODE_TOKENS, MAX_DEPTH, MAX_FILES, MAX_PIECES, MAX_RESUME_BYTES,
-    MAX_RESUME_KEYS, MAX_TAGS, MAX_TORRENT_BYTES, MAX_TRACKER_TIERS, MAX_TRACKERS, MAX_URL_SEEDS,
-    TorrentImportError as Error, parse,
+    Blob, Bound, MAX_BENCODE_TOKENS, MAX_DEPTH, MAX_FILES, MAX_PIECES, MAX_QUEUE_BYTES,
+    MAX_QUEUED_TORRENTS, MAX_RESUME_BYTES, MAX_RESUME_KEYS, MAX_TAGS, MAX_TORRENT_BYTES,
+    MAX_TRACKER_TIERS, MAX_TRACKERS, MAX_URL_SEEDS, TorrentImportError as Error, parse,
+    parse_queue,
 };
 
 fn with_info(info: &Ben) -> Result<crate::ImportedTorrent, Error> {
@@ -103,7 +104,7 @@ fn files_are_bounded_wherever_they_are_listed() {
     assert_eq!(with_info(&files).unwrap_err(), over);
 
     let mut tree = vec![b'd'];
-    tree.extend(b"1:ad0:dee".repeat(MAX_FILES + 1));
+    tree.extend(b"1:ad0:d6:lengthi0eee".repeat(MAX_FILES + 1));
     tree.push(b'e');
     let tree = v2_info().with("file tree", Ben::Raw(tree));
     assert_eq!(with_info(&tree).unwrap_err(), over);
@@ -112,10 +113,11 @@ fn files_are_bounded_wherever_they_are_listed() {
 #[test]
 fn pieces_are_bounded() {
     let of = |pieces: i64| {
-        let tree = Ben::Dict(vec![("file", tree_file(pieces))]);
-        let info = v2_info()
-            .with("file tree", tree)
-            .with("piece length", Ben::Int(1));
+        let tree = Ben::Dict(vec![(
+            "file",
+            tree_file(pieces.saturating_mul(PIECE_LENGTH)),
+        )]);
+        let info = v2_info().with("file tree", tree);
         parse(
             &resume([0; 20], v2_hash(&info)).write(),
             Some(&torrent(&info)),
@@ -166,5 +168,33 @@ fn web_seeds_and_tags_are_bounded() {
     assert_eq!(
         parse_with("qBt-tags", repeated(b"1:a", MAX_TAGS + 1)).unwrap_err(),
         Error::TooMany(Bound::Tags)
+    );
+}
+
+#[test]
+fn the_depth_and_tier_bounds_are_those_of_the_other_client() {
+    assert_eq!(MAX_DEPTH, 100);
+    assert_eq!(MAX_TRACKER_TIERS, 1024);
+}
+
+#[test]
+fn the_queue_is_bounded() {
+    let queue = |count: usize| {
+        (0..count)
+            .flat_map(|number| format!("{number:040x}\n").into_bytes())
+            .collect::<Vec<u8>>()
+    };
+    let read = parse_queue(&queue(MAX_QUEUED_TORRENTS)).unwrap();
+    assert_eq!(read.len(), MAX_QUEUED_TORRENTS);
+    assert_eq!(
+        parse_queue(&queue(MAX_QUEUED_TORRENTS + 1)).unwrap_err(),
+        Error::TooMany(Bound::QueuedTorrents)
+    );
+    assert_eq!(
+        parse_queue(&vec![b'\n'; MAX_QUEUE_BYTES + 1]).unwrap_err(),
+        Error::TooLarge {
+            blob: Blob::Queue,
+            limit: MAX_QUEUE_BYTES,
+        }
     );
 }

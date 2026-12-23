@@ -9,6 +9,7 @@ use sha2::Sha256;
 
 use crate::bencode::{self, Dict, Fault, Value};
 use crate::error::{Blob, Bound, TorrentImportError as Error};
+use crate::file_hashes::{BLOCK_BYTES, V2Content};
 use crate::keys::TorrentKey;
 use crate::{MAX_BENCODE_TOKENS, MAX_FILES, MAX_PIECES, MAX_TORRENT_BYTES};
 
@@ -17,6 +18,9 @@ pub(crate) struct Metainfo {
     pub(crate) v2: Option<[u8; 32]>,
     pub(crate) private: bool,
     pub(crate) piece_count: u32,
+    pub(crate) piece_length: u64,
+    /// The files of a v2 or hybrid torrent, None being an empty one.
+    pub(crate) v2_files: Vec<Option<V2Content>>,
 }
 
 /// The values read from the info dictionary, the first of each name.
@@ -75,12 +79,22 @@ impl Metainfo {
                 .ok_or(Error::InvalidValue(TorrentKey::PieceLength.into()))?,
         };
         let v1_pieces = if is_v1 { Some(info.v1_pieces()?) } else { None };
-        let v2_pieces = if is_v2 {
-            Some(info.v2_pieces(piece_length)?)
+        let v2_files = if is_v2 {
+            // libtorrent src/torrent_info.cpp:1222
+            if piece_length < BLOCK_BYTES || !piece_length.is_power_of_two() {
+                return Err(Error::InvalidValue(TorrentKey::PieceLength.into()));
+            }
+            info.v2_files()?
         } else {
-            None
+            Vec::new()
         };
-        let pieces = v1_pieces.or(v2_pieces).unwrap_or_default();
+        // Each v2 file starts on a piece of its own.
+        let v2_pieces = v2_files
+            .iter()
+            .flatten()
+            .map(|file| file.length.div_ceil(piece_length))
+            .fold(0, u64::saturating_add);
+        let pieces = v1_pieces.unwrap_or(v2_pieces);
         let piece_count = u32::try_from(pieces)
             .ok()
             .filter(|&count| count <= MAX_PIECES)
@@ -92,6 +106,8 @@ impl Metainfo {
             // libtorrent src/torrent_info.cpp:1474
             private: int(info.private, TorrentKey::Private)?.unwrap_or(0) != 0,
             piece_count,
+            piece_length,
+            v2_files,
         })
     }
 }
@@ -111,8 +127,8 @@ impl<'a> Info<'a> {
                 TorrentKey::PieceLength => &mut info.piece_length,
                 TorrentKey::Pieces => &mut info.pieces,
                 TorrentKey::Private => &mut info.private,
-                // A key of the root, not of the info dictionary.
-                TorrentKey::Info => continue,
+                // Keys of the root and of a file in the tree.
+                TorrentKey::Info | TorrentKey::Attributes | TorrentKey::PiecesRoot => continue,
             };
             slot.get_or_insert(value);
         }
@@ -143,44 +159,50 @@ impl<'a> Info<'a> {
         }
     }
 
-    /// The pieces of a v2 file tree: each file starts on a piece of its own.
-    fn v2_pieces(&self, piece_length: u64) -> Result<u64, Error> {
+    fn v2_files(&self) -> Result<Vec<Option<V2Content>>, Error> {
+        let wrong = Error::WrongType(TorrentKey::FileTree.into());
         let tree = match self.file_tree {
             Some(Value::Dict(tree)) => tree,
-            Some(_) => return Err(Error::WrongType(TorrentKey::FileTree.into())),
+            Some(_) => return Err(wrong),
             None => return Err(Error::MissingKey(TorrentKey::FileTree.into())),
         };
-        let mut files = 0;
-        let mut pieces = 0u64;
-        // One level per open folder. The decoder bounded how deep they nest.
-        let mut open = vec![tree.entries()];
-        while let Some(level) = open.last_mut() {
-            let Some((name, value)) = level.next() else {
-                open.pop();
-                continue;
+        let mut files = Vec::new();
+        for leaf in tree.leaves() {
+            let Ok(Value::Dict(file)) = leaf else {
+                return Err(wrong);
             };
-            let Value::Dict(node) = value else {
-                return Err(Error::WrongType(TorrentKey::FileTree.into()));
-            };
-            if !name.is_empty() {
-                open.push(node.entries());
-                continue;
-            }
-            files += 1;
-            if files > MAX_FILES {
+            if files.len() == MAX_FILES {
                 return Err(Error::TooMany(Bound::Files));
             }
-            // A symlink need not have a length (libtorrent
-            // src/torrent_info.cpp:403).
-            let length = node.get(TorrentKey::Length.name().as_bytes());
-            let length = u64::try_from(int(length, TorrentKey::Length)?.unwrap_or(0))
-                .map_err(|_| Error::InvalidValue(TorrentKey::Length.into()))?;
-            pieces = pieces
-                .checked_add(length.div_ceil(piece_length))
-                .ok_or(Error::TooMany(Bound::Pieces))?;
+            files.push(v2_content(file)?);
         }
-        Ok(pieces)
+        Ok(files)
     }
+}
+
+/// A file of the tree, None when it is empty (libtorrent
+/// src/torrent_info.cpp:389-456).
+fn v2_content(file: Dict<'_>) -> Result<Option<V2Content>, Error> {
+    let get = |key: TorrentKey| file.get(key.name().as_bytes());
+    // A link takes no space, whatever its length says.
+    let attributes = get(TorrentKey::Attributes).and_then(Value::bytes);
+    if attributes.is_some_and(|attributes| attributes.contains(&b'l')) {
+        return Ok(None);
+    }
+    let length = int(get(TorrentKey::Length), TorrentKey::Length)?
+        .ok_or(Error::MissingKey(TorrentKey::Length.into()))?;
+    let length =
+        u64::try_from(length).map_err(|_| Error::InvalidValue(TorrentKey::Length.into()))?;
+    if length == 0 {
+        return Ok(None);
+    }
+    let key = TorrentKey::PiecesRoot.into();
+    let root = match get(TorrentKey::PiecesRoot) {
+        Some(Value::Bytes(root)) => root.try_into().map_err(|_| Error::InvalidValue(key))?,
+        Some(_) => return Err(Error::WrongType(key)),
+        None => return Err(Error::MissingKey(key)),
+    };
+    Ok(Some(V2Content { length, root }))
 }
 
 fn int(value: Option<Value<'_>>, key: TorrentKey) -> Result<Option<i64>, Error> {

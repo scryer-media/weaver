@@ -6,7 +6,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::bencode::{Dict, Value};
+use crate::bits::{BitFormat, Bits};
 use crate::error::{Blob, Bound, TorrentImportError as Error};
+use crate::file_hashes;
 use crate::keys::ResumeKey;
 use crate::metainfo::{self, Metainfo};
 use crate::torrent::{
@@ -24,23 +26,88 @@ pub(crate) struct ResumeData<'a> {
     skipped: Vec<SkippedKey>,
 }
 
-/// How `pieces` counts, by `file-version`.
-#[derive(Clone, Copy)]
-enum PieceFormat {
-    BytePerPiece,
-    BitPerPiece,
+/// What becomes of a key.
+enum Role {
+    /// It says what the torrent is, so it is refused with a value of another
+    /// type.
+    Identity,
+    /// It fills a field, which goes without it when its value is of another
+    /// type.
+    Setting(Shape),
+    Skipped(SkipReason),
 }
 
-/// Why `key` is left out of the description; None for one it is made of.
-fn skip_reason(key: ResumeKey) -> Option<SkipReason> {
+/// The type of a setting's value, that of a list's items included.
+#[derive(Clone, Copy)]
+enum Shape {
+    Int,
+    Text,
+    IntOrText,
+    Ints,
+    Texts,
+    /// A list of lists of text.
+    Tiers,
+    Dicts,
+}
+
+impl Shape {
+    fn fits(self, value: Value<'_>) -> bool {
+        let all =
+            |fits: fn(Value<'_>) -> bool| value.list().is_some_and(|list| list.iter().all(fits));
+        match self {
+            Self::Int => value.int().is_some(),
+            Self::Text => value.bytes().is_some(),
+            Self::IntOrText => value.int().is_some() || value.bytes().is_some(),
+            Self::Ints => all(|item| item.int().is_some()),
+            Self::Texts => all(|item| item.bytes().is_some()),
+            Self::Tiers => all(|item| Self::Texts.fits(item)),
+            Self::Dicts => all(|item| item.dict().is_some()),
+        }
+    }
+}
+
+fn role(key: ResumeKey) -> Role {
     use ResumeKey as K;
     match key {
+        K::FileFormat | K::FileVersion | K::Info | K::InfoHash | K::InfoHash2 | K::SavePath => {
+            Role::Identity
+        }
+        K::ActiveTime
+        | K::AddedTime
+        | K::AutoManaged
+        | K::CompletedTime
+        | K::DownloadRateLimit
+        | K::Paused
+        | K::QbtFirstLastPiecePriority
+        | K::QbtHasRootFolder
+        | K::QbtInactiveSeedingTimeLimit
+        | K::QbtSeedingTimeLimit
+        | K::SeedMode
+        | K::SeedingTime
+        | K::SequentialDownload
+        | K::SuperSeeding
+        | K::TotalDownloaded
+        | K::TotalUploaded
+        | K::UploadRateLimit => Role::Setting(Shape::Int),
+        K::QbtCategory
+        | K::QbtContentLayout
+        | K::QbtDownloadPath
+        | K::QbtName
+        | K::QbtSavePath
+        | K::QbtShareLimitAction => Role::Setting(Shape::Text),
+        K::QbtRatioLimit => Role::Setting(Shape::IntOrText),
+        K::FilePriority => Role::Setting(Shape::Ints),
+        K::MappedFiles | K::QbtTags | K::UrlList => Role::Setting(Shape::Texts),
+        K::Trackers => Role::Setting(Shape::Tiers),
+        K::Trees => Role::Setting(Shape::Dicts),
         // libtorrent src/read_resume_data.cpp:440-466
-        K::Peers | K::Peers6 | K::BannedPeers | K::BannedPeers6 => Some(SkipReason::PeerList),
-        // libtorrent src/read_resume_data.cpp:165-240, :381-435, :469-487.
-        // `pieces` is read for `have_all` alone.
-        K::Pieces | K::Verified | K::Unfinished | K::PiecePriority | K::Trees => {
-            Some(SkipReason::PieceState)
+        K::Peers | K::Peers6 | K::BannedPeers | K::BannedPeers6 => {
+            Role::Skipped(SkipReason::PeerList)
+        }
+        // libtorrent src/read_resume_data.cpp:381-435, :469-487. `pieces` is
+        // read for `have_all` alone.
+        K::Pieces | K::Verified | K::Unfinished | K::PiecePriority => {
+            Role::Skipped(SkipReason::PieceState)
         }
         // libtorrent src/read_resume_data.cpp:246-257
         K::FinishedTime
@@ -49,7 +116,7 @@ fn skip_reason(key: ResumeKey) -> Option<SkipReason> {
         | K::LastUpload
         | K::NumComplete
         | K::NumIncomplete
-        | K::NumDownloaded => Some(SkipReason::TransientStatistic),
+        | K::NumDownloaded => Role::Skipped(SkipReason::TransientStatistic),
         // libtorrent src/read_resume_data.cpp:77, :108, :117-119, :260-293
         K::Allocation
         | K::ApplyIpFilter
@@ -78,42 +145,7 @@ fn skip_reason(key: ResumeKey) -> Option<SkipReason> {
         | K::QbtSslCertificate
         | K::QbtSslDhParams
         | K::QbtSslPrivateKey
-        | K::QbtStopCondition => Some(SkipReason::UnknownKey),
-        K::ActiveTime
-        | K::AddedTime
-        | K::AutoManaged
-        | K::CompletedTime
-        | K::DownloadRateLimit
-        | K::FileFormat
-        | K::FilePriority
-        | K::FileVersion
-        | K::Info
-        | K::InfoHash
-        | K::InfoHash2
-        | K::MappedFiles
-        | K::Paused
-        | K::QbtCategory
-        | K::QbtContentLayout
-        | K::QbtDownloadPath
-        | K::QbtFirstLastPiecePriority
-        | K::QbtHasRootFolder
-        | K::QbtInactiveSeedingTimeLimit
-        | K::QbtName
-        | K::QbtRatioLimit
-        | K::QbtSavePath
-        | K::QbtSeedingTimeLimit
-        | K::QbtShareLimitAction
-        | K::QbtTags
-        | K::SavePath
-        | K::SeedMode
-        | K::SeedingTime
-        | K::SequentialDownload
-        | K::SuperSeeding
-        | K::TotalDownloaded
-        | K::TotalUploaded
-        | K::Trackers
-        | K::UploadRateLimit
-        | K::UrlList => None,
+        | K::QbtStopCondition => Role::Skipped(SkipReason::NoField),
     }
 }
 
@@ -134,8 +166,15 @@ impl<'a> ResumeData<'a> {
             }
             match ResumeKey::from_name(name) {
                 Some(key) => {
-                    values.insert(key, value);
-                    skipped.extend(skip_reason(key).map(|reason| SkippedKey {
+                    let reason = match role(key) {
+                        Role::Setting(shape) if !shape.fits(value) => Some(SkipReason::WrongType),
+                        Role::Identity | Role::Setting(_) => None,
+                        Role::Skipped(reason) => Some(reason),
+                    };
+                    if reason != Some(SkipReason::WrongType) {
+                        values.insert(key, value);
+                    }
+                    skipped.extend(reason.map(|reason| SkippedKey {
                         key: SkippedName::Known(key),
                         reason,
                     }));
@@ -158,14 +197,16 @@ impl<'a> ResumeData<'a> {
         match self.values.get(&ResumeKey::Info) {
             None => Ok(None),
             Some(Value::Dict(info)) => Ok(Some(*info)),
-            Some(_) => Err(wrong_type(ResumeKey::Info)),
+            Some(Value::Int(_) | Value::Bytes(_) | Value::List(_)) => {
+                Err(Error::WrongType(ResumeKey::Info.into()))
+            }
         }
     }
 
     pub(crate) fn describe(self, metainfo: Option<Metainfo>) -> Result<ImportedTorrent, Error> {
-        let piece_format = self.piece_format()?;
+        let format = self.bit_format()?;
         let (info_hash_v1, info_hash_v2) = self.info_hashes(metainfo.as_ref())?;
-        let piece_count = metainfo.as_ref().map(|metainfo| metainfo.piece_count);
+        let current_path = self.current_path()?;
 
         // An empty save path is automatic management, and then the download
         // path is not read (bencoderesumedatastorage.cpp:320-327).
@@ -175,6 +216,7 @@ impl<'a> ResumeData<'a> {
             true => None,
             false => self.text(ResumeKey::QbtDownloadPath)?,
         };
+        let piece_count = metainfo.as_ref().map(|metainfo| metainfo.piece_count);
         let file_priorities = self.file_priorities()?;
 
         Ok(ImportedTorrent {
@@ -184,13 +226,10 @@ impl<'a> ResumeData<'a> {
                 Some(_) => Metadata::Present,
                 None => Metadata::Missing,
             },
-            private: metainfo.map(|metainfo| metainfo.private),
+            private: metainfo.as_ref().map(|metainfo| metainfo.private),
             // bencoderesumedatastorage.cpp:304
             name: self.text(ResumeKey::QbtName)?,
-            // bencoderesumedatastorage.cpp:416-419, torrentimpl.cpp:617
-            current_path: self
-                .text(ResumeKey::SavePath)?
-                .ok_or(Error::MissingKey(ResumeKey::SavePath.into()))?,
+            current_path,
             save_path,
             download_path,
             auto_managed,
@@ -198,18 +237,18 @@ impl<'a> ResumeData<'a> {
             // bencoderesumedatastorage.cpp:303
             category: self.text(ResumeKey::QbtCategory)?,
             tags: self.tags()?,
-            state: self.state()?,
+            state: self.state(),
             // libtorrent src/read_resume_data.cpp:280
-            sequential: self.flag(ResumeKey::SequentialDownload, false)?,
+            sequential: self.flag(ResumeKey::SequentialDownload, false),
             // bencoderesumedatastorage.cpp:307
-            first_last_piece_priority: self.flag(ResumeKey::QbtFirstLastPiecePriority, false)?,
+            first_last_piece_priority: self.flag(ResumeKey::QbtFirstLastPiecePriority, false),
             // libtorrent src/read_resume_data.cpp:275
-            super_seeding: self.flag(ResumeKey::SuperSeeding, false)?,
+            super_seeding: self.flag(ResumeKey::SuperSeeding, false),
             ratio_limit: self.ratio_limit()?,
             // bencoderesumedatastorage.cpp:314
-            seeding_time_limit: self.minutes(ResumeKey::QbtSeedingTimeLimit)?,
+            seeding_time_limit: self.minutes(ResumeKey::QbtSeedingTimeLimit),
             // bencoderesumedatastorage.cpp:315
-            inactive_seeding_time_limit: self.minutes(ResumeKey::QbtInactiveSeedingTimeLimit)?,
+            inactive_seeding_time_limit: self.minutes(ResumeKey::QbtInactiveSeedingTimeLimit),
             // bencoderesumedatastorage.cpp:317
             share_limit_action: self
                 .text(ResumeKey::QbtShareLimitAction)?
@@ -217,20 +256,28 @@ impl<'a> ResumeData<'a> {
                     ShareLimitAction::from_stored(&name)
                 }),
             // libtorrent src/read_resume_data.cpp:262-263
-            upload_limit: self.speed_limit(ResumeKey::UploadRateLimit)?,
-            download_limit: self.speed_limit(ResumeKey::DownloadRateLimit)?,
+            upload_limit: self.speed_limit(ResumeKey::UploadRateLimit),
+            download_limit: self.speed_limit(ResumeKey::DownloadRateLimit),
             // libtorrent src/read_resume_data.cpp:242-247
-            total_uploaded: self.count(ResumeKey::TotalUploaded)?,
-            total_downloaded: self.count(ResumeKey::TotalDownloaded)?,
-            active_time: self.count(ResumeKey::ActiveTime)?,
-            seeding_time: self.count(ResumeKey::SeedingTime)?,
+            total_uploaded: self.count(ResumeKey::TotalUploaded),
+            total_downloaded: self.count(ResumeKey::TotalDownloaded),
+            active_time: self.count(ResumeKey::ActiveTime),
+            seeding_time: self.count(ResumeKey::SeedingTime),
             // libtorrent src/read_resume_data.cpp:307-308
-            added_time: self.time(ResumeKey::AddedTime)?,
-            completed_time: self.time(ResumeKey::CompletedTime)?,
-            have_all: self.have_all(piece_format, piece_count, &file_priorities)?,
+            added_time: self.time(ResumeKey::AddedTime),
+            completed_time: self.time(ResumeKey::CompletedTime),
+            have_all: self.have_all(format, piece_count, &file_priorities),
             piece_count,
             file_priorities,
             renamed_files: self.renamed_files()?,
+            file_hashes: metainfo.map_or_else(Vec::new, |metainfo| {
+                file_hashes::read(
+                    &metainfo.v2_files,
+                    metainfo.piece_length,
+                    self.items(ResumeKey::Trees),
+                    format,
+                )
+            }),
             trackers: self.trackers()?,
             url_seeds: self.url_seeds()?,
             skipped: self.skipped,
@@ -238,16 +285,19 @@ impl<'a> ResumeData<'a> {
     }
 
     // libtorrent src/read_resume_data.cpp:84-97
-    fn piece_format(&self) -> Result<PieceFormat, Error> {
-        match self.bytes(ResumeKey::FileFormat)? {
+    fn bit_format(&self) -> Result<BitFormat, Error> {
+        match self.identity_bytes(ResumeKey::FileFormat)? {
             Some(b"libtorrent resume file") => {}
             Some(_) => return Err(Error::InvalidValue(ResumeKey::FileFormat.into())),
             None => return Err(Error::MissingKey(ResumeKey::FileFormat.into())),
         }
-        match self.int(ResumeKey::FileVersion)? {
-            None | Some(1) => Ok(PieceFormat::BytePerPiece),
-            Some(2) => Ok(PieceFormat::BitPerPiece),
-            Some(_) => Err(Error::InvalidValue(ResumeKey::FileVersion.into())),
+        match self.values.get(&ResumeKey::FileVersion) {
+            None | Some(Value::Int(1)) => Ok(BitFormat::OnePerByte),
+            Some(Value::Int(2)) => Ok(BitFormat::Packed),
+            Some(Value::Int(_)) => Err(Error::InvalidValue(ResumeKey::FileVersion.into())),
+            Some(Value::Bytes(_) | Value::List(_) | Value::Dict(_)) => {
+                Err(Error::WrongType(ResumeKey::FileVersion.into()))
+            }
         }
     }
 
@@ -273,7 +323,7 @@ impl<'a> ResumeData<'a> {
     }
 
     fn hash<const N: usize>(&self, key: ResumeKey) -> Result<Option<[u8; N]>, Error> {
-        match self.bytes(key)? {
+        match self.identity_bytes(key)? {
             None => Ok(None),
             Some(bytes) => <[u8; N]>::try_from(bytes)
                 .map(|hash| Some(hash).filter(|hash| hash.iter().any(|&byte| byte != 0)))
@@ -281,39 +331,48 @@ impl<'a> ResumeData<'a> {
         }
     }
 
+    // bencoderesumedatastorage.cpp:416-419, torrentimpl.cpp:617
+    fn current_path(&self) -> Result<String, Error> {
+        let key = ResumeKey::SavePath;
+        match self.identity_bytes(key)? {
+            None | Some(b"") => Err(Error::MissingKey(key.into())),
+            Some(path) => utf8(path, key).map(str::to_owned),
+        }
+    }
+
     // bencoderesumedatastorage.cpp:331-341: an older torrent has
     // `qBt-hasRootFolder` instead of the layout.
     fn content_layout(&self) -> Result<ContentLayout, Error> {
-        if let Some(name) = self.text(ResumeKey::QbtContentLayout)? {
-            return Ok(ContentLayout::from_stored(&name));
+        let key = ResumeKey::QbtContentLayout;
+        if let Some(name) = self.bytes(key) {
+            return utf8(name, key).map(ContentLayout::from_stored);
         }
-        Ok(match self.int(ResumeKey::QbtHasRootFolder)? {
-            None => ContentLayout::Unknown,
-            Some(0) => ContentLayout::NoSubfolder,
-            Some(_) => ContentLayout::Original,
+        Ok(match self.flag(ResumeKey::QbtHasRootFolder, false) {
+            true => ContentLayout::Original,
+            false => ContentLayout::NoSubfolder,
         })
     }
 
     // bencoderesumedatastorage.cpp:421-423. Both flags are set when absent
     // (libtorrent torrent_flags.hpp:309, src/read_resume_data.cpp:37).
-    fn state(&self) -> Result<TorrentState, Error> {
-        let paused = self.flag(ResumeKey::Paused, true)?;
-        let queued = self.flag(ResumeKey::AutoManaged, true)?;
-        Ok(match (paused, queued) {
+    fn state(&self) -> TorrentState {
+        let paused = self.flag(ResumeKey::Paused, true);
+        let queued = self.flag(ResumeKey::AutoManaged, true);
+        match (paused, queued) {
             (true, false) => TorrentState::Stopped,
             (true | false, true) => TorrentState::Running,
             (false, false) => TorrentState::ForcedRunning,
-        })
+        }
     }
 
     // bencoderesumedatastorage.cpp:309-313: thousandths, or in an older file
     // the ratio itself as text.
     fn ratio_limit(&self) -> Result<ShareLimit<Ratio>, Error> {
         let key = ResumeKey::QbtRatioLimit;
-        let thousandths = match self.values.get(&key) {
-            None | Some(Value::Bytes(b"")) => return Ok(ShareLimit::UseGlobal),
-            Some(Value::Int(thousandths)) => *thousandths,
-            Some(Value::Bytes(text)) => {
+        let thousandths = match (self.int(key), self.bytes(key)) {
+            (Some(thousandths), _) => thousandths,
+            (None, None | Some(b"")) => return Ok(ShareLimit::UseGlobal),
+            (None, Some(text)) => {
                 let ratio = std::str::from_utf8(text)
                     .ok()
                     .and_then(|text| text.parse::<f64>().ok())
@@ -321,66 +380,48 @@ impl<'a> ResumeData<'a> {
                     .ok_or(Error::InvalidValue(key.into()))?;
                 (ratio * 1000.0).round() as i64
             }
-            Some(Value::List(_) | Value::Dict(_)) => return Err(wrong_type(key)),
         };
         Ok(ShareLimit::from_stored_ratio(thousandths))
     }
 
-    fn minutes(&self, key: ResumeKey) -> Result<ShareLimit<u64>, Error> {
-        Ok(self
-            .int(key)?
-            .map_or(ShareLimit::UseGlobal, ShareLimit::from_stored_minutes))
+    fn minutes(&self, key: ResumeKey) -> ShareLimit<u64> {
+        self.int(key)
+            .map_or(ShareLimit::UseGlobal, ShareLimit::from_stored_minutes)
     }
 
     // `cleanLimitValue` (torrentimpl.cpp:299): negative and the largest int
     // are no limit, and so is the 0 it turns them into.
-    fn speed_limit(&self, key: ResumeKey) -> Result<Option<u64>, Error> {
+    fn speed_limit(&self, key: ResumeKey) -> Option<u64> {
         const NO_LIMIT: u64 = i32::MAX as u64;
-        Ok(self
-            .int(key)?
+        self.int(key)
             .and_then(|limit| u64::try_from(limit).ok())
-            .filter(|&limit| limit != 0 && limit != NO_LIMIT))
+            .filter(|&limit| limit != 0 && limit != NO_LIMIT)
     }
 
     // libtorrent src/read_resume_data.cpp:381-415. With no piece state, seed
     // mode is the claim, unless a file is not wanted (src/torrent.cpp:411).
     fn have_all(
         &self,
-        format: PieceFormat,
+        format: BitFormat,
         piece_count: Option<u32>,
         priorities: &[FilePriority],
-    ) -> Result<bool, Error> {
-        let seed_mode = self.flag(ResumeKey::SeedMode, false)?;
-        let pieces = self.bytes(ResumeKey::Pieces)?;
+    ) -> bool {
         let Some(count) = piece_count.and_then(|count| usize::try_from(count).ok()) else {
-            return Ok(false);
+            return false;
         };
-        let Some(pieces) = pieces else {
-            return Ok(seed_mode && !priorities.contains(&FilePriority::DoNotDownload));
-        };
-        Ok(match format {
-            PieceFormat::BytePerPiece => pieces
-                .get(..count)
-                .is_some_and(|pieces| pieces.iter().all(|piece| piece & 1 == 1)),
-            PieceFormat::BitPerPiece => {
-                let (whole, rest) = (count / 8, count % 8);
-                let last = !(0xff_u8 >> rest);
-                pieces
-                    .get(..whole)
-                    .is_some_and(|pieces| pieces.iter().all(|&byte| byte == 0xff))
-                    && (rest == 0 || pieces.get(whole).is_some_and(|byte| byte & last == last))
+        match self.bytes(ResumeKey::Pieces) {
+            Some(bytes) => Bits { bytes, format }.all(0..count),
+            None => {
+                self.flag(ResumeKey::SeedMode, false)
+                    && !priorities.contains(&FilePriority::DoNotDownload)
             }
-        })
+        }
     }
 
     // libtorrent src/read_resume_data.cpp:312-331
     fn file_priorities(&self) -> Result<Vec<FilePriority>, Error> {
-        let key = ResumeKey::FilePriority;
         let mut priorities = Vec::new();
-        for value in self.items(key)? {
-            let Value::Int(priority) = value else {
-                return Err(wrong_type(key));
-            };
+        for priority in self.items(ResumeKey::FilePriority).filter_map(Value::int) {
             push(
                 &mut priorities,
                 FilePriority::from_stored(priority),
@@ -396,8 +437,8 @@ impl<'a> ResumeData<'a> {
     fn renamed_files(&self) -> Result<Vec<Option<String>>, Error> {
         let key = ResumeKey::MappedFiles;
         let mut names = Vec::new();
-        for value in self.items(key)? {
-            let name = Some(text(value, key)?).filter(|name| !name.is_empty());
+        for name in self.items(key).filter_map(Value::bytes) {
+            let name = Some(utf8(name, key)?).filter(|name| !name.is_empty());
             push(&mut names, name.map(str::to_owned), MAX_FILES, Bound::Files)?;
         }
         Ok(names)
@@ -408,10 +449,10 @@ impl<'a> ResumeData<'a> {
     fn tags(&self) -> Result<Vec<String>, Error> {
         let key = ResumeKey::QbtTags;
         let mut tags = Vec::new();
-        for value in self.items(key)? {
-            let tag = text(value, key)?;
+        for tag in self.items(key).filter_map(Value::bytes) {
             if !tag.is_empty() {
-                push(&mut tags, tag.to_owned(), MAX_TAGS, Bound::Tags)?;
+                let tag = utf8(tag, key)?.to_owned();
+                push(&mut tags, tag, MAX_TAGS, Bound::Tags)?;
             }
         }
         Ok(tags)
@@ -423,24 +464,23 @@ impl<'a> ResumeData<'a> {
         let key = ResumeKey::Trackers;
         let mut tiers = Vec::new();
         let mut count = 0;
-        for value in self.items(key)? {
-            let Value::List(saved) = value else {
-                return Err(wrong_type(key));
-            };
+        for saved in self.items(key).filter_map(Value::list) {
             let mut tier = Vec::new();
-            for value in saved.iter() {
-                let url = text(value, key)?;
+            for url in saved.iter().filter_map(Value::bytes) {
                 if url.is_empty() {
                     continue;
                 }
-                count += 1;
-                if count > MAX_TRACKERS {
+                if tiers.len() == MAX_TRACKER_TIERS {
+                    return Err(Error::TooMany(Bound::TrackerTiers));
+                }
+                if count == MAX_TRACKERS {
                     return Err(Error::TooMany(Bound::Trackers));
                 }
-                tier.push(TrackerUrl::new(url));
+                count += 1;
+                tier.push(TrackerUrl::new(utf8(url, key)?));
             }
             if !tier.is_empty() {
-                push(&mut tiers, tier, MAX_TRACKER_TIERS, Bound::TrackerTiers)?;
+                tiers.push(tier);
             }
         }
         Ok(tiers)
@@ -450,84 +490,68 @@ impl<'a> ResumeData<'a> {
     fn url_seeds(&self) -> Result<Vec<TrackerUrl>, Error> {
         let key = ResumeKey::UrlList;
         let mut seeds = Vec::new();
-        for value in self.items(key)? {
-            let url = text(value, key)?;
+        for url in self.items(key).filter_map(Value::bytes) {
             if !url.is_empty() {
-                push(
-                    &mut seeds,
-                    TrackerUrl::new(url),
-                    MAX_URL_SEEDS,
-                    Bound::UrlSeeds,
-                )?;
+                let url = TrackerUrl::new(utf8(url, key)?);
+                push(&mut seeds, url, MAX_URL_SEEDS, Bound::UrlSeeds)?;
             }
         }
         Ok(seeds)
     }
 
-    fn int(&self, key: ResumeKey) -> Result<Option<i64>, Error> {
-        match self.values.get(&key) {
-            None => Ok(None),
-            Some(Value::Int(number)) => Ok(Some(*number)),
-            Some(_) => Err(wrong_type(key)),
-        }
-    }
-
-    fn flag(&self, key: ResumeKey, absent: bool) -> Result<bool, Error> {
-        Ok(self.int(key)?.map_or(absent, |flag| flag != 0))
-    }
-
-    /// A total. One below zero counts as none.
-    fn count(&self, key: ResumeKey) -> Result<u64, Error> {
-        Ok(self
-            .int(key)?
-            .and_then(|count| u64::try_from(count).ok())
-            .unwrap_or(0))
-    }
-
-    /// A time, which is written as 0 for never.
-    fn time(&self, key: ResumeKey) -> Result<Option<i64>, Error> {
-        Ok(self.int(key)?.filter(|&time| time > 0))
-    }
-
-    fn bytes(&self, key: ResumeKey) -> Result<Option<&'a [u8]>, Error> {
+    fn identity_bytes(&self, key: ResumeKey) -> Result<Option<&'a [u8]>, Error> {
         match self.values.get(&key) {
             None => Ok(None),
             Some(Value::Bytes(bytes)) => Ok(Some(bytes)),
-            Some(_) => Err(wrong_type(key)),
-        }
-    }
-
-    /// A text. An empty one is one that was not set.
-    fn text(&self, key: ResumeKey) -> Result<Option<String>, Error> {
-        match self.values.get(&key) {
-            None => Ok(None),
-            Some(value) => {
-                let text = text(*value, key)?;
-                Ok(Some(text)
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned))
+            Some(Value::Int(_) | Value::List(_) | Value::Dict(_)) => {
+                Err(Error::WrongType(key.into()))
             }
         }
     }
 
-    fn items(&self, key: ResumeKey) -> Result<impl Iterator<Item = Value<'a>> + use<'a>, Error> {
-        match self.values.get(&key) {
-            None => Ok(None.into_iter().flatten()),
-            Some(Value::List(list)) => Ok(Some(list.iter()).into_iter().flatten()),
-            Some(_) => Err(wrong_type(key)),
-        }
+    // A setting of the wrong type is not among the values, so None below is
+    // an absent key.
+
+    fn int(&self, key: ResumeKey) -> Option<i64> {
+        self.values.get(&key).copied().and_then(Value::int)
+    }
+
+    fn bytes(&self, key: ResumeKey) -> Option<&'a [u8]> {
+        self.values.get(&key).copied().and_then(Value::bytes)
+    }
+
+    fn items(&self, key: ResumeKey) -> impl Iterator<Item = Value<'a>> + use<'a> {
+        let list = self.values.get(&key).copied().and_then(Value::list);
+        list.into_iter().flat_map(|list| list.iter())
+    }
+
+    fn flag(&self, key: ResumeKey, absent: bool) -> bool {
+        self.int(key).map_or(absent, |flag| flag != 0)
+    }
+
+    /// A total. One below zero counts as none.
+    fn count(&self, key: ResumeKey) -> u64 {
+        self.int(key)
+            .and_then(|count| u64::try_from(count).ok())
+            .unwrap_or(0)
+    }
+
+    /// A time, which is written as 0 for never.
+    fn time(&self, key: ResumeKey) -> Option<i64> {
+        self.int(key).filter(|&time| time > 0)
+    }
+
+    /// A text. An empty one is one that was not set.
+    fn text(&self, key: ResumeKey) -> Result<Option<String>, Error> {
+        self.bytes(key)
+            .filter(|text| !text.is_empty())
+            .map(|text| utf8(text, key).map(str::to_owned))
+            .transpose()
     }
 }
 
-fn wrong_type(key: ResumeKey) -> Error {
-    Error::WrongType(key.into())
-}
-
-fn text<'a>(value: Value<'a>, key: ResumeKey) -> Result<&'a str, Error> {
-    match value {
-        Value::Bytes(bytes) => std::str::from_utf8(bytes).map_err(|_| Error::NotUtf8(key.into())),
-        Value::Int(_) | Value::List(_) | Value::Dict(_) => Err(wrong_type(key)),
-    }
+fn utf8(bytes: &[u8], key: ResumeKey) -> Result<&str, Error> {
+    std::str::from_utf8(bytes).map_err(|_| Error::NotUtf8(key.into()))
 }
 
 fn push<T>(list: &mut Vec<T>, item: T, limit: usize, bound: Bound) -> Result<(), Error> {

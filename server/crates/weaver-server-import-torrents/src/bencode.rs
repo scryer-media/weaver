@@ -34,6 +34,16 @@ pub(crate) struct Items<'a>(&'a [u8]);
 
 pub(crate) struct Entries<'a>(Items<'a>);
 
+/// The values under an empty name in a dictionary of dictionaries, at any
+/// depth and in the order written. One pass, however deep.
+pub(crate) struct Leaves<'a> {
+    rest: &'a [u8],
+    open: usize,
+}
+
+/// A name of the tree that is not empty holds no dictionary.
+pub(crate) struct NotADictionary;
+
 /// What an open container takes next.
 #[derive(Clone, Copy)]
 enum Expects {
@@ -154,6 +164,36 @@ fn integer(input: &[u8], at: usize) -> Result<(i64, usize), Fault> {
     Ok((number, start + length + 1))
 }
 
+impl<'a> Value<'a> {
+    pub(crate) fn int(self) -> Option<i64> {
+        match self {
+            Self::Int(number) => Some(number),
+            Self::Bytes(_) | Self::List(_) | Self::Dict(_) => None,
+        }
+    }
+
+    pub(crate) fn bytes(self) -> Option<&'a [u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Int(_) | Self::List(_) | Self::Dict(_) => None,
+        }
+    }
+
+    pub(crate) fn list(self) -> Option<List<'a>> {
+        match self {
+            Self::List(list) => Some(list),
+            Self::Int(_) | Self::Bytes(_) | Self::Dict(_) => None,
+        }
+    }
+
+    pub(crate) fn dict(self) -> Option<Dict<'a>> {
+        match self {
+            Self::Dict(dict) => Some(dict),
+            Self::Int(_) | Self::Bytes(_) | Self::List(_) => None,
+        }
+    }
+}
+
 impl<'a> List<'a> {
     pub(crate) fn iter(self) -> Items<'a> {
         Items(&self.0[1..self.0.len() - 1])
@@ -170,6 +210,13 @@ impl<'a> Dict<'a> {
         Entries(Items(&self.0[1..self.0.len() - 1]))
     }
 
+    pub(crate) fn leaves(self) -> Leaves<'a> {
+        Leaves {
+            rest: &self.0[1..],
+            open: 1,
+        }
+    }
+
     /// The value of the first `name`, as `dict_find` takes the first
     /// (libtorrent src/bdecode.cpp:591).
     pub(crate) fn get(self, name: &[u8]) -> Option<Value<'a>> {
@@ -178,7 +225,7 @@ impl<'a> Dict<'a> {
     }
 }
 
-// The bytes under both iterators were checked whole by `decode`, so a read
+// The bytes under these iterators were checked whole by `decode`, so a read
 // fails only at their end.
 impl<'a> Iterator for Items<'a> {
     type Item = Value<'a>;
@@ -197,5 +244,33 @@ impl<'a> Iterator for Entries<'a> {
         let (name, end) = string(self.0.0, 0).ok()?;
         self.0.0 = &self.0.0[end..];
         Some((name, self.0.next()?))
+    }
+}
+
+impl<'a> Iterator for Leaves<'a> {
+    type Item = Result<Value<'a>, NotADictionary>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.open > 0 {
+            if let Some(rest) = self.rest.strip_prefix(b"e") {
+                self.rest = rest;
+                self.open -= 1;
+                continue;
+            }
+            let (name, end) = string(self.rest, 0).ok()?;
+            self.rest = &self.rest[end..];
+            if name.is_empty() {
+                let (value, end) = read(self.rest).ok()?;
+                self.rest = &self.rest[end..];
+                return Some(Ok(value));
+            }
+            let Some(rest) = self.rest.strip_prefix(b"d") else {
+                self.open = 0;
+                return Some(Err(NotADictionary));
+            };
+            self.rest = rest;
+            self.open += 1;
+        }
+        None
     }
 }

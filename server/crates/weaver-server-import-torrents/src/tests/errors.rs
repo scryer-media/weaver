@@ -85,29 +85,17 @@ fn a_torrent_key_that_is_needed_must_be_there() {
 }
 
 #[test]
-fn a_key_of_the_wrong_type_is_named() {
+fn an_identity_key_of_the_wrong_type_is_named() {
     let wrong = [
-        ("info-hash", ResumeKey::InfoHash, Ben::Int(1)),
-        ("save_path", ResumeKey::SavePath, Ben::Int(1)),
-        ("paused", ResumeKey::Paused, text("1")),
-        ("pieces", ResumeKey::Pieces, Ben::Int(1)),
-        ("qBt-name", ResumeKey::QbtName, Ben::Int(1)),
-        ("qBt-ratioLimit", ResumeKey::QbtRatioLimit, ints(&[1])),
-        ("qBt-tags", ResumeKey::QbtTags, text("a")),
-        ("qBt-tags", ResumeKey::QbtTags, ints(&[1])),
-        (
-            "file_priority",
-            ResumeKey::FilePriority,
-            Ben::List(vec![text("1")]),
-        ),
-        ("mapped_files", ResumeKey::MappedFiles, ints(&[1])),
-        ("trackers", ResumeKey::Trackers, Ben::List(vec![text("a")])),
-        ("trackers", ResumeKey::Trackers, Ben::List(vec![ints(&[1])])),
-        ("url-list", ResumeKey::UrlList, ints(&[1])),
+        ("file-format", ResumeKey::FileFormat),
+        ("file-version", ResumeKey::FileVersion),
+        ("info-hash", ResumeKey::InfoHash),
+        ("info-hash2", ResumeKey::InfoHash2),
+        ("save_path", ResumeKey::SavePath),
     ];
-    for (name, key, value) in wrong {
+    for (name, key) in wrong {
         assert_eq!(
-            parse_with(name, value).unwrap_err(),
+            parse_with(name, ints(&[1])).unwrap_err(),
             Error::WrongType(Key::Resume(key))
         );
     }
@@ -168,6 +156,11 @@ fn a_text_that_is_not_utf8_is_refused() {
         parse_with("qBt-savePath", Ben::Bytes(vec![0xff, 0xfe])).unwrap_err(),
         Error::NotUtf8(Key::Resume(ResumeKey::QbtSavePath))
     );
+    let names = Ben::List(vec![text("a"), Ben::Bytes(vec![0xff, 0xfe])]);
+    assert_eq!(
+        parse_with("mapped_files", names).unwrap_err(),
+        Error::NotUtf8(Key::Resume(ResumeKey::MappedFiles))
+    );
 }
 
 #[test]
@@ -194,4 +187,39 @@ fn blobs_of_two_torrents_are_refused() {
         parse(&saved.write(), None).unwrap_err(),
         Error::InfoHashMismatch
     );
+}
+
+#[test]
+fn a_file_of_a_v2_tree_must_be_whole() {
+    let of = |file: Vec<(&'static str, Ben)>| {
+        let tree = Ben::Dict(vec![("file", Ben::Dict(vec![("", Ben::Dict(file))]))]);
+        info_error(&v2_info().with("file tree", tree))
+    };
+    let length = || ("length", Ben::Int(5));
+    assert_eq!(
+        of(vec![]),
+        Error::MissingKey(Key::Torrent(TorrentKey::Length))
+    );
+    assert_eq!(
+        of(vec![("length", Ben::Int(-1))]),
+        Error::InvalidValue(Key::Torrent(TorrentKey::Length))
+    );
+    assert_eq!(
+        of(vec![length()]),
+        Error::MissingKey(Key::Torrent(TorrentKey::PiecesRoot))
+    );
+    assert_eq!(
+        of(vec![length(), ("pieces root", Ben::Int(1))]),
+        Error::WrongType(Key::Torrent(TorrentKey::PiecesRoot))
+    );
+    assert_eq!(
+        of(vec![length(), ("pieces root", text("short"))]),
+        Error::InvalidValue(Key::Torrent(TorrentKey::PiecesRoot))
+    );
+    for piece_length in [8192, 16384 * 3] {
+        assert_eq!(
+            info_error(&v2_info().with("piece length", Ben::Int(piece_length))),
+            Error::InvalidValue(Key::Torrent(TorrentKey::PieceLength))
+        );
+    }
 }

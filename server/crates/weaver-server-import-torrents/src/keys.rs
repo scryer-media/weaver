@@ -118,6 +118,7 @@ keys! {
 keys! {
     /// `info` and the keys read inside it.
     TorrentKey {
+        Attributes = "attr",
         FileTree = "file tree",
         Files = "files",
         Info = "info",
@@ -125,6 +126,7 @@ keys! {
         MetaVersion = "meta version",
         PieceLength = "piece length",
         Pieces = "pieces",
+        PiecesRoot = "pieces root",
         Private = "private",
     }
 }

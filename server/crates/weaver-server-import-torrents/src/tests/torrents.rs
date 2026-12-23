@@ -273,7 +273,7 @@ fn every_key_left_out_is_listed_once_in_the_order_written() {
     );
     assert_eq!(
         *stop,
-        known(ResumeKey::QbtStopCondition, SkipReason::UnknownKey)
+        known(ResumeKey::QbtStopCondition, SkipReason::NoField)
     );
     assert_eq!(other.reason, SkipReason::UnknownKey);
     let SkippedName::Other(name) = &other.key else {
@@ -334,7 +334,7 @@ fn a_layout_comes_from_its_name_or_the_older_flag() {
         ),
         ("qBt-hasRootFolder", Ben::Int(1), ContentLayout::Original),
         ("qBt-hasRootFolder", Ben::Int(0), ContentLayout::NoSubfolder),
-        ("qBt-name", text("neither"), ContentLayout::Unknown),
+        ("qBt-name", text("neither"), ContentLayout::NoSubfolder),
     ];
     for (key, value, layout) in layouts {
         assert_eq!(parse_with(key, value).unwrap().content_layout, layout);
@@ -368,4 +368,45 @@ fn seed_mode_without_piece_state_claims_every_piece() {
     assert!(parse_single(&saved).unwrap().have_all);
     let saved = saved.with("file_priority", ints(&[0]));
     assert!(!parse_single(&saved).unwrap().have_all);
+}
+
+#[test]
+fn a_known_key_without_a_field_is_told_from_an_unknown_one() {
+    let keys = [
+        ("allocation", ResumeKey::Allocation),
+        ("apply_ip_filter", ResumeKey::ApplyIpFilter),
+        ("comment", ResumeKey::Comment),
+        ("created by", ResumeKey::CreatedBy),
+        ("creation date", ResumeKey::CreationDate),
+        ("disable_dht", ResumeKey::DisableDht),
+        ("disable_lsd", ResumeKey::DisableLsd),
+        ("disable_pex", ResumeKey::DisablePex),
+        ("disable_v1_hashes", ResumeKey::DisableV1Hashes),
+        ("i2p", ResumeKey::I2p),
+        ("libtorrent-version", ResumeKey::LibtorrentVersion),
+        ("max_connections", ResumeKey::MaxConnections),
+        ("max_uploads", ResumeKey::MaxUploads),
+        ("name", ResumeKey::Name),
+        ("part_file_dir", ResumeKey::PartFileDir),
+        ("qBt-comment", ResumeKey::QbtComment),
+        ("qBt-seedStatus", ResumeKey::QbtSeedStatus),
+        ("qBt-shareLimitsMode", ResumeKey::QbtShareLimitsMode),
+        ("qBt-sslCertificate", ResumeKey::QbtSslCertificate),
+        ("qBt-sslDhParams", ResumeKey::QbtSslDhParams),
+        ("qBt-sslPrivateKey", ResumeKey::QbtSslPrivateKey),
+        ("qBt-stopCondition", ResumeKey::QbtStopCondition),
+        ("root_certificate", ResumeKey::RootCertificate),
+        ("share_mode", ResumeKey::ShareMode),
+        ("stop_when_ready", ResumeKey::StopWhenReady),
+        ("upload_mode", ResumeKey::UploadMode),
+        ("url", ResumeKey::Url),
+    ];
+    for (name, key) in keys {
+        let read = parse_with(name, Ben::Int(1)).unwrap();
+        assert_eq!(read.skipped, [known(key, SkipReason::NoField)]);
+    }
+    let read = parse_with("qBt-paused", Ben::Int(1)).unwrap();
+    assert_eq!(read.skipped.len(), 1);
+    assert_eq!(read.skipped[0].reason, SkipReason::UnknownKey);
+    assert!(matches!(read.skipped[0].key, SkippedName::Other(_)));
 }

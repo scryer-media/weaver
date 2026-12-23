@@ -3,9 +3,13 @@
 
 mod bencode;
 mod bounds;
+mod disk_names;
 mod errors;
+mod file_hashes;
 mod fixtures;
 mod limits;
+mod queue;
 mod redaction;
 mod torrents;
 mod writer;
+mod wrong_types;
