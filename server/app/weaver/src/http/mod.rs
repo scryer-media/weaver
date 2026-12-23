@@ -17,6 +17,7 @@ mod routes;
 mod setup_code;
 mod system;
 mod torrent_facade;
+mod torrent_import;
 mod upgrade_splash;
 
 use std::sync::Arc;

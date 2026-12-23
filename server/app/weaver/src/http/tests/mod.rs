@@ -2266,6 +2266,7 @@ mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
 mod torrent_graphql;
+mod torrent_import_tests;
 mod upload_nzb_tests;
 mod upload_torrent_tests;
 

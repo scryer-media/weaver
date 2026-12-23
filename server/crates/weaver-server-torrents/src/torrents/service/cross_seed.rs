@@ -29,7 +29,7 @@ use weaver_server_torrent_store::torrents::files::Files;
 use weaver_server_torrent_store::torrents::snatches::{CrossSeedSnatches, SnatchMade};
 use weaver_torrent::core::hash_id::InfoHashes;
 
-use super::intake::{AddError, AddRequest, AddSource, Begins, Parsed, parse_off};
+use super::intake::{AddError, AddRequest, AddSource, Begins, Origin, Parsed, parse_off};
 use super::listing::Shown;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
@@ -1096,7 +1096,8 @@ impl TorrentService {
             proven,
             ..
         } = *adding;
-        self.begin_added(torrent, parsed, &[], &[]).await;
+        self.begin_added(torrent, parsed, &[], &[], Origin::Added)
+            .await;
         tracing::info!(
             job_id = job_id.0,
             source = proven.source.0,

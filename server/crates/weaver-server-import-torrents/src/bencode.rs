@@ -217,6 +217,21 @@ impl<'a> Dict<'a> {
         }
     }
 
+    /// Where in [`raw`](Self::raw) a `name` it lacks goes: before the first
+    /// name that sorts after it.
+    pub(crate) fn place_of(self, name: &[u8]) -> usize {
+        let end = self.0.len() - 1;
+        let mut entries = self.entries();
+        loop {
+            let left = entries.0.0.len();
+            match entries.next() {
+                Some((key, _)) if key > name => return end - left,
+                Some(_) => {}
+                None => return end,
+            }
+        }
+    }
+
     /// The value of the first `name`, as `dict_find` takes the first
     /// (libtorrent src/bdecode.cpp:591).
     pub(crate) fn get(self, name: &[u8]) -> Option<Value<'a>> {

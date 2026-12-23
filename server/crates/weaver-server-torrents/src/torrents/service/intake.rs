@@ -298,6 +298,17 @@ pub(super) struct Begins {
     pub(super) snatch: Option<SnatchMade>,
     // The names its files have on disk, where the metainfo has others.
     pub(super) renamed: Renamed,
+    pub(super) origin: Origin,
+}
+
+// Where a torrent that is added comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Origin {
+    // Added here: by the operator, an automation or a rule.
+    #[default]
+    Added,
+    // Another client had it, with its files and its history.
+    AnotherClient,
 }
 
 // Why a torrent was not written.
@@ -454,12 +465,13 @@ fn link_trackers(urls: &[String]) -> &[String] {
     &urls[..urls.len().min(MAX_MAGNET_TRACKERS)]
 }
 
-// The web seeds a magnet's link names (`ws=`), as it holds them until its
+// The web seeds a magnet's link names (`ws=`), or another client saved with
+// a torrent, as it holds them until its
 // metainfo is in: each that reads as a web seed URL (`web_seed_url`) and is
 // within `MAX_ADDED_WEB_SEED_URL_BYTES`, as written, once, the first
 // `MAX_ADDED_WEB_SEEDS` of them. The add is never refused for them: those
 // left out are told in one line, with how many and why and no URL.
-fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
+pub(super) fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
     let (mut long, mut invalid, mut past) = (0_usize, 0_usize, 0_usize);
     let mut kept: Vec<PendingWebSeed> = Vec::new();
     for url in urls {
@@ -485,7 +497,7 @@ fn link_web_seeds(urls: &[String]) -> Vec<PendingWebSeed> {
             past_the_limit = past,
             max_url_bytes = MAX_ADDED_WEB_SEED_URL_BYTES,
             max_web_seeds = MAX_ADDED_WEB_SEEDS,
-            "a magnet's web seeds were left out"
+            "a torrent's web seeds were left out"
         );
     }
     kept
@@ -748,7 +760,7 @@ impl TorrentService {
                         return Err(error);
                     }
                 };
-                self.begin_added(torrent, &parsed, &left_out, &request.tags)
+                self.begin_added(torrent, &parsed, &left_out, &request.tags, Origin::Added)
                     .await;
                 Ok(job_id)
             }
@@ -840,6 +852,7 @@ impl TorrentService {
                     pending: link_web_seeds(&magnet.web_seeds),
                     snatch: None,
                     renamed: Renamed::new(),
+                    origin: Origin::Added,
                 };
                 let mut torrent = match self.insert(record, &trackers, None, begins).await {
                     Ok(torrent) => torrent,
@@ -876,13 +889,18 @@ impl TorrentService {
         parsed: &Parsed,
         left_out: &[usize],
         tags: &[String],
+        origin: Origin,
     ) {
         let job_id = torrent.record.job_id;
         self.tag_added(job_id, tags).await;
         let made = self.give_metainfo(&mut torrent, parsed, left_out).await;
         // Raised for an add, never for a restore (qBittorrent emits
-        // `torrentAdded` from `addTorrent_impl` alone).
-        self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]);
+        // `torrentAdded` from `addTorrent_impl` alone), nor for one that was
+        // added to another client long ago.
+        match origin {
+            Origin::Added => self.raise_script_event(&torrent, QueueEvent::TorrentAdded, &[]),
+            Origin::AnotherClient => {}
+        }
         self.enqueue(torrent).await;
         // Answered without waiting on its route: it reads as opening
         // until its route's session is open, then goes on by itself.
@@ -902,7 +920,7 @@ impl TorrentService {
     // A torrent just added takes the tags it was added with. It is in the
     // store already, so a tag that cannot be written leaves it untagged
     // rather than undoing the add.
-    async fn tag_added(&self, job_id: JobId, tags: &[String]) {
+    pub(super) async fn tag_added(&self, job_id: JobId, tags: &[String]) {
         let tags = tags.to_vec();
         if let Err(error) = self
             .db(move |db| db.tag_new_job(job_id, tags.iter().map(String::as_str)))
@@ -919,7 +937,7 @@ impl TorrentService {
     // settled at the next. One that took its place before another added
     // since, and arrives after it, asks for that pass now: the turns given
     // since are out of order.
-    async fn enqueue(&self, mut torrent: Live) {
+    pub(super) async fn enqueue(&self, mut torrent: Live) {
         let mut live = self.inner.live.lock().await;
         let settings = self.settings();
         let rules = self.rules();
@@ -1435,6 +1453,7 @@ impl TorrentService {
             pending,
             snatch,
             renamed,
+            origin,
         } = begins;
         let job_id = record.job_id;
         let renamed = Arc::new(renamed);
@@ -1476,13 +1495,14 @@ impl TorrentService {
                         refused @ (TorrentInsert::Duplicate(_) | TorrentInsert::FilesLeaving(_)),
                         _,
                     ) => refused,
-                    // A cross-seed's files are there already, and stay only
-                    // for a row that is: it is looked for, once.
+                    // The files of a cross-seed, or of a torrent another
+                    // client had, are there already, and stay as they are
+                    // only for a row that is: it is looked for, once.
                     Commit::Unknown(TorrentInsert::Inserted, error)
-                        if record.cross_seed.is_some()
+                        if (record.cross_seed.is_some() || origin == Origin::AnotherClient)
                             && stored().is_ok_and(|ids| ids.contains(&job_id)) =>
                     {
-                        tracing::warn!(job_id = job_id.0, %error, "a cross-seed was stored though its write was answered with an error");
+                        tracing::warn!(job_id = job_id.0, %error, "a torrent was stored though its write was answered with an error");
                         TorrentInsert::Inserted
                     }
                     Commit::Unknown(TorrentInsert::Inserted, error) => return Err(error),

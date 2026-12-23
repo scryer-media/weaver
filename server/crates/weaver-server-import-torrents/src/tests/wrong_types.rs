@@ -43,6 +43,7 @@ fn settings() -> Vec<(&'static str, ResumeKey, Ben)> {
             ResumeKey::QbtShareLimitAction,
             one(),
         ),
+        ("qBt-shareLimitsMode", ResumeKey::QbtShareLimitsMode, one()),
         ("qBt-ratioLimit", ResumeKey::QbtRatioLimit, ints(&[1])),
         ("file_priority", ResumeKey::FilePriority, texts(&["0"])),
         ("mapped_files", ResumeKey::MappedFiles, ints(&[1])),

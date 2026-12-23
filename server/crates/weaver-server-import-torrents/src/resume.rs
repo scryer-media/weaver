@@ -13,7 +13,7 @@ use crate::keys::ResumeKey;
 use crate::metainfo::{self, Metainfo};
 use crate::torrent::{
     ContentLayout, FilePriority, ImportedTorrent, Metadata, Ratio, ShareLimit, ShareLimitAction,
-    SkipReason, SkippedKey, SkippedName, TorrentState, UnknownName,
+    ShareLimitsMode, SkipReason, SkippedKey, SkippedName, TorrentState, UnknownName,
 };
 use crate::tracker_url::TrackerUrl;
 use crate::{
@@ -94,7 +94,8 @@ fn role(key: ResumeKey) -> Role {
         | K::QbtDownloadPath
         | K::QbtName
         | K::QbtSavePath
-        | K::QbtShareLimitAction => Role::Setting(Shape::Text),
+        | K::QbtShareLimitAction
+        | K::QbtShareLimitsMode => Role::Setting(Shape::Text),
         K::QbtRatioLimit => Role::Setting(Shape::IntOrText),
         K::FilePriority => Role::Setting(Shape::Ints),
         K::MappedFiles | K::QbtTags | K::UrlList => Role::Setting(Shape::Texts),
@@ -138,10 +139,9 @@ fn role(key: ResumeKey) -> Role {
         | K::StopWhenReady
         | K::UploadMode
         | K::Url
-        // bencoderesumedatastorage.cpp:305, :306, :316, :348-355
+        // bencoderesumedatastorage.cpp:305, :306, :348-355
         | K::QbtComment
         | K::QbtSeedStatus
-        | K::QbtShareLimitsMode
         | K::QbtSslCertificate
         | K::QbtSslDhParams
         | K::QbtSslPrivateKey
@@ -254,6 +254,12 @@ impl<'a> ResumeData<'a> {
                 .text(ResumeKey::QbtShareLimitAction)?
                 .map_or(ShareLimitAction::UseGlobal, |name| {
                     ShareLimitAction::from_stored(&name)
+                }),
+            // bencoderesumedatastorage.cpp:316
+            share_limits_mode: self
+                .text(ResumeKey::QbtShareLimitsMode)?
+                .map_or(ShareLimitsMode::UseGlobal, |name| {
+                    ShareLimitsMode::from_stored(&name)
                 }),
             // libtorrent src/read_resume_data.cpp:262-263
             upload_limit: self.speed_limit(ResumeKey::UploadRateLimit),

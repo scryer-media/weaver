@@ -6832,6 +6832,7 @@ dependencies = [
  "weaver-nzb",
  "weaver-server-api",
  "weaver-server-core",
+ "weaver-server-import-torrents",
  "weaver-server-rules-jobs",
  "weaver-server-rules-store",
  "weaver-yenc",

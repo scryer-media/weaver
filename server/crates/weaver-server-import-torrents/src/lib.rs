@@ -21,6 +21,7 @@ mod error;
 mod file_hashes;
 mod keys;
 mod metainfo;
+mod piece_layers;
 mod queue;
 mod resume;
 #[cfg(test)]
@@ -34,10 +35,12 @@ pub use keys::{ResumeKey, TorrentKey};
 pub use queue::parse_queue;
 pub use torrent::{
     ContentLayout, FileHashes, FilePriority, ImportedTorrent, Metadata, Ratio, ShareLimit,
-    ShareLimitAction, SkipReason, SkippedKey, SkippedName, TorrentId, TorrentState, UnknownName,
+    ShareLimitAction, ShareLimitsMode, SkipReason, SkippedKey, SkippedName, TorrentId,
+    TorrentState, UnknownName,
 };
 pub use tracker_url::TrackerUrl;
 
+use bencode::Value;
 use metainfo::Metainfo;
 use resume::ResumeData;
 
@@ -83,4 +86,27 @@ pub fn parse(
         None => resume.info()?.map(Metainfo::from_info).transpose()?,
     };
     resume.describe(metainfo)
+}
+
+/// The torrent file to add the torrent [`parse`] read from `fastresume` and
+/// `torrent` with, None when it has no metadata: the saved one, whose info
+/// dictionary is as it was, with the hashes of the pieces of a v2 torrent
+/// that only the resume data holds. A file whose hashes are not all there
+/// is left out of them.
+pub fn torrent_file(
+    fastresume: &[u8],
+    torrent: Option<&[u8]>,
+    file_hashes: &[FileHashes],
+) -> Result<Option<Vec<u8>>, TorrentImportError> {
+    if let Some(blob) = torrent.filter(|blob| !blob.is_empty()) {
+        return piece_layers::with_hashes(blob, file_hashes).map(Some);
+    }
+    let root = metainfo::root(fastresume, Blob::ResumeData, MAX_RESUME_BYTES)?;
+    match root.get(TorrentKey::Info.name().as_bytes()) {
+        Some(Value::Dict(info)) => {
+            let alone = [b"d4:info", info.raw(), b"e"].concat();
+            piece_layers::with_hashes(&alone, file_hashes).map(Some)
+        }
+        Some(_) | None => Ok(None),
+    }
 }

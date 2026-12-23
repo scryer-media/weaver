@@ -53,6 +53,7 @@ mod checkpoints;
 mod completion;
 mod cross_seed;
 mod disk_room;
+mod import;
 mod intake;
 mod kept_folders;
 mod landing;

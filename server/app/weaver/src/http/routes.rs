@@ -105,6 +105,28 @@ pub(super) fn build_backup_routes(backup_request_limit: usize) -> Router {
         .nest("/api/backup", uploads)
 }
 
+pub(super) fn build_torrent_import_routes(
+    imports: super::torrent_import::TorrentImports,
+) -> Router {
+    use super::torrent_import::{IMPORT_BODY_LIMIT_BYTES, QUEUE_BODY_LIMIT_BYTES};
+    use axum::extract::DefaultBodyLimit;
+
+    // A limit the handler reads the body under, not one in front of it: the
+    // caller is checked first, and a body past it is answered with a code.
+    Router::new()
+        .route(
+            "/api/import/qbittorrent/torrent",
+            post(super::torrent_import::torrent_import_handler)
+                .layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            "/api/import/qbittorrent/queue",
+            post(super::torrent_import::queue_import_handler)
+                .layer(DefaultBodyLimit::max(QUEUE_BODY_LIMIT_BYTES)),
+        )
+        .layer(Extension(imports))
+}
+
 pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
     let super::ServerRuntime {
         schema,
@@ -172,6 +194,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         session_token: session_token.clone(),
         security: Arc::clone(&request_security),
     };
+    let torrent_imports = super::torrent_import::TorrentImports::new(torrents.clone());
     let torrent_facade = super::torrent_facade::TorrentFacadeContext::new(
         db.clone(),
         handle.clone(),
@@ -261,6 +284,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
                 .post(super::jobs::job_output_file_download_handler),
         )
         .merge(build_backup_routes(backup_request_limit))
+        .merge(build_torrent_import_routes(torrent_imports))
         .route("/api/announce", post(super::announce::announce_handler))
         .route("/api/system/restart", post(super::system::restart_handler))
         .route(
@@ -515,6 +539,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn torrent_import_routes_resolve_at_the_root_and_under_a_base() {
+        for prefix in ["", "/weaver"] {
+            let routes = build_torrent_import_routes(
+                super::super::torrent_import::TorrentImports::new(None),
+            );
+            let app = if prefix.is_empty() {
+                routes
+            } else {
+                Router::new().nest(prefix, routes)
+            }
+            .route_layer(middleware::from_fn(
+                |path: axum::extract::MatchedPath, _request: Request<Body>, _next: Next| async move {
+                    path.as_str().to_owned()
+                },
+            ));
+            for path in ["torrent", "queue"] {
+                let uri = format!("{prefix}/api/import/qbittorrent/{path}");
+                let response = app
+                    .clone()
+                    .oneshot(Request::post(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                assert_eq!(body.as_ref(), uri.as_bytes());
+            }
+        }
+    }
+
     fn guarded_router(security: RuntimeSecurityConfig, hits: Arc<AtomicUsize>) -> Router {
         let router = Router::new().fallback(move || {
             let hits = Arc::clone(&hits);
@@ -545,6 +601,8 @@ mod tests {
             (Method::GET, "/graphql/ws"),
             (Method::POST, "/jsonrpc"),
             (Method::POST, "/api/backup/restore"),
+            (Method::POST, "/api/import/qbittorrent/torrent"),
+            (Method::POST, "/api/import/qbittorrent/queue"),
             (Method::GET, "/metrics"),
         ] {
             let request = Request::builder()

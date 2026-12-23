@@ -3,7 +3,7 @@
 
 use super::fixtures::{parse_single, parse_with, single_file_info, v1_resume};
 use super::writer::{Ben, text};
-use crate::{Ratio, ShareLimit, ShareLimitAction};
+use crate::{Ratio, ShareLimit, ShareLimitAction, ShareLimitsMode};
 
 #[test]
 fn a_ratio_limit_is_thousandths_or_text() {
@@ -53,6 +53,7 @@ fn limits_not_saved_are_the_global_ones() {
     assert_eq!(read.seeding_time_limit, ShareLimit::UseGlobal);
     assert_eq!(read.inactive_seeding_time_limit, ShareLimit::UseGlobal);
     assert_eq!(read.share_limit_action, ShareLimitAction::UseGlobal);
+    assert_eq!(read.share_limits_mode, ShareLimitsMode::UseGlobal);
     assert_eq!(read.upload_limit, None);
     assert_eq!(read.download_limit, None);
 }
@@ -70,6 +71,20 @@ fn each_share_limit_action_is_read_by_its_name() {
     for (saved, action) in actions {
         let read = parse_with("qBt-shareLimitAction", text(saved)).unwrap();
         assert_eq!(read.share_limit_action, action);
+    }
+}
+
+#[test]
+fn each_share_limits_mode_is_read_by_its_name() {
+    let modes = [
+        ("Default", ShareLimitsMode::UseGlobal),
+        ("MatchAny", ShareLimitsMode::Any),
+        ("MatchAll", ShareLimitsMode::All),
+        ("MatchSome", ShareLimitsMode::Unknown),
+    ];
+    for (saved, mode) in modes {
+        let read = parse_with("qBt-shareLimitsMode", text(saved)).unwrap();
+        assert_eq!(read.share_limits_mode, mode);
     }
 }
 

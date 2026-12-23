@@ -39,6 +39,7 @@ pub struct ImportedTorrent {
     /// In minutes.
     pub inactive_seeding_time_limit: ShareLimit<u64>,
     pub share_limit_action: ShareLimitAction,
+    pub share_limits_mode: ShareLimitsMode,
     /// Bytes per second. None is unlimited.
     pub upload_limit: Option<u64>,
     /// Bytes per second. None is unlimited.
@@ -152,6 +153,17 @@ pub enum ShareLimitAction {
     Unknown,
 }
 
+/// Which of the share limits set have to be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShareLimitsMode {
+    /// The category's mode, or the global one.
+    UseGlobal,
+    Any,
+    All,
+    /// A mode of another version.
+    Unknown,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FilePriority {
     DoNotDownload,
@@ -205,6 +217,13 @@ impl ImportedTorrent {
     }
 }
 
+impl fmt::Display for TorrentId {
+    /// The forty digits qBittorrent names its files by.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
 impl TorrentId {
     pub(crate) fn from_hex(text: &[u8]) -> Option<Self> {
         let (digits, rest) = text.as_chunks::<2>();
@@ -252,6 +271,19 @@ impl ShareLimitAction {
             "Remove" => Self::Remove,
             "RemoveWithContent" => Self::RemoveWithContent,
             "EnableSuperSeeding" => Self::EnableSuperSeeding,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+impl ShareLimitsMode {
+    // The names of `ShareLimitsMode` (sharelimits.h), read at
+    // bencoderesumedatastorage.cpp:316.
+    pub(crate) fn from_stored(name: &str) -> Self {
+        match name {
+            "Default" => Self::UseGlobal,
+            "MatchAny" => Self::Any,
+            "MatchAll" => Self::All,
             _ => Self::Unknown,
         }
     }

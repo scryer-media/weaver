@@ -35,6 +35,7 @@ pub(crate) enum RouteLabel {
     JobNzb,
     JobOutputFile,
     Backup,
+    TorrentImport,
     Login,
     Logout,
     AuthStatus,
@@ -43,7 +44,7 @@ pub(crate) enum RouteLabel {
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -53,6 +54,7 @@ impl RouteLabel {
         Self::JobNzb,
         Self::JobOutputFile,
         Self::Backup,
+        Self::TorrentImport,
         Self::Login,
         Self::Logout,
         Self::AuthStatus,
@@ -71,6 +73,7 @@ impl RouteLabel {
             Self::JobNzb => "/api/jobs/{job_id}/nzb",
             Self::JobOutputFile => "/api/jobs/{job_id}/output-file",
             Self::Backup => "/api/backup/*",
+            Self::TorrentImport => "/api/import/qbittorrent/*",
             Self::Login => "/api/login",
             Self::Logout => "/api/logout",
             Self::AuthStatus => "/api/auth/status",
@@ -90,11 +93,12 @@ impl RouteLabel {
             Self::JobNzb => 6,
             Self::JobOutputFile => 7,
             Self::Backup => 8,
-            Self::Login => 9,
-            Self::Logout => 10,
-            Self::AuthStatus => 11,
-            Self::Static => 12,
-            Self::Other => 13,
+            Self::TorrentImport => 9,
+            Self::Login => 10,
+            Self::Logout => 11,
+            Self::AuthStatus => 12,
+            Self::Static => 13,
+            Self::Other => 14,
         }
     }
 
@@ -130,6 +134,9 @@ impl RouteLabel {
 
         if path.starts_with("/api/backup") {
             return Self::Backup;
+        }
+        if path.starts_with("/api/import/qbittorrent/") {
+            return Self::TorrentImport;
         }
         if let Some(rest) = path.strip_prefix("/api/jobs/") {
             // ".../{job_id}/<leaf>" — the id segment is discarded, never labelled.
@@ -374,6 +381,10 @@ mod tests {
         assert_eq!(
             RouteLabel::classify("/api/backup/export", ""),
             RouteLabel::Backup
+        );
+        assert_eq!(
+            RouteLabel::classify("/weaver/api/import/qbittorrent/torrent", "/weaver"),
+            RouteLabel::TorrentImport
         );
     }
 

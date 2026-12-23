@@ -8,6 +8,7 @@ mod errors;
 mod file_hashes;
 mod fixtures;
 mod limits;
+mod piece_layers;
 mod queue;
 mod redaction;
 mod torrents;

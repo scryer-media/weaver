@@ -390,7 +390,6 @@ fn a_known_key_without_a_field_is_told_from_an_unknown_one() {
         ("part_file_dir", ResumeKey::PartFileDir),
         ("qBt-comment", ResumeKey::QbtComment),
         ("qBt-seedStatus", ResumeKey::QbtSeedStatus),
-        ("qBt-shareLimitsMode", ResumeKey::QbtShareLimitsMode),
         ("qBt-sslCertificate", ResumeKey::QbtSslCertificate),
         ("qBt-sslDhParams", ResumeKey::QbtSslDhParams),
         ("qBt-sslPrivateKey", ResumeKey::QbtSslPrivateKey),
