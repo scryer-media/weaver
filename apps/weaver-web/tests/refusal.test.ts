@@ -205,6 +205,7 @@ test("a sentence names a list of names the refusal carries, joined", () => {
 const UNWORDED = [
   // Nothing here offers what these refuse.
   "SCRIPT_RUNTIME_UNSUPPORTED",
+  "SCRIPT_RUNTIME_NOT_IN_CONTAINER",
   "SCRIPT_RUNTIME_UNAVAILABLE",
   "SCRIPT_RUNTIME_VERSION_INVALID",
   "PROXY_TUNNEL_CONFIGURATION",

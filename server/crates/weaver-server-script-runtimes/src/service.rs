@@ -49,7 +49,7 @@ impl AutoUpdateSettings for Database {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeState {
-    // Not Linux.
+    // Not in a Linux container.
     Unsupported,
     // No build for this machine.
     Unavailable,
@@ -265,7 +265,9 @@ impl ScriptRuntimes {
 
     fn status_of(&self, runtime: Runtime, entry: &Entry) -> RuntimeStatus {
         let state = match (self.build(runtime), entry.activity, entry.installed) {
-            (Err(RuntimeRefusal::Unsupported), _, _) => RuntimeState::Unsupported,
+            (Err(RuntimeRefusal::Unsupported | RuntimeRefusal::NotInContainer), _, _) => {
+                RuntimeState::Unsupported
+            }
             (Err(_), _, _) => RuntimeState::Unavailable,
             (Ok(_), Activity::Installing { received, total }, _) => {
                 RuntimeState::Installing { received, total }
@@ -300,7 +302,8 @@ impl ScriptRuntimes {
     // The publisher's name for the build of `runtime` that runs here.
     fn build(&self, runtime: Runtime) -> Result<&'static str, RuntimeRefusal> {
         match self.inner.platform {
-            Platform::NotLinux | Platform::NotContainer => Err(RuntimeRefusal::Unsupported),
+            Platform::NotLinux => Err(RuntimeRefusal::Unsupported),
+            Platform::NotContainer => Err(RuntimeRefusal::NotInContainer),
             Platform::OtherLinux => Err(RuntimeRefusal::Unavailable),
             Platform::Linux(arch, libc) => runtime
                 .build_for(arch, libc)
@@ -434,7 +437,27 @@ impl ScriptRuntimes {
             &progress,
         )
         .await;
+        if outcome.is_err() {
+            self.reread(runtime).await;
+        }
         self.finish(runtime, outcome.map(|()| release.version));
+    }
+
+    // Has memory agree with the disk after a step that failed: the version in
+    // use may have changed before it did. What cannot be read stays as it was.
+    async fn reread(&self, runtime: Runtime) {
+        let home = self.inner.home.clone();
+        let read = spawn_blocking(move || home.installed(runtime))
+            .await
+            .unwrap_or(Err(io::ErrorKind::Other.into()));
+        match read {
+            Ok(installed) => self.update(runtime, |entry| entry.installed = installed),
+            Err(error) => tracing::warn!(
+                runtime = runtime.dir_name(),
+                %error,
+                "could not read the installed script toolchain"
+            ),
+        }
     }
 
     fn finish(&self, runtime: Runtime, outcome: Result<Version, InstallError>) {
@@ -475,6 +498,9 @@ impl ScriptRuntimes {
             let taken = spawn_blocking(move || home.take_out(runtime))
                 .await
                 .unwrap_or(Err(io::ErrorKind::Other.into()));
+            if taken.is_err() {
+                service.reread(runtime).await;
+            }
             service.update(runtime, |entry| match &taken {
                 Ok(()) => {
                     entry.installed = None;

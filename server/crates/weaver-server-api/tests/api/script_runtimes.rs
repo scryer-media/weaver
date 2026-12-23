@@ -273,19 +273,21 @@ async fn auto_update_is_saved_and_a_toolchain_is_removed() {
 
 #[tokio::test]
 async fn a_machine_without_toolchains_says_so() {
-    let h = TestHarness::new_with_script_runtimes(
-        Platform::NotLinux,
-        Arc::new(Listings::default()),
-        None,
-    )
-    .await;
-    let result = h.execute("{ scriptRuntimes { state } }").await;
-    assert_eq!(
-        response_data(&result)["scriptRuntimes"][1]["state"],
-        "UNSUPPORTED"
-    );
-    let result = h
-        .execute("mutation { installScriptRuntime(runtime: PYTHON) { state } }")
-        .await;
-    assert_eq!(code(&result), "SCRIPT_RUNTIME_UNSUPPORTED");
+    for (platform, refusal) in [
+        (Platform::NotLinux, "SCRIPT_RUNTIME_UNSUPPORTED"),
+        (Platform::NotContainer, "SCRIPT_RUNTIME_NOT_IN_CONTAINER"),
+    ] {
+        let h =
+            TestHarness::new_with_script_runtimes(platform, Arc::new(Listings::default()), None)
+                .await;
+        let result = h.execute("{ scriptRuntimes { state } }").await;
+        assert_eq!(
+            response_data(&result)["scriptRuntimes"][1]["state"],
+            "UNSUPPORTED"
+        );
+        let result = h
+            .execute("mutation { installScriptRuntime(runtime: PYTHON) { state } }")
+            .await;
+        assert_eq!(code(&result), refusal);
+    }
 }

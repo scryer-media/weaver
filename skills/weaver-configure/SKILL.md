@@ -335,9 +335,9 @@ folder. `.py` and `.go` scripts then run on them, unless the script settings
 name an interpreter (`weaver-migrate`), which wins. The container image has
 neither of its own.
 
-1. `ScriptRuntimes` gives the state of both. `UNSUPPORTED` or `UNAVAILABLE`:
-   Weaver has none for this machine; the operator installs one and names it in
-   the script settings.
+1. `ScriptRuntimes` gives the state of both. `UNSUPPORTED` (Weaver is not in a
+   Linux container) or `UNAVAILABLE` (no build for this machine): the operator
+   installs one and names it in the script settings.
 2. `CheckScriptRuntimes` with `{"runtime": "PYTHON"}` or `{"runtime": "GO"}`,
    then `ScriptRuntimes` until `checking` is false: `offered` holds the lines
    to choose from, newest first.

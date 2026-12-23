@@ -26,9 +26,6 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 
-// The toolchains kept in `data_dir`, which scripts are run with from here on.
-// Contacts nobody. Reads the disk and the database, so call it off the
-// runtime's threads, inside the runtime.
 // Toolchains are offered where the image brings none.
 fn in_container() -> bool {
     use weaver_server_base::runtime::environment::{
@@ -40,6 +37,9 @@ fn in_container() -> bool {
     }
 }
 
+// The toolchains kept in `data_dir`, which scripts are run with from here on.
+// Contacts nobody. Reads the disk and the database, so call it off the
+// runtime's threads, inside the runtime.
 pub fn open_for_scripts(
     data_dir: &Path,
     db: &Database,

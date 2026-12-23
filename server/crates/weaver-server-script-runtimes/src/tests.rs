@@ -482,7 +482,11 @@ fn an_archive_past_its_bounds_is_refused() {
         ("go/a", EntryType::Regular, "12"),
         ("go/b", EntryType::Regular, "34"),
     ];
-    let bounds = |entries, bytes| Bounds { entries, bytes };
+    let bounds = |entries, bytes| Bounds {
+        entries,
+        bytes,
+        ..Bounds::default()
+    };
     assert!(unpacked(&entries, bounds(2, 4)).is_ok());
     assert_eq!(
         unpacked(&entries, bounds(1, 4)).unwrap_err(),
@@ -490,6 +494,39 @@ fn an_archive_past_its_bounds_is_refused() {
     );
     assert_eq!(
         unpacked(&entries, bounds(2, 3)).unwrap_err(),
+        InstallError::ArchiveUnsafe(ArchiveFault::TooLarge)
+    );
+}
+
+// A long name is a member of its own, read whole before the one it names.
+#[test]
+fn a_long_name_counts_against_what_is_held_in_memory() {
+    let long = format!("go/{}", "a".repeat(200));
+    let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut header = Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(8 * 1024);
+    archive
+        .append_data(&mut header, &long, &[7; 8 * 1024][..])
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let packed = dir.path().join("archive");
+    std::fs::write(&packed, archive.into_inner().unwrap().finish().unwrap()).unwrap();
+    let unpacked = |headers| {
+        let tree = dir.path().join(format!("tree-{headers}"));
+        std::fs::create_dir(&tree).unwrap();
+        let bounds = Bounds {
+            headers,
+            ..Bounds::default()
+        };
+        unpack(&packed, &tree, "go", bounds)
+            .map(|()| std::fs::read(tree.join("a".repeat(200))).unwrap())
+    };
+    // The name's header, the name, the file's header and the two blocks of
+    // zeros at the end. The file's own bytes are bounded by themselves.
+    assert_eq!(unpacked(5 * 512).unwrap(), [7; 8 * 1024]);
+    assert_eq!(
+        unpacked(512 + 100).unwrap_err(),
         InstallError::ArchiveUnsafe(ArchiveFault::TooLarge)
     );
 }
@@ -716,6 +753,40 @@ async fn a_removed_toolchain_is_out_of_use_at_once_and_deleted_at_the_next_start
     assert_eq!(go_status(&rig.open()).state, RuntimeState::NotInstalled);
     assert!(!interpreter.exists());
     assert!(beside.iter().all(|path| path.exists()));
+}
+
+// The pointer moves, and the folder it is in cannot be opened to be synced.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_step_that_fails_after_the_pointer_moved_is_seen_as_the_disk_has_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new();
+    let service = rig.installed().await;
+    let mode = |mode| {
+        std::fs::set_permissions(rig.go_dir(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o300);
+    // Whoever may read everything is not stopped by it.
+    if std::fs::File::open(rig.go_dir()).is_ok() {
+        return;
+    }
+    assert!(matches!(
+        service.remove(Runtime::Go).await,
+        Err(RuntimeRefusal::Disk(std::io::ErrorKind::PermissionDenied))
+    ));
+    assert_eq!(go_status(&service).state, RuntimeState::NotInstalled);
+    assert_eq!(service.interpreter(Runtime::Go), None);
+
+    service.install(Runtime::Go, None).unwrap();
+    let status = service.settled(Runtime::Go).await;
+    assert_eq!(
+        status.state,
+        RuntimeState::Failed(InstallError::Disk(std::io::ErrorKind::PermissionDenied))
+    );
+    assert_eq!(status.installed, Some(version("1.27.4")));
+    assert_eq!(says(&service), "1.27.4");
+    mode(0o755);
+    assert_eq!(go_status(&rig.open()).installed, status.installed);
 }
 
 #[tokio::test]
@@ -1074,7 +1145,17 @@ async fn a_machine_without_a_build_is_offered_none() {
     ] {
         let service = rig.open_on(platform);
         assert_eq!(service.states().map(|status| status.state), [python, go]);
-        assert!(service.install(Runtime::Python, None).is_err());
+        let refused = service.install(Runtime::Python, None).unwrap_err();
+        match platform {
+            Platform::NotLinux => assert!(matches!(refused, RuntimeRefusal::Unsupported)),
+            Platform::NotContainer => {
+                assert!(matches!(refused, RuntimeRefusal::NotInContainer));
+                assert!(!refused.to_string().contains("Linux"));
+            }
+            Platform::OtherLinux | Platform::Linux(..) => {
+                assert!(matches!(refused, RuntimeRefusal::Unavailable));
+            }
+        }
     }
     assert!(rig.source.asked().is_empty());
 }

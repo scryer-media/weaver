@@ -38,7 +38,7 @@ impl From<ScriptRuntimeName> for core::Runtime {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 pub enum ScriptRuntimeState {
-    /// Weaver installs toolchains on Linux only.
+    /// Weaver installs toolchains in a Linux container only.
     Unsupported,
     /// There is no build for this machine.
     Unavailable,
@@ -273,6 +273,7 @@ fn refused(refusal: core::RuntimeRefusal) -> async_graphql::Error {
     let message = refusal.to_string();
     let code = match refusal {
         core::RuntimeRefusal::Unsupported => "SCRIPT_RUNTIME_UNSUPPORTED",
+        core::RuntimeRefusal::NotInContainer => "SCRIPT_RUNTIME_NOT_IN_CONTAINER",
         core::RuntimeRefusal::Unavailable => "SCRIPT_RUNTIME_UNAVAILABLE",
         core::RuntimeRefusal::Busy => "SCRIPT_RUNTIME_BUSY",
         core::RuntimeRefusal::AlreadyInstalled => "SCRIPT_RUNTIME_ALREADY_INSTALLED",

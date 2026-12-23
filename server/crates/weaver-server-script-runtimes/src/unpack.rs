@@ -7,6 +7,7 @@
 // written through a link; a link is made only when following it, and every
 // link on its way, stays in the folder.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -22,6 +23,10 @@ use crate::error::{ArchiveFault, InstallError};
 // 15,000 entries and 250 MB.
 pub(crate) const MAX_ENTRIES: usize = 150_000;
 pub(crate) const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+// Everything in the archive but the files' own bytes, which is held in memory
+// while it is read: names past a header's length, and what a publisher adds.
+// 15,000 entries of one header, one long name and its padding take 30 MB.
+pub(crate) const MAX_HEADER_BYTES: u64 = 128 * 1024 * 1024;
 // As many links as a path may lead through.
 const MAX_LINK_HOPS: usize = 40;
 
@@ -29,6 +34,7 @@ const MAX_LINK_HOPS: usize = 40;
 pub(crate) struct Bounds {
     pub entries: usize,
     pub bytes: u64,
+    pub headers: u64,
 }
 
 impl Default for Bounds {
@@ -36,7 +42,27 @@ impl Default for Bounds {
         Self {
             entries: MAX_ENTRIES,
             bytes: MAX_UNPACKED_BYTES,
+            headers: MAX_HEADER_BYTES,
         }
+    }
+}
+
+// Reads no more than `left`, which the holder of the cell adds to.
+struct Metered<'a, R> {
+    from: R,
+    left: &'a Cell<u64>,
+}
+
+impl<R: Read> Read for Metered<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let left = self.left.get();
+        if left == 0 && !into.is_empty() {
+            return Err(io::ErrorKind::QuotaExceeded.into());
+        }
+        let most = into.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        let read = self.from.read(&mut into[..most])?;
+        self.left.set(left - read as u64);
+        Ok(read)
     }
 }
 
@@ -50,7 +76,11 @@ pub(crate) fn unpack(
     bounds: Bounds,
 ) -> Result<(), InstallError> {
     let file = File::open(archive).map_err(InstallError::disk)?;
-    let mut archive = tar::Archive::new(GzDecoder::new(BufReader::new(file)));
+    let left = Cell::new(bounds.headers);
+    let mut archive = tar::Archive::new(Metered {
+        from: GzDecoder::new(BufReader::new(file)),
+        left: &left,
+    });
     let mut links = BTreeMap::new();
     let mut unpacked = 0_u64;
     let entries = archive.entries().map_err(unreadable)?;
@@ -58,7 +88,10 @@ pub(crate) fn unpack(
         if index >= bounds.entries {
             return Err(refused(ArchiveFault::TooManyEntries));
         }
-        let mut entry = entry.map_err(unreadable)?;
+        let mut entry = entry.map_err(|error| match error.kind() {
+            io::ErrorKind::QuotaExceeded => refused(ArchiveFault::TooLarge),
+            _ => unreadable(error),
+        })?;
         let kind = entry.header().entry_type();
         // Carries defaults for the entries after it and is none itself.
         if kind == EntryType::XGlobalHeader {
@@ -70,11 +103,11 @@ pub(crate) fn unpack(
                 fs::create_dir_all(dest.join(path)).map_err(written)?;
             }
             EntryType::Regular | EntryType::Continuous => {
-                let left = bounds.bytes - unpacked;
-                if entry.size() > left {
+                if entry.size() > bounds.bytes - unpacked {
                     return Err(refused(ArchiveFault::TooLarge));
                 }
                 unpacked += entry.size();
+                left.set(left.get() + entry.size());
                 let mode = entry.header().mode().map_err(unreadable)?;
                 write_file(&mut entry, &dest.join(path), mode)?;
             }

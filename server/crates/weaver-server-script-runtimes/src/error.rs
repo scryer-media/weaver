@@ -103,6 +103,8 @@ impl InstallError {
 pub enum RuntimeRefusal {
     #[error("toolchains are installed on Linux only")]
     Unsupported,
+    #[error("toolchains are installed only when Weaver runs in a container")]
+    NotInContainer,
     #[error("there is no build for this machine")]
     Unavailable,
     #[error("an install or a removal is running")]
