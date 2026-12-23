@@ -36,16 +36,18 @@ pub enum RunKind {
     Scan,
     Scheduler,
     Feed,
+    Rule,
 }
 
 impl RunKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::PostProcessing,
         Self::Background,
         Self::Queue,
         Self::Scan,
         Self::Scheduler,
         Self::Feed,
+        Self::Rule,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -56,6 +58,7 @@ impl RunKind {
             Self::Scan => "scan",
             Self::Scheduler => "scheduler",
             Self::Feed => "feed",
+            Self::Rule => "rule",
         }
     }
 
@@ -67,6 +70,7 @@ impl RunKind {
             ScriptEventLabel::Scan => Self::Scan,
             ScriptEventLabel::Scheduler(_) => Self::Scheduler,
             ScriptEventLabel::Feed(_) => Self::Feed,
+            ScriptEventLabel::Rule => Self::Rule,
         }
     }
 }

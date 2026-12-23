@@ -662,7 +662,8 @@ pub struct ScriptInstanceInput {
     pub name: String,
     pub script: String,
     pub trigger: ScriptKindGql,
-    /// Required when `trigger` is `QUEUE`, ignored otherwise.
+    /// Required when `trigger` is `QUEUE`, refused when it is `RULE`, ignored
+    /// otherwise.
     pub queue_event: Option<QueueEventGql>,
     #[graphql(default)]
     pub inputs: Vec<ScriptInstanceValueInput>,
@@ -674,7 +675,8 @@ pub struct ScriptInstanceInput {
     #[graphql(default = true)]
     pub blocking: bool,
     pub timeout_seconds: Option<u64>,
-    /// When a schedule script job runs; ignored for every other trigger.
+    /// When a schedule script job runs; refused when `trigger` is `RULE`,
+    /// ignored for every other one.
     /// Omitted on an update, the saved one is kept.
     pub schedule: Option<ScriptInstanceScheduleGql>,
 }
@@ -691,6 +693,12 @@ impl ScriptInstanceInput {
             ScriptKindGql::Scan => InstanceTrigger::Scan,
             ScriptKindGql::Scheduler => InstanceTrigger::Schedule,
             ScriptKindGql::Feed => InstanceTrigger::Feed,
+            ScriptKindGql::Rule => {
+                if self.queue_event.is_some() {
+                    return Err("a script job a rule runs has no queue event".into());
+                }
+                InstanceTrigger::Rule
+            }
         };
         Ok(ScriptInstanceDraft {
             name: self.name,
@@ -811,6 +819,8 @@ pub enum ScriptKindGql {
     Scan,
     Scheduler,
     Feed,
+    /// Runs only when a rule names it.
+    Rule,
 }
 
 /// One recorded run of a script, whatever started it.
@@ -897,6 +907,7 @@ impl From<ScriptKindGql> for weaver_server_core::post_processing::model::ScriptK
             ScriptKindGql::Scan => Self::Scan,
             ScriptKindGql::Scheduler => Self::Scheduler,
             ScriptKindGql::Feed => Self::Feed,
+            ScriptKindGql::Rule => Self::Rule,
         }
     }
 }
@@ -910,6 +921,7 @@ impl From<weaver_server_core::post_processing::model::ScriptKind> for ScriptKind
             ScriptKind::Scan => Self::Scan,
             ScriptKind::Scheduler => Self::Scheduler,
             ScriptKind::Feed => Self::Feed,
+            ScriptKind::Rule => Self::Rule,
         }
     }
 }

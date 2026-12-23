@@ -13,15 +13,17 @@ pub enum ScriptKind {
     Scan,
     Scheduler,
     Feed,
+    Rule,
 }
 
 impl ScriptKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::PostProcessing,
         Self::Queue,
         Self::Scan,
         Self::Scheduler,
         Self::Feed,
+        Self::Rule,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -31,6 +33,8 @@ impl ScriptKind {
             Self::Scan => "SCAN",
             Self::Scheduler => "SCHEDULER",
             Self::Feed => "FEED",
+            // Weaver's own kind, not one of NZBGet's header words.
+            Self::Rule => "rule",
         }
     }
 }
@@ -185,6 +189,9 @@ pub mod vars {
     pub const ROUTE_KIND: &str = "WEAVER_ROUTE_KIND";
     pub const ROUTE_NAME: &str = "WEAVER_ROUTE_NAME";
     pub const ROUTE_REASON: &str = "WEAVER_ROUTE_REASON";
+    // A rule's run: the rule that named the script job.
+    pub const RULE_ID: &str = "WEAVER_RULE_ID";
+    pub const RULE_NAME: &str = "WEAVER_RULE_NAME";
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize)]
@@ -243,6 +250,7 @@ pub enum ScriptEventLabel {
     Scan,
     Scheduler(u64),
     Feed(u64),
+    Rule,
 }
 
 impl ScriptEventLabel {
@@ -253,6 +261,7 @@ impl ScriptEventLabel {
             Self::Scan => ScriptKind::Scan,
             Self::Scheduler(_) => ScriptKind::Scheduler,
             Self::Feed(_) => ScriptKind::Feed,
+            Self::Rule => ScriptKind::Rule,
         }
     }
 }
@@ -265,6 +274,7 @@ impl fmt::Display for ScriptEventLabel {
             Self::Scan => f.write_str("scan"),
             Self::Scheduler(id) => write!(f, "scheduler:{id}"),
             Self::Feed(id) => write!(f, "feed:{id}"),
+            Self::Rule => f.write_str("rule"),
         }
     }
 }
@@ -281,6 +291,7 @@ impl<'de> Deserialize<'de> for ScriptEventLabel {
         let event = match value.as_str() {
             "post_processing" => Some(Self::PostProcessing),
             "scan" => Some(Self::Scan),
+            "rule" => Some(Self::Rule),
             _ => value.split_once(':').and_then(|(kind, value)| match kind {
                 "queue" => QueueEvent::ALL
                     .into_iter()

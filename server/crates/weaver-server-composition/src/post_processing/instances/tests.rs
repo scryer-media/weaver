@@ -105,6 +105,7 @@ fn a_trigger_reads_back_as_it_was_written() {
         InstanceTrigger::Scan,
         InstanceTrigger::Schedule,
         InstanceTrigger::Feed,
+        InstanceTrigger::Rule,
     ] {
         assert_eq!(
             trigger.to_string().parse::<InstanceTrigger>().unwrap(),
@@ -113,6 +114,49 @@ fn a_trigger_reads_back_as_it_was_written() {
     }
     assert!("queue:NOPE".parse::<InstanceTrigger>().is_err());
     assert!("cron".parse::<InstanceTrigger>().is_err());
+    assert_eq!(InstanceTrigger::Rule.stored(), ("rule", ""));
+}
+
+#[test]
+fn a_rule_instance_is_started_by_no_event() {
+    let all = [instance("rule", InstanceTrigger::Rule, &[], 0)];
+    let events = QueueEvent::ALL
+        .into_iter()
+        .map(ScriptEventLabel::Queue)
+        .chain([
+            ScriptEventLabel::PostProcessing,
+            ScriptEventLabel::Scan,
+            ScriptEventLabel::Scheduler(1),
+            ScriptEventLabel::Feed(1),
+            ScriptEventLabel::Rule,
+        ]);
+    for event in events {
+        assert!(
+            resolve_instances(&all, &event, Some("tv"), GlobalScriptsRun::Always).is_empty(),
+            "{event}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_instance_is_saved_without_a_schedule_or_a_category() {
+    let db = Database::open_in_memory().unwrap();
+    let script = ScriptName::new("tidy.sh").unwrap();
+    let draft = ScriptInstanceDraft::new(script, InstanceTrigger::Rule);
+    for refused in [
+        draft.clone().runs_at(&[], &["07:00"]),
+        draft.clone().runs_at(&[Weekday::Mon], &[]),
+        draft.clone().at_startup(),
+        draft.clone().category("tv"),
+    ] {
+        assert!(matches!(
+            db.create_script_instance(refused),
+            Err(ScriptInstanceError::Invalid(_))
+        ));
+    }
+    let saved = db.create_script_instance(draft).unwrap();
+    assert_eq!(saved.trigger, InstanceTrigger::Rule);
+    assert_eq!(db.script_instances().unwrap(), [saved]);
 }
 
 #[test]

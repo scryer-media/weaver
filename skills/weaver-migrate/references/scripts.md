@@ -34,6 +34,7 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
 | `SCAN` | an NZB is added, before it is queued | none |
 | `SCHEDULER` | at its schedule's times | none |
 | `FEED` | an RSS feed is fetched, before Weaver reads it | none |
+| `RULE` | a rule names it, for one job; nothing else starts it | none |
 
 Torrents never run `POST_PROCESSING`. A finished torrent raises
 `TORRENT_DOWNLOADED` and `JOB_DOWNLOADED`; nothing waits for a torrent's
@@ -52,7 +53,8 @@ becomes several jobs.
 ## Job settings
 
 - `categories`: empty runs for every category. Only `POST_PROCESSING` and
-  `QUEUE` jobs can be narrowed.
+  `QUEUE` jobs can be narrowed. A `RULE` job also takes no schedule and no
+  `queueEvent`.
 - `globalScriptsRun`: `ALWAYS` runs every-category jobs, then the category's
   own. `ONLY_WITHOUT_CATEGORY_SCRIPTS`: a category with its own jobs runs only
   those.
@@ -146,6 +148,9 @@ Arguments (SABnzbd order): `1` final folder, `2` NZB file name, `3` job name,
   DUPEKEY DUPESCORE DUPEMODE` (each `NZBNP_`-prefixed).
 - `SCHEDULER`: `NZBSP_TASKID`.
 - `FEED`: `NZBFP_FEEDID`, `NZBFP_FILENAME`.
+- `RULE`: what `QUEUE` gets for the job, a torrent's four included, without
+  `NZBNA_EVENT`; and `WEAVER_RULE_ID`, `WEAVER_RULE_NAME`. `WEAVER_TRIGGER` is
+  `rule`.
 
 No `SAB_*` job variables and no `NZBPP_*` outside `POST_PROCESSING`.
 
@@ -175,7 +180,7 @@ So `94` is a failure. A later job sees earlier results in
 | `FINALDIR=path` | yes | no | no |
 | `NZBNAME` `CATEGORY` `PRIORITY` `TOP` `PAUSED` `DUPEKEY` `DUPESCORE` `DUPEMODE` | no | no | yes |
 
-Scheduler and feed scripts: no commands. A command not allowed logs
+Scheduler, feed and rule scripts: no commands. A command not allowed logs
 `Command X is not allowed for <event>`; a malformed one logs
 `Invalid command`.
 

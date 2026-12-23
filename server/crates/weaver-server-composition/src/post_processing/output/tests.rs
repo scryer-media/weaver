@@ -709,6 +709,7 @@ async fn runs_are_listed_latest_first_whatever_started_them() {
         (None, ScriptEventLabel::Scheduler(4), "nightly.sh"),
         (None, ScriptEventLabel::Feed(9), "feed.sh"),
         (Some(2), ScriptEventLabel::PostProcessing, "pass.sh"),
+        (Some(2), ScriptEventLabel::Rule, "rule.sh"),
     ];
     for (job_id, event, script) in recorded.clone() {
         retain_output(
@@ -744,9 +745,9 @@ async fn runs_are_listed_latest_first_whatever_started_them() {
     // The history row names a finished job. A job still in the queue has
     // no stored name: the API names it from the live queue.
     assert_eq!(all[0].job_name.as_deref(), Some("finished job"));
-    assert_eq!(all[5].job_name, None);
+    assert_eq!(all[6].job_name, None);
     assert_eq!(
-        db.script_output(&all[2].id).unwrap().as_deref(),
+        db.script_output(&all[3].id).unwrap().as_deref(),
         Some("nightly.sh"),
         "a run that belongs to no job still has its output"
     );
@@ -775,12 +776,17 @@ async fn runs_are_listed_latest_first_whatever_started_them() {
         [(None, "nightly.sh".into())]
     );
     assert_eq!(by(kind(ScriptKind::Feed)), [(None, "feed.sh".into())]);
+    assert_eq!(by(kind(ScriptKind::Rule)), [(Some(2), "rule.sh".into())]);
     assert_eq!(
         by(ScriptRunFilter {
             job_id: Some(2),
             ..Default::default()
         }),
-        [(Some(2), "pass.sh".into()), (Some(2), "queue.sh".into())]
+        [
+            (Some(2), "rule.sh".into()),
+            (Some(2), "pass.sh".into()),
+            (Some(2), "queue.sh".into())
+        ]
     );
     assert_eq!(
         by(ScriptRunFilter {

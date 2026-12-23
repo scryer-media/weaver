@@ -99,6 +99,7 @@ fn test_event(trigger: InstanceTrigger) -> ScriptEventLabel {
         InstanceTrigger::Scan => ScriptEventLabel::Scan,
         InstanceTrigger::Schedule => ScriptEventLabel::Scheduler(0),
         InstanceTrigger::Feed => ScriptEventLabel::Feed(0),
+        InstanceTrigger::Rule => ScriptEventLabel::Rule,
     }
 }
 
@@ -385,6 +386,7 @@ fn prepare<D: PostprocDatabase>(
             [("NZBSP_TASKID", "0".to_string())],
         )),
         InstanceTrigger::Feed => Some(simulated_feed(&job, scratch.path()).map_err(setup)?),
+        InstanceTrigger::Rule => Some(simulated_rule(&job)),
     };
     // The made-up download the run is about, when it is about one: the same
     // id the script is handed as `WEAVER_JOB_ID`.
@@ -638,6 +640,14 @@ fn simulated_queue_event(job: &JobExecutionContext, event: QueueEvent) -> EventC
 }
 
 // An event with no download behind it, run in the scratch directory.
+fn simulated_rule(job: &JobExecutionContext) -> EventContext {
+    let mut context = EventContext::for_rule(job);
+    for (name, value) in [(vars::RULE_ID, "0"), (vars::RULE_NAME, "Weaver test rule")] {
+        context.env.insert(name.into(), value.into());
+    }
+    context
+}
+
 fn jobless<const N: usize>(
     job: &JobExecutionContext,
     scratch: &Path,

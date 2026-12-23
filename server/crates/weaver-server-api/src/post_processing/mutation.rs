@@ -16,6 +16,7 @@ use crate::observability::{scheduler_error, spawn_blocking_with, state_code, sta
 use weaver_server_core::post_processing::executor::{
     PostProcessingExecutor, strict_security_enabled,
 };
+use weaver_server_core::post_processing::instances::InstanceTrigger;
 use weaver_server_core::post_processing::instances::ScriptInstance;
 use weaver_server_core::post_processing::instances::ScriptInstanceError;
 use weaver_server_core::post_processing::listing::ListingError;
@@ -393,7 +394,7 @@ impl PostProcessingMutation {
                 .script_instance(&id)
                 .map_err(state_error)?
                 .ok_or_else(|| not_found("script job does not exist"))?;
-            if keep_schedule {
+            if keep_schedule && draft.trigger == InstanceTrigger::Schedule {
                 draft.schedule = existing.schedule.clone();
             }
             if existing.script != draft.script {

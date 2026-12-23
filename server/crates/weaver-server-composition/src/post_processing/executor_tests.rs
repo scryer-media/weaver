@@ -851,6 +851,7 @@ fn an_instance_that_could_not_run_as_written_is_refused() {
         InstanceTrigger::Scan,
         InstanceTrigger::Schedule,
         InstanceTrigger::Feed,
+        InstanceTrigger::Rule,
     ] {
         assert_eq!(
             refused(&db, draft("a.sh", trigger).category("movies")),

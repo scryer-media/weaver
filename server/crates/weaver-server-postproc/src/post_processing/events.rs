@@ -357,6 +357,20 @@ pub struct EventContext {
 
 impl EventContext {
     pub fn from_job(context: &JobExecutionContext, event: QueueEvent) -> Self {
+        let mut raised = Self::about_job(context, ScriptEventLabel::Queue(event));
+        raised
+            .env
+            .insert("NZBNA_EVENT".into(), event.as_str().into());
+        raised
+    }
+
+    // What a rule's run is told of a job: all a queue event tells but which
+    // event it was, for none was raised.
+    pub fn for_rule(context: &JobExecutionContext) -> Self {
+        Self::about_job(context, ScriptEventLabel::Rule)
+    }
+
+    fn about_job(context: &JobExecutionContext, event: ScriptEventLabel) -> Self {
         let parameter = |key: &str, fallback: &str| {
             context
                 .compatibility
@@ -367,7 +381,6 @@ impl EventContext {
                 .unwrap_or_else(|| fallback.into())
         };
         let env = [
-            ("NZBNA_EVENT", event.as_str().into()),
             ("NZBNA_NZBID", context.job_id.to_string()),
             ("NZBNA_LASTID", context.job_id.to_string()),
             ("NZBNA_NZBNAME", context.name.clone()),
@@ -406,7 +419,7 @@ impl EventContext {
         .collect();
         Self {
             job_id: Some(context.job_id),
-            event: ScriptEventLabel::Queue(event),
+            event,
             category: context.category.clone(),
             cwd: context.working_directory.clone(),
             env,
@@ -450,14 +463,20 @@ impl EventContext {
     }
 
     // Every variable the script is told: weaver's own, then the event's.
-    // A queue event of a job also carries the job's tags, comma separated
-    // as `NZBPP_TAGS` is (qBittorrent passes a torrent's as `%G`). They are
+    // A queue event of a job, or a rule's run for one, also carries the
+    // job's tags, comma separated as `NZBPP_TAGS` is (qBittorrent passes a
+    // torrent's as `%G`). They are
     // the tags in `facts`, read again as each script starts, not the ones
     // the job had when the event was queued. A jobless event has none.
     pub(super) fn script_env(&self) -> BTreeMap<String, String> {
         let mut env = self.weaver_env();
         env.extend(self.env.clone());
-        if self.job_id.is_some() && matches!(self.event, ScriptEventLabel::Queue(_)) {
+        if self.job_id.is_some()
+            && matches!(
+                self.event,
+                ScriptEventLabel::Queue(_) | ScriptEventLabel::Rule
+            )
+        {
             env.insert("NZBNA_TAGS".into(), self.facts.tags.join(","));
         }
         env
@@ -619,9 +638,16 @@ pub async fn run_event<D: PostprocDatabase>(
             let effects = db.job_script_effects(job_id)?;
             effects.merge_parameters(&mut context.facts.parameters);
             context.facts.marked_bad |= effects.marked_bad;
-            if effects.marked_bad
-                && !matches!(context.event, ScriptEventLabel::Queue(event) if event.marked())
-            {
+            // A rule named its instance for this job, bad or not.
+            let runs_when_bad = match context.event {
+                ScriptEventLabel::Queue(event) => event.marked(),
+                ScriptEventLabel::Rule => true,
+                ScriptEventLabel::PostProcessing
+                | ScriptEventLabel::Scan
+                | ScriptEventLabel::Scheduler(_)
+                | ScriptEventLabel::Feed(_) => false,
+            };
+            if effects.marked_bad && !runs_when_bad {
                 break;
             }
         }

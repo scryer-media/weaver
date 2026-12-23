@@ -19,6 +19,7 @@ pub mod output;
 pub mod preset;
 pub mod quota_events;
 pub mod route_events;
+pub mod rule;
 pub mod run_metrics;
 pub use weaver_server_postproc::post_processing::runner;
 pub mod scan;

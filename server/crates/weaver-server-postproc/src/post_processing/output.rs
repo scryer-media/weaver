@@ -584,6 +584,7 @@ fn script_run_conditions(
             ScriptKind::Scan => "o.event = 'scan'",
             ScriptKind::Scheduler => "o.event LIKE 'scheduler:%'",
             ScriptKind::Feed => "o.event LIKE 'feed:%'",
+            ScriptKind::Rule => "o.event = 'rule'",
         });
     }
     if let Some(status) = filter.status {

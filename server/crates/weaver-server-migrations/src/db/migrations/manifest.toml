@@ -2904,3 +2904,20 @@ kind = "sql"
 file = "migrations/0185_rules/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 186
+description = "A script instance that waits for a rule to name it"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0186_script_rule_trigger/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0186_script_rule_trigger/postgres.sql"
+engine = "postgres"
+scope = "all"

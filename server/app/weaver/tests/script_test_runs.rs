@@ -583,6 +583,15 @@ async fn each_trigger_is_tested_with_the_variables_a_real_one_carries() {
     assert!(feed.log.contains("task= feed=0\n"));
     assert!(feed.log.contains("feed items=1"));
 
+    let rule = test_on(&fixture, &script, InstanceTrigger::Rule).await;
+    assert_eq!(rule.event, ScriptEventLabel::Rule);
+    assert_eq!(status(&rule), ScriptStatus::Succeeded);
+    assert!(rule.log.contains("event= delete=NONE mark=NONE url=NONE"));
+    assert_eq!(input(&rule, "NZBNA_NZBNAME"), Some("Weaver.Test.Download"));
+    assert_eq!(input(&rule, "WEAVER_RULE_ID"), Some("0"));
+    assert_eq!(input(&rule, "WEAVER_RULE_NAME"), Some("Weaver test rule"));
+    assert!(rule.commands.is_empty());
+
     assert_eq!(scratch_directories(&fixture), Vec::<PathBuf>::new());
     assert!(
         fixture
