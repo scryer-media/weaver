@@ -7353,6 +7353,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-server-import"
+version = "0.18.2"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "weaver-server-import-torrents"
+version = "0.18.2"
+dependencies = [
+ "sha1 0.11.0",
+ "sha2",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "weaver-server-ingest"
 version = "0.18.2"
 dependencies = [
