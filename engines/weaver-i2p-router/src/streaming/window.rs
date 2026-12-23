@@ -97,11 +97,11 @@ pub(super) const CHOKE_DELAY: u16 = 60_000;
 /// a Java peer (`DELAY_CHOKING_JAVA`, Streaming.h). A stream given the wide
 /// span narrows to `SPAN` on it for good.
 const JAVA_CHOKE_DELAY: u16 = 61_000;
-/// The choke i2pd's receiver sends for a packet it dropped, either past its
-/// receive window or because it would leave 256 or more sequences missing
+/// The choke i2pd's receiver sends for a packet it dropped
 /// (`DELAY_CHOKING_2`, Streaming.h:78, Streaming.cpp:351-379, 1363). Its
-/// sender then sends nothing new and resends from its oldest packet at its
-/// paced rate, its window unchanged (Streaming.cpp:500-504, 1871-1888).
+/// sender then sends nothing new and resends from its oldest packet, each
+/// one a full resend timer after it was last sent, its window unchanged
+/// (Streaming.cpp:500-504, 1871-1888).
 const DROP_CHOKE_DELAY: u16 = 65_535;
 /// The most holes one ACK lists: its count is one byte.
 const LISTED: u32 = 255;
@@ -115,21 +115,18 @@ pub(super) enum Choke {
     /// A packet arrived [`RECEIVE_SPAN`] or more past the one next in
     /// order and was dropped.
     Dropped,
-    /// More sequences are missing than one ACK lists.
-    Unlisted,
 }
 
 impl Choke {
     /// The delay option that states it. Java recognizes a choke above 60 s
     /// (`MIN_DELAY_CHOKE`, Packet.java:192) and i2pd from 60 s on. The exact
     /// value 61 s also identifies a Java peer to i2pd and changes its limits.
-    /// A hole too wide to list is stated as a drop, as i2pd states it: its
-    /// sender keeps its window on that value, and on 60001 cuts it to 3
+    /// On a drop i2pd's sender keeps its window, and on 60001 cuts it to 3
     /// packets (Streaming.cpp:500-524).
     pub fn delay(self) -> u16 {
         match self {
             Self::ReaderFull => CHOKE_DELAY + 1,
-            Self::Dropped | Self::Unlisted => DROP_CHOKE_DELAY,
+            Self::Dropped => DROP_CHOKE_DELAY,
         }
     }
 }
@@ -540,6 +537,13 @@ impl Receive {
     /// first, then a dropped packet, as i2pd orders its own
     /// (Streaming.cpp:1361-1366). A drop holds until the hole that caused
     /// it closes to within the span.
+    ///
+    /// More holes than one ACK lists are no choke. The ACK stops short of
+    /// the first it cannot list ([`Self::ack`]), so the peer resends the
+    /// listed ones a resend timer after it sent them and holds what is
+    /// past them as unacknowledged. A choke for them puts i2pd's sender on
+    /// its timeout path instead: it resets its timer to 9 s, doubles it
+    /// each pass and changes tunnels (Streaming.cpp:1893-1935).
     pub fn choke(&self) -> Option<Choke> {
         if self.blocked {
             Some(Choke::ReaderFull)
@@ -547,8 +551,6 @@ impl Receive {
             None
         } else if self.refused.is_some_and(|seq| self.past_span(seq)) {
             Some(Choke::Dropped)
-        } else if self.unlisted().is_some() {
-            Some(Choke::Unlisted)
         } else {
             None
         }

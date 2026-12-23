@@ -295,7 +295,9 @@ impl PeerHandler {
     ///   within five of the torrent's limit or the session's;
     /// - the peer is snubbed when it goes its request timeout
     ///   (LivePeerState::request_deadline) without delivering a block, and
-    ///   again every [`SNUB_INTERVAL`] while its requests stay overdue.
+    ///   again every [`SNUB_INTERVAL`] while its requests stay overdue;
+    /// - the requester is woken when the peer, not snubbed, is owed a request
+    ///   beyond its full queue (LivePeerState::is_owed_a_request).
     ///
     /// Each deadline is looked at on the tick after it, so it is met up to a
     /// second late, and no timer is set for a read, a write or a request.
@@ -334,10 +336,12 @@ impl PeerHandler {
                         self.state.super_seeding()
                     });
             }
-            let Some((timed_out, deadline)) = self.live(|live| {
+            let request_window = self.lock_flow_control("time_out_idle").request_window;
+            let Some((timed_out, deadline, owed)) = self.live(|live| {
                 (
                     live.timed_out(now, upload_only, full),
                     live.request_deadline(),
+                    live.is_owed_a_request(request_window),
                 )
             }) else {
                 return Ok(());
@@ -351,6 +355,9 @@ impl PeerHandler {
             {
                 self.on_requests_timed_out()?;
                 next_snub = Some(now + SNUB_INTERVAL);
+            }
+            if owed {
+                self.notify_request_slots_changed();
             }
         }
     }

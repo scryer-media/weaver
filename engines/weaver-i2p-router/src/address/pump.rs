@@ -24,7 +24,6 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     future::Future,
     pin::Pin,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -56,13 +55,10 @@ enum LeaseState {
     Renew(u64, Vec<Lease>),
 }
 
-// A pressure update can hide a path without changing its authenticated
-// grant. Publish both together so the first packet observes the limit.
 #[derive(Clone, Default)]
 pub(super) struct Offer {
     pub attached: Arc<[TunnelId]>,
     pub ids: Vec<TunnelId>,
-    pub grants: Vec<(TunnelId, u64)>,
 }
 
 pub(super) struct Port {
@@ -70,7 +66,6 @@ pub(super) struct Port {
     // The driver can still own queued output after the pump has exited.
     _charge: Arc<Charge>,
     pub outbound: watch::Sender<Arc<Offer>>,
-    received_cells: Arc<AtomicU64>,
     leases: watch::Sender<LeaseState>,
     revision: u64,
     pub input: mpsc::Sender<Input>,
@@ -80,10 +75,6 @@ pub(super) struct Port {
 }
 
 impl Port {
-    pub(super) fn received_bytes(&self) -> u64 {
-        self.received_cells.load(Relaxed).saturating_mul(1024)
-    }
-
     pub(super) fn renew(&mut self, leases: Vec<Lease>) -> Result<()> {
         let revision = self.revision.checked_add(1).ok_or(Error::Down)?;
         self.leases
@@ -246,13 +237,10 @@ pub(super) const fn mailbox_block<T>() -> usize {
     4 * size_of::<usize>() + MAILBOX_SLOTS * size_of::<T>()
 }
 
-/// What a published offer holds: the shared offer, its attached list,
-/// its ids and its grants.
-pub(super) const fn offer_bytes(ids: usize, grants: usize) -> usize {
-    4 * size_of::<usize>()
-        + size_of::<Offer>()
-        + 2 * ids * size_of::<TunnelId>()
-        + grants * size_of::<(TunnelId, u64)>()
+/// What a published offer holds: the shared offer, its attached list
+/// and its ids.
+pub(super) const fn offer_bytes(ids: usize) -> usize {
+    4 * size_of::<usize>() + size_of::<Offer>() + 2 * ids * size_of::<TunnelId>()
 }
 
 struct Sealed {
@@ -417,7 +405,6 @@ impl Future for Gone {
 pub(super) struct Pump<E> {
     route: Route,
     counts: Arc<crate::driver::metrics::AddressBytes>,
-    received_cells: Arc<AtomicU64>,
     workers: Arc<Workers>,
     env: Option<E>,
     // Transfer ownership on each worker handoff without copying the
@@ -542,7 +529,6 @@ impl<E: Env + Sync> Pump<E> {
         let (output, out) = mpsc::channel(PENDING);
         let (leases, updates) = watch::channel(LeaseState::Idle);
         let (paths, outbound) = watch::channel(Arc::new(Offer::default()));
-        let received_cells = Arc::new(AtomicU64::new(0));
         let (listening, _status) = watch::channel(false);
         let owner = crypto.keys.hash;
         let charge = Arc::new(charge);
@@ -550,7 +536,6 @@ impl<E: Env + Sync> Pump<E> {
             Self {
                 route: handle.route.clone(),
                 counts,
-                received_cells: received_cells.clone(),
                 workers,
                 env: Some(env),
                 crypto: Some(Box::new(crypto)),
@@ -591,7 +576,6 @@ impl<E: Env + Sync> Pump<E> {
                 owner,
                 _charge: charge,
                 outbound: paths,
-                received_cells,
                 leases,
                 revision: 0,
                 input,
@@ -1115,7 +1099,6 @@ impl<E: Env + Sync> Pump<E> {
                 env,
                 |n| self.counts.stream_resend(n),
                 &outbound.ids,
-                &outbound.grants,
                 now,
                 |peer| {
                     if crypto.awaits_answer(&peer, now) {
@@ -1646,10 +1629,6 @@ impl<E: Env + Sync> Pump<E> {
                         }
                     };
                     self.counts.streams.received(bytes);
-                    // Estimate inbound demand only after authentication,
-                    // including the padding of the final tunnel cell.
-                    let cells = bytes.div_ceil(weaver_i2p_proto::tunnel::MAX_FRAGMENTS_BYTES);
-                    self.received_cells.fetch_add(cells as u64, Relaxed);
                     // Streams need a sender to answer: garlic that named
                     // none carries datagrams only.
                     if let Origin::Known(peer) = received.peer {

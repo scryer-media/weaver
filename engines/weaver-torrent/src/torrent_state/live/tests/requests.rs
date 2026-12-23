@@ -1426,3 +1426,229 @@ async fn an_allowed_piece_rejected_unchoked_twice_is_refused() {
     }
     assert_eq!(h.inflight_count(&peer), 0);
 }
+
+impl Harness {
+    /// A live torrent of eight pieces, none had: more than a peer's first
+    /// queue of requests holds.
+    async fn of_eight_pieces(name: &str) -> Self {
+        let add = AddTorrentOptions {
+            storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+            ..Default::default()
+        };
+        Self::build_added(name, 8, 0x00, isolated_session_opts(false), add).await
+    }
+}
+
+/// The requests the peer is sent as the clock moves on by `seconds`, a
+/// second and its connection's tick at a time.
+async fn requests_over(task: &mut Task<'_>, rx: &mut PeerRx, seconds: u32) -> Vec<(u32, u32)> {
+    let mut sent = Vec::new();
+    for _ in 0..seconds {
+        // A timer goes off up to a millisecond after its deadline.
+        tokio::time::advance(Duration::from_millis(1001)).await;
+        sent.extend(requests_until_idle(task, rx).await);
+    }
+    sent
+}
+
+impl Harness {
+    /// A peer over `kind` with the pieces `bits` names, that has unchoked us.
+    async fn unchoking_peer(&self, kind: ConnectionKind, bits: u8) -> (PeerHandler, PeerRx) {
+        let (peer, rx) = self.new_peer_over("127.0.0.1:6881", kind);
+        (&peer)
+            .on_received_message(Message::Bitfield(ByteBuf(&[bits])))
+            .await
+            .unwrap();
+        peer.on_i_am_unchoked();
+        (peer, rx)
+    }
+
+    /// The I2P `peer` delivers three blocks, one every 10 s, and is asked for
+    /// one more each time: its queue is full at five, and every block of two
+    /// pieces was asked of it.
+    async fn ask_two_pieces(&self, peer: &PeerHandler, task: &mut Task<'_>, rx: &mut PeerRx) {
+        let mut asked = requests_until_idle(task, rx).await;
+        for next in 0..3 {
+            assert_eq!(requests_over(task, rx, 10).await, []);
+            self.deliver(peer, asked[next]).await;
+            asked.extend(requests_until_idle(task, rx).await);
+        }
+        assert_eq!(asked.len(), 2 * CHUNKS_PER_PIECE as usize);
+        assert_eq!(self.inflight_count(peer), 5);
+    }
+}
+
+/// The peer's extended handshake says it holds `requests` at most.
+fn allows(peer: &PeerHandler, requests: u32) {
+    let mut hs = ExtendedHandshake::new();
+    hs.reqq = Some(requests);
+    peer.on_extended_handshake(&hs).unwrap();
+}
+
+// libtorrent `peer_connection::second_tick` (peer_connection.cpp:5044-5066):
+// a seed ends the connection of a peer it unchoked that asks it for nothing
+// for 60 s after its last answer was written, however much of what it wrote
+// is still on its way. Sixteen requests are out to a peer that delivered at
+// once and then slows to a block every 4 s, or every 12 s over I2P, where the
+// queue covers 13 s of blocks and not 3: the queue we aim for shrinks below
+// what is still out, so no block makes room for a request. It is sent one
+// after 30 s, for a block not asked of it before.
+#[tokio::test(start_paused = true)]
+async fn a_slowed_peer_with_a_full_queue_is_sent_a_request_after_30_seconds() {
+    for (kind, every) in [
+        (ConnectionKind::Tcp, 4),
+        (ConnectionKind::Utp, 4),
+        (ConnectionKind::Rtc, 4),
+        (ConnectionKind::I2p, 12),
+    ] {
+        let h = Harness::of_eight_pieces("request_cadence_slowed").await;
+        let (peer, mut rx) = h.unchoking_peer(kind, 0xff).await;
+        allows(&peer, 16);
+        let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+        let mut asked = requests_until_idle(&mut task, &mut rx).await;
+        let mut delivered = 0;
+        while h.inflight_count(&peer) < 16 {
+            h.deliver(&peer, asked[delivered]).await;
+            delivered += 1;
+            asked.extend(requests_until_idle(&mut task, &mut rx).await);
+        }
+
+        for second in 1..30 {
+            assert_eq!(
+                requests_over(&mut task, &mut rx, 1).await,
+                [],
+                "{kind:?} {second}"
+            );
+            if second % every == 0 {
+                h.deliver(&peer, asked[delivered]).await;
+                delivered += 1;
+                assert_eq!(
+                    requests_until_idle(&mut task, &mut rx).await,
+                    [],
+                    "{kind:?} {second}"
+                );
+            }
+        }
+        assert!(!h.snubbed(&peer), "{kind:?}");
+        let sent = requests_over(&mut task, &mut rx, 1).await;
+        assert_eq!(sent.len(), 1, "{kind:?}: {sent:?}");
+        assert!(!asked.contains(&sent[0]), "{kind:?}: {sent:?}");
+    }
+}
+
+// A peer that delivers nothing is sent a request after 30 s only while it is
+// not snubbed, and none once it is. Over I2P it is snubbed at 60 s, over the
+// others by 20 s.
+#[tokio::test(start_paused = true)]
+async fn a_silent_peer_is_sent_a_request_after_30_seconds_until_it_is_snubbed() {
+    let h = Harness::of_eight_pieces("request_cadence_i2p").await;
+    let (peer, mut rx) = h.unchoking_peer(ConnectionKind::I2p, 0xff).await;
+    let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+    let asked = requests_until_idle(&mut task, &mut rx).await;
+    assert!(!peer.can_send_request());
+    assert_eq!(requests_over(&mut task, &mut rx, 29).await, []);
+    let sent = requests_over(&mut task, &mut rx, 1).await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!asked.contains(&sent[0]), "{sent:?}");
+    assert_eq!(requests_over(&mut task, &mut rx, 29).await, []);
+    assert!(!h.snubbed(&peer));
+    assert_eq!(requests_over(&mut task, &mut rx, 1).await, []);
+    assert!(h.snubbed(&peer));
+    assert_eq!(requests_over(&mut task, &mut rx, 90).await, []);
+
+    for kind in [
+        ConnectionKind::Tcp,
+        ConnectionKind::Utp,
+        ConnectionKind::Rtc,
+    ] {
+        let h = Harness::of_eight_pieces("request_cadence_snubbed").await;
+        let (peer, mut rx) = h.unchoking_peer(kind, 0xff).await;
+        let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+        let asked = requests_until_idle(&mut task, &mut rx).await;
+        assert_eq!(requests_over(&mut task, &mut rx, 21).await, [], "{kind:?}");
+        assert!(h.snubbed(&peer), "{kind:?}");
+        assert_eq!(requests_over(&mut task, &mut rx, 90).await, [], "{kind:?}");
+        assert_eq!(h.inflight_count(&peer), asked.len());
+    }
+}
+
+// The 30 s run from the last request, whatever let it go out.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_a_block_makes_room_for_restarts_the_30_seconds() {
+    let h = Harness::of_eight_pieces("request_cadence_restarts").await;
+    let (peer, mut rx) = h.unchoking_peer(ConnectionKind::I2p, 0xff).await;
+    let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+    let first = requests_until_idle(&mut task, &mut rx).await;
+    assert_eq!(requests_over(&mut task, &mut rx, 15).await, []);
+
+    h.deliver(&peer, first[0]).await;
+    assert_eq!(requests_until_idle(&mut task, &mut rx).await.len(), 1);
+    assert!(!peer.can_send_request());
+
+    // 30 s from the first requests pass in these 29.
+    assert_eq!(requests_over(&mut task, &mut rx, 29).await, []);
+    assert_eq!(requests_over(&mut task, &mut rx, 1).await.len(), 1);
+}
+
+// A choked peer, one we want nothing of, one with nothing left to ask it
+// for and one that holds as many requests as its `reqq` allows are sent
+// none 40 s after the last, though not snubbed. Each is sent one once that
+// changes.
+#[tokio::test(start_paused = true)]
+async fn a_peer_that_may_be_asked_for_nothing_is_sent_no_request_after_30_seconds() {
+    // Choked, its requests standing as it speaks fast (BEP 6), and a piece
+    // it lets us fetch while it chokes us unasked.
+    let h = Harness::of_eight_pieces("cadence_choked").await;
+    let (peer, mut rx) = h.unchoking_peer(ConnectionKind::I2p, 0xff).await;
+    h.speak_fast(&peer);
+    let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+    h.ask_two_pieces(&peer, &mut task, &mut rx).await;
+    let unasked = h.queued_pieces()[0];
+    (&peer)
+        .on_received_message(Message::AllowedFast(unasked))
+        .await
+        .unwrap();
+    peer.on_i_am_choked().unwrap();
+    assert_eq!(requests_over(&mut task, &mut rx, 40).await, []);
+    assert_eq!(h.inflight_count(&peer), 5);
+    assert!(!h.snubbed(&peer));
+    peer.on_i_am_unchoked();
+    assert_eq!(requests_until_idle(&mut task, &mut rx).await.len(), 1);
+
+    // Not interested: its three pieces are skipped once two are asked of it.
+    let h = Harness::of_eight_pieces("cadence_not_interested").await;
+    let (peer, mut rx) = h.unchoking_peer(ConnectionKind::I2p, 0b1110_0000).await;
+    let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+    h.ask_two_pieces(&peer, &mut task, &mut rx).await;
+    let set = |priority| {
+        h.set_piece_priorities((0..3).map(|p| (h.piece(p), priority)))
+            .unwrap();
+    };
+    set(PiecePriority::Skip);
+    assert_eq!(requests_over(&mut task, &mut rx, 40).await, []);
+    assert_eq!(h.inflight_count(&peer), 5);
+    assert!(!h.snubbed(&peer));
+    set(PiecePriority::Normal);
+    assert_eq!(requests_until_idle(&mut task, &mut rx).await.len(), 1);
+
+    // Nothing left: every block of its two pieces is asked of it.
+    let h = Harness::of_eight_pieces("cadence_nothing_left").await;
+    let (peer, mut rx) = h.unchoking_peer(ConnectionKind::I2p, 0b1100_0000).await;
+    let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+    h.ask_two_pieces(&peer, &mut task, &mut rx).await;
+    assert_eq!(requests_over(&mut task, &mut rx, 40).await, []);
+    assert!(!h.snubbed(&peer));
+    announces(&peer, 2).await;
+    assert_eq!(requests_until_idle(&mut task, &mut rx).await.len(), 1);
+
+    // At its `reqq`.
+    let h = Harness::of_eight_pieces("cadence_at_reqq").await;
+    let (peer, mut rx) = h.unchoking_peer(ConnectionKind::I2p, 0xff).await;
+    allows(&peer, 5);
+    let mut task: Task<'_> = Box::pin(peer.task_peer_chunk_requester());
+    assert_eq!(requests_until_idle(&mut task, &mut rx).await.len(), 5);
+    assert_eq!(requests_over(&mut task, &mut rx, 40).await, []);
+    assert!(!h.snubbed(&peer));
+    allows(&peer, 6);
+    assert_eq!(requests_over(&mut task, &mut rx, 1).await.len(), 1);
+}

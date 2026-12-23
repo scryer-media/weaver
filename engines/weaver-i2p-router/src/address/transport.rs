@@ -469,14 +469,6 @@ pub struct Outgoing {
 }
 
 impl Outgoing {
-    pub(crate) fn stream_cells(&self, packets: &Packets<'_>) -> u8 {
-        if matches!(self.pending, Pending::Stream(_)) {
-            packets.queued_cells()
-        } else {
-            0
-        }
-    }
-
     /// A successful, complete batch on the chosen link is the transmission
     /// boundary. Dropping the packet earlier returns it for local replanning.
     pub fn sent(self, at: Instant) {
@@ -550,9 +542,6 @@ impl Outgoing {
         Ok(())
     }
 
-    pub(crate) fn via(&self) -> TunnelId {
-        self.via
-    }
     pub fn first_hop(&self) -> RouterHash {
         self.first
     }
@@ -606,10 +595,6 @@ impl Transport {
     }
     pub fn options(&self) -> Options {
         self.options
-    }
-
-    pub(crate) fn received_bytes(&self) -> u64 {
-        self.port.received_bytes()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -698,7 +683,6 @@ impl Transport {
         let wall = seconds(env)?;
         let mut seen = HashSet::new();
         let mut leases = Vec::new();
-        let mut grants = Vec::new();
         let mut live_until = None;
         for (ids, shape, receiving) in [
             (inbound, self.options.inbound, true),
@@ -725,18 +709,13 @@ impl Transport {
                         tunnel: gateway.tunnel.get().get(),
                         expires,
                     });
-                } else if let Some(rate) = pool
-                    .bandwidth(id, self.owner(), false, now)
-                    .map_err(|_| Error::Unreachable)?
-                {
-                    grants.push((id, rate));
                 }
             }
             live_until = Some(live_until.map_or(latest, |at: Instant| at.min(latest)));
         }
         // The offer and the lists kept here are charged before they
         // replace the working set; without the bytes the set stays.
-        let held = pump::offer_bytes(outbound.len(), grants.len())
+        let held = pump::offer_bytes(outbound.len())
             + (inbound.len() + outbound.len()) * size_of::<TunnelId>();
         self.offer
             .settle(&self.budget, Class::Control, held)
@@ -749,7 +728,6 @@ impl Transport {
         self.port.outbound.send_replace(Arc::new(pump::Offer {
             attached: Arc::from(outbound),
             ids: outbound.to_vec(),
-            grants,
         }));
         self.outbound = outbound.to_vec();
         if !renew {

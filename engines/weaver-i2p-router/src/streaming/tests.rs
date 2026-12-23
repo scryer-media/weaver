@@ -89,6 +89,11 @@ impl Pair {
     }
 
     async fn connect(&mut self) -> (Stream, Stream) {
+        self.connect_over(Duration::ZERO).await
+    }
+
+    /// Connects with `rtt` between the open and its answer.
+    async fn connect_over(&mut self, rtt: Duration) -> (Stream, Stream) {
         self.b.listen(8080).unwrap();
         let (id, left) = self
             .a
@@ -102,6 +107,7 @@ impl Pair {
         let (peer, right) = self.b.accept().unwrap();
         let right = right.stream;
         assert_eq!(peer, self.a.local.hash());
+        self.sim.advance(rtt);
         assert!(forward(&mut self.env, &mut self.b, &mut self.a).await);
         assert!(self.a.is_established(id).unwrap());
         assert_eq!(self.a.completed(), Some(id));
@@ -232,9 +238,8 @@ async fn in_order_data_gets_one_delayed_ack_and_a_gap_is_reported_at_once() {
 }
 
 #[tokio::test]
-async fn standalone_ack_does_not_spend_the_next_streams_grant() {
+async fn standalone_ack_does_not_spend_the_next_streams_turn() {
     let via = [crate::tunnels::TunnelId::fixture(1)];
-    let grants = [(via[0], 8192)];
     let leases = [weaver_i2p_proto::lease::Lease {
         gateway: crate::RouterHash::new([3; 32]),
         tunnel: 9,
@@ -242,9 +247,11 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
     }];
     for resume in [false, true] {
         let mut pair = Pair::new();
-        let (mut first, _right) = pair.connect().await;
+        // A measured round trip long enough for the pacer to space packets.
+        let rtt = Duration::from_millis(500);
+        let (mut first, _right) = pair.connect_over(rtt).await;
         let id = *pair.a.flows.keys().next().unwrap();
-        let (mut second, _other) = pair.connect().await;
+        let (mut second, _other) = pair.connect_over(rtt).await;
         let now = pair.env.now();
         let flow = pair.a.flows.get_mut(&id).unwrap();
         if resume {
@@ -265,7 +272,7 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
         second.write_all(&[2; MTU]).await.unwrap();
         let (ack, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -282,16 +289,25 @@ async fn standalone_ack_does_not_spend_the_next_streams_grant() {
         }
 
         // The first stream has not sent its data. The second must have
-        // the entire grant available without advancing the clock.
+        // the path's next turn without advancing the clock.
         let (data, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
         token.unwrap().sent(now);
         assert_ne!(wire::decode(&data.data).unwrap().receive_id(), id);
         assert_eq!(pair.a.flows[&id].mail.lock().outgoing.len(), 1);
+        // That packet did spend the turn: the first stream now waits.
+        assert!(
+            pair.a
+                .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(pair.a.flows[&id].lane.reserved.unwrap() > now);
     }
 }
 
@@ -409,7 +425,6 @@ impl Pair {
                 &self.env,
                 |_| {},
                 if local { &via } else { &[] },
-                &[],
                 1,
                 |_| &leases,
             )
@@ -576,7 +591,6 @@ async fn replacement_drains_a_lost_flight_without_fresh_data_or_false_stalls() {
         .advance(pair.a.next_deadline().unwrap() - pair.env.now());
 
     let via = [2, 3].map(TunnelId::fixture);
-    let grants = [(via[0], 4000)];
     let leases = [Lease {
         gateway: crate::RouterHash::new([3; 32]),
         tunnel: 10,
@@ -588,7 +602,7 @@ async fn replacement_drains_a_lost_flight_without_fresh_data_or_false_stalls() {
         let local = if n == 1 { &via[..1] } else { &via[..] };
         let (packet, token) = pair
             .a
-            .output_routed(&pair.env, |_| {}, local, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, local, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -731,7 +745,7 @@ async fn measured_choices_count_live_gateway_tunnel_pairs_on_fresh_sends() {
     for choices in [&leases[..1], &leases[..]] {
         let (_, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| choices)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| choices)
             .await
             .unwrap()
             .unwrap();
@@ -755,34 +769,30 @@ async fn retired_paths_wake_pacing_sleepers_before_the_old_booking() {
             tunnel: 9,
             expires: 600,
         }];
-        let limit = [(via[0], 8192)];
-        let grants = if retire_local { &limit[..] } else { &[] };
         pair.a.attached(&via);
         measure_paths();
         left.write_all(&[1; MTU]).await.unwrap();
         let (_, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
         token.unwrap().sent(pair.env.now());
         assert!(
             pair.a
-                .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+                .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
                 .await
                 .unwrap()
                 .is_none()
         );
-        if !retire_local {
-            // Model a reservation held only by the old remote lease.
-            let flow = pair.a.flows.values_mut().next().unwrap();
-            flow.lane.reserved = Some(pair.env.now() + Duration::from_secs(1));
-        }
+        // Model a reservation held only by the hop about to go.
+        let flow = pair.a.flows.values_mut().next().unwrap();
+        flow.lane.reserved = Some(pair.env.now() + Duration::from_secs(1));
         left.write_all(&[2; MTU]).await.unwrap();
         assert!(
             pair.a
-                .output_routed(&pair.env, |_| panic!(), &via, grants, 1, |_| &leases)
+                .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
                 .await
                 .unwrap()
                 .is_none()
@@ -800,7 +810,7 @@ async fn retired_paths_wake_pacing_sleepers_before_the_old_booking() {
         }
         let (_, token) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -828,7 +838,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     for _ in 0..3 {
         let (_, dispatch) = pair
             .a
-            .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
             .await
             .unwrap()
             .unwrap();
@@ -841,7 +851,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     for expected in [true, false] {
         let item = pair
             .a
-            .output_routed(&pair.env, |_| repairs += 1, &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
             .await
             .unwrap();
         assert_eq!(item.is_some(), expected);
@@ -858,7 +868,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     assert!(pair.env.now() < retry);
     let (ack, _) = pair
         .a
-        .output_routed(&pair.env, |_| panic!(), &via, &[], 1, |_| &leases)
+        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -870,7 +880,7 @@ async fn a_lost_flight_waits_for_its_path_without_holding_reverse_acks() {
     pair.sim.advance(retry - pair.env.now());
     assert!(
         pair.a
-            .output_routed(&pair.env, |_| repairs += 1, &via, &[], 1, |_| &leases)
+            .output_routed(&pair.env, |_| repairs += 1, &via, 1, |_| &leases)
             .await
             .unwrap()
             .is_some()
@@ -1427,10 +1437,11 @@ async fn a_sender_that_ran_past_the_span_is_choked_until_the_gap_closes() {
         assert_eq!((packet.ack, packet.delay), (Some(lost - 1), Some(0)));
         assert!(packet.nacks.is_empty());
     }
-    // The next packet shows 1,438 missing, more than one ACK lists.
+    // The next packet shows 1,438 missing, more than one ACK lists. Each
+    // ACK lists the lowest 255 and states no choke.
     let top = hole + 1_874;
     for packet in answers(&mut pair, [top]).await {
-        assert_eq!((packet.ack, packet.delay), (Some(lost + 254), Some(65_535)));
+        assert_eq!((packet.ack, packet.delay), (Some(lost + 254), Some(0)));
         assert!(missing(&packet).into_iter().eq(lost..lost + 255));
     }
     for seq in lost..top {
@@ -1441,7 +1452,7 @@ async fn a_sender_that_ran_past_the_span_is_choked_until_the_gap_closes() {
                 assert!(packet.nacks.is_empty());
             } else if left > 255 {
                 assert_eq!(packet.ack, Some(seq + 255));
-                assert_eq!(packet.delay, Some(65_535));
+                assert!(packet.delay.is_none_or(|delay| delay == 0));
                 assert!(missing(&packet).into_iter().eq(seq + 1..seq + 256));
             } else {
                 assert_eq!(packet.ack, Some(top));
@@ -1546,14 +1557,16 @@ async fn a_window_released_at_once_is_no_slow_reader_and_loses_no_arrival() {
         assert!(packet.nacks.is_empty());
     }
     assert_eq!(holds(&pair), (1_001_752, 1_001_752));
-    // The five open a hole too wide for one ACK to list, and that alone is
-    // what the peer is told to stop for.
+    // The five open a hole too wide for one ACK to list. The ACK stops
+    // short of the first sequence it cannot list and the peer is not told
+    // to stop.
     for packet in answers_to(&mut pair, (next + 402..next + 407).map(|seq| (seq, MTU))).await {
-        assert_eq!((packet.ack, packet.delay), (Some(next + 254), Some(65_535)));
+        assert_eq!(packet.ack, Some(next + 254));
+        assert!(packet.delay.is_none_or(|delay| delay == 0));
         assert!(missing(&packet).into_iter().eq(next..next + 255));
     }
     let rx = &pair.a.flows.values().next().unwrap().rx;
-    assert_eq!(rx.choke(), Some(window::Choke::Unlisted));
+    assert_eq!(rx.choke(), None);
     assert_eq!(holds(&pair), (1_001_752, 1_001_752 + 5 * FULL));
     // The reader's turn, then the missing run: the ACK covers the five.
     let mut bytes = vec![0; 136 + 512 * MTU];
@@ -2730,7 +2743,6 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
         tunnel: u32::from(n),
         expires: 600,
     });
-    let grants = via.map(|id| (id, 64 * 1024));
     let mut pair = Pair::with_budget(Budget::configured(64).unwrap());
     let (mut left, mut right) = pair.connect().await;
     let peer = pair.a.local.hash();
@@ -2746,7 +2758,7 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
     };
     let (_, token) = pair
         .b
-        .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+        .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -2754,7 +2766,7 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
     // The send's receipt arms the reply's resend.
     assert!(
         pair.b
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap()
             .is_none()
@@ -2788,7 +2800,7 @@ async fn a_timed_out_stream_moved_to_its_next_path_keeps_its_reader_pressed() {
         // leave first.
         while let Some((_, token)) = pair
             .b
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap()
         {
@@ -2935,7 +2947,6 @@ async fn walk_leases(tunnels: [u32; 3]) {
         tunnel: tunnels[n],
         expires: 600,
     });
-    let grants = via.map(|id| (id, 4000));
     left.write_all(b"lost").await.unwrap();
     // Each send of the packet, by tunnel and lease. The one tail probe
     // goes on the path in use and moves nothing.
@@ -2952,7 +2963,7 @@ async fn walk_leases(tunnels: [u32; 3]) {
             .is_some_and(|r| r.cause == window::Cause::TailProbe);
         let next = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap();
         let Some((packet, token)) = next else {
@@ -2980,7 +2991,7 @@ async fn walk_leases(tunnels: [u32; 3]) {
         // Arm the timer from the completion, then let it fire.
         let idle = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap();
         assert!(idle.is_none());
@@ -3000,7 +3011,7 @@ async fn walk_leases(tunnels: [u32; 3]) {
     let token = loop {
         let next = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap();
         match next {
@@ -3409,7 +3420,6 @@ async fn a_second_address_shrinks_room_for_new_streams_and_closes_none() {
 #[tokio::test]
 async fn paced_data_waits_for_a_session_being_opened_without_a_lookup() {
     let via = [crate::tunnels::TunnelId::fixture(1)];
-    let grants = [(via[0], 8192)];
     let leases = [weaver_i2p_proto::lease::Lease {
         gateway: crate::RouterHash::new([3; 32]),
         tunnel: 9,
@@ -3421,14 +3431,7 @@ async fn paced_data_waits_for_a_session_being_opened_without_a_lookup() {
     left.write_all(&[1; MTU]).await.unwrap();
     assert!(
         pair.a
-            .output_on(
-                &pair.env,
-                |_| panic!(),
-                &via,
-                &grants,
-                1,
-                |_| Remote::Opening
-            )
+            .output_on(&pair.env, |_| panic!(), &via, 1, |_| Remote::Opening)
             .await
             .unwrap()
             .is_none()
@@ -3438,7 +3441,7 @@ async fn paced_data_waits_for_a_session_being_opened_without_a_lookup() {
     pair.a.leases_changed(peer);
     let (_, token) = pair
         .a
-        .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -3449,7 +3452,6 @@ async fn paced_data_waits_for_a_session_being_opened_without_a_lookup() {
 async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
     use crate::events::{PathChange, SendLimit};
     let via = [crate::tunnels::TunnelId::fixture(1)];
-    let grants = [(via[0], 8192)];
     let leases = [weaver_i2p_proto::lease::Lease {
         gateway: crate::RouterHash::new([3; 32]),
         tunnel: 9,
@@ -3461,7 +3463,7 @@ async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
     left.write_all(&[1; MTU]).await.unwrap();
     let (_, token) = pair
         .a
-        .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &leases)
+        .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &leases)
         .await
         .unwrap()
         .unwrap();
@@ -3471,7 +3473,7 @@ async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
     let lost = pair.env.now();
     assert!(
         pair.a
-            .output_routed(&pair.env, |_| panic!(), &via, &grants, 1, |_| &[])
+            .output_routed(&pair.env, |_| panic!(), &via, 1, |_| &[])
             .await
             .unwrap()
             .is_none()
@@ -3483,7 +3485,7 @@ async fn streams_count_paths_taken_and_lost_and_time_held_by_each_limit() {
             .advance(pair.a.next_deadline().unwrap() - pair.env.now());
         if let Some((_, Some(token))) = pair
             .a
-            .output_routed(&pair.env, |_| {}, &via, &grants, 1, |_| &leases)
+            .output_routed(&pair.env, |_| {}, &via, 1, |_| &leases)
             .await
             .unwrap()
         {
