@@ -737,6 +737,7 @@ test("a new instance starts from what the chosen script's header declares", asyn
       "Scan",
       "Schedule",
       "Feed",
+      "Rule",
     ]);
     await page
       .getByRole("menuitemradio", { name: "Post-processing", exact: true })
@@ -818,6 +819,39 @@ test("a new instance starts from what the chosen script's header declares", asyn
         },
       },
     ]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("a job a rule runs has no event, categories or run times", async () => {
+  const page = await open("?scripts");
+  try {
+    await row(page, "Notify").waitFor();
+    await action(table(page), "Add job").click();
+    const editor = creator(page);
+    await pick(page, editor, "Script", "Cleanup · cleanup.sh");
+    await action(editor, "Script")
+      .getByText("Cleanup · cleanup.sh", { exact: true })
+      .waitFor();
+    await action(editor, "Categories").waitFor();
+    await pick(page, editor, "Trigger", "Rule");
+    await action(editor, "Categories").waitFor({ state: "detached" });
+    assert.equal(await action(editor, "Queue event").count(), 0);
+    assert.equal(await field(editor, "Run times").count(), 0);
+    await field(editor, "Job name").fill("Tidy up");
+    await action(editor, "Save").click();
+    await status(page, "Tidy up created").waitFor();
+    await rows(group(page, "Rule")).first().and(row(page, "Tidy up")).waitFor();
+    const { input } = (await daemon(page)).requests.at(-1).variables;
+    assert.equal(input.trigger, "RULE");
+    assert.equal(input.queueEvent, null);
+    assert.deepEqual(input.categories, []);
+    assert.deepEqual(input.schedule, {
+      days: [],
+      times: [],
+      runAtStartup: false,
+    });
   } finally {
     await page.close();
   }
@@ -3097,6 +3131,7 @@ test("the trigger filter asks the daemon for one kind from its first page", asyn
       "Scan",
       "Schedule",
       "Feed",
+      "Rule",
     ];
     assert.equal(
       await page.getByRole("menuitemradio").count(),

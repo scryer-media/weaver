@@ -126,6 +126,12 @@ export const PANEL_ENTRIES = [
     icon: "schedules",
   },
   {
+    slug: "rules",
+    label: "next.settings.panel.rules",
+    tag: "beta",
+    icon: "rules",
+  },
+  {
     slug: "scripts/configuration",
     group: "scripts",
     label: "next.settings.panel.scriptsConfiguration",
