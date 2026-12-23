@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::task::{Context, Poll, Waker};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -1318,11 +1319,20 @@ async fn a_choke_weaver_sends_carries_60001() {
 // Packets `seqs` arrive at the one stream of `pair.a`, all at once; returns
 // the packets the peer receives in answer.
 async fn answers(pair: &mut Pair, seqs: impl IntoIterator<Item = u32>) -> Vec<Packet> {
+    answers_to(pair, seqs.into_iter().map(|seq| (seq, 0))).await
+}
+
+// As `answers`, for packets of the payload sizes given.
+async fn answers_to(
+    pair: &mut Pair,
+    packets: impl IntoIterator<Item = (u32, usize)>,
+) -> Vec<Packet> {
     let now = pair.env.now();
     let flow = pair.a.flows.values_mut().next().unwrap();
-    for seq in seqs {
+    for (seq, size) in packets {
         let packet = Packet {
             seq,
+            payload: vec![0; size].into(),
             ..Packet::default()
         };
         flow.input(packet, now, &pair.budget).unwrap();
@@ -1426,10 +1436,10 @@ async fn a_full_reader_chokes_and_still_names_its_hole() {
     let now = pair.env.now();
     let flow = pair.a.flows.values_mut().next().unwrap();
     let first = flow.rx.next();
-    let hole = first + 505;
+    let hole = first + 768;
     let held = hole + 1..hole + 11;
-    let early = first..first + 100;
-    for seq in early.chain(held.clone()).chain(first + 100..hole) {
+    let early = first..first + 300;
+    for seq in early.chain(held.clone()).chain(first + 300..hole) {
         let packet = Packet {
             seq,
             payload: vec![0; MTU].into(),
@@ -1457,10 +1467,106 @@ async fn a_full_reader_chokes_and_still_names_its_hole() {
     assert!(data.nacks.is_empty());
 }
 
-// Reads that leave the receiver holding no more than half its bound.
+const FULL: usize = MTU + window::RECEIVE_OVERHEAD;
+
+// The one stream of `pair.a`: charged bytes unread, and those with what is
+// held ahead of a hole.
+fn holds(pair: &Pair) -> (usize, usize) {
+    let rx = &pair.a.flows.values().next().unwrap().rx;
+    let app = pair.a.flows.values().next().unwrap().mail.lock();
+    let unread = app.queued() + app.incoming.len() * window::RECEIVE_OVERHEAD;
+    (unread, rx.peer_held().load(Relaxed))
+}
+
+// A closed hole hands the reader a window it has had no turn to read. The
+// sizes and order are those of a stream met on the network: 507 packets
+// released at once, and five more, 402 to 406 past the next hole, before
+// the reader ran.
+#[tokio::test]
+async fn a_window_released_at_once_is_no_slow_reader_and_loses_no_arrival() {
+    let mut pair = Pair::new();
+    let (mut left, _right) = pair.connect().await;
+    let first = pair.a.flows.values().next().unwrap().rx.next();
+    let hole = first + 6;
+    let next = hole + 507;
+    let unread = (first..hole).map(|seq| (seq, if seq == first { 136 } else { MTU }));
+    let ahead = (hole + 1..next).map(|seq| (seq, MTU));
+    for packet in answers_to(&mut pair, unread.chain(ahead)).await {
+        assert_eq!((packet.ack, packet.delay), (Some(next - 1), None));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    assert_eq!(holds(&pair), (10_060, 10_060 + 989_736));
+    for packet in answers_to(&mut pair, [(hole, MTU)]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(next - 1), None));
+        assert!(packet.nacks.is_empty());
+    }
+    assert_eq!(holds(&pair), (1_001_752, 1_001_752));
+    // The five open a hole too wide for one ACK to list, and that alone is
+    // what the peer is told to stop for.
+    for packet in answers_to(&mut pair, (next + 402..next + 407).map(|seq| (seq, MTU))).await {
+        assert_eq!((packet.ack, packet.delay), (Some(next + 254), Some(60_001)));
+        assert!(missing(&packet).into_iter().eq(next..next + 255));
+    }
+    let rx = &pair.a.flows.values().next().unwrap().rx;
+    assert_eq!(rx.choke(), Some(window::Choke::Unlisted));
+    assert_eq!(holds(&pair), (1_001_752, 1_001_752 + 5 * FULL));
+    // The reader's turn, then the missing run: the ACK covers the five.
+    let mut bytes = vec![0; 136 + 512 * MTU];
+    left.read_exact(&mut bytes).await.unwrap();
+    for packet in answers_to(&mut pair, (next..next + 402).map(|seq| (seq, MTU))).await {
+        assert_eq!(packet.ack, Some(next + 406));
+        assert!(packet.nacks.is_empty());
+        assert_ne!(packet.delay, Some(60_001));
+    }
+}
+
+// Half a window the reader left unread is its own; a window released on top
+// of it reaches the bound.
+#[tokio::test]
+async fn a_window_released_onto_half_a_window_unread_is_meant_to_choke() {
+    for (unread, delay) in [(255, None), (256, Some(60_001)), (257, Some(60_001))] {
+        let mut pair = Pair::new();
+        let (_left, _right) = pair.connect().await;
+        let first = pair.a.flows.values().next().unwrap().rx.next();
+        let hole = first + unread;
+        let end = hole + 512;
+        let held = (first..hole).chain(hole + 1..end).map(|seq| (seq, MTU));
+        for packet in answers_to(&mut pair, held).await {
+            assert_eq!((packet.ack, packet.delay), (Some(end - 1), None));
+            assert_eq!(missing(&packet), [hole]);
+        }
+        for packet in answers_to(&mut pair, [(hole, MTU)]).await {
+            assert_eq!((packet.ack, packet.delay), (Some(end - 1), delay));
+            assert!(packet.nacks.is_empty());
+        }
+    }
+}
+
+// What waits behind a hole waits for the sender's repair. The reader has
+// nothing to read, and the stream holds a window and no more.
+#[tokio::test]
+async fn a_window_ahead_of_a_hole_is_no_slow_reader() {
+    let mut pair = Pair::new();
+    let (_left, _right) = pair.connect().await;
+    let hole = pair.a.flows.values().next().unwrap().rx.next();
+    let end = hole + 512;
+    for packet in answers_to(&mut pair, (hole + 1..end).map(|seq| (seq, MTU))).await {
+        assert_eq!((packet.ack, packet.delay), (Some(end - 1), None));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    assert_eq!(holds(&pair), (0, 511 * FULL));
+    // The next is past the window: dropped, and said so.
+    for packet in answers_to(&mut pair, [(end, MTU)]).await {
+        assert_eq!((packet.ack, packet.delay), (Some(end - 1), Some(65_535)));
+        assert_eq!(missing(&packet), [hole]);
+    }
+    assert_eq!(holds(&pair), (0, 511 * FULL));
+    assert!(holds(&pair).1 <= window::RECEIVE_BOUND);
+}
+
+// Reads that leave the receiver no more than half a window unread.
 fn reads_to_reopen(sent: usize) -> usize {
-    let cost = MTU + window::RECEIVE_OVERHEAD;
-    sent - window::RECEIVE_BOUND / 2 / cost
+    sent - window::RECEIVE_BOUND / 2 / FULL
 }
 
 // A choked Java sender sends only resends (Connection.java:244-247) and
@@ -1759,13 +1865,15 @@ async fn data_is_acked_on_arrival_while_the_reader_takes_nothing() {
 }
 
 #[tokio::test]
-async fn a_full_queue_reopens_once_half_of_it_is_read() {
+async fn a_full_queue_chokes_at_a_window_and_a_half_and_reopens_at_half_a_window() {
     let mut pair = Pair::new();
     let (mut left, mut right) = pair.connect().await;
     let sent = fill_until_choked(&mut pair, &mut left).await;
+    assert_eq!(sent, 768);
     left.write_u8(99).await.unwrap();
     assert!(pair.a.output(&pair.env).await.unwrap().is_none());
     let reopen = reads_to_reopen(sent);
+    assert_eq!(sent - reopen, 256);
     for read in 1..=reopen {
         let mut packet = [0; MTU];
         right.read_exact(&mut packet).await.unwrap();

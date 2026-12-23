@@ -101,7 +101,8 @@ const LISTED: u32 = 255;
 /// Why this side holds the peer's fresh data back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Choke {
-    /// The reader has yet to take what the stream may hold.
+    /// The reader has left [`UNREAD_BOUND`] unread, or the destination's
+    /// streams hold its share.
     ReaderFull,
     /// A packet arrived `WINDOW` or more past the one next in order and
     /// was dropped.
@@ -327,13 +328,21 @@ impl Reserve {
     }
 }
 
-/// Charged bytes one stream holds for its reader, received in order or
-/// ahead of a hole: a full window of full packets. That covers the
-/// largest window either reference sends into (i2pd 512 packets; Java
-/// 128, with a 130-packet receive buffer). Reaching it chokes the peer;
-/// half of it free again lifts the choke.
+/// Charged bytes one stream holds ahead of a hole: a full window of full
+/// packets. That covers the largest window either reference sends into
+/// (i2pd 512 packets; Java 128, with a 130-packet receive buffer). A
+/// packet past it is dropped unacknowledged. A reader that left
+/// [`UNREAD_BOUND`] is no longer full once no more than half of this is
+/// unread.
 pub(super) const RECEIVE_BOUND: usize = WINDOW * (super::MTU + RECEIVE_OVERHEAD);
-/// A peer that sends on through a choke is refused past twice the bound.
+/// Charged bytes received in order and not yet read that choke the peer.
+/// More than the window a closed hole can release at once, which the
+/// reader has had no turn to read and must not read as a slow reader: i2pd
+/// too keeps its unread limit above its window (Streaming.cpp:273).
+const UNREAD_BOUND: usize = RECEIVE_BOUND + RECEIVE_BOUND / 2;
+/// Charged bytes one stream holds in all, unread and ahead of a hole.
+/// From [`UNREAD_BOUND`] up to it, what a peer sends on through a choke is
+/// still taken.
 const RECEIVE_CEILING: usize = RECEIVE_BOUND * 2;
 /// One stream's full hold fits whatever the pool size.
 const HOLD_FLOOR: usize = RECEIVE_BOUND;
@@ -458,11 +467,13 @@ impl Receive {
         let reserved = !ahead && Arc::strong_count(&self.progress) == 1;
         let held = self.queued + self.ahead + cost;
         let peer = self.peer_held.load(Ordering::Relaxed) + cost;
-        // A peer that sends on through a choke is refused past twice
-        // either bound. A packet past either bound and a hole is dropped
-        // unacknowledged, so the sender repairs it once the hole closes.
+        // Any but the reserved packet is refused past the stream's ceiling
+        // or twice the destination's share. One ahead of a hole is also
+        // refused past the bound on those alone, whatever is unread, or
+        // past the share. No refused packet is acknowledged, so the sender
+        // repairs it.
         if !reserved && (held > RECEIVE_CEILING || peer > self.peer_hold * 2)
-            || ahead && (held > RECEIVE_BOUND || peer > self.peer_hold)
+            || ahead && (self.ahead + cost > RECEIVE_BOUND || peer > self.peer_hold)
         {
             return Err(Error::Held);
         }
@@ -559,8 +570,9 @@ impl Receive {
     }
 
     /// Move contiguous chunks to the application queue as they arrive, so
-    /// the ACK covers what is received, not what is read. The queue is
-    /// bounded by [`RECEIVE_BOUND`]; the read-side wakeup rechecks it.
+    /// the ACK covers what is received, not what is read. The queue
+    /// chokes the peer at [`UNREAD_BOUND`]; the read-side wakeup rechecks
+    /// it.
     pub fn deliver(&mut self, mail: &Mail) -> bool {
         let before = self.next;
         let mut app = mail.lock();
@@ -598,14 +610,16 @@ impl Receive {
         if self.ahead == 0 && self.slots.allocated() {
             self.slots.release();
         }
-        // The destination's share chokes only a stream that holds data, so
-        // its own reads reopen it.
+        // Data ahead of a hole waits for its sender, not for the reader, so
+        // the stream's own bound counts only what is unread. The
+        // destination's share is about memory and counts both; it chokes
+        // only a stream that holds data, so its own reads reopen it.
         let peer = self.peer_held.load(Ordering::Relaxed);
-        let full = held >= RECEIVE_BOUND
+        let full = self.queued >= UNREAD_BOUND
             || held > 0 && peer >= self.peer_hold
             || self.blocked
                 && !self.closed
-                && (held > RECEIVE_BOUND / 2 || held > 0 && peer > self.peer_hold / 2);
+                && (self.queued > RECEIVE_BOUND / 2 || held > 0 && peer > self.peer_hold / 2);
         let changed = full != self.blocked;
         self.blocked = full;
         // The reader wakes once its read mark is met, the queue is full
@@ -1866,21 +1880,57 @@ mod tests {
         }
         assert_eq!(listed(&rx), (Some(149), vec![100]));
         arrive(&mut rx, 100).unwrap();
-        // The choke comes at the bound: a full window of full packets.
+        // The choke comes at a window and a half of full packets.
         let mut seq = 150;
         while !rx.blocked {
             arrive(&mut rx, seq).unwrap();
             seq += 1;
         }
-        assert_eq!(seq as usize, WINDOW);
+        assert_eq!(seq as usize, WINDOW + WINDOW / 2);
         assert_eq!(listed(&rx), (Some(seq - 1), vec![]));
-        // A peer that sends on through the choke is held to twice the bound.
+        // A peer that sends on through the choke is held to the ceiling.
         while arrive(&mut rx, seq).is_ok() {
             seq += 1;
         }
         assert_eq!(seq as usize, 2 * WINDOW);
         assert!(matches!(arrive(&mut rx, seq), Err(Error::Held)));
         assert_eq!(listed(&rx), (Some(seq - 1), vec![]));
+    }
+
+    // Unread data takes nothing from what may be held past a hole, up to the
+    // ceiling on both.
+    #[test]
+    fn unread_data_and_data_past_a_hole_share_only_the_ceiling() {
+        let budget = Budget::new(64).unwrap();
+        let size = weaver_i2p_proto::streaming::MTU;
+        let cost = Receive::cost(&vec![0; size]);
+        for (unread, ahead) in [(1, 511), (512, 511), (767, 257)] {
+            let held = Arc::new(AtomicUsize::new(0));
+            let mut rx = Receive::new(
+                &budget,
+                Arc::new(Reserve::new(&budget).unwrap()),
+                held.clone(),
+            );
+            let mail = Mail::new(1, budget.clone(), Arc::default()).unwrap();
+            for seq in 0..unread {
+                rx.insert(&data(seq, size), &budget).unwrap();
+                rx.deliver(&mail);
+            }
+            let mut kept = 0;
+            for seq in unread + 1..unread + WINDOW as u32 {
+                match rx.insert(&data(seq, size), &budget) {
+                    Ok(_) => kept += 1,
+                    Err(Error::Held) => {}
+                    Err(error) => panic!("{error:?}"),
+                }
+                rx.deliver(&mail);
+            }
+            assert_eq!(kept, ahead);
+            assert_eq!(rx.choke(), None);
+            let total = held.load(Ordering::Relaxed);
+            assert_eq!(total, (unread + ahead) as usize * cost);
+            assert!(total <= RECEIVE_CEILING);
+        }
     }
 
     #[test]
