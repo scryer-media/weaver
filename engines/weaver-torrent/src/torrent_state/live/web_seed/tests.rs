@@ -2102,7 +2102,11 @@ impl MagnetWithSeed {
         )
         .await?
         .into_handle()
-        .context("expected a handle")?;
+        .context("expected a handle")?
+        // It turns a connection away until its torrent runs, and a magnet
+        // asks each peer once.
+        .wait_until_initialized()
+        .await?;
         let peer_addr = peer.listen_addr().context("the peer is not listening")?;
 
         let seed = WebSeed {
@@ -2838,21 +2842,27 @@ impl Seeded {
     }
 
     // Once the run's `started` announce is answered, so none is in flight
-    // as time moves. A row a run follows on from carries the last run's
+    // as time moves. The clock stands still until then: the run asks its web
+    // seeds at once, and their answers cross real sockets. A row a run follows on from carries the last run's
     // answer: after an unpause, wait first for the tracker to hear the new
     // `started`.
     async fn announced(&self) -> anyhow::Result<()> {
-        self.handle.wait_until_initialized().await?;
-        loop {
-            if let Some(status) = self.handle.tracker_status() {
-                status
-                    .subscribe()
-                    .wait_for(|rows| rows.iter().all(|row| !row.in_flight && row.last.is_some()))
-                    .await?;
-                return Ok(());
+        clock_held(async {
+            self.handle.wait_until_initialized().await?;
+            loop {
+                if let Some(status) = self.handle.tracker_status() {
+                    status
+                        .subscribe()
+                        .wait_for(|rows| {
+                            rows.iter().all(|row| !row.in_flight && row.last.is_some())
+                        })
+                        .await?;
+                    return Ok(());
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
+        })
+        .await
     }
 
     // Once `n` connections to a seed failed: each kept what it part read
@@ -2878,6 +2888,20 @@ fn url_seed(server: &Server, path: &str) -> WebSeed {
         url: server.url(path),
         kind: WebSeedKind::Url,
         named_by: NamedBy::Operator,
+    }
+}
+
+// What `wait` resolves to, the paused clock held where it is meanwhile. The
+// runtime moves a paused clock to the next timer whenever no task can run,
+// a read of a real socket waiting or not; here one always can.
+async fn clock_held<T>(wait: impl Future<Output = T>) -> T {
+    let mut wait = std::pin::pin!(wait);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut wait => return done,
+            () = tokio::task::yield_now() => {}
+        }
     }
 }
 
