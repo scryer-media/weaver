@@ -21,6 +21,7 @@ export const nextDe: LocaleDictionary = {
   "next.shell.reconnectingPolling":
     "Verbindung wird wiederhergestellt — Abfrage läuft",
   "next.shell.reconnecting": "Verbindung wird wiederhergestellt",
+  "next.shell.tooManyTabs": "Zu viele Tabs geöffnet",
   "next.shell.connected": "Verbunden",
   "next.shell.updateAvailable": "Update verfügbar",
   "next.shell.updateVersion": "v{{version}} ist erschienen",
@@ -1627,6 +1628,39 @@ export const nextDe: LocaleDictionary = {
     "Wie viele Skripte gleichzeitig laufen dürfen, über alle Downloads und Ereignisse hinweg. Die Skripte eines Downloads laufen weiterhin nacheinander.",
   "next.postProcessing.grace": "Frist zum Beenden",
   "next.postProcessing.interpreters": "Interpreter",
+  "next.scriptRuntime.autoUpdate": "Automatisch aktualisieren",
+  "next.scriptRuntime.lineDropped": "{{line}} wird nicht mehr angeboten",
+  "next.scriptRuntime.upgrade": "Auf {{version}} aktualisieren",
+  "next.scriptRuntime.error.unreachable":
+    "Der Download-Server ist nicht erreichbar.",
+  "next.scriptRuntime.error.hostError":
+    "Der Download-Server hat mit einem Fehler geantwortet.",
+  "next.scriptRuntime.error.tooLarge":
+    "Der Download ist größer, als Weaver annimmt.",
+  "next.scriptRuntime.error.brokenOff": "Der Download ist abgebrochen.",
+  "next.scriptRuntime.error.stalled": "Der Download ist stehen geblieben.",
+  "next.scriptRuntime.error.listing":
+    "Die Liste der Versionen konnte nicht gelesen werden.",
+  "next.scriptRuntime.error.noRelease":
+    "Für diesen Rechner gibt es keine Version.",
+  "next.scriptRuntime.error.notOffered": "Diese Version wird nicht angeboten.",
+  "next.scriptRuntime.error.mismatch":
+    "Der Download stimmt nicht mit der veröffentlichten Datei überein.",
+  "next.scriptRuntime.error.archive":
+    "Das heruntergeladene Archiv ist nicht verwendbar.",
+  "next.scriptRuntime.error.disk":
+    "Das Datenverzeichnis konnte nicht gelesen oder beschrieben werden.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY":
+    "Es wird gerade installiert oder entfernt.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED":
+    "Es ist bereits installiert.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Es ist nicht installiert.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Diese Version wird nicht angeboten.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Diese Version wird nicht angeboten.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Das Datenverzeichnis konnte nicht gelesen oder beschrieben werden.",
   "next.postProcessing.interpretersNote":
     "leer nutzt, was im PATH des Daemons liegt",
   "next.postProcessing.directory": "Skriptverzeichnis",
@@ -1748,6 +1782,11 @@ export const nextDe: LocaleDictionary = {
     "Der Auftrag wird entfernt, zusammen mit seinem Platz in jedem Feed. Die Skriptdatei bleibt unberührt.",
   "next.postProcessing.feedGroupNote":
     "läuft für die Feeds, an die sie angehängt ist",
+  "next.postProcessing.unconfinedChip": "Ohne Sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Skripte in Sandbox ausführen",
+  "next.postProcessing.requireSandbox": "Sandbox erzwingen",
+  "next.postProcessing.sandboxFolders": "Zusätzliche Ordner",
   "next.postProcessing.globalScriptsRun": "Globale Skripte laufen",
   "next.postProcessing.globalScriptsRunHelp":
     "Ein globales Skript ist ein Auftrag ohne eigene Kategorie und läuft vor den Skripten der Kategorie. Hier wird festgelegt, ob es auch für einen Download läuft, dessen Kategorie eigene Skripte hat.",

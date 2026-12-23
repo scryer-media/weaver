@@ -20,6 +20,7 @@ export const nextEs: LocaleDictionary = {
   "next.shell.signOutFailed": "No se pudo cerrar sesión",
   "next.shell.reconnectingPolling": "Reconectando — sondeando",
   "next.shell.reconnecting": "Reconectando",
+  "next.shell.tooManyTabs": "Demasiadas pestañas abiertas",
   "next.shell.connected": "Conectado",
   "next.shell.updateAvailable": "Actualización disponible",
   "next.shell.updateVersion": "v{{version}} ya está disponible",
@@ -1607,6 +1608,35 @@ export const nextEs: LocaleDictionary = {
     "Cuántos scripts pueden ejecutarse a la vez, entre todas las descargas y eventos. Los scripts de una misma descarga siguen ejecutándose uno tras otro.",
   "next.postProcessing.grace": "Margen de finalización",
   "next.postProcessing.interpreters": "Intérpretes",
+  "next.scriptRuntime.autoUpdate": "Actualización automática",
+  "next.scriptRuntime.lineDropped": "{{line}} ya no se ofrece",
+  "next.scriptRuntime.upgrade": "Actualizar a {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "No se pudo conectar con el servidor de descarga.",
+  "next.scriptRuntime.error.hostError":
+    "El servidor de descarga respondió con un error.",
+  "next.scriptRuntime.error.tooLarge":
+    "La descarga es mayor de lo que Weaver acepta.",
+  "next.scriptRuntime.error.brokenOff": "La descarga se interrumpió.",
+  "next.scriptRuntime.error.stalled": "La descarga se detuvo.",
+  "next.scriptRuntime.error.listing": "No se pudo leer la lista de versiones.",
+  "next.scriptRuntime.error.noRelease":
+    "No hay ninguna versión para esta máquina.",
+  "next.scriptRuntime.error.notOffered": "Esa versión no se ofrece.",
+  "next.scriptRuntime.error.mismatch":
+    "La descarga no coincide con el archivo publicado.",
+  "next.scriptRuntime.error.archive":
+    "El archivo comprimido descargado no se puede usar.",
+  "next.scriptRuntime.error.disk":
+    "No se pudo leer o escribir el directorio de datos.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Se está instalando o quitando.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Ya está instalado.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "No está instalado.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Esa versión no se ofrece.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Esa versión no se ofrece.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "No se pudo leer o escribir el directorio de datos.",
   "next.postProcessing.interpretersNote":
     "en blanco usa lo que haya en el PATH del daemon",
   "next.postProcessing.directory": "Directorio de scripts",
@@ -1729,6 +1759,11 @@ export const nextEs: LocaleDictionary = {
     "El trabajo se elimina, junto con su lugar en cualquier feed. El archivo del script no se toca.",
   "next.postProcessing.feedGroupNote":
     "se ejecuta en los feeds a los que está adjunta",
+  "next.postProcessing.unconfinedChip": "Sin aislar",
+  "next.postProcessing.sandbox": "Entorno aislado",
+  "next.postProcessing.sandboxScripts": "Ejecutar scripts en entorno aislado",
+  "next.postProcessing.requireSandbox": "Exigir entorno aislado",
+  "next.postProcessing.sandboxFolders": "Carpetas adicionales",
   "next.postProcessing.globalScriptsRun": "Los scripts globales se ejecutan",
   "next.postProcessing.globalScriptsRunHelp":
     "Un script global es un trabajo sin categoría propia y se ejecuta antes que los de la categoría. Aquí se decide si también se ejecuta para una descarga cuya categoría tiene scripts.",

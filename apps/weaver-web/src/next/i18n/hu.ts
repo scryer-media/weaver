@@ -19,6 +19,7 @@ export const nextHu: LocaleDictionary = {
   "next.shell.signOutFailed": "A kijelentkezés sikertelen",
   "next.shell.reconnectingPolling": "Újracsatlakozás – lekérdezéssel",
   "next.shell.reconnecting": "Újracsatlakozás",
+  "next.shell.tooManyTabs": "Túl sok lap van nyitva",
   "next.shell.connected": "Csatlakozva",
   "next.shell.updateAvailable": "Frissítés érhető el",
   "next.shell.updateVersion": "Megjelent a v{{version}}",
@@ -1602,6 +1603,33 @@ export const nextHu: LocaleDictionary = {
     "Hány szkript futhat egyszerre az összes letöltésre és eseményre együtt. Egy letöltés saját szkriptjei továbbra is egymás után futnak.",
   "next.postProcessing.grace": "Leállítási türelmi idő",
   "next.postProcessing.interpreters": "Értelmezők",
+  "next.scriptRuntime.autoUpdate": "Automatikus frissítés",
+  "next.scriptRuntime.lineDropped": "A(z) {{line}} már nem érhető el",
+  "next.scriptRuntime.upgrade": "Frissítés erre: {{version}}",
+  "next.scriptRuntime.error.unreachable": "A letöltőkiszolgáló nem érhető el.",
+  "next.scriptRuntime.error.hostError":
+    "A letöltőkiszolgáló hibával válaszolt.",
+  "next.scriptRuntime.error.tooLarge":
+    "A letöltés nagyobb, mint amit a Weaver elfogad.",
+  "next.scriptRuntime.error.brokenOff": "A letöltés megszakadt.",
+  "next.scriptRuntime.error.stalled": "A letöltés elakadt.",
+  "next.scriptRuntime.error.listing": "A verziók listája nem olvasható.",
+  "next.scriptRuntime.error.noRelease": "Ehhez a géphez nincs verzió.",
+  "next.scriptRuntime.error.notOffered": "Ez a verzió nem választható.",
+  "next.scriptRuntime.error.mismatch":
+    "A letöltés nem egyezik a közzétett fájllal.",
+  "next.scriptRuntime.error.archive": "A letöltött archívum nem használható.",
+  "next.scriptRuntime.error.disk":
+    "Az adatkönyvtár nem olvasható vagy nem írható.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Telepítés vagy eltávolítás folyamatban.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Már telepítve van.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Nincs telepítve.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Ez a verzió nem választható.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Ez a verzió nem választható.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Az adatkönyvtár nem olvasható vagy nem írható.",
   "next.postProcessing.interpretersNote":
     "üresen a szolgáltatás PATH-jában lévőt használja",
   "next.postProcessing.directory": "Szkriptkönyvtár",
@@ -1721,6 +1749,11 @@ export const nextHu: LocaleDictionary = {
     "A feladat törlődik, a hírcsatornákon elfoglalt helyével együtt. A szkriptfájl nem változik.",
   "next.postProcessing.feedGroupNote":
     "azokon a hírcsatornákon fut, amelyekhez csatolva van",
+  "next.postProcessing.unconfinedChip": "Homokozó nélkül",
+  "next.postProcessing.sandbox": "Homokozó",
+  "next.postProcessing.sandboxScripts": "Szkriptek futtatása homokozóban",
+  "next.postProcessing.requireSandbox": "Homokozó megkövetelése",
+  "next.postProcessing.sandboxFolders": "További mappák",
   "next.postProcessing.globalScriptsRun": "Globális szkriptek futtatása",
   "next.postProcessing.globalScriptsRunHelp":
     "A globális szkript saját kategória nélküli feladat, amely a kategória saját feladatai előtt fut. Ez határozza meg, hogy olyan letöltésnél is fut-e, amelynek kategóriájához vannak szkriptek.",

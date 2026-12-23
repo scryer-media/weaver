@@ -2921,3 +2921,20 @@ kind = "sql"
 file = "migrations/0186_script_rule_trigger/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 187
+description = "Folders the operator opens to scripts"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0187_script_confinement_paths/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0187_script_confinement_paths/postgres.sql"
+engine = "postgres"
+scope = "all"

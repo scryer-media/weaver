@@ -203,6 +203,10 @@ test("a sentence names a list of names the refusal carries, joined", () => {
 // Left to the daemon's own words: the tunnel engine's text, and two refusals of
 // requests this interface never sends.
 const UNWORDED = [
+  // Nothing here offers what these refuse.
+  "SCRIPT_RUNTIME_UNSUPPORTED",
+  "SCRIPT_RUNTIME_UNAVAILABLE",
+  "SCRIPT_RUNTIME_VERSION_INVALID",
   "PROXY_TUNNEL_CONFIGURATION",
   "ROUTE_AND_ROUTING_BOTH",
   "ROUTE_DIRECT_PATH_FALSE",
@@ -214,6 +218,7 @@ test("every code the daemon refuses with has a sentence here", () => {
   const source = [
     "../../../server/crates/weaver-server-net/src/proxies/refusal.rs",
     "../../../server/crates/weaver-server-net/src/vpn_providers/refusal.rs",
+    "../../../server/crates/weaver-server-api/src/script_runtimes.rs",
   ]
     .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
     .join("\n");

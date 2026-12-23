@@ -19,6 +19,7 @@ export const nextDa: LocaleDictionary = {
   "next.shell.signOutFailed": "Kunne ikke logge ud",
   "next.shell.reconnectingPolling": "Genopretter forbindelse — polling",
   "next.shell.reconnecting": "Genopretter forbindelse",
+  "next.shell.tooManyTabs": "For mange åbne faner",
   "next.shell.connected": "Forbundet",
   "next.shell.updateAvailable": "Opdatering tilgængelig",
   "next.shell.updateVersion": "v{{version}} er udkommet",
@@ -1579,6 +1580,32 @@ export const nextDa: LocaleDictionary = {
     "Hvor mange scripts der må køre på én gang på tværs af alle downloads og hændelser. En downloads egne scripts kører stadig ét ad gangen.",
   "next.postProcessing.grace": "Frist før afbrydelse",
   "next.postProcessing.interpreters": "Fortolkere",
+  "next.scriptRuntime.autoUpdate": "Automatisk opdatering",
+  "next.scriptRuntime.lineDropped": "{{line}} tilbydes ikke længere",
+  "next.scriptRuntime.upgrade": "Opgrader til {{version}}",
+  "next.scriptRuntime.error.unreachable": "Downloadserveren kunne ikke nås.",
+  "next.scriptRuntime.error.hostError": "Downloadserveren svarede med en fejl.",
+  "next.scriptRuntime.error.tooLarge":
+    "Filen er større, end Weaver tager imod.",
+  "next.scriptRuntime.error.brokenOff": "Downloadet blev afbrudt.",
+  "next.scriptRuntime.error.stalled": "Downloadet gik i stå.",
+  "next.scriptRuntime.error.listing": "Listen over versioner kunne ikke læses.",
+  "next.scriptRuntime.error.noRelease":
+    "Der er ingen version til denne maskine.",
+  "next.scriptRuntime.error.notOffered": "Den version tilbydes ikke.",
+  "next.scriptRuntime.error.mismatch":
+    "Den hentede fil svarer ikke til den udgivne.",
+  "next.scriptRuntime.error.archive": "Det hentede arkiv kan ikke bruges.",
+  "next.scriptRuntime.error.disk": "Datamappen kunne ikke læses eller skrives.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Den installeres eller fjernes lige nu.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED":
+    "Den er allerede installeret.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Den er ikke installeret.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Den version tilbydes ikke.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Den version tilbydes ikke.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datamappen kunne ikke læses eller skrives.",
   "next.postProcessing.interpretersNote":
     "tom bruger det, der ligger i dæmonens PATH",
   "next.postProcessing.directory": "Scriptmappe",
@@ -1694,6 +1721,11 @@ export const nextDa: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "Jobbet fjernes sammen med sin plads på alle feeds. Scriptfilen berøres ikke.",
   "next.postProcessing.feedGroupNote": "kører på de feeds, det er knyttet til",
+  "next.postProcessing.unconfinedChip": "Uden sandkasse",
+  "next.postProcessing.sandbox": "Sandkasse",
+  "next.postProcessing.sandboxScripts": "Kør scripts i sandkasse",
+  "next.postProcessing.requireSandbox": "Kræv sandkasse",
+  "next.postProcessing.sandboxFolders": "Ekstra mapper",
   "next.postProcessing.globalScriptsRun": "Kørsel af globale scripts",
   "next.postProcessing.globalScriptsRunHelp":
     "Et globalt script er et job uden egen kategori og kører før en kategoris egne. Dette afgør, om det også kører for en download, hvis kategori har scripts.",

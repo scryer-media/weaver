@@ -20,6 +20,7 @@ export const nextRu: LocaleDictionary = {
   "next.shell.signOutFailed": "Не удалось выйти",
   "next.shell.reconnectingPolling": "Переподключение — опрос",
   "next.shell.reconnecting": "Переподключение",
+  "next.shell.tooManyTabs": "Открыто слишком много вкладок",
   "next.shell.connected": "Подключено",
   "next.shell.updateAvailable": "Доступно обновление",
   "next.shell.updateVersion": "Вышла v{{version}}",
@@ -1648,6 +1649,31 @@ export const nextRu: LocaleDictionary = {
     "Сколько скриптов может выполняться одновременно для всех загрузок и событий. Скрипты одной загрузки всё равно выполняются по очереди.",
   "next.postProcessing.grace": "Отсрочка завершения",
   "next.postProcessing.interpreters": "Интерпретаторы",
+  "next.scriptRuntime.autoUpdate": "Автообновление",
+  "next.scriptRuntime.lineDropped": "{{line}} больше не предлагается",
+  "next.scriptRuntime.upgrade": "Обновить до {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Не удалось подключиться к серверу загрузки.",
+  "next.scriptRuntime.error.hostError": "Сервер загрузки ответил ошибкой.",
+  "next.scriptRuntime.error.tooLarge": "Загрузка больше, чем принимает Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Загрузка прервалась.",
+  "next.scriptRuntime.error.stalled": "Загрузка остановилась.",
+  "next.scriptRuntime.error.listing": "Не удалось прочитать список версий.",
+  "next.scriptRuntime.error.noRelease": "Для этого компьютера нет версии.",
+  "next.scriptRuntime.error.notOffered": "Эта версия не предлагается.",
+  "next.scriptRuntime.error.mismatch":
+    "Загрузка не совпадает с опубликованным файлом.",
+  "next.scriptRuntime.error.archive": "Загруженный архив нельзя использовать.",
+  "next.scriptRuntime.error.disk":
+    "Не удалось прочитать или записать каталог данных.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Идёт установка или удаление.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Уже установлено.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Не установлено.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Эта версия не предлагается.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Эта версия не предлагается.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Не удалось прочитать или записать каталог данных.",
   "next.postProcessing.interpretersNote":
     "если пусто, используется то, что есть в PATH службы",
   "next.postProcessing.directory": "Каталог скриптов",
@@ -1771,6 +1797,11 @@ export const nextRu: LocaleDictionary = {
     "Задание удаляется вместе с его местом в лентах. Файл скрипта не затрагивается.",
   "next.postProcessing.feedGroupNote":
     "выполняется для лент, к которым прикреплено",
+  "next.postProcessing.unconfinedChip": "Без песочницы",
+  "next.postProcessing.sandbox": "Песочница",
+  "next.postProcessing.sandboxScripts": "Запускать скрипты в песочнице",
+  "next.postProcessing.requireSandbox": "Требовать песочницу",
+  "next.postProcessing.sandboxFolders": "Дополнительные папки",
   "next.postProcessing.globalScriptsRun": "Запуск глобальных скриптов",
   "next.postProcessing.globalScriptsRunHelp":
     "Глобальный скрипт — это задание без собственной категории; оно выполняется раньше заданий категории. Здесь задаётся, выполняется ли оно также для загрузки, у категории которой есть скрипты.",

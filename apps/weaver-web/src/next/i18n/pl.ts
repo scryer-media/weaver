@@ -19,6 +19,7 @@ export const nextPl: LocaleDictionary = {
   "next.shell.signOutFailed": "Wylogowanie nie powiodło się",
   "next.shell.reconnectingPolling": "Ponowne łączenie — odpytywanie",
   "next.shell.reconnecting": "Ponowne łączenie",
+  "next.shell.tooManyTabs": "Zbyt wiele otwartych kart",
   "next.shell.connected": "Połączono",
   "next.shell.updateAvailable": "Dostępna aktualizacja",
   "next.shell.updateVersion": "Dostępna jest v{{version}}",
@@ -1683,6 +1684,34 @@ export const nextPl: LocaleDictionary = {
     "Ile skryptów może działać jednocześnie, łącznie dla wszystkich pobierań i zdarzeń. Skrypty jednego pobierania nadal działają jeden po drugim.",
   "next.postProcessing.grace": "Czas na zakończenie",
   "next.postProcessing.interpreters": "Interpretery",
+  "next.scriptRuntime.autoUpdate": "Automatyczna aktualizacja",
+  "next.scriptRuntime.lineDropped": "{{line}} nie jest już oferowana",
+  "next.scriptRuntime.upgrade": "Uaktualnij do {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Nie można połączyć się z serwerem pobierania.",
+  "next.scriptRuntime.error.hostError":
+    "Serwer pobierania odpowiedział błędem.",
+  "next.scriptRuntime.error.tooLarge":
+    "Pobierany plik jest większy, niż przyjmuje Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Pobieranie zostało przerwane.",
+  "next.scriptRuntime.error.stalled": "Pobieranie utknęło.",
+  "next.scriptRuntime.error.listing": "Nie można odczytać listy wersji.",
+  "next.scriptRuntime.error.noRelease": "Nie ma wersji dla tego komputera.",
+  "next.scriptRuntime.error.notOffered": "Ta wersja nie jest oferowana.",
+  "next.scriptRuntime.error.mismatch":
+    "Pobrany plik nie zgadza się z opublikowanym.",
+  "next.scriptRuntime.error.archive": "Pobranego archiwum nie można użyć.",
+  "next.scriptRuntime.error.disk":
+    "Nie można odczytać lub zapisać katalogu danych.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Trwa instalacja lub usuwanie.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Jest już zainstalowane.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Nie jest zainstalowane.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Ta wersja nie jest oferowana.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Ta wersja nie jest oferowana.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Nie można odczytać lub zapisać katalogu danych.",
   "next.postProcessing.interpretersNote":
     "puste oznacza to, co jest w PATH usługi",
   "next.postProcessing.directory": "Katalog skryptów",
@@ -1805,6 +1834,11 @@ export const nextPl: LocaleDictionary = {
     "Zadanie zostanie usunięte wraz ze swoim miejscem we wszystkich kanałach. Plik skryptu pozostanie nietknięty.",
   "next.postProcessing.feedGroupNote":
     "działa w kanałach, do których jest dołączone",
+  "next.postProcessing.unconfinedChip": "Bez piaskownicy",
+  "next.postProcessing.sandbox": "Piaskownica",
+  "next.postProcessing.sandboxScripts": "Uruchamiaj skrypty w piaskownicy",
+  "next.postProcessing.requireSandbox": "Wymagaj piaskownicy",
+  "next.postProcessing.sandboxFolders": "Dodatkowe foldery",
   "next.postProcessing.globalScriptsRun": "Uruchamianie skryptów globalnych",
   "next.postProcessing.globalScriptsRunHelp":
     "Skrypt globalny to zadanie bez własnej kategorii, uruchamiane przed zadaniami danej kategorii. To ustawienie decyduje, czy działa także dla pobierania, którego kategoria ma skrypty.",

@@ -13,11 +13,15 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::post_processing::output::PostProcessingOutputQueries;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsQueries;
 
 use serde::{Deserialize, Serialize};
 
+use super::confinement::{
+    ConfinementMode, ConfinementPolicy, ConfinementState, MAX_CONFINEMENT_PATHS,
+};
 use super::model::{
     PostProcessingFacts, PostProcessingResume, PostProcessingSettings, PostProcessingSummary,
     ScriptResult, StartedScript, UnwantedExtensionAction,
@@ -76,6 +80,18 @@ pub trait PostProcessingSettingsQueries {
         settings: PostProcessingSettings,
         preserve_extensions: bool,
     ) -> Result<PostProcessingSettings, StateError>;
+    fn save_script_settings(
+        &self,
+        settings: PostProcessingSettings,
+        preserve_extensions: bool,
+        confinement_paths: Option<Vec<PathBuf>>,
+    ) -> Result<PostProcessingSettings, StateError>;
+    fn script_confinement(&self) -> &ConfinementState;
+    fn confinement_paths(&self) -> Result<Arc<[PathBuf]>, StateError>;
+    fn confinement_policy(
+        &self,
+        settings: &PostProcessingSettings,
+    ) -> Result<ConfinementPolicy, StateError>;
     fn save_unacceptable_extensions(
         &self,
         extensions: Vec<String>,
@@ -246,8 +262,26 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
         settings: PostProcessingSettings,
         preserve_extensions: bool,
     ) -> Result<PostProcessingSettings, StateError> {
-        self.merge_post_processing_settings(
-            "save_post_processing_settings_preserving_extensions",
+        self.save_script_settings(settings, preserve_extensions, None)
+    }
+
+    // [`Self::save_post_processing_settings_preserving_extensions`], with the
+    // directories scripts may write replaced in the same transaction when
+    // there are any to save. They are taken as validated.
+    fn save_script_settings(
+        &self,
+        settings: PostProcessingSettings,
+        preserve_extensions: bool,
+        confinement_paths: Option<Vec<PathBuf>>,
+    ) -> Result<PostProcessingSettings, StateError> {
+        // Held until the rows are written, so that no run started meanwhile
+        // keeps the directories they replace.
+        let mut known = confinement_paths
+            .is_some()
+            .then(|| self.script_runtime().confinement.paths());
+        let result = self.merge_post_processing_settings(
+            "save_script_settings",
+            confinement_paths,
             move |stored| {
                 let mut settings = settings.clone();
                 if preserve_extensions {
@@ -257,7 +291,61 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
                 settings.unwanted_extension_action = stored.unwanted_extension_action;
                 settings
             },
-        )
+        );
+        if let Some(known) = known.as_mut() {
+            **known = None;
+        }
+        result
+    }
+
+    // What the running server keeps for confining scripts.
+    fn script_confinement(&self) -> &ConfinementState {
+        &self.script_runtime().confinement
+    }
+
+    // The directories the operator lets every script write, in the order they
+    // were saved. Read once and kept until they are saved again.
+    fn confinement_paths(&self) -> Result<Arc<[PathBuf]>, StateError> {
+        let mut known = self.script_runtime().confinement.paths();
+        if let Some(paths) = known.as_ref() {
+            return Ok(Arc::clone(paths));
+        }
+        let datastore = self.datastore();
+        let paths: Arc<[PathBuf]> = self
+            .run_sql_blocking_read(async move {
+                SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    "SELECT path FROM script_confinement_paths ORDER BY position LIMIT {}",
+                    &[SqlArg::I64(MAX_CONFINEMENT_PATHS as i64)],
+                )
+                .await?
+                .into_iter()
+                .map(|row| row.text("path").map(PathBuf::from))
+                .collect::<Result<Vec<_>, _>>()
+            })?
+            .into();
+        *known = Some(Arc::clone(&paths));
+        Ok(paths)
+    }
+
+    // How a run started under `settings` is confined.
+    fn confinement_policy(
+        &self,
+        settings: &PostProcessingSettings,
+    ) -> Result<ConfinementPolicy, StateError> {
+        Ok(ConfinementPolicy {
+            mode: match (settings.confine_scripts, settings.require_confinement) {
+                (false, _) => ConfinementMode::Off,
+                (true, false) => ConfinementMode::WhereSupported,
+                (true, true) => ConfinementMode::Required,
+            },
+            config_dir: self
+                .script_runtime()
+                .confinement
+                .config_dir()
+                .map(Path::to_path_buf),
+            paths: self.confinement_paths()?,
+        })
     }
 
     // Replace the unwanted extension list and keep every other setting as
@@ -267,7 +355,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
         &self,
         extensions: Vec<String>,
     ) -> Result<PostProcessingSettings, StateError> {
-        self.merge_post_processing_settings("save_unacceptable_extensions", move |stored| {
+        self.merge_post_processing_settings("save_unacceptable_extensions", None, move |stored| {
             PostProcessingSettings {
                 unacceptable_extensions: extensions.clone(),
                 ..stored.clone()
@@ -281,7 +369,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
         &self,
         action: UnwantedExtensionAction,
     ) -> Result<PostProcessingSettings, StateError> {
-        self.merge_post_processing_settings("save_unwanted_extension_action", move |stored| {
+        self.merge_post_processing_settings("save_unwanted_extension_action", None, move |stored| {
             PostProcessingSettings {
                 unwanted_extension_action: action,
                 ..stored.clone()
@@ -655,6 +743,7 @@ trait PostProcessingSettingsLocalQueries {
     fn merge_post_processing_settings<M>(
         &self,
         op_name: &'static str,
+        confinement_paths: Option<Vec<PathBuf>>,
         merge: M,
     ) -> Result<PostProcessingSettings, StateError>
     where
@@ -663,10 +752,12 @@ trait PostProcessingSettingsLocalQueries {
 
 impl<D: PostprocDatabase> PostProcessingSettingsLocalQueries for D {
     // Read the stored settings, merge an update into them, normalize, and
-    // write the result back, all in one transaction.
+    // write the result back, all in one transaction. The script directories
+    // are replaced in it too, when there are any to save.
     fn merge_post_processing_settings<M>(
         &self,
         op_name: &'static str,
+        confinement_paths: Option<Vec<PathBuf>>,
         merge: M,
     ) -> Result<PostProcessingSettings, StateError>
     where
@@ -674,14 +765,25 @@ impl<D: PostprocDatabase> PostProcessingSettingsLocalQueries for D {
     {
         let datastore = self.datastore();
         let default_settings = to_json(&PostProcessingSettings::default())?;
-        let merge = std::sync::Arc::new(merge);
+        let merge = Arc::new(merge);
+        let confinement_paths = confinement_paths
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|path| path.into_os_string().into_string())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| StateError::Database("a script folder is not UTF-8".into()))
+            })
+            .transpose()?
+            .map(Arc::<[String]>::from);
         let result = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
                 op_name,
                 |tx| {
                     let default_settings = default_settings.clone();
-                    let merge = std::sync::Arc::clone(&merge);
+                    let merge = Arc::clone(&merge);
+                    let confinement_paths = confinement_paths.clone();
                     Box::pin(async move {
                         tx.execute(
                             "INSERT INTO settings (key, value) VALUES ({}, {})\n                             ON CONFLICT(key) DO NOTHING",
@@ -717,6 +819,26 @@ impl<D: PostprocDatabase> PostProcessingSettingsLocalQueries for D {
                             ],
                         )
                         .await?;
+                        if let Some(paths) = confinement_paths {
+                            tx.execute("DELETE FROM script_confinement_paths", &[])
+                                .await?;
+                            if !paths.is_empty() {
+                                let rows = vec!["({}, {})"; paths.len()].join(", ");
+                                let values = (0_i64..)
+                                    .zip(paths.iter())
+                                    .flat_map(|(position, path)| {
+                                        [SqlArg::I64(position), SqlArg::Text(path.clone())]
+                                    })
+                                    .collect::<Vec<_>>();
+                                tx.execute(
+                                    &format!(
+                                        "INSERT INTO script_confinement_paths (position, path) VALUES {rows}"
+                                    ),
+                                    &values,
+                                )
+                                .await?;
+                            }
+                        }
                         Ok((settings, lowered))
                     })
                 },

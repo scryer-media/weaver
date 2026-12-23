@@ -3499,6 +3499,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
         output_truncated: true,
         error_message: None,
         finished_at_epoch_ms: 3,
+        confinement: Default::default(),
     }];
     db.save_job_post_processing_results(
         job_id,

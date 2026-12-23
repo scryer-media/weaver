@@ -39,11 +39,12 @@ impl PostProcessingQuery {
         ctx: &Context<'_>,
     ) -> Result<PostProcessingSettingsGql> {
         let db = ctx.data::<Database>()?.clone();
-        let (settings, script_directory) = spawn_blocking_with(
+        let (settings, script_directory, confinement_paths) = spawn_blocking_with(
             move || {
                 Ok::<_, weaver_server_core::StateError>((
                     db.post_processing_settings()?,
                     db.post_processing_script_directory()?,
+                    db.confinement_paths()?,
                 ))
             },
             state_error,
@@ -52,6 +53,7 @@ impl PostProcessingQuery {
         Ok(PostProcessingSettingsGql::from_settings(
             settings,
             script_directory.to_string_lossy(),
+            &confinement_paths,
             strict_security_enabled(),
         ))
     }

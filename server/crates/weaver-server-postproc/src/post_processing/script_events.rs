@@ -104,6 +104,33 @@ impl QueueEvent {
         Self::RouteUp,
     ];
 
+    // Whether the event is about a download, which has a directory.
+    fn has_directory(self) -> bool {
+        match self {
+            Self::FileDownloaded
+            | Self::NzbMarked
+            | Self::NzbAdded
+            | Self::NzbNamed
+            | Self::NzbDownloaded
+            | Self::NzbDeleted
+            | Self::SeedingFinished
+            | Self::SeedingStopped
+            | Self::TorrentMarked
+            | Self::TorrentAdded
+            | Self::TorrentDownloaded
+            | Self::TorrentDeleted
+            | Self::JobAdded
+            | Self::JobDownloaded
+            | Self::JobDeleted => true,
+            Self::UrlCompleted
+            | Self::QuotaNormal
+            | Self::QuotaTrickle
+            | Self::QuotaStopped
+            | Self::RouteDown
+            | Self::RouteUp => false,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::FileDownloaded => "FILE_DOWNLOADED",
@@ -269,6 +296,17 @@ impl ScriptEventLabel {
             Self::Scheduler(_) => ScriptKind::Scheduler,
             Self::Feed(_) => ScriptKind::Feed,
             Self::Rule => ScriptKind::Rule,
+        }
+    }
+
+    // Whether what raised the event has a directory for its script to work
+    // in: a download's own, that of the job a rule names, or the one a scan's
+    // or a feed's file is in.
+    pub fn has_directory(&self) -> bool {
+        match self {
+            Self::PostProcessing | Self::Scan | Self::Rule | Self::Feed(_) => true,
+            Self::Scheduler(_) => false,
+            Self::Queue(event) => event.has_directory(),
         }
     }
 }

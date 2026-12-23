@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::beneath;
 use weaver_server_disk::runtime::fs::JobMoves;
 
@@ -61,6 +62,11 @@ pub struct MoveError {
     pub source: io::Error,
 }
 
+// A move whose files moved and whose row could not be written.
+#[derive(Debug, thiserror::Error)]
+#[error("the move could not be recorded ({0})")]
+struct Unrecorded(#[source] StateError);
+
 // A move of files that failed, with what it had moved put back.
 #[derive(Debug, thiserror::Error)]
 #[error("{error}")]
@@ -83,6 +89,14 @@ impl From<MoveError> for Failed {
 }
 
 impl MoveError {
+    // The row of a move to `to` could not be written.
+    pub fn unrecorded(to: &Path, error: StateError) -> Self {
+        Self {
+            path: to.to_path_buf(),
+            source: io::Error::other(Unrecorded(error)),
+        }
+    }
+
     fn at(path: &Path) -> impl FnOnce(io::Error) -> Self + '_ {
         move |source| Self {
             path: path.to_path_buf(),
@@ -574,6 +588,17 @@ fn move_directory_using(
     // only left behind (libtorrent `storage_utils.cpp:295-335`).
     left_behind(from, std::fs::remove_dir_all(from));
     Ok(Carried::Copied)
+}
+
+// The directory a move took to `to`, back at `from`, where nothing is now.
+// One that will not go back stays at `to`.
+pub fn put_directory_back(to: &Path, from: &Path) -> Result<(), MoveError> {
+    std::fs::create_dir(from).map_err(MoveError::at(from))?;
+    if let Err(error) = move_directory(to, from) {
+        let _ = std::fs::remove_dir(from);
+        return Err(error);
+    }
+    Ok(())
 }
 
 // A source a finished move could not remove, which stays where it was.

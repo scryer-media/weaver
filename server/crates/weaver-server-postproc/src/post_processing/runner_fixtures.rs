@@ -64,6 +64,7 @@ pub(super) fn request(adapter: ScriptAdapter) -> ScriptExecutionRequest {
         timeout: Some(Duration::from_secs(60)),
         termination_grace: Duration::from_secs(10),
         interpreters: InterpreterConfig::default(),
+        confinement: Default::default(),
         supervisor_executable: None,
     }
 }

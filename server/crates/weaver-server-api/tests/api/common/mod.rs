@@ -59,6 +59,7 @@ pub struct TestHarness {
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
     // The rules the schema holds, when the harness was built with them.
     pub rules: Option<weaver_server_rules_jobs::RulesServer>,
+    pub script_runtimes: Option<weaver_server_core::script_runtimes::ScriptRuntimes>,
     _scheduler_task: JoinHandle<()>,
     _tempdir: tempfile::TempDir,
 }
@@ -175,6 +176,7 @@ impl TestHarness {
             None,
             Some(enabled),
             false,
+            None,
         )
         .await
     }
@@ -190,6 +192,7 @@ impl TestHarness {
             None,
             None,
             true,
+            None,
         )
         .await
     }
@@ -205,6 +208,32 @@ impl TestHarness {
             None,
             Some(false),
             true,
+            None,
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but with script toolchains in the schema, whose
+    // listings `source` answers in the process. `installed` is the Go version
+    // already in the data folder.
+    pub async fn new_with_script_runtimes(
+        platform: weaver_server_core::script_runtimes::Platform,
+        source: Arc<dyn weaver_server_core::script_runtimes::Source>,
+        installed: Option<&'static str>,
+    ) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            Some(ScriptRuntimeSetup {
+                platform,
+                source,
+                installed,
+            }),
         )
         .await
     }
@@ -224,6 +253,7 @@ impl TestHarness {
             vpn_http,
             None,
             false,
+            None,
         )
         .await
     }
@@ -236,6 +266,7 @@ impl TestHarness {
         vpn_http: Option<Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>>,
         posting_enabled: Option<bool>,
         with_rules: bool,
+        script_runtime_setup: Option<ScriptRuntimeSetup>,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
         let mut db = Database::open_in_memory().expect("failed to open in-memory DB");
@@ -331,6 +362,24 @@ impl TestHarness {
                 http,
                 Arc::new(NoReload),
             )
+        });
+        let script_runtimes = script_runtime_setup.map(|setup| {
+            if let Some(version) = setup.installed {
+                let go = tempdir.path().join("runtimes/go");
+                let bin = go.join(version).join("bin");
+                std::fs::create_dir_all(&bin).expect("a toolchain folder");
+                std::fs::write(bin.join("go"), "").expect("an interpreter");
+                std::fs::write(go.join("current"), version).expect("the version in use");
+            }
+            weaver_server_core::script_runtimes::ScriptRuntimes::open(
+                tempdir.path(),
+                setup.platform,
+                setup.source,
+                Arc::new(weaver_server_db::persistence::connection::Database::clone(
+                    &db,
+                )),
+            )
+            .expect("the script toolchains")
         });
         let application_upgrade =
             weaver_server_core::application_upgrade::ApplicationUpgradeService::new(
@@ -448,6 +497,7 @@ impl TestHarness {
             torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
             usage_recorder: usage_recorder.clone(),
             vpn_accounts,
+            script_runtimes: script_runtimes.clone(),
             posting: posting.clone(),
             torrent_create: torrent_create.clone(),
             rules: rules.as_ref().map(|rules| Arc::clone(rules.rules())),
@@ -468,6 +518,7 @@ impl TestHarness {
             log_buffer,
             usage_recorder,
             posting,
+            script_runtimes,
             torrent_create,
             rules,
             _scheduler_task: scheduler_task,
@@ -724,6 +775,12 @@ impl Drop for TestHarness {
     fn drop(&mut self) {
         self._scheduler_task.abort();
     }
+}
+
+struct ScriptRuntimeSetup {
+    platform: weaver_server_core::script_runtimes::Platform,
+    source: Arc<dyn weaver_server_core::script_runtimes::Source>,
+    installed: Option<&'static str>,
 }
 
 // Saved proxies are not dialled here, so nothing reloads their routes.

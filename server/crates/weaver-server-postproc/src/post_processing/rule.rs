@@ -10,6 +10,7 @@ use tokio::sync::watch;
 use weaver_server_db::persistence::StateError;
 use weaver_server_settings::settings::model::SharedConfig;
 
+use super::confinement::Confinement;
 use super::database::PostprocDatabase;
 use super::events::{EventContext, run_event};
 use super::executor::{execution_refusal, strict_security_enabled};
@@ -120,5 +121,6 @@ fn not_started(instance: ScriptInstance, refused: Option<&'static str>) -> Scrip
         output_truncated: false,
         error_message: refused.map(str::to_string),
         finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        confinement: Confinement::NotRecorded,
     }
 }

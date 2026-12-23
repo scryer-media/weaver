@@ -521,9 +521,10 @@ pub(crate) fn of_action(error: &ActionError) -> ActionResult {
         ActionError::UnmetGoal(_) | ActionError::Invalid(_) | ActionError::Conflict(_) => {
             ActionResult::NotApplicable
         }
-        ActionError::State(_) | ActionError::Forbidden(_) | ActionError::Rename(_) => {
-            ActionResult::Failed
-        }
+        ActionError::State(_)
+        | ActionError::Forbidden(_)
+        | ActionError::Rename(_)
+        | ActionError::Stopping => ActionResult::Failed,
     }
 }
 

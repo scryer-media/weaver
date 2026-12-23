@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, sets up the indexers searched for cross-seeds, and writes, tries, enables or deletes the rules that act on jobs - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, have indexers searched for cross-seeds, or have jobs tagged, limited, paused or run through a script by rules, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, sets up the indexers searched for cross-seeds, writes, tries, enables or deletes the rules that act on jobs, and installs, updates or removes the Python and Go toolchains scripts run on - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, have indexers searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, or install or update Python or Go for scripts, on their own Weaver server.
 ---
 
-# Configure news servers and categories, add cross-seeds, write rules
+# Configure news servers, categories and script toolchains, add cross-seeds, write rules
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -54,6 +54,12 @@ is shown to the operator first and waits for a yes.
 | `RuleMatches` | `ruleCandidates` | ADMIN |
 | `RuleActionLog` | `ruleActions` | ADMIN |
 | `DeleteRule` | `deleteRule` | ADMIN |
+| `ScriptRuntimes` | `scriptRuntimes` | ADMIN |
+| `InstallScriptRuntime` | `installScriptRuntime` | ADMIN |
+| `UpgradeScriptRuntime` | `upgradeScriptRuntime` | ADMIN |
+| `SetScriptRuntimeAutoUpdate` | `setScriptRuntimeAutoUpdate` | ADMIN |
+| `CheckScriptRuntimes` | `checkScriptRuntimes` | ADMIN |
+| `RemoveScriptRuntime` | `removeScriptRuntime` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -321,6 +327,30 @@ again as in step 3.
 | `RULE_FIELD_UNKNOWN`, `RULE_OUTPUT_UNKNOWN` | The model names what `RuleSchema` does not list in that section |
 | `RULE_NAME_TAKEN`, `RULE_NAME_INVALID` | Ask for another name |
 | `RULE_LIMIT_REACHED` | There are `maxRules` rules. One has to go first |
+
+## Python and Go for scripts
+
+In a Linux container, Weaver can download a Python and a Go toolchain into its data
+folder. `.py` and `.go` scripts then run on them, unless the script settings
+name an interpreter (`weaver-migrate`), which wins. The container image has
+neither of its own.
+
+1. `ScriptRuntimes` gives the state of both. `UNSUPPORTED` or `UNAVAILABLE`:
+   Weaver has none for this machine; the operator installs one and names it in
+   the script settings.
+2. `CheckScriptRuntimes` with `{"runtime": "PYTHON"}` or `{"runtime": "GO"}`,
+   then `ScriptRuntimes` until `checking` is false: `offered` holds the lines
+   to choose from, newest first.
+3. `InstallScriptRuntime`, after a yes naming the toolchain and line. Then
+   `ScriptRuntimes` until `state` is `INSTALLED`, or `FAILED` with its `error`:
+   `references/refusal-codes.md`, "Toolchains".
+
+Installed toolchains are checked with Weaver's own update check, every 6
+hours. `availableSafe` is a later patch of the installed line, installed by
+itself when `autoUpdate` is on. `availableUnsafe` is of a later line, which may
+break scripts: it is installed only with `UpgradeScriptRuntime`, after a yes
+that says so. `lineState` `NO_LONGER_LISTED` means the publisher dropped the
+installed line: it gets no safe update. The downloads leave on the **Default outbound** route.
 
 ## Stop and ask
 

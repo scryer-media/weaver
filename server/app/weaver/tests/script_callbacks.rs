@@ -125,7 +125,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         unpack_status: 0,
         compatibility: CompatibilityFacts {
             data_dir: Some(directory.into()),
-            complete_dir: Some(directory.into()),
+            complete_dir: Some(directory.join("complete")),
             ..Default::default()
         },
     }
@@ -188,8 +188,11 @@ fn config(data: &Path) -> SharedConfig {
 }
 
 // A pipe a test script stops at, so the test decides when the script goes on.
-fn gate(directory: &Path, name: &str) -> PathBuf {
-    let path = directory.join(name);
+// It is in the complete folder, which a confined script may write.
+fn gate(data: &Path, name: &str) -> PathBuf {
+    let complete = data.join("complete");
+    fs::create_dir_all(&complete).unwrap();
+    let path = complete.join(name);
     let made = std::process::Command::new("mkfifo")
         .arg(&path)
         .status()

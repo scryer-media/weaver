@@ -20,6 +20,7 @@ export const nextNl: LocaleDictionary = {
   "next.shell.signOutFailed": "Afmelden mislukt",
   "next.shell.reconnectingPolling": "Opnieuw verbinden — peilen",
   "next.shell.reconnecting": "Opnieuw verbinden",
+  "next.shell.tooManyTabs": "Te veel tabbladen open",
   "next.shell.connected": "Verbonden",
   "next.shell.updateAvailable": "Update beschikbaar",
   "next.shell.updateVersion": "v{{version}} is uit",
@@ -1611,6 +1612,36 @@ export const nextNl: LocaleDictionary = {
     "Hoeveel scripts tegelijk mogen draaien, over alle downloads en gebeurtenissen heen. De eigen scripts van een download draaien nog steeds na elkaar.",
   "next.postProcessing.grace": "Respijt bij beëindigen",
   "next.postProcessing.interpreters": "Interpreters",
+  "next.scriptRuntime.autoUpdate": "Automatisch bijwerken",
+  "next.scriptRuntime.lineDropped": "{{line}} wordt niet meer aangeboden",
+  "next.scriptRuntime.upgrade": "Upgraden naar {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "De downloadserver is niet bereikbaar.",
+  "next.scriptRuntime.error.hostError":
+    "De downloadserver antwoordde met een fout.",
+  "next.scriptRuntime.error.tooLarge":
+    "De download is groter dan Weaver aanneemt.",
+  "next.scriptRuntime.error.brokenOff": "De download is afgebroken.",
+  "next.scriptRuntime.error.stalled": "De download is stilgevallen.",
+  "next.scriptRuntime.error.listing":
+    "De lijst met versies kon niet worden gelezen.",
+  "next.scriptRuntime.error.noRelease": "Er is geen versie voor deze machine.",
+  "next.scriptRuntime.error.notOffered": "Die versie wordt niet aangeboden.",
+  "next.scriptRuntime.error.mismatch":
+    "De download komt niet overeen met het gepubliceerde bestand.",
+  "next.scriptRuntime.error.archive":
+    "Het gedownloade archief is niet bruikbaar.",
+  "next.scriptRuntime.error.disk":
+    "De gegevensmap kon niet worden gelezen of beschreven.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Wordt nu geïnstalleerd of verwijderd.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Is al geïnstalleerd.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Is niet geïnstalleerd.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Die versie wordt niet aangeboden.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Die versie wordt niet aangeboden.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "De gegevensmap kon niet worden gelezen of beschreven.",
   "next.postProcessing.interpretersNote":
     "leeg gebruikt wat er in de PATH van de daemon staat",
   "next.postProcessing.directory": "Scriptmap",
@@ -1734,6 +1765,11 @@ export const nextNl: LocaleDictionary = {
     "De taak wordt verwijderd, samen met zijn plek op elke feed. Het scriptbestand wordt niet aangeraakt.",
   "next.postProcessing.feedGroupNote":
     "draait op de feeds waaraan het gekoppeld is",
+  "next.postProcessing.unconfinedChip": "Zonder sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Scripts in sandbox uitvoeren",
+  "next.postProcessing.requireSandbox": "Sandbox vereisen",
+  "next.postProcessing.sandboxFolders": "Extra mappen",
   "next.postProcessing.globalScriptsRun": "Globale scripts draaien",
   "next.postProcessing.globalScriptsRunHelp":
     "Een globaal script is een taak zonder eigen categorie, en draait vóór de eigen taken van een categorie. Dit bepaalt of het ook draait voor een download waarvan de categorie scripts heeft.",

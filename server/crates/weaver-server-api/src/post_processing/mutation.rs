@@ -13,6 +13,9 @@ use weaver_server_core::post_processing::test_run::PostProcessingTestRunQueries;
 use super::*;
 use crate::auth::{AdminGuard, FreshAdminGuard, graphql_error, invalid_input, not_found};
 use crate::observability::{scheduler_error, spawn_blocking_with, state_code, state_error};
+use weaver_server_core::post_processing::confinement::{
+    ConfinementPathError, validate_operator_paths,
+};
 use weaver_server_core::post_processing::executor::{
     PostProcessingExecutor, strict_security_enabled,
 };
@@ -129,6 +132,30 @@ fn view(db: &Database, instance: ScriptInstance) -> ScriptInstanceGql {
 #[derive(Default)]
 pub(crate) struct PostProcessingMutation;
 
+// Why the script settings were not saved.
+enum SaveSettingsError {
+    RequiredSandboxOff,
+    State(weaver_server_core::StateError),
+}
+
+impl From<weaver_server_core::StateError> for SaveSettingsError {
+    fn from(error: weaver_server_core::StateError) -> Self {
+        Self::State(error)
+    }
+}
+
+fn script_folder_error(error: ConfinementPathError) -> async_graphql::Error {
+    match error {
+        ConfinementPathError::InsideState => {
+            graphql_error("SCRIPT_FOLDER_INSIDE_STATE", error.to_string())
+        }
+        ConfinementPathError::TooMany
+        | ConfinementPathError::TooLong
+        | ConfinementPathError::NotAbsolute
+        | ConfinementPathError::HoldsState => invalid_input(error.to_string()),
+    }
+}
+
 #[Object]
 impl PostProcessingMutation {
     #[graphql(guard = "FreshAdminGuard")]
@@ -151,6 +178,9 @@ impl PostProcessingMutation {
             go_interpreter,
             unacceptable_extensions,
             global_scripts_run,
+            confine_scripts,
+            require_confinement,
+            confinement_paths,
         } = input;
         if unacceptable_extensions.is_null() {
             return Err(invalid_input(
@@ -167,7 +197,25 @@ impl PostProcessingMutation {
             ));
         }
         let db = ctx.data::<Database>()?.clone();
-        let (settings, script_directory) = spawn_blocking_with(
+        let confinement_paths = match confinement_paths {
+            Some(paths) => {
+                let state: Vec<PathBuf> = [PathBuf::from(
+                    &ctx.data::<SharedConfig>()?.read().await.data_dir,
+                )]
+                .into_iter()
+                .chain(db.script_confinement().config_dir().map(PathBuf::from))
+                .collect();
+                Some(
+                    spawn_blocking_with(
+                        move || validate_operator_paths(paths, &state),
+                        script_folder_error,
+                    )
+                    .await?,
+                )
+            }
+            None => None,
+        };
+        let (settings, script_directory, confinement_paths) = spawn_blocking_with(
             move || {
                 let (unacceptable_extensions, preserve_extensions) = match unacceptable_extensions {
                     async_graphql::MaybeUndefined::Undefined => (Vec::new(), true),
@@ -204,22 +252,33 @@ impl PostProcessingMutation {
                     global_scripts_run: global_scripts_run
                         .map(Into::into)
                         .unwrap_or(current.global_scripts_run),
+                    confine_scripts: confine_scripts.unwrap_or(current.confine_scripts),
+                    require_confinement: require_confinement.unwrap_or(current.require_confinement),
                 };
-                let settings = db.save_post_processing_settings_preserving_extensions(
-                    settings,
-                    preserve_extensions,
-                )?;
-                Ok::<_, weaver_server_core::StateError>((
+                if settings.require_confinement && !settings.confine_scripts {
+                    return Err(SaveSettingsError::RequiredSandboxOff);
+                }
+                let settings =
+                    db.save_script_settings(settings, preserve_extensions, confinement_paths)?;
+                Ok((
                     settings,
                     db.post_processing_script_directory()?,
+                    db.confinement_paths()?,
                 ))
             },
-            state_error,
+            |error| match error {
+                SaveSettingsError::RequiredSandboxOff => graphql_error(
+                    "SANDBOX_REQUIRED_BUT_OFF",
+                    "requireConfinement cannot be on while confineScripts is off",
+                ),
+                SaveSettingsError::State(error) => state_error(error),
+            },
         )
         .await?;
         Ok(PostProcessingSettingsGql::from_settings(
             settings,
             script_directory.to_string_lossy(),
+            &confinement_paths,
             strict_security_enabled(),
         ))
     }
@@ -287,12 +346,13 @@ impl PostProcessingMutation {
 
         let db = ctx.data::<Database>()?.clone();
         let saved_directory = script_directory.clone();
-        let (settings, script_directory, changed) = spawn_blocking_with(
+        let (settings, script_directory, confinement_paths, changed) = spawn_blocking_with(
             move || {
                 let changed = db.replace_post_processing_script_directory(&saved_directory)?;
                 Ok::<_, weaver_server_core::StateError>((
                     db.post_processing_settings()?,
                     db.post_processing_script_directory()?,
+                    db.confinement_paths()?,
                     changed,
                 ))
             },
@@ -306,6 +366,7 @@ impl PostProcessingMutation {
         Ok(PostProcessingSettingsGql::from_settings(
             settings,
             script_directory.to_string_lossy(),
+            &confinement_paths,
             strict_security_enabled(),
         ))
     }

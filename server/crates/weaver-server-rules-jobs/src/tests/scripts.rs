@@ -80,6 +80,7 @@ async fn bench() -> Bench {
     known_to_tags(db, JOB);
     let mut job = info(JOB);
     job.output_dir = Some(data.path().to_string_lossy().into_owned());
+    // Of the data directory a confined script may write `harness` alone.
     let supervisor = db.tag_reporting_queue_script_for_test(&data.path().join("harness"));
     let rule = RulesStore::new(db.clone())
         .create_rule(
@@ -136,8 +137,8 @@ impl Bench {
     // be let go by another, and writes a last word to the first.
     fn held(&self) -> (Arc<str>, PathBuf, PathBuf) {
         let (ready, release) = (
-            self.data.path().join("ready"),
-            self.data.path().join("release"),
+            self.data.path().join("harness/ready"),
+            self.data.path().join("harness/release"),
         );
         let made = std::process::Command::new("mkfifo")
             .arg(&ready)
@@ -229,7 +230,7 @@ async fn an_uploads_script_is_told_of_the_upload() {
         )
         .unwrap();
     let make = bench.uploads.make_in("a torrent", &job_dir).0;
-    let ready = bench.data.path().join("ready");
+    let ready = bench.data.path().join("harness/ready");
     let made = std::process::Command::new("mkfifo").arg(&ready).status();
     assert!(made.unwrap().success());
     let id = bench.instance(InstanceTrigger::Rule, true);

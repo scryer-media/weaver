@@ -273,69 +273,72 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
     draftReady(draft) &&
     (!sevenZ || passwordReady(draft));
   const password = draft.password ?? null;
-  const passwordFields: FieldSpec[] = !sevenZ
-    ? []
-    : [
-        {
-          id: "posting-encrypt",
-          label: t("next.posting.encrypt"),
-          control: {
-            kind: "toggle",
-            value: password !== null,
-            onChange: (on) =>
-              change({
-                password: on
-                  ? { generate: false, text: "", inNzb: true }
-                  : null,
-              }),
+  // Encrypting packs a 7z archive: turning it on chooses that packaging.
+  const encrypted = sevenZ && password !== null;
+  const passwordFields: FieldSpec[] = [
+    {
+      id: "posting-encrypt",
+      label: t("next.posting.encrypt"),
+      control: {
+        kind: "toggle",
+        value: encrypted,
+        onChange: (on) =>
+          change({
+            password: on
+              ? (password ?? { generate: false, text: "", inNzb: true })
+              : null,
+            ...(on && !sevenZ
+              ? { overrides: { ...draft.overrides, packaging: "SEVEN_Z" } }
+              : {}),
+          }),
+      },
+    },
+    ...(encrypted && password
+      ? ([
+          {
+            id: "posting-generate-password",
+            label: t("next.posting.generatePassword"),
+            control: {
+              kind: "toggle",
+              value: password.generate,
+              onChange: (on: boolean) =>
+                on
+                  ? void generate()
+                  : change({
+                      password: { ...password, generate: false, text: "" },
+                    }),
+            },
           },
-        },
-        ...(password
-          ? ([
-              {
-                id: "posting-generate-password",
-                label: t("next.posting.generatePassword"),
-                control: {
-                  kind: "toggle",
-                  value: password.generate,
-                  onChange: (on: boolean) =>
-                    on
-                      ? void generate()
-                      : change({
-                          password: { ...password, generate: false, text: "" },
-                        }),
-                },
-              },
-              {
-                id: "posting-password",
-                label: t("next.posting.archivePassword"),
-                control: {
-                  kind: "custom",
-                  control: (
-                    <PasswordInput
-                      value={password.text}
-                      onChange={(text) =>
-                        change({
-                          password: { ...password, generate: false, text },
-                        })
-                      }
-                    />
-                  ),
-                },
-              },
-              {
-                id: "posting-password-in-nzb",
-                label: t("next.posting.passwordInNzb"),
-                control: {
-                  kind: "toggle",
-                  value: password.inNzb,
-                  onChange: (inNzb: boolean) =>
-                    change({ password: { ...password, inNzb } }),
-                },
-              },
-            ] satisfies FieldSpec[])
-          : []),
-      ];
+          {
+            id: "posting-password",
+            label: t("next.posting.archivePassword"),
+            control: {
+              kind: "custom",
+              control: (
+                <PasswordInput
+                  value={password.text}
+                  onChange={(text) =>
+                    change({
+                      password: { ...password, generate: false, text },
+                    })
+                  }
+                />
+              ),
+            },
+          },
+          {
+            id: "posting-password-in-nzb",
+            label: t("next.posting.passwordInNzb"),
+            control: {
+              kind: "toggle",
+              value: password.inNzb,
+              onChange: (inNzb: boolean) =>
+                change({ password: { ...password, inNzb } }),
+            },
+          },
+        ] satisfies FieldSpec[])
+      : []),
+  ];
   const jobFields: FieldSpec[] = [
     {
       id: "posting-name",
@@ -444,7 +447,6 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           },
         ]
       : []),
-    ...passwordFields,
   ];
 
   return (
@@ -460,6 +462,7 @@ export function NewPostingJob({ admin }: { admin: boolean }) {
           defaults={defaults}
           resolved={plan ? layerOf(plan.settings.values) : null}
           onValidChange={setFieldsValid}
+          archiveFields={passwordFields}
         />
       </DetailBlock>
       {plan ? (

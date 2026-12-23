@@ -19,6 +19,7 @@ export const nextSr: LocaleDictionary = {
   "next.shell.signOutFailed": "Одјава није успела",
   "next.shell.reconnectingPolling": "Поновно повезивање — периодична провера",
   "next.shell.reconnecting": "Поновно повезивање",
+  "next.shell.tooManyTabs": "Отворено је превише картица",
   "next.shell.connected": "Повезано",
   "next.shell.updateAvailable": "Доступно ажурирање",
   "next.shell.updateVersion": "Изашла је v{{version}}",
@@ -1608,6 +1609,32 @@ export const nextSr: LocaleDictionary = {
     "Колико скрипти сме да ради истовремено, за сва преузимања и догађаје. Скрипте једног преузимања и даље се извршавају једна за другом.",
   "next.postProcessing.grace": "Рок за прекид",
   "next.postProcessing.interpreters": "Интерпретатори",
+  "next.scriptRuntime.autoUpdate": "Аутоматско ажурирање",
+  "next.scriptRuntime.lineDropped": "{{line}} се више не нуди",
+  "next.scriptRuntime.upgrade": "Надогради на {{version}}",
+  "next.scriptRuntime.error.unreachable": "Сервер за преузимање није доступан.",
+  "next.scriptRuntime.error.hostError":
+    "Сервер за преузимање је одговорио грешком.",
+  "next.scriptRuntime.error.tooLarge":
+    "Преузимање је веће него што Weaver прихвата.",
+  "next.scriptRuntime.error.brokenOff": "Преузимање је прекинуто.",
+  "next.scriptRuntime.error.stalled": "Преузимање је стало.",
+  "next.scriptRuntime.error.listing":
+    "Списак верзија није могао да се прочита.",
+  "next.scriptRuntime.error.noRelease": "Нема верзије за овај рачунар.",
+  "next.scriptRuntime.error.notOffered": "Та верзија се не нуди.",
+  "next.scriptRuntime.error.mismatch":
+    "Преузимање не одговара објављеној датотеци.",
+  "next.scriptRuntime.error.archive": "Преузета архива не може да се користи.",
+  "next.scriptRuntime.error.disk":
+    "Фасцикла података није могла да се прочита или упише.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Инсталира се или уклања.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Већ је инсталирано.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Није инсталирано.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED": "Та верзија се не нуди.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Та верзија се не нуди.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Фасцикла података није могла да се прочита или упише.",
   "next.postProcessing.interpretersNote":
     "празно користи оно што је на PATH-у сервиса",
   "next.postProcessing.directory": "Фасцикла скрипти",
@@ -1730,6 +1757,11 @@ export const nextSr: LocaleDictionary = {
     "Посао се уклања, заједно са својим местом на свим фидовима. Датотека скрипте се не дира.",
   "next.postProcessing.feedGroupNote":
     "извршава се на фидовима на које је прикачен",
+  "next.postProcessing.unconfinedChip": "Без изолације",
+  "next.postProcessing.sandbox": "Изоловано окружење",
+  "next.postProcessing.sandboxScripts": "Покрећи скрипте у изолованом окружењу",
+  "next.postProcessing.requireSandbox": "Захтевај изоловано окружење",
+  "next.postProcessing.sandboxFolders": "Додатне фасцикле",
   "next.postProcessing.globalScriptsRun": "Извршавање глобалних скрипти",
   "next.postProcessing.globalScriptsRunHelp":
     "Глобална скрипта је посао без сопствене категорије и извршава се пре сопствених послова категорије. Ово одређује да ли се извршава и за преузимање чија категорија има скрипте.",

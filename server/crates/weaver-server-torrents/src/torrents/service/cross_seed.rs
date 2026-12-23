@@ -749,16 +749,22 @@ impl TorrentService {
             };
             // To its end whatever becomes of the caller, so files are never
             // left placed for no torrent.
+            let work = self
+                .inner
+                .file_work
+                .begin()
+                .map_err(|_| CrossSeedRefusal::Failed(CrossSeedFailure::Stopped))?;
             let service = self.clone();
             let (metainfo, parsed, links) =
                 (metainfo.clone(), Arc::clone(&parsed), Arc::clone(&links));
-            let added = tokio::spawn(async move {
-                service
-                    .place_and_add(metainfo, &parsed, proven, asker, links)
-                    .await
-            })
-            .await
-            .map_err(CrossSeedFailure::stopped)?;
+            let added = work
+                .run(async move {
+                    service
+                        .place_and_add(metainfo, &parsed, proven, asker, links)
+                        .await
+                })
+                .await
+                .map_err(CrossSeedFailure::stopped)?;
             match added {
                 Ok(added) => return Ok(added),
                 Err(CrossSeedRefusal::NotPlaced { refusal, .. }) if refusal.is_final() => {

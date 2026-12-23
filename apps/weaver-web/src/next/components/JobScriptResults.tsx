@@ -63,12 +63,32 @@ export function ScriptRunName({ run }: { run: ScriptRunInstance }) {
   );
 }
 
+/** Why a run was not sandboxed. */
+export type ScriptUnconfinedCause =
+  "NOT_LINUX" | "KERNEL_TOO_OLD" | "DISABLED" | "REFUSED" | "TURNED_OFF";
+
+const UNCONFINED_MARKED: Record<ScriptUnconfinedCause, boolean> = {
+  NOT_LINUX: false,
+  KERNEL_TOO_OLD: true,
+  DISABLED: true,
+  REFUSED: true,
+  TURNED_OFF: false,
+};
+
+/** Whether a run is marked as unconfined: one the host failed to sandbox. */
+export function isMarkedUnconfined(run: {
+  unconfinedCause: ScriptUnconfinedCause | null;
+}): boolean {
+  return run.unconfinedCause !== null && UNCONFINED_MARKED[run.unconfinedCause];
+}
+
 interface ScriptResult extends ScriptRunOutputSource, ScriptRunInstance {
   event: string;
   status: string;
   errorMessage: string | null;
   finishedAtEpochMs: number;
   background: boolean;
+  unconfinedCause: ScriptUnconfinedCause | null;
 }
 
 const OUTPUT_QUERY = gql`
@@ -114,6 +134,19 @@ export function FireAndForgetTag() {
   return (
     <span className="flex flex-none whitespace-nowrap">
       <Tag>{t("next.postProcessing.fireAndForget")}</Tag>
+    </span>
+  );
+}
+
+/** Marks a run the host failed to sandbox. */
+export function UnconfinedTag() {
+  const t = useTranslate();
+  return (
+    <span
+      data-testid={jobIds.scriptRunUnconfined}
+      className="flex flex-none whitespace-nowrap"
+    >
+      <Tag>{t("next.postProcessing.unconfinedChip")}</Tag>
     </span>
   );
 }
@@ -192,6 +225,7 @@ function RunOutput({ result }: { result: ScriptResult }) {
         <span className="flex min-w-0 items-center gap-[10px]">
           <ScriptRunName run={result} />
           {result.background ? <FireAndForgetTag /> : null}
+          {isMarkedUnconfined(result) ? <UnconfinedTag /> : null}
         </span>
         <ScriptStatusMark status={result.status} />
       </div>

@@ -30,7 +30,8 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::settings::{Config, SharedConfig};
 use crate::tags::TagsQueries;
 
-// The database, its data directory, and the supervisor a run is given.
+// The database, its data directory, and the supervisor a run is given. Of the
+// data directory a confined script may write `harness` alone.
 fn setup() -> (Database, tempfile::TempDir, PathBuf) {
     let db = Database::open_in_memory().unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -161,14 +162,14 @@ fn rule_run(instance_id: &str) -> RuleRun {
 }
 
 // Appends its variables' names and values to `told` and leaves a line in
-// `ran` for each time it runs.
+// `ran` for each time it runs, both in `harness`.
 fn telling(db: &Database, data: &Path, name: &str) -> ScriptName {
     script(
         db,
         name,
         &format!(
             "#!/bin/sh\nenv | grep -E '^(WEAVER|NZBNA)_' > '{0}/told'\necho {name} >> '{0}/ran'\nprintf 'from the script\\n[NZB] NZBPR_seed=changed\\n[NZB] MARK=BAD\\n[NZB] DIRECTORY=/elsewhere\\n'\nexit 0\n",
-            data.display()
+            data.join("harness").display()
         ),
     )
 }
@@ -211,11 +212,11 @@ async fn a_rule_runs_the_instance_it_names_once_for_its_job() {
     assert_eq!(result.instance_id.as_deref(), Some(instance.id.as_str()));
     assert!(!result.background);
     assert_eq!(
-        fs::read_to_string(data.path().join("ran")).unwrap(),
+        fs::read_to_string(data.path().join("harness/ran")).unwrap(),
         "named.sh\n"
     );
 
-    let told = fs::read_to_string(data.path().join("told")).unwrap();
+    let told = fs::read_to_string(data.path().join("harness/told")).unwrap();
     let told: BTreeMap<&str, &str> = told
         .lines()
         .filter_map(|line| line.split_once('='))
@@ -315,7 +316,7 @@ async fn a_rule_is_refused_an_instance_it_may_not_run() {
         .unwrap();
         assert_eq!(refused.unwrap_err(), refusal);
     }
-    assert!(!data.path().join("ran").exists());
+    assert!(!data.path().join("harness/ran").exists());
 }
 
 #[tokio::test]
@@ -355,7 +356,7 @@ async fn a_rules_run_that_never_starts_says_why() {
     let off = run(None).await;
     assert_eq!(off.status, ScriptStatus::Warning);
     assert!(off.error_message.is_some());
-    assert!(!data.path().join("ran").exists());
+    assert!(!data.path().join("harness/ran").exists());
 }
 
 #[tokio::test]
@@ -384,5 +385,5 @@ async fn no_event_runs_a_rules_instance() {
             .unwrap();
         assert!(ran.is_empty(), "{event}");
     }
-    assert!(!data.path().join("ran").exists());
+    assert!(!data.path().join("harness/ran").exists());
 }

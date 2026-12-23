@@ -20,6 +20,7 @@ export const nextJa: LocaleDictionary = {
   "next.shell.signOutFailed": "ログアウトに失敗しました",
   "next.shell.reconnectingPolling": "再接続中 — ポーリング中",
   "next.shell.reconnecting": "再接続中",
+  "next.shell.tooManyTabs": "開いているタブが多すぎます",
   "next.shell.connected": "接続済み",
   "next.shell.updateAvailable": "アップデートがあります",
   "next.shell.updateVersion": "v{{version}} が公開されました",
@@ -1586,6 +1587,36 @@ export const nextJa: LocaleDictionary = {
     "すべてのダウンロードとイベントを通じて、同時に実行できるスクリプトの数。1 つのダウンロードのスクリプトはこれまでどおり順番に実行されます。",
   "next.postProcessing.grace": "終了猶予",
   "next.postProcessing.interpreters": "インタープリター",
+  "next.scriptRuntime.autoUpdate": "自動更新",
+  "next.scriptRuntime.lineDropped": "{{line}} の提供は終了しました",
+  "next.scriptRuntime.upgrade": "{{version}} にアップグレード",
+  "next.scriptRuntime.error.unreachable":
+    "ダウンロード元に接続できませんでした。",
+  "next.scriptRuntime.error.hostError": "ダウンロード元がエラーを返しました。",
+  "next.scriptRuntime.error.tooLarge":
+    "ダウンロードが Weaver の上限を超えています。",
+  "next.scriptRuntime.error.brokenOff": "ダウンロードが途切れました。",
+  "next.scriptRuntime.error.stalled": "ダウンロードが止まりました。",
+  "next.scriptRuntime.error.listing": "バージョン一覧を読み取れませんでした。",
+  "next.scriptRuntime.error.noRelease":
+    "このマシン用のバージョンはありません。",
+  "next.scriptRuntime.error.notOffered": "そのバージョンは提供されていません。",
+  "next.scriptRuntime.error.mismatch":
+    "ダウンロードが公開ファイルと一致しません。",
+  "next.scriptRuntime.error.archive":
+    "ダウンロードしたアーカイブは使用できません。",
+  "next.scriptRuntime.error.disk":
+    "データディレクトリを読み書きできませんでした。",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "インストール中または削除中です。",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED":
+    "すでにインストールされています。",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "インストールされていません。",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "そのバージョンは提供されていません。",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "そのバージョンは提供されていません。",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "データディレクトリを読み書きできませんでした。",
   "next.postProcessing.interpretersNote":
     "空欄ならデーモンの PATH にあるものを使用",
   "next.postProcessing.directory": "スクリプトディレクトリ",
@@ -1705,6 +1736,11 @@ export const nextJa: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "ジョブは削除され、フィードへの割り当てもすべて削除されます。スクリプトファイルには手を加えません。",
   "next.postProcessing.feedGroupNote": "割り当てられたフィードで実行",
+  "next.postProcessing.unconfinedChip": "サンドボックスなし",
+  "next.postProcessing.sandbox": "サンドボックス",
+  "next.postProcessing.sandboxScripts": "スクリプトをサンドボックスで実行",
+  "next.postProcessing.requireSandbox": "サンドボックスを必須にする",
+  "next.postProcessing.sandboxFolders": "追加フォルダー",
   "next.postProcessing.globalScriptsRun": "グローバルスクリプトの実行",
   "next.postProcessing.globalScriptsRunHelp":
     "グローバルスクリプトとは、固有のカテゴリを持たないジョブで、カテゴリのスクリプトより先に実行されます。カテゴリにスクリプトがあるダウンロードでも実行するかどうかをここで決めます。",

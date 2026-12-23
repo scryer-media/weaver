@@ -179,8 +179,8 @@ dependencies = [
 
 [[package]]
 name = "application-updater"
-version = "0.1.4"
-source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.4#f89def63cb33a621189368af8879ab73df9c5da3"
+version = "0.1.6"
+source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.6#24609eb1bb7fbea33c2e224cb088ca3dafce8608"
 dependencies = [
  "artifact-trust",
  "blake3",
@@ -3110,6 +3110,17 @@ checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
+]
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7212,9 +7223,11 @@ dependencies = [
  "application-updater",
  "argon2",
  "artifact-trust",
+ "async-trait",
  "axum",
  "blake3",
  "blake3-scryer-media",
+ "bytes",
  "chrono",
  "criterion",
  "flate2",
@@ -7254,6 +7267,7 @@ dependencies = [
  "weaver-server-posting-store",
  "weaver-server-rules-jobs",
  "weaver-server-rules-store",
+ "weaver-server-script-runtimes",
  "weaver-server-settings",
  "weaver-server-torrent-create",
  "weaver-server-torrents",
@@ -7646,7 +7660,9 @@ dependencies = [
  "chrono",
  "getrandom 0.4.4",
  "hex",
+ "landlock",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -7723,6 +7739,30 @@ dependencies = [
  "thiserror 2.0.21",
  "weaver-server-composition",
  "weaver-server-db",
+]
+
+[[package]]
+name = "weaver-server-script-runtimes"
+version = "0.18.2"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "flate2",
+ "getrandom 0.4.4",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-server-base",
+ "weaver-server-db",
+ "weaver-server-net-runtime",
+ "weaver-server-postproc",
+ "weaver-server-settings",
 ]
 
 [[package]]

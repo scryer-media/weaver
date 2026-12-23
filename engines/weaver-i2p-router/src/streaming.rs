@@ -406,7 +406,7 @@ impl Streams {
         // destination charges its own entries as it joins.
         let charge = budget.charge(
             Class::Control,
-            8192 + wire::MAX_PACKET * 2 + pacing::GRANT_BYTES + PER_SIXTEEN * REPLY_BYTES,
+            8192 + wire::MAX_PACKET * 2 + pacing::TUNNEL_METER_BYTES + PER_SIXTEEN * REPLY_BYTES,
         )?;
         let (scheduler, pacing) = (
             scheduler::Scheduler::new(budget.clone()),

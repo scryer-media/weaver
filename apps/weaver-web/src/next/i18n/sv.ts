@@ -19,6 +19,7 @@ export const nextSv: LocaleDictionary = {
   "next.shell.signOutFailed": "Utloggningen misslyckades",
   "next.shell.reconnectingPolling": "Återansluter – avfrågar",
   "next.shell.reconnecting": "Återansluter",
+  "next.shell.tooManyTabs": "För många flikar öppna",
   "next.shell.connected": "Ansluten",
   "next.shell.updateAvailable": "Uppdatering tillgänglig",
   "next.shell.updateVersion": "v{{version}} har släppts",
@@ -1576,6 +1577,34 @@ export const nextSv: LocaleDictionary = {
     "Hur många skript som får köras samtidigt, över alla nedladdningar och händelser. En nedladdnings egna skript körs ändå efter varandra.",
   "next.postProcessing.grace": "Respittid vid avslut",
   "next.postProcessing.interpreters": "Tolkar",
+  "next.scriptRuntime.autoUpdate": "Automatisk uppdatering",
+  "next.scriptRuntime.lineDropped": "{{line}} erbjuds inte längre",
+  "next.scriptRuntime.upgrade": "Uppgradera till {{version}}",
+  "next.scriptRuntime.error.unreachable": "Nedladdningsservern kunde inte nås.",
+  "next.scriptRuntime.error.hostError":
+    "Nedladdningsservern svarade med ett fel.",
+  "next.scriptRuntime.error.tooLarge":
+    "Nedladdningen är större än Weaver tar emot.",
+  "next.scriptRuntime.error.brokenOff": "Nedladdningen bröts.",
+  "next.scriptRuntime.error.stalled": "Nedladdningen stannade av.",
+  "next.scriptRuntime.error.listing": "Listan över versioner kunde inte läsas.",
+  "next.scriptRuntime.error.noRelease":
+    "Det finns ingen version för den här datorn.",
+  "next.scriptRuntime.error.notOffered": "Den versionen erbjuds inte.",
+  "next.scriptRuntime.error.mismatch":
+    "Nedladdningen stämmer inte med den publicerade filen.",
+  "next.scriptRuntime.error.archive":
+    "Det nedladdade arkivet kan inte användas.",
+  "next.scriptRuntime.error.disk":
+    "Datakatalogen kunde inte läsas eller skrivas.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Den installeras eller tas bort just nu.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Den är redan installerad.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Den är inte installerad.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Den versionen erbjuds inte.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Den versionen erbjuds inte.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datakatalogen kunde inte läsas eller skrivas.",
   "next.postProcessing.interpretersNote":
     "tomt använder det som finns i tjänstens PATH",
   "next.postProcessing.directory": "Skriptkatalog",
@@ -1691,6 +1720,11 @@ export const nextSv: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "Jobbet tas bort, liksom dess plats i alla flöden. Skriptfilen berörs inte.",
   "next.postProcessing.feedGroupNote": "körs på flödena det är kopplat till",
+  "next.postProcessing.unconfinedChip": "Utan sandlåda",
+  "next.postProcessing.sandbox": "Sandlåda",
+  "next.postProcessing.sandboxScripts": "Kör skript i sandlåda",
+  "next.postProcessing.requireSandbox": "Kräv sandlåda",
+  "next.postProcessing.sandboxFolders": "Extra mappar",
   "next.postProcessing.globalScriptsRun": "Globala skript körs",
   "next.postProcessing.globalScriptsRunHelp":
     "Ett globalt skript är ett jobb utan egen kategori och körs före en kategoris egna. Detta avgör om det också körs för en nedladdning vars kategori har skript.",

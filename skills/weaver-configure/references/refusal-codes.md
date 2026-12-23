@@ -15,6 +15,13 @@ operator, and never retry the same input.
 | `SERVER_TEST_FAILED` | `AddServer`, `UpdateServer` on an active server, `TestServerConnection`: the provider refused or could not be reached, or the route has no legs | Nothing saved. Show the reason (login, host, port, TLS). Change only with a new yes. |
 | `TLS_NAME_MISMATCH` | `AddServer`, `UpdateServer`: the provider's certificate names another host | Nothing saved. Report it; trusting a certificate is the operator's call in the web UI (`servers.md`). |
 | Route codes | `AddServer`, `UpdateServer`, `TestServerConnection`: the saved route cannot be used | Report the code and message. Routes are fixed in the web UI. |
+| `SCRIPT_RUNTIME_UNSUPPORTED`, `SCRIPT_RUNTIME_UNAVAILABLE` | A toolchain operation: Weaver is not in a Linux container, or there is no build for this machine | The operator installs the interpreter and names it in the script settings. |
+| `SCRIPT_RUNTIME_BUSY` | A toolchain operation: that toolchain is being installed or removed | Read `ScriptRuntimes` until it is done. |
+| `SCRIPT_RUNTIME_ALREADY_INSTALLED` | `InstallScriptRuntime`: it is installed | `UpgradeScriptRuntime`, or for another line `RemoveScriptRuntime` first. |
+| `SCRIPT_RUNTIME_NOT_INSTALLED` | `UpgradeScriptRuntime`, `RemoveScriptRuntime`: it is not installed | Nothing to do. |
+| `SCRIPT_RUNTIME_VERSION_NOT_REPORTED`, `SCRIPT_RUNTIME_VERSION_INVALID` | `UpgradeScriptRuntime`: the version is not one the last check reported, or is no version | Take `availableSafe` or `availableUnsafe` from `ScriptRuntimes`. |
+| `SCRIPT_RUNTIME_LINE_NOT_OFFERED` | `InstallScriptRuntime`: the last check found no such line | Take one from `offered`. |
+| `SCRIPT_RUNTIME_DISK_FAILED` | A toolchain operation: the data folder could not be read or written | Report the message. |
 | `INTERNAL` | `AddServer`, `UpdateServer`: saved, but the news connections did not restart | Re-read `ListServers`; the operator retries or restarts Weaver. Do not repeat the write. |
 
 A wrong variable type or a missing required field is refused before any
@@ -59,3 +66,18 @@ names the cause alone, never the URL or the key.
 | `NOT_TORZNAB`, `TOO_LARGE` | What answered is no Torznab indexer | Check the path of the URL. |
 | `REFUSED` | It refused the request | Report it. |
 | `NO_SEARCH` | It offers no search | It cannot be used. |
+
+## Toolchains
+
+An install or a check that failed says why in `error` or `checkError` of
+`ScriptRuntimes`. Nothing is installed, and a toolchain installed before stays
+in use.
+
+| `code` | Meaning | Do |
+|---|---|---|
+| `ROUTE_FAILED` | The download host could not be reached on the route | The operator checks **Default outbound** under **Settings → Networking → Routes**. |
+| `HTTP_STATUS`, `BROKEN_OFF`, `STALLED` | The host answered with an error, or the transfer broke off or stood still | Try again later. |
+| `LENGTH_MISMATCH`, `HASH_MISMATCH`, `ARCHIVE_UNREADABLE` | What came is not the published archive | Try again; the same again, report it. |
+| `ARCHIVE_UNSAFE`, `TOO_LARGE`, `LISTING_UNREADABLE` | What came is not something Weaver takes | Report the message. |
+| `NO_RELEASE`, `LINE_NOT_LISTED` | No such version for this machine | Check again, and take a line from `offered`. |
+| `DISK_FAILED` | The data folder could not be written | The operator checks its free space and its owner. |

@@ -19,6 +19,7 @@ export const nextEl: LocaleDictionary = {
   "next.shell.signOutFailed": "Η αποσύνδεση απέτυχε",
   "next.shell.reconnectingPolling": "Επανασύνδεση — περιοδικός έλεγχος",
   "next.shell.reconnecting": "Επανασύνδεση",
+  "next.shell.tooManyTabs": "Πάρα πολλές ανοιχτές καρτέλες",
   "next.shell.connected": "Συνδέθηκε",
   "next.shell.updateAvailable": "Διαθέσιμη ενημέρωση",
   "next.shell.updateVersion": "Κυκλοφόρησε η v{{version}}",
@@ -1628,6 +1629,38 @@ export const nextEl: LocaleDictionary = {
     "Πόσα σενάρια μπορούν να εκτελούνται ταυτόχρονα, σε όλες τις λήψεις και τα συμβάντα. Τα σενάρια μιας λήψης εκτελούνται πάντα το ένα μετά το άλλο.",
   "next.postProcessing.grace": "Περιθώριο τερματισμού",
   "next.postProcessing.interpreters": "Διερμηνείς",
+  "next.scriptRuntime.autoUpdate": "Αυτόματη ενημέρωση",
+  "next.scriptRuntime.lineDropped": "Η {{line}} δεν προσφέρεται πλέον",
+  "next.scriptRuntime.upgrade": "Αναβάθμιση σε {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Δεν ήταν δυνατή η σύνδεση με τον διακομιστή λήψης.",
+  "next.scriptRuntime.error.hostError":
+    "Ο διακομιστής λήψης απάντησε με σφάλμα.",
+  "next.scriptRuntime.error.tooLarge":
+    "Η λήψη είναι μεγαλύτερη από όσο δέχεται το Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Η λήψη διακόπηκε.",
+  "next.scriptRuntime.error.stalled": "Η λήψη σταμάτησε να προχωρά.",
+  "next.scriptRuntime.error.listing":
+    "Δεν ήταν δυνατή η ανάγνωση της λίστας εκδόσεων.",
+  "next.scriptRuntime.error.noRelease":
+    "Δεν υπάρχει έκδοση για αυτό το μηχάνημα.",
+  "next.scriptRuntime.error.notOffered": "Αυτή η έκδοση δεν προσφέρεται.",
+  "next.scriptRuntime.error.mismatch":
+    "Η λήψη δεν ταιριάζει με το δημοσιευμένο αρχείο.",
+  "next.scriptRuntime.error.archive":
+    "Το αρχείο που λήφθηκε δεν μπορεί να χρησιμοποιηθεί.",
+  "next.scriptRuntime.error.disk":
+    "Δεν ήταν δυνατή η ανάγνωση ή η εγγραφή στον κατάλογο δεδομένων.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY":
+    "Εγκαθίσταται ή αφαιρείται αυτή τη στιγμή.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Είναι ήδη εγκατεστημένο.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Δεν είναι εγκατεστημένο.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Αυτή η έκδοση δεν προσφέρεται.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Αυτή η έκδοση δεν προσφέρεται.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Δεν ήταν δυνατή η ανάγνωση ή η εγγραφή στον κατάλογο δεδομένων.",
   "next.postProcessing.interpretersNote":
     "αν μείνει κενό, χρησιμοποιείται ό,τι υπάρχει στο PATH της υπηρεσίας",
   "next.postProcessing.directory": "Κατάλογος σεναρίων",
@@ -1752,6 +1785,11 @@ export const nextEl: LocaleDictionary = {
     "Η εργασία αφαιρείται, μαζί με τη θέση της σε όποια ροή. Το αρχείο του σεναρίου δεν αγγίζεται.",
   "next.postProcessing.feedGroupNote":
     "εκτελείται στις ροές στις οποίες είναι συνδεδεμένο",
+  "next.postProcessing.unconfinedChip": "Χωρίς sandbox",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Εκτέλεση σεναρίων σε sandbox",
+  "next.postProcessing.requireSandbox": "Απαίτηση sandbox",
+  "next.postProcessing.sandboxFolders": "Πρόσθετοι φάκελοι",
   "next.postProcessing.globalScriptsRun": "Εκτέλεση καθολικών σεναρίων",
   "next.postProcessing.globalScriptsRunHelp":
     "Καθολικό σενάριο είναι μια εργασία χωρίς δική της κατηγορία, που εκτελείται πριν από τις εργασίες μιας κατηγορίας. Αυτή η ρύθμιση καθορίζει αν εκτελείται και για λήψη της οποίας η κατηγορία έχει σενάρια.",

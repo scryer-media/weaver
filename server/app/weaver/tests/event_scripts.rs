@@ -106,7 +106,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         unpack_status: 0,
         compatibility: CompatibilityFacts {
             data_dir: Some(directory.into()),
-            complete_dir: Some(directory.into()),
+            complete_dir: Some(directory.join("complete")),
             password: Some("private-password".into()),
             ..Default::default()
         },
@@ -135,8 +135,11 @@ fn supervisor() -> Option<PathBuf> {
 }
 
 // A pipe a test script stops at, so the test decides when the script goes on.
-fn gate(directory: &Path, name: &str) -> PathBuf {
-    let path = directory.join(name);
+// It is in the complete folder, which a confined script may write.
+fn gate(data: &Path, name: &str) -> PathBuf {
+    let complete = data.join("complete");
+    fs::create_dir_all(&complete).unwrap();
+    let path = complete.join(name);
     let made = std::process::Command::new("mkfifo")
         .arg(&path)
         .status()
@@ -267,7 +270,7 @@ async fn a_go_script_builds_and_a_missing_toolchain_fails_the_launch() {
             .contains("did not confirm script launch")
     );
 
-    settings.go_interpreter = Some(stub_go(data.path(), 93));
+    settings.go_interpreter = Some(stub_go(&root, 93));
     db.save_post_processing_settings(&settings).unwrap();
     let ran = run_event(&db, &mut event, "scan-go", None, supervisor())
         .await
@@ -461,6 +464,7 @@ async fn cancellation_keeps_redacted_directives_emitted_before_the_kill() {
         },
         facts: context.compatibility.clone(),
         interpreters: InterpreterConfig::default(),
+        confinement: Default::default(),
         supervisor_executable: supervisor(),
     };
     let (sender, mut receiver) = tokio::sync::mpsc::channel(8);

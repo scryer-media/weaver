@@ -2,7 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use crate::{relay::data::replay::Filter, sim::Simulation};
+use crate::{
+    relay::data::replay::Filter,
+    sim::{SimEnv, Simulation},
+};
 use bytes::Bytes;
 use weaver_i2p_proto::{
     build::participate,
@@ -72,14 +75,10 @@ impl Peer {
     }
 
     fn reply(&self, code: u8) -> Vec<u8> {
-        self.reply_with_capacity(code, 0)
-    }
-
-    fn reply_with_capacity(&self, code: u8, available: u32) -> Vec<u8> {
         let request = Message::parse(Header::Short, &self.wire, 2048).unwrap();
         let output = participate::Request::open(&request, self.peer(), &self.key, NOW)
             .unwrap()
-            .respond_with_bandwidth(build::Code::from_wire(code), &[23; 199], NOW, available)
+            .respond(build::Code::from_wire(code), &[23; 199], NOW)
             .unwrap();
         Message {
             kind: output.kind,
@@ -177,7 +176,6 @@ fn starting_a_build_leaves_due_timers_for_owner_notifications() {
             &[&record],
             BuildRoute::Bootstrap,
             &mut link,
-            0,
         )
         .unwrap();
     assert_eq!(pool.next_expiry(), Some(env.now()));
@@ -368,7 +366,6 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
                 inbound: false,
                 until: env.now() + LIFETIME,
                 layers: vec![layer()],
-                grant: None,
                 recorded: Default::default(),
                 slot: SLOTS,
                 _charge: pool.budget.charge(Class::Control, 1024).unwrap(),
@@ -382,22 +379,21 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
                 &[&gateway],
                 BuildRoute::Bootstrap,
                 &mut last,
-                0
             ),
             Err(Error::Scope)
         ));
         assert!(matches!(
-            pool.build_routed(&mut env, ADDRESS, &[&gateway], route, &mut last, 0),
+            pool.build_routed(&mut env, ADDRESS, &[&gateway], route, &mut last),
             Err(Error::Path)
         ));
         if scope == ADDRESS {
             assert!(matches!(
-                pool.build_routed(&mut env, Owner::Router, &[&gateway], route, &mut carrier, 0),
+                pool.build_routed(&mut env, Owner::Router, &[&gateway], route, &mut carrier),
                 Err(Error::Scope)
             ));
         }
         let pending = pool
-            .build_routed(&mut env, ADDRESS, &[&gateway], route, &mut carrier, 50_000)
+            .build_routed(&mut env, ADDRESS, &[&gateway], route, &mut carrier)
             .unwrap();
         let packet = msg(&carrier.wire);
         assert_eq!(packet.kind, MessageType::TunnelData);
@@ -416,7 +412,7 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
         let request = Message::parse(Header::Standard, data, 2048).unwrap();
         assert_eq!(request.kind, MessageType::Garlic);
         last.wire = request.encode(Header::Short, 2048).unwrap();
-        let reply = last.reply_with_capacity(0, 55);
+        let reply = last.reply(0);
         pool.remove(outbound);
         assert!(matches!(
             pool.finish(&env, &carrier, None, &msg(&reply)),
@@ -429,13 +425,64 @@ fn inbound_build_hides_the_gateway_and_authenticates_the_direct_reply() {
         assert!(pool.pending(pending));
         assert!(pool.finish(&env, &last, None, &msg(&reply)).unwrap() == pending);
         assert_eq!(
-            pool.bandwidth(pending, ADDRESS, true, env.now()).unwrap(),
-            Some(55_000)
-        );
-        assert_eq!(
             pool.gateway(pending, ADDRESS, env.now()).unwrap().router,
             gateway.hash()
         );
+    }
+}
+
+#[test]
+fn builds_carry_no_bandwidth_options_at_any_traffic_level() {
+    let sim = Simulation::new(UNIX_EPOCH + Duration::from_millis(NOW));
+    let mut env = sim.env(58);
+    let mut pool = pool();
+    let mut replay = Filter::endpoints(&pool.budget, Class::Control).unwrap();
+    let (record, mut link) = Peer::fixture();
+    let (inbound, layer) = inbound_from(&mut pool, &link, env.now());
+    // Builds one tunnel, as the hop that reads its own record sees it.
+    let renew = |pool: &mut Pool, env: &mut SimEnv, link: &mut Peer, via| {
+        let id = pool.build(env, ADDRESS, &[&record], via, link).unwrap();
+        let request = msg(&link.wire);
+        let hop = participate::Request::open(&request, link.peer(), &link.key, NOW).unwrap();
+        assert!(hop.bandwidth() == participate::Bandwidth::default());
+        let reply = link.reply(0);
+        assert!(pool.finish(env, link, via, &msg(&reply)).unwrap() == id);
+        id
+    };
+    let mut outbound = renew(&mut pool, &mut env, &mut link, Some(inbound));
+    let mut payload = [0; 900];
+    payload[..4].copy_from_slice(&896u32.to_be_bytes());
+    let sent = Message {
+        kind: MessageType::Data,
+        id: 5,
+        expiration_ms: NOW + 60_000,
+        payload: &payload,
+    }
+    .encode(Header::Standard, 2048)
+    .unwrap();
+    let mut number = 0;
+    for cells in [0, 1, 40, 4000] {
+        // One busy tunnel each way.
+        let mut delivered = 0;
+        for _ in 0..cells {
+            number += 1;
+            let mut packet = tunnel_data(&mut env, inbound, &layer, number);
+            let keyed = replay.keyed(&mut env).unwrap();
+            pool.receive(&env, keyed, &link, &mut packet, |_, _, _| delivered += 1)
+                .unwrap();
+            let to = Delivery::Router(RouterHash::new([9; 32]));
+            let mut packets = pool
+                .packets(ADDRESS, outbound, env.now(), to, &sent)
+                .unwrap();
+            packets.queue_next(&mut env, &mut link).unwrap();
+            assert!(packets.is_empty());
+        }
+        assert_eq!(delivered, cells);
+        // The next pair is built while the busy one is in use.
+        let next = renew(&mut pool, &mut env, &mut link, None);
+        pool.remove(next);
+        let next = renew(&mut pool, &mut env, &mut link, Some(inbound));
+        pool.remove(std::mem::replace(&mut outbound, next));
     }
 }
 
@@ -459,7 +506,6 @@ fn inbound_at(pool: &mut Pool, last: &Peer, now: Instant, n: u32) -> (TunnelId, 
             inbound: true,
             until: now + LIFETIME,
             layers: vec![Layer::new(&[4; 32], &[5; 32]).unwrap()],
-            grant: None,
             recorded: Default::default(),
             slot: SLOTS,
             _charge: pool.budget.charge(Class::Control, 1024).unwrap(),

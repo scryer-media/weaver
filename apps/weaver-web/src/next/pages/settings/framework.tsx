@@ -144,6 +144,7 @@ export type FieldControl =
       placeholder?: string;
       /** Keep password managers out, for key material. */
       secret?: boolean;
+      disabled?: boolean;
       /** The text, when the field is left. */
       onCommit?: (value: string) => void;
     }
@@ -302,6 +303,7 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           rows={control.rows}
           placeholder={control.placeholder}
           secret={control.secret}
+          disabled={control.disabled}
           testId={testId}
         />
       );

@@ -27,6 +27,7 @@ export const nextEn: LocaleDictionary = {
   "next.shell.signOutFailed": "Sign out failed",
   "next.shell.reconnectingPolling": "Reconnecting — polling",
   "next.shell.reconnecting": "Reconnecting",
+  "next.shell.tooManyTabs": "Too many tabs open",
   "next.shell.connected": "Connected",
   "next.shell.updateAvailable": "Update available",
   "next.shell.updateVersion": "v{{version}} is out",
@@ -1568,6 +1569,34 @@ export const nextEn: LocaleDictionary = {
     "How many scripts may run at once, across every download and event. A download's own scripts still run one after another.",
   "next.postProcessing.grace": "Termination grace",
   "next.postProcessing.interpreters": "Interpreters",
+  "next.scriptRuntime.autoUpdate": "Auto-update",
+  "next.scriptRuntime.lineDropped": "{{line}} is no longer offered",
+  "next.scriptRuntime.upgrade": "Upgrade to {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "The download host could not be reached.",
+  "next.scriptRuntime.error.hostError":
+    "The download host answered with an error.",
+  "next.scriptRuntime.error.tooLarge":
+    "The download is larger than Weaver takes.",
+  "next.scriptRuntime.error.brokenOff": "The download broke off.",
+  "next.scriptRuntime.error.stalled": "The download stalled.",
+  "next.scriptRuntime.error.listing": "The list of versions could not be read.",
+  "next.scriptRuntime.error.noRelease": "There is no version for this machine.",
+  "next.scriptRuntime.error.notOffered": "That version is not offered.",
+  "next.scriptRuntime.error.mismatch":
+    "The download does not match the published file.",
+  "next.scriptRuntime.error.archive": "The downloaded archive cannot be used.",
+  "next.scriptRuntime.error.disk":
+    "The data directory could not be read or written.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "It is being installed or removed.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "It is already installed.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "It is not installed.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "That version is not offered.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "That version is not offered.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "The data directory could not be read or written.",
   "next.postProcessing.interpretersNote":
     "blank uses whatever is on the daemon's PATH",
   "next.postProcessing.directory": "Scripts directory",
@@ -1683,6 +1712,11 @@ export const nextEn: LocaleDictionary = {
   "next.postProcessing.deleteBody":
     "The job is removed, along with its place on any feed. The script file is not touched.",
   "next.postProcessing.feedGroupNote": "runs on the feeds it is attached to",
+  "next.postProcessing.unconfinedChip": "Unconfined",
+  "next.postProcessing.sandbox": "Sandbox",
+  "next.postProcessing.sandboxScripts": "Sandbox scripts",
+  "next.postProcessing.requireSandbox": "Require sandbox",
+  "next.postProcessing.sandboxFolders": "Extra folders",
   "next.postProcessing.globalScriptsRun": "Global scripts run",
   "next.postProcessing.globalScriptsRunHelp":
     "A global script is a job with no category of its own, and runs ahead of a category's own. This decides whether it also runs for a download whose category has scripts.",

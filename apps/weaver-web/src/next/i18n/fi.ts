@@ -19,6 +19,7 @@ export const nextFi: LocaleDictionary = {
   "next.shell.signOutFailed": "Uloskirjautuminen epäonnistui",
   "next.shell.reconnectingPolling": "Yhdistetään uudelleen – kysellään",
   "next.shell.reconnecting": "Yhdistetään uudelleen",
+  "next.shell.tooManyTabs": "Liian monta välilehteä auki",
   "next.shell.connected": "Yhdistetty",
   "next.shell.updateAvailable": "Päivitys saatavilla",
   "next.shell.updateVersion": "v{{version}} on julkaistu",
@@ -1603,6 +1604,33 @@ export const nextFi: LocaleDictionary = {
     "Kuinka monta skriptiä voi olla käynnissä kerralla kaikkien latausten ja tapahtumien kesken. Yhden latauksen omat skriptit ajetaan silti peräkkäin.",
   "next.postProcessing.grace": "Lopetuksen armonaika",
   "next.postProcessing.interpreters": "Tulkit",
+  "next.scriptRuntime.autoUpdate": "Automaattinen päivitys",
+  "next.scriptRuntime.lineDropped": "{{line}} ei ole enää tarjolla",
+  "next.scriptRuntime.upgrade": "Päivitä versioon {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Latauspalvelimeen ei saatu yhteyttä.",
+  "next.scriptRuntime.error.hostError": "Latauspalvelin vastasi virheellä.",
+  "next.scriptRuntime.error.tooLarge":
+    "Lataus on suurempi kuin Weaver hyväksyy.",
+  "next.scriptRuntime.error.brokenOff": "Lataus katkesi.",
+  "next.scriptRuntime.error.stalled": "Lataus pysähtyi.",
+  "next.scriptRuntime.error.listing": "Versioluetteloa ei voitu lukea.",
+  "next.scriptRuntime.error.noRelease": "Tälle koneelle ei ole versiota.",
+  "next.scriptRuntime.error.notOffered": "Tätä versiota ei ole tarjolla.",
+  "next.scriptRuntime.error.mismatch": "Lataus ei vastaa julkaistua tiedostoa.",
+  "next.scriptRuntime.error.archive": "Ladattua arkistoa ei voi käyttää.",
+  "next.scriptRuntime.error.disk":
+    "Datahakemistoa ei voitu lukea tai kirjoittaa.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY":
+    "Sitä asennetaan tai poistetaan parhaillaan.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Se on jo asennettu.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Sitä ei ole asennettu.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Tätä versiota ei ole tarjolla.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Tätä versiota ei ole tarjolla.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datahakemistoa ei voitu lukea tai kirjoittaa.",
   "next.postProcessing.interpretersNote":
     "tyhjänä käytetään taustapalvelun PATH-polulta löytyvää",
   "next.postProcessing.directory": "Skriptihakemisto",
@@ -1722,6 +1750,11 @@ export const nextFi: LocaleDictionary = {
     "Tehtävä poistetaan yhdessä sen paikan kanssa kaikissa syötteissä. Skriptitiedostoon ei kosketa.",
   "next.postProcessing.feedGroupNote":
     "ajetaan syötteissä, joihin se on liitetty",
+  "next.postProcessing.unconfinedChip": "Ei hiekkalaatikossa",
+  "next.postProcessing.sandbox": "Hiekkalaatikko",
+  "next.postProcessing.sandboxScripts": "Suorita skriptit hiekkalaatikossa",
+  "next.postProcessing.requireSandbox": "Vaadi hiekkalaatikko",
+  "next.postProcessing.sandboxFolders": "Lisäkansiot",
   "next.postProcessing.globalScriptsRun": "Yleisten skriptien ajo",
   "next.postProcessing.globalScriptsRunHelp":
     "Yleinen skripti on tehtävä ilman omaa kategoriaa, ja se ajetaan ennen kategorian omia. Tämä määrää, ajetaanko se myös latauksille, joiden kategorialla on skriptejä.",

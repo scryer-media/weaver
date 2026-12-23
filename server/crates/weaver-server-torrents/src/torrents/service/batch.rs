@@ -624,10 +624,19 @@ impl TorrentService {
             .collect();
         // The rest runs on its own task: a request dropped part way cannot
         // leave a torrent marked or flagged half removed.
+        let work = match self.inner.file_work.begin() {
+            Ok(work) => work,
+            Err(refused) => {
+                for (job_id, ..) in gated {
+                    outcome.insert(job_id, Err(refused.clone()));
+                }
+                return outcome;
+            }
+        };
         let service = self.clone();
-        let removed =
-            tokio::spawn(async move { service.remove_gated_many(gated, confirm_unmet_goal).await })
-                .await;
+        let removed = work
+            .run(async move { service.remove_gated_many(gated, confirm_unmet_goal).await })
+            .await;
         match removed {
             Ok(removed) => outcome.extend(removed),
             Err(error) => {

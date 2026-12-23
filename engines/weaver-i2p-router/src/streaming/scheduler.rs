@@ -113,7 +113,6 @@ pub(crate) enum Remote<'a> {
 
 pub(super) struct Routes<'a> {
     pub local: &'a [TunnelId],
-    pub grants: &'a [(TunnelId, u64)],
     pub remote: &'a [Lease],
     /// The leases are withheld while the peer's session is being opened.
     pub opening: bool,
@@ -280,13 +279,6 @@ impl Scheduler {
                 flow.moved = Some((half, cause));
             }
         }
-        // A temporary pause releases the active meter, even when the
-        // replacement has the same identity and keeps its loss evidence.
-        if (active.is_none() || local)
-            && let Some(&(_, rate)) = routes.grants.iter().find(|(id, _)| *id == path.via)
-        {
-            pacing.limit(path.via, rate);
-        }
         // An ACK can wake a flow ahead of its existing booking.
         if flow.lane.reserved.is_some_and(|at| at > now) {
             self.full.remove(flow.id);
@@ -416,7 +408,7 @@ impl Scheduler {
             repair = None;
         }
         // A standalone ACK or opening SYN takes precedence over fresh
-        // data. Leave any existing booking intact and spend no new grant.
+        // data. Leave any existing booking intact and make no new one.
         if retry.is_none()
             && repair.is_none()
             && (flow.tx.next == 0 || flow.standalone_ack(now))

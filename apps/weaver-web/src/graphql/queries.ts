@@ -3264,6 +3264,9 @@ const POST_PROCESSING_SETTINGS_FIELDS = gql`
     unacceptableExtensions
     strictSecurityRefusesExecution
     globalScriptsRun
+    confineScripts
+    requireConfinement
+    confinementPaths
   }
 `;
 
@@ -3326,6 +3329,15 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
   }
 `;
 
+/** The operating system the server runs on, as it names it: "linux", "macos", "windows". */
+export const SERVER_PLATFORM_QUERY = gql`
+  query ServerPlatform {
+    platformNetworking {
+      platform
+    }
+  }
+`;
+
 export const POST_PROCESSING_SETTINGS_QUERY = gql`
   query PostProcessingSettings {
     postProcessingSettings {
@@ -3333,6 +3345,100 @@ export const POST_PROCESSING_SETTINGS_QUERY = gql`
     }
   }
   ${POST_PROCESSING_SETTINGS_FIELDS}
+`;
+
+const SCRIPT_RUNTIME_FIELDS = gql`
+  fragment ScriptRuntimeFields on ScriptRuntime {
+    runtime
+    state
+    version
+    lineState
+    received
+    total
+    error {
+      code
+      message
+    }
+    autoUpdate
+    availableSafe
+    availableUnsafe
+    offered {
+      line {
+        major
+        minor
+      }
+      version
+    }
+    checking
+    checkError {
+      code
+      message
+    }
+  }
+`;
+
+/** The toolchains the daemon installs for scripts. */
+export const SCRIPT_RUNTIMES_QUERY = gql`
+  query ScriptRuntimes {
+    scriptRuntimes {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const INSTALL_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation InstallScriptRuntime(
+    $runtime: ScriptRuntimeName!
+    $line: ScriptRuntimeLineInput
+  ) {
+    installScriptRuntime(runtime: $runtime, line: $line) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const UPGRADE_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation UpgradeScriptRuntime(
+    $runtime: ScriptRuntimeName!
+    $version: String!
+  ) {
+    upgradeScriptRuntime(runtime: $runtime, version: $version) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const SET_SCRIPT_RUNTIME_AUTO_UPDATE_MUTATION = gql`
+  mutation SetScriptRuntimeAutoUpdate(
+    $runtime: ScriptRuntimeName!
+    $enabled: Boolean!
+  ) {
+    setScriptRuntimeAutoUpdate(runtime: $runtime, enabled: $enabled) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const CHECK_SCRIPT_RUNTIMES_MUTATION = gql`
+  mutation CheckScriptRuntimes($runtime: ScriptRuntimeName) {
+    checkScriptRuntimes(runtime: $runtime) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const REMOVE_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation RemoveScriptRuntime($runtime: ScriptRuntimeName!) {
+    removeScriptRuntime(runtime: $runtime) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
 `;
 
 /** What runs, and the categories an instance can be narrowed to. */
@@ -3558,6 +3664,7 @@ export const POST_PROCESSING_RESULTS_QUERY = gql`
       errorMessage
       finishedAtEpochMs
       background
+      unconfinedCause
     }
   }
 `;
@@ -3598,6 +3705,7 @@ export const SCRIPT_RUNS_QUERY = gql`
         outputRetained
         errorMessage
         finishedAtEpochMs
+        unconfinedCause
       }
       nextBefore
       total

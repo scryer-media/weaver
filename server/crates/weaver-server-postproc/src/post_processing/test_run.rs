@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 use super::callbacks::{RunAction, RunRequest, RunRequests};
+use super::confinement::Confinement;
 use super::directives::{Directive, ScriptOutputEvent};
 use super::events::{About, EventContext};
 use super::executor::{execution_refusal, strict_security_enabled};
@@ -32,10 +33,9 @@ use super::model::{
     PipelineOutcome, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptName, ScriptStatus, vars,
 };
 use super::runner::{
-    CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
-    JobExecutionContext, MAX_SCRIPT_OUTPUT_BYTES, OutputTap, RunIdentity, RunnerError,
-    ScriptExecutionRequest, ScriptExecutionResult, adapter_contract, execute_script_tapped,
-    execute_spec_tapped,
+    CompatibilityFacts, ExecutionDisposition, ExecutionSpec, JobExecutionContext,
+    MAX_SCRIPT_OUTPUT_BYTES, OutputTap, RunIdentity, RunnerError, ScriptExecutionRequest,
+    ScriptExecutionResult, adapter_contract, execute_script_tapped, execute_spec_tapped,
 };
 use weaver_server_settings::settings::model::SharedConfig;
 
@@ -129,6 +129,7 @@ pub struct ScriptTestOutcome {
     pub exit_code: Option<i32>,
     pub duration_ms: u64,
     pub error_message: Option<String>,
+    pub confinement: Confinement,
 }
 
 // A test run as it stands.
@@ -220,7 +221,7 @@ impl TestRun {
     fn finish(&self, result: Result<ScriptExecutionResult, RunnerError>, duration: Duration) {
         {
             let mut state = self.state();
-            let (status, exit_code, error_message) = match result {
+            let (status, exit_code, error_message, confinement) = match result {
                 Ok(result) => {
                     state.output = result.output;
                     state.snapshot.log_truncated = result.output_truncated;
@@ -234,15 +235,22 @@ impl TestRun {
                         },
                         result.exit_code,
                         result.error_message,
+                        result.confinement,
                     )
                 }
-                Err(error) => (ScriptStatus::Failed, None, Some(error.to_string())),
+                Err(error) => (
+                    ScriptStatus::Failed,
+                    None,
+                    Some(error.to_string()),
+                    error.confinement(),
+                ),
             };
             state.snapshot.outcome = Some(ScriptTestOutcome {
                 status,
                 exit_code,
                 duration_ms: duration.as_millis() as u64,
                 error_message,
+                confinement,
             });
         }
         self.changed.notify_waiters();
@@ -341,6 +349,7 @@ fn prepare<D: PostprocDatabase>(
         .script_instance_run_inputs(&instance.id)
         .map_err(setup)?
         .ok_or(ScriptTestError::NotFound)?;
+    let confinement = db.confinement_policy(&settings).map_err(setup)?;
     let root = db.post_processing_script_directory().map_err(setup)?;
     let script = resolve_script(&root, &instance.script)
         .map_err(|error| ScriptTestError::Unavailable(error.to_string()))?;
@@ -369,12 +378,7 @@ fn prepare<D: PostprocDatabase>(
     let adapter = script.manifest.adapter();
     let timeout = Some(time_limit);
     let termination_grace = Duration::from_secs(settings.termination_grace_seconds);
-    let interpreters = InterpreterConfig {
-        python: settings.python_interpreter.as_ref().map(PathBuf::from),
-        powershell: settings.powershell_interpreter.as_ref().map(PathBuf::from),
-        batch: settings.batch_interpreter.as_ref().map(PathBuf::from),
-        go: settings.go_interpreter.as_ref().map(PathBuf::from),
-    };
+    let interpreters = db.script_runtime().interpreters(&settings);
     let context = match instance.trigger {
         InstanceTrigger::PostProcessing => None,
         InstanceTrigger::Queue(event) => Some(simulated_queue_event(&job, event)),
@@ -407,6 +411,7 @@ fn prepare<D: PostprocDatabase>(
                 timeout,
                 termination_grace,
                 interpreters,
+                confinement,
                 supervisor_executable,
             };
             let (arguments, env) = adapter_contract(&request).map_err(setup)?;
@@ -437,6 +442,7 @@ fn prepare<D: PostprocDatabase>(
                 identity,
                 facts: context.facts,
                 interpreters,
+                confinement,
                 supervisor_executable,
             };
             (Execution::Event(Box::new(spec)), inputs, Vec::new())

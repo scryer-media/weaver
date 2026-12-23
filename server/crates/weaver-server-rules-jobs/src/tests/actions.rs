@@ -429,6 +429,7 @@ fn every_refusal_has_a_result() {
         (ActionError::Conflict(said()), NotApplicable),
         (ActionError::State(said()), Failed),
         (ActionError::Forbidden(said()), Failed),
+        (ActionError::Stopping, Failed),
         (
             ActionError::Rename(RenameRefusal::new(RenameCode::NameTaken, "said")),
             Failed,
