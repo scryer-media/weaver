@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
-import { settingsIds } from "@/next/testids";
+import { settingsIds, testIds } from "@/next/testids";
 import { SecondaryButton, TextField } from "../../components/controls";
 import { Icon } from "../../components/icons";
-import { keepsStoredValue, lostStoredValue, type HeaderRow } from "./form";
+import {
+  keepsStoredValue,
+  lostStoredValue,
+  offeredHeaderNames,
+  type HeaderRow,
+} from "./form";
 import type { WebhookHeaderProblem } from "./types";
 import { headerProblemText } from "./words";
 
@@ -23,13 +28,17 @@ export interface HeaderRowProblem {
 export function HeaderRows({
   rows,
   problem,
+  basicLogin,
   onChange,
 }: {
   rows: readonly HeaderRow[];
   problem: HeaderRowProblem | null;
+  /** Whether a username or password is set, which the server sends as Authorization. */
+  basicLogin: boolean;
   onChange: (next: HeaderRow[]) => void;
 }) {
   const t = useTranslate();
+  const id = useId();
   const refused = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (problem !== null) refused.current?.focus();
@@ -41,19 +50,31 @@ export function HeaderRows({
     <div className="flex flex-none flex-col gap-3 border-b border-wv-hairline px-4 py-[14px] sm:px-6">
       {rows.map((row, index) => {
         const fault = problem?.key === row.key ? problem.problem : null;
+        const names = `${id}-names-${row.key}`;
+        const nameId = settingsIds.webhookHeaderName(index);
         return (
           <div key={row.key} className="flex flex-col gap-[6px]">
             <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.2fr)_auto]">
               <TextField
                 label={t("next.webhooks.headerName")}
                 placeholder={t("next.webhooks.headerName")}
+                list={names}
                 value={row.name}
                 invalid={fault !== null}
                 ref={fault === null ? undefined : refused}
                 className="w-full min-w-0"
                 onChange={(name) => change(row.key, { name })}
-                testId={settingsIds.webhookHeaderName(index)}
+                testId={nameId}
               />
+              <datalist id={names} data-testid={testIds.menu(nameId)}>
+                {offeredHeaderNames(row, rows, basicLogin).map((name) => (
+                  <option
+                    key={name}
+                    value={name}
+                    data-testid={testIds.option(nameId, name)}
+                  />
+                ))}
+              </datalist>
               <TextField
                 label={t("next.webhooks.headerValue")}
                 placeholder={

@@ -91,6 +91,49 @@ export const keepsStoredValue = (row: HeaderRow) =>
 export const lostStoredValue = (row: HeaderRow) =>
   row.storedAs !== null && row.value === "" && !keepsStoredValue(row);
 
+/**
+ * The request header names a row can pick from. Any other can be typed. Not
+ * here: the ones the server refuses because it sets them itself (Host,
+ * Connection, Upgrade, Transfer-Encoding, Content-Length, Content-Type and the
+ * X-Weaver- ones), and those that name one request, such as Idempotency-Key,
+ * since a webhook sends the same value every time.
+ */
+export const HEADER_NAMES = [
+  "Accept",
+  "Accept-Language",
+  "Authorization",
+  "Cache-Control",
+  "Cookie",
+  "Origin",
+  "Prefer",
+  "Referer",
+  "User-Agent",
+  "X-Access-Token",
+  "X-API-Key",
+  "X-Auth-Token",
+  "X-Requested-With",
+] as const;
+
+/**
+ * The names `row` can pick, by what is typed in it: without those of the other
+ * rows, and without Authorization where a username or password sets it.
+ */
+export function offeredHeaderNames(
+  row: HeaderRow,
+  rows: readonly HeaderRow[],
+  basicLogin: boolean,
+): string[] {
+  const read = (name: string) => name.trim().toLowerCase();
+  const typed = read(row.name);
+  const taken = new Set(
+    rows.filter(({ key }) => key !== row.key).map(({ name }) => read(name)),
+  );
+  if (basicLogin) taken.add("authorization");
+  return HEADER_NAMES.filter(
+    (name) => read(name).includes(typed) && !taken.has(read(name)),
+  );
+}
+
 /** The header rows there is something in: these are sent, in this order. */
 export const filledHeaders = (rows: readonly HeaderRow[]) =>
   rows.filter(
@@ -188,4 +231,55 @@ export function offeredFacts(
     ...held.fact,
     everyEvent: held.events === events,
   }));
+}
+
+/** The headings the events are listed under, in the order shown. */
+export const EVENT_GROUPS = [
+  "jobs",
+  "usenet",
+  "torrents",
+  "quota",
+  "routes",
+] as const;
+export type EventGroup = (typeof EVENT_GROUPS)[number];
+
+// Each event's heading and its place under it: the order a download goes
+// through them. "jobs" holds what a download of either kind raises. A new event
+// does not compile until it is given both.
+const EVENT_PLACE: Record<WebhookEvent, readonly [EventGroup, number]> = {
+  JOB_ADDED: ["jobs", 0],
+  // Said once what the address held was accepted or refused.
+  URL_COMPLETED: ["jobs", 1],
+  FILE_DOWNLOADED: ["jobs", 2],
+  JOB_DOWNLOADED: ["jobs", 3],
+  JOB_FINISHED: ["jobs", 4],
+  JOB_DELETED: ["jobs", 5],
+  NZB_ADDED: ["usenet", 0],
+  NZB_NAMED: ["usenet", 1],
+  NZB_DOWNLOADED: ["usenet", 2],
+  NZB_MARKED: ["usenet", 3],
+  NZB_DELETED: ["usenet", 4],
+  TORRENT_ADDED: ["torrents", 0],
+  TORRENT_DOWNLOADED: ["torrents", 1],
+  TORRENT_MARKED: ["torrents", 2],
+  SEEDING_FINISHED: ["torrents", 3],
+  SEEDING_STOPPED: ["torrents", 4],
+  TORRENT_DELETED: ["torrents", 5],
+  QUOTA_NORMAL: ["quota", 0],
+  QUOTA_TRICKLE: ["quota", 1],
+  QUOTA_STOPPED: ["quota", 2],
+  ROUTE_UP: ["routes", 0],
+  ROUTE_DOWN: ["routes", 1],
+};
+
+/** The events offered, in order under their headings; a heading with none is left out. */
+export function groupedEvents(
+  offered: readonly WebhookEventFacts[],
+): { group: EventGroup; events: WebhookEventFacts[] }[] {
+  return EVENT_GROUPS.map((group) => ({
+    group,
+    events: offered
+      .filter(({ event }) => EVENT_PLACE[event][0] === group)
+      .sort((a, b) => EVENT_PLACE[a.event][1] - EVENT_PLACE[b.event][1]),
+  })).filter(({ events }) => events.length > 0);
 }

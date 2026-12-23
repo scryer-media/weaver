@@ -12,7 +12,7 @@ import { useTorrentsAvailable } from "../../data/use-torrents-shown";
 import { formatRunDuration } from "../../data/script-runs";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { useWebhookApi } from "./data";
-import { listedEvents } from "./form";
+import { groupedEvents, listedEvents } from "./form";
 import { OutcomeMark } from "./OutcomeMark";
 import type {
   WebhookEvent,
@@ -59,13 +59,13 @@ export function WebhookTestDialog({
     };
   }, [api, t]);
 
-  // The webhook's own events come first: those are what it will be sent for.
-  const events = [
-    ...webhook.events,
-    ...listedEvents(offered, torrentsAvailable, webhook.events)
-      .map((entry) => entry.event)
-      .filter((entry) => !webhook.events.includes(entry)),
-  ];
+  // Until the server has said which there are, the webhook's own.
+  const events =
+    offered.length === 0
+      ? webhook.events
+      : groupedEvents(
+          listedEvents(offered, torrentsAvailable, webhook.events),
+        ).flatMap((group) => group.events.map((entry) => entry.event));
 
   const send = async () => {
     if (event === null) return;

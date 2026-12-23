@@ -7,15 +7,20 @@ import type { GraphQLEnumType } from "graphql";
 import { Client, fetchExchange } from "urql";
 import { webhookApi } from "../src/next/features/webhooks/data.ts";
 import {
+  EVENT_GROUPS,
   filledHeaders,
+  groupedEvents,
+  HEADER_NAMES,
   keepsStoredValue,
   listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
+  offeredHeaderNames,
   toggledEvents,
   webhookForm,
   webhookInput,
+  type HeaderRow,
   type WebhookForm,
 } from "../src/next/features/webhooks/form.ts";
 import { refusalMessage } from "../src/lib/refusal.ts";
@@ -217,6 +222,96 @@ test("the facts offered are those of any chosen event, marked where one lacks th
     toggledEvents(["JOB_FINISHED", "NZB_ADDED"], "NZB_ADDED", false, offered),
     ["JOB_FINISHED"],
   );
+});
+
+test("events are listed under their headings, in the order a download goes through them", () => {
+  const listed = (events: readonly WebhookEvent[]) =>
+    groupedEvents(events.map((event) => ({ event, facts: [] }))).map(
+      ({ group, events: under }) => [group, under.map(({ event }) => event)],
+    );
+  const ordered = [
+    [
+      "jobs",
+      [
+        "JOB_ADDED",
+        "URL_COMPLETED",
+        "FILE_DOWNLOADED",
+        "JOB_DOWNLOADED",
+        "JOB_FINISHED",
+        "JOB_DELETED",
+      ],
+    ],
+    [
+      "usenet",
+      ["NZB_ADDED", "NZB_NAMED", "NZB_DOWNLOADED", "NZB_MARKED", "NZB_DELETED"],
+    ],
+    [
+      "torrents",
+      [
+        "TORRENT_ADDED",
+        "TORRENT_DOWNLOADED",
+        "TORRENT_MARKED",
+        "SEEDING_FINISHED",
+        "SEEDING_STOPPED",
+        "TORRENT_DELETED",
+      ],
+    ],
+    ["quota", ["QUOTA_NORMAL", "QUOTA_TRICKLE", "QUOTA_STOPPED"]],
+    ["routes", ["ROUTE_UP", "ROUTE_DOWN"]],
+  ];
+  assert.deepEqual(listed(QUEUE_EVENTS), ordered);
+  assert.deepEqual(listed([...QUEUE_EVENTS].reverse()), ordered);
+  // Every event there is, once.
+  assert.deepEqual(
+    listed(QUEUE_EVENTS)
+      .flatMap(([, events]) => events)
+      .sort(),
+    [...QUEUE_EVENTS].sort(),
+  );
+  assert.deepEqual(listed(["ROUTE_DOWN", "NZB_ADDED"]), [
+    ["usenet", ["NZB_ADDED"]],
+    ["routes", ["ROUTE_DOWN"]],
+  ]);
+  assert.deepEqual(listed([]), []);
+  for (const group of EVENT_GROUPS)
+    reads(englishTranslate(`next.webhooks.eventGroup.${group}`));
+});
+
+test("a header row offers the standard names that match, no other row's and none the server sets", () => {
+  const row = (key: number, name: string): HeaderRow => ({
+    key,
+    name,
+    value: "",
+    storedAs: null,
+  });
+  const offered = (name: string, others: string[] = [], basicLogin = false) => {
+    const own = row(0, name);
+    const rows = [own, ...others.map((other, at) => row(at + 1, other))];
+    return offeredHeaderNames(own, rows, basicLogin);
+  };
+  assert.deepEqual(offered(""), [...HEADER_NAMES]);
+  assert.deepEqual(offered(" aUTh"), ["Authorization", "X-Auth-Token"]);
+  assert.deepEqual(offered("X-Own-Name"), []);
+  assert.deepEqual(offered("auth", ["x-auth-TOKEN "]), ["Authorization"]);
+  // The row's own name is not another row's.
+  assert.deepEqual(offered("Cookie"), ["Cookie"]);
+  // A username or password is itself sent as Authorization.
+  assert.deepEqual(offered("auth", [], true), ["X-Auth-Token"]);
+
+  // Those `weaver-server-webhook-message` and `weaver-server-webhooks` refuse.
+  const refused = [
+    "host",
+    "content-length",
+    "content-type",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "x-weaver-timestamp",
+    "x-weaver-signature",
+    "x-weaver-delivery",
+  ];
+  for (const name of HEADER_NAMES)
+    assert.equal(refused.includes(name.toLowerCase()), false, name);
 });
 
 test("on a server without torrents only the torrent events a webhook already has are listed", () => {

@@ -387,6 +387,11 @@ export function WebhookEditor({
           <HeaderRows
             rows={form.headers}
             problem={headerProblem}
+            basicLogin={
+              form.username !== "" ||
+              typeof form.password === "string" ||
+              (loaded.detail?.hasPassword === true && form.password !== null)
+            }
             onChange={(headers) => {
               setHeaderProblem(null);
               patch({ headers });
