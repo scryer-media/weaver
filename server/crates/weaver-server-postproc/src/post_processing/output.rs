@@ -153,7 +153,8 @@ async fn trim_all_tx(tx: &mut SqlTx<'_>, limits: &EventScriptSettings) -> Result
         "DELETE FROM script_outputs WHERE
             (job_id IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM active_jobs WHERE active_jobs.job_id = script_outputs.job_id)
-             AND NOT EXISTS (SELECT 1 FROM job_history WHERE job_history.job_id = script_outputs.job_id))
+             AND NOT EXISTS (SELECT 1 FROM job_history WHERE job_history.job_id = script_outputs.job_id)
+             AND NOT EXISTS (SELECT 1 FROM torrents WHERE torrents.job_id = script_outputs.job_id))
             OR (job_id IS NULL AND event LIKE 'feed:%'
                 AND NOT EXISTS (SELECT 1 FROM rss_feeds WHERE script_outputs.event = 'feed:' || CAST(rss_feeds.id AS TEXT)))",
         &[],
@@ -268,8 +269,10 @@ impl<D: PostprocDatabase> PostProcessingOutputLocalQueries for D {
                         && tx.fetch_optional("SELECT id FROM rss_feeds WHERE id = {}", &[SqlArg::I64(id as i64)]).await?.is_none() {
                         return Ok(result);
                     }
+                    // A download's runs are kept while it is in the queue, a
+                    // live torrent or in history.
                     if let Some(job_id) = job_id
-                        && tx.fetch_optional("SELECT job_id FROM active_jobs WHERE job_id = {} UNION ALL SELECT job_id FROM job_history WHERE job_id = {} LIMIT 1", &[SqlArg::I64(job_id), SqlArg::I64(job_id)]).await?.is_none() {
+                        && tx.fetch_optional("SELECT job_id FROM active_jobs WHERE job_id = {} UNION ALL SELECT job_id FROM job_history WHERE job_id = {} UNION ALL SELECT job_id FROM torrents WHERE job_id = {} LIMIT 1", &[SqlArg::I64(job_id), SqlArg::I64(job_id), SqlArg::I64(job_id)]).await?.is_none() {
                         return Ok(result);
                     }
                     let stored_bytes = output.len() as i64;

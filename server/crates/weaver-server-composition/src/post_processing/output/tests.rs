@@ -557,6 +557,40 @@ async fn deleted_jobs_cannot_recreate_output() {
     assert!(db.event_script_results(1).unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn a_live_torrent_keeps_its_runs_until_it_is_removed() {
+    use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
+    let db = Database::open_in_memory().unwrap();
+    db.insert_torrent(&crate::torrents::tests::torrent(1, Some([1; 20]), None), &[])
+        .unwrap();
+    let kept = retain_output(
+        db.clone(),
+        Some(1),
+        result(ScriptEventLabel::Rule),
+        b"from a rule".to_vec(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert!(kept.output_id.is_some());
+    assert_eq!(db.trim_script_outputs().unwrap(), 0);
+    assert_eq!(tails(&runs_of(&db, Some(1))), ["from a rule"]);
+
+    assert!(db.delete_torrent(crate::JobId(1)).unwrap());
+    let late = retain_output(
+        db.clone(),
+        Some(1),
+        result(ScriptEventLabel::Rule),
+        b"late".to_vec(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    assert!(late.output_id.is_none());
+    assert_eq!(db.trim_script_outputs().unwrap(), 1);
+    assert!(runs_of(&db, Some(1)).is_empty());
+}
+
 fn named(event: ScriptEventLabel, script: &str) -> ScriptResult {
     ScriptResult {
         script: ScriptName::new(script).unwrap(),
