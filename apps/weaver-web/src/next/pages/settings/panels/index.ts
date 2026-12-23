@@ -5,6 +5,7 @@ import type { ComponentType } from "react";
 import {
   availablePanels,
   PANEL_ENTRIES,
+  WEBHOOKS_WIRED,
   type PanelEntry,
   type PanelSlug,
 } from "../panel-list";
@@ -25,6 +26,8 @@ import { SecretsPanel } from "./SecretsPanel";
 import { SecurityPanel } from "./SecurityPanel";
 import { TorrentsPanel } from "./TorrentsPanel";
 import { WatchFolderPanel } from "./WatchFolderPanel";
+import { WebhookDeliveriesPanel } from "./WebhookDeliveriesPanel";
+import { WebhooksPanel } from "./WebhooksPanel";
 
 export {
   groupOf,
@@ -35,6 +38,9 @@ export {
   settingsRail,
   type PanelGroup,
 } from "../panel-list";
+
+/** Until the server serves webhooks nothing opens their panels, and a build leaves their fixtures out. */
+const Unwired = () => null;
 
 /** What each panel draws. */
 const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
@@ -56,6 +62,8 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   "scripts/secrets": SecretsPanel,
   "scripts/list": ScriptListPanel,
   "scripts/runs": ScriptRunsPanel,
+  "webhooks/configuration": WEBHOOKS_WIRED ? WebhooksPanel : Unwired,
+  "webhooks/deliveries": WEBHOOKS_WIRED ? WebhookDeliveriesPanel : Unwired,
   "watch-folder": WatchFolderPanel,
   backup: BackupPanel,
 };

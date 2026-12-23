@@ -13,7 +13,7 @@ import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
  * `SETTINGS_MOVED`), so existing bookmarks keep working.
  */
 
-export type PanelGroup = "networking" | "torrents" | "scripts";
+export type PanelGroup = "networking" | "torrents" | "scripts" | "webhooks";
 
 /** The rail row each group of panels nests under: its name and its one icon. */
 export const PANEL_GROUPS: Record<
@@ -23,6 +23,7 @@ export const PANEL_GROUPS: Record<
   networking: { label: "settings.networking", icon: "networking" },
   torrents: { label: "next.settings.panel.torrents", icon: "downloads" },
   scripts: { label: "next.settings.panel.scripts", icon: "postProcessing" },
+  webhooks: { label: "next.webhooks.title", icon: "webhooks" },
 };
 
 export interface PanelEntry {
@@ -40,6 +41,31 @@ export interface PanelEntry {
   /** A torrents' panel: there only while the server has torrents. */
   torrentOnly?: true;
 }
+
+/**
+ * Whether the server serves webhooks. While it does not, their screens have
+ * only fixtures to show, and there are no webhooks panels. Turned on with the
+ * change that points `features/webhooks/data.ts` at the server.
+ */
+export const WEBHOOKS_WIRED: boolean = false;
+
+/** The webhooks panels: the list, and what each webhook sent. */
+export const WEBHOOK_ENTRIES = [
+  {
+    slug: "webhooks/configuration",
+    group: "webhooks",
+    label: "next.settings.panel.scriptsConfiguration",
+    tag: "beta",
+    icon: "webhooks",
+  },
+  {
+    slug: "webhooks/deliveries",
+    group: "webhooks",
+    label: "next.webhooks.deliveries",
+    tag: "beta",
+    icon: "scriptRuns",
+  },
+] as const satisfies readonly PanelEntry[];
 
 export const PANEL_ENTRIES = [
   {
@@ -153,6 +179,7 @@ export const PANEL_ENTRIES = [
     tag: "beta",
     icon: "scriptRuns",
   },
+  ...(WEBHOOKS_WIRED ? WEBHOOK_ENTRIES : []),
   {
     slug: "watch-folder",
     label: "next.settings.panel.watchFolder",
@@ -181,6 +208,7 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
   ["post-processing", "scripts/configuration"],
   ["scripts", "scripts/configuration"],
   ["torrents", "torrents/general"],
+  ...(WEBHOOKS_WIRED ? [["webhooks", "webhooks/configuration"] as const] : []),
 ];
 
 /**

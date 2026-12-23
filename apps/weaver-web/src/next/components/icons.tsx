@@ -81,6 +81,7 @@ import {
   Trash2,
   Undo2,
   Waypoints,
+  Webhook,
   Workflow,
   Wrench,
   X,
@@ -152,6 +153,7 @@ export const ICONS = {
   scriptList: FileTerminal,
   secrets: KeySquare,
   scriptRuns: ListChecks,
+  webhooks: Webhook,
   watchFolder: FolderEye,
   backup: DatabaseBackup,
 

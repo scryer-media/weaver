@@ -743,6 +743,9 @@ function placeMenu(trigger: HTMLElement): MenuPlacement {
 
 /* --------------------------------------------------------------- text input */
 
+/** The edge of a field holding something that was refused. */
+const INVALID = "!border-wv-error";
+
 export function TextField({
   value,
   onChange,
@@ -760,6 +763,7 @@ export function TextField({
   autoFocus,
   secret,
   list,
+  invalid,
   testId,
 }: {
   value: string;
@@ -780,6 +784,8 @@ export function TextField({
   id?: string;
   autoComplete?: string;
   autoFocus?: boolean;
+  /** Marks what is typed as refused. */
+  invalid?: boolean;
   testId?: string;
 }) {
   const ignore = usePasswordManagerIgnore({ secret, type, autoComplete });
@@ -794,6 +800,7 @@ export function TextField({
       type={type}
       list={list}
       aria-label={label}
+      aria-invalid={invalid || undefined}
       placeholder={placeholder}
       value={value}
       onChange={(event) => onChange(event.target.value)}
@@ -804,6 +811,7 @@ export function TextField({
         "h-[34px] border border-wv-control bg-wv-input px-3 text-wv-fg outline-none focus:border-wv-control-focus wv-touch:px-4",
         mono ? "font-wv-mono text-[12px]" : "text-[13px]",
         PHONE_FIELD,
+        invalid && INVALID,
         className,
       )}
     />
@@ -981,6 +989,8 @@ export function TextArea({
   className,
   secret,
   onBlur,
+  ref,
+  invalid,
   testId,
 }: {
   value: string;
@@ -992,14 +1002,19 @@ export function TextArea({
   /** Keep password managers out, for key material. */
   secret?: boolean;
   onBlur?: () => void;
+  ref?: Ref<HTMLTextAreaElement>;
+  /** Marks what is typed as refused. */
+  invalid?: boolean;
   testId?: string;
 }) {
   const ignore = usePasswordManagerIgnore({ secret, type: "textarea" });
   return (
     <textarea
+      ref={ref}
       {...ignore}
       data-testid={testId}
       aria-label={label}
+      aria-invalid={invalid || undefined}
       placeholder={placeholder}
       rows={rows}
       value={value}
@@ -1007,6 +1022,7 @@ export function TextArea({
       onBlur={onBlur}
       className={cn(
         "w-[268px] max-w-full resize-y border border-wv-control bg-wv-input px-3 py-2 font-wv-mono text-[12px] leading-[1.5] text-wv-fg outline-none focus:border-wv-control-focus wv-touch:rounded-wv-control wv-touch:px-4 wv-touch:py-3 wv-touch:text-[16px]",
+        invalid && INVALID,
         className,
       )}
     />
