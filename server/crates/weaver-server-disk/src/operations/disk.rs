@@ -21,6 +21,7 @@ mod disk_id;
 pub(crate) mod holes;
 mod host_share;
 pub mod reader;
+mod request_read;
 mod storage_kind;
 pub mod volume;
 pub mod volume_buffers;
@@ -33,6 +34,7 @@ pub mod writer;
 
 pub use disk_id::{DiskId, MacDisk, Place};
 pub use host_share::HostShare;
+pub use request_read::{REQUEST_READ_TIMEOUT, Unanswered};
 #[cfg(target_os = "linux")]
 pub(crate) use storage_kind::file_on_network;
 #[cfg(target_vendor = "apple")]
@@ -2124,6 +2126,10 @@ pub struct StorageCapacity {
     // How long an on-demand look may take (`ON_DEMAND_TIMEOUT`, unless a
     // test pipeline set it).
     on_demand_timeout_nanos: AtomicU64,
+    // The reads made to answer requests, by the root each is under, and how
+    // long each is waited for (`REQUEST_READ_TIMEOUT`).
+    request_reads: request_read::RequestReads,
+    request_read_timeout_nanos: AtomicU64,
     // Reads a path's storage class and filesystem for a class look.
     classify: SharedClassifyFn,
 }
@@ -2275,6 +2281,10 @@ impl StorageCapacity {
             root_looks: Arc::default(),
             volume_rates: Arc::default(),
             on_demand_timeout_nanos: AtomicU64::new(on_demand_wait().as_nanos() as u64),
+            request_reads: Default::default(),
+            request_read_timeout_nanos: AtomicU64::new(
+                request_read::request_read_wait().as_nanos() as u64,
+            ),
             classify: Arc::new(read_classification),
         }
     }
@@ -2310,6 +2320,19 @@ impl StorageCapacity {
             timeout.as_nanos().min(u128::from(u64::MAX)) as u64,
             Ordering::Relaxed,
         );
+    }
+
+    // How long `request_read` waits for a read.
+    fn request_read_timeout(&self) -> Duration {
+        Duration::from_nanos(self.request_read_timeout_nanos.load(Ordering::Relaxed))
+    }
+
+    // Wait `timeout` for a request's read instead: for a test of the limit
+    // itself.
+    #[cfg(test)]
+    fn set_request_read_timeout(&self, timeout: Duration) {
+        self.request_read_timeout_nanos
+            .store(timeout.as_nanos() as u64, Ordering::Relaxed);
     }
 
     // The free space of each asked path, in the order asked: a root's

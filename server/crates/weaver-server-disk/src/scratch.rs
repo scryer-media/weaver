@@ -643,6 +643,7 @@ fn create(disk: &Disk, at: &store::Location, len: usize) -> Result<Mapping, (Ste
             | Cause::Exists
             | Cause::Permission
             | Cause::CrossDevice
+            | Cause::TooManyLinks
             | Cause::Offline
             | Cause::Other(_) => Step::Preallocate,
         };
@@ -658,6 +659,7 @@ fn create(disk: &Disk, at: &store::Location, len: usize) -> Result<Mapping, (Ste
             | Cause::Quota
             | Cause::Permission
             | Cause::CrossDevice
+            | Cause::TooManyLinks
             | Cause::Offline
             | Cause::Other(_) => Step::Map,
         };

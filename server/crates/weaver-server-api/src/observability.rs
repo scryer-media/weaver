@@ -6,10 +6,12 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use async_graphql::{Error, ErrorExtensions};
+use async_graphql::{Context, Error, ErrorExtensions};
 use tracing::warn;
 use weaver_server_core::settings::{Config, SharedConfig};
-use weaver_server_core::{Refusal, StateError};
+use weaver_server_core::{Refusal, SharedPipelineState, StateError};
+use weaver_server_disk::operations::disk::{StorageCapacity, Unanswered};
+use weaver_server_disk::store::Location;
 
 use crate::auth::graphql_error;
 
@@ -220,6 +222,26 @@ pub(crate) fn join_error(error: tokio::task::JoinError) -> Error {
     graphql_error("INTERNAL", error.to_string())
 }
 
+// `read` of the storage at `at`, off the runtime, waited for a bounded time:
+// storage that does not answer is an error of its own, never a missing file
+// or an empty folder.
+pub(crate) async fn request_read<R: Send + 'static>(
+    ctx: &Context<'_>,
+    at: Location,
+    read: impl FnOnce() -> R + Send + 'static,
+) -> Result<R, Error> {
+    let storage = ctx
+        .data_opt::<SharedPipelineState>()
+        .and_then(SharedPipelineState::storage_capacity);
+    StorageCapacity::request_read(storage.as_deref(), at, read)
+        .await
+        .map_err(unanswered_error)
+}
+
+fn unanswered_error(unanswered: Unanswered) -> Error {
+    graphql_error(unanswered.code(), unanswered.to_string())
+}
+
 pub(crate) async fn spawn_blocking_db<T, E, F>(operation: &'static str, task: F) -> Result<T, Error>
 where
     T: Send + 'static,
@@ -301,6 +323,17 @@ mod tests {
         let mut error = serde_json::to_value(error.into_server_error(Default::default())).unwrap();
         error.as_object_mut().unwrap().remove("locations");
         error
+    }
+
+    #[test]
+    fn storage_that_does_not_answer_has_a_code_of_its_own() {
+        assert_eq!(
+            json(unanswered_error(Unanswered::Held)),
+            serde_json::json!({
+                "message": "the storage has not answered an earlier read yet",
+                "extensions": { "code": "STORAGE_NOT_ANSWERING" },
+            })
+        );
     }
 
     #[tokio::test]

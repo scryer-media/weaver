@@ -16,10 +16,12 @@ use tokio_util::io::ReaderStream;
 
 use weaver_server_core::Database;
 use weaver_server_core::SchedulerHandle;
+use weaver_server_core::SharedPipelineState;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::ingest::{decode_persisted_nzb_bytes, original_release_title};
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_disk::operations::disk::{StorageCapacity, Unanswered};
 use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode};
 
 const INTERNAL_OUTPUT_MARKER_NAME: &str = ".weaver-job-dir";
@@ -118,6 +120,7 @@ pub(super) async fn job_nzb_download_handler(
 // with no NZB and for one that is gone.
 pub(super) async fn upload_nzb_download_handler(
     Path(job_id): Path<u64>,
+    state: Option<Extension<SharedPipelineState>>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -155,9 +158,15 @@ pub(super) async fn upload_nzb_download_handler(
     } else {
         NZB_SUFFIX
     };
-    let (file, length) = match open_sized(Location::local(path)).await {
-        Ok(opened) => opened,
-        Err(error) => return super::coded_status_response(io_status(error.into())),
+    let storage = state.and_then(|Extension(state)| state.storage_capacity());
+    let at = Location::local(path);
+    let opened = StorageCapacity::request_read(storage.as_deref(), at.clone(), move || {
+        open_sized(Disk::local(), &at)
+    });
+    let (file, length) = match opened.await {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(error)) => return super::coded_status_response(io_status(error.into())),
+        Err(unanswered) => return Unsent::Unanswered(unanswered).into_response(),
     };
     (
         [
@@ -266,28 +275,31 @@ pub(super) async fn upload_torrent_download_handler(
 pub(super) async fn job_output_file_download_get_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
+    state: Option<Extension<SharedPipelineState>>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Query(request): Query<JobOutputFileDownloadRequest>,
 ) -> Response {
-    job_output_file_download(job_id, handle, request_auth, peer, headers, request).await
+    job_output_file_download(job_id, handle, state, request_auth, peer, headers, request).await
 }
 
 pub(super) async fn job_output_file_download_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
+    state: Option<Extension<SharedPipelineState>>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Form(request): Form<JobOutputFileDownloadRequest>,
 ) -> Response {
-    job_output_file_download(job_id, handle, request_auth, peer, headers, request).await
+    job_output_file_download(job_id, handle, state, request_auth, peer, headers, request).await
 }
 
 async fn job_output_file_download(
     job_id: u64,
     handle: SchedulerHandle,
+    state: Option<Extension<SharedPipelineState>>,
     request_auth: super::RequestAuthContext,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
@@ -313,15 +325,10 @@ async fn job_output_file_download(
         Err(status) => return super::coded_status_response(status),
     };
 
-    let resolved_path = match resolve_output_file_path(output_dir, &request.path).await {
-        Ok(path) => path,
-        Err(status) => return super::coded_status_response(status),
-    };
-
-    match stream_output_file(resolved_path).await {
-        Ok(response) => response,
-        Err(status) => super::coded_status_response(status),
-    }
+    let storage = state.and_then(|Extension(state)| state.storage_capacity());
+    send_output_file(storage.as_deref(), output_dir, &request.path)
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
 }
 
 async fn load_job_nzb_download(
@@ -388,16 +395,41 @@ async fn load_job_output_dir(
         .map(|output_dir| Location::from_text(&output_dir)))
 }
 
-async fn resolve_output_file_path(
-    output_dir: Location,
-    requested_path: &str,
-) -> Result<Location, StatusCode> {
-    let requested_path = requested_path.trim();
-    if requested_path.is_empty() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+// Why a file is not sent.
+enum Unsent {
+    Refused(StatusCode),
+    // Its storage did not answer, which says nothing of the file.
+    Unanswered(Unanswered),
+}
 
-    let canonical_output_dir = canonical(output_dir).await?;
+impl From<StatusCode> for Unsent {
+    fn from(status: StatusCode) -> Self {
+        Self::Refused(status)
+    }
+}
+
+impl IntoResponse for Unsent {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Refused(status) => super::coded_status_response(status),
+            Self::Unanswered(unanswered) => super::coded_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                unanswered.code(),
+                &unanswered.to_string(),
+            ),
+        }
+    }
+}
+
+// The output file a request names, found in its job's folder and opened, and
+// its length.
+fn open_output_file(
+    disk: &Disk,
+    output_dir: &Location,
+    requested_path: &str,
+) -> Result<(Location, DiskFile, u64), StatusCode> {
+    let status = |error: store::DiskError| io_status(error.into());
+    let canonical_output_dir = disk.canonicalize_blocking(output_dir).map_err(status)?;
     // The whole of it, as the listings show it, or its name in the folder.
     let whole = Location::from_text(requested_path);
     let is_whole = match whole.local_path() {
@@ -413,7 +445,7 @@ async fn resolve_output_file_path(
     if candidate.share_key().is_some() && Location::parse(&candidate.to_string()).is_err() {
         return Err(StatusCode::NOT_FOUND);
     }
-    let canonical_candidate = canonical(candidate).await?;
+    let canonical_candidate = disk.canonicalize_blocking(&candidate).map_err(status)?;
 
     if !canonical_candidate.lies_in(&canonical_output_dir) {
         return Err(StatusCode::NOT_FOUND);
@@ -429,45 +461,43 @@ async fn resolve_output_file_path(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let stat = Disk::local()
-        .stat(canonical_candidate.clone())
-        .await
-        .map_err(|error| io_status(error.into()))?;
+    let stat = disk.stat_blocking(&canonical_candidate).map_err(status)?;
     if !stat.is_plain_file() {
         return Err(StatusCode::NOT_FOUND);
     }
 
-    Ok(canonical_candidate)
-}
-
-async fn canonical(at: Location) -> Result<Location, StatusCode> {
-    Disk::local()
-        .run(move |disk| disk.canonicalize_blocking(&at))
-        .await
-        .map_err(|error| io_status(error.into()))
+    let (file, length) = open_sized(disk, &canonical_candidate).map_err(status)?;
+    Ok((canonical_candidate, file, length))
 }
 
 // The file at `at`, open to be read, and its length.
-async fn open_sized(at: Location) -> store::Result<(DiskFile, u64)> {
-    Disk::local()
-        .run(move |disk| {
-            let file = disk.open_blocking(&at, OpenMode::Read)?;
-            let length = file.len()?;
-            Ok((file, length))
-        })
-        .await
+fn open_sized(disk: &Disk, at: &Location) -> store::Result<(DiskFile, u64)> {
+    let file = disk.open_blocking(at, OpenMode::Read)?;
+    let length = file.len()?;
+    Ok((file, length))
 }
 
-async fn stream_output_file(at: Location) -> Result<Response, StatusCode> {
+async fn send_output_file(
+    storage: Option<&StorageCapacity>,
+    output_dir: Location,
+    requested_path: &str,
+) -> Result<Response, Unsent> {
+    let requested_path = requested_path.trim().to_string();
+    if requested_path.is_empty() {
+        return Err(StatusCode::BAD_REQUEST.into());
+    }
+    let (at, file, length) =
+        StorageCapacity::request_read(storage, output_dir.clone(), move || {
+            open_output_file(Disk::local(), &output_dir, &requested_path)
+        })
+        .await
+        .map_err(Unsent::Unanswered)??;
     let name = FsPath::new(at.file_name().unwrap_or_default());
     let content_type = mime_guess::from_path(name)
         .first_or_octet_stream()
         .essence_str()
         .to_string();
     let filename = download_filename_for_path(name);
-    let (file, length) = open_sized(at)
-        .await
-        .map_err(|error| io_status(error.into()))?;
     let body = Body::from_stream(ReaderStream::new(file.stream()));
 
     Ok((

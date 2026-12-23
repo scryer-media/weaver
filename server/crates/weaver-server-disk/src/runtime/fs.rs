@@ -346,8 +346,9 @@ fn rename_down_the_ladder(
     // there, and a name that is none at all: network and FUSE mounts answer
     // these calls with many codes where a plain rename still works, and the
     // last rung's rename says what is wrong when nothing works. A move that
-    // copies when no name move goes passes on "not supported" alone, so a
-    // refusal never turns into a copy on the same device.
+    // copies when no name move goes passes on "not supported" alone, and from
+    // the link on "too many links" too, so a refusal never turns into a copy
+    // on the same device.
     let exclusive_passes = |error: &DiskError| match unlinkable {
         Unlinkable::Renamed => !matches!(
             error.cause(),
@@ -371,13 +372,15 @@ fn rename_down_the_ladder(
             // Another device: no move of names goes there, and the caller
             // that never copies in place is told so.
             (Cause::CrossDevice, Unlinkable::Renamed) => return Err(error.into()),
-            (Cause::CrossDevice | Cause::Unsupported, Unlinkable::Copied) => {}
+            (Cause::CrossDevice | Cause::Unsupported | Cause::TooManyLinks, Unlinkable::Copied) => {
+            }
             (
                 Cause::NotFound
                 | Cause::NoSpace
                 | Cause::Quota
                 | Cause::Permission
                 | Cause::Unsupported
+                | Cause::TooManyLinks
                 | Cause::Offline
                 | Cause::Other(_),
                 Unlinkable::Renamed,
@@ -516,6 +519,7 @@ fn linked(made: crate::store::Result<()>) -> io::Result<Linked> {
         | Cause::NoSpace
         | Cause::Quota
         | Cause::Permission
+        | Cause::TooManyLinks
         | Cause::Offline
         | Cause::Other(_) => Err(error.into()),
     }
@@ -786,6 +790,7 @@ fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io:
             | Cause::Permission
             | Cause::Unsupported
             | Cause::CrossDevice
+            | Cause::TooManyLinks
             | Cause::Offline
             | Cause::Other(_) => error.into(),
         })?;
@@ -1645,6 +1650,27 @@ mod tests {
     #[test]
     fn a_link_answered_emlink_in_place_still_moves_the_file_by_rename() {
         renamed_in_place_after(refuse::<{ libc::EINVAL }>, libc::EMLINK);
+    }
+
+    // A file with as many names as its filesystem gives one takes no other,
+    // so a move that copies where it cannot link copies it.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_link_answered_emlink_is_copied_where_a_move_may_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.bin");
+        let dst = dir.path().join("destination.bin");
+        std::fs::write(&src, b"source").unwrap();
+        rename_exclusive_with_link(
+            &src,
+            &dst,
+            refuse::<{ libc::EINVAL }>,
+            Unlinkable::Copied,
+            || Err(io::Error::from_raw_os_error(libc::EMLINK)),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"source");
+        assert!(!src.exists());
     }
 
     // In place, the exclusive rename's "another device" and "the target

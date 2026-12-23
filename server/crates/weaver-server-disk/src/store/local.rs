@@ -1017,7 +1017,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn each_code_for_no_sync_is_read_as_none() {
-        for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS] {
+        for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS, libc::EINVAL] {
             let refused = || Err(io::Error::from_raw_os_error(code));
             assert_eq!(synced(&[&refused]).unwrap(), Synced::Unconfirmed);
         }

@@ -27,6 +27,8 @@ pub enum Cause {
     // to having failed at it.
     Unsupported,
     CrossDevice,
+    // The file has as many names as its filesystem gives one.
+    TooManyLinks,
     // The share or the mount holding it cannot be reached now. The same call
     // may do once it is back.
     Offline,
@@ -44,6 +46,7 @@ impl Cause {
             Self::Permission => io::ErrorKind::PermissionDenied,
             Self::Unsupported => io::ErrorKind::Unsupported,
             Self::CrossDevice => io::ErrorKind::CrossesDevices,
+            Self::TooManyLinks => io::ErrorKind::TooManyLinks,
             Self::Offline => io::ErrorKind::NotConnected,
             Self::Other(kind) => kind,
         }
@@ -81,6 +84,7 @@ impl Cause {
             io::ErrorKind::PermissionDenied => Self::Permission,
             io::ErrorKind::Unsupported => Self::Unsupported,
             io::ErrorKind::CrossesDevices => Self::CrossDevice,
+            io::ErrorKind::TooManyLinks => Self::TooManyLinks,
             kind => Self::Other(kind),
         }
     }
@@ -227,11 +231,12 @@ pub(crate) fn reserve_or_map(source: io::Error) -> DiskError {
 }
 
 // Whether a sync failed because the filesystem has none, as opposed to having
-// failed at it.
+// failed at it. EINVAL is fsync(2)'s own answer for a file that cannot be
+// synced; no other call reads it so.
 pub(super) fn has_no_sync(error: &io::Error) -> bool {
     #[cfg(unix)]
     if let Some(code) = error.raw_os_error()
-        && [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS].contains(&code)
+        && [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS, libc::EINVAL].contains(&code)
     {
         return true;
     }
@@ -254,6 +259,7 @@ mod tests {
             (io::ErrorKind::PermissionDenied, Cause::Permission),
             (io::ErrorKind::Unsupported, Cause::Unsupported),
             (io::ErrorKind::CrossesDevices, Cause::CrossDevice),
+            (io::ErrorKind::TooManyLinks, Cause::TooManyLinks),
             (io::ErrorKind::TimedOut, Cause::Offline),
             (
                 io::ErrorKind::BrokenPipe,

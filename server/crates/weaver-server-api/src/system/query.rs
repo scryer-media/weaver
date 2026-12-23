@@ -348,14 +348,14 @@ impl SystemQuery {
                 .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
         };
 
-        let listing = tokio::task::spawn_blocking(move || {
+        let at = requested_path.clone();
+        let listing = crate::observability::request_read(ctx, at, move || {
             weaver_server_core::operations::browse_directories(
                 &requested_path,
                 include_files.unwrap_or(false),
             )
         })
-        .await
-        .map_err(crate::observability::join_error)?
+        .await?
         .map_err(|error| match error {
             weaver_server_core::operations::BrowseDirectoryError::InvalidInput(message) => {
                 graphql_error("INVALID_INPUT", message)

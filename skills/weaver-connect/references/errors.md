@@ -64,6 +64,7 @@ useful; never parse it.
 |---|---|---|
 | `INTERNAL` | Server fault | Report the message. Do not retry in a loop. |
 | `STORAGE_FULL` | The disk holding Weaver's database has no room; nothing was written | Report; the operator frees space. No retry. |
+| `STORAGE_NOT_ANSWERING` | A folder's storage did not answer in time, or has not answered an earlier read; says nothing of what is there | Never read as missing or empty. Report which folder; the operator checks the mount or share. Retry later. |
 
 ## Servers and scripts
 

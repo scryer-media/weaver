@@ -14,7 +14,9 @@ use crate::jobs::types::{
     DuplicateIdentitySnapshotInfo, DuplicateSummaryInfo, PreparedQueueFilter,
     load_duplicate_summaries_chunked, queue_item_from_job,
 };
-use crate::observability::{join_error, spawn_blocking_with, state_error, with_timed_config_read};
+use crate::observability::{
+    request_read, spawn_blocking_with, state_error, with_timed_config_read,
+};
 use weaver_server_disk::store::{Cause, Disk, Location};
 
 // The most rows `queueItems` and `jobs` return when the caller names a size.
@@ -404,10 +406,10 @@ impl JobsQuery {
         };
 
         let dir_path = Location::from_text(&output_dir);
-        let result =
-            tokio::task::spawn_blocking(move || list_output_files(&dir_path, &cursor, limit))
-                .await
-                .map_err(join_error)??;
+        let result = request_read(ctx, dir_path.clone(), move || {
+            list_output_files(&dir_path, &cursor, limit)
+        })
+        .await??;
         Ok(Some(result))
     }
     /// One page of the files a finished job delivered whole, in path order:
@@ -465,8 +467,15 @@ impl JobsQuery {
         }
         if entry.protocol == weaver_server_core::Protocol::Torrent {
             let db = ctx.data::<Database>()?.clone();
-            return history_torrent_completed_files(db, job_id, outcome, after.as_deref(), limit)
-                .await;
+            return history_torrent_completed_files(
+                ctx,
+                db,
+                job_id,
+                outcome,
+                after.as_deref(),
+                limit,
+            )
+            .await;
         }
         // A partial job archived without the list, or before it was kept,
         // cannot tell its whole files from the rest.
@@ -483,7 +492,7 @@ impl JobsQuery {
         }
         let db = ctx.data::<Database>()?.clone();
         let root = Location::from_text(&output_dir);
-        let page = tokio::task::spawn_blocking(move || {
+        let page = request_read(ctx, root.clone(), move || {
             weaver_server_core::history::completed_files::completed_files_page(
                 &root,
                 after.as_deref(),
@@ -494,8 +503,7 @@ impl JobsQuery {
                 },
             )
         })
-        .await
-        .map_err(join_error)?
+        .await?
         .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
         let next_cursor = page
             .more
@@ -583,6 +591,7 @@ async fn live_torrent_completed_files(
 // on disk off the runtime and left out once it is gone: null when the entry
 // came without the list.
 async fn history_torrent_completed_files(
+    ctx: &Context<'_>,
     db: Database,
     job_id: u64,
     outcome: JobOutcome,
@@ -606,7 +615,7 @@ async fn history_torrent_completed_files(
         .flatten();
     let root = Location::from_text(&listed.root);
     let disk = Disk::local();
-    let files = tokio::task::spawn_blocking(move || {
+    let files = request_read(ctx, root.clone(), move || {
         rows.into_iter()
             .filter_map(|(_, rel)| {
                 let stat = disk.stat_entry_blocking(&root.join(&rel)).ok()?;
@@ -615,8 +624,7 @@ async fn history_torrent_completed_files(
             })
             .collect()
     })
-    .await
-    .map_err(join_error)?;
+    .await?;
     Ok(Some(CompletedFilesPage {
         output_dir: listed.root,
         outcome,
