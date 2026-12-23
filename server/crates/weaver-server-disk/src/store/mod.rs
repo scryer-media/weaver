@@ -655,6 +655,12 @@ impl DiskFile {
         self.0.sync()
     }
 
+    // `sync` for the bytes and the length alone: the file's times may still
+    // be on their way. On a share the two are one.
+    pub fn sync_data(&self) -> Result<()> {
+        self.0.sync_data()
+    }
+
     pub(crate) fn map(&self, len: usize) -> Result<Mapping> {
         self.0.map(len)
     }

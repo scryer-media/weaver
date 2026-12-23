@@ -585,6 +585,11 @@ impl Handle for ShareFile {
         Ok(self.runtime.block_on(self.work()?.flush())?)
     }
 
+    // A share has the one flush.
+    fn sync_data(&self) -> Result<()> {
+        self.sync()
+    }
+
     fn map(&self, _len: usize) -> Result<Mapping> {
         Err(unsupported())
     }

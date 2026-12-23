@@ -48,6 +48,11 @@ pub(super) fn kind_of(kind: fs::FileType) -> EntryKind {
     }
 }
 
+// A look at a listed entry itself.
+pub(super) fn entry_stat(entry: &fs::DirEntry) -> Result<Stat> {
+    Ok(stat_of(&fs::symlink_metadata(entry.path())?))
+}
+
 fn stat_of(metadata: &Metadata) -> Stat {
     #[cfg(unix)]
     let (id, owner, allocated) = {
@@ -609,6 +614,10 @@ impl Handle for File {
 
     fn sync(&self) -> Result<()> {
         Ok(self.sync_all()?)
+    }
+
+    fn sync_data(&self) -> Result<()> {
+        Ok(File::sync_data(self)?)
     }
 
     fn map(&self, len: usize) -> Result<Mapping> {

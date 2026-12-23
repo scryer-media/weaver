@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The files a posting job owns: its staging folder under the intermediate
-// folder, and the NZB it wrote under the data folder. Every call here blocks
+// The files a posting job owns: its staging folder, and the NZB it wrote
+// under the data folder. Every call here blocks
 // on the filesystem; callers on the async runtime make it from a blocking
 // task.
 
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use weaver_posting::PAR3_WORK_DIR;
 use weaver_server_disk::store::{Cause, Disk, DiskCursor, EntryKind, Location, OpenMode};
 
-// A job's staging folder.
+// A job's staging folder under `intermediate`.
 pub fn staging_dir(intermediate: &Path, id: u64) -> PathBuf {
     intermediate.join("posting").join(id.to_string())
 }

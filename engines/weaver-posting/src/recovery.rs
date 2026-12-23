@@ -18,24 +18,26 @@
 // its own, then has the plan write the set into staging under its memory
 // budget, its cancel and its progress callback.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use par2_rs::{
-    BlockSizing, CancellationToken, Par2Creator, Par2CreatorOptions, ProgressCallback,
-    RecoveryAmount, VolumeScheme,
+    BlockSizing, CancellationToken, CreationSourceAccess, CreationSourceId, CreationSourceSnapshot,
+    NamedCreationSource, Par2Creator, Par2CreatorOptions, ProgressCallback, RecoveryAmount,
+    VolumeScheme,
 };
 use thiserror::Error;
 
 use crate::cancel::PostCancel;
+use crate::files::{EntryKind, Forward, MoveError, SourceFile, SourceFiles, StagingFiles};
 use crate::par2_sizing::Par2Shape;
 use crate::par3_sizing::Par3Shape;
 use crate::walk::WalkedFile;
 
-// One file the job made in staging, with its BLAKE3 hash as written.
+// One file the job made in staging, by its name there, with its BLAKE3 hash as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedFile {
-    pub path: PathBuf,
     pub name: String,
     pub size: u64,
     pub blake3: [u8; 32],
@@ -110,7 +112,9 @@ impl From<par2_rs::Par2Error> for RecoveryError {
 
 // What creation is given beside the files.
 pub struct Par2Request<'a> {
-    pub staging: &'a Path,
+    // The folder the files are below.
+    pub source: &'a Arc<dyn SourceFiles>,
+    pub staging: &'a dyn StagingFiles,
     // The index is `{stem}.par2`, each volume `{stem}.volA+B.par2`.
     pub stem: &'a str,
     pub shape: &'a Par2Shape,
@@ -119,9 +123,84 @@ pub struct Par2Request<'a> {
     pub progress: Option<ProgressCallback>,
 }
 
-// Write the PAR2 set over `files` into staging. Returns the index first,
-// then the volumes by size. `made` is handed each file written, before any
-// is hashed. The set carries the BLAKE3 index packet when `par2-rs` can
+// PAR2 creation's reads of its sources, source `i` being the `i`th path.
+// What a source is comes from the open file, never from its name.
+struct Par2Access {
+    source: Arc<dyn SourceFiles>,
+    paths: Vec<PathBuf>,
+}
+
+impl Par2Access {
+    fn file(&self, id: CreationSourceId) -> std::io::Result<Box<dyn SourceFile>> {
+        let path = usize::try_from(id.0)
+            .ok()
+            .and_then(|index| self.paths.get(index))
+            .ok_or(std::io::ErrorKind::NotFound)?;
+        self.source.open(path)
+    }
+}
+
+impl CreationSourceAccess for Par2Access {
+    fn snapshot(&self, id: CreationSourceId) -> std::io::Result<Option<CreationSourceSnapshot>> {
+        match self.file(id) {
+            Ok(file) => par2_snapshot(file.as_ref()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_at(&self, id: CreationSourceId, offset: u64, out: &mut [u8]) -> std::io::Result<usize> {
+        self.file(id)?.read_at(offset, out)
+    }
+
+    fn open(&self, id: CreationSourceId) -> std::io::Result<Option<Box<dyn CreationSourceAccess>>> {
+        let file = self.file(id)?;
+        Ok(Some(Box::new(OpenPar2Source { id, file })))
+    }
+}
+
+// One source of a PAR2 set, held open for a run of reads.
+struct OpenPar2Source {
+    id: CreationSourceId,
+    file: Box<dyn SourceFile>,
+}
+
+impl CreationSourceAccess for OpenPar2Source {
+    fn snapshot(&self, id: CreationSourceId) -> std::io::Result<Option<CreationSourceSnapshot>> {
+        if id != self.id {
+            return Ok(None);
+        }
+        par2_snapshot(self.file.as_ref())
+    }
+
+    fn read_at(&self, id: CreationSourceId, offset: u64, out: &mut [u8]) -> std::io::Result<usize> {
+        if id != self.id {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        self.file.read_at(offset, out)
+    }
+}
+
+// An open source as PAR2 creation compares it with itself later; none when it
+// is not a file. The generation is which file it is, and constant where the
+// storage does not say.
+fn par2_snapshot(file: &dyn SourceFile) -> std::io::Result<Option<CreationSourceSnapshot>> {
+    let entry = file.entry()?;
+    Ok(
+        (entry.kind == EntryKind::File).then(|| CreationSourceSnapshot {
+            len: entry.len,
+            modified: entry.modified,
+            generation: entry
+                .id
+                .map_or(0, |id| (u128::from(id.volume) << 64) ^ id.file),
+        }),
+    )
+}
+
+// Write the PAR2 set over `files`, each below the request's source, into
+// staging. Returns the index first, then the volumes by size. `made` is
+// handed the name in staging of each file written, before any is hashed. The
+// set carries the BLAKE3 index packet when `par2-rs` can
 // write it for the set, and the index then carries the packet's pin.
 pub fn create_par2(
     files: &[WalkedFile],
@@ -140,13 +219,10 @@ pub fn create_par2(
     if cancel.is_cancelled() {
         return Err(RecoveryError::Cancelled);
     }
-    let output = request.staging.join(format!("{}.par2", request.stem));
-    // Each file is read from its own path and recorded under its set name.
-    let mut options = Par2CreatorOptions::with_output(
-        output,
-        None,
-        files.iter().map(|file| file.path.clone()).collect(),
-    );
+    let output = request
+        .staging
+        .path(Path::new(&format!("{}.par2", request.stem)));
+    let mut options = Par2CreatorOptions::with_output(output, None, Vec::new());
     options.block_sizing = BlockSizing::Bytes(request.shape.slice_bytes);
     options.recovery_amount = RecoveryAmount::Count(request.shape.recovery_blocks);
     options.volume_scheme = VolumeScheme::Variable;
@@ -154,10 +230,20 @@ pub fn create_par2(
     options.cancellation = token;
     options.progress = request.progress.clone();
 
-    let creator = Par2Creator::with_source_names(
-        options,
-        files.iter().map(|file| file.name.clone()).collect(),
-    );
+    // Each file is read through the source and recorded under its set name.
+    let access = Par2Access {
+        source: Arc::clone(request.source),
+        paths: files.iter().map(|file| file.path.clone()).collect(),
+    };
+    let sources = (0..)
+        .map(CreationSourceId)
+        .zip(files)
+        .map(|(id, file)| NamedCreationSource {
+            id,
+            name: file.name.clone(),
+        })
+        .collect();
+    let creator = Par2Creator::with_source_access(options, Arc::new(access), sources);
     let plan = creator.plan()?;
     let found_volumes: Vec<u32> = plan
         .volumes
@@ -188,30 +274,23 @@ pub fn create_par2(
     // Every output is counted as made before any is read, so a cancel or a
     // failure while hashing leaves none unlisted.
     for path in &outcome.output_paths {
-        made(path);
+        if let Some(name) = path.file_name() {
+            made(Path::new(name));
+        }
     }
     let mut staged = Vec::with_capacity(outcome.output_paths.len());
     for path in outcome.output_paths {
-        let size = std::fs::metadata(&path)
-            .map_err(|source| RecoveryError::Stat {
-                path: path.clone(),
-                source,
-            })?
-            .len();
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             return Err(RecoveryError::NameNotUtf8 { path });
         };
         let name = name.to_owned();
+        let size = staged_size(request.staging, &name)?;
         if cancel.is_cancelled() {
             return Err(RecoveryError::Cancelled);
         }
-        let blake3 = hash_file(&path).map_err(|source| RecoveryError::Read {
-            path: path.clone(),
-            source,
-        })?;
+        let blake3 = staged_hash(request.staging, &name)?;
         let par2_blake3_pin = pin.filter(|_| path == outcome.main_path);
         staged.push(StagedFile {
-            path,
             name,
             size,
             blake3,
@@ -255,7 +334,9 @@ pub fn par2_names(stem: &str, shape: &Par2Shape) -> Vec<String> {
 
 // What PAR3 creation is given beside the files.
 pub struct Par3Request<'a> {
-    pub staging: &'a Path,
+    // The folder the files are below.
+    pub source: &'a Arc<dyn SourceFiles>,
+    pub staging: &'a dyn StagingFiles,
     // The index is `{stem}.par3`, each volume `{stem}.volA+B.par3`.
     pub stem: &'a str,
     pub shape: &'a Par3Shape,
@@ -352,15 +433,15 @@ fn par3_stem(stem: &str) -> &str {
     stem.strip_suffix(".par3").unwrap_or(stem)
 }
 
-// Write the PAR3 set over `files` into staging, recording `empty_files`
-// (read from `empty_paths`) and `empty_dirs`, named as the files are, so a
-// repair makes them too.
+// Write the PAR3 set over `files`, each below the request's source, into
+// staging, recording `empty_files` (read from `empty_paths`) and
+// `empty_dirs`, named as the files are, so a repair makes them too.
 // Each recovery file holds one copy of the metadata. Returns the index
 // first, then the volumes by size. The plan names its outputs before it
 // writes; they must be the job's. The set is written whole in the job's work
 // folder (`PAR3_WORK_DIR` in staging) and only then moved to its names in
 // staging, so no file of it sits at a set name before the set is complete.
-// `made` is handed each output as it reaches its name. A cancel stops
+// `made` is handed the name of each output as it reaches it. A cancel stops
 // creation part way. The work folder is gone on every return.
 pub fn create_par3(
     files: &[WalkedFile],
@@ -372,7 +453,7 @@ pub fn create_par3(
     made: &mut dyn FnMut(&Path),
 ) -> Result<Vec<StagedFile>, RecoveryError> {
     use par3_rs::creation::{CreationPlan, CreationSource, MetadataCopies};
-    use par3_rs::source::{DiskSourceAccess, SourceId};
+    use par3_rs::source::SourceId;
 
     if files.is_empty() {
         return Err(RecoveryError::NoInputs);
@@ -400,7 +481,7 @@ pub fn create_par3(
         }));
     }
 
-    let mut access = DiskSourceAccess::with_options(execution.clone());
+    let mut paths = Vec::with_capacity(files.len() + empty_files.len());
     let mut sources = Vec::with_capacity(files.len() + empty_files.len());
     // Each file and empty file is read from its own path.
     let sources_at = files
@@ -413,16 +494,16 @@ pub fn create_par3(
                 .map(|(name, path)| (name.as_str(), path.clone())),
         );
     for (index, (name, path)) in sources_at.enumerate() {
-        let source = SourceId(index as u64);
-        access.insert(source, path);
+        paths.push(path);
         sources.push(CreationSource {
             name: name.to_owned(),
-            source,
+            source: SourceId(index as u64),
         });
     }
+    let access = par3_access(request.source, paths, &execution);
     let options = par3_options(request.shape, execution);
     let mut plan =
-        CreationPlan::build_with_directories(Arc::new(access), &sources, empty_dirs, options, None)
+        CreationPlan::build_with_directories(access, &sources, empty_dirs, options, None)
             .map_err(par3_error)?;
     plan.set_metadata_copies(MetadataCopies::Once)
         .map_err(par3_error)?;
@@ -430,8 +511,8 @@ pub fn create_par3(
     // The plan writes into the job's own work folder, never staging: a run
     // killed at any point leaves its files there, where the next run and the
     // job's cleanup remove them whole.
-    let work = request.staging.join(PAR3_WORK_DIR);
-    let _work = WorkDir::fresh(&work)?;
+    let _work = WorkDir::fresh(request.staging)?;
+    let work = request.staging.path(Path::new(PAR3_WORK_DIR));
     let stem = work.join(par3_stem(request.stem));
     let expected = par3_names(request.stem, request.shape);
     let paths: Vec<PathBuf> = plan.output_paths(&stem).collect();
@@ -479,29 +560,17 @@ pub fn create_par3(
     // The whole set is written: each output moves to its name in staging,
     // and is counted as made as it lands, so a failure part way leaves none
     // unlisted.
-    let mut placed = Vec::with_capacity(written.len());
-    for (from, name) in written.iter().zip(&expected) {
-        let to = request.staging.join(name);
-        place_exclusive(from, &to, made)?;
-        placed.push(to);
+    for name in &expected {
+        place_exclusive(request.staging, name, made)?;
     }
-    let mut staged = Vec::with_capacity(placed.len());
-    for (path, name) in placed.into_iter().zip(expected) {
+    let mut staged = Vec::with_capacity(expected.len());
+    for name in expected {
         if cancel.is_cancelled() {
             return Err(RecoveryError::Cancelled);
         }
-        let size = std::fs::metadata(&path)
-            .map_err(|source| RecoveryError::Stat {
-                path: path.clone(),
-                source,
-            })?
-            .len();
-        let blake3 = hash_file(&path).map_err(|source| RecoveryError::Read {
-            path: path.clone(),
-            source,
-        })?;
+        let size = staged_size(request.staging, &name)?;
+        let blake3 = staged_hash(request.staging, &name)?;
         staged.push(StagedFile {
-            path,
             name,
             size,
             blake3,
@@ -519,16 +588,19 @@ pub const PAR3_WORK_DIR: &str = ".par3-work";
 
 // The job's PAR3 work folder for one run: whatever a killed run left in it is
 // removed first, and the folder is removed when this is dropped.
-struct WorkDir<'a>(&'a Path);
+struct WorkDir<'a>(&'a dyn StagingFiles);
 
 impl<'a> WorkDir<'a> {
-    fn fresh(path: &'a Path) -> Result<Self, RecoveryError> {
-        remove_work_dir(path)?;
-        std::fs::create_dir(path).map_err(|source| RecoveryError::Stat {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        Ok(Self(path))
+    fn fresh(staging: &'a dyn StagingFiles) -> Result<Self, RecoveryError> {
+        remove_work_dir(staging)?;
+        let dir = Path::new(PAR3_WORK_DIR);
+        staging
+            .create_dir(dir)
+            .map_err(|source| RecoveryError::Stat {
+                path: staging.path(dir),
+                source,
+            })?;
+        Ok(Self(staging))
     }
 }
 
@@ -538,45 +610,174 @@ impl Drop for WorkDir<'_> {
     }
 }
 
-fn remove_work_dir(path: &Path) -> Result<(), RecoveryError> {
-    match std::fs::remove_dir_all(path) {
+fn remove_work_dir(staging: &dyn StagingFiles) -> Result<(), RecoveryError> {
+    let dir = Path::new(PAR3_WORK_DIR);
+    match staging.remove_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(RecoveryError::Stat {
-            path: path.to_path_buf(),
+            path: staging.path(dir),
             source,
         }),
     }
 }
 
-// Move `from` to `to` without ever replacing a file at `to`. A file at `to`
-// is one a killed run left at the job's own name in its own staging, listed
-// nowhere, and goes first. The move is a hard link then an unlink of the
-// source, which fails rather than replaces, as `par3-rs` installs its
-// outputs. `made` is told of `to` as soon as it exists.
+// Move `name` from the work folder to its place in staging without ever
+// replacing a file there. A file there is one a killed run left at the job's
+// own name in its own staging, listed nowhere, and goes first. `made` is told
+// of `name` as soon as it exists.
 fn place_exclusive(
-    from: &Path,
-    to: &Path,
+    staging: &dyn StagingFiles,
+    name: &str,
     made: &mut dyn FnMut(&Path),
 ) -> Result<(), RecoveryError> {
+    let to = Path::new(name);
+    let from = Path::new(PAR3_WORK_DIR).join(name);
     let moved = |source| RecoveryError::Move {
-        from: from.to_path_buf(),
-        to: to.to_path_buf(),
+        from: staging.path(&from),
+        to: staging.path(to),
         source,
     };
-    match std::fs::remove_file(to) {
+    match staging.remove_file(to) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => {
             return Err(RecoveryError::Stat {
-                path: to.to_path_buf(),
+                path: staging.path(to),
                 source,
             });
         }
     }
-    std::fs::hard_link(from, to).map_err(moved)?;
-    made(to);
-    std::fs::remove_file(from).map_err(moved)
+    match staging.move_new(&from, to) {
+        Ok(()) => {
+            made(to);
+            Ok(())
+        }
+        Err(MoveError::NotMade(source)) => Err(moved(source)),
+        Err(MoveError::NotRemoved(source)) => {
+            made(to);
+            Err(moved(source))
+        }
+    }
+}
+
+// How PAR3 creation reads `paths`, source `i` being the `i`th. Files on this
+// machine are read by `par3-rs`'s own disk access, which knows more of a
+// local file than the source tells; files kept elsewhere through the source.
+fn par3_access(
+    source: &Arc<dyn SourceFiles>,
+    paths: Vec<PathBuf>,
+    execution: &par3_rs::runtime::ExecutionOptions,
+) -> Arc<dyn par3_rs::source::SourceAccess> {
+    use par3_rs::source::{DiskSourceAccess, SourceId};
+    let local: Option<Vec<PathBuf>> = paths.iter().map(|path| source.local_path(path)).collect();
+    match local {
+        Some(local) => {
+            let mut access = DiskSourceAccess::with_options(execution.clone());
+            for (index, path) in local.into_iter().enumerate() {
+                access.insert(SourceId(index as u64), path);
+            }
+            Arc::new(access)
+        }
+        None => Arc::new(FilesAccess {
+            source: Arc::clone(source),
+            paths,
+            open: Mutex::new(VecDeque::new()),
+        }),
+    }
+}
+
+// The most source files PAR3 creation keeps open at once.
+const PAR3_OPEN_SOURCES: usize = 16;
+
+// PAR3 creation's reads of files that are not on this machine: each from its
+// open file, the last `PAR3_OPEN_SOURCES` read kept open.
+struct FilesAccess {
+    source: Arc<dyn SourceFiles>,
+    paths: Vec<PathBuf>,
+    // The latest used last.
+    open: Mutex<VecDeque<(u64, Arc<dyn SourceFile>)>>,
+}
+
+impl FilesAccess {
+    fn file(&self, id: par3_rs::source::SourceId) -> std::io::Result<Arc<dyn SourceFile>> {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = match open.iter().position(|(at, _)| *at == id.0) {
+            Some(at) => open.remove(at).expect("found above"),
+            None => {
+                let path = usize::try_from(id.0)
+                    .ok()
+                    .and_then(|index| self.paths.get(index))
+                    .ok_or(std::io::ErrorKind::NotFound)?;
+                if open.len() >= PAR3_OPEN_SOURCES {
+                    open.pop_front();
+                }
+                (id.0, Arc::from(self.source.open(path)?))
+            }
+        };
+        let file = Arc::clone(&entry.1);
+        open.push_back(entry);
+        Ok(file)
+    }
+}
+
+impl par3_rs::source::SourceAccess for FilesAccess {
+    // The generation is a digest of the length, the modified time and, where
+    // the storage says which file it is, that.
+    fn snapshot(
+        &self,
+        id: par3_rs::source::SourceId,
+    ) -> std::io::Result<Option<par3_rs::source::SourceSnapshot>> {
+        let entry = match self.file(id).and_then(|file| file.entry()) {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if entry.kind != EntryKind::File {
+            return Err(crate::walk::not_a_file());
+        }
+        let modified = crate::walk::FileTime::of(entry.modified()?);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&entry.len.to_le_bytes());
+        hasher.update(&modified.secs.to_le_bytes());
+        hasher.update(&modified.nanos.to_le_bytes());
+        if let Some(file) = entry.id {
+            hasher.update(&file.volume.to_le_bytes());
+            hasher.update(&file.file.to_le_bytes());
+        }
+        let digest = hasher.finalize();
+        let (head, _) = digest
+            .as_bytes()
+            .split_first_chunk::<8>()
+            .expect("a digest is longer than eight bytes");
+        Ok(Some(par3_rs::source::SourceSnapshot {
+            len: entry.len,
+            generation: u64::from_le_bytes(*head),
+        }))
+    }
+
+    fn read_at(
+        &self,
+        id: par3_rs::source::SourceId,
+        offset: u64,
+        out: &mut [u8],
+    ) -> std::io::Result<usize> {
+        self.file(id)?.read_at(offset, out)
+    }
+
+    fn next_available(
+        &self,
+        id: par3_rs::source::SourceId,
+        offset: u64,
+    ) -> std::io::Result<Option<std::ops::Range<u64>>> {
+        let len = self.snapshot(id)?.map_or(0, |snapshot| snapshot.len);
+        Ok((offset < len).then_some(offset..len))
+    }
+
+    // Reads name their offset and share one open file.
+    fn positioned_reads(&self, _: par3_rs::source::SourceId) -> bool {
+        true
+    }
 }
 
 fn par3_error(error: par3_rs::runtime::EngineError) -> RecoveryError {
@@ -681,9 +882,29 @@ impl Par3Progress {
     }
 }
 
-// The BLAKE3 hash of the file at `path`.
-pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
+fn staged_size(staging: &dyn StagingFiles, name: &str) -> Result<u64, RecoveryError> {
+    let name = Path::new(name);
+    staging
+        .look(name)
+        .map(|entry| entry.len)
+        .map_err(|source| RecoveryError::Stat {
+            path: staging.path(name),
+            source,
+        })
+}
+
+fn staged_hash(staging: &dyn StagingFiles, name: &str) -> Result<[u8; 32], RecoveryError> {
+    let name = Path::new(name);
+    hash_file(staging, name).map_err(|source| RecoveryError::Read {
+        path: staging.path(name),
+        source,
+    })
+}
+
+// The BLAKE3 hash of the staged file `name`.
+pub(crate) fn hash_file(staging: &dyn StagingFiles, name: &Path) -> std::io::Result<[u8; 32]> {
+    let file = staging.open(name)?;
     let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(std::fs::File::open(path)?)?;
+    hasher.update_reader(Forward::from(&*file, 0))?;
     Ok(*hasher.finalize().as_bytes())
 }

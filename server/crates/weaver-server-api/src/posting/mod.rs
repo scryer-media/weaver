@@ -120,6 +120,66 @@ pub(crate) fn canonical_folders(
     (complete, categories)
 }
 
+// The base folder and inputs of a job whose folder `base` is on a share,
+// the folder checked as a local one is. A share names a place one way, so
+// the locations are compared as they are; a link below the base folder is
+// refused when the job is planned.
+async fn on_a_share(
+    base: Location,
+    inputs: &[String],
+    caller: weaver_server_core::auth::CallerScope,
+    complete_dir: &str,
+    categories: &[CategoryConfig],
+) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let mut placed = Vec::with_capacity(inputs.len());
+    for raw in inputs {
+        let named = Location::from_text(raw);
+        let below = if named.share_key().is_some() {
+            named.strip_prefix(&base)
+        } else {
+            let named = Path::new(raw);
+            named
+                .components()
+                .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+                .then(|| named.to_path_buf())
+        };
+        // A name that is all `.` parts is the base folder.
+        placed.push(
+            below
+                .ok_or_else(|| {
+                    invalid_input(format!("input {raw:?} is not inside baseDir with no '..'"))
+                })?
+                .components()
+                .filter(|part| !matches!(part, Component::CurDir))
+                .collect(),
+        );
+    }
+    let allowed = caller.is_admin()
+        || caller.can_control()
+            && std::iter::once(complete_dir)
+                .chain(
+                    categories
+                        .iter()
+                        .filter_map(|category| category.dest_dir.as_deref())
+                        .filter(|folder| !folder.is_empty()),
+                )
+                .any(|folder| base.lies_in(&Location::from_text(folder)));
+    let shown = PathBuf::from(base.to_string());
+    let found = Disk::local().stat(base).await;
+    if !found.is_ok_and(|stat| stat.is_folder()) {
+        return Err(invalid_input(
+            "baseDir does not exist or is not a directory",
+        ));
+    }
+    if !allowed {
+        return Err(graphql_error(
+            "FORBIDDEN",
+            "baseDir is outside the allowed download folders",
+        ));
+    }
+    Ok((shown, placed))
+}
+
 // The job `input` asks for, its folders checked the way an existing-folder
 // download is: the base folder must lie inside a folder the caller may
 // place downloads in (`may_place`, over the canonical folders), and every
@@ -130,14 +190,59 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
             "a posting job takes at most {MAX_JOB_FILES} inputs"
         )));
     }
-    let base = PathBuf::from(input.base_dir.trim());
+    let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
+    let (complete_dir, categories) = {
+        let config = ctx.data::<SharedConfig>()?.read().await;
+        (config.complete_dir(), config.categories.clone())
+    };
+    let base = Location::from_text(input.base_dir.trim());
+    let (base, inputs) = if base.share_key().is_some() {
+        on_a_share(base, &input.inputs, caller, &complete_dir, &categories).await?
+    } else {
+        on_this_machine(
+            input.base_dir.trim(),
+            &input.inputs,
+            caller,
+            PathBuf::from(complete_dir),
+            categories,
+        )
+        .await?
+    };
+    Ok(CreateRequest {
+        name: input.name,
+        base_dir: base,
+        inputs,
+        profile: input.profile,
+        overrides: input.overrides.map(Into::into).unwrap_or_default(),
+        tags: input.tags,
+        servers: input.servers,
+        password: input.archive_password.map(|text| JobPassword {
+            text,
+            place: match input.password_in_nzb {
+                true => PasswordPlace::InNzb,
+                false => PasswordPlace::Apart,
+            },
+        }),
+    })
+}
+
+// The canonical base folder and inputs of a job whose folder is on this
+// machine, checked for `request_of`.
+async fn on_this_machine(
+    base: &str,
+    named: &[String],
+    caller: weaver_server_core::auth::CallerScope,
+    complete_dir: PathBuf,
+    categories: Vec<CategoryConfig>,
+) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let base = PathBuf::from(base);
     if !plain(&base) {
         return Err(invalid_input(
             "baseDir must be an absolute path with no '..'",
         ));
     }
-    let mut inputs = Vec::with_capacity(input.inputs.len());
-    for raw in &input.inputs {
+    let mut inputs = Vec::with_capacity(named.len());
+    for raw in named {
         let path = PathBuf::from(raw);
         let path = if path.is_absolute() {
             path
@@ -151,14 +256,6 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
         }
         inputs.push(path);
     }
-    let caller = *ctx.data::<weaver_server_core::auth::CallerScope>()?;
-    let (complete_dir, categories) = {
-        let config = ctx.data::<SharedConfig>()?.read().await;
-        (
-            PathBuf::from(config.complete_dir()),
-            config.categories.clone(),
-        )
-    };
     let checked = tokio::task::spawn_blocking(move || {
         let folder = canonical(&base)
             .ok()
@@ -191,22 +288,7 @@ async fn request_of(ctx: &Context<'_>, input: PostingJobInputGql) -> Result<Crea
             "baseDir is outside the allowed download folders",
         ));
     }
-    Ok(CreateRequest {
-        name: input.name,
-        base_dir: base,
-        inputs,
-        profile: input.profile,
-        overrides: input.overrides.map(Into::into).unwrap_or_default(),
-        tags: input.tags,
-        servers: input.servers,
-        password: input.archive_password.map(|text| JobPassword {
-            text,
-            place: match input.password_in_nzb {
-                true => PasswordPlace::InNzb,
-                false => PasswordPlace::Apart,
-            },
-        }),
-    })
+    Ok((base, inputs))
 }
 
 // The torrent creation service, on or off; none when it was not built.

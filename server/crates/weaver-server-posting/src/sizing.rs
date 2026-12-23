@@ -211,13 +211,21 @@ fn on_disk(found: &Stat) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use weaver_posting::recovery::{Par2Request, create_par2};
+
     use weaver_posting::{
         IdentityPlan, JobSeed, JobSettings, MIN_ARTICLE_BYTES, Obfuscation, PostCancel, Recovery,
-        RecoveryFile, plan_job,
+        RecoveryFile, SourceFiles,
     };
 
     use super::*;
+    use crate::sources::{JobFolder, StagingFolder};
+
+    // The job of all that is in `root`.
+    fn plan_job(root: &Path, settings: JobSettings) -> JobPlan {
+        weaver_posting::plan_job("set", &JobFolder::new(root), &["".into()], settings).unwrap()
+    }
 
     // A plan over `files` of the given sizes, PAR2 only, with
     // `recovery_blocks` recovery blocks in the volumes par2-rs lays out.
@@ -235,7 +243,7 @@ mod tests {
         let mut settings = JobSettings::new(identity, vec!["alt.binaries.test".into()], 0, 1);
         settings.article_bytes = MIN_ARTICLE_BYTES;
         settings.recovery = Recovery::Par2;
-        let mut plan = plan_job("set", root, &[root.to_path_buf()], settings).unwrap();
+        let mut plan = plan_job(root, settings);
         let shape = plan.par2.as_mut().unwrap();
         shape.recovery_blocks = volumes.iter().sum();
         shape.volumes = volumes.to_vec();
@@ -251,13 +259,7 @@ mod tests {
         let sizes = [900_000_u64, 3 * MIN_ARTICLE_BYTES + 17, 70_000];
         let mut plan = plan(root.path(), &sizes, &[1]);
         plan.settings.recovery = Recovery::Par3;
-        let plan = plan_job(
-            "set",
-            root.path(),
-            &[root.path().to_path_buf()],
-            plan.settings,
-        )
-        .unwrap();
+        let plan = plan_job(root.path(), plan.settings);
         assert_eq!(plan.par2, None);
         let shape = plan.par3.clone().unwrap();
         let wanted = (shape.input_blocks * u64::from(plan.settings.recovery_percent))
@@ -296,10 +298,12 @@ mod tests {
             let plan = plan(root.path(), sizes, volumes);
             let (estimate, _) = recovery_sizes(&plan, &posted(&plan));
             let shape = plan.par2.clone().unwrap();
+            let source: Arc<dyn SourceFiles> = Arc::new(JobFolder::new(root.path()));
             let written = create_par2(
                 &plan.files,
                 &Par2Request {
-                    staging: staging.path(),
+                    source: &source,
+                    staging: &StagingFolder::new(staging.path()),
                     stem: "set",
                     shape: &shape,
                     memory_limit: 16 * 1024 * 1024,

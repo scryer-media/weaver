@@ -126,7 +126,8 @@ fn create_par2_returns_the_pin_on_the_index_alone() {
     let staged = crate::recovery::create_par2(
         &plan.files,
         &crate::recovery::Par2Request {
-            staging: &staging.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&staging.0),
             stem: "set",
             shape: &shape,
             memory_limit: 16 * 1024 * 1024,
@@ -143,10 +144,114 @@ fn create_par2_returns_the_pin_on_the_index_alone() {
             .iter()
             .all(|file| file.par2_blake3_pin.is_none())
     );
-    let paths: Vec<PathBuf> = staged.iter().map(|file| file.path.clone()).collect();
+    let paths: Vec<PathBuf> = staged
+        .iter()
+        .map(|file| staging.0.join(&file.name))
+        .collect();
     let set = Par2FileSet::from_files(&[&std::fs::read(&paths[0]).unwrap()]).unwrap();
     let opened = Blake3Verifier::open_unpinned(&paths[..1], &set).unwrap();
     assert_eq!(opened.pin().as_bytes(), &pin);
+}
+
+// The set made through the job's source is the set `par2-rs` makes of the same
+// files opened by path: the same names, bytes and pin.
+#[test]
+fn a_par2_set_is_the_one_made_from_paths() {
+    let root = dir("b3-paths");
+    make_flat_set(&root.0);
+    make_set(&root.0);
+    let plan = plan_with(&root.0, Recovery::Par2);
+    assert!(plan.files.iter().any(|file| file.name.contains('/')));
+    let shape = plan.par2.clone().unwrap();
+    let limit = 16 * 1024 * 1024;
+
+    let made = dir("b3-paths-made");
+    let staged = crate::recovery::create_par2(
+        &plan.files,
+        &crate::recovery::Par2Request {
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&made.0),
+            stem: "set",
+            shape: &shape,
+            memory_limit: limit,
+            progress: None,
+        },
+        &PostCancel::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+
+    let from_paths = dir("b3-paths-reference");
+    let mut options = par2_rs::Par2CreatorOptions::with_output(
+        from_paths.0.join("set.par2"),
+        None,
+        plan.files
+            .iter()
+            .map(|file| plan.base.join(&file.path))
+            .collect(),
+    );
+    options.block_sizing = par2_rs::BlockSizing::Bytes(shape.slice_bytes);
+    options.recovery_amount = par2_rs::RecoveryAmount::Count(shape.recovery_blocks);
+    options.volume_scheme = par2_rs::VolumeScheme::Variable;
+    options.memory_limit = Some(limit);
+    let creator = par2_rs::Par2Creator::with_source_names(
+        options,
+        plan.files.iter().map(|file| file.name.clone()).collect(),
+    );
+    let (_, pin) = creator.create_blake3(&creator.plan().unwrap()).unwrap();
+
+    let set = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()))
+            .collect::<HashMap<_, _>>()
+    };
+    let reference = set(&from_paths.0);
+    assert_eq!(reference.len(), 1 + shape.volumes.len());
+    assert!(set(&made.0) == reference, "the sets differ");
+    assert_eq!(staged[0].par2_blake3_pin.as_ref(), Some(pin.as_bytes()));
+}
+
+// A source that is gone, or has a folder in its place, is refused with no
+// file written.
+#[test]
+fn a_par2_set_refuses_a_source_that_is_no_file() {
+    let root = dir("b3-gone");
+    make_flat_set(&root.0);
+    let plan = plan_with(&root.0, Recovery::Par2);
+    let shape = plan.par2.clone().unwrap();
+    let made = dir("b3-gone-made");
+    let at = plan.base.join(&plan.files[0].path);
+    std::fs::remove_file(&at).unwrap();
+    for folder in [false, true] {
+        if folder {
+            std::fs::create_dir(&at).unwrap();
+        }
+        let refused = crate::recovery::create_par2(
+            &plan.files,
+            &crate::recovery::Par2Request {
+                source: &source_of(&plan),
+                staging: &LocalFiles::new(&made.0),
+                stem: "set",
+                shape: &shape,
+                memory_limit: 16 * 1024 * 1024,
+                progress: None,
+            },
+            &PostCancel::new(),
+            &mut |_| {},
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(crate::recovery::RecoveryError::Par2(
+                    par2_rs::Par2Error::UnsafeCreationSource { .. }
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_dir(&made.0).unwrap().count(), 0);
+    }
 }
 
 // A PAR2 set with a PAR3 set beside it has one pin, for the PAR2 index; a job
@@ -189,7 +294,8 @@ fn a_set_with_a_subfolder_posts_with_a_pin() {
     let staged = crate::recovery::create_par2(
         &plan.files,
         &crate::recovery::Par2Request {
-            staging: &made.0,
+            source: &source_of(&plan),
+            staging: &LocalFiles::new(&made.0),
             stem: "set",
             shape: &shape,
             memory_limit: 16 * 1024 * 1024,
