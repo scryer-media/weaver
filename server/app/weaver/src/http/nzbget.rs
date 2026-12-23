@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
@@ -38,6 +37,7 @@ use weaver_server_core::{
     Database, FieldUpdate, HistoryFilter, JobId, JobStatus, JobUpdate, RssSeenDecision,
     SchedulerError, SchedulerHandle,
 };
+use weaver_server_disk::store::Location;
 
 #[derive(Clone)]
 pub(super) struct NzbgetFacadeContext {
@@ -4660,15 +4660,24 @@ fn config_entry(name: &str, value: &str) -> Value {
 }
 
 fn category_dest_dir(complete_dir: &str, name: &str) -> String {
-    Path::new(complete_dir)
-        .join(name)
-        .to_string_lossy()
-        .into_owned()
+    Location::from_text(complete_dir).join(name).to_string()
 }
 
 #[cfg(test)]
 mod count_param_tests {
     use super::*;
+
+    #[test]
+    fn a_category_folder_lies_in_the_complete_folder() {
+        assert_eq!(
+            category_dest_dir("/smb/nas/Media/done", "tv"),
+            "/smb/nas/Media/done/tv"
+        );
+        assert_eq!(
+            std::path::PathBuf::from(category_dest_dir("/srv/done", "tv")),
+            std::path::Path::new("/srv/done").join("tv")
+        );
+    }
 
     // A count or a feed number past 4G does not wrap to a small one, on
     // every pointer width.

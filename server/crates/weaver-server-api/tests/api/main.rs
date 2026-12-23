@@ -16,6 +16,7 @@ mod job_tags;
 mod metrics_and_status;
 mod network_access;
 mod networking;
+mod on_a_share;
 mod post_processing;
 mod posting;
 mod proxies;

@@ -47,6 +47,7 @@ use weaver_server_core::proxies::{Bandwidth, ResolvedBy, TorrentScope};
 use weaver_server_core::proxies::{DiscoveredInterface, InterfaceSource, SystemInterfaceSource};
 use weaver_server_core::rss::RssService;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::settings::folders::{take_folder_here, take_job_folder};
 use weaver_server_core::settings::model::{Config, SharedConfig};
 use weaver_server_core::settings::{
     BlocklistSource, Leaf, Level, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
@@ -2600,7 +2601,7 @@ fn root_folder(view: &TorrentView) -> Option<String> {
     if view.is_one_file() || view.files_dir.is_some() {
         return None;
     }
-    Path::new(view.storage_dir.as_deref()?)
+    Location::from_text(view.storage_dir.as_deref()?)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
 }
@@ -4311,6 +4312,10 @@ fn torrent_preferences(
                 .ok_or_else(|| out_of_range("temp_path"))?,
         ),
     };
+    if let Some(path) = path {
+        let saved = torrent.incomplete_dir.as_deref().and_then(Path::to_str);
+        take_folder_here(path, saved).map_err(|refused| refused.to_string())?;
+    }
     match (enabled, path) {
         (Some(false), _) => torrent.incomplete_dir = None,
         (Some(true), Some(path)) if !path.is_empty() => {
@@ -4660,16 +4665,24 @@ fn category_options(
     if let Err(error) = incomplete.check(name) {
         return Err(Box::new(text(StatusCode::BAD_REQUEST, error.to_string())));
     }
+    if let Some(dir) = incomplete.dir()
+        && let Err(refused) =
+            take_folder_here(dir, current.and_then(|category| category.incomplete.dir()))
+    {
+        return Err(Box::new(text(StatusCode::BAD_REQUEST, refused.to_string())));
+    }
     let dest_dir = match params.get("savePath").map(str::trim) {
         None => current.and_then(|category| category.dest_dir.clone()),
         Some("") => None,
         Some(path) if Path::new(path).is_absolute() => Some(path.to_owned()),
-        Some(path) => Some(
-            Path::new(&config.complete_dir())
-                .join(path)
-                .to_string_lossy()
-                .into_owned(),
-        ),
+        Some(path) => match Location::from_text(path).share_key() {
+            Some(_) => Some(path.to_owned()),
+            None => Some(
+                Location::from_text(&config.complete_dir())
+                    .join(path)
+                    .to_string(),
+            ),
+        },
     };
     let seeding = share_policy(params, current.and_then(|category| category.seeding), true)?;
     Ok(CategoryOptions {
@@ -4708,6 +4721,11 @@ async fn create_category(
             Err(response) => return *response,
         }
     };
+    if let Some(dir) = &options.dest_dir
+        && let Err(refused) = take_job_folder(dir, None).await
+    {
+        return text(StatusCode::BAD_REQUEST, refused.to_string());
+    }
     let category = CategoryConfig {
         dest_dir: options.dest_dir,
         seeding: options.seeding,
@@ -4736,7 +4754,7 @@ async fn edit_category(
     }
     let inner = &ctx.inner;
     let _held = category_writes().await;
-    let edited = {
+    let (edited, saved_dir) = {
         let config = inner.config.read().await;
         let Some(current) = config
             .categories
@@ -4745,16 +4763,25 @@ async fn edit_category(
         else {
             return text(StatusCode::NOT_FOUND, "Category does not exist");
         };
+        let saved_dir = current.dest_dir.clone();
         match category_options(&config, &current.name, params, scope, Some(current)) {
-            Ok(options) => CategoryConfig {
-                dest_dir: options.dest_dir,
-                seeding: options.seeding,
-                incomplete: options.incomplete,
-                ..current.clone()
-            },
+            Ok(options) => {
+                let edited = CategoryConfig {
+                    dest_dir: options.dest_dir,
+                    seeding: options.seeding,
+                    incomplete: options.incomplete,
+                    ..current.clone()
+                };
+                (edited, saved_dir)
+            }
             Err(response) => return *response,
         }
     };
+    if let Some(dir) = &edited.dest_dir
+        && let Err(refused) = take_job_folder(dir, saved_dir.as_deref()).await
+    {
+        return text(StatusCode::BAD_REQUEST, refused.to_string());
+    }
     let db = inner.db.clone();
     let persisted = edited.clone();
     match tokio::task::spawn_blocking(move || db.update_category(&persisted)).await {
@@ -5313,10 +5340,12 @@ async fn directory_content(params: &Params) -> Response {
         return *response;
     }
     let dir = params.get("dirPath").unwrap_or_default();
-    if dir.is_empty() || dir.starts_with(':') || !Path::new(dir).is_absolute() {
+    let at = Location::from_text(dir);
+    let is_whole = at.local_path().is_none_or(Path::is_absolute);
+    if dir.is_empty() || dir.starts_with(':') || !is_whole {
         return text(StatusCode::BAD_REQUEST, "Invalid directory path");
     }
-    let dir = Location::local(dir);
+    let dir = at;
     let mode = params.get("mode").unwrap_or("all").to_owned();
     let with_metadata = params.flag("withMetadata").unwrap_or(false);
     tokio::task::spawn_blocking(move || list_directory(&dir, &mode, with_metadata))
@@ -5353,9 +5382,13 @@ fn list_directory(dir: &Location, mode: &str, with_metadata: bool) -> Response {
             continue;
         }
         // A link is listed as what it leads to; one that leads nowhere is
-        // left out.
-        let Ok(stat) = disk.stat_blocking(&entry.at) else {
-            continue;
+        // left out, and so is one on a share, whose listing said the rest.
+        let stat = match entry.told() {
+            Some(told) => told,
+            None => match disk.stat_blocking(&entry.at) {
+                Ok(found) => found,
+                Err(_) => continue,
+            },
         };
         let is_dir = stat.is_folder();
         if !((is_dir && dirs) || (stat.is_plain_file() && files)) {

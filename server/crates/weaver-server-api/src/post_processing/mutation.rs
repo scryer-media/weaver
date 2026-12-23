@@ -267,7 +267,16 @@ impl PostProcessingMutation {
         ctx: &Context<'_>,
         directory: String,
     ) -> Result<PostProcessingSettingsGql> {
-        let requested = PathBuf::from(directory.trim());
+        let db = ctx.data::<Database>()?.clone();
+        let requested = directory.trim().to_owned();
+        let saved = blocking({
+            let db = db.clone();
+            move || db.post_processing_script_directory().map_err(state_error)
+        })
+        .await?;
+        weaver_server_core::settings::folders::take_folder_here(&requested, saved.to_str())
+            .map_err(|refused| invalid_input(refused.to_string()))?;
+        let requested = PathBuf::from(requested);
         // A path that is not absolute, or not a directory, is the caller's; one
         // that could not be created or listed is a fault.
         let script_directory = spawn_blocking_with(
@@ -284,7 +293,6 @@ impl PostProcessingMutation {
         )
         .await?;
 
-        let db = ctx.data::<Database>()?.clone();
         let saved_directory = script_directory.clone();
         let (settings, script_directory, changed) = spawn_blocking_with(
             move || {

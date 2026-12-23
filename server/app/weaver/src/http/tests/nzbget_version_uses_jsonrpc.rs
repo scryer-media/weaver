@@ -20,7 +20,7 @@ use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 use weaver_server_core::servers::repository::ServersRepositoryQueries;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
-use weaver_server_disk::store::Location;
+use weaver_server_disk::store::{Disk, Location};
 
 const RPC_EXTENSION_ORIGINS: [&str; 3] = [
     "chrome-extension://mpejfoghnejnbfkpbiafklkmlhebkapb",
@@ -4904,6 +4904,87 @@ async fn job_output_file_download_handler_streams_history_file() {
     assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(body, Bytes::from_static(b"video-bytes"));
+}
+
+// A finished job's file is asked for by name or by the path a listing gave,
+// and nothing outside the job's folder is given.
+async fn a_job_file_downloads(root: Location) {
+    let job = root.join("Job");
+    let whole = job.join("episode-01.mkv");
+    let outside = root.join("other.mkv");
+    let puts = [whole.clone(), outside.clone()];
+    Disk::local()
+        .run(move |disk| {
+            disk.create_dir_all_blocking(&puts[0].parent().unwrap())?;
+            puts.iter()
+                .try_for_each(|at| disk.write_blocking(at, b"video-bytes"))
+        })
+        .await
+        .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        protocol: weaver_server_core::Protocol::Nzb,
+        job_id: 10_002,
+        job_hash: None,
+        name: "Silver Horizon".to_string(),
+        status: "complete".to_string(),
+        error_message: None,
+        total_bytes: 11,
+        downloaded_bytes: 11,
+        optional_recovery_bytes: 0,
+        optional_recovery_downloaded_bytes: 0,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: Some(job.to_string()),
+        nzb_path: None,
+        created_at: 1_700_000_000,
+        completed_at: 1_700_000_100,
+        metadata: Default::default(),
+        server_attribution: None,
+        archived_at: None,
+    })
+    .unwrap();
+    let handle = test_scheduler_handle();
+    let app = job_nzb_test_router(db, handle.handle.clone());
+    let ask = |path: String| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/jobs/10002/output-file")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::AUTHORIZATION, "Bearer session-token")
+                .body(Body::from(format!("path={path}")))
+                .unwrap(),
+        )
+    };
+    for path in ["episode-01.mkv".to_owned(), whole.to_string()] {
+        let response = ask(path.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "11");
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body, Bytes::from_static(b"video-bytes"), "{path}");
+    }
+    for path in [
+        "../other.mkv".to_owned(),
+        outside.to_string(),
+        "missing.mkv".to_owned(),
+    ] {
+        let response = ask(path.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_job_file_here_downloads() {
+    let dir = tempfile::tempdir().unwrap();
+    a_job_file_downloads(Location::local(dir.path())).await;
+}
+
+#[tokio::test]
+async fn a_job_file_on_a_share_downloads() {
+    let share = weaver_server_disk::store::test_shares::TestShare::installed(1 << 20);
+    a_job_file_downloads(share.root().clone()).await;
 }
 
 #[tokio::test]

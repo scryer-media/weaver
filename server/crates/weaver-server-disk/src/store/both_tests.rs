@@ -86,6 +86,12 @@ pub(super) async fn an_awaited_listing_gives_every_entry_once(disk: &Disk, folde
     while let Some(entry) = entries.next().await.unwrap() {
         assert_eq!(entry.at, folder.join(&entry.name));
         assert_eq!(entry.kind_blocking().unwrap(), EntryKind::File);
+        // What a listing says without a look is what a look finds.
+        if let Some(told) = entry.told() {
+            let found = disk.stat_entry(entry.at.clone()).await.unwrap();
+            assert_eq!((told.kind, told.len), (found.kind, found.len));
+            assert_eq!(told.modified, found.modified);
+        }
         listed.push(entry.name.into_string().unwrap());
     }
     assert_eq!(listed.len(), made.len());

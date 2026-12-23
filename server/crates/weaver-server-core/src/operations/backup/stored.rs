@@ -440,6 +440,11 @@ impl BackupService {
         let default_dir = std::path::absolute(&self.inner.config.read().await.data_dir)
             .map_err(io_err)?
             .join("backups");
+        if let Some(custom) = &custom {
+            let saved = self.backup_settings().await?.custom_backup_path;
+            crate::settings::folders::take_folder_here(custom, saved.as_deref())
+                .map_err(|refused| BackupServiceError::Validation(refused.to_string()))?;
+        }
         let path = custom.as_ref().map(PathBuf::from).unwrap_or(default_dir);
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || {

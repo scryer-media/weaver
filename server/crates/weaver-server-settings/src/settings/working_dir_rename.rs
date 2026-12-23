@@ -5,7 +5,7 @@
 // process interruption between the journal and the move recovers either name.
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_disk::store::{Disk, Location};
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 use weaver_server_jobs::jobs::database::JobsDatabase;
 use weaver_server_jobs::jobs::error::SchedulerError;
 use weaver_server_jobs::jobs::persistence::JobsPersistenceQueries;
@@ -102,8 +102,13 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
             }
         }
         if let Err(error) = weaver_server_disk::runtime::fs::rename_path_exclusive(&old, &new) {
-            db.borrow().delete_setting(&key)?;
-            return Err(error.into());
+            let error = DiskError::from(error);
+            // A share that went away may have made the move before it could say
+            // so: the journal is what finds the directory again.
+            if error.cause() != Cause::Offline {
+                db.borrow().delete_setting(&key)?;
+            }
+            return Err(std::io::Error::from(error).into());
         }
     }
     let dir = open_working_directory(root, &new)?;

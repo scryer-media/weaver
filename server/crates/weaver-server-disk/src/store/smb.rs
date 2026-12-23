@@ -293,7 +293,7 @@ impl Backend for SmbBackend {
             Ok(Listed {
                 at: folder.join(entry.name.as_str()),
                 name: OsString::from(entry.name.as_str()),
-                entry: ListedEntry::Share(kind_of(entry.kind)),
+                entry: ListedEntry::Share(stat_of(&entry)),
             })
         })))
     }

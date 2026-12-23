@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::PathBuf;
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 
@@ -16,7 +15,7 @@ use crate::jobs::types::{
     load_duplicate_summaries_chunked, queue_item_from_job,
 };
 use crate::observability::{join_error, spawn_blocking_with, state_error, with_timed_config_read};
-use weaver_server_disk::store::{Disk, Location};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 // The most rows `queueItems` and `jobs` return when the caller names a size.
 const QUEUE_LIST_MAX_FIRST: usize = 10_000;
@@ -404,7 +403,7 @@ impl JobsQuery {
             return Ok(None);
         };
 
-        let dir_path = weaver_server_disk::store::Location::from_text(&output_dir);
+        let dir_path = Location::from_text(&output_dir);
         let result =
             tokio::task::spawn_blocking(move || list_output_files(&dir_path, &cursor, limit))
                 .await
@@ -483,7 +482,7 @@ impl JobsQuery {
             }
         }
         let db = ctx.data::<Database>()?.clone();
-        let root = PathBuf::from(&output_dir);
+        let root = Location::from_text(&output_dir);
         let page = tokio::task::spawn_blocking(move || {
             weaver_server_core::history::completed_files::completed_files_page(
                 &root,
@@ -502,21 +501,11 @@ impl JobsQuery {
             .more
             .then(|| page.files.last().map(|file| file.rel_path.clone()))
             .flatten();
-        let root = PathBuf::from(&output_dir);
+        let root = Location::from_text(&output_dir);
         let files = page
             .files
             .into_iter()
-            .map(|file| {
-                let path = root.join(&file.rel_path);
-                CompletedFile {
-                    name: path
-                        .file_name()
-                        .map_or_default(|name| name.to_string_lossy().into_owned()),
-                    path: path.to_string_lossy().into_owned(),
-                    relative_path: file.rel_path,
-                    size_bytes: file.size_bytes,
-                }
-            })
+            .map(|file| completed_file(&root, file.rel_path, file.size_bytes))
             .collect();
         Ok(Some(CompletedFilesPage {
             output_dir,
@@ -542,14 +531,14 @@ fn torrent_completed_from(after: Option<&str>) -> Result<u64> {
     }
 }
 
-// One completed file of a torrent's, at `rel` under `root`.
-fn torrent_completed_file(root: &std::path::Path, rel: String, size_bytes: u64) -> CompletedFile {
+// One completed file, at `rel` under `root`.
+fn completed_file(root: &Location, rel: String, size_bytes: u64) -> CompletedFile {
     let path = root.join(&rel);
     CompletedFile {
         name: path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned()),
-        path: path.to_string_lossy().into_owned(),
+        path: path.to_string(),
         relative_path: rel,
         size_bytes,
     }
@@ -576,13 +565,14 @@ async fn live_torrent_completed_files(
         }
         Err(error) => return Err(graphql_error("INTERNAL", error.to_string())),
     };
+    let root = Location::from_text(&page.root.to_string_lossy());
     let files = page
         .files
         .into_iter()
-        .map(|(_, rel, size)| torrent_completed_file(&page.root, rel, size))
+        .map(|(_, rel, size)| completed_file(&root, rel, size))
         .collect();
     Ok(Some(CompletedFilesPage {
-        output_dir: page.root.to_string_lossy().into_owned(),
+        output_dir: root.to_string(),
         outcome: JobOutcome::Complete,
         files,
         next_cursor: page.next.map(|at| at.to_string()),
@@ -614,15 +604,14 @@ async fn history_torrent_completed_files(
     let next_cursor = more
         .then(|| rows.last().map(|(at, _)| at.to_string()))
         .flatten();
-    let root = PathBuf::from(&listed.root);
+    let root = Location::from_text(&listed.root);
     let disk = Disk::local();
     let files = tokio::task::spawn_blocking(move || {
         rows.into_iter()
             .filter_map(|(_, rel)| {
-                let at = Location::local(root.join(&rel));
-                let stat = disk.stat_entry_blocking(&at).ok()?;
+                let stat = disk.stat_entry_blocking(&root.join(&rel)).ok()?;
                 stat.is_plain_file()
-                    .then(|| torrent_completed_file(&root, rel, stat.len))
+                    .then(|| completed_file(&root, rel, stat.len))
             })
             .collect()
     })
@@ -674,7 +663,7 @@ impl JobOutputResult {
                     state_error,
                 )
                 .await?;
-                let root = PathBuf::from(&self.output_dir);
+                let root = Location::from_text(&self.output_dir);
                 Ok(rows
                     .into_iter()
                     .map(|(rel_path, size_bytes)| {
@@ -683,7 +672,7 @@ impl JobOutputResult {
                             name: path
                                 .file_name()
                                 .map_or_default(|name| name.to_string_lossy().into_owned()),
-                            path: path.to_string_lossy().into_owned(),
+                            path: path.to_string(),
                             size_bytes,
                         }
                     })
@@ -701,7 +690,7 @@ impl JobOutputResult {
 // skipped, as the record an archive keeps skips them, so the list reads the
 // same before and after an archive.
 fn list_output_files(
-    dir: &weaver_server_disk::store::Location,
+    dir: &Location,
     cursor: &OutputFilesCursor,
     limit: usize,
 ) -> Result<JobOutputResult> {
@@ -714,10 +703,18 @@ fn list_output_files(
     }
     let output_dir = dir.to_string();
 
-    if !weaver_server_disk::store::Disk::local()
-        .stat_blocking(dir)
-        .is_ok_and(|found| found.is_folder())
-    {
+    let unread = |error: &dyn std::fmt::Display| {
+        graphql_error("INTERNAL", format!("failed to read directory: {error}"))
+    };
+    let there = match Disk::local().stat_blocking(dir) {
+        Ok(found) => found.is_folder(),
+        // A folder on a share that cannot be reached is not an empty one.
+        Err(error) if matches!(error.cause(), Cause::Offline | Cause::Unsupported) => {
+            return Err(unread(&error));
+        }
+        Err(_) => false,
+    };
+    if !there {
         return Ok(JobOutputResult {
             output_dir,
             total_bytes: 0,
@@ -733,7 +730,7 @@ fn list_output_files(
         cursor.after.as_ref(),
         limit,
     )
-    .map_err(|e| graphql_error("INTERNAL", format!("failed to read directory: {e}")))?;
+    .map_err(|error| unread(&error))?;
     // A next page exists when the walk found a file after this page's last,
     // whatever moved before it since the first page.
     let listing = page.listing;

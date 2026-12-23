@@ -10,16 +10,16 @@
 //! the whole tree. The walk starts at the cursor: each directory on the
 //! cursor's path is read, and the entries before the cursor in it are
 //! passed over without being opened. Entry types come from the directory
-//! listing; only a file the page returns is stat'ed, for its size. The walk
+//! listing; only a file the page returns is stat'ed, for its size, and none
+//! where the listing said the size, as a share's does. The walk
 //! stops once it has one file past the page. Symbolic links, Weaver's
 //! ownership markers, the scratch folders at the top of a working folder
 //! and names that are not UTF-8 are not listed.
 
 use std::collections::HashSet;
 use std::io;
-use std::path::{Path, PathBuf};
 
-use weaver_server_disk::store::{Disk, EntryKind, Location};
+use weaver_server_disk::store::{Cause, Disk, DiskError, EntryKind, Location};
 
 use super::output_files::{is_ownership_marker, is_scratch_dir};
 
@@ -44,9 +44,10 @@ const LOOKAHEAD_BATCH: usize = 256;
 /// The completed files under `root` after the relative path `after`, at most
 /// `limit` of them. `incomplete` answers which of the paths it is given the
 /// job left not whole; it is asked once per batch the walk gathers, about
-/// that batch alone. A folder that is not there holds no files.
+/// that batch alone. A folder that is not there holds no files; a share that
+/// cannot be reached is an error, never a short page.
 pub fn completed_files_page(
-    root: &Path,
+    root: &Location,
     after: Option<&str>,
     limit: usize,
     mut incomplete: impl FnMut(Vec<String>) -> io::Result<HashSet<String>>,
@@ -59,12 +60,12 @@ pub fn completed_files_page(
         // Never fewer than a batch's worth: a run of files left not whole
         // after a full page is asked about a batch at a time, not one each.
         let want = (limit + 1 - files.len()).max(LOOKAHEAD_BATCH);
-        let batch: Vec<String> = walk.by_ref().take(want).collect();
+        let batch: Vec<WalkedFile> = walk.by_ref().take(want).collect::<io::Result<_>>()?;
         if batch.is_empty() {
             break;
         }
-        let left_out = incomplete(batch.clone())?;
-        for rel_path in batch {
+        let left_out = incomplete(batch.iter().map(|file| file.rel_path.clone()).collect())?;
+        for WalkedFile { rel_path, told_len } in batch {
             // One past the page is all the page needs to know more follow.
             if files.len() > limit {
                 break;
@@ -72,17 +73,18 @@ pub fn completed_files_page(
             if left_out.contains(&rel_path) {
                 continue;
             }
-            // A file gone since the listing is no longer a file of the folder.
-            let at = Location::local(root.join(&rel_path));
-            let Ok(meta) = Disk::local().stat_entry_blocking(&at) else {
-                continue;
+            let size_bytes = match told_len {
+                Some(len) => len,
+                // A file gone since the listing is no longer a file of the
+                // folder.
+                None => match Disk::local().stat_entry_blocking(&root.join(&rel_path)) {
+                    Ok(found) if found.is_plain_file() => found.len,
+                    Ok(_) | Err(_) => continue,
+                },
             };
-            if !meta.is_plain_file() {
-                continue;
-            }
             files.push(CompletedFile {
                 rel_path,
-                size_bytes: meta.len,
+                size_bytes,
             });
         }
     }
@@ -92,9 +94,16 @@ pub fn completed_files_page(
 }
 
 /// The files under a folder in path order, from a place in it.
-pub struct PathOrderWalk {
-    root: PathBuf,
+struct PathOrderWalk {
+    root: Location,
     open: Vec<Level>,
+}
+
+// One file the walk comes to: its path relative to the root, and its size
+// where the listing said it.
+struct WalkedFile {
+    rel_path: String,
+    told_len: Option<u64>,
 }
 
 // One directory the walk is in: its path relative to the root, its entries
@@ -108,26 +117,27 @@ struct Level {
 struct Entry {
     name: String,
     dir: bool,
+    told_len: Option<u64>,
 }
 
 impl PathOrderWalk {
     /// The walk of `root` from the first file after `after`, or from the
     /// start. `None` when `root` is not a directory.
-    pub fn after(root: &Path, after: Option<&str>) -> io::Result<Option<Self>> {
+    fn after(root: &Location, after: Option<&str>) -> io::Result<Option<Self>> {
         let entries = match read_sorted(root, true) {
             Ok(entries) => entries,
             Err(error)
                 if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    error.cause(),
+                    Cause::NotFound | Cause::Other(io::ErrorKind::NotADirectory)
                 ) =>
             {
                 return Ok(None);
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         let mut walk = Self {
-            root: root.to_path_buf(),
+            root: root.clone(),
             open: Vec::new(),
         };
         let cursor: Vec<&str> = after
@@ -155,7 +165,7 @@ impl PathOrderWalk {
                     walk.open.push(level);
                     level = Level {
                         rel: rel.clone(),
-                        entries: read_sorted(&walk.root.join(&rel), false).unwrap_or_default(),
+                        entries: read_inner(&walk.root.join(&rel))?,
                         next: 0,
                     };
                 }
@@ -182,9 +192,9 @@ impl PathOrderWalk {
 }
 
 impl Iterator for PathOrderWalk {
-    type Item = String;
+    type Item = io::Result<WalkedFile>;
 
-    fn next(&mut self) -> Option<String> {
+    fn next(&mut self) -> Option<Self::Item> {
         loop {
             let level = self.open.last_mut()?;
             let Some(entry) = level.entries.get(level.next) else {
@@ -194,8 +204,10 @@ impl Iterator for PathOrderWalk {
             level.next += 1;
             let rel = join(&level.rel, &entry.name);
             if entry.dir {
-                // A directory that cannot be read holds nothing to list.
-                let entries = read_sorted(&self.root.join(&rel), false).unwrap_or_default();
+                let entries = match read_inner(&self.root.join(&rel)) {
+                    Ok(entries) => entries,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.open.push(Level {
                     rel,
                     entries,
@@ -203,7 +215,10 @@ impl Iterator for PathOrderWalk {
                 });
                 continue;
             }
-            return Some(rel);
+            return Some(Ok(WalkedFile {
+                rel_path: rel,
+                told_len: entry.told_len,
+            }));
         }
     }
 }
@@ -216,13 +231,28 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
+// A directory below the top. One that cannot be read holds nothing to list,
+// unless its share is away: then what it holds is not known.
+fn read_inner(dir: &Location) -> io::Result<Vec<Entry>> {
+    match read_sorted(dir, false) {
+        Ok(entries) => Ok(entries),
+        Err(error) if error.cause() == Cause::Offline => Err(error.into()),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
 // A directory's files and directories, by the bytes of their names. The
 // type comes from the listing; nothing is stat'ed. At the `top` of the
 // folder the job's scratch folders are passed over.
-fn read_sorted(dir: &Path, top: bool) -> io::Result<Vec<Entry>> {
+fn read_sorted(dir: &Location, top: bool) -> Result<Vec<Entry>, DiskError> {
     let mut entries = Vec::new();
-    let listing = Disk::local().list_blocking(&Location::local(dir))?;
-    for entry in listing.flatten() {
+    for entry in Disk::local().list_blocking(dir)? {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.cause() == Cause::Offline => return Err(error),
+            Err(_) => continue,
+        };
+        let told_len = entry.told().map(|stat| stat.len);
         let folder = match entry.kind_blocking() {
             Ok(EntryKind::File) => false,
             Ok(EntryKind::Folder) => true,
@@ -237,7 +267,11 @@ fn read_sorted(dir: &Path, top: bool) -> io::Result<Vec<Entry>> {
         if top && folder && is_scratch_dir(&name) {
             continue;
         }
-        entries.push(Entry { name, dir: folder });
+        entries.push(Entry {
+            name,
+            dir: folder,
+            told_len,
+        });
     }
     entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
@@ -245,6 +279,8 @@ fn read_sorted(dir: &Path, top: bool) -> io::Result<Vec<Entry>> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn write(root: &Path, rel: &str, bytes: usize) {
@@ -283,7 +319,7 @@ mod tests {
     #[test]
     fn pages_follow_path_order_and_resume_at_the_cursor() {
         let dir = tree();
-        let all = completed_files_page(dir.path(), None, 100, none).unwrap();
+        let all = completed_files_page(&Location::local(dir.path()), None, 100, none).unwrap();
         assert_eq!(
             paths(&all),
             [
@@ -300,7 +336,9 @@ mod tests {
         let mut seen = Vec::new();
         let mut after: Option<String> = None;
         loop {
-            let page = completed_files_page(dir.path(), after.as_deref(), 2, none).unwrap();
+            let page =
+                completed_files_page(&Location::local(dir.path()), after.as_deref(), 2, none)
+                    .unwrap();
             seen.extend(page.files.iter().map(|file| file.rel_path.clone()));
             if !page.more {
                 break;
@@ -320,10 +358,15 @@ mod tests {
         write(dir.path(), "a.mkv", 1);
         write(dir.path(), "extras/.weaver-chunks/kept.bin", 1);
 
-        let all = completed_files_page(dir.path(), None, 100, none).unwrap();
+        let all = completed_files_page(&Location::local(dir.path()), None, 100, none).unwrap();
         assert_eq!(paths(&all), ["a.mkv", "extras/.weaver-chunks/kept.bin"]);
-        let rest =
-            completed_files_page(dir.path(), Some(".weaver-cache/run/block"), 100, none).unwrap();
+        let rest = completed_files_page(
+            &Location::local(dir.path()),
+            Some(".weaver-cache/run/block"),
+            100,
+            none,
+        )
+        .unwrap();
         assert_eq!(paths(&rest), ["a.mkv", "extras/.weaver-chunks/kept.bin"]);
     }
 
@@ -331,7 +374,7 @@ mod tests {
     fn files_left_not_whole_are_left_out_and_the_page_still_fills() {
         let dir = tree();
         let mut asked = Vec::new();
-        let page = completed_files_page(dir.path(), None, 3, |batch| {
+        let page = completed_files_page(&Location::local(dir.path()), None, 3, |batch| {
             asked.push(batch.len());
             Ok(batch
                 .into_iter()
@@ -356,7 +399,7 @@ mod tests {
             std::fs::write(dir.path().join(format!("b{at:05}.part")), b"x").unwrap();
         }
         let mut asked = Vec::new();
-        let page = completed_files_page(dir.path(), None, 1, |batch| {
+        let page = completed_files_page(&Location::local(dir.path()), None, 1, |batch| {
             asked.push(batch.len());
             Ok(batch
                 .into_iter()
@@ -373,19 +416,28 @@ mod tests {
     #[test]
     fn a_cursor_skips_whole_directories_before_it() {
         let dir = tree();
-        let page = completed_files_page(dir.path(), Some("a.nfo"), 10, none).unwrap();
+        let page =
+            completed_files_page(&Location::local(dir.path()), Some("a.nfo"), 10, none).unwrap();
         assert_eq!(paths(&page), ["b.mkv", "z/last.mkv"]);
-        let page = completed_files_page(dir.path(), Some("Sub/deeper/y.srt"), 10, none).unwrap();
+        let page = completed_files_page(
+            &Location::local(dir.path()),
+            Some("Sub/deeper/y.srt"),
+            10,
+            none,
+        )
+        .unwrap();
         assert_eq!(paths(&page), ["Sub/x.srt", "a.nfo", "b.mkv", "z/last.mkv"]);
         // A cursor naming a file that is gone resumes where it would be.
-        let page = completed_files_page(dir.path(), Some("Sub/w.srt"), 10, none).unwrap();
+        let page = completed_files_page(&Location::local(dir.path()), Some("Sub/w.srt"), 10, none)
+            .unwrap();
         assert_eq!(paths(&page), ["Sub/x.srt", "a.nfo", "b.mkv", "z/last.mkv"]);
     }
 
     #[test]
     fn a_missing_folder_holds_no_files() {
         let dir = tempfile::tempdir().unwrap();
-        let page = completed_files_page(&dir.path().join("gone"), None, 10, none).unwrap();
+        let page = completed_files_page(&Location::local(dir.path().join("gone")), None, 10, none)
+            .unwrap();
         assert_eq!(page, CompletedFilesPage::default());
     }
 
@@ -394,7 +446,72 @@ mod tests {
     fn symbolic_links_are_not_listed() {
         let dir = tree();
         std::os::unix::fs::symlink(dir.path().join("b.mkv"), dir.path().join("c.mkv")).unwrap();
-        let page = completed_files_page(dir.path(), Some("b.mkv"), 10, none).unwrap();
+        let page =
+            completed_files_page(&Location::local(dir.path()), Some("b.mkv"), 10, none).unwrap();
         assert_eq!(paths(&page), ["z/last.mkv"]);
+    }
+
+    use weaver_server_disk::store::test_shares::TestShare;
+
+    fn put(root: &Location, rel: &str, bytes: usize) {
+        let at = root.join(rel);
+        let disk = Disk::local();
+        disk.create_dir_all_blocking(&at.parent().unwrap()).unwrap();
+        disk.write_blocking(&at, &vec![b'x'; bytes]).unwrap();
+    }
+
+    // The files of one folder, all at once and a page at a time.
+    fn a_folder_is_paged(root: &Location) {
+        put(root, "b.mkv", 3);
+        put(root, "Sub/deeper/y.srt", 2);
+        put(root, "Sub/x.srt", 4);
+        put(root, ".weaver-cache/run/block", 1);
+        put(root, "z/last.mkv", 5);
+        put(
+            root,
+            weaver_server_jobs::jobs::dir_markers::OUTPUT_DIR_MARKER,
+            1,
+        );
+        let all = completed_files_page(root, None, 100, none).unwrap();
+        let sizes: Vec<_> = all.files.iter().map(|file| file.size_bytes).collect();
+        assert_eq!(
+            paths(&all),
+            ["Sub/deeper/y.srt", "Sub/x.srt", "b.mkv", "z/last.mkv"]
+        );
+        assert_eq!(sizes, [2, 4, 3, 5]);
+        let mut seen = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let page = completed_files_page(root, after.as_deref(), 1, none).unwrap();
+            after = page.files.last().map(|file| file.rel_path.clone());
+            seen.extend(page.files);
+            if !page.more {
+                break;
+            }
+        }
+        assert_eq!(seen, all.files);
+        let gone = completed_files_page(&root.join("gone"), None, 10, none).unwrap();
+        assert_eq!(gone, CompletedFilesPage::default());
+    }
+
+    #[test]
+    fn a_local_folder_is_paged() {
+        let dir = tempfile::tempdir().unwrap();
+        a_folder_is_paged(&Location::local(dir.path()));
+    }
+
+    // Once the share is away its folder is not an empty one.
+    #[test]
+    fn a_folder_on_a_share_is_paged() {
+        let share = TestShare::installed(1 << 20);
+        let root = share.root().join("complete/lantern");
+        a_folder_is_paged(&root);
+
+        share.memory().drop_after(0, 0);
+        Disk::local()
+            .write_blocking(&root.join("c.mkv"), b"x")
+            .unwrap_err();
+        let away = completed_files_page(&root, None, 10, none).unwrap_err();
+        assert_eq!(DiskError::from(away).cause(), Cause::Offline);
     }
 }
