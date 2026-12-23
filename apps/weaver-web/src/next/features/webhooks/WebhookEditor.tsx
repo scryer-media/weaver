@@ -17,6 +17,7 @@ import { useWebhookApi } from "./data";
 import { EventChecks } from "./EventChecks";
 import {
   filledHeaders,
+  headerWithoutValue,
   listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
@@ -131,6 +132,11 @@ export function WebhookEditor({
     loaded?.detail?.address === null && form.address.trim() === "";
 
   const save = async () => {
+    const valueless = headerWithoutValue(form.headers);
+    if (valueless !== null) {
+      setHeaderProblem(valueless);
+      return;
+    }
     const input = webhookInput(form);
     setBusy(true);
     setError(null);

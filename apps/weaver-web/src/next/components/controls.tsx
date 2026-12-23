@@ -672,9 +672,9 @@ export function MultiSelect<T extends string>({
  * The open state of a dropdown whose menu is pinned to the viewport under its
  * trigger: where the menu sits while it is open, and null while it is shut.
  */
-function usePinnedMenu() {
+export function usePinnedMenu<T extends HTMLElement = HTMLButtonElement>() {
   const [placement, setPlacement] = useState<MenuPlacement | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<T>(null);
   const open = placement !== null;
 
   useEffect(() => {
@@ -684,18 +684,34 @@ function usePinnedMenu() {
     // Pinned to the viewport, the menu would drift off its trigger as anything
     // under it scrolls, so it follows — except when the scroll is its own list.
     const follow = (event: Event) => {
-      if ((event.target as Element | null)?.closest?.('[role="menu"]')) {
+      if (
+        (event.target as Partial<Element> | null)?.closest?.(
+          '[role="menu"], [role="listbox"]',
+        )
+      ) {
         return;
       }
       if (triggerRef.current) {
         setPlacement(placeMenu(triggerRef.current));
       }
     };
+    // An on-screen keyboard moves the sheet the trigger is in, which has been
+    // drawn in its new place by the next frame.
+    let frame = 0;
+    const settle = (event: Event) => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => follow(event));
+    };
     window.addEventListener("scroll", follow, true);
     window.addEventListener("resize", follow);
+    window.visualViewport?.addEventListener("resize", settle);
+    window.visualViewport?.addEventListener("scroll", settle);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("scroll", follow, true);
       window.removeEventListener("resize", follow);
+      window.visualViewport?.removeEventListener("resize", settle);
+      window.visualViewport?.removeEventListener("scroll", settle);
     };
   }, [open]);
 
@@ -707,6 +723,7 @@ interface MenuPlacement {
   bottom?: number;
   right: number;
   minWidth: number;
+  maxWidth: number;
   maxHeight: number;
 }
 
@@ -718,18 +735,27 @@ const MENU_MARGIN = 8;
 /**
  * Where a Select's menu goes: right-aligned under its trigger and at least as
  * wide, or above it when the window runs out below and there is more room up.
+ * What an on-screen keyboard covers is no room.
  */
-function placeMenu(trigger: HTMLElement): MenuPlacement {
+export function placeMenu(trigger: HTMLElement): MenuPlacement {
   const rect = trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   const right = viewport.clientWidth - rect.right;
-  const below = viewport.clientHeight - rect.bottom - MENU_GAP - MENU_MARGIN;
-  const above = rect.top - MENU_GAP - MENU_MARGIN;
+  const maxWidth = rect.right - MENU_MARGIN;
+  const seen = window.visualViewport;
+  const top = seen?.offsetTop ?? 0;
+  const bottom = Math.min(
+    viewport.clientHeight,
+    seen ? seen.offsetTop + seen.height : Infinity,
+  );
+  const below = bottom - rect.bottom - MENU_GAP - MENU_MARGIN;
+  const above = rect.top - top - MENU_GAP - MENU_MARGIN;
   if (below < 160 && above > below) {
     return {
       bottom: viewport.clientHeight - rect.top + MENU_GAP,
       right,
       minWidth: rect.width,
+      maxWidth,
       maxHeight: Math.min(MENU_MAX_HEIGHT, above),
     };
   }
@@ -737,6 +763,7 @@ function placeMenu(trigger: HTMLElement): MenuPlacement {
     top: rect.bottom + MENU_GAP,
     right,
     minWidth: rect.width,
+    maxWidth,
     maxHeight: Math.min(MENU_MAX_HEIGHT, below),
   };
 }
@@ -756,13 +783,14 @@ export function TextField({
   type = "text",
   onBlur,
   onFocus,
+  onClick,
   onKeyDown,
   ref,
   id,
   autoComplete,
   autoFocus,
   secret,
-  list,
+  combobox,
   invalid,
   testId,
 }: {
@@ -773,12 +801,13 @@ export function TextField({
   className?: string;
   mono?: boolean;
   type?: "text" | "password" | "url";
-  /** The id of a `<datalist>` of suggestions; the field then reads as a combobox. */
-  list?: string;
+  /** The list of suggestions under a `Combobox`'s field, and the one marked in it. */
+  combobox?: { open: boolean; listId: string; activeId: string | undefined };
   /** Keep password managers out. Defaults to on for a password that is not the Weaver login. */
   secret?: boolean;
   onBlur?: () => void;
-  onFocus?: () => void;
+  onFocus?: (event: React.FocusEvent<HTMLInputElement>) => void;
+  onClick?: (event: React.MouseEvent<HTMLInputElement>) => void;
   onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
   ref?: Ref<HTMLInputElement>;
   id?: string;
@@ -798,7 +827,16 @@ export function TextField({
       {...ignore}
       autoFocus={autoFocus}
       type={type}
-      list={list}
+      {...(combobox === undefined
+        ? {}
+        : {
+            role: "combobox",
+            "aria-autocomplete": "list" as const,
+            "aria-expanded": combobox.open,
+            "aria-controls": combobox.open ? combobox.listId : undefined,
+            "aria-activedescendant": combobox.activeId,
+            "data-wv-menu-trigger": "",
+          })}
       aria-label={label}
       aria-invalid={invalid || undefined}
       placeholder={placeholder}
@@ -806,6 +844,7 @@ export function TextField({
       onChange={(event) => onChange(event.target.value)}
       onBlur={onBlur}
       onFocus={onFocus}
+      onClick={onClick}
       onKeyDown={onKeyDown}
       className={cn(
         "h-[34px] border border-wv-control bg-wv-input px-3 text-wv-fg outline-none focus:border-wv-control-focus wv-touch:px-4",

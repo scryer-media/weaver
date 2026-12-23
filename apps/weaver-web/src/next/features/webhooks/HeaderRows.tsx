@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
-import { settingsIds, testIds } from "@/next/testids";
+import { settingsIds } from "@/next/testids";
+import { Combobox } from "../../components/Combobox";
 import { SecondaryButton, TextField } from "../../components/controls";
 import { Icon } from "../../components/icons";
 import {
@@ -12,7 +13,7 @@ import {
   offeredHeaderNames,
   type HeaderRow,
 } from "./form";
-import type { WebhookHeaderProblem } from "./types";
+import type { WebhookHeaderProblem, WebhookHeaderProblemCode } from "./types";
 import { headerProblemText } from "./words";
 
 /** A refused header, by the row it was sent from. */
@@ -20,6 +21,21 @@ export interface HeaderRowProblem {
   key: number;
   problem: WebhookHeaderProblem;
 }
+
+/** Which of a row's two fields a refusal is about. */
+const FAULTY_FIELD: Record<WebhookHeaderProblemCode, "name" | "value"> = {
+  EMPTY_NAME: "name",
+  NAME_TOO_LONG: "name",
+  NAME_LINE_BREAK: "name",
+  NAME_NOT_TOKEN: "name",
+  SET_BY_SENDER: "name",
+  VALUE_TOO_LONG: "value",
+  VALUE_LINE_BREAK: "value",
+  VALUE_NOT_VISIBLE_ASCII: "value",
+  DUPLICATE: "name",
+  TOO_MANY: "name",
+  VALUE_MISSING: "value",
+};
 
 /**
  * The headers a webhook sends, a name and a value to a row. A saved value is
@@ -38,7 +54,6 @@ export function HeaderRows({
   onChange: (next: HeaderRow[]) => void;
 }) {
   const t = useTranslate();
-  const id = useId();
   const refused = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (problem !== null) refused.current?.focus();
@@ -50,31 +65,23 @@ export function HeaderRows({
     <div className="flex flex-none flex-col gap-3 border-b border-wv-hairline px-4 py-[14px] sm:px-6">
       {rows.map((row, index) => {
         const fault = problem?.key === row.key ? problem.problem : null;
-        const names = `${id}-names-${row.key}`;
-        const nameId = settingsIds.webhookHeaderName(index);
+        const faulty = fault === null ? null : FAULTY_FIELD[fault.reason];
         return (
           <div key={row.key} className="flex flex-col gap-[6px]">
             <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.2fr)_auto]">
-              <TextField
+              <Combobox
                 label={t("next.webhooks.headerName")}
                 placeholder={t("next.webhooks.headerName")}
-                list={names}
+                suggestions={offeredHeaderNames(row, rows, basicLogin).map(
+                  (value) => ({ value }),
+                )}
                 value={row.name}
-                invalid={fault !== null}
-                ref={fault === null ? undefined : refused}
-                className="w-full min-w-0"
+                invalid={faulty === "name"}
+                ref={faulty === "name" ? refused : undefined}
+                className="w-full"
                 onChange={(name) => change(row.key, { name })}
-                testId={nameId}
+                testId={settingsIds.webhookHeaderName(index)}
               />
-              <datalist id={names} data-testid={testIds.menu(nameId)}>
-                {offeredHeaderNames(row, rows, basicLogin).map((name) => (
-                  <option
-                    key={name}
-                    value={name}
-                    data-testid={testIds.option(nameId, name)}
-                  />
-                ))}
-              </datalist>
               <TextField
                 label={t("next.webhooks.headerValue")}
                 placeholder={
@@ -83,7 +90,8 @@ export function HeaderRows({
                     : t("next.webhooks.headerValue")
                 }
                 value={row.value}
-                invalid={lostStoredValue(row)}
+                invalid={faulty === "value" || lostStoredValue(row)}
+                ref={faulty === "value" ? refused : undefined}
                 secret
                 className="w-full min-w-0 max-sm:order-last max-sm:col-span-2"
                 onChange={(value) => change(row.key, { value })}

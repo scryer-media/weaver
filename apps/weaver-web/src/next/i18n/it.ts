@@ -4213,7 +4213,7 @@ export const nextIt: LocaleDictionary = {
   "next.webhooks.header.DUPLICATE": "This header is listed twice.",
   "next.webhooks.header.TOO_MANY":
     "A webhook can have at most {{limit}} headers.",
-  "next.webhooks.header.VALUE_MISSING": "No value is stored for this header.",
+  "next.webhooks.header.VALUE_MISSING": "Enter a header value.",
   "next.refusal.FEED_ROUTE_IN_USE":
     "The webhook {{webhook}} uses this feed's route.",
   "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",

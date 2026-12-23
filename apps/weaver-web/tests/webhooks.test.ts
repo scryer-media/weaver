@@ -11,6 +11,7 @@ import {
   filledHeaders,
   groupedEvents,
   HEADER_NAMES,
+  headerWithoutValue,
   keepsStoredValue,
   listedEvents,
   lostStoredValue,
@@ -196,6 +197,32 @@ test("a stored header value stays with its name and never with another", async (
   );
 });
 
+test("a header named without a value is told at its row, and a stored value left alone is one", async () => {
+  const [stored] = webhookForm(await saved(1)).headers;
+  assert.ok(stored);
+  const added = { key: 9, name: "auth", value: "", storedAs: null };
+  const missing = (key: number, index: number) => ({
+    key,
+    problem: { index, reason: "VALUE_MISSING", limit: null },
+  });
+  assert.equal(headerWithoutValue([]), null);
+  assert.equal(headerWithoutValue([stored]), null);
+  assert.deepEqual(headerWithoutValue([stored, added]), missing(9, 1));
+  assert.deepEqual(
+    headerWithoutValue([{ ...added, value: "  " }]),
+    missing(9, 0),
+  );
+  assert.equal(headerWithoutValue([{ ...added, value: "token" }]), null);
+  // A blank row is not sent, and one without a name is another refusal.
+  assert.equal(headerWithoutValue([{ ...added, name: " " }]), null);
+  // Under another name, or typed over with blanks, the stored one is not kept.
+  for (const change of [{ name: "X-Other" }, { value: " " }])
+    assert.deepEqual(
+      headerWithoutValue([{ ...stored, ...change }]),
+      missing(stored.key, 0),
+    );
+});
+
 test("the facts offered are those of any chosen event, marked where one lacks them", () => {
   const offered: WebhookEventFacts[] = [
     {
@@ -277,7 +304,7 @@ test("events are listed under their headings, in the order a download goes throu
     reads(englishTranslate(`next.webhooks.eventGroup.${group}`));
 });
 
-test("a header row offers the standard names that match, no other row's and none the server sets", () => {
+test("a header row offers the standard names, no other row's and none the server sets", () => {
   const row = (key: number, name: string): HeaderRow => ({
     key,
     name,
@@ -290,13 +317,16 @@ test("a header row offers the standard names that match, no other row's and none
     return offeredHeaderNames(own, rows, basicLogin);
   };
   assert.deepEqual(offered(""), [...HEADER_NAMES]);
-  assert.deepEqual(offered(" aUTh"), ["Authorization", "X-Auth-Token"]);
-  assert.deepEqual(offered("X-Own-Name"), []);
-  assert.deepEqual(offered("auth", ["x-auth-TOKEN "]), ["Authorization"]);
+  const without = (...left: string[]) =>
+    HEADER_NAMES.filter((name) => !left.includes(name));
+  assert.deepEqual(
+    offered("", ["x-auth-TOKEN ", "X-Own-Name"]),
+    without("X-Auth-Token"),
+  );
   // The row's own name is not another row's.
-  assert.deepEqual(offered("Cookie"), ["Cookie"]);
+  assert.deepEqual(offered("Cookie"), [...HEADER_NAMES]);
   // A username or password is itself sent as Authorization.
-  assert.deepEqual(offered("auth", [], true), ["X-Auth-Token"]);
+  assert.deepEqual(offered("", [], true), without("Authorization"));
 
   // Those `weaver-server-webhook-message` and `weaver-server-webhooks` refuse.
   const refused = [

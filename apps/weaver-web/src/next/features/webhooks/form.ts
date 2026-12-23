@@ -9,6 +9,7 @@ import type {
   WebhookEvent,
   WebhookEventFacts,
   WebhookFact,
+  WebhookHeaderProblem,
   WebhookInput,
   WebhookMethod,
   WebhookRoute,
@@ -115,7 +116,7 @@ export const HEADER_NAMES = [
 ] as const;
 
 /**
- * The names `row` can pick, by what is typed in it: without those of the other
+ * The names `row` can pick: without those of the other
  * rows, and without Authorization where a username or password sets it.
  */
 export function offeredHeaderNames(
@@ -124,14 +125,31 @@ export function offeredHeaderNames(
   basicLogin: boolean,
 ): string[] {
   const read = (name: string) => name.trim().toLowerCase();
-  const typed = read(row.name);
   const taken = new Set(
     rows.filter(({ key }) => key !== row.key).map(({ name }) => read(name)),
   );
   if (basicLogin) taken.add("authorization");
-  return HEADER_NAMES.filter(
-    (name) => read(name).includes(typed) && !taken.has(read(name)),
+  return HEADER_NAMES.filter((name) => !taken.has(read(name)));
+}
+
+/**
+ * The first header named without a value, in the words the server refuses one
+ * in; null when there is none. A stored value left alone is a value.
+ */
+export function headerWithoutValue(
+  rows: readonly HeaderRow[],
+): { key: number; problem: WebhookHeaderProblem } | null {
+  const index = filledHeaders(rows).findIndex(
+    (row) =>
+      row.name.trim() !== "" &&
+      row.value.trim() === "" &&
+      !keepsStoredValue(row),
   );
+  if (index === -1) return null;
+  return {
+    key: filledHeaders(rows)[index]!.key,
+    problem: { index, reason: "VALUE_MISSING", limit: null },
+  };
 }
 
 /** The header rows there is something in: these are sent, in this order. */
