@@ -5,8 +5,8 @@ use core::marker::PhantomData;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use regorus::LimitError;
 use regorus::utils::limits::ExecutionTimerConfig;
+use regorus::{LimitError, Value};
 
 use crate::compile;
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
@@ -24,12 +24,19 @@ pub struct Engine<F> {
 }
 
 struct Shared {
-    /// Holds every rule, already analysed.
-    template: regorus::Engine,
     rules: Vec<Loaded>,
-    /// What to evaluate for each rule, in the order of `rules`.
-    decisions: Vec<String>,
+    /// How to run each rule, in the order of `rules`.
+    programs: Vec<Program>,
     input_bytes: usize,
+}
+
+/// One rule alone in an engine of its own, already analysed. A clone shares
+/// the analysed rule and copies only the state of a run.
+#[derive(Clone)]
+struct Program {
+    engine: regorus::Engine,
+    /// What to evaluate for the rule's outputs.
+    decision: Arc<str>,
 }
 
 /// A rule the engine holds.
@@ -52,7 +59,8 @@ pub struct Refused {
 /// Judges subjects, one at a time.
 pub struct Evaluator<F> {
     shared: Arc<Shared>,
-    engine: regorus::Engine,
+    /// In the order of the rules.
+    programs: Vec<Program>,
     family: PhantomData<fn() -> F>,
 }
 
@@ -102,26 +110,32 @@ impl<F: Family> Engine<F> {
     }
 
     pub fn build_with_limits(rules: &[RuleSource<'_>], limits: Limits) -> (Self, Vec<Refused>) {
-        let mut template = compile::engine();
         let mut loaded = Vec::with_capacity(rules.len());
+        let mut programs = Vec::with_capacity(rules.len());
         let mut refused = Vec::new();
         let mut taken = BTreeSet::new();
         for rule in rules {
-            let added = if taken.contains(&rule.id) {
-                Err(vec![unplaced(
-                    DiagnosticCode::DuplicateRule,
-                    "Another rule has the same id.".to_owned(),
-                )])
+            let checked = if taken.contains(&rule.id) {
+                Err(vec![Diagnostic {
+                    code: DiagnosticCode::DuplicateRule,
+                    line: None,
+                    column: None,
+                    text: "Another rule has the same id.".to_owned(),
+                }])
             } else {
-                check_with::<F>(rule.id, rule.rego, &limits).and_then(|(checked, text)| {
-                    compile::load::<F>(&mut template, rule.id, text)
-                        .map_err(|message| vec![unplaced(DiagnosticCode::Syntax, message)])?;
-                    Ok(checked)
-                })
+                check_with::<F>(rule.id, rule.rego, &limits)
             };
-            match added {
-                Ok(checked) => {
+            match checked {
+                Ok((checked, mut engine)) => {
+                    engine.set_execution_timer_config(ExecutionTimerConfig {
+                        limit: limits.eval_time,
+                        check_interval: limits.timer_check_interval,
+                    });
                     taken.insert(rule.id);
+                    programs.push(Program {
+                        engine,
+                        decision: compile::decision_path::<F>(rule.id).into(),
+                    });
                     loaded.push(Loaded {
                         id: rule.id,
                         revision: rule.revision,
@@ -136,29 +150,10 @@ impl<F: Family> Engine<F> {
                 }),
             }
         }
-        // Each rule was analysed alone, and none can name another, so this
-        // finds nothing new. If it did, no rule could run.
-        if let Err(message) = compile::prepare(&mut template) {
-            template = compile::engine();
-            refused.extend(loaded.drain(..).map(|rule| Refused {
-                id: rule.id,
-                revision: rule.revision,
-                diagnostics: vec![unplaced(DiagnosticCode::Syntax, message.clone())],
-            }));
-        }
-        template.set_execution_timer_config(ExecutionTimerConfig {
-            limit: limits.eval_time,
-            check_interval: limits.timer_check_interval,
-        });
-        let decisions = loaded
-            .iter()
-            .map(|rule| compile::decision_path::<F>(rule.id))
-            .collect();
         let engine = Self {
             shared: Arc::new(Shared {
-                template,
                 rules: loaded,
-                decisions,
+                programs,
                 input_bytes: limits.input_bytes,
             }),
             family: PhantomData,
@@ -171,22 +166,15 @@ impl<F: Family> Engine<F> {
         &self.shared.rules
     }
 
+    /// Something to judge with. It shares the analysed rules and copies less
+    /// than 1 KiB for each. The state a rule runs in is copied when the rule is
+    /// first judged.
     pub fn evaluator(&self) -> Evaluator<F> {
         Evaluator {
-            engine: self.shared.template.clone(),
+            programs: self.shared.programs.clone(),
             shared: Arc::clone(&self.shared),
             family: PhantomData,
         }
-    }
-}
-
-/// A refusal that belongs to no place in the source.
-fn unplaced(code: DiagnosticCode, text: String) -> Diagnostic {
-    Diagnostic {
-        code,
-        line: None,
-        column: None,
-        text,
     }
 }
 
@@ -200,11 +188,14 @@ impl<F: Family> Evaluator<F> {
         wanted: impl Fn(RuleId) -> bool,
         out: &mut Vec<Judged<F>>,
     ) {
-        let Self { shared, engine, .. } = self;
+        let Self {
+            shared, programs, ..
+        } = self;
         let size = input.size();
         let limit = shared.input_bytes;
-        let mut input_set = false;
-        for (rule, decision) in shared.rules.iter().zip(&shared.decisions) {
+        // Built once, when the first rule runs. Every rule shares it.
+        let mut value = None;
+        for (rule, program) in shared.rules.iter().zip(programs) {
             if !wanted(rule.id) {
                 continue;
             }
@@ -213,11 +204,8 @@ impl<F: Family> Evaluator<F> {
             } else if let Some(unknown) = unknown_facts(&rule.reads, input) {
                 Outcome::Held(unknown)
             } else {
-                if !input_set {
-                    engine.set_input(input.to_rego());
-                    input_set = true;
-                }
-                run(engine, decision)
+                let value = value.get_or_insert_with(|| input.to_rego());
+                run(program, value.clone())
             };
             out.push(Judged {
                 rule: rule.id,
@@ -241,8 +229,12 @@ fn unknown_facts<F: Family>(
     (!unknown.is_empty()).then_some(unknown)
 }
 
-fn run<F: Family>(engine: &mut regorus::Engine, decision: &str) -> Outcome<F> {
-    let decision = match engine.eval_rule(decision.to_owned()) {
+fn run<F: Family>(program: &mut Program, input: Value) -> Outcome<F> {
+    program.engine.set_input(input);
+    let decision = program.engine.eval_rule(program.decision.to_string());
+    // An idle rule keeps no subject alive.
+    program.engine.set_input(Value::Undefined);
+    let decision = match decision {
         Ok(decision) => decision,
         Err(error) => return Outcome::Failed(failure(error.as_ref())),
     };

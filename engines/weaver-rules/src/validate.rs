@@ -29,12 +29,13 @@ pub fn check<F: Family>(id: RuleId, rego: &str) -> Result<Checked, Vec<Diagnosti
     check_with::<F>(id, rego, &F::limits()).map(|(checked, _)| checked)
 }
 
-/// [`check`] under other limits. Also returns the text to load.
+/// [`check`] under other limits. Also returns the rule loaded and
+/// analysed, ready to run.
 pub(crate) fn check_with<F: Family>(
     id: RuleId,
     rego: &str,
     limits: &Limits,
-) -> Result<(Checked, String), Vec<Diagnostic>> {
+) -> Result<(Checked, regorus::Engine), Vec<Diagnostic>> {
     measure(rego, limits).map_err(|over| vec![over])?;
     let loaded = LoadedSource::new::<F>(id, rego);
     let text = loaded.text();
@@ -87,14 +88,15 @@ pub(crate) fn check_with<F: Family>(
     let analyse = |text: String| {
         let mut engine = compile::engine();
         compile::load::<F>(&mut engine, id, text)?;
-        compile::prepare(&mut engine)
+        compile::prepare(&mut engine)?;
+        Ok(engine)
     };
-    if let Err(message) = analyse(text.clone()) {
+    let engine = analyse(text).map_err(|message: String| {
         let message = analyse(loaded.text_for_messages()).err().unwrap_or(message);
-        return Err(vec![at(DiagnosticCode::Syntax, None, message)]);
-    }
+        vec![at(DiagnosticCode::Syntax, None, message)]
+    })?;
     let hash = SourceHash::of(rego);
-    Ok((Checked { reads, hash }, text))
+    Ok((Checked { reads, hash }, engine))
 }
 
 /// Where and why the parser stopped.

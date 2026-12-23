@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::builder::{FormOutput, RowProblem};
 use crate::limits::Limits;
 use crate::output::{Heads, OutputProblem};
 use crate::value::ScalarKind;
@@ -10,7 +11,7 @@ use crate::value::ScalarKind;
 pub struct Field {
     pub name: &'static str,
     pub kind: ScalarKind,
-    /// Every text it may hold. Empty when any text will do.
+    /// Every text it, or an item of it, may hold. Empty when any text will do.
     pub choices: &'static [&'static str],
     /// Whether the input may leave it out. True of every fact.
     pub missing: bool,
@@ -62,4 +63,11 @@ pub trait Family: Sized + 'static {
 
     /// Reads a decision from the outputs of a rule that set at least one.
     fn decide(heads: &Heads<'_>) -> Result<Self::Decision, OutputProblem>;
+
+    /// What the family would refuse in the outputs of a form, each of which
+    /// keeps to its own bounds.
+    fn form_problems(outputs: &[FormOutput<'_>]) -> Vec<RowProblem> {
+        let _ = outputs;
+        Vec::new()
+    }
 }
