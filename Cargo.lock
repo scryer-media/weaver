@@ -7075,6 +7075,7 @@ dependencies = [
  "weaver-rules",
  "weaver-server-core",
  "weaver-server-db",
+ "weaver-server-import",
  "weaver-server-rules",
  "weaver-server-rules-jobs",
  "weaver-server-rules-store",

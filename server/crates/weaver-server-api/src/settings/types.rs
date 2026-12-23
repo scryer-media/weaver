@@ -197,7 +197,7 @@ pub struct PostingSettingsInput {
     pub enabled: Option<bool>,
 }
 
-#[derive(Debug, InputObject)]
+#[derive(Debug, Default, InputObject)]
 pub struct GeneralSettingsInput {
     pub intermediate_dir: MaybeUndefined<String>,
     pub complete_dir: MaybeUndefined<String>,
@@ -279,7 +279,7 @@ impl From<&weaver_server_core::watch_folder::WatchFolderConfig> for WatchFolderS
     }
 }
 
-#[derive(Debug, Clone, InputObject)]
+#[derive(Debug, Clone, Default, InputObject)]
 pub struct WatchFolderSettingsInput {
     pub mode: Option<String>,
     pub path: MaybeUndefined<String>,
@@ -2032,7 +2032,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
     }
 }
 
-#[derive(Debug, Clone, InputObject)]
+#[derive(Debug, Clone, Default, InputObject)]
 pub struct TorrentSettingsInput {
     pub enabled: Option<bool>,
     pub base_port: Option<u16>,

@@ -53,7 +53,7 @@ impl From<&weaver_server_core::categories::CategoryConfig> for Category {
     }
 }
 
-#[derive(Debug, InputObject)]
+#[derive(Debug, Default, InputObject)]
 pub struct CategoryInput {
     pub name: String,
     pub dest_dir: Option<String>,

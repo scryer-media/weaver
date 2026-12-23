@@ -5,7 +5,9 @@ description: Moves an operator from SABnzbd, NZBGet or qBittorrent to Weaver - m
 
 # Migrate to Weaver
 
-Script migration first. Servers and categories go through `weaver-configure`.
+Script migration first. Servers, folders, categories and speed limits come from
+the old config file in Weaver's first-run setup, or go through
+`weaver-configure`.
 Reads are safe. Every write and every test run is shown to the operator first
 and waits for a yes.
 
@@ -68,6 +70,10 @@ Each file's leading comment gives its purpose and a variables example.
   "Scripts directory").
 - **Never select a secret back.** Script output and test logs: quote only the
   lines that matter.
+- **The config file import is the operator's.** First-run setup in the web UI
+  takes `sabnzbd.ini`, `nzbget.conf` or `qBittorrent.conf`, shows what it found
+  and saves the sections the operator picks. The file holds passwords: the
+  operator uploads it there. Never upload, encode or send it yourself.
 - **No queue, history or in-flight migration.** Say once: "Weaver imports no
   queue or history: finish those in the old client or re-add them in Weaver."
 - Every response to a file; read with jq.

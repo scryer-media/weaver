@@ -9,6 +9,7 @@ mod auth_and_keys;
 mod backups;
 mod bulk_and_speed;
 mod category_management;
+mod client_import;
 mod directory_browser;
 mod events_and_timeline;
 mod facade_schema;

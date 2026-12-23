@@ -460,6 +460,32 @@ impl BandwidthInput {
         }
     }
 }
+
+// Saves the global limits `change` makes of the stored ones, and puts them in
+// force.
+pub(crate) async fn save_bandwidth(
+    ctx: &Context<'_>,
+    change: impl FnOnce(core::Bandwidth) -> core::Bandwidth,
+) -> Result<core::Bandwidth> {
+    let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
+    let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
+    let db = ctx.data::<Database>()?;
+    let _guard = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
+        .lock()
+        .await;
+    let bandwidth = change(config.read().await.bandwidth);
+    handle
+        .save_bandwidth(db, config, bandwidth)
+        .await
+        .map_err(|error| match error {
+            weaver_server_core::SchedulerError::State(error) => {
+                crate::observability::state_error(error)
+            }
+            error => crate::observability::scheduler_error(error),
+        })?;
+    Ok(bandwidth)
+}
+
 /// The usenet/torrent split as it stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SimpleObject)]
 #[graphql(name = "BandwidthSplitState")]
@@ -1819,23 +1845,9 @@ impl NetworkingMutation {
         ctx: &Context<'_>,
         input: BandwidthInput,
     ) -> Result<BandwidthGql> {
-        let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
-        let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
-        let db = ctx.data::<Database>()?;
-        let _guard = weaver_server_core::settings::service::SETTINGS_MUTATION_GUARD
-            .lock()
-            .await;
-        let bandwidth = input.into_bandwidth(config.read().await.bandwidth);
-        handle
-            .save_bandwidth(db, config, bandwidth)
+        save_bandwidth(ctx, |stored| input.into_bandwidth(stored))
             .await
-            .map_err(|error| match error {
-                weaver_server_core::SchedulerError::State(error) => {
-                    crate::observability::state_error(error)
-                }
-                error => crate::observability::scheduler_error(error),
-            })?;
-        Ok(bandwidth.into())
+            .map(Into::into)
     }
     #[graphql(guard = "AdminGuard")]
     async fn delete_egress_interface(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {

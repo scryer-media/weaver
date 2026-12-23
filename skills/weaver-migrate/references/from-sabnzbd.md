@@ -4,14 +4,22 @@
 
 | Item | How |
 |---|---|
-| News servers | `weaver-configure` (`references/servers.md` there) |
-| Categories | `weaver-configure` (`references/categories.md` there) |
+| News servers | first-run setup imports them, untested; else `weaver-configure` (`references/servers.md` there) |
+| Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
+| Complete, incomplete, watched and scripts folders; speed limit | first-run setup; else the Weaver web UI |
 | Post-processing scripts | this skill, as `POST_PROCESSING` jobs |
 | Queue, history, downloads in progress | not imported: finish them in SABnzbd or re-add them in Weaver |
 | Everything else (RSS, schedules, sorting, notifications) | not covered here; the Weaver web UI |
 
-Weaver has no import path for SABnzbd: not `sabnzbd.ini`, not its queue or
-history.
+First-run setup reads `sabnzbd.ini`, which the operator uploads in the web UI.
+A folder is saved only when it exists on the Weaver host under the same path; a
+category whose folder does not is saved without one. A category's priority,
+post-processing level and `None` script do not carry over. SABnzbd's queue and
+history are not imported.
+
+A script of the config that is already in Weaver's scripts directory can be
+imported as a **disabled** job under the script's file name, for the categories
+that used it. Check `ListScriptJobs` before creating a second one.
 
 ## Scripts
 

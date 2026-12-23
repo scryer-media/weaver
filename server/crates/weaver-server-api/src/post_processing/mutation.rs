@@ -21,6 +21,7 @@ use weaver_server_core::post_processing::executor::{
 };
 use weaver_server_core::post_processing::instances::InstanceTrigger;
 use weaver_server_core::post_processing::instances::ScriptInstance;
+use weaver_server_core::post_processing::instances::ScriptInstanceDraft;
 use weaver_server_core::post_processing::instances::ScriptInstanceError;
 use weaver_server_core::post_processing::listing::ListingError;
 use weaver_server_core::post_processing::listing::resolve_script;
@@ -154,6 +155,70 @@ fn script_folder_error(error: ConfinementPathError) -> async_graphql::Error {
         | ConfinementPathError::NotAbsolute
         | ConfinementPathError::HoldsState => invalid_input(error.to_string()),
     }
+}
+
+// Saves a directory `normalize_script_directory` passed as the source of
+// scripts, and says whether it was another one until now.
+pub(crate) async fn save_script_directory(
+    ctx: &Context<'_>,
+    script_directory: PathBuf,
+) -> Result<(PostProcessingSettingsGql, bool)> {
+    let db = ctx.data::<Database>()?.clone();
+    let saved_directory = script_directory.clone();
+    let (settings, script_directory, confinement_paths, changed) = spawn_blocking_with(
+        move || {
+            let changed = db.replace_post_processing_script_directory(&saved_directory)?;
+            Ok::<_, weaver_server_core::StateError>((
+                db.post_processing_settings()?,
+                db.post_processing_script_directory()?,
+                db.confinement_paths()?,
+                changed,
+            ))
+        },
+        state_error,
+    )
+    .await?;
+    if changed {
+        ctx.data::<PostProcessingExecutor>()?
+            .set_script_directory(script_directory.clone());
+    }
+    Ok((
+        PostProcessingSettingsGql::from_settings(
+            settings,
+            script_directory.to_string_lossy(),
+            &confinement_paths,
+            strict_security_enabled(),
+        ),
+        changed,
+    ))
+}
+
+/// Why a script job was not made.
+pub(crate) enum StoreInstanceError {
+    /// The script is not in the directory, or cannot be read there.
+    Script(ListingError),
+    Instance(ScriptInstanceError),
+}
+
+impl From<StoreInstanceError> for async_graphql::Error {
+    fn from(error: StoreInstanceError) -> Self {
+        match error {
+            StoreInstanceError::Script(error) => listing_error(error),
+            StoreInstanceError::Instance(error) => instance_error(error),
+        }
+    }
+}
+
+// Makes a script job of a script that is in `directory`, the scripts
+// directory in force.
+pub(crate) fn store_script_instance(
+    db: &Database,
+    directory: &std::path::Path,
+    draft: ScriptInstanceDraft,
+) -> std::result::Result<ScriptInstance, StoreInstanceError> {
+    resolve_script(directory, &draft.script).map_err(StoreInstanceError::Script)?;
+    db.create_script_instance(draft)
+        .map_err(StoreInstanceError::Instance)
 }
 
 #[Object]
@@ -344,31 +409,9 @@ impl PostProcessingMutation {
         )
         .await?;
 
-        let db = ctx.data::<Database>()?.clone();
-        let saved_directory = script_directory.clone();
-        let (settings, script_directory, confinement_paths, changed) = spawn_blocking_with(
-            move || {
-                let changed = db.replace_post_processing_script_directory(&saved_directory)?;
-                Ok::<_, weaver_server_core::StateError>((
-                    db.post_processing_settings()?,
-                    db.post_processing_script_directory()?,
-                    db.confinement_paths()?,
-                    changed,
-                ))
-            },
-            state_error,
-        )
-        .await?;
-        if changed {
-            ctx.data::<PostProcessingExecutor>()?
-                .set_script_directory(script_directory.clone());
-        }
-        Ok(PostProcessingSettingsGql::from_settings(
-            settings,
-            script_directory.to_string_lossy(),
-            &confinement_paths,
-            strict_security_enabled(),
-        ))
+        save_script_directory(ctx, script_directory)
+            .await
+            .map(|(settings, _)| settings)
     }
 
     /// Wire a script to one trigger. The script has to be in the scripts
@@ -383,8 +426,8 @@ impl PostProcessingMutation {
         let draft = input.into_draft().map_err(invalid_input)?;
         let db = ctx.data::<Database>()?.clone();
         blocking(move || {
-            require_script(&db, &draft.script)?;
-            let instance = db.create_script_instance(draft).map_err(instance_error)?;
+            let directory = db.post_processing_script_directory().map_err(state_error)?;
+            let instance = store_script_instance(&db, &directory, draft)?;
             Ok(view(&db, instance))
         })
         .await

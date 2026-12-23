@@ -4,14 +4,18 @@
 
 | Item | How |
 |---|---|
-| News servers | `weaver-configure` (`references/servers.md` there) |
-| Categories | `weaver-configure` (`references/categories.md` there) |
+| News servers | first-run setup imports them, untested; else `weaver-configure` (`references/servers.md` there) |
+| Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
+| Complete, incomplete, watched and scripts folders; speed limit | first-run setup; else the Weaver web UI |
 | Extension scripts (post-processing, queue, scan, scheduler, feed) | this skill, one job per trigger |
 | Queue, history, downloads in progress | not imported: finish them in NZBGet or re-add them in Weaver |
 | Everything else (RSS, schedules, dupe settings) | not covered here; the Weaver web UI |
 
-Weaver has no import path for NZBGet: not `nzbget.conf`, not its queue or
-history.
+First-run setup reads `nzbget.conf`, which the operator uploads in the web UI. A
+folder is saved only when it exists on the Weaver host under the same path; a
+category whose folder does not is saved without one. Weaver takes scripts from
+one folder: the first of NZBGet's that exists. NZBGet's queue and history are
+not imported.
 
 ## Scripts
 
@@ -21,8 +25,13 @@ Weaver reads NZBGet's script header (`### NZBGET ... SCRIPT`) and v2
 and `[NZB]` commands. Most scripts run unchanged. A script with a header:
 `SetUpScriptFromHeader`.
 
-Option values set in NZBGet (`<Script>:<Option>=` lines in `nzbget.conf`) do
-not carry over by themselves: each becomes an input on the job.
+Option values set in NZBGet (`<Script>:<Option>=` lines in `nzbget.conf`) become
+inputs on the job. A script that is already in Weaver's scripts directory can be
+imported with the config: one **disabled** job under the script's file name, with
+its options as inputs, passwords sealed. It has one trigger, post-processing
+when the config names none, and a schedule job has no run times: set both to
+what the script's header says. Check `ListScriptJobs` before creating a second
+one.
 
 ## Inputs
 

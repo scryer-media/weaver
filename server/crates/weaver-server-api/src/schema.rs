@@ -99,6 +99,7 @@ struct ConnectivityMutations(
 struct ApplicationMutations(
     crate::backup::BackupMutation,
     categories_mutation::CategoriesMutation,
+    crate::client_import::ClientImportMutation,
     jobs_mutation::JobsMutation,
     post_processing_mutation::PostProcessingMutation,
     settings_mutation::SettingsMutation,

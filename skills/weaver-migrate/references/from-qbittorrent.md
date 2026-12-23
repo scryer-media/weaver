@@ -11,13 +11,17 @@ qBittorrent API at all. Both are the operator's.
 
 | Item | How |
 |---|---|
-| Categories | `weaver-configure` (`references/categories.md` there) |
+| Categories and their folders | first-run setup; else `weaver-configure` (`references/categories.md` there) |
+| Folders, speed limits, listen port, seeding limits, connection and upload limits, DHT, PeX, local discovery, encryption | first-run setup; else the Weaver web UI |
 | "Run external program" commands | this skill, as `QUEUE` jobs |
 | Torrents, resume data, seeding state | not imported: finish them in qBittorrent or re-add them in Weaver |
-| Everything else (trackers, speed, RSS) | not covered here; the Weaver web UI |
+| Everything else (trackers, RSS, per-torrent limits, anonymous mode) | not covered here; the Weaver web UI |
 
-Weaver has no import path for qBittorrent: not `qBittorrent.conf`, not its
-torrents or resume data.
+First-run setup reads `qBittorrent.conf`, and `categories.json` beside it, which
+the operator uploads in the web UI. A folder is saved only when it exists on the
+Weaver host under the same path; a category whose folder does not is saved
+without one. The "run external program" commands are not made script jobs, and
+qBittorrent's torrents and resume data are not imported.
 
 ## Scripts
 

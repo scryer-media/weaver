@@ -7,6 +7,7 @@
 pub mod auth;
 pub mod backup;
 pub mod categories;
+pub mod client_import;
 pub mod context;
 pub mod dns;
 pub mod history;
