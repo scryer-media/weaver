@@ -1953,6 +1953,12 @@ fn old_stored_names(db: &Database) -> sanitize::StoredNames {
         feeds: db.list_rss_feeds().expect("feeds"),
         script_dirs: script_dir.into_iter().collect(),
         scripts,
+        rules: weaver_server_rules_store::RulesStore::new(db.clone())
+            .rules()
+            .expect("rules")
+            .into_iter()
+            .map(|rule| (rule.id, rule.name))
+            .collect(),
     }
 }
 
@@ -2900,4 +2906,56 @@ fn a_kernels_send_buffer_limits_are_shown_or_told_unreadable() {
         shown(KernelSizes::read(absent.to_str().unwrap())),
         unreadable
     );
+}
+
+// A rule goes into the package by its number: its name stays on the host,
+// and its text is not read.
+#[tokio::test]
+async fn a_rule_ships_under_a_stand_in_without_its_text() {
+    let db = Database::open_in_memory().expect("database");
+    let rule = weaver_server_rules_store::RulesStore::new(db.clone())
+        .create_rule(
+            "Olaf's harbour rule",
+            weaver_server_rules_store::RuleFamily::Job,
+            "package rule\n".to_owned(),
+            [0; 32],
+            None,
+            1,
+            0,
+            1,
+        )
+        .expect("rule");
+    let names = stored_names(&db).await;
+    let (members, _) = package_of(
+        vec![
+            Component::json(
+                "rules.json",
+                &serde_json::json!({ "rules": [{ "id": rule.id.0, "name": rule.name }] }),
+            ),
+            Component::text("weaver.log", "INFO Olaf's harbour rule is put back\n"),
+        ],
+        names,
+    )
+    .await;
+    let stand_in = format!("rule-{}", rule.id.0);
+    assert_eq!(
+        package_member_json(&members, "rules.json")["rules"][0]["name"],
+        stand_in
+    );
+    assert_eq!(
+        member_text(&members, "weaver.log"),
+        format!("INFO {stand_in} is put back\n")
+    );
+
+    let shape = SchemaShape::current().expect("the shipped schema parses");
+    let query = graphql::root_query(shape, "rules", None).expect("query");
+    let selected: Vec<&str> = query.split_whitespace().collect();
+    for field in [
+        "id", "name", "mode", "position", "revision", "health", "matches",
+    ] {
+        assert!(selected.contains(&field), "{field}: {query}");
+    }
+    for field in ["rego", "form", "model"] {
+        assert!(!selected.contains(&field), "{field}: {query}");
+    }
 }

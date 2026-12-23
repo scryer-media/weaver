@@ -21,6 +21,7 @@ mod post_processing;
 mod posting;
 mod proxies;
 mod rss;
+mod rules;
 mod schedules;
 mod script_run;
 mod security_policy;

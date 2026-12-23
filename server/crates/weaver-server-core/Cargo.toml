@@ -57,6 +57,7 @@ weaver-server-orchestration = { path = "../weaver-server-orchestration" }
 weaver-server-posting = { path = "../weaver-server-posting" }
 weaver-server-torrent-create = { path = "../weaver-server-torrent-create" }
 weaver-server-posting-store = { path = "../weaver-server-posting-store" }
+weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-torrents = { path = "../weaver-server-torrents" }
 weaver-torrent = { workspace = true }
@@ -66,6 +67,7 @@ zstd = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
 axum = { workspace = true }
 sha1 = { workspace = true }
 criterion = "0.8"

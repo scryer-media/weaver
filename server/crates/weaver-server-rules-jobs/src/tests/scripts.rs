@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use weaver_server_composition::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+use weaver_server_composition::post_processing::instances::{
+    InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft,
+};
+use weaver_server_composition::post_processing::model::{
+    PostProcessingSettings, QueueEvent, ScriptKind, ScriptName, ScriptStatus,
+};
+use weaver_server_composition::post_processing::output::{
+    PostProcessingOutputQueries, ScriptRun, ScriptRunFilter,
+};
+use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
+use weaver_server_pipeline::SharedPipelineState;
+use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleFamily, RuleId, RulesStore};
+use weaver_server_settings::settings::model::{Config, SharedConfig};
+
+use super::{Rig, info, known_to_tags, rig};
+use crate::{RuleScripts, Scripts, rule_id};
+
+const JOB: u64 = 900_001;
+const NOBODY: u64 = 900_009;
+
+struct Bench {
+    rig: Rig,
+    data: tempfile::TempDir,
+    scripts: Scripts,
+    rule: RuleId,
+}
+
+fn config(data: &std::path::Path) -> SharedConfig {
+    Arc::new(tokio::sync::RwLock::new(Config {
+        upload_cap: None,
+        seeding: None,
+        torrent: Default::default(),
+        posting: Default::default(),
+        data_dir: data.to_string_lossy().into_owned(),
+        intermediate_dir: None,
+        complete_dir: None,
+        servers: vec![],
+        categories: vec![],
+        retry: None,
+        bandwidth: Default::default(),
+        cleanup_after_extract: None,
+        delete_failed_job_files: None,
+        history_retention_days: None,
+        propagation_delay_secs: None,
+        max_concurrent_nzbs: None,
+        watch_folder: Default::default(),
+        duplicate_policy: Default::default(),
+        direct_store: None,
+        delivery_naming: None,
+        hardware_profile: None,
+        metrics: Default::default(),
+        config_path: None,
+    }))
+}
+
+// Scripts over a queue of one job and the real torrent service, one rule in
+// the store.
+async fn bench() -> Bench {
+    let rig = rig().await;
+    let data = tempfile::tempdir().unwrap();
+    let db = &rig.db;
+    db.initialize_post_processing_script_directory(data.path(), None)
+        .unwrap();
+    db.save_post_processing_settings(&PostProcessingSettings {
+        execution_enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    known_to_tags(db, JOB);
+    let mut job = info(JOB);
+    job.output_dir = Some(data.path().to_string_lossy().into_owned());
+    let supervisor = db.tag_reporting_queue_script_for_test(&data.path().join("harness"));
+    let rule = RulesStore::new(db.clone())
+        .create_rule(
+            "Tidy up",
+            RuleFamily::Job,
+            "pause if false".to_owned(),
+            [0; 32],
+            None,
+            100,
+            0,
+            1,
+        )
+        .unwrap()
+        .id;
+    let scripts = Scripts::with_supervisor(
+        SharedPipelineState::new(weaver_server_composition::PipelineMetrics::new(), vec![job]),
+        Some(rig.torrents.clone()),
+        db.clone(),
+        config(data.path()),
+        Some(supervisor),
+    );
+    Bench {
+        rig,
+        data,
+        scripts,
+        rule,
+    }
+}
+
+impl Bench {
+    fn script(&self, body: &str) -> ScriptName {
+        let path = self
+            .rig
+            .db
+            .post_processing_script_directory()
+            .unwrap()
+            .join("rule.sh");
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        ScriptName::new("rule.sh").unwrap()
+    }
+
+    fn instance(&self, trigger: InstanceTrigger, enabled: bool) -> Arc<str> {
+        let script = self.script("#!/bin/sh\nexit 0\n");
+        let mut draft = ScriptInstanceDraft::new(script, trigger);
+        draft.enabled = enabled;
+        self.rig.db.create_script_instance(draft).unwrap().id.into()
+    }
+
+    // An instance of a script that writes its job and rule to a pipe, waits to
+    // be let go by another, and writes a last word to the first.
+    fn held(&self) -> (Arc<str>, PathBuf, PathBuf) {
+        let (ready, release) = (
+            self.data.path().join("ready"),
+            self.data.path().join("release"),
+        );
+        let made = std::process::Command::new("mkfifo")
+            .arg(&ready)
+            .arg(&release)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let id = self.instance(InstanceTrigger::Rule, true);
+        self.script(&format!(
+            "#!/bin/sh\nprintf '%s %s %s' \"$WEAVER_JOB_ID\" \"$WEAVER_RULE_ID\" \"$WEAVER_RULE_NAME\" > '{0}'\n\
+             IFS= read -r gate < '{1}'\nprintf ended > '{0}'\n",
+            ready.display(),
+            release.display()
+        ));
+        (id, ready, release)
+    }
+
+    fn runs(&self) -> Vec<ScriptRun> {
+        self.rig
+            .db
+            .script_runs(
+                ScriptRunFilter {
+                    kind: Some(ScriptKind::Rule),
+                    ..Default::default()
+                },
+                None,
+                10,
+            )
+            .unwrap()
+    }
+}
+
+// What the script writes next. Opening the pipe waits for it.
+async fn told(ready: &std::path::Path) -> String {
+    let ready = ready.to_owned();
+    tokio::task::spawn_blocking(move || fs::read_to_string(ready).unwrap())
+        .await
+        .unwrap()
+}
+
+use ActionResult::{Applied, Failed, JobGone, NotApplicable};
+
+// The script is held until the answer is in and what it was told is read.
+#[tokio::test]
+async fn a_script_is_answered_for_before_it_ends() {
+    let bench = bench().await;
+    let torrent = rule_id(bench.rig.add("a torrent").await);
+    let (id, ready, release) = bench.held();
+    for job in [RuleJobId(JOB), torrent] {
+        let ran = bench.scripts.run(job, bench.rule, Arc::clone(&id)).await;
+        assert_eq!(ran, Applied);
+        assert_eq!(
+            told(&ready).await,
+            format!("{} {} Tidy up", job.0, bench.rule.0)
+        );
+        let release = release.clone();
+        tokio::task::spawn_blocking(move || fs::write(release, "go\n").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(told(&ready).await, "ended");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_cancels_a_script_that_runs() {
+    let bench = bench().await;
+    let (id, ready, _release) = bench.held();
+    let run = |id| bench.scripts.run(RuleJobId(JOB), bench.rule, id);
+    assert_eq!(run(Arc::clone(&id)).await, Applied);
+    told(&ready).await;
+    bench.scripts.stop().await;
+    let runs = bench.runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].result.status, ScriptStatus::Cancelled);
+    assert_eq!(run(id).await, Failed, "nothing is started after a stop");
+    assert_eq!(bench.runs().len(), 1);
+}
+
+#[tokio::test]
+async fn what_cannot_run_is_refused_at_once() {
+    let bench = bench().await;
+    let rule = bench.instance(InstanceTrigger::Rule, true);
+    let off = bench.instance(InstanceTrigger::Rule, false);
+    let queue = bench.instance(InstanceTrigger::Queue(QueueEvent::NzbDownloaded), true);
+    let torrent = rule_id(bench.rig.add("a torrent").await);
+    for (job, instance, answer) in [
+        (RuleJobId(NOBODY), &rule, JobGone),
+        (RuleJobId(JOB), &off, NotApplicable),
+        (RuleJobId(JOB), &queue, NotApplicable),
+        (RuleJobId(JOB), &"nope".into(), NotApplicable),
+        (torrent, &off, NotApplicable),
+    ] {
+        let ran = bench.scripts.run(job, bench.rule, Arc::clone(instance));
+        assert_eq!(ran.await, answer, "{job:?} {instance}");
+    }
+    assert!(bench.runs().is_empty());
+}

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::Database;
@@ -14,8 +15,10 @@ use crate::persistence::sql_runtime::SqlEngine;
 use crate::runtime::StartupDiskGate;
 use crate::settings::SharedConfig;
 use weaver_server_db::persistence::maintenance::DbMaintenanceOptions;
+use weaver_server_rules_jobs::Rules;
 
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const STALE_STAGING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 // The first pass waits for `startup_disk_work` to open: a database
@@ -28,12 +31,13 @@ pub fn spawn_maintenance_worker(
     config: SharedConfig,
     startup_disk_work: StartupDiskGate,
     posting: crate::posting::PostingService,
+    rules: Arc<Rules>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         startup_disk_work.wait().await;
         run_maintenance_pass(db.clone(), staging_roots(&complete_dir, &config).await).await;
         run_job_files_sweep(&handle, &config).await;
-        run_history_retention(&db, &config, &posting).await;
+        run_history_retention(&db, &config, &posting, &rules).await;
 
         let mut interval = tokio::time::interval_at(
             tokio::time::Instant::now() + MAINTENANCE_INTERVAL,
@@ -45,7 +49,7 @@ pub fn spawn_maintenance_worker(
             interval.tick().await;
             run_maintenance_pass(db.clone(), staging_roots(&complete_dir, &config).await).await;
             run_job_files_sweep(&handle, &config).await;
-            run_history_retention(&db, &config, &posting).await;
+            run_history_retention(&db, &config, &posting, &rules).await;
         }
     })
 }
@@ -56,6 +60,7 @@ async fn run_history_retention(
     db: &Database,
     config: &SharedConfig,
     posting: &crate::posting::PostingService,
+    rules: &Rules,
 ) {
     // Torrent jobs share the upload tables: they are pruned while either
     // kind is on.
@@ -90,6 +95,9 @@ async fn run_history_retention(
         }
     }
 
+    let now_ms = now.saturating_mul(1000);
+    prune_rule_actions(rules, days, now_ms).await;
+
     // Settled upload jobs follow the same setting, with their NZB and
     // .torrent files, through the posting service so the presence of jobs
     // follows a prune. While posting and torrents are off nothing of it is
@@ -97,7 +105,6 @@ async fn run_history_retention(
     if !uploads_on {
         return;
     }
-    let now_ms = now.saturating_mul(1000);
     match posting.prune_settled(days, now_ms).await {
         Ok(0) => {}
         Ok(pruned) => {
@@ -106,6 +113,27 @@ async fn run_history_retention(
         Err(error) => {
             tracing::warn!(error = %error, "upload retention pass failed");
         }
+    }
+}
+
+// What rules did is kept as long as the history is, and goes a batch at a
+// time.
+async fn prune_rule_actions(rules: &Rules, days: u32, now_ms: i64) {
+    let before_ms = now_ms.saturating_sub(i64::from(days) * DAY_MS);
+    let mut pruned = 0_u64;
+    loop {
+        match rules.prune_actions(before_ms).await {
+            Ok(0) => break,
+            Ok(batch) => pruned += u64::from(batch),
+            Err(error) => {
+                tracing::warn!(error = %error, "rule action retention pass failed");
+                break;
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    if pruned > 0 {
+        tracing::info!(days, pruned, "removed rule actions past their retention");
     }
 }
 

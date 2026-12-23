@@ -94,6 +94,8 @@ pub struct SchemaContext {
     pub posting: Option<weaver_server_core::posting::PostingService>,
     // The torrent creation service; `None` where there is none (tests).
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
+    // The operator's rules; `None` where there are none (tests).
+    pub rules: Option<Arc<weaver_server_rules_jobs::Rules>>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
@@ -217,6 +219,9 @@ pub fn build_schema_with_backup(
     }
     if let Some(torrent_create) = context.torrent_create {
         schema = schema.data(torrent_create);
+    }
+    if let Some(rules) = context.rules {
+        schema = schema.data(rules);
     }
     schema.finish()
 }

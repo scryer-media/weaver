@@ -57,6 +57,8 @@ pub struct TestHarness {
     // The torrent creation service the schema holds, built beside a posting
     // service with no torrent client, so torrents are off for it.
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
+    // The rules the schema holds, when the harness was built with them.
+    pub rules: Option<weaver_server_rules_jobs::RulesServer>,
     _scheduler_task: JoinHandle<()>,
     _tempdir: tempfile::TempDir,
 }
@@ -172,6 +174,22 @@ impl TestHarness {
             None,
             None,
             Some(enabled),
+            false,
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but with the operator's rules in the schema,
+    // judging this harness's queue.
+    pub async fn new_with_rules() -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            true,
         )
         .await
     }
@@ -190,6 +208,7 @@ impl TestHarness {
             torrent_port_pin,
             vpn_http,
             None,
+            false,
         )
         .await
     }
@@ -201,6 +220,7 @@ impl TestHarness {
         torrent_port_pin: Option<u16>,
         vpn_http: Option<Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>>,
         posting_enabled: Option<bool>,
+        with_rules: bool,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
         let mut db = Database::open_in_memory().expect("failed to open in-memory DB");
@@ -342,6 +362,15 @@ impl TestHarness {
             ),
             None => None,
         };
+        let rules = with_rules.then(|| {
+            weaver_server_rules_jobs::RulesServer::start(
+                db.clone(),
+                handle.clone(),
+                None,
+                shared_config.clone(),
+            )
+            .expect("rules")
+        });
         let schema = build_schema(SchemaContext {
             handle: handle.clone(),
             pipeline_state: shared_state.clone(),
@@ -400,6 +429,7 @@ impl TestHarness {
             vpn_accounts,
             posting: posting.clone(),
             torrent_create: torrent_create.clone(),
+            rules: rules.as_ref().map(|rules| Arc::clone(rules.rules())),
         });
 
         Self {
@@ -418,6 +448,7 @@ impl TestHarness {
             usage_recorder,
             posting,
             torrent_create,
+            rules,
             _scheduler_task: scheduler_task,
             _tempdir: tempdir,
         }

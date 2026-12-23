@@ -5322,6 +5322,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         vpn_accounts: None,
         posting: None,
         torrent_create: None,
+        rules: None,
     });
     let app = nzbget_test_router(
         db.clone(),

@@ -17,6 +17,7 @@ pub mod post_processing;
 pub mod posting;
 pub mod proxies;
 pub mod rss;
+pub mod rules;
 pub mod scalars;
 pub mod schema;
 pub mod servers;

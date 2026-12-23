@@ -72,6 +72,7 @@ pub struct QueryRoot(
     crate::posting::PostingQuery,
     crate::tags::TagsQuery,
     crate::vpn_providers::VpnProvidersQuery,
+    rules_query::RulesQuery,
 );
 
 #[derive(Default, MergedObject)]
@@ -103,6 +104,7 @@ struct ApplicationMutations(
     system_mutation::SystemMutation,
     crate::torrents::TorrentsMutation,
     crate::torrents::CrossSeedIndexersMutation,
+    rules_mutation::RulesMutation,
 );
 
 #[derive(Default, MergedSubscription)]
@@ -132,6 +134,9 @@ pub mod post_processing_query;
 #[path = "rss/query.rs"]
 pub mod rss_query;
 
+#[path = "rules/query.rs"]
+pub mod rules_query;
+
 #[path = "servers/query.rs"]
 pub mod servers_query;
 
@@ -155,6 +160,9 @@ pub mod post_processing_mutation;
 
 #[path = "rss/mutation.rs"]
 pub mod rss_mutation;
+
+#[path = "rules/mutation.rs"]
+pub mod rules_mutation;
 
 #[path = "servers/mutation.rs"]
 pub mod servers_mutation;

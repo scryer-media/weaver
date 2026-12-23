@@ -2,9 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Tags: free labels on a job, keyed by its id, the same for a Usenet job and
-//! a torrent. A job keeps its tags into history. Nothing in Weaver reads a tag
-//! to decide anything: no rule, route, schedule, seeding policy or queue
-//! order looks at one.
+//! a torrent. A job keeps its tags into history. The operator's rules may
+//! judge a job by its tags; nothing else in Weaver decides anything by one.
 //!
 //! The rules follow qBittorrent's (`base/tag.cpp`, `base/tagset.h`):
 //!

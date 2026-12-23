@@ -1,0 +1,12 @@
+# Write. Turns a rule off, or has it only record its matches.
+# mode: DISABLED or DRY_RUN. ConfirmEnableRule enables one. Needs the
+# operator's yes. Scope: ADMIN.
+# Variables: {"id": 1, "mode": "DRY_RUN"}
+mutation SetRuleMode($id: Int!, $mode: RuleSettableMode!) {
+  setRuleMode(id: $id, mode: $mode) {
+    id
+    name
+    mode
+    revision
+  }
+}
