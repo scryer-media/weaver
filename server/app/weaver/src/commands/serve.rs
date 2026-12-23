@@ -321,6 +321,7 @@ pub(crate) async fn run(
     // Create and start the pipeline.
     let maintenance_complete_dir = complete_dir.clone();
     let disk_probe_dir = data_dir.clone();
+    let script_runtimes_dir = data_dir.clone();
     // Opened by the disk probe task below once the probe has run or been
     // skipped. Database maintenance and the free-space samplers wait on it,
     // so their first disk work does not land on top of the probe's.
@@ -558,6 +559,14 @@ pub(crate) async fn run(
         Ok(bound) => db.set_script_api_url(script_api_url(bound, &base_url)),
         Err(error) => warn!(%error, "could not read the bound address; scripts cannot call back"),
     }
+    // The toolchains scripts run on are known before any script starts.
+    let script_runtimes = {
+        let (data_dir, db, proxies) = (script_runtimes_dir, db.clone(), proxies.clone());
+        tokio::task::spawn_blocking(move || {
+            weaver_server_core::script_runtime_source::open_for_scripts(&data_dir, &db, proxies)
+        })
+        .await??
+    };
     // Scheduled scripts start only once the callback address is installed: the
     // evaluator's first tick launches startup jobs, and a job launched before
     // this point would run without its API address and token.
@@ -669,6 +678,7 @@ pub(crate) async fn run(
             torrent_availability,
             usage_recorder: Some(Arc::clone(&usage_recorder)),
             vpn_accounts: Some(vpn_accounts.clone()),
+            script_runtimes: Some(script_runtimes.clone()),
             posting: Some(posting.clone()),
             torrent_create: Some(torrent_create.clone()),
         },
@@ -699,7 +709,7 @@ pub(crate) async fn run(
         Err(error) => error!(%error, "schedule evaluator stopped before initial replay"),
     }
     let rss_task = rss.start_background_loop();
-    let update_check_task = update_check.start_background_loop();
+    let update_check_task = update_check.start_background_loop(Some(script_runtimes));
     let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;
     let metrics_history_task = shutdown::spawn_metrics_history_task(handle.clone(), db.clone());

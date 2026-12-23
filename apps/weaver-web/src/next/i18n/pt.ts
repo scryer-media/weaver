@@ -1602,6 +1602,37 @@ export const nextPt: LocaleDictionary = {
     "Quantos scripts podem ser executados ao mesmo tempo, entre todos os downloads e eventos. Os scripts de um mesmo download continuam a ser executados um após o outro.",
   "next.postProcessing.grace": "Prazo de encerramento",
   "next.postProcessing.interpreters": "Interpretadores",
+  "next.scriptRuntime.autoUpdate": "Atualização automática",
+  "next.scriptRuntime.lineDropped": "{{line}} não é mais oferecida",
+  "next.scriptRuntime.upgrade": "Atualizar para {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Não foi possível acessar o servidor de download.",
+  "next.scriptRuntime.error.hostError":
+    "O servidor de download respondeu com um erro.",
+  "next.scriptRuntime.error.tooLarge":
+    "O download é maior do que o Weaver aceita.",
+  "next.scriptRuntime.error.brokenOff": "O download foi interrompido.",
+  "next.scriptRuntime.error.stalled": "O download parou.",
+  "next.scriptRuntime.error.listing":
+    "Não foi possível ler a lista de versões.",
+  "next.scriptRuntime.error.noRelease":
+    "Não há nenhuma versão para esta máquina.",
+  "next.scriptRuntime.error.notOffered": "Essa versão não é oferecida.",
+  "next.scriptRuntime.error.mismatch":
+    "O download não corresponde ao arquivo publicado.",
+  "next.scriptRuntime.error.archive":
+    "O arquivo compactado baixado não pode ser usado.",
+  "next.scriptRuntime.error.disk":
+    "Não foi possível ler ou escrever o diretório de dados.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Está sendo instalado ou removido.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Já está instalado.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Não está instalado.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Essa versão não é oferecida.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Essa versão não é oferecida.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Não foi possível ler ou escrever o diretório de dados.",
   "next.postProcessing.interpretersNote":
     "em branco usa o que estiver no PATH do daemon",
   "next.postProcessing.directory": "Diretório de scripts",

@@ -1654,6 +1654,35 @@ export const nextRo: LocaleDictionary = {
     "Câte scripturi pot rula în același timp, pentru toate descărcările și evenimentele. Scripturile unei descărcări rulează totuși unul după altul.",
   "next.postProcessing.grace": "Perioadă de grație la oprire",
   "next.postProcessing.interpreters": "Interpretoare",
+  "next.scriptRuntime.autoUpdate": "Actualizare automată",
+  "next.scriptRuntime.lineDropped": "{{line}} nu mai este oferită",
+  "next.scriptRuntime.upgrade": "Actualizează la {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Serverul de descărcare nu a putut fi contactat.",
+  "next.scriptRuntime.error.hostError":
+    "Serverul de descărcare a răspuns cu o eroare.",
+  "next.scriptRuntime.error.tooLarge":
+    "Descărcarea este mai mare decât acceptă Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Descărcarea s-a întrerupt.",
+  "next.scriptRuntime.error.stalled": "Descărcarea s-a blocat.",
+  "next.scriptRuntime.error.listing": "Lista de versiuni nu a putut fi citită.",
+  "next.scriptRuntime.error.noRelease":
+    "Nu există nicio versiune pentru acest calculator.",
+  "next.scriptRuntime.error.notOffered": "Această versiune nu este oferită.",
+  "next.scriptRuntime.error.mismatch":
+    "Descărcarea nu corespunde fișierului publicat.",
+  "next.scriptRuntime.error.archive": "Arhiva descărcată nu poate fi folosită.",
+  "next.scriptRuntime.error.disk":
+    "Directorul de date nu a putut fi citit sau scris.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Se instalează sau se elimină acum.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Este deja instalat.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Nu este instalat.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Această versiune nu este oferită.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Această versiune nu este oferită.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Directorul de date nu a putut fi citit sau scris.",
   "next.postProcessing.interpretersNote":
     "gol folosește ce se găsește în PATH-ul serviciului",
   "next.postProcessing.directory": "Director de scripturi",

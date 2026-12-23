@@ -10,6 +10,7 @@ use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
@@ -27,7 +28,7 @@ use super::model::{
 };
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
-    JobExecutionContext, RunIdentity, execute_spec,
+    JobExecutionContext, ManagedInterpreters, RunIdentity, execute_spec,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
@@ -248,8 +249,23 @@ pub struct ScriptRuntime {
     pub background: BackgroundLane,
     pub(super) tests: super::test_run::TestRuns,
     pub(super) live: std::sync::Arc<super::callbacks::LiveRuns>,
+    managed_interpreters: std::sync::OnceLock<Arc<dyn ManagedInterpreters>>,
     pub trim: super::output::RetentionTrim,
     pub confinement: super::confinement::ConfinementState,
+}
+
+impl ScriptRuntime {
+    // The toolchains Weaver installs, handed over once at start-up.
+    pub fn set_managed_interpreters(&self, managed: Arc<dyn ManagedInterpreters>) {
+        if self.managed_interpreters.set(managed).is_err() {
+            tracing::error!("the managed interpreters were set twice");
+        }
+    }
+
+    // What a script starting now is run with.
+    pub(super) fn interpreters(&self, settings: &PostProcessingSettings) -> InterpreterConfig {
+        InterpreterConfig::resolve(settings, self.managed_interpreters.get().map(Arc::as_ref))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -802,15 +818,7 @@ async fn run_entry<D: PostprocDatabase>(
                             run_id,
                             identity,
                             facts: context.facts.clone(),
-                            interpreters: InterpreterConfig {
-                                python: settings.python_interpreter.as_ref().map(PathBuf::from),
-                                powershell: settings
-                                    .powershell_interpreter
-                                    .as_ref()
-                                    .map(PathBuf::from),
-                                batch: settings.batch_interpreter.as_ref().map(PathBuf::from),
-                                go: settings.go_interpreter.as_ref().map(PathBuf::from),
-                            },
+                            interpreters: db.script_runtime().interpreters(&settings),
                             confinement: policy,
                             supervisor_executable,
                         };

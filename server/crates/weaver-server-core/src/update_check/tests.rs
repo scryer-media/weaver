@@ -434,7 +434,7 @@ async fn background_loop_waits_out_the_startup_delay_then_repeats_on_the_interva
     let (service, fetcher) = service_with(vec![Ok(FetchOutcome::NotModified)]);
 
     let origin = tokio::time::Instant::now();
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(None);
 
     // Nothing fires before the startup delay elapses.
     let (first_earliest, first_latest) = check_window(1, CHECK_INTERVAL);
@@ -468,12 +468,83 @@ async fn background_loop_waits_out_the_startup_delay_then_repeats_on_the_interva
     task.abort();
 }
 
+// Counts what the toolchains' publishers are asked, and answers nothing.
+#[derive(Default)]
+struct CountedListings(AtomicUsize);
+
+#[async_trait::async_trait]
+impl crate::script_runtimes::Source for CountedListings {
+    async fn listing(
+        &self,
+        _: &str,
+        _: u64,
+    ) -> Result<Vec<u8>, crate::script_runtimes::FetchError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(crate::script_runtimes::FetchError::Status(503))
+    }
+    async fn archive(
+        &self,
+        _: &str,
+    ) -> Result<Box<dyn crate::script_runtimes::Archive>, crate::script_runtimes::FetchError> {
+        unreachable!("nothing is listed")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_scheduled_check_looks_for_updates_of_the_installed_toolchains() {
+    use crate::script_runtimes::{Arch, Libc, Platform, RUNTIMES_DIR, Runtime, ScriptRuntimes};
+
+    let data = tempfile::tempdir().unwrap();
+    let go = data.path().join(RUNTIMES_DIR).join("go");
+    std::fs::create_dir_all(go.join("1.27.4/bin")).unwrap();
+    std::fs::write(go.join("1.27.4/bin/go"), "").unwrap();
+    std::fs::write(go.join("current"), "1.27.4\n").unwrap();
+
+    let (service, _) = service_with(vec![Err("dns failure".to_string())]);
+    let listings = Arc::new(CountedListings::default());
+    let db = Database::open_in_memory().unwrap();
+    let platform = Platform::Linux(Arch::X86_64, Libc::Musl);
+    let runtimes = ScriptRuntimes::open(
+        data.path(),
+        platform,
+        listings.clone(),
+        Arc::new(weaver_server_db::persistence::connection::Database::clone(
+            &db,
+        )),
+    )
+    .unwrap();
+    runtimes.set_auto_update(Runtime::Go, true).await.unwrap();
+
+    let origin = tokio::time::Instant::now();
+    let task = service.start_background_loop(Some(runtimes));
+    for n in 1..=3 {
+        let (earliest, latest) = check_window(n, CHECK_INTERVAL);
+        tokio::time::sleep_until(origin + earliest - MARGIN).await;
+        assert_eq!(listings.0.load(Ordering::SeqCst), n as usize - 1);
+        tokio::time::sleep_until(origin + latest + MARGIN).await;
+        assert_eq!(listings.0.load(Ordering::SeqCst), n as usize);
+    }
+    task.abort();
+
+    // What the operator chose is kept.
+    let reopened = ScriptRuntimes::open(
+        data.path(),
+        platform,
+        listings,
+        Arc::new(weaver_server_db::persistence::connection::Database::clone(
+            &db,
+        )),
+    )
+    .unwrap();
+    assert!(reopened.states()[1].auto_update);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failing_check_still_waits_a_full_interval() {
     let (service, fetcher) = service_with(vec![Err("dns failure".to_string())]);
 
     let origin = tokio::time::Instant::now();
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(None);
 
     let (_, first_latest) = check_window(1, CHECK_INTERVAL);
     tokio::time::sleep_until(origin + first_latest + MARGIN).await;
@@ -497,7 +568,7 @@ async fn a_short_retry_after_is_floored_to_the_minimum_interval() {
     })]);
 
     let origin = tokio::time::Instant::now();
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(None);
 
     let (_, first_latest) = check_window(1, MIN_CHECK_INTERVAL);
     tokio::time::sleep_until(origin + first_latest + MARGIN).await;
@@ -536,7 +607,7 @@ async fn a_disabled_check_never_polls_and_says_so() {
     );
     assert!(!service.status().checking);
 
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(None);
     tokio::time::advance(CHECK_INTERVAL * 4).await;
     assert!(service.run_check().await.unwrap().is_none());
 
@@ -704,7 +775,7 @@ async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows(
         Some(ChecksOffReason::NotOfferedOnPlatform.notice())
     );
 
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(None);
     tokio::time::advance(CHECK_INTERVAL * 4).await;
     assert!(service.run_check().await.unwrap().is_none());
     let checked = service.check_now().await;

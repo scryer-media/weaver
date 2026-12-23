@@ -89,6 +89,9 @@ pub struct SchemaContext {
     // Linked VPN provider accounts. `None` where no account can be linked
     // (tests).
     pub vpn_accounts: Option<weaver_server_core::vpn_accounts::VpnAccountsService>,
+    // The toolchains Weaver installs for scripts. `None` where there are none
+    // (tests).
+    pub script_runtimes: Option<weaver_server_core::script_runtimes::ScriptRuntimes>,
     // The posting service, built whether posting is on or off; `None` where
     // there is none (tests). Off, it reads one `EXISTS` and runs nothing.
     pub posting: Option<weaver_server_core::posting::PostingService>,
@@ -203,6 +206,7 @@ pub fn build_schema_with_backup(
     .data(context.nntp_pool)
     .data(context.usage_recorder)
     .data(context.vpn_accounts)
+    .data(context.script_runtimes)
     .data(context.torrent_availability)
     .data(replay)
     .data(history_delete_manager)

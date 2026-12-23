@@ -7035,9 +7035,11 @@ dependencies = [
  "application-updater",
  "argon2",
  "artifact-trust",
+ "async-trait",
  "axum",
  "blake3",
  "blake3-scryer-media",
+ "bytes",
  "chrono",
  "criterion",
  "flate2",
@@ -7075,6 +7077,7 @@ dependencies = [
  "weaver-server-pipeline",
  "weaver-server-posting",
  "weaver-server-posting-store",
+ "weaver-server-script-runtimes",
  "weaver-server-settings",
  "weaver-server-torrent-create",
  "weaver-server-torrents",
@@ -7501,6 +7504,30 @@ dependencies = [
  "sha2",
  "tokio",
  "weaver-server-db",
+]
+
+[[package]]
+name = "weaver-server-script-runtimes"
+version = "0.18.2"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "flate2",
+ "getrandom 0.4.4",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "weaver-server-base",
+ "weaver-server-db",
+ "weaver-server-net-runtime",
+ "weaver-server-postproc",
+ "weaver-server-settings",
 ]
 
 [[package]]

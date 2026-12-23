@@ -1604,6 +1604,37 @@ export const nextIt: LocaleDictionary = {
     "Quanti script possono essere in esecuzione contemporaneamente, tra tutti i download e gli eventi. Gli script di uno stesso download vengono comunque eseguiti uno dopo l'altro.",
   "next.postProcessing.grace": "Tempo di chiusura",
   "next.postProcessing.interpreters": "Interpreti",
+  "next.scriptRuntime.autoUpdate": "Aggiornamento automatico",
+  "next.scriptRuntime.lineDropped": "{{line}} non è più disponibile",
+  "next.scriptRuntime.upgrade": "Aggiorna a {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Impossibile raggiungere il server di download.",
+  "next.scriptRuntime.error.hostError":
+    "Il server di download ha risposto con un errore.",
+  "next.scriptRuntime.error.tooLarge":
+    "Il download è più grande di quanto Weaver accetti.",
+  "next.scriptRuntime.error.brokenOff": "Il download si è interrotto.",
+  "next.scriptRuntime.error.stalled": "Il download si è bloccato.",
+  "next.scriptRuntime.error.listing":
+    "Impossibile leggere l’elenco delle versioni.",
+  "next.scriptRuntime.error.noRelease":
+    "Non c’è alcuna versione per questa macchina.",
+  "next.scriptRuntime.error.notOffered": "Questa versione non è disponibile.",
+  "next.scriptRuntime.error.mismatch":
+    "Il download non corrisponde al file pubblicato.",
+  "next.scriptRuntime.error.archive":
+    "L’archivio scaricato non è utilizzabile.",
+  "next.scriptRuntime.error.disk":
+    "Impossibile leggere o scrivere la cartella dati.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Installazione o rimozione in corso.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "È già installato.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Non è installato.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Questa versione non è disponibile.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Questa versione non è disponibile.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Impossibile leggere o scrivere la cartella dati.",
   "next.postProcessing.interpretersNote":
     "vuoto usa ciò che si trova nel PATH del daemon",
   "next.postProcessing.directory": "Cartella degli script",

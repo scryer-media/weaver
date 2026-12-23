@@ -1684,6 +1684,34 @@ export const nextPl: LocaleDictionary = {
     "Ile skryptów może działać jednocześnie, łącznie dla wszystkich pobierań i zdarzeń. Skrypty jednego pobierania nadal działają jeden po drugim.",
   "next.postProcessing.grace": "Czas na zakończenie",
   "next.postProcessing.interpreters": "Interpretery",
+  "next.scriptRuntime.autoUpdate": "Automatyczna aktualizacja",
+  "next.scriptRuntime.lineDropped": "{{line}} nie jest już oferowana",
+  "next.scriptRuntime.upgrade": "Uaktualnij do {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Nie można połączyć się z serwerem pobierania.",
+  "next.scriptRuntime.error.hostError":
+    "Serwer pobierania odpowiedział błędem.",
+  "next.scriptRuntime.error.tooLarge":
+    "Pobierany plik jest większy, niż przyjmuje Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Pobieranie zostało przerwane.",
+  "next.scriptRuntime.error.stalled": "Pobieranie utknęło.",
+  "next.scriptRuntime.error.listing": "Nie można odczytać listy wersji.",
+  "next.scriptRuntime.error.noRelease": "Nie ma wersji dla tego komputera.",
+  "next.scriptRuntime.error.notOffered": "Ta wersja nie jest oferowana.",
+  "next.scriptRuntime.error.mismatch":
+    "Pobrany plik nie zgadza się z opublikowanym.",
+  "next.scriptRuntime.error.archive": "Pobranego archiwum nie można użyć.",
+  "next.scriptRuntime.error.disk":
+    "Nie można odczytać lub zapisać katalogu danych.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Trwa instalacja lub usuwanie.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Jest już zainstalowane.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Nie jest zainstalowane.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Ta wersja nie jest oferowana.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Ta wersja nie jest oferowana.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Nie można odczytać lub zapisać katalogu danych.",
   "next.postProcessing.interpretersNote":
     "puste oznacza to, co jest w PATH usługi",
   "next.postProcessing.directory": "Katalog skryptów",

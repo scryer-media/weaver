@@ -1606,6 +1606,32 @@ export const nextCs: LocaleDictionary = {
     "Kolik skriptů smí běžet najednou napříč všemi stahováními a událostmi. Skripty jednoho stahování stále běží jeden po druhém.",
   "next.postProcessing.grace": "Lhůta pro ukončení",
   "next.postProcessing.interpreters": "Interprety",
+  "next.scriptRuntime.autoUpdate": "Automatická aktualizace",
+  "next.scriptRuntime.lineDropped": "{{line}} se už nenabízí",
+  "next.scriptRuntime.upgrade": "Upgradovat na {{version}}",
+  "next.scriptRuntime.error.unreachable": "Server pro stahování není dostupný.",
+  "next.scriptRuntime.error.hostError":
+    "Server pro stahování odpověděl chybou.",
+  "next.scriptRuntime.error.tooLarge":
+    "Stahovaný soubor je větší, než Weaver přijímá.",
+  "next.scriptRuntime.error.brokenOff": "Stahování se přerušilo.",
+  "next.scriptRuntime.error.stalled": "Stahování se zastavilo.",
+  "next.scriptRuntime.error.listing": "Seznam verzí se nepodařilo přečíst.",
+  "next.scriptRuntime.error.noRelease": "Pro tento počítač není žádná verze.",
+  "next.scriptRuntime.error.notOffered": "Tato verze není v nabídce.",
+  "next.scriptRuntime.error.mismatch":
+    "Stažený soubor neodpovídá zveřejněnému.",
+  "next.scriptRuntime.error.archive": "Stažený archiv nelze použít.",
+  "next.scriptRuntime.error.disk":
+    "Datovou složku nelze číst nebo do ní zapisovat.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Právě se instaluje nebo odebírá.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Už je nainstalováno.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Není nainstalováno.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Tato verze není v nabídce.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Tato verze není v nabídce.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datovou složku nelze číst nebo do ní zapisovat.",
   "next.postProcessing.interpretersNote":
     "prázdné použije to, co je v PATH démona",
   "next.postProcessing.directory": "Složka skriptů",

@@ -1,9 +1,9 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, and sets up the indexers searched for cross-seeds - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, or have indexers searched for cross-seeds, on their own Weaver server.
+description: Reads and changes an operator's Weaver news servers and categories through the API - adds or edits a usenet provider (host, port, TLS, connections, priority, backfill, retention, speed cap, data quota, posting allow and posting route), tests a saved provider's connection, switches Usenet posting on or off, adds or edits a category's name, folder and aliases, adds a .torrent as a cross-seed of a torrent held there, sets up the indexers searched for cross-seeds, and installs, updates or removes the Python and Go toolchains scripts run on - showing every change before it is made. Use when an operator wants to add, edit, enable, disable, reprioritise or test a news server, add or edit a download category, cross-seed a .torrent, have indexers searched for cross-seeds, or install or update Python or Go for scripts, on their own Weaver server.
 ---
 
-# Configure news servers and categories, add cross-seeds
+# Configure news servers, categories and script toolchains, add cross-seeds
 
 Exact, reviewed writes. Reads are safe. Every write and every connection test
 is shown to the operator first and waits for a yes.
@@ -41,6 +41,12 @@ is shown to the operator first and waits for a yes.
 | `DeleteCrossSeedIndexer` | `deleteCrossSeedIndexer` | ADMIN |
 | `TestCrossSeedIndexer` | `testCrossSeedIndexer` | ADMIN |
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
+| `ScriptRuntimes` | `scriptRuntimes` | ADMIN |
+| `InstallScriptRuntime` | `installScriptRuntime` | ADMIN |
+| `UpgradeScriptRuntime` | `upgradeScriptRuntime` | ADMIN |
+| `SetScriptRuntimeAutoUpdate` | `setScriptRuntimeAutoUpdate` | ADMIN |
+| `CheckScriptRuntimes` | `checkScriptRuntimes` | ADMIN |
+| `RemoveScriptRuntime` | `removeScriptRuntime` | ADMIN |
 
 Each file's leading comment gives its purpose and a variables example.
 
@@ -258,6 +264,30 @@ by the qBittorrent and NZBGet APIs and as `category` in the queue and history
 here, one made in no category in `cross-seed`, and one stored in a category
 whose own name ends in `.cross-seed` in that; one added with `SubmitCrossSeed`
 is reported in `tv`.
+
+## Python and Go for scripts
+
+On Linux, Weaver can download a Python and a Go toolchain into its data
+folder. `.py` and `.go` scripts then run on them, unless the script settings
+name an interpreter (`weaver-migrate`), which wins. The container image has
+neither of its own.
+
+1. `ScriptRuntimes` gives the state of both. `UNSUPPORTED` or `UNAVAILABLE`:
+   Weaver has none for this machine; the operator installs one and names it in
+   the script settings.
+2. `CheckScriptRuntimes` with `{"runtime": "PYTHON"}` or `{"runtime": "GO"}`,
+   then `ScriptRuntimes` until `checking` is false: `offered` holds the lines
+   to choose from, newest first.
+3. `InstallScriptRuntime`, after a yes naming the toolchain and line. Then
+   `ScriptRuntimes` until `state` is `INSTALLED`, or `FAILED` with its `error`:
+   `references/refusal-codes.md`, "Toolchains".
+
+Installed toolchains are checked with Weaver's own update check, every 6
+hours. `availableSafe` is a later patch of the installed line, installed by
+itself when `autoUpdate` is on. `availableUnsafe` is of a later line, which may
+break scripts: it is installed only with `UpgradeScriptRuntime`, after a yes
+that says so. `lineState` `NO_LONGER_LISTED` means the publisher dropped the
+installed line: it gets no safe update. The downloads leave on the **Default outbound** route.
 
 ## Stop and ask
 

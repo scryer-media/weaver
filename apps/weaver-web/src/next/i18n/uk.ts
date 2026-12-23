@@ -1677,6 +1677,34 @@ export const nextUk: LocaleDictionary = {
     "Скільки скриптів може виконуватися одночасно для всіх завантажень і подій. Скрипти одного завантаження все одно виконуються один за одним.",
   "next.postProcessing.grace": "Час на завершення",
   "next.postProcessing.interpreters": "Інтерпретатори",
+  "next.scriptRuntime.autoUpdate": "Автооновлення",
+  "next.scriptRuntime.lineDropped": "{{line}} більше не пропонується",
+  "next.scriptRuntime.upgrade": "Оновити до {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Не вдалося з’єднатися із сервером завантаження.",
+  "next.scriptRuntime.error.hostError":
+    "Сервер завантаження відповів помилкою.",
+  "next.scriptRuntime.error.tooLarge":
+    "Завантаження більше, ніж приймає Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Завантаження перервалося.",
+  "next.scriptRuntime.error.stalled": "Завантаження зупинилося.",
+  "next.scriptRuntime.error.listing": "Не вдалося прочитати список версій.",
+  "next.scriptRuntime.error.noRelease": "Для цього комп’ютера немає версії.",
+  "next.scriptRuntime.error.notOffered": "Ця версія не пропонується.",
+  "next.scriptRuntime.error.mismatch":
+    "Завантаження не збігається з опублікованим файлом.",
+  "next.scriptRuntime.error.archive":
+    "Завантажений архів не можна використати.",
+  "next.scriptRuntime.error.disk":
+    "Не вдалося прочитати або записати папку даних.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Триває встановлення або вилучення.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Уже встановлено.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Не встановлено.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Ця версія не пропонується.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Ця версія не пропонується.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Не вдалося прочитати або записати папку даних.",
   "next.postProcessing.interpretersNote":
     "якщо порожньо, використовується те, що є в PATH демона",
   "next.postProcessing.directory": "Папка скриптів",

@@ -1649,6 +1649,31 @@ export const nextRu: LocaleDictionary = {
     "Сколько скриптов может выполняться одновременно для всех загрузок и событий. Скрипты одной загрузки всё равно выполняются по очереди.",
   "next.postProcessing.grace": "Отсрочка завершения",
   "next.postProcessing.interpreters": "Интерпретаторы",
+  "next.scriptRuntime.autoUpdate": "Автообновление",
+  "next.scriptRuntime.lineDropped": "{{line}} больше не предлагается",
+  "next.scriptRuntime.upgrade": "Обновить до {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Не удалось подключиться к серверу загрузки.",
+  "next.scriptRuntime.error.hostError": "Сервер загрузки ответил ошибкой.",
+  "next.scriptRuntime.error.tooLarge": "Загрузка больше, чем принимает Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Загрузка прервалась.",
+  "next.scriptRuntime.error.stalled": "Загрузка остановилась.",
+  "next.scriptRuntime.error.listing": "Не удалось прочитать список версий.",
+  "next.scriptRuntime.error.noRelease": "Для этого компьютера нет версии.",
+  "next.scriptRuntime.error.notOffered": "Эта версия не предлагается.",
+  "next.scriptRuntime.error.mismatch":
+    "Загрузка не совпадает с опубликованным файлом.",
+  "next.scriptRuntime.error.archive": "Загруженный архив нельзя использовать.",
+  "next.scriptRuntime.error.disk":
+    "Не удалось прочитать или записать каталог данных.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Идёт установка или удаление.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Уже установлено.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Не установлено.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Эта версия не предлагается.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Эта версия не предлагается.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Не удалось прочитать или записать каталог данных.",
   "next.postProcessing.interpretersNote":
     "если пусто, используется то, что есть в PATH службы",
   "next.postProcessing.directory": "Каталог скриптов",

@@ -5321,6 +5321,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
         usage_recorder: None,
         vpn_accounts: None,
+        script_runtimes: None,
         posting: None,
         torrent_create: None,
     });

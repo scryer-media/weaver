@@ -10,6 +10,13 @@
 export const jobIds = {
   // The scripts settings page.
   scriptDirectory: "script-directory",
+  // A toolchain the daemon installs for scripts, keyed by the runtime, and an upgrade by its version too.
+  scriptRuntime: (runtime: string) => `script-runtime-${runtime}`,
+  scriptRuntimeVersion: (runtime: string) => `script-runtime-version-${runtime}`,
+  scriptRuntimeDownload: (runtime: string) => `script-runtime-download-${runtime}`,
+  scriptRuntimeUpgrade: (runtime: string, version: string) => `script-runtime-upgrade-${runtime}-${version}`,
+  scriptRuntimeRemove: (runtime: string) => `script-runtime-remove-${runtime}`,
+  scriptRuntimeAutoUpdate: (runtime: string) => `script-runtime-auto-update-${runtime}`,
 
   // A job's script runs, keyed by the event that started them and how each ended.
   scriptEventGroup: (event: string) => `script-event-${event}`,

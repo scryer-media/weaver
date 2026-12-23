@@ -23,6 +23,7 @@ mod proxies;
 mod rss;
 mod schedules;
 mod script_run;
+mod script_runtimes;
 mod security_policy;
 mod server_management;
 mod settings;

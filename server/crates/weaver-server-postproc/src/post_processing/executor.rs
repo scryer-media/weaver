@@ -536,12 +536,7 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             let _ = started.send(());
         }
 
-        let interpreters = InterpreterConfig {
-            python: settings.python_interpreter.clone().map(PathBuf::from),
-            powershell: settings.powershell_interpreter.clone().map(PathBuf::from),
-            batch: settings.batch_interpreter.clone().map(PathBuf::from),
-            go: settings.go_interpreter.clone().map(PathBuf::from),
-        };
+        let interpreters = self.db.script_runtime().interpreters(&settings);
         let termination_grace = Duration::from_secs(settings.termination_grace_seconds.max(1));
 
         let run_started = Instant::now();
