@@ -16,6 +16,7 @@ use weaver_server_core::categories::{
     CategoryConfig, Made, category_writes, make_category, remove_categories,
 };
 use weaver_server_core::settings::SharedConfig;
+use weaver_server_core::settings::folders::take_job_folder;
 use weaver_server_core::watch_folder::WatchFolderService;
 
 #[derive(Default)]
@@ -27,6 +28,16 @@ fn validate_category_name(name: &str, dest_dir: Option<&str>) -> Result<()> {
             .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
     }
     Ok(())
+}
+
+// The folder a category's jobs are delivered to, in place of the one `saved`.
+async fn check_dest_dir(dest_dir: Option<&str>, saved: Option<&str>) -> Result<()> {
+    match dest_dir {
+        Some(dir) => take_job_folder(dir, saved)
+            .await
+            .map_err(|refused| graphql_error("INVALID_INPUT", refused.to_string())),
+        None => Ok(()),
+    }
 }
 
 #[Object]
@@ -47,6 +58,7 @@ impl CategoriesMutation {
         }
         let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
         validate_category_name(&name, dest_dir.as_deref())?;
+        check_dest_dir(dest_dir.as_deref(), None).await?;
         let fields = input.torrent_fields(&name, None)?;
 
         // Made by the one owner of making a category, which a torrent add
@@ -106,6 +118,14 @@ impl CategoriesMutation {
         }
         let dest_dir = input.dest_dir.clone().filter(|value| !value.is_empty());
         validate_category_name(&name, dest_dir.as_deref())?;
+        let saved_dir = config
+            .read()
+            .await
+            .categories
+            .iter()
+            .find(|category| category.id == id)
+            .and_then(|category| category.dest_dir.clone());
+        check_dest_dir(dest_dir.as_deref(), saved_dir.as_deref()).await?;
 
         let updated = with_timed_config_read(
             config,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::{Path as FsPath, PathBuf};
+use std::path::Path as FsPath;
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::jobs::queries::JobsQueries;
 
@@ -313,7 +313,7 @@ async fn job_output_file_download(
         Err(status) => return super::coded_status_response(status),
     };
 
-    let resolved_path = match resolve_output_file_path(&output_dir, &request.path).await {
+    let resolved_path = match resolve_output_file_path(output_dir, &request.path).await {
         Ok(path) => path,
         Err(status) => return super::coded_status_response(status),
     };
@@ -370,11 +370,11 @@ async fn load_job_output_dir(
     db: &Database,
     handle: &SchedulerHandle,
     job_id: u64,
-) -> Result<Option<PathBuf>, StatusCode> {
+) -> Result<Option<Location>, StatusCode> {
     if let Ok(info) = handle.get_job(JobId(job_id))
         && let Some(output_dir) = info.output_dir
     {
-        return Ok(Some(PathBuf::from(output_dir)));
+        return Ok(Some(Location::from_text(&output_dir)));
     }
 
     let db = db.clone();
@@ -383,11 +383,13 @@ async fn load_job_output_dir(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok(history.and_then(|row| row.output_dir).map(PathBuf::from))
+    Ok(history
+        .and_then(|row| row.output_dir)
+        .map(|output_dir| Location::from_text(&output_dir)))
 }
 
 async fn resolve_output_file_path(
-    output_dir: &FsPath,
+    output_dir: Location,
     requested_path: &str,
 ) -> Result<Location, StatusCode> {
     let requested_path = requested_path.trim();
@@ -395,13 +397,22 @@ async fn resolve_output_file_path(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let canonical_output_dir = canonical(Location::local(output_dir)).await?;
-    let requested_path = PathBuf::from(requested_path);
-    let candidate = if requested_path.is_absolute() {
-        Location::local(requested_path)
-    } else {
-        canonical_output_dir.join(requested_path)
+    let canonical_output_dir = canonical(output_dir).await?;
+    // The whole of it, as the listings show it, or its name in the folder.
+    let whole = Location::from_text(requested_path);
+    let is_whole = match whole.local_path() {
+        Some(path) => path.is_absolute(),
+        None => true,
     };
+    let candidate = match is_whole {
+        true => whole,
+        false => canonical_output_dir.join(requested_path),
+    };
+    // A share resolves no `..` and no link: a name that does not read back as a
+    // place on it is nowhere in the folder.
+    if candidate.share_key().is_some() && Location::parse(&candidate.to_string()).is_err() {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let canonical_candidate = canonical(candidate).await?;
 
     if !canonical_candidate.lies_in(&canonical_output_dir) {

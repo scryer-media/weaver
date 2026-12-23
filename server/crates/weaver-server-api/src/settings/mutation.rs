@@ -22,6 +22,7 @@ use crate::settings::types::{
     WatchFolderSettingsInput,
 };
 use weaver_server_core::settings::SharedConfig;
+use weaver_server_core::settings::folders::{take_folder_here, take_job_folder};
 use weaver_server_core::settings::tracker_file;
 use weaver_server_core::watch_folder::{WatchFolderConfig, WatchFolderMode, WatchFolderService};
 use weaver_server_core::{Database, SchedulerHandle};
@@ -201,6 +202,12 @@ impl SettingsMutation {
         let _mutation_guard = SETTINGS_MUTATION_GUARD.lock().await;
         let normalized_intermediate_dir = normalize_settings_path_update(&input.intermediate_dir);
         let normalized_complete_dir = normalize_settings_path_update(&input.complete_dir);
+        check_job_folders(
+            config,
+            &normalized_intermediate_dir,
+            &normalized_complete_dir,
+        )
+        .await?;
         let cleanup_after_extract = input.cleanup_after_extract;
         let delete_failed_job_files = input.delete_failed_job_files;
         let history_retention_days = input
@@ -239,6 +246,10 @@ impl SettingsMutation {
                 let cfg = config.read().await;
                 cfg.watch_folder.clone()
             };
+            if let MaybeUndefined::Value(path) = &watch.path {
+                take_folder_here(path, candidate.path.as_deref())
+                    .map_err(|refused| invalid_input(refused.to_string()))?;
+            }
             apply_watch_folder_update(&mut candidate, watch);
             candidate.validate().map_err(invalid_input)?;
         }
@@ -281,6 +292,16 @@ impl SettingsMutation {
                     && (torrent.enabled || update.when_disabled.is_some())
                 {
                     wind_down = Some(update.when_disabled.unwrap_or_default().wind_down());
+                }
+                for (dir, saved) in [
+                    (&update.session_dir, &torrent.session_dir),
+                    (&update.incomplete_dir, &torrent.incomplete_dir),
+                ] {
+                    if let MaybeUndefined::Value(dir) = dir {
+                        let saved = saved.as_deref().and_then(std::path::Path::to_str);
+                        take_folder_here(dir.trim(), saved)
+                            .map_err(|refused| invalid_input(refused.to_string()))?;
+                    }
                 }
                 update.apply(&mut torrent);
                 let torrent = torrent
@@ -1172,6 +1193,30 @@ fn normalize_settings_path_update(input: &MaybeUndefined<String>) -> MaybeUndefi
             }
         }
     }
+}
+
+// The working and complete folders a save names, each in place of the one
+// saved now.
+async fn check_job_folders(
+    config: &SharedConfig,
+    intermediate: &MaybeUndefined<String>,
+    complete: &MaybeUndefined<String>,
+) -> Result<()> {
+    let (saved_intermediate, saved_complete) = {
+        let config = config.read().await;
+        (config.intermediate_dir(), config.complete_dir())
+    };
+    for (named, saved) in [
+        (intermediate, saved_intermediate),
+        (complete, saved_complete),
+    ] {
+        if let MaybeUndefined::Value(named) = named {
+            take_job_folder(named, Some(saved.as_str()))
+                .await
+                .map_err(|refused| invalid_input(refused.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]

@@ -39,3 +39,4 @@ weaver-server-disk = { path = "../weaver-server-disk" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 sevenz-turbo = { workspace = true, features = ["compress"] }
 crc-turbo = { workspace = true }
+weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }

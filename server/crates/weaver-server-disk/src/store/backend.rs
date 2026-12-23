@@ -142,8 +142,8 @@ pub struct Listed {
 // What the listing itself holds of an entry, its kind read only when asked.
 pub(crate) enum ListedEntry {
     Local(std::fs::DirEntry),
-    // The listing said it.
-    Share(EntryKind),
+    // The listing said all there is to say of it.
+    Share(Stat),
 }
 
 impl Listed {
@@ -151,7 +151,16 @@ impl Listed {
     pub fn kind_blocking(&self) -> Result<EntryKind> {
         match &self.entry {
             ListedEntry::Local(entry) => Ok(super::local::kind_of(entry.file_type()?)),
-            ListedEntry::Share(kind) => Ok(*kind),
+            ListedEntry::Share(stat) => Ok(stat.kind),
+        }
+    }
+
+    // What a look at the entry itself finds, where the listing said it: the
+    // caller is spared a trip for each. None where it would take a look.
+    pub fn told(&self) -> Option<Stat> {
+        match &self.entry {
+            ListedEntry::Local(_) => None,
+            ListedEntry::Share(stat) => Some(stat.clone()),
         }
     }
 }

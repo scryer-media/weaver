@@ -538,6 +538,52 @@ fn rename_journal_recovers_before_and_after_the_directory_move() {
     }
 }
 
+fn a_working_directory_is_renamed_beside_itself(root: Location) {
+    let disk = weaver_server_disk::store::Disk::local();
+    let db = crate::Database::open_in_memory().unwrap();
+    let id = JobId(9011);
+    let (old, new) = (root.join("original"), root.join("renamed"));
+    disk.create_dir_blocking(&old).unwrap();
+    mark_weaver_owned_working_dir(&root, &old, id).unwrap();
+    disk.write_blocking(&old.join("payload"), b"kept").unwrap();
+
+    // Anywhere but beside itself is refused, and another job's never moves.
+    let below = old.join("renamed");
+    assert!(rename_job_working_dir(&db, &root, &old, &below, id).is_err());
+    assert!(rename_job_working_dir(&db, &root, &old, &new, JobId(1)).is_err());
+
+    assert_eq!(
+        rename_job_working_dir(&db, &root, &old, &new, id).unwrap(),
+        new
+    );
+    assert!(!disk.exists_blocking(&old).unwrap());
+    assert_eq!(disk.read_blocking(&new.join("payload")).unwrap(), b"kept");
+    assert!(is_weaver_owned_working_dir(&new));
+    assert!(db.get_setting(&rename_journal_key(id)).unwrap().is_none());
+}
+
+#[test]
+fn a_working_directory_here_is_renamed_beside_itself() {
+    let temp = tempfile::tempdir().unwrap();
+    a_working_directory_is_renamed_beside_itself(Location::local(temp.path()));
+}
+
+// On its own share it is a rename as here, and to other storage it is
+// refused as across volumes.
+#[test]
+fn a_working_directory_on_a_share_is_renamed_beside_itself() {
+    let share = weaver_server_disk::store::test_shares::TestShare::installed(1 << 20);
+    a_working_directory_is_renamed_beside_itself(share.root().clone());
+
+    let temp = tempfile::tempdir().unwrap();
+    let old = share.root().join("renamed");
+    let db = crate::Database::open_in_memory().unwrap();
+    let away = Location::local(temp.path().join("renamed"));
+    assert!(rename_job_working_dir(&db, share.root(), &old, &away, JobId(9011)).is_err());
+    assert!(is_weaver_owned_working_dir(&old));
+    assert!(!temp.path().join("renamed").exists());
+}
+
 // A missing directory under a root that is not there, as under a mount
 // that is not up yet, is not claimed again: nothing makes the root.
 // With the root there, it is.

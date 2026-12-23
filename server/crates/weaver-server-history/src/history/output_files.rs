@@ -12,7 +12,7 @@ use std::collections::BinaryHeap;
 use std::io;
 use std::path::PathBuf;
 
-use weaver_server_disk::store::{Disk, Location};
+use weaver_server_disk::store::{Cause, Disk, Location};
 
 /// How many files a history entry keeps the record of when it is archived.
 /// The totals always cover the whole folder.
@@ -119,7 +119,8 @@ impl Selection {
 /// no more than `keep` of them at a time. A symbolic link is neither listed
 /// nor walked, so the listing is what an archive records. A folder that
 /// cannot be read is an error; an entry whose metadata cannot be read is
-/// passed over. Blocks: call it off the async runtime.
+/// passed over. A share that goes away part-way is an error, never a short
+/// listing. Blocks: call it off the async runtime.
 pub fn list_output_files(dir: &Location, keep: usize) -> io::Result<OutputFileListing> {
     list_output_files_after(dir, None, keep).map(|page| page.listing)
 }
@@ -160,9 +161,19 @@ pub(crate) fn is_scratch_dir(name: &str) -> bool {
 
 fn walk(root: &Location, dir: &Location, selection: &mut Selection) -> io::Result<()> {
     let listing = Disk::local().list_blocking(dir)?;
-    for entry in listing.flatten() {
-        let Ok(meta) = Disk::local().stat_entry_blocking(&entry.at) else {
-            continue;
+    for entry in listing {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if error.cause() == Cause::Offline => return Err(error.into()),
+            Err(_) => continue,
+        };
+        // Looked at one by one only where the listing did not say.
+        let meta = match entry.told() {
+            Some(told) => told,
+            None => match Disk::local().stat_entry_blocking(&entry.at) {
+                Ok(found) => found,
+                Err(_) => continue,
+            },
         };
         if meta.is_link() {
             continue;
@@ -402,5 +413,48 @@ mod tests {
     fn a_missing_folder_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         assert!(list_output_files(&Location::local(&dir.path().join("absent")), 10).is_err());
+    }
+
+    use weaver_server_disk::store::test_shares::TestShare;
+
+    fn put(root: &Location, rel: &str, bytes: usize) {
+        let at = root.join(rel);
+        let disk = Disk::local();
+        disk.create_dir_all_blocking(&at.parent().unwrap()).unwrap();
+        disk.write_blocking(&at, &vec![b'x'; bytes]).unwrap();
+    }
+
+    // The files of one folder in listing order, with the totals of all.
+    fn a_folder_is_listed(root: &Location) {
+        put(root, "b.mkv", 3);
+        put(root, "Sub/A.nfo", 2);
+        put(root, ".weaver-chunks/graph-envelope-2-0", 100);
+        put(
+            root,
+            weaver_server_jobs::jobs::dir_markers::OUTPUT_DIR_MARKER,
+            9,
+        );
+        let page = list_output_files_after(root, None, 1).unwrap();
+        let first = &page.listing.files[0];
+        assert_eq!(Path::new(&first.rel_path), Path::new("Sub/A.nfo"));
+        assert_eq!((first.name.as_str(), first.size_bytes), ("A.nfo", 2));
+        assert_eq!((page.listing.total_count, page.listing.total_bytes), (2, 5));
+        assert!(page.more);
+        let rest = list_output_files_after(root, page.last.as_ref(), 1).unwrap();
+        assert_eq!(names(&rest.listing), ["b.mkv"]);
+        assert!(!rest.more);
+        assert!(list_output_files(&root.join("absent"), 10).is_err());
+    }
+
+    #[test]
+    fn a_local_folder_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        a_folder_is_listed(&Location::local(dir.path()));
+    }
+
+    #[test]
+    fn a_folder_on_a_share_is_listed() {
+        let share = TestShare::installed(1 << 20);
+        a_folder_is_listed(&share.root().join("complete/lantern"));
     }
 }

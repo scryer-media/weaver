@@ -342,7 +342,7 @@ impl SystemQuery {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         let requested_path = if let Some(path) = explicit_path {
-            std::path::PathBuf::from(path)
+            Location::from_text(&path)
         } else {
             absolutize_default_browse_path(default_path)
                 .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
@@ -960,12 +960,13 @@ fn server_tiers(groups: &[u32], backfill: &[bool]) -> Vec<&'static str> {
         .collect()
 }
 
-fn absolutize_default_browse_path(path: String) -> std::io::Result<std::path::PathBuf> {
-    let path = std::path::PathBuf::from(path);
-    if path.is_absolute() {
-        Ok(path)
-    } else {
-        std::env::current_dir().map(|cwd| cwd.join(path))
+fn absolutize_default_browse_path(path: String) -> std::io::Result<Location> {
+    let at = Location::from_text(&path);
+    match at.local_path() {
+        Some(path) if !path.is_absolute() => {
+            std::env::current_dir().map(|cwd| Location::local(cwd.join(path)))
+        }
+        Some(_) | None => Ok(at),
     }
 }
 
