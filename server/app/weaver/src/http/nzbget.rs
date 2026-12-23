@@ -2198,6 +2198,14 @@ fn record_submitted_category(
 // submitted when it still belongs to the job's category, otherwise the
 // canonical category.
 fn reported_category(category: Option<&str>, metadata: &[(String, String)]) -> String {
+    if weaver_server_core::history::attributes::set_apart(metadata) {
+        return weaver_server_core::torrents::model::reported_category(
+            category.map(Into::into),
+            Some(&weaver_server_core::torrents::model::CrossSeed::SET_APART),
+        )
+        .unwrap_or_default()
+        .into_owned();
+    }
     let lookup = |wanted: &str| {
         metadata
             .iter()
@@ -4777,5 +4785,28 @@ mod health_and_stage_tests {
         };
         assert_eq!(stage_measured_to(&entry(0.0), 9_000.0), 9_000.0);
         assert_eq!(stage_measured_to(&entry(10.0), 9_000.0), 1_000.0);
+    }
+}
+
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+
+    // A row marked as an automatic cross-seed's is told apart from its
+    // category, as it was while it seeded; no other is.
+    #[test]
+    fn a_marked_row_is_reported_apart_from_its_category() {
+        let mut metadata = Vec::new();
+        assert_eq!(reported_category(Some("tv"), &metadata), "tv");
+        weaver_server_core::history::attributes::record_set_apart(&mut metadata, true);
+        assert_eq!(reported_category(Some("tv"), &metadata), "tv.cross-seed");
+        assert_eq!(reported_category(None, &metadata), "cross-seed");
+        for apart in ["cross-seed", "tv.cross-seed", "TV.Cross-Seed"] {
+            assert_eq!(reported_category(Some(apart), &metadata), apart);
+        }
+        for ordinary in ["my-cross-seed", "cross-seeds", "é"] {
+            let reported = reported_category(Some(ordinary), &metadata);
+            assert_eq!(reported, format!("{ordinary}.cross-seed"));
+        }
     }
 }

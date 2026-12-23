@@ -36,13 +36,13 @@ use crate::core::hash_id::{Id20, InfoHashes};
 use crate::core::net::{Egress, HttpClients, NamedBy, Resolved, Resolver, is_idna, is_public};
 use crate::peer_handle::PeerHandle;
 use crate::session_stats::tracker::{AnnounceEvent, TrackerKind, TrackerResult, TrackerStats};
-use crate::tracker::Tracker;
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms_http;
 use crate::tracker::tracker_comms_http::Family;
 use crate::tracker::tracker_comms_http::TrackerRequestEvent;
 use crate::tracker::tracker_comms_udp;
 use crate::tracker::tracker_comms_udp::UdpTrackerClient;
+use crate::tracker::{AnnounceTiers, TierRule, Tracker};
 
 mod peer;
 mod protocol;
@@ -334,6 +334,27 @@ struct SupportedTracker {
     /// ([`Tracker::host`]).
     host: Option<String>,
     not_used: Option<crate::rtc::Unavailable>,
+    stands: Stands,
+}
+
+/// What a tracker counts for in its tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    /// One of the trackers its tier takes one of.
+    ForTier,
+    /// Announced to whatever the others of its tier do, and they whatever it
+    /// does, as a tracker alone in its tier is.
+    Alone,
+}
+
+impl Stands {
+    /// What `tracker` counts for in a tier announced to by `rule`.
+    fn under(rule: TierRule, tracker: &Url) -> Self {
+        match (rule, protocol::on_i2p(tracker)) {
+            (TierRule::EveryI2p, true) => Self::Alone,
+            (TierRule::EveryI2p, false) | (TierRule::OnePerTier, _) => Self::ForTier,
+        }
+    }
 }
 
 impl PartialEq for SupportedTracker {
@@ -358,7 +379,7 @@ impl SupportedTracker {
     }
 
     /// The tracker, spoken to over the protocol `protocols` has for its
-    /// scheme; None when it has none.
+    /// scheme; None when it has none. It stands for its tier.
     fn new(
         Tracker {
             url,
@@ -380,6 +401,7 @@ impl SupportedTracker {
             url,
             named_by,
             host,
+            stands: Stands::ForTier,
         })
     }
 }
@@ -630,6 +652,9 @@ struct Entry {
     /// `session_impl::reopen_listen_sockets` forces every tracker's request
     /// when the listen port changes).
     port: ToldPorts,
+    /// The listen ports it was told before the session changed: its news is
+    /// one that is neither these nor `port`.
+    told_before: Option<ToldPorts>,
     /// The legs over which it answered `started`.
     start_sent: Legs,
     complete_sent: bool,
@@ -652,6 +677,7 @@ impl Entry {
             waiting_udp: false,
             uncarried: false,
             port: ToldPorts::default(),
+            told_before: None,
             start_sent: Legs::default(),
             complete_sent: false,
             completed_meanwhile: false,
@@ -677,7 +703,10 @@ impl Entry {
     fn ready_at(&self, seed: bool, port: ToldPorts) -> schedule::Ready {
         // WebSocket announces carry no listen port. A TCP port change
         // must not bypass this tracker's minimum interval or backoff.
-        if self.port != port && self.tracker.protocol.kind() != TrackerKind::WebSocket {
+        if self.port != port
+            && self.told_before != Some(port)
+            && self.tracker.protocol.kind() != TrackerKind::WebSocket
+        {
             return schedule::Ready::Immediately;
         }
         let at = self.next_announce - Duration::from_secs(1);
@@ -705,6 +734,13 @@ impl Entry {
 /// sets it by default, and `announce_to_all_trackers` off). A tracker that
 /// fails backs off and moves to the end of its tier, so the next one in the
 /// tier is tried at once.
+///
+/// A public torrent's trackers on I2P stand alone ([`Stands::Alone`]): each
+/// is announced to at its own interval and back-off, and the rule above is
+/// for the others of its tier. i2psnark announces to every tracker of a
+/// torrent that is not private (TrackerClient.java:331-343). A private
+/// torrent, and a magnet until its metadata says it is not one, announces to
+/// one of each tier on I2P too ([`TierRule`]).
 struct TrackerList {
     /// Stable slots until replacement. The schedule owns the tier order.
     entries: Vec<Entry>,
@@ -780,20 +816,53 @@ impl TrackerList {
         }
     }
 
-    /// The announces go on from a session a route move took the torrent
-    /// from: each tracker of `started` answered `started` there over the
-    /// legs named, so it is sent no other over them.
-    fn going_on(mut self, started: &HashMap<(Url, Leg), (u64, u64)>) -> Self {
+    /// The announces go on from a session a route move, or an outage, took
+    /// the torrent from. Each tracker that answered `started` there is sent
+    /// no other over the legs it answered over, and none is asked before it
+    /// would have been there: a session whose ports are now `port` tells
+    /// them at its next announce, as every new address. A WebSocket tracker
+    /// forgot the torrent with its old socket, so it is asked once its
+    /// `min interval` and its back-off are past.
+    fn going_on(mut self, going: &crate::identity::GoingOn, port: ToldPorts) -> Self {
         let mut legs: HashMap<&Url, Legs> = HashMap::new();
-        for (url, leg) in started.keys() {
+        for (url, leg) in going.started.keys() {
             legs.entry(url).or_default().add(*leg);
         }
         for entry in &mut self.entries {
             if let Some(legs) = legs.get(&entry.tracker.url) {
                 entry.start_sent |= *legs;
             }
+            if let Some(waits) = going.waits.get(&entry.tracker.url) {
+                let socket = entry.tracker.protocol.kind() == TrackerKind::WebSocket;
+                entry.fails = waits.fails;
+                entry.min_announce = waits.min_announce;
+                entry.next_announce = match socket && waits.fails == 0 {
+                    true => waits.min_announce,
+                    false => waits.next_announce,
+                };
+                entry.port = port;
+                entry.told_before = Some(waits.told);
+            }
         }
+        self.reschedule();
         self
+    }
+
+    /// What a tracker leaves to the run that goes on elsewhere. The session
+    /// ends with its announce out, whose answer never comes: it failed.
+    fn waits(&self, entry: &Entry, now: Instant) -> crate::identity::Waits {
+        let mut fails = entry.fails;
+        let mut next_announce = entry.next_announce;
+        if entry.updating {
+            fails = fails.saturating_add(1).min(127);
+            next_announce = now + entry.tracker.protocol.retry(fails, Duration::ZERO);
+        }
+        crate::identity::Waits {
+            fails,
+            next_announce,
+            min_announce: entry.min_announce,
+            told: entry.port,
+        }
     }
 
     /// The trackers become `tiers`, in the order given, a tracker named
@@ -906,7 +975,8 @@ impl TrackerList {
     /// qBittorrent sets them: over the `considered` trackers in list order,
     /// in each tier every failing one that `may_announce`, then the first
     /// working one if it may. The trackers after it in its tier wait; the
-    /// next tier is walked the same way.
+    /// next tier is walked the same way. One that stands alone is picked if
+    /// it may, and settles no tier.
     fn walk(
         &self,
         considered: impl Fn(&Entry) -> bool,
@@ -917,13 +987,17 @@ impl TrackerList {
         let mut settled = None;
         for i in self.schedule.order() {
             let entry = &self.entries[i];
-            if !considered(entry) || settled == Some(entry.tier) {
+            let for_tier = match entry.tracker.stands {
+                Stands::ForTier => true,
+                Stands::Alone => false,
+            };
+            if !considered(entry) || (for_tier && settled == Some(entry.tier)) {
                 continue;
             }
             if may_announce(entry) {
                 picked.push(i);
             }
-            if entry.is_working() && !entry.uncarried {
+            if for_tier && entry.is_working() && !entry.uncarried {
                 settled = Some(entry.tier);
             }
         }
@@ -963,6 +1037,7 @@ impl TrackerList {
                 let entry = &mut self.entries[i];
                 entry.updating = true;
                 entry.port = port;
+                entry.told_before = None;
                 let tracker = entry.tracker.clone();
                 self.changed(i);
                 (tracker, event)
@@ -1011,7 +1086,8 @@ impl TrackerList {
     /// When the next regular announce may come due, None while every
     /// tracker it could go to waits for an answer (libtorrent
     /// `torrent::update_tracker_timer`). As in the walk, each tier counts up
-    /// to its first working tracker, or the one waiting for an answer. A
+    /// to its first working tracker, or the one waiting for an answer, and
+    /// each tracker that stands alone counts by itself. A
     /// held tracker waits as one waiting for its answer does: its release
     /// wakes the run, no timer. None once the run has stopped announcing.
     fn next_due(&self) -> Option<Instant> {
@@ -1167,7 +1243,8 @@ impl TrackerList {
     /// (`announce_infohash::can_announce` with `updating`, as
     /// `torrent::announce_with_tracker` asks it for `stopped` too,
     /// torrent.cpp:3308, v2.0.15). A working tracker passed over still
-    /// stands for its tier. A run whose announces a route move handed over
+    /// stands for its tier; every one that stands alone is owed its own. A
+    /// run whose announces a route move handed over
     /// owes none: the session it went to announces on. Each tracker owed
     /// one comes with the legs that answered `started`, the only ones it is
     /// sent over (torrent.cpp:3279-3282, v2.0.15).
@@ -1824,9 +1901,9 @@ impl RowIndex {
 
 /// One entry per tracker of `tiers` that the session can announce to over
 /// one of `protocols`, in order, a tracker named twice kept where first
-/// named.
+/// named, each standing in its tier as the tiers' rule says.
 fn supported_tiers(
-    tiers: Vec<Vec<Tracker>>,
+    AnnounceTiers { tiers, rule }: AnnounceTiers,
     protocols: &TrackerProtocols,
 ) -> Vec<Vec<SupportedTracker>> {
     tiers
@@ -1834,6 +1911,10 @@ fn supported_tiers(
         .map(|urls| {
             urls.into_iter()
                 .filter_map(|url| SupportedTracker::new(url, protocols))
+                .map(|tracker| SupportedTracker {
+                    stands: Stands::under(rule, &tracker.url),
+                    ..tracker
+                })
                 .collect()
         })
         .filter(|tier: &Vec<SupportedTracker>| !tier.is_empty())
@@ -1975,7 +2056,7 @@ impl TrackerStatus {
         });
     }
 
-    fn tiers(&self, tiers: Vec<Vec<Tracker>>) -> Vec<Vec<SupportedTracker>> {
+    fn tiers(&self, tiers: AnnounceTiers) -> Vec<Vec<SupportedTracker>> {
         let mut tiers = supported_tiers(tiers, &self.0.protocols);
         if let Some(reason) = self.0.signalling.disabled() {
             for tracker in tiers.iter_mut().flatten() {
@@ -2024,13 +2105,33 @@ impl TrackerStatus {
 
     /// A route move takes the torrent to another session, where its
     /// announces go on. Only WebSocket registrations leave the old route.
-    /// The trackers that answered each hash's `started`, leg by leg,
-    /// or None when no hash announces any more.
-    pub(crate) fn hand_over(&self) -> Option<crate::identity::Started> {
-        let mut started = crate::identity::Started::new();
-        let mut announcing = false;
+    /// The trackers that answered each hash's `started`, leg by leg, and
+    /// when each may be asked again, are kept in `announcing` for `peer_id`,
+    /// whose announces counted from `from`. Nothing is handed over when no hash
+    /// announces any more, or when the torrent was stopped since `leave`.
+    pub(crate) fn hand_over(
+        &self,
+        announcing: &crate::identity::Announcing,
+        leave: crate::identity::Leave,
+        peer_id: Id20,
+        from: crate::TorrentTotals,
+    ) -> bool {
         let runs = self.runs();
-        for comms in &runs {
+        let handed = announcing.hand_over(leave, peer_id, from, || Self::take_going(&runs));
+        if handed {
+            self.end_rtc(&runs, crate::rtc::Unavailable::Moved);
+        }
+        handed
+    }
+
+    // The announces of `runs` end here, to go on elsewhere: what each hash's
+    // trackers answered and when each may be asked again, or None when no
+    // hash announces any more.
+    fn take_going(runs: &[Arc<TrackerComms>]) -> Option<crate::identity::Going> {
+        let mut going = crate::identity::Going::default();
+        let now = Instant::now();
+        let mut announcing = false;
+        for comms in runs {
             let mut list = comms.list.lock();
             if !list.announcing {
                 continue;
@@ -2039,20 +2140,21 @@ impl TrackerStatus {
             list.handed_over = true;
             let started_at = comms.started_at.lock();
             for entry in &list.entries {
+                going.waits.insert(
+                    (comms.info_hash, entry.tracker.url.clone()),
+                    list.waits(entry, now),
+                );
                 for leg in entry.start_sent.iter() {
                     let url = entry.tracker.url.clone();
                     let at = started_at
                         .get(&(url.clone(), leg))
                         .copied()
                         .unwrap_or_default();
-                    started.insert((comms.info_hash, url, leg), at);
+                    going.started.insert((comms.info_hash, url, leg), at);
                 }
             }
         }
-        if announcing {
-            self.end_rtc(&runs, crate::rtc::Unavailable::Moved);
-        }
-        announcing.then_some(started)
+        announcing.then_some(going)
     }
 
     /// Every hash's run stops announcing now (see [`TrackerComms::stop`]),
@@ -2075,34 +2177,35 @@ impl TrackerStatus {
     /// them in order, a tracker kept keeping its row, and a
     /// running task announces to them from now on. An announce waiting on a
     /// tracker that is gone is abandoned.
-    pub fn replace(&self, tiers: Vec<Vec<Tracker>>) {
-        let unsupported = unsupported(&tiers, &self.0.protocols);
+    pub fn replace(&self, tiers: AnnounceTiers) {
+        let unsupported = unsupported(&tiers.tiers, &self.0.protocols);
         self.replace_tiers(&self.tiers(tiers), &unsupported);
     }
 
     /// [`Self::replace`], made only when `tiers` name other trackers than
-    /// the task holds, or one in another tier or by someone else: a list
+    /// the task holds, or one in another tier, by someone else or
+    /// under another rule: a list
     /// that holds them already keeps its shuffled order. For a run begun
     /// with the trackers as they stood when its task was made, which an edit
     /// since may have changed.
-    pub(crate) fn catch_up(&self, tiers: Vec<Vec<Tracker>>) {
-        let unsupported = unsupported(&tiers, &self.0.protocols);
+    pub(crate) fn catch_up(&self, tiers: AnnounceTiers) {
+        let unsupported = unsupported(&tiers.tiers, &self.0.protocols);
         let tiers = self.tiers(tiers);
         let mut wanted = HashMap::new();
         for (tier, trackers) in tiers.iter().enumerate() {
             for tracker in trackers {
                 wanted
                     .entry(tracker.url())
-                    .or_insert((tier, tracker.named_by));
+                    .or_insert((tier, tracker.named_by, tracker.stands));
             }
         }
         let held = self.runs().iter().all(|comms| {
             let list = comms.list.lock();
             list.entries.len() == wanted.len()
-                && list
-                    .entries
-                    .iter()
-                    .all(|e| wanted.get(e.tracker.url()) == Some(&(e.tier, e.tracker.named_by)))
+                && list.entries.iter().all(|e| {
+                    wanted.get(e.tracker.url())
+                        == Some(&(e.tier, e.tracker.named_by, e.tracker.stands))
+                })
         });
         let listed = self
             .0
@@ -2334,11 +2437,7 @@ impl TrackerTask {
     /// of the same torrent. A task that announced under none of
     /// `info_hashes` was another torrent's: it is dropped, which sends
     /// `stopped`, and `None` is returned.
-    pub(crate) fn take_over(
-        self,
-        info_hashes: InfoHashes,
-        tiers: Vec<Vec<Tracker>>,
-    ) -> Option<Self> {
+    pub(crate) fn take_over(self, info_hashes: InfoHashes, tiers: AnnounceTiers) -> Option<Self> {
         let runs = self.status.runs();
         if !runs
             .iter()
@@ -2346,7 +2445,7 @@ impl TrackerTask {
         {
             return None;
         }
-        let unsupported = unsupported(&tiers, &self.status.0.protocols);
+        let unsupported = unsupported(&tiers.tiers, &self.status.0.protocols);
         let tiers = self.status.tiers(tiers);
         for (comms, gone) in self.status.replace_tiers(&tiers, &unsupported) {
             comms.send_stopped(
@@ -2918,7 +3017,7 @@ fn merged(
 pub struct TrackerSetup {
     pub info_hashes: InfoHashes,
     pub identity: Identity,
-    pub tiers: Vec<Vec<Tracker>>,
+    pub tiers: AnnounceTiers,
     pub stats: Box<dyn TorrentStatsProvider>,
     pub force_interval: Option<Duration>,
     /// The ports peers reach this session on, read as each announce goes
@@ -2936,7 +3035,8 @@ pub struct TrackerSetup {
 impl TrackerComms {
     /// Announce to the trackers of a multitracker torrent (BEP 12): one
     /// tracker of each tier at a time, the first in it that works, the
-    /// trackers of each tier in random order (see `TrackerList`). A failing tracker
+    /// trackers of each tier in random order, and every tracker on I2P where
+    /// the tiers' rule says so (see `TrackerList`). A failing tracker
     /// is tried again after a delay that grows with each failure
     /// (`retry_delay`).
     ///
@@ -2978,7 +3078,7 @@ impl TrackerComms {
             stopped,
             counts,
         } = setup;
-        let unsupported = unsupported(&tiers, &protocols);
+        let unsupported = unsupported(&tiers.tiers, &protocols);
         let mut tiers = supported_tiers(tiers, &protocols);
         for trackers in &mut tiers {
             trackers.shuffle(&mut crate::random::system());
@@ -3000,7 +3100,8 @@ impl TrackerComms {
             .ids20()
             .map(|info_hash| {
                 // What a route move handed over under this hash goes on here.
-                let started = identity.announcing.take_started(info_hash);
+                let going = identity.announcing.take_going(identity.peer_id, info_hash);
+                let port = *listen_port.borrow();
                 Arc::new(Self {
                     info_hash,
                     identity: identity.clone(),
@@ -3016,9 +3117,9 @@ impl TrackerComms {
                             identity.shape,
                             identity.completion.clone(),
                         )
-                        .going_on(&started),
+                        .going_on(&going, port),
                     ),
-                    started_at: Mutex::new(started),
+                    started_at: Mutex::new(going.started),
                     status: status.clone(),
                     poke: tokio::sync::Notify::new(),
                     stopped: stopped.clone(),
@@ -3167,7 +3268,11 @@ impl TrackerComms {
     /// torrent: the same key, identity, counters and peer stream, in the
     /// same task, stopped with it.
     fn grow(&self, info_hash: Id20, tiers: &[Vec<SupportedTracker>]) {
-        let started = self.identity.announcing.take_started(info_hash);
+        let going = self
+            .identity
+            .announcing
+            .take_going(self.identity.peer_id, info_hash);
+        let port = *self.announce_port.lock().borrow();
         let comms = Arc::new(Self {
             info_hash,
             identity: self.identity.clone(),
@@ -3183,9 +3288,9 @@ impl TrackerComms {
                     self.identity.shape,
                     self.identity.completion.clone(),
                 )
-                .going_on(&started),
+                .going_on(&going, port),
             ),
-            started_at: Mutex::new(started),
+            started_at: Mutex::new(going.started),
             status: self.status.clone(),
             poke: tokio::sync::Notify::new(),
             stopped: self.stopped.clone(),
@@ -4360,6 +4465,8 @@ mod availability_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
+mod i2p_every_tests;
+#[cfg(test)]
 mod i2p_tests;
 #[cfg(test)]
 mod reach_tests;
@@ -4367,3 +4474,6 @@ mod reach_tests;
 mod tests;
 #[cfg(test)]
 mod upkeep_tests;
+
+#[cfg(test)]
+mod handover_tests;

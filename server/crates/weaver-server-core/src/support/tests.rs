@@ -659,6 +659,7 @@ fn held_torrent(
         route_reason: Some(TorrentRouteReason::LegDown),
         paused_by: None,
         category: Some(SENTINEL.into()),
+        cross_seed: None,
         scope: TorrentScope::Category(4),
         private: true,
         forced: false,

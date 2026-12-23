@@ -183,6 +183,9 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn exists(&self, at: &Location) -> Result<bool>;
     // Which file the entry is.
     fn identity(&self, at: &Location) -> Result<FileId>;
+    // `identity` of the entry itself, never of what a link leads to, and
+    // with no access to its bytes asked for.
+    fn entry_identity(&self, at: &Location) -> Result<FileId>;
     // Of the storage holding what is there, a missing one refused.
     fn space(&self, at: &Location) -> Result<Space>;
     fn list(&self, at: &Location) -> Result<Listing>;
@@ -232,6 +235,12 @@ pub(crate) trait Handle: Send + Sync {
     fn set_len(&self, len: u64) -> Result<()>;
     fn stat(&self) -> Result<Stat>;
     fn identity(&self) -> Result<FileId>;
+    // The names the file has; none where the storage does not say.
+    fn links(&self) -> Result<Option<u64>>;
+    // A copy of the file at `to`, which must be free, that shares its bytes
+    // until either is written. Never the bytes copied: `Cause::Unsupported`
+    // or `Cause::CrossDevice` where there is no such call, nothing made.
+    fn clone_to(&self, to: &Location) -> Result<()>;
     fn set_permissions(&self, permissions: Permissions) -> Result<()>;
     // A region never written takes no space from here on.
     fn mark_sparse(&self) -> Result<()>;

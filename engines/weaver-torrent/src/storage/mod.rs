@@ -83,7 +83,8 @@ pub use crate::torrent_state::StoredPiece;
 
 /// Whether a write failed in a way later writes likely will too while reads
 /// still work: no space, a quota, a read-only or forbidding file system, a
-/// file past its size limit. The torrent stops downloading and keeps seeding
+/// file past its size limit, or a storage that says it may not write yet
+/// (`ResourceBusy`). The torrent stops downloading and keeps seeding
 /// (libtorrent `torrent::handle_disk_error` enters upload mode on these write
 /// errors).
 pub fn write_refused(error: &anyhow::Error) -> bool {
@@ -92,7 +93,12 @@ pub fn write_refused(error: &anyhow::Error) -> bool {
         cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
             matches!(
                 error.kind(),
-                StorageFull | QuotaExceeded | ReadOnlyFilesystem | PermissionDenied | FileTooLarge
+                StorageFull
+                    | QuotaExceeded
+                    | ReadOnlyFilesystem
+                    | PermissionDenied
+                    | FileTooLarge
+                    | ResourceBusy
             )
         })
     })

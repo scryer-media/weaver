@@ -19,7 +19,7 @@ use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{
     Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
 };
-use crate::torrents::model::current_name;
+use crate::torrents::model::{CrossSeed, LinkedFault, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::sessions::{RouteKey, RoutePlan, TorrentRouteReason};
 use crate::torrents::status::Engine;
@@ -70,7 +70,12 @@ pub struct TorrentView {
     pub route_reason: Option<TorrentRouteReason>,
     /// Who holds it stopped, while a hold does.
     pub paused_by: Option<HoldOrigin>,
+    /// The category it is stored in; what a client is told over the API of
+    /// another download client is `reported_category`.
     pub category: Option<String>,
+    /// How it was placed from another torrent's files; None for one that
+    /// was not.
+    pub cross_seed: Option<CrossSeed>,
     /// The scope selected by its tracker rule, category, or the default.
     pub scope: TorrentScope,
     pub private: bool,
@@ -219,6 +224,7 @@ impl TorrentView {
             route_reason,
             paused_by,
             category,
+            cross_seed,
             scope,
             private,
             forced,
@@ -305,6 +311,7 @@ impl TorrentView {
             route_reason: *route_reason,
             paused_by: *paused_by,
             category: category.clone(),
+            cross_seed: cross_seed.clone(),
             scope: *scope,
             private: *private,
             forced: *forced,
@@ -950,6 +957,21 @@ impl TorrentService {
             stated,
             route_reason,
         } = status::Why::split(why);
+        // The other torrent goes by its name where a person reads it.
+        let detail = match stated {
+            Some(status::Stated::Linked(LinkedFault::ListedByAnother { other })) => self
+                .inner
+                .snapshot
+                .row(other)
+                .map(|row| {
+                    format!(
+                        "the torrent \"{}\" has one of the files to be written, and nothing is written to it",
+                        row.view.name
+                    )
+                })
+                .or(detail),
+            _ => detail,
+        };
         let (wanted, wanted_have) = wanted(
             torrent.layout.as_deref(),
             &torrent.levels,
@@ -987,6 +1009,7 @@ impl TorrentService {
             category: settings
                 .category(record.category_id)
                 .map(|category| category.name.clone()),
+            cross_seed: record.cross_seed.clone(),
             private: torrent.record.private,
             forced: record.forced,
             // Over the bytes it wants, all of them had when it wants none

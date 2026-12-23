@@ -648,6 +648,750 @@ type CreateApiKeyResult {
 	rawKey: String!
 }
 
+"""
+A cross-seed that was added.
+"""
+type CrossSeedAdded {
+	"""
+	Its job id.
+	"""
+	id: Int!
+	"""
+	The job id of the torrent whose files it seeds.
+	"""
+	sourceId: Int!
+	"""
+	How its files were proven to be its own.
+	"""
+	proof: CrossSeedProof!
+	"""
+	How they were made from the other torrent's.
+	"""
+	link: CrossSeedLink!
+	"""
+	What it does first.
+	"""
+	start: CrossSeedStart!
+	"""
+	How many bytes it has to download: those of every piece a file the
+	other torrent lacks has a part in.
+	"""
+	bytesLeft: Int!
+}
+
+"""
+An indexer searched for cross-seeds.
+"""
+type CrossSeedIndexer {
+	id: Int!
+	name: String!
+	"""
+	Where it is asked, without its API key.
+	"""
+	url: String!
+	"""
+	Whether it is asked with an API key.
+	"""
+	hasApiKey: Boolean!
+	enabled: Boolean!
+	"""
+	The categories a search is limited to; none for all.
+	"""
+	categories: [Int!]!
+	"""
+	Until when it is not asked anything, as it said itself; null when it
+	may be asked now.
+	"""
+	snoozedUntil: DateTime
+	"""
+	When the last daily pass over the torrents began on it; null before
+	the first.
+	"""
+	lastSweepAt: DateTime
+}
+
+"""
+An indexer to search for cross-seeds.
+"""
+input CrossSeedIndexerInput {
+	name: String!
+	"""
+	Its Torznab address, http or https, with no query: the API key is
+	given apart.
+	"""
+	url: String!
+	"""
+	Null for none; on an update, the stored one is kept when this is not
+	given.
+	"""
+	apiKey: String
+	enabled: Boolean!
+	"""
+	The categories a search is limited to; none for all.
+	"""
+	categories: [Int!]! = []
+}
+
+"""
+What an indexer was found to be when it was asked.
+"""
+enum CrossSeedIndexerStatus {
+	"""
+	It answers searches.
+	"""
+	OK
+	"""
+	Its stored API key does not open with this instance's key.
+	"""
+	KEY_SEALED
+	"""
+	It asked not to be asked anything for now, and was not.
+	"""
+	SNOOZED
+	"""
+	It said that too much was asked of it.
+	"""
+	RATE_LIMITED
+	"""
+	The cross-seed search route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes are being changed.
+	"""
+	ROUTES_CHANGING
+	"""
+	Its name does not resolve.
+	"""
+	NAME_UNRESOLVED
+	"""
+	Its address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	Its URL, or one it redirects to, cannot be asked.
+	"""
+	BAD_URL
+	"""
+	It does not take the API key.
+	"""
+	UNAUTHORIZED
+	"""
+	It answered with an HTTP error.
+	"""
+	HTTP_ERROR
+	"""
+	Its answer is over the bound of one.
+	"""
+	TOO_LARGE
+	"""
+	Its answer is not one of a Torznab indexer.
+	"""
+	NOT_TORZNAB
+	"""
+	It refused the request.
+	"""
+	REFUSED
+	"""
+	It answers no search.
+	"""
+	NO_SEARCH
+}
+
+"""
+What came of asking an indexer what it answers.
+"""
+type CrossSeedIndexerTest {
+	status: CrossSeedIndexerStatus!
+	"""
+	The HTTP status of an HTTP error.
+	"""
+	httpStatus: Int
+	"""
+	Until when it is not asked anything.
+	"""
+	snoozedUntil: DateTime
+}
+
+"""
+How a cross-seed's files were made from another torrent's.
+"""
+enum CrossSeedLink {
+	"""
+	Files of their own that share blocks until one is written.
+	"""
+	CLONED
+	"""
+	The other torrent's very files under other names.
+	"""
+	HARD_LINKED
+	"""
+	The other torrent's files, or hard links of them, once; copied since
+	by a move.
+	"""
+	COPIED
+	"""
+	The other torrent's files, where they are and as they are named.
+	"""
+	IN_PLACE
+}
+
+"""
+What asked for a torrent to be made from another's files.
+"""
+enum CrossSeedOrigin {
+	"""
+	The operator, or an app that added it.
+	"""
+	OPERATOR
+	"""
+	An RSS feed, by a rule with the `MATCH` action.
+	"""
+	FEED
+	"""
+	An indexer, by a search of it.
+	"""
+	INDEXER
+	"""
+	A program that announced a release to `POST /api/announce`.
+	"""
+	ANNOUNCE
+}
+
+"""
+One page of the cross-seeds made from a torrent's files.
+"""
+type CrossSeedPage {
+	"""
+	The page's torrents, by job id.
+	"""
+	items: [Torrent!]!
+	"""
+	The `after` of the next page; null on the last.
+	"""
+	nextCursor: String
+	"""
+	How many there are in all: counted only when selected.
+	"""
+	totalCount: Int!
+}
+
+"""
+How a cross-seed's files were proven to be its own.
+"""
+enum CrossSeedProof {
+	"""
+	Both torrents give each file the same hash.
+	"""
+	BY_ROOT
+	"""
+	Both torrents give every piece the same hash.
+	"""
+	BY_PIECE_HASHES
+	"""
+	Pieces of each file were read and checked.
+	"""
+	BY_READING
+}
+
+"""
+A cross-seed that was refused. Nothing of it is kept.
+"""
+type CrossSeedRefusal {
+	"""
+	What it was refused for.
+	"""
+	code: CrossSeedRefusalCode!
+	"""
+	Why, under that code.
+	"""
+	reason: CrossSeedRefusalReason!
+	"""
+	The torrent here the reason is about: the first one that was looked
+	at, where several were.
+	"""
+	torrentId: Int
+	"""
+	The file the reason is about, by its index in the torrent refused.
+	"""
+	file: Int
+	"""
+	The piece the reason is about, by its index in the torrent refused.
+	"""
+	piece: Int
+	"""
+	The file no torrent here has, by its index in the torrent refused.
+	"""
+	missingFile: Int
+	"""
+	How many bytes of its content `torrentId` lacks.
+	"""
+	missingBytes: Int
+	"""
+	How many bytes its content is.
+	"""
+	contentBytes: Int
+	"""
+	Whether torrents here were left unlooked at, past the most one add
+	looks at.
+	"""
+	more: Boolean!
+}
+
+"""
+What a cross-seed was refused for.
+"""
+enum CrossSeedRefusalCode {
+	"""
+	The torrent is here already, and has nothing to gain: every tracker
+	submitted is one of its own, or it is private.
+	"""
+	ALREADY_HELD
+	"""
+	Torrents are turned off.
+	"""
+	TORRENTS_OFF
+	"""
+	It is no torrent file that can be read.
+	"""
+	INVALID
+	"""
+	An ordinary add of the torrent would be refused.
+	"""
+	NOT_ADMITTED
+	"""
+	No torrent here has a file of its largest file's length.
+	"""
+	NOTHING_ALIKE
+	"""
+	None of the torrents looked at has its files, and not all of those
+	here could be looked at yet. Asked for later, it may be added.
+	"""
+	NOT_ALL_SEEN
+	"""
+	No torrent here has all its files.
+	"""
+	NO_MATCH
+	"""
+	A torrent here has files like its own, and they were not proven to
+	be them.
+	"""
+	NOT_PROVEN
+	"""
+	Its files could not be made from the other torrent's.
+	"""
+	NOT_PLACED
+}
+
+"""
+Why, under its `CrossSeedRefusalCode`.
+"""
+enum CrossSeedRefusalReason {
+	"""
+	`ALREADY_HELD`: `torrentId` is the same torrent.
+	"""
+	ALREADY_HELD
+	"""
+	`TORRENTS_OFF`: torrents are turned off in the settings.
+	"""
+	TORRENTS_OFF
+	"""
+	`INVALID`: the file could not be read as a torrent.
+	"""
+	NOT_A_TORRENT
+	"""
+	`NOT_ADMITTED`: it holds a file of a kind that is refused.
+	"""
+	EXECUTABLE_FILE
+	"""
+	`NOT_ADMITTED`: the torrent has no name.
+	"""
+	UNNAMED
+	"""
+	`NOT_ADMITTED`: the same torrent is still being removed, as
+	`torrentId`.
+	"""
+	BEING_REMOVED
+	"""
+	`NOT_ADMITTED`: files it would have are still being removed with
+	`torrentId`.
+	"""
+	FILES_BEING_REMOVED
+	"""
+	`NOT_ADMITTED`: the same torrent, by its other hash, is `torrentId`.
+	"""
+	HELD_BY_OTHER_HASH
+	"""
+	`NOT_ADMITTED`: it has no network route it can run on.
+	"""
+	NO_NETWORK
+	"""
+	`NOT_ADMITTED`: it may not be saved where it would go.
+	"""
+	FOLDER_NOT_ALLOWED
+	"""
+	`NOTHING_ALIKE`: no file here is as long as its largest.
+	"""
+	NO_FILE_ALIKE
+	"""
+	`NOT_ALL_SEEN`: the files of the torrents here are still being
+	indexed.
+	"""
+	FILES_BEING_INDEXED
+	"""
+	`NOT_ALL_SEEN`: a torrent that may have its files could not be read.
+	"""
+	TORRENT_UNREAD
+	"""
+	`NO_MATCH`: `torrentId` has no file for `file`.
+	"""
+	FILE_UNMATCHED
+	"""
+	`NO_MATCH`: `torrentId` is the same torrent.
+	"""
+	SAME_TORRENT
+	"""
+	`NO_MATCH`: it has no file to match.
+	"""
+	NO_FILES
+	"""
+	`NO_MATCH`: `torrentId` has none of its files.
+	"""
+	NOTHING_PAIRED
+	"""
+	`NO_MATCH`: `torrentId` lacks `missingBytes` of its `contentBytes`,
+	more than a partial match allows.
+	"""
+	TOO_MUCH_MISSING
+	"""
+	`NOT_PROVEN`: `torrentId` was added as complete and has not been
+	checked since. Rechecking it may let this one be added.
+	"""
+	SOURCE_UNCHECKED
+	"""
+	`NOT_PROVEN`: `torrentId` is not complete.
+	"""
+	SOURCE_INCOMPLETE
+	"""
+	`NOT_PROVEN`: `torrentId` is not brought back yet since Weaver
+	started, or could not be: resuming it may let this one be added.
+	"""
+	SOURCE_NOT_RESTORED
+	"""
+	`NOT_PROVEN`: piece `piece` does not match its hash.
+	"""
+	PIECE_MISMATCH
+	"""
+	`NOT_PROVEN`: the two torrents give `file` different hashes.
+	"""
+	FILE_HASH_MISMATCH
+	"""
+	`NOT_PROVEN`: nothing in either torrent can prove the files alike.
+	"""
+	CANNOT_PROVE
+	"""
+	`NOT_PROVEN` or `NOT_PLACED`: the file of `torrentId` matched to
+	`file` is not on the disk.
+	"""
+	SOURCE_FILE_MISSING
+	"""
+	`NOT_PROVEN`: the file matched to `file` is shorter than it should
+	be.
+	"""
+	SOURCE_FILE_TRUNCATED
+	"""
+	`NOT_PROVEN` or `NOT_PLACED`: the file matched to `file` leads
+	outside its torrent's folder.
+	"""
+	SOURCE_FILE_OUTSIDE
+	"""
+	`NOT_PROVEN` or `NOT_PLACED`: `torrentId` keeps its files closed for
+	now, as while they are moved.
+	"""
+	SOURCE_FILES_CLOSED
+	"""
+	`NOT_PROVEN`: Weaver was stopping.
+	"""
+	READ_STOPPED
+	"""
+	`NOT_PROVEN`: the file matched to `file` could not be read.
+	"""
+	READ_FAILED
+	"""
+	`NOT_PLACED`: the folder it would go in is there already.
+	"""
+	DESTINATION_EXISTS
+	"""
+	`NOT_PLACED`: the folder it would go in is there already, and which
+	torrent it is of could not be read just now.
+	"""
+	DESTINATION_UNREAD
+	"""
+	`NOT_PLACED`: the folder it would go in could not be made.
+	"""
+	FOLDER_NOT_MADE
+	"""
+	`NOT_PLACED`: the disk can make no link from where the files are to
+	where they would go.
+	"""
+	LINKS_NOT_SUPPORTED
+	"""
+	`NOT_PLACED`: the file matched to `file` changed since it was
+	matched.
+	"""
+	SOURCE_FILE_CHANGED
+	"""
+	`NOT_PLACED`: `file` has no path of its own inside the folder.
+	"""
+	PATH_NOT_USABLE
+	"""
+	`NOT_PLACED`: `file` has the same path as another of its files on the
+	disk it would go on, as names that differ in letter case can.
+	"""
+	PATH_TAKEN
+	"""
+	`NOT_PLACED`: `file` could not be linked.
+	"""
+	FILE_NOT_LINKED
+	"""
+	`NOT_PLACED`: `file`, which would be a hard link, shares a piece with
+	`missingFile`, which is not here.
+	"""
+	SHARED_PIECE
+}
+
+"""
+One item a cross-seed was asked for.
+"""
+type CrossSeedSnatch {
+	"""
+	How far the fetch of its .torrent is.
+	"""
+	state: CrossSeedSnatchState!
+	"""
+	What came of it; null until that is known.
+	"""
+	decision: CrossSeedSnatchDecision
+	"""
+	When it last moved.
+	"""
+	at: DateTime!
+	"""
+	What asked for it.
+	"""
+	origin: CrossSeedOrigin
+	"""
+	The RSS feed that asked for it; null for one no feed did.
+	"""
+	feedId: Int
+	"""
+	The indexer whose search found it; null for one none did.
+	"""
+	indexerId: Int
+	"""
+	How many times its .torrent was asked for.
+	"""
+	attempts: Int!
+}
+
+"""
+What came of an item a cross-seed was asked for.
+"""
+enum CrossSeedSnatchDecision {
+	"""
+	It was added as a cross-seed.
+	"""
+	ADDED
+	"""
+	It was added lacking a little, which it downloads once it is checked.
+	"""
+	ADDED_PARTLY
+	"""
+	It was added lacking more than it downloads unasked: it waits to be
+	resumed.
+	"""
+	ADDED_WAITING
+	"""
+	The torrent is here already.
+	"""
+	ALREADY_HELD
+	"""
+	No complete torrent here is of about the size the item says.
+	"""
+	NO_SIZE_ALIKE
+	"""
+	No torrent here has a file like its largest.
+	"""
+	NOTHING_ALIKE
+	"""
+	No torrent here has all its files.
+	"""
+	NO_MATCH
+	"""
+	One here has some of its files, and lacks too much of it.
+	"""
+	TOO_MUCH_MISSING
+	"""
+	Files were paired with its own, and not proven to be them.
+	"""
+	NOT_PROVEN
+	"""
+	Its files could not be linked.
+	"""
+	NOT_PLACED
+	"""
+	Two of its files have one path on the disk it would go on.
+	"""
+	PATH_TAKEN
+	"""
+	A file that would be linked shares a piece with one not here.
+	"""
+	SHARED_PIECE
+	"""
+	Refused as an ordinary add of it would be.
+	"""
+	NOT_ADMITTED
+	"""
+	Its .torrent could not be fetched.
+	"""
+	FETCH_FAILED
+	"""
+	What it links to is no .torrent.
+	"""
+	NOT_A_TORRENT
+	"""
+	Its .torrent is larger than one may be.
+	"""
+	TOO_LARGE
+	"""
+	The item says no size.
+	"""
+	NO_SIZE
+	"""
+	What it waited for never came while its .torrent was kept.
+	"""
+	EXPIRED
+	"""
+	One this version does not know.
+	"""
+	UNKNOWN
+}
+
+"""
+One page of the items cross-seeds were asked for.
+"""
+type CrossSeedSnatchPage {
+	"""
+	The page's items, the one that moved last first.
+	"""
+	items: [CrossSeedSnatch!]!
+	"""
+	The `after` of the next page; null on the last.
+	"""
+	nextCursor: String
+}
+
+"""
+How far the fetch of an item's .torrent is.
+"""
+enum CrossSeedSnatchState {
+	"""
+	Asked for, or about to be.
+	"""
+	FETCHING
+	"""
+	It came, and is never asked for again.
+	"""
+	FETCHED
+	"""
+	It did not come, and is asked for again after a wait.
+	"""
+	FAILED
+	"""
+	It did not come in three requests, and is not asked for again.
+	"""
+	GAVE_UP
+	"""
+	Never asked for: `decision` says why.
+	"""
+	SKIPPED
+	"""
+	One this version does not know.
+	"""
+	UNKNOWN
+}
+
+"""
+A cross-seed's metainfo: exactly one of base64 or an upload.
+"""
+input CrossSeedSourceInput @oneOf {
+	"""
+	Its metainfo file, base64.
+	"""
+	metainfoBase64: String
+	"""
+	Its metainfo file, uploaded.
+	"""
+	metainfoUpload: Upload
+}
+
+"""
+What a cross-seed that was added does first.
+"""
+enum CrossSeedStart {
+	"""
+	It lacks nothing, and seeds.
+	"""
+	SEEDS
+	"""
+	It is checked, then downloads `bytesLeft` by itself.
+	"""
+	DOWNLOADS
+	"""
+	It is checked, then waits to be resumed: `bytesLeft` is more than one
+	downloads unasked.
+	"""
+	WAITS
+}
+
+"""
+The same torrent is here, and gained trackers of the one submitted.
+"""
+type CrossSeedTrackersAdded {
+	"""
+	The job id of the torrent here.
+	"""
+	id: Int!
+	"""
+	How many trackers it gained.
+	"""
+	count: Int!
+	"""
+	How many more it did not gain, for being of another network than the
+	one it is on: a torrent stays on I2P, or off it.
+	"""
+	leftOut: Int!
+}
+
+"""
+The same torrent is here, and gained none of the trackers of the one
+submitted: it lacks some, and those are of another network than the one
+it is on. A torrent stays on I2P, or off it.
+"""
+type CrossSeedTrackersLeftOut {
+	"""
+	The job id of the torrent here.
+	"""
+	id: Int!
+	"""
+	How many trackers it did not gain.
+	"""
+	leftOut: Int!
+}
+
 enum DatabaseEngineGql {
 	SQLITE
 	POSTGRES
@@ -1758,7 +2502,10 @@ type HistoryItem {
 	failedBytes: Int!
 	health: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
 	createdAt: DateTime!
@@ -1776,6 +2523,18 @@ type HistoryItem {
 	for an admin only.
 	"""
 	attributes: [Attribute!]!
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none. One
+	stored in a category that is or ends so already is reported in that.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's tags, in tag order.
 	"""
@@ -2401,9 +3160,24 @@ type Job {
 	failedBytes: Int!
 	health: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	outputDir: String
 	createdAt: Float
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none. One
+	stored in a category that is or ends so already is reported in that.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's metadata. An RSS job's item link and id are in it for an
 	admin only.
@@ -3696,6 +4470,15 @@ type MutationRoot {
 	"""
 	submitTorrent(input: SubmitTorrentInput!): SubmitTorrentResult!
 	"""
+	Add a torrent as a cross-seed: seeded from links to the files of a
+	torrent already here, once they are proven to be its own, in that
+	torrent's category. One that is here already, and is not private,
+	gains the trackers it does not list yet instead. One that cannot be
+	is answered as a refusal with its code and reason, and nothing of it
+	is kept. An uploaded metainfo file is bounded as `submit` bounds one.
+	"""
+	submitCrossSeed(input: SubmitCrossSeedInput!): SubmitCrossSeedResult!
+	"""
 	Remove the torrent, and its files when `deleteFiles`; return its id.
 	Never refused for a seeding goal still to meet.
 	"""
@@ -3720,7 +4503,8 @@ type MutationRoot {
 	Rename the file at `index` to `path` under the torrent's folder,
 	its parts joined by `/`, on disk when it is there. Refused with
 	`INVALID_NAME`, `NO_SUCH_PATH`, `PADDING_FILE`, `NAME_TAKEN`,
-	`LINKED_PATH` or `RENAME_FAILED`, and nothing changes.
+	`LINKED_PATH`, `SHARED_FILE` when another torrent has the file on
+	disk too, or `RENAME_FAILED`, and nothing changes.
 	"""
 	renameTorrentFile(id: Int!, index: Int!, path: String!): Torrent!
 	"""
@@ -3853,6 +4637,26 @@ type MutationRoot {
 	unit. Never refused for a seeding goal still to meet.
 	"""
 	removeTorrents(ids: [Int!]!, deleteFiles: Boolean! = false): QueueBatchResult!
+	"""
+	Add an indexer to search for cross-seeds. It is searched once the
+	`crossSeedSearch` setting is on.
+	"""
+	addCrossSeedIndexer(input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	"""
+	Change an indexer. One given another URL or API key is asked anew
+	what it answers, and is no longer snoozed.
+	"""
+	updateCrossSeedIndexer(id: Int!, input: CrossSeedIndexerInput!): CrossSeedIndexer!
+	"""
+	Delete an indexer, with what was asked of it. The cross-seeds it
+	found stay.
+	"""
+	deleteCrossSeedIndexer(id: Int!): Boolean!
+	"""
+	Ask an indexer what it answers, on the cross-seed search route. One
+	that asked not to be asked anything for now is not asked.
+	"""
+	testCrossSeedIndexer(id: Int!): CrossSeedIndexerTest!
 }
 
 type NamedId {
@@ -3959,6 +4763,7 @@ enum NetworkConsumerKind {
 	SERVER
 	RSS
 	OUTBOUND
+	CROSS_SEED_SEARCH
 	TORRENT_DEFAULT
 	TORRENT_CATEGORY
 	TORRENT_TRACKER
@@ -4262,6 +5067,19 @@ input PostingJobInput {
 	and the job waits for one of its servers.
 	"""
 	servers: [Int!]
+	"""
+	The password its 7z archive is encrypted with, file names included.
+	At most 128 characters, none a control character. Refused with
+	`POSTING_PASSWORD_INVALID` (reason `EMPTY`, `TOO_LONG`,
+	`CONTROL_CHARACTER`, or `NEEDS_7Z` when the job posts its files as
+	they are).
+	"""
+	archivePassword: String
+	"""
+	The NZB's head carries the archive password. Read only with
+	`archivePassword`.
+	"""
+	passwordInNzb: Boolean! = true
 }
 
 """
@@ -5363,7 +6181,7 @@ type QueryRoot {
 	diskUsage: [DiskUsage!]!
 	"""
 	One torrent by its job id; null when there is none. Its files, peer
-	connections and unpacked files are read here only.
+	connections, cross-seeds and unpacked files are read here only.
 	"""
 	torrent(id: Int!): Torrent
 	"""
@@ -5377,14 +6195,32 @@ type QueryRoot {
 	"""
 	torrentRoutes: [TorrentRoute!]!
 	"""
+	The items cross-seeds were asked for on Weaver's own account, such as
+	those an RSS rule with the `MATCH` action took, the one that moved
+	last first: the `first` after the cursor `after`, 100 when not given
+	and at most 500, with the `after` of the next page, null on the last.
+	An item's link, id and title are not kept, so none is shown.
+	"""
+	crossSeedSnatches(first: Int, after: String): CrossSeedSnatchPage!
+	"""
 	Every torrent, or a category's, in the order they were added: the
 	`first` after the offset cursor `after`, 100 when not given and at
 	most 500, with the `after` of the next page, null on the last. One
 	torrent past the page is read to know whether there is a next;
-	nothing is counted. A torrent's files, peer connections and unpacked
-	files are read on `torrent(id)`, and asking for them here is refused.
+	nothing is counted. A torrent's files, peer connections,
+	cross-seeds and unpacked files are read on `torrent(id)`, and asking
+	for them here is refused.
 	"""
 	torrents(category: String, first: Int, after: String): TorrentPage!
+	"""
+	Every indexer searched for cross-seeds: at most 100.
+	"""
+	crossSeedIndexers: [CrossSeedIndexer!]!
+	"""
+	A fresh archive password: 32 letters and digits from the system's
+	randomness. Nothing is kept.
+	"""
+	newArchivePassword: String!
 	"""
 	Whether the creator can offer I2P without exposing proxy settings.
 	"""
@@ -5658,7 +6494,10 @@ type QueueItem {
 	"""
 	remainingParCount: Int!
 	hasPassword: Boolean!
-	category: String
+	"""
+	Whether Weaver made it on its own from the files of another torrent.
+	"""
+	automaticCrossSeed: Boolean!
 	clientRequestId: String
 	outputDir: String
 	createdAt: DateTime!
@@ -5681,6 +6520,18 @@ type QueueItem {
 	for an admin only.
 	"""
 	attributes: [Attribute!]!
+	"""
+	The category it is reported in to an app that watches one: the one
+	it is stored in, and for an automatic cross-seed that one with
+	`.cross-seed` after it, or `cross-seed` alone when it is in none. One
+	stored in a category that is or ends so already is reported in that.
+	"""
+	category: String
+	"""
+	The category it is stored in, which filters, counts and changes of
+	category go by.
+	"""
+	storedCategory: String
 	"""
 	The job's tags, in tag order.
 	"""
@@ -6125,6 +6976,7 @@ type RssRule {
 enum RssRuleActionGql {
 	ACCEPT
 	REJECT
+	MATCH
 }
 
 input RssRuleInput {
@@ -7624,6 +8476,43 @@ enum SubmissionStatus {
 }
 
 """
+A torrent to add as a cross-seed.
+"""
+input SubmitCrossSeedInput {
+	"""
+	Where it comes from.
+	"""
+	source: CrossSeedSourceInput!
+	"""
+	How its files are matched to those of a torrent here; absent is as
+	`TorrentSettings.crossSeedMatch` says.
+	"""
+	matchMode: TorrentCrossSeedMatch
+}
+
+"""
+What an add of a cross-seed answers: exactly one of the four.
+"""
+type SubmitCrossSeedResult {
+	"""
+	The cross-seed, when it was added.
+	"""
+	added: CrossSeedAdded
+	"""
+	The torrent already here, when it gained trackers instead.
+	"""
+	trackersAdded: CrossSeedTrackersAdded
+	"""
+	The torrent already here, when every tracker it lacks was left out.
+	"""
+	trackersLeftOut: CrossSeedTrackersLeftOut
+	"""
+	Why it was not, when it was refused.
+	"""
+	refusal: CrossSeedRefusal
+}
+
+"""
 One thing to add: text that is an NZB or torrent URL, a magnet link or
 an infohash, or an uploaded NZB, torrent or magnet file.
 """
@@ -7878,10 +8767,11 @@ type SubscriptionRoot {
 	Each torrent's row is read as the service last published it: no
 	files, and a change in the fields that move with the clock alone is
 	told with the next other change. A torrent's files, trackers, peer
-	connections and unpacked files are read on `torrent(id)`, its magnet
-	link and web seeds on `torrent(id)` or a list, and asking for them here is refused. The torrents are followed only once the stored
-	torrents are all read at start: asked before, it is an error with
-	code `TORRENTS_LOADING`.
+	connections, cross-seeds and unpacked files are read on
+	`torrent(id)`, its magnet link, web seeds and `crossSeedOf` on
+	`torrent(id)` or a list, and asking for them here is refused. The
+	torrents are followed only once the stored torrents are all read at
+	start: asked before, it is an error with code `TORRENTS_LOADING`.
 	"""
 	torrentRowUpdates(ids: [Int!]!): TorrentChanges!
 	"""
@@ -8348,6 +9238,16 @@ type Torrent {
 	"""
 	trackers: [TorrentTracker!]!
 	"""
+	What asked for it to be made from another torrent's files; null for
+	a torrent that is not a cross-seed.
+	"""
+	crossSeedOrigin: CrossSeedOrigin
+	"""
+	How its files were made from the other torrent's; null for a torrent
+	that is not a cross-seed.
+	"""
+	crossSeedLink: CrossSeedLink
+	"""
 	Its magnet link, as qBittorrent's Copy > Magnet link writes it: its
 	hashes, its name, its size once its metadata is known, each tracker
 	by tier and each BEP 19 web seed. Tracker URLs are written for an
@@ -8368,6 +9268,19 @@ type Torrent {
 	under `torrentRowUpdates`.
 	"""
 	webSeeds: [String!]!
+	"""
+	The job id of the torrent whose files it was made from; null for one
+	that is not a cross-seed, and once that torrent is gone. Read only
+	when selected; the torrents of one list share one load. Refused
+	under `torrentRowUpdates`.
+	"""
+	crossSeedOf: Int
+	"""
+	The cross-seeds made from its files, by job id: the `first` after
+	the cursor `after`, 100 when not given and at most 500. Read on
+	`torrent(id)` and `torrentUpdates(id)` only.
+	"""
+	crossSeeds(first: Int, after: String): CrossSeedPage!
 	"""
 	The seeding goal still to meet; absent once it is met and for a
 	torrent with no goal.
@@ -8479,6 +9392,25 @@ type TorrentCreatePlan {
 	totalBytes: Int!
 	pieceLength: Int!
 	pieceCount: Int!
+}
+
+"""
+How the files of a torrent are matched to those of one held here.
+"""
+enum TorrentCrossSeedMatch {
+	"""
+	Every file has a partner of its size at its own path.
+	"""
+	STRICT
+	"""
+	Files may be named and laid out otherwise.
+	"""
+	FLEXIBLE
+	"""
+	As `FLEXIBLE`, and up to 2 percent of the content may be missing: it
+	is downloaded.
+	"""
+	PARTIAL
 }
 
 """
@@ -9498,6 +10430,16 @@ type TorrentSettings {
 	How long, in seconds, it stays under that rate before it is slow.
 	"""
 	slowInactiveSecs: Int!
+	"""
+	How the files of a torrent made from one held here are matched to
+	that one's, when what asks for it does not say.
+	"""
+	crossSeedMatch: TorrentCrossSeedMatch!
+	"""
+	Whether the indexers are searched for cross-seeds of the torrents held
+	here.
+	"""
+	crossSeedSearch: Boolean!
 }
 
 input TorrentSettingsInput {
@@ -9576,6 +10518,8 @@ input TorrentSettingsInput {
 	Seconds.
 	"""
 	slowInactiveSecs: Int
+	crossSeedMatch: TorrentCrossSeedMatch
+	crossSeedSearch: Boolean
 	"""
 	With `enabled: false`: how the torrents still running end. Left
 	out, they stop at once.
@@ -9705,6 +10649,23 @@ enum TorrentStateReason {
 	Fetching its metadata, with no peers named that may serve it.
 	"""
 	FETCH_WAITING
+	"""
+	Stopped, as its files are another torrent's too, which it never
+	writes: one no longer matches it, or a piece would have to be
+	written. `stateDetail` says which.
+	"""
+	LINKED_FILES
+	"""
+	Stopped, as another torrent has a file this one has to write, with
+	what may be other content: nothing is written to it. `stateDetail`
+	names the other torrent.
+	"""
+	LISTED_FILES
+	"""
+	Writing nothing until it is known whether another torrent has its
+	files: it fetches nothing and keeps seeding.
+	"""
+	LISTERS_UNKNOWN
 }
 
 input TorrentTestInput {
@@ -10478,6 +11439,14 @@ type UploadJob {
 	"""
 	servers: [Int!]!
 	"""
+	Its 7z archive is encrypted with a password.
+	"""
+	hasArchivePassword: Boolean!
+	"""
+	Its NZB carries the archive password; null when it has none.
+	"""
+	passwordInNzb: Boolean
+	"""
 	Its progress while a run is under way for it; null otherwise.
 	"""
 	progress: PostingProgress
@@ -10485,6 +11454,11 @@ type UploadJob {
 	A torrent job's options and what it made; null for a usenet job.
 	"""
 	torrent: UploadTorrent
+	"""
+	The password its 7z archive is encrypted with; null when it has none,
+	and in a page of jobs: read the job on its own. An Admin key only.
+	"""
+	archivePassword: String
 	"""
 	Its tags, in tag order.
 	"""

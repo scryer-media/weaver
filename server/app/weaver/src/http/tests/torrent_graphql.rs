@@ -97,7 +97,7 @@ fn bstr(out: &mut Vec<u8>, bytes: &[u8]) {
 
 // A one-file torrent's metainfo, base64. Nothing is fetched, so the piece
 // hashes only need the right length.
-fn metainfo(name: &str, length: usize) -> String {
+pub(super) fn metainfo(name: &str, length: usize) -> String {
     let mut info = b"d".to_vec();
     bstr(&mut info, b"length");
     info.extend_from_slice(format!("i{length}e").as_bytes());
@@ -248,7 +248,7 @@ async fn graphql(app: &Router, query: &str) -> serde_json::Value {
 }
 
 // A torrent client under the global seeding policy `seeding`, started.
-async fn started(
+pub(super) async fn started(
     dir: &std::path::Path,
     db: &Database,
     seeding: Option<SeedingPolicy>,

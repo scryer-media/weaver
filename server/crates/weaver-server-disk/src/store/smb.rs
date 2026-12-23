@@ -270,6 +270,10 @@ impl Backend for SmbBackend {
         self.stat(at)?.id.ok_or_else(unsupported)
     }
 
+    fn entry_identity(&self, at: &Location) -> Result<FileId> {
+        self.identity(at)
+    }
+
     fn space(&self, at: &Location) -> Result<Space> {
         let (wire, path) = self.reach(at)?;
         if !path.components().is_empty() {
@@ -550,6 +554,15 @@ impl Handle for ShareFile {
 
     fn identity(&self) -> Result<FileId> {
         self.facts()?.identity.map(id_of).ok_or_else(unsupported)
+    }
+
+    // What is asked of the server for a file does not tell its names.
+    fn links(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn clone_to(&self, _to: &Location) -> Result<()> {
+        Err(unsupported())
     }
 
     // A share keeps one of them: whether the file is read-only.

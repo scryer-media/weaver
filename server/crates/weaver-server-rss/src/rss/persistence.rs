@@ -11,6 +11,7 @@ pub const SEEN_KEY_LEN: usize = SEEN_KEY_PREFIX.len() + 64;
 // change to either, or to what is hashed, makes every item seen before new.
 const SEEN_ID_CONTEXT: &str = "weaver rss seen item id v1";
 const SEEN_TITLE_CONTEXT: &str = "weaver rss seen item title v1";
+const ANNOUNCE_ID_CONTEXT: &str = "weaver announced release id v1";
 
 // What names a feed's item. Nothing time-like: a feed's dates for an item
 // change.
@@ -45,6 +46,22 @@ pub fn seen_item_key(id: SeenId<'_>) -> String {
         SeenId::Title(title) => blake3::derive_key(SEEN_TITLE_CONTEXT, title.as_bytes()),
     };
     format!("{SEEN_KEY_PREFIX}{}", hex::encode(digest))
+}
+
+// What says which item of a feed a cross-seed was asked for with, by its
+// guid: the guid itself is often a link with a passkey in it.
+pub fn guid_hash(item_id: &str) -> [u8; 32] {
+    *blake3::hash(item_id.as_bytes()).as_bytes()
+}
+
+// The same of a release announced, which is one of its tracker's: the ids of
+// two trackers may be alike.
+pub fn announce_hash(tracker: &str, guid: &str) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(ANNOUNCE_ID_CONTEXT);
+    hasher.update(&(tracker.len() as u64).to_le_bytes());
+    hasher.update(tracker.as_bytes());
+    hasher.update(guid.as_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 // The stored ids an item named by `item_id` may be found under: its key,

@@ -187,6 +187,11 @@ impl Disk {
         self.serving(at)?.identity(at)
     }
 
+    // `identity_blocking` of the entry itself: a link is not followed.
+    pub fn entry_identity_blocking(&self, at: &Location) -> Result<FileId> {
+        self.serving(at)?.entry_identity(at)
+    }
+
     // The space of the filesystem or the share `at` is on, where something is
     // there.
     pub fn space_blocking(&self, at: &Location) -> Result<Space> {
@@ -624,6 +629,20 @@ impl DiskFile {
 
     pub fn identity(&self) -> Result<FileId> {
         self.0.identity()
+    }
+
+    // The names the file has on its storage, its hard links; none where the
+    // storage does not say, as a share does not.
+    pub fn links(&self) -> Result<Option<u64>> {
+        self.0.links()
+    }
+
+    // A copy of the file at `to`, which must be free, that takes no room and
+    // shares its bytes until either is written. The bytes are never copied:
+    // `Cause::Unsupported` or `Cause::CrossDevice` where the filesystem has
+    // no such call or not between these two, and nothing is made.
+    pub fn clone_to(&self, to: &Location) -> Result<()> {
+        self.0.clone_to(to)
     }
 
     pub fn set_permissions(&self, permissions: Permissions) -> Result<()> {

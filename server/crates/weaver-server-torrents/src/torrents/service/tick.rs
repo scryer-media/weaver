@@ -3,6 +3,8 @@
 
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::intake::Resolving;
+use super::live::Live;
+use super::restore::Attached;
 use super::{ActionError, PeerTerms, TICK, TorrentService, ignored_of, load_of, state_error};
 use crate::jobs::JobId;
 use crate::proxies::{ResolvedBy, TorrentScope};
@@ -19,7 +21,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
 use weaver_server_settings::categories::model::resolve_category_config;
-use weaver_torrent::{Identity, Session};
+use weaver_server_torrent_store::torrents::listed::ListersUnknown;
+use weaver_torrent::{Identity, Leave, Session};
+
+// A torrent taken from its session by a pass over the routes: whether it
+// goes on in another, or once its route is back, or stops here.
+struct Leaving {
+    job_id: JobId,
+    attached: Attached,
+    moving: Option<Leave>,
+}
 
 // The steps of torrents' unpacking ending the settle loop has out, one a
 // torrent at most: each a write queued on its torrent's lane, which a held
@@ -328,9 +339,10 @@ impl TorrentService {
                 self.inner.signal.forget_writes(job_id);
                 continue;
             };
-            if let Some(error) = self.inner.signal.take_refused(job_id) {
+            if let Some(fault) = self.inner.signal.take_refused(job_id) {
                 self.inner.signal.forget_writes(job_id);
-                self.fail(job_id, error).await;
+                // Its history entry keeps the words.
+                self.fail(job_id, fault.to_string()).await;
                 continue;
             }
             if self.inner.signal.take_landed(job_id) {
@@ -560,6 +572,7 @@ impl TorrentService {
         // The jobs still to restore are restored off the tick, which goes on
         // at once: a torrent reads as kept until its job is back.
         self.start_restores();
+        self.ask_listers().await;
         self.follow_routes().await;
         // Taken after the routes are followed, whose readings take their
         // own: no reading in the tick runs from before one already kept.
@@ -582,9 +595,51 @@ impl TorrentService {
         self.inner.ticks.send_modify(|ticks| *ticks += 1);
     }
 
+    // The torrents whose writes wait to know who else lists their files ask
+    // again, a few at a tick. One that knows fetches again, unless its disk
+    // holds it too, whose own wake lets it go; what it now knows stops it
+    // at its next write, or lets that one through.
+    async fn ask_listers(&self) {
+        for job_id in self.inner.signal.unsure(ASKED_AT_A_TICK) {
+            let store = self
+                .with_torrent(job_id, |torrent| Ok(torrent.store.clone()))
+                .await
+                .ok()
+                .flatten();
+            let Some(store) = store else {
+                self.inner.signal.sure(job_id);
+                continue;
+            };
+            let asked = Arc::clone(&store);
+            let known = tokio::task::spawn_blocking(move || asked.look_again())
+                .await
+                .unwrap_or(false);
+            if !known {
+                continue;
+            }
+            let _ = self
+                .with_torrent(job_id, |torrent| {
+                    let run = torrent
+                        .attached
+                        .as_ref()
+                        .and_then(|attached| attached.handle.live());
+                    match run {
+                        // The write that was refused has yet to reach the
+                        // session: looked at again at the next tick.
+                        Some(run) if !run.upload_mode() => return Ok(()),
+                        Some(run) if torrent.disk_held.is_none() => run.leave_upload_mode(),
+                        Some(_) | None => {}
+                    }
+                    self.inner.signal.sure(job_id);
+                    Ok(())
+                })
+                .await;
+        }
+    }
+
     // A torrent whose route changed moves to the new route's session, and
     // one whose peer terms changed goes through its session again; one
-    // whose route went down is held, and comes back when it is up. A
+    // whose route went down is held, and goes on when it is up. A
     // session the settings would now open otherwise, or whose leg was
     // revoked under it, opens again, its torrents with it; one left on a
     // session its route no longer runs moves to the one it does. A magnet
@@ -607,7 +662,9 @@ impl TorrentService {
         let mut plans: HashMap<TorrentScope, RoutePlan> = HashMap::new();
         let mut pins = Vec::new();
         let mut i2p = Vec::new();
-        let mut leaving = Vec::new();
+        let mut leaving: Vec<Leaving> = Vec::new();
+        // The routes of torrents that could not leave this pass.
+        let mut staying = BTreeSet::new();
         let mut checkpoints = Vec::new();
         let mut claims = Vec::new();
         let saves = {
@@ -637,6 +694,11 @@ impl TorrentService {
                 if (busy && torrent.layout.is_some())
                     || matches!(torrent.resolving, Some(Resolving::Adding))
                 {
+                    if torrent.attached.is_some()
+                        && let Some(key) = torrent.route.key()
+                    {
+                        staying.insert(key.clone());
+                    }
                     continue;
                 }
                 let job_id = torrent.record.job_id;
@@ -691,10 +753,29 @@ impl TorrentService {
                     continue;
                 }
                 let terms = PeerTerms::of(&settings, rule);
+                // A new client is a new peer to its trackers: they hear the
+                // old one stop. Any other change is a move, and so is an
+                // outage: the torrent goes on once its route is back.
+                let new_client = torrent
+                    .attached
+                    .as_ref()
+                    .is_some_and(|attached| attached.terms.client != terms.client);
                 if let Some(reason) = &plan.down {
                     down.insert(plan.key.clone(), reason.clone());
+                    if let Some(attached) = torrent.attached.as_ref() {
+                        // Nothing more leaves by the route that is down.
+                        if torrent.route.key() == Some(&plan.key) {
+                            attached.session.withhold_stopped();
+                        }
+                        self.leave_running(
+                            torrent,
+                            now,
+                            !new_client,
+                            &mut checkpoints,
+                            &mut leaving,
+                        );
+                    }
                     torrent.settle(now);
-                    torrent.attached = None;
                     torrent.engine = Engine::Absent;
                     // Its run ended with its leg: so does a wait for room.
                     self.end_disk_room(torrent);
@@ -712,27 +793,7 @@ impl TorrentService {
                                 .is_some_and(|open| Arc::ptr_eq(open, &attached.session))
                     })
                 {
-                    // A new client is a new peer to its trackers: they hear
-                    // the old one stop. Any other change is a move.
-                    let new_client = torrent
-                        .attached
-                        .as_ref()
-                        .is_some_and(|attached| attached.terms.client != terms.client);
-                    if self.inner.signal.take_unsaved_one(job_id)
-                        && let Some(taken) = super::checkpoints::take_checkpoint(torrent, now)
-                    {
-                        checkpoints.push(taken);
-                    }
-                    torrent.settle(now);
-                    if torrent.attached.is_some()
-                        && let Some(resume) = torrent.take_resume(now, true)
-                    {
-                        checkpoints
-                            .push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
-                    }
-                    if let Some(attached) = torrent.attached.take() {
-                        leaving.push((attached, !new_client));
-                    }
+                    self.leave_running(torrent, now, !new_client, &mut checkpoints, &mut leaving);
                     torrent.engine = Engine::Absent;
                     torrent.run_error = None;
                     self.end_disk_room(torrent);
@@ -773,14 +834,29 @@ impl TorrentService {
             }
             self.queue_taken_checkpoints(checkpoints)
         };
-        for (attached, moving) in leaving {
-            attached.leave(moving).await;
+        #[cfg(any(test, feature = "test-support"))]
+        if !leaving.is_empty() {
+            self.inner.holds.let_go.wait().await;
+        }
+        let mut told = Vec::with_capacity(leaving.len());
+        for left in leaving {
+            left.attached.leave(left.moving).await;
+            // Its run went on until here: what it moved since it was read
+            // is told and kept with the rest.
+            let mut live = self.inner.live.lock().await;
+            if let Some(torrent) = live.get_mut(&left.job_id)
+                && torrent.attached.is_none()
+            {
+                torrent.count_last(&left.attached, self.inner.clock.unix_ms());
+                told.push(left.job_id);
+            }
         }
         self.save_route_pins(pins, i2p).await;
         for save in saves {
             self.checkpoint_landed(save).await;
         }
         drop(claims);
+        self.save_last_counts(&told).await;
         // Cancellation is asynchronous. Let each old fetch release its hash
         // outside the live lock before a new fetch uses the same session.
         for mut ended in cancelled_fetches {
@@ -792,6 +868,9 @@ impl TorrentService {
         for key in &outdated {
             self.inner.sessions.drop_route(key).await;
         }
+        // A session stops once each of its torrents has handed over: one
+        // still in it leaves it in the next pass.
+        down.retain(|key, _| !staying.contains(key));
         for (key, reason) in down {
             self.inner.sessions.hold(&key, reason).await;
         }
@@ -816,6 +895,62 @@ impl TorrentService {
         }
         for job_id in unresolved {
             self.resolve(job_id).await;
+        }
+    }
+
+    // Take `torrent` from its session, if it is in one, to leave it once the
+    // live list is let go: read, and what it holds and moved kept.
+    fn leave_running(
+        &self,
+        torrent: &mut Live,
+        now: i64,
+        moving: bool,
+        checkpoints: &mut Vec<super::checkpoints::CheckpointTaken>,
+        leaving: &mut Vec<Leaving>,
+    ) {
+        let job_id = torrent.record.job_id;
+        if self.inner.signal.take_unsaved_one(job_id)
+            && let Some(taken) = super::checkpoints::take_checkpoint(torrent, now)
+        {
+            checkpoints.push(taken);
+        }
+        torrent.settle(now);
+        if torrent.attached.is_some()
+            && let Some(resume) = torrent.take_resume(now, true)
+        {
+            checkpoints.push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
+        }
+        if let Some(attached) = torrent.attached.take() {
+            leaving.push(Leaving {
+                job_id,
+                attached,
+                // A stop from here on is asked of a torrent in no session.
+                moving: moving.then(|| torrent.identity.leaving()),
+            });
+        }
+    }
+
+    // Saves the ledgers of `left`, torrents out of their sessions, with what
+    // each moved after its ledger was taken: one whose route is down may
+    // wait for it until the process ends.
+    async fn save_last_counts(&self, left: &[JobId]) {
+        if left.is_empty() {
+            return;
+        }
+        let saves = {
+            let mut live = self.inner.live.lock().await;
+            let now = self.inner.clock.unix_ms();
+            let taken = left
+                .iter()
+                .filter_map(|job_id| {
+                    let resume = live.get_mut(job_id)?.take_resume(now, false)?;
+                    Some(super::checkpoints::CheckpointTaken::ledger(*job_id, resume))
+                })
+                .collect();
+            self.queue_taken_checkpoints(taken)
+        };
+        for save in saves {
+            self.checkpoint_landed(save).await;
         }
     }
 
@@ -1026,7 +1161,22 @@ impl TorrentService {
                 .map(|(level, file)| level.held_by(file.padding))
                 .collect();
             let ignored = ignored_of(&held);
-            let copied = relevel_off(Arc::clone(&store), ignored).await;
+            self.place_for_copy(job_id).await;
+            let copied = loop {
+                let mut ticks = self.ticks();
+                ticks.mark_unchanged();
+                let copied = relevel_off(Arc::clone(&store), ignored.clone()).await;
+                // Not known yet who else lists the files: the copy waits for
+                // that, as a write does. The torrent's end ends this wait.
+                if !matches!(&copied, Err(error) if ListersUnknown::is_io(error)) {
+                    break copied;
+                }
+                if ticks.changed().await.is_err() {
+                    break copied;
+                }
+                let asked = Arc::clone(&store);
+                let _ = tokio::task::spawn_blocking(move || asked.look_again()).await;
+            };
             let now = self.inner.clock.unix_ms();
             let next = 'next: {
                 self.ensure(&[job_id]).await;
@@ -1110,9 +1260,7 @@ impl TorrentService {
                         // memory still holds are stored back.
                         self.store_back(torrent, reopened.is_some()).await;
                         landing = self.stop_torrent(torrent, now).await;
-                        torrent.copy_error = Some(format!(
-                            "could not copy a file's bytes out of the side store: {error}"
-                        ));
+                        torrent.copy_error = Some(Arc::new(error));
                     }
                 }
                 if next.is_none() {
@@ -1474,6 +1622,9 @@ impl TorrentService {
         self.inner.sweeps_held.subscribe()
     }
 }
+
+// The most torrents one tick asks again who else lists their files.
+const ASKED_AT_A_TICK: usize = 16;
 
 // `TorrentStore::relevel` off the runtime: it waits on the torrent's reads
 // and writes under way, and copies bytes when there are some to copy.

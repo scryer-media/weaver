@@ -3,6 +3,7 @@
 #![recursion_limit = "256"]
 
 mod common;
+mod cross_seed_indexers;
 
 mod auth_and_keys;
 mod backups;

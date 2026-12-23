@@ -52,8 +52,10 @@ use weaver_torrent::{ResumePeers, Session, TorrentVersion, TrackerAnnounce};
 mod batch_intents;
 mod checkpoints;
 mod completion;
+mod cross_seed;
 mod disk_room;
 mod intake;
+mod kept_folders;
 mod listing;
 mod magnet;
 mod magnet_metadata;
@@ -269,6 +271,22 @@ async fn reopen(service: &TorrentService) {
 
 fn set_clock() -> Arc<ManualClock> {
     Arc::new(ManualClock::at_unix_ms(EPOCH_MS))
+}
+
+// `finish_retiring` of a daemon that works in `work`, with its complete folder
+// beside it.
+fn finish_retiring(
+    db: &Database,
+    work: &Location,
+) -> Result<
+    Vec<weaver_server_torrent_store::torrents::history_persistence::RetiringHistory>,
+    crate::StateError,
+> {
+    let roots = weaver_server_torrent_store::torrents::protected::Roots {
+        complete: &work.parent().unwrap().join("complete"),
+        work,
+    };
+    weaver_server_torrent_store::torrents::service::finish_retiring(db, roots)
 }
 
 fn request(source: AddSource) -> AddRequest {
@@ -783,7 +801,13 @@ async fn runs_with_every_piece(service: &TorrentService, job_id: JobId) {
 
 // The rig's torrents dial out on loopback.
 fn on_loopback(routes: &FakeRoutes) {
-    use crate::torrents::net::{LegKind, LegSockets};
+    on_loopback_as(routes, crate::torrents::net::LegKind::Ladder);
+}
+
+// The same, its leg a `kind`: one bound to an address listens there and runs
+// the DHT.
+fn on_loopback_as(routes: &FakeRoutes, kind: crate::torrents::net::LegKind) {
+    use crate::torrents::net::LegSockets;
 
     let loopback = Arc::new(weaver_tunnel::pipe::Revocable::new(Arc::new(
         weaver_tunnel::pipe::Egress::new(
@@ -793,10 +817,8 @@ fn on_loopback(routes: &FakeRoutes) {
             std::time::Duration::MAX,
         ),
     )));
-    routes.set_leg(
-        LegKind::Ladder,
-        Arc::new(LegSockets::new(loopback, &LegKind::Ladder)),
-    );
+    let sockets = Arc::new(LegSockets::new(loopback, &kind));
+    routes.set_leg(kind, sockets);
 }
 
 // The torrent's place in its session.
@@ -1046,6 +1068,7 @@ async fn paused_by(service: &TorrentService, job_id: JobId) -> Option<HoldOrigin
 // any level but the global defaults.
 fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
     let record = TorrentRecord {
+        cross_seed: None,
         unpack_in_force: None,
         unpack_over: false,
         unpack_end: None,

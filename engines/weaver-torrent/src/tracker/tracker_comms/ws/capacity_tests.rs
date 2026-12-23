@@ -214,8 +214,11 @@ async fn full_socket_stops_every_accepted_start_under_queue_pressure() {
         ordinary.push(rx);
     }
     assert_eq!(socket.normal.capacity(), 0);
+    let announcing = crate::Announcing::default();
+    let leave = announcing.leaving();
     for task in tasks {
-        assert!(task.status.hand_over().is_some());
+        let status = &task.status;
+        assert!(status.hand_over(&announcing, leave, Id20::default(), Default::default()));
     }
     // Hold virtual time through real socket delivery. Urgent stops need
     // no pacing tick, even if the kernel takes several turns to deliver.
@@ -653,7 +656,7 @@ async fn check_offer_room(fill_during_upgrade: bool) {
         live.reserve_rtc(crate::rtc::OfferedBy::Us).unwrap()
     };
     let _reserved = reserve();
-    handle.add_trackers(op(vec![vec![url]]));
+    handle.add_trackers(op(vec![vec![url]]).tiers);
     let (conn, request) = super::super::tests::read_request(&listener).await;
     // The announce already entered the socket queue with one slot free.
     let _last = fill_during_upgrade.then(reserve);

@@ -17,12 +17,14 @@ use weaver_server_core::torrents::service::{
 use weaver_server_core::torrents::sessions::TorrentRouteReason;
 use weaver_server_core::torrents::sessions::{PortMapped, PortmapProtocol, PortmapTransport};
 use weaver_server_core::torrents::status::{self, Stated};
+use weaver_server_core::torrents::store::LinkedFault;
 use weaver_server_core::torrents::{
     ConnectionKind, Encryption, FetchPhase, FilePriority, NamedBy, PeerInfo, PeerSourceFlag,
     TorrentState, TorrentTracker, TorrentVersion, TrackerI2pCause, TrackerStatus, UnpackCause,
     UnpackEnd, UnpackResult, UnpackedFile, redacted_tracker_url,
 };
 
+use super::cross_seed::{CrossSeedLinkGql, CrossSeedOriginGql, CrossSeedPageGql};
 use crate::auth::{AdminGuard, graphql_error};
 use crate::jobs::types::{decode_offset_cursor, encode_offset_cursor, ms_to_datetime};
 use crate::networking::ResolvedBy;
@@ -580,6 +582,17 @@ pub enum TorrentStateReasonGql {
     FetchDiscovery,
     /// Fetching its metadata, with no peers named that may serve it.
     FetchWaiting,
+    /// Stopped, as its files are another torrent's too, which it never
+    /// writes: one no longer matches it, or a piece would have to be
+    /// written. `stateDetail` says which.
+    LinkedFiles,
+    /// Stopped, as another torrent has a file this one has to write, with
+    /// what may be other content: nothing is written to it. `stateDetail`
+    /// names the other torrent.
+    ListedFiles,
+    /// Writing nothing until it is known whether another torrent has its
+    /// files: it fetches nothing and keeps seeding.
+    ListersUnknown,
 }
 
 impl From<Stated> for TorrentStateReasonGql {
@@ -596,6 +609,9 @@ impl From<Stated> for TorrentStateReasonGql {
             Stated::Fetching(FetchPhase::Trackers) => Self::FetchTrackers,
             Stated::Fetching(FetchPhase::Discovery) => Self::FetchDiscovery,
             Stated::Fetching(FetchPhase::Waiting) => Self::FetchWaiting,
+            Stated::Linked(LinkedFault::ListedByAnother { .. }) => Self::ListedFiles,
+            Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => Self::LinkedFiles,
+            Stated::ListersUnknown => Self::ListersUnknown,
         }
     }
 }
@@ -1302,6 +1318,16 @@ pub struct TorrentGql {
     pub trackers: Vec<TorrentTrackerGql>,
     #[graphql(skip)]
     pub unpack_end: Option<UnpackEnd>,
+    /// What asked for it to be made from another torrent's files; null for
+    /// a torrent that is not a cross-seed.
+    pub cross_seed_origin: Option<CrossSeedOriginGql>,
+    /// How its files were made from the other torrent's; null for a torrent
+    /// that is not a cross-seed.
+    pub cross_seed_link: Option<CrossSeedLinkGql>,
+    /// Whether the torrent its files were made from was here when it was
+    /// read.
+    #[graphql(skip)]
+    pub has_source: bool,
     #[graphql(skip)]
     pub magnets: super::MagnetShare,
 }
@@ -1336,6 +1362,29 @@ impl TorrentGql {
             .iter()
             .filter_map(|url| weaver_server_core::torrents::web_seed_without_secrets(url))
             .collect())
+    }
+
+    /// The job id of the torrent whose files it was made from; null for one
+    /// that is not a cross-seed, and once that torrent is gone. Read only
+    /// when selected; the torrents of one list share one load. Refused
+    /// under `torrentRowUpdates`.
+    async fn cross_seed_of(&self, ctx: &Context<'_>) -> Result<Option<u64>> {
+        if !self.has_source {
+            return Ok(None);
+        }
+        self.magnets.source(ctx, self.id).await
+    }
+
+    /// The cross-seeds made from its files, by job id: the `first` after
+    /// the cursor `after`, 100 when not given and at most 500. Read on
+    /// `torrent(id)` and `torrentUpdates(id)` only.
+    async fn cross_seeds(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<u32>,
+        after: Option<String>,
+    ) -> Result<CrossSeedPageGql> {
+        CrossSeedPageGql::of(ctx, self.id, first, after.as_deref())
     }
 
     /// The seeding goal still to meet; absent once it is met and for a
@@ -1529,6 +1578,19 @@ impl TorrentGql {
             super_seeding: view.super_seeding,
             trackers: view.trackers.into_iter().map(Into::into).collect(),
             unpack_end: view.unpack_end,
+            cross_seed_origin: view
+                .cross_seed
+                .as_ref()
+                .and_then(|placed| placed.origin)
+                .map(Into::into),
+            cross_seed_link: view
+                .cross_seed
+                .as_ref()
+                .and_then(|placed| placed.link)
+                .map(Into::into),
+            has_source: view
+                .cross_seed
+                .is_some_and(|placed| placed.source.is_some()),
             magnets: Default::default(),
         }
     }
@@ -1973,6 +2035,9 @@ mod tests {
                 "FETCH_TRACKERS",
                 "FETCH_DISCOVERY",
                 "FETCH_WAITING",
+                "LISTERS_UNKNOWN",
+                "LINKED_FILES",
+                "LISTED_FILES",
             ]
         );
     }

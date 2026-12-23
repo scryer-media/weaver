@@ -8,10 +8,15 @@
 pub use weaver_server_composition::torrents::availability::*;
 
 use crate::SchedulerError;
+use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
-use crate::jobs::class::{AddRefusal, ClassIntake, JobClass, RefusalReason, Submission};
+use crate::jobs::class::{
+    AddRefusal, ClassIntake, CrossSeedAnswer, CrossSeedAsker, JobClass, RefusalReason, Submission,
+};
 use crate::jobs::handle::{QueueAction, SchedulerHandle};
 use crate::jobs::model::Protocol;
+use crate::proxies::ProxyRuntime;
+use crate::torrents::cross_seed::Reached;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -60,6 +65,24 @@ impl ClassIntake for Unavailable {
     }
 
     async fn add(&self, _submission: Submission) -> Result<JobId, AddRefusal> {
+        Err(unavailable())
+    }
+
+    async fn fetch(
+        &self,
+        _proxies: &ProxyRuntime,
+        _url: &reqwest::Url,
+        _cookie: Option<&str>,
+    ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal> {
+        Err(unavailable())
+    }
+
+    async fn cross_seed(
+        &self,
+        _metainfo: Vec<u8>,
+        _asker: CrossSeedAsker,
+        _reached: Reached,
+    ) -> Result<CrossSeedAnswer, AddRefusal> {
         Err(unavailable())
     }
 }

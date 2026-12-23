@@ -143,10 +143,8 @@ impl Flow {
     // as a request to ACK at once, which a resume wants as well. Only a
     // data packet, given the chunks queued with it, asks for an ACK.
     fn delay(&self, now: Instant, queued: Option<usize>) -> Option<u16> {
-        if self.rx.blocked {
-            // Java recognizes a choke above 60 s. The exact value 61 s
-            // also identifies a Java peer to i2pd and changes its limits.
-            Some(window::CHOKE_DELAY + 1)
+        if let Some(choke) = self.rx.choke() {
+            Some(choke.delay())
         } else if self.choked
             || self.unchokes > 0
             || queued.is_some_and(|queued| self.tx.asks_ack(now, queued <= 1))
@@ -240,7 +238,7 @@ impl Flow {
         if !had_gap || advanced {
             self.gap_repeats = 0;
         }
-        if self.rx.closed || self.rx.blocked {
+        if self.rx.closed || self.rx.choke().is_some() {
             self.unchokes = 0;
             self.resume_at = None;
         }
@@ -269,12 +267,12 @@ impl Flow {
     // Deliver before deciding what to reserve. Draining a previously
     // full receive queue can expose a gap and require a selective ACK.
     pub(super) fn refresh_receive(&mut self, now: Instant) {
-        let blocked = self.rx.blocked;
+        let choke = self.rx.choke();
         if self.rx.deliver(&self.mail) {
             self.gap_repeats = 0;
             // Reopening the queue is answered at once; a read that only
             // moves held data along waits for the delayed ACK.
-            let at = if blocked != self.rx.blocked {
+            let at = if choke != self.rx.choke() {
                 now
             } else {
                 now + self.tx.ack_delay()
@@ -405,7 +403,8 @@ impl Flow {
         // Every packet sent while the unchoke is owed states it. Without
         // other traffic the next statement goes alone after a resend
         // interval.
-        self.unchokes = if self.rx.blocked || self.rx.closed {
+        let choked = self.rx.choke().is_some();
+        self.unchokes = if choked || self.rx.closed {
             0
         } else if self.choked {
             UNCHOKES - 1
@@ -418,7 +417,7 @@ impl Flow {
                 .rto
                 .clamp(Duration::from_millis(500), Duration::from_secs(3))
         });
-        self.choked = self.rx.blocked;
+        self.choked = choked;
         if matches!(kind, Kind::Ack) {
             return;
         }

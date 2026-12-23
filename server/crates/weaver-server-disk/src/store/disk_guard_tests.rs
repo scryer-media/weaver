@@ -39,6 +39,7 @@ const CRATES: &[(&str, usize)] = &[
     ("server/crates/weaver-server-base", 54),
     ("server/crates/weaver-server-composition", 0),
     ("server/crates/weaver-server-core", 2),
+    ("server/crates/weaver-server-cross-seed", 0),
     ("server/crates/weaver-server-db", 0),
     ("server/crates/weaver-server-disk", 0),
     ("server/crates/weaver-server-history", 0),

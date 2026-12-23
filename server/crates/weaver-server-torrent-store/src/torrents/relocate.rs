@@ -12,7 +12,10 @@ use std::io;
 use std::path::Path;
 
 use weaver_server_disk::operations::disk::beneath;
+use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::{Disk, EntryKind, Location};
+
+use super::protected::Protected;
 
 // The name `path` is to a volume that folds names, built part by part so
 // that a path joined with `/` and one with `\` are one key on Windows.
@@ -44,6 +47,19 @@ pub enum Existing {
     Keep,
     // The moved file takes its place (`move_flags_t::always_replace_files`).
     Replace,
+}
+
+// What a move of files leaves to other torrents.
+#[derive(Debug, Default)]
+pub struct Shares {
+    // The files to move that another torrent lists too, by where they are:
+    // each is copied, and stays.
+    pub copied: HashSet<Location>,
+    // The files already at a destination that another torrent lists: each
+    // stays, whatever the move does with the others.
+    pub kept: HashSet<Location>,
+    // The folders that stay, however empty the move leaves them.
+    pub folders: Protected,
 }
 
 // A move that failed: the path it failed at, and why.
@@ -107,18 +123,27 @@ impl MoveError {
 // each ends at its own name with none taking another's place. A batch that
 // cannot be ordered so moves nothing.
 //
+// A file another torrent lists too (`shares`) is copied on any device and
+// stays where it is, and one at a destination is never replaced. One that
+// another file of the batch waits on to move out of its way cannot do both,
+// and the move fails whole.
+//
 // What it moved and what it kept, by their place in `moves`.
+//
+// `copies` makes the copy that takes a file's place across devices.
 pub fn move_files(
+    copies: &JobMoves,
     from: &Location,
     moves: &[(Location, Location)],
     existing: Existing,
+    shares: &Shares,
 ) -> Result<Moved, Failed> {
     confined(from, moves)?;
     match existing {
-        Existing::Keep => move_files_using(from, moves, existing, |from, to| {
+        Existing::Keep => move_files_using(copies, from, moves, existing, shares, |from, to| {
             weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(from, to)
         }),
-        Existing::Replace => move_files_using(from, moves, existing, rename_over),
+        Existing::Replace => move_files_using(copies, from, moves, existing, shares, rename_over),
     }
 }
 
@@ -171,13 +196,28 @@ fn confined(from: &Location, moves: &[(Location, Location)]) -> Result<(), MoveE
     Ok(())
 }
 
+// Whether files that moved are still those that were there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Carried {
+    // At least one is, or may be: another name of such a file is one still.
+    #[default]
+    Renamed,
+    // Every one was copied to another disk, and shares nothing with any
+    // file where they were.
+    Copied,
+}
+
 // What a move of files did, each file by its place in the list moved.
 #[derive(Debug, Default)]
 pub struct Moved {
+    pub carried: Carried,
     // The files whose destination held a file already, which was kept.
     pub kept: Vec<usize>,
     // The files that moved, in the order they did.
     pub moved: Vec<usize>,
+    // The files that were copied and are still where they were, another
+    // torrent's too.
+    pub shared: Vec<usize>,
 }
 
 impl Moved {
@@ -192,10 +232,22 @@ impl Moved {
         moves: &[(Location, Location)],
         there: &HashSet<Location>,
     ) -> Vec<usize> {
-        let stranded = put_back(moves, self.moved.iter().rev().copied());
+        let mut stranded = put_back(moves, self.moved.iter().rev().copied());
+        stranded.extend(take_back(moves, &self.shared));
         remove_emptied_but(to, moves.iter().map(|(_, target)| target), there);
         stranded
     }
+}
+
+// The copies made of `shared`, files of `moves` that stayed where they were,
+// go: each is still there, or its copy is moved back. Those whose copy stays.
+fn take_back(moves: &[(Location, Location)], shared: &[usize]) -> Vec<usize> {
+    let (there, gone): (Vec<usize>, Vec<usize>) =
+        shared.iter().partition(|at| held(&moves[**at].0));
+    for at in there {
+        let _ = remove(&moves[at].1);
+    }
+    put_back(moves, gone.into_iter())
 }
 
 // Each of `moved`, files of `moves` now at their destinations, back at its
@@ -292,18 +344,25 @@ fn ordered(moves: &[(Location, Location)]) -> Result<(Vec<usize>, Vec<bool>), Mo
 }
 
 fn move_files_using(
+    copies: &JobMoves,
     from: &Location,
     moves: &[(Location, Location)],
     existing: Existing,
+    shares: &Shares,
     rename: impl Fn(&Location, &Location) -> io::Result<()>,
 ) -> Result<Moved, Failed> {
     let mut kept = Vec::new();
     let mut renamed = Vec::new();
     let mut copied = Vec::new();
+    let mut shared = Vec::new();
     let mut failed = None;
     let (order, awaited) = ordered(moves)?;
     for at in order {
         let (source, target) = &moves[at];
+        let existing = match shares.kept.contains(target) {
+            true => Existing::Keep,
+            false => existing,
+        };
         // A dangling link there still counts as a file there, as in
         // libtorrent.
         if existing == Existing::Keep && held(target) {
@@ -319,7 +378,38 @@ fn move_files_using(
             failed = Some(MoveError::at(&parent)(error));
             break;
         }
-        match rename(source, target) {
+        let stays = shares.copied.contains(source);
+        if stays && awaited[at] {
+            failed = Some(MoveError {
+                path: source.clone(),
+                source: io::Error::other(
+                    "another torrent has the file too, and another file of this one would take its place",
+                ),
+            });
+            break;
+        }
+        // One that stays is copied as one on another device is. What is
+        // there may be another name of the very file copied, and is the
+        // file then; anything else loses its name to the copy below, once
+        // that is whole.
+        if stays && held(target) {
+            match weaver_server_disk::runtime::fs::same_file(source, target) {
+                Ok(true) => {
+                    kept.push(at);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    failed = Some(MoveError::at(target)(error));
+                    break;
+                }
+            }
+        }
+        let renaming = match stays {
+            true => Err(io::Error::from(io::ErrorKind::CrossesDevices)),
+            false => rename(source, target),
+        };
+        match renaming {
             Ok(()) => renamed.push(at),
             // Taken since the look: kept, as one the look found is.
             Err(error)
@@ -342,22 +432,14 @@ fn move_files_using(
                         weaver_server_disk::runtime::file_cache::copy_large_file(source, target)
                             .map(drop)
                     }
-                    // Over what is there. A copy that fails removes only a
-                    // file it made: one that was there is not this move's
-                    // to remove, whether or not the copy could open it.
-                    // The copy writes into that file in place, so one that
-                    // fails partway leaves it cut short or part written
-                    // over: what it held before is not kept.
-                    Existing::Replace => {
-                        let made_new = !held(target);
-                        copy_over(source, target).inspect_err(|_| {
-                            if made_new {
-                                let _ = remove(target);
-                            }
-                        })
-                    }
+                    // Over what is there, by a rename of a copy made beside
+                    // it: what is there is never written into, for it may be
+                    // another name of a file elsewhere, or a link to one. A
+                    // copy that fails leaves it as it was.
+                    Existing::Replace => copies.copy_over(source, target, || Ok(()), || {}),
                 };
                 match made {
+                    Ok(()) if stays => shared.push(at),
                     Ok(()) => copied.push(at),
                     Err(error)
                         if existing == Existing::Keep
@@ -383,7 +465,8 @@ fn move_files_using(
         for at in copied {
             let _ = remove(&moves[at].1);
         }
-        let stranded = put_back(moves, renamed.into_iter().rev());
+        let mut stranded = put_back(moves, renamed.into_iter().rev());
+        stranded.extend(take_back(moves, &shared));
         return Err(Failed { error, stranded });
     }
     // Every file is in: the move is done, and a source that will not go is
@@ -392,28 +475,56 @@ fn move_files_using(
         let source = &moves[*at].0;
         left_behind(source, remove(source));
     }
-    remove_emptied(from, moves.iter().map(|(source, _)| source));
+    remove_emptied(
+        from,
+        moves.iter().map(|(source, _)| source),
+        &shares.folders,
+    );
+    let any_copied = !(copied.is_empty() && shared.is_empty());
+    let carried = match renamed.is_empty() && kept.is_empty() && any_copied {
+        true => Carried::Copied,
+        false => Carried::Renamed,
+    };
     let mut moved = renamed;
     moved.extend(copied);
-    Ok(Moved { kept, moved })
+    Ok(Moved {
+        carried,
+        kept,
+        moved,
+        shared,
+    })
 }
 
-// The folders above each of `paths`, under `from`, that hold nothing now.
-pub fn remove_emptied<'a>(from: &Location, paths: impl Iterator<Item = &'a Location>) {
-    remove_emptied_but(from, paths, &HashSet::new());
+// The folders above each of `paths`, under `from`, that hold nothing now go,
+// but for those of `folders`.
+pub fn remove_emptied<'a>(
+    from: &Location,
+    paths: impl Iterator<Item = &'a Location>,
+    folders: &Protected,
+) {
+    remove_emptied_unless(from, paths, |at| folders.keeps(at));
 }
 
-// `remove_emptied`, but for the folders of `there` and those above them:
-// the ones that were there before what emptied them came.
+// `remove_emptied` for the folders of a place files came to and left again:
+// those of `there` stay, the ones that were there before what emptied them
+// came.
 pub fn remove_emptied_but<'a>(
     from: &Location,
     paths: impl Iterator<Item = &'a Location>,
     there: &HashSet<Location>,
 ) {
+    remove_emptied_unless(from, paths, |at| there.contains(at));
+}
+
+fn remove_emptied_unless<'a>(
+    from: &Location,
+    paths: impl Iterator<Item = &'a Location>,
+    stays: impl Fn(&Location) -> bool,
+) {
     for path in paths {
         let mut dir = path.parent();
         while let Some(at) = dir.filter(|at| at != from && at.lies_in(from)) {
-            if there.contains(&at) || Disk::local().remove_dir_blocking(&at).is_err() {
+            if stays(&at) || Disk::local().remove_dir_blocking(&at).is_err() {
                 break;
             }
             dir = at.parent();
@@ -424,21 +535,29 @@ pub fn remove_emptied_but<'a>(
 // Move the directory at `from` to `to`, an empty directory that exists:
 // renamed where one device holds both, else copied whole and then removed,
 // with nothing left at `to` when the copy fails partway.
-pub fn move_directory(from: &Location, to: &Location) -> Result<(), MoveError> {
+pub fn move_directory(from: &Location, to: &Location) -> Result<Carried, MoveError> {
     move_directory_using(from, to, rename_over)
+}
+
+// `move_directory` as between two disks.
+#[cfg(any(test, feature = "test-support"))]
+pub fn move_directory_across(from: &Location, to: &Location) -> Result<Carried, MoveError> {
+    move_directory_using(from, to, |_, _| {
+        Err(io::Error::from(io::ErrorKind::CrossesDevices))
+    })
 }
 
 fn move_directory_using(
     from: &Location,
     to: &Location,
     rename: impl FnOnce(&Location, &Location) -> io::Result<()>,
-) -> Result<(), MoveError> {
+) -> Result<Carried, MoveError> {
     // The claimed directory makes way for the rename, which on every
     // platform needs the destination absent.
     let disk = Disk::local();
     disk.remove_dir_blocking(to).map_err(MoveError::at(to))?;
     match rename(from, to) {
-        Ok(()) => return Ok(()),
+        Ok(()) => return Ok(Carried::Renamed),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
         Err(error) => {
             // The claim stands as it was.
@@ -458,7 +577,7 @@ fn move_directory_using(
     // only left behind (libtorrent `storage_utils.cpp:295-335`).
     let removed = disk.remove_dir_all_blocking(from);
     left_behind(from, removed.map_err(io::Error::from));
-    Ok(())
+    Ok(Carried::Copied)
 }
 
 // Whether anything holds the name `path`, a link there not followed.
@@ -577,7 +696,7 @@ mod tests {
         tree(&from);
         let expected = contents(&from);
         std::fs::create_dir(&to).unwrap();
-        move_directory(&from, &to).unwrap();
+        assert_eq!(move_directory(&from, &to).unwrap(), Carried::Renamed);
         assert!(!from.exists());
         assert_eq!(contents(&to), expected);
     }
@@ -594,12 +713,55 @@ mod tests {
         tree(&from);
         let expected = contents(&from);
         std::fs::create_dir(&to).unwrap();
-        move_directory_using(&from, &to, |_, _| {
-            Err(io::Error::from(io::ErrorKind::CrossesDevices))
-        })
-        .unwrap();
+        assert_eq!(move_directory_across(&from, &to).unwrap(), Carried::Copied);
         assert!(!from.exists());
         assert_eq!(contents(&to), expected);
+    }
+
+    // Files are told as copied only when every one was: one renamed, or one
+    // kept where they went, may still be another torrent's too.
+    #[test]
+    fn files_are_copied_only_when_every_one_was() {
+        let across =
+            |_: &Location, _: &Location| Err(io::Error::from(io::ErrorKind::CrossesDevices));
+        let mixed = |from: &Location, to: &Location| match from.ends_with("a.bin") {
+            true => std::fs::rename(from, to),
+            false => across(from, to),
+        };
+        type Rename<'a> = &'a dyn Fn(&Location, &Location) -> io::Result<()>;
+        let cases: [(Rename<'_>, bool, Carried); 4] = [
+            (&across, false, Carried::Copied),
+            (&mixed, false, Carried::Renamed),
+            (&across, true, Carried::Renamed),
+            (
+                &|from, to| std::fs::rename(from, to),
+                false,
+                Carried::Renamed,
+            ),
+        ];
+        for (rename, there, carried) in cases {
+            let root = tempfile::tempdir().unwrap();
+            let (from, to) = (
+                Location::local(root.path().join("from")),
+                Location::local(root.path().join("to")),
+            );
+            tree(&from);
+            std::fs::create_dir(&to).unwrap();
+            if there {
+                std::fs::write(to.join("a.bin"), b"theirs").unwrap();
+            }
+            let moves = ["a.bin", "sub/b.bin"].map(|name| (from.join(name), to.join(name)));
+            let moved = move_files_using(
+                &JobMoves::of(1),
+                &from,
+                &moves,
+                Existing::Keep,
+                &Shares::default(),
+                rename,
+            )
+            .unwrap();
+            assert_eq!(moved.carried, carried);
+        }
     }
 
     // libtorrent `storage_utils::move_storage`: a file that will not move
@@ -620,15 +782,22 @@ mod tests {
             .iter()
             .map(|name| (from.join(name), to.join(name)))
             .collect();
-        let error = move_files_using(&from, &moves, Existing::Keep, |source, target| {
-            if source.ends_with("c.bin") {
-                Err(io::Error::from(io::ErrorKind::PermissionDenied))
-            } else if source.ends_with("b.bin") {
-                Err(io::Error::from(io::ErrorKind::CrossesDevices))
-            } else {
-                std::fs::rename(source, target)
-            }
-        })
+        let error = move_files_using(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Keep,
+            &Shares::default(),
+            |source, target| {
+                if source.ends_with("c.bin") {
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                } else if source.ends_with("b.bin") {
+                    Err(io::Error::from(io::ErrorKind::CrossesDevices))
+                } else {
+                    std::fs::rename(source, target)
+                }
+            },
+        )
         .unwrap_err();
         assert!(matches!(error.error, MoveError { ref path, .. } if path.ends_with("c.bin")));
         assert!(error.stranded.is_empty());
@@ -658,7 +827,15 @@ mod tests {
             .iter()
             .map(|(name, _)| (from.join(name), to.join(name)))
             .collect();
-        let kept = move_files(&from, &moves, Existing::Keep).unwrap().kept;
+        let kept = move_files(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Keep,
+            &Shares::default(),
+        )
+        .unwrap()
+        .kept;
         assert_eq!(kept.len(), 1);
         assert!(moves[kept[0]].0.ends_with("sub/b.bin"));
         let moved = |name: &str, bytes: &[u8]| (PathBuf::from(name), bytes.to_vec());
@@ -675,7 +852,14 @@ mod tests {
         // Nothing there, nothing kept.
         let again = Location::local(root.path().join("again"));
         let moves: Vec<(Location, Location)> = vec![(to.join("a.bin"), again.join("a.bin"))];
-        let moved = move_files(&to, &moves, Existing::Keep).unwrap();
+        let moved = move_files(
+            &JobMoves::of(1),
+            &to,
+            &moves,
+            Existing::Keep,
+            &Shares::default(),
+        )
+        .unwrap();
         assert!(moved.kept.is_empty());
         assert_eq!(moved.moved, [0]);
         assert_eq!(std::fs::read(again.join("a.bin")).unwrap(), b"aaa");
@@ -700,10 +884,16 @@ mod tests {
             .map(|(name, _)| (from.join(name), to.join(name)))
             .collect();
         assert!(
-            move_files(&from, &moves, Existing::Replace)
-                .unwrap()
-                .kept
-                .is_empty()
+            move_files(
+                &JobMoves::of(1),
+                &from,
+                &moves,
+                Existing::Replace,
+                &Shares::default()
+            )
+            .unwrap()
+            .kept
+            .is_empty()
         );
         assert_eq!(contents(&to), expected);
         assert!(contents(&from).is_empty());
@@ -732,7 +922,14 @@ mod tests {
                 if reversed {
                     moves.reverse();
                 }
-                let moved = move_files(&from, &moves, existing).unwrap();
+                let moved = move_files(
+                    &JobMoves::of(1),
+                    &from,
+                    &moves,
+                    existing,
+                    &Shares::default(),
+                )
+                .unwrap();
                 assert!(moved.kept.is_empty(), "{existing:?} {reversed}");
                 assert_eq!(moved.moved.len(), 3);
                 let at = |name: &str| std::fs::read(to.join(name)).unwrap();
@@ -768,12 +965,19 @@ mod tests {
             .iter()
             .map(|name| (from.join(name), to.join(name)))
             .collect();
-        let moved = move_files_using(&from, &moves, Existing::Keep, |source, target| {
-            if source.ends_with("b.bin") {
-                std::fs::write(target, b"theirs").unwrap();
-            }
-            weaver_server_disk::runtime::fs::rename_path_exclusive(source, target)
-        })
+        let moved = move_files_using(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Keep,
+            &Shares::default(),
+            |source, target| {
+                if source.ends_with("b.bin") {
+                    std::fs::write(target, b"theirs").unwrap();
+                }
+                weaver_server_disk::runtime::fs::rename_path_exclusive(source, target)
+            },
+        )
         .unwrap();
         assert_eq!((moved.kept, moved.moved), (vec![1], vec![0]));
         assert_eq!(std::fs::read(to.join("b.bin")).unwrap(), b"theirs");
@@ -799,7 +1003,14 @@ mod tests {
             .iter()
             .map(|name| (from.join(name), to.join(name)))
             .collect();
-        let moved = move_files(&from, &moves, Existing::Replace).unwrap();
+        let moved = move_files(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Replace,
+            &Shares::default(),
+        )
+        .unwrap();
         std::fs::create_dir_all(&from).unwrap();
         std::fs::write(from.join("a.bin"), b"theirs").unwrap();
         assert_eq!(moved.put_back(&to, &moves, &HashSet::new()), [0]);
@@ -821,13 +1032,20 @@ mod tests {
             .iter()
             .map(|name| (from.join(name), to.join(name)))
             .collect();
-        let failed = move_files_using(&from, &moves, Existing::Replace, |source, target| {
-            if source.ends_with("b.bin") {
-                std::fs::write(from.join("a.bin"), b"theirs").unwrap();
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-            }
-            std::fs::rename(source, target)
-        })
+        let failed = move_files_using(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Replace,
+            &Shares::default(),
+            |source, target| {
+                if source.ends_with("b.bin") {
+                    std::fs::write(from.join("a.bin"), b"theirs").unwrap();
+                    return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+                }
+                std::fs::rename(source, target)
+            },
+        )
         .unwrap_err();
         assert_eq!(failed.stranded, [0]);
         assert_eq!(std::fs::read(from.join("a.bin")).unwrap(), b"theirs");
@@ -851,11 +1069,65 @@ mod tests {
         std::os::unix::fs::symlink(from.join("gone"), from.join("a.bin")).unwrap();
         std::fs::write(to.join("a.bin"), b"theirs").unwrap();
         let moves = vec![(from.join("a.bin"), to.join("a.bin"))];
-        move_files_using(&from, &moves, Existing::Replace, |_, _| {
-            Err(io::Error::from(io::ErrorKind::CrossesDevices))
-        })
+        move_files_using(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Replace,
+            &Shares::default(),
+            |_, _| Err(io::Error::from(io::ErrorKind::CrossesDevices)),
+        )
         .unwrap_err();
         assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"theirs");
+    }
+
+    // A replacing copy across devices takes the name of what is there and
+    // writes nothing into it: another name of that file, and the file a link
+    // there leads to, keep their bytes. No hidden copy is left.
+    #[test]
+    fn a_copy_over_a_file_there_leaves_its_other_names_their_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (
+            Location::local(root.path().join("from")),
+            Location::local(root.path().join("to")),
+        );
+        let away = Location::local(root.path().join("away"));
+        for dir in [&from, &to, &away] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(from.join("a.bin"), b"ours").unwrap();
+        std::fs::write(away.join("a.bin"), b"theirs").unwrap();
+        std::fs::hard_link(away.join("a.bin"), to.join("a.bin")).unwrap();
+        let mut names = vec!["a.bin"];
+        if cfg!(unix) {
+            names.push("b.bin");
+            std::fs::write(from.join("b.bin"), b"ours too").unwrap();
+            std::fs::write(away.join("b.bin"), b"theirs too").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(away.join("b.bin"), to.join("b.bin")).unwrap();
+        }
+        let moves: Vec<(Location, Location)> = names
+            .iter()
+            .map(|name| (from.join(name), to.join(name)))
+            .collect();
+        let moved = move_files_using(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Replace,
+            &Shares::default(),
+            |_, _| Err(io::Error::from(io::ErrorKind::CrossesDevices)),
+        )
+        .unwrap();
+        assert_eq!(moved.moved.len(), names.len());
+        assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"ours");
+        assert_eq!(std::fs::read(away.join("a.bin")).unwrap(), b"theirs");
+        if cfg!(unix) {
+            assert_eq!(std::fs::read(to.join("b.bin")).unwrap(), b"ours too");
+            assert!(!to.join("b.bin").is_symlink());
+            assert_eq!(std::fs::read(away.join("b.bin")).unwrap(), b"theirs too");
+        }
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), names.len());
     }
 
     // A file's destination that differs from a file of the batch still to
@@ -879,7 +1151,14 @@ mod tests {
             if reversed {
                 moves.reverse();
             }
-            let moved = move_files(&from, &moves, Existing::Replace).unwrap();
+            let moved = move_files(
+                &JobMoves::of(1),
+                &from,
+                &moves,
+                Existing::Replace,
+                &Shares::default(),
+            )
+            .unwrap();
             assert_eq!(moved.moved.len(), 2, "{reversed}");
             assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"top");
             assert_eq!(std::fs::read(to.join("sub/A.BIN")).unwrap(), b"middle");
@@ -900,7 +1179,14 @@ mod tests {
             (from.join("a.bin"), from.join("b.bin")),
             (from.join("b.bin"), from.join("a.bin")),
         ];
-        move_files(&from, &moves, Existing::Replace).unwrap_err();
+        move_files(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Replace,
+            &Shares::default(),
+        )
+        .unwrap_err();
         assert_eq!(std::fs::read(from.join("a.bin")).unwrap(), b"a");
         assert_eq!(std::fs::read(from.join("b.bin")).unwrap(), b"b");
         assert_eq!(std::fs::read(from.join("c.bin")).unwrap(), b"c");
@@ -945,7 +1231,14 @@ mod tests {
             .map(|(name, _)| (from.join(name), to.join(name)))
             .collect();
         locked(&from.join("sub"), 0o555);
-        let moved = move_files_using(&from, &moves, Existing::Replace, across);
+        let moved = move_files_using(
+            &JobMoves::of(1),
+            &from,
+            &moves,
+            Existing::Replace,
+            &Shares::default(),
+            across,
+        );
         locked(&from.join("sub"), 0o755);
         assert!(moved.unwrap().kept.is_empty());
         assert_eq!(contents(&to), expected);
@@ -1009,20 +1302,38 @@ mod tests {
         for existing in [Existing::Keep, Existing::Replace] {
             // A file of the torrent's that is a link to one outside.
             symlink(away.join("secret"), from.join("linked.bin")).unwrap();
-            let failed =
-                move_files(&from, &moves_of(&["a.bin", "linked.bin"]), existing).unwrap_err();
+            let failed = move_files(
+                &JobMoves::of(1),
+                &from,
+                &moves_of(&["a.bin", "linked.bin"]),
+                existing,
+                &Shares::default(),
+            )
+            .unwrap_err();
             assert!(leads_outside(&failed.error), "{}", failed.error);
             std::fs::remove_file(from.join("linked.bin")).unwrap();
             // A folder of the torrent's linked outside.
             symlink(&away, from.join("out")).unwrap();
-            let failed =
-                move_files(&from, &moves_of(&["a.bin", "out/secret"]), existing).unwrap_err();
+            let failed = move_files(
+                &JobMoves::of(1),
+                &from,
+                &moves_of(&["a.bin", "out/secret"]),
+                existing,
+                &Shares::default(),
+            )
+            .unwrap_err();
             assert!(leads_outside(&failed.error), "{}", failed.error);
             std::fs::remove_file(from.join("out")).unwrap();
             // A folder at the new place linked outside.
             symlink(&away, to.join("sub")).unwrap();
-            let failed =
-                move_files(&from, &moves_of(&["a.bin", "sub/b.bin"]), existing).unwrap_err();
+            let failed = move_files(
+                &JobMoves::of(1),
+                &from,
+                &moves_of(&["a.bin", "sub/b.bin"]),
+                existing,
+                &Shares::default(),
+            )
+            .unwrap_err();
             assert!(leads_outside(&failed.error), "{}", failed.error);
             std::fs::remove_file(to.join("sub")).unwrap();
             assert_eq!(contents(&from), expected);
@@ -1035,7 +1346,14 @@ mod tests {
         // A folder at the new place linked to another inside it moves.
         std::fs::create_dir_all(to.join("real")).unwrap();
         symlink(to.join("real"), to.join("sub")).unwrap();
-        move_files(&from, &moves_of(&["a.bin", "sub/b.bin"]), Existing::Keep).unwrap();
+        move_files(
+            &JobMoves::of(1),
+            &from,
+            &moves_of(&["a.bin", "sub/b.bin"]),
+            Existing::Keep,
+            &Shares::default(),
+        )
+        .unwrap();
         assert_eq!(std::fs::read(to.join("real/b.bin")).unwrap(), b"bbbb");
         assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"aaa");
     }
@@ -1070,5 +1388,112 @@ mod tests {
         move_directory_using(&from, &to, across).unwrap();
         assert_eq!(std::fs::read(to.join("sub/inside.bin")).unwrap(), b"aaa");
         assert!(!from.exists());
+    }
+
+    // A file another torrent lists is copied and stays, the others move;
+    // put back, only its copy goes.
+    #[test]
+    fn a_shared_file_is_copied_and_stays() {
+        let temp = tempfile::tempdir().unwrap();
+        let (from, to) = (
+            Location::local(temp.path().join("from")),
+            Location::local(temp.path().join("to")),
+        );
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        for name in ["a.bin", "b.bin"] {
+            std::fs::write(from.join(name), name).unwrap();
+        }
+        let moves = ["a.bin", "b.bin"].map(|name| (from.join(name), to.join(name)));
+        let shares = Shares {
+            copied: HashSet::from([from.join("a.bin")]),
+            ..Shares::default()
+        };
+        let moved = move_files(&JobMoves::of(1), &from, &moves, Existing::Keep, &shares).unwrap();
+        assert_eq!((&*moved.shared, &*moved.moved), (&[0][..], &[1][..]));
+        assert_eq!(moved.carried, Carried::Renamed);
+        let there = |dir: &Path| ["a.bin", "b.bin"].map(|name| dir.join(name).exists());
+        assert_eq!((there(&from), there(&to)), ([true, false], [true, true]));
+        assert!(moved.put_back(&to, &moves, &HashSet::new()).is_empty());
+        assert_eq!((there(&from), there(&to)), ([true, true], [false, false]));
+
+        // Every file copied, the torrent's are files of their own.
+        let shares = Shares {
+            copied: moves.iter().map(|(source, _)| source.clone()).collect(),
+            ..Shares::default()
+        };
+        let moved = move_files(&JobMoves::of(1), &from, &moves, Existing::Keep, &shares).unwrap();
+        assert_eq!(moved.carried, Carried::Copied);
+    }
+
+    // A move that replaces: a file at the new place that another torrent
+    // lists stays, and so does what another name there leads to when a copy
+    // takes the name; one that is the very file copied is left as it is.
+    #[test]
+    fn a_shared_file_replaces_nothing_another_torrent_has() {
+        let temp = tempfile::tempdir().unwrap();
+        let (from, to) = (
+            Location::local(temp.path().join("from")),
+            Location::local(temp.path().join("to")),
+        );
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let names = ["kept.bin", "same.bin", "over.bin"];
+        let moves = names.map(|name| (from.join(name), to.join(name)));
+        for name in names {
+            std::fs::write(from.join(name), b"ours").unwrap();
+        }
+        std::fs::write(to.join("kept.bin"), b"theirs").unwrap();
+        std::fs::hard_link(from.join("same.bin"), to.join("same.bin")).unwrap();
+        let elsewhere = temp.path().join("elsewhere.bin");
+        std::fs::write(&elsewhere, b"else").unwrap();
+        std::fs::hard_link(&elsewhere, to.join("over.bin")).unwrap();
+        let shares = Shares {
+            copied: moves.iter().map(|(source, _)| source.clone()).collect(),
+            kept: HashSet::from([to.join("kept.bin")]),
+            ..Shares::default()
+        };
+        let mut moved =
+            move_files(&JobMoves::of(1), &from, &moves, Existing::Replace, &shares).unwrap();
+        moved.kept.sort();
+        assert_eq!((&*moved.kept, &*moved.shared), (&[0, 1][..], &[2][..]));
+        let read = |path: Location| std::fs::read(path).unwrap();
+        assert_eq!(read(to.join("kept.bin")), b"theirs");
+        assert_eq!(read(to.join("same.bin")), b"ours");
+        assert_eq!(read(to.join("over.bin")), b"ours");
+        assert_eq!(std::fs::read(elsewhere).unwrap(), b"else");
+        for name in names {
+            assert_eq!(read(from.join(name)), b"ours");
+        }
+    }
+
+    // The copy of a file that stays fails: what was at the destination is
+    // there as it was, whether the move replaces or not, and no copy is
+    // left beside it.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_of_a_shared_file_leaves_what_was_there() {
+        for existing in [Existing::Replace, Existing::Keep] {
+            let temp = tempfile::tempdir().unwrap();
+            let (from, to) = (
+                Location::local(temp.path().join("from")),
+                Location::local(temp.path().join("to")),
+            );
+            std::fs::create_dir_all(&from).unwrap();
+            std::fs::create_dir_all(&to).unwrap();
+            // Its place is taken by what the copy can never read as a file.
+            let source = from.join("a.bin");
+            let _bound = std::os::unix::net::UnixListener::bind(&source).unwrap();
+            std::fs::write(to.join("a.bin"), b"theirs").unwrap();
+            let moves = [(source.clone(), to.join("a.bin"))];
+            let shares = Shares {
+                copied: HashSet::from([source]),
+                ..Shares::default()
+            };
+            let moved = move_files(&JobMoves::of(1), &from, &moves, existing, &shares);
+            assert_eq!(moved.is_err(), existing == Existing::Replace);
+            assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"theirs");
+            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
+        }
     }
 }

@@ -250,7 +250,9 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
 
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError> {
         self.proxy_route_read();
-        Ok(self.saved_routing_policy(consumer)?.unwrap_or_default())
+        Ok(self
+            .saved_routing_policy(consumer)?
+            .unwrap_or_else(|| RoutingPolicy::unsaved(consumer)))
     }
 
     fn saved_routing_policy(

@@ -14,6 +14,7 @@ use crate::jobs::handle::HoldTarget;
 use crate::jobs::{HoldOrigin, HoldOwner, HoldSet};
 use crate::settings::TorrentLimit;
 use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
+use crate::torrents::store::LinkedFault;
 use crate::torrents::{TorrentIntent, TorrentState};
 
 /// A reason the service gives a torrent's state itself, carried typed, never
@@ -34,10 +35,16 @@ pub enum Stated {
     Held(HoldOrigin),
     /// Fetching its metadata, asking for peers where this phase asks.
     Fetching(FetchPhase),
+    /// Writing nothing until it is known whether another torrent lists its
+    /// files: it fetches nothing and keeps seeding.
+    ListersUnknown,
+    /// Stopped for files that are another torrent's too, which it may not
+    /// write. The one reason that has words beside it: what became of them.
+    Linked(LinkedFault),
 }
 
 impl Stated {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::DiskSpace,
         Self::DiskTooSmall,
         Self::DiskFull,
@@ -49,6 +56,9 @@ impl Stated {
         Self::Fetching(FetchPhase::Trackers),
         Self::Fetching(FetchPhase::Discovery),
         Self::Fetching(FetchPhase::Waiting),
+        Self::ListersUnknown,
+        Self::Linked(LinkedFault::Write),
+        Self::Linked(LinkedFault::ListedByAnother { other: JobId(0) }),
     ];
 
     /// Its key in the support bundle, and the wait reason its torrent's job
@@ -64,6 +74,9 @@ impl Stated {
             Self::Fetching(FetchPhase::Trackers) => "fetch_trackers",
             Self::Fetching(FetchPhase::Discovery) => "fetch_discovery",
             Self::Fetching(FetchPhase::Waiting) => "fetch_waiting",
+            Self::ListersUnknown => "listers_unknown",
+            Self::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => "linked_files",
+            Self::Linked(LinkedFault::ListedByAnother { .. }) => "listed_files",
         }
     }
 }
@@ -96,6 +109,9 @@ pub enum Engine {
     /// An SSL torrent with no identity to present: it runs nowhere.
     NeedsCertificate,
     Error(String),
+    /// Stopped for files that are another torrent's too, which it may not
+    /// write.
+    Linked(LinkedFault),
 }
 
 impl Engine {
@@ -213,7 +229,7 @@ pub enum Why {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WhyParts {
     /// Free words (an error, an unpacking refusal), or the route's
-    /// diagnostic; never a stated reason's.
+    /// diagnostic, or a linked file's fault; no other stated reason's.
     pub detail: Option<String>,
     pub stated: Option<Stated>,
     pub route_reason: Option<TorrentRouteReason>,
@@ -227,6 +243,16 @@ impl Why {
                 ..WhyParts::default()
             },
             Some(Self::Stated(stated)) => WhyParts {
+                detail: match stated {
+                    Stated::Linked(fault) => Some(fault.to_string()),
+                    Stated::DiskSpace
+                    | Stated::DiskTooSmall
+                    | Stated::DiskFull
+                    | Stated::GoalMet
+                    | Stated::Held(_)
+                    | Stated::Fetching(_)
+                    | Stated::ListersUnknown => None,
+                },
                 stated: Some(stated),
                 ..WhyParts::default()
             },
@@ -284,6 +310,8 @@ pub struct Observed {
     /// It waits for room on its disk, as a usenet job held for disk space
     /// does: in upload mode, seeding, until room is made.
     pub disk_space: bool,
+    /// It writes nothing until it is known who else lists its files.
+    pub listers_unknown: bool,
     /// The disk it waits on never holds what it has left to fetch.
     pub disk_too_small: bool,
     /// Its seeding goal is met, as the goal check reads it now
@@ -416,12 +444,16 @@ pub fn project(seen: &Observed) -> (TorrentState, Option<Why>) {
         } if seen.disk_space => (TorrentState::Stalled, Some(seen.disk_stated().into())),
         Engine::Live {
             upload_mode: true, ..
+        } if seen.listers_unknown => (TorrentState::Stalled, Some(Stated::ListersUnknown.into())),
+        Engine::Live {
+            upload_mode: true, ..
         } => (TorrentState::Stalled, Some(Stated::DiskFull.into())),
         Engine::Live { peers: 0, .. } => (TorrentState::Stalled, None),
         Engine::Live { .. } => (TorrentState::Downloading, None),
         Engine::Paused { .. } => (TorrentState::Paused, None),
         Engine::NeedsCertificate => (TorrentState::NeedsCertificate, None),
         Engine::Error(error) => (TorrentState::Stopped, Some(error.as_str().into())),
+        Engine::Linked(fault) => (TorrentState::Stopped, Some(Stated::Linked(*fault).into())),
     }
 }
 
@@ -573,6 +605,7 @@ mod tests {
             restore_held: None,
             files_missing: false,
             disk_space: false,
+            listers_unknown: false,
             disk_too_small: false,
             goal_met: false,
         }
@@ -580,7 +613,7 @@ mod tests {
 
     // Each reason the service states has a key of its own, one a usenet
     // job waiting for the same gives, and reaches the view typed, with no
-    // words beside it.
+    // words beside it but what is wrong with the linked files.
     #[test]
     fn a_stated_reason_keeps_its_key_and_reaches_the_view_without_words() {
         assert_eq!(
@@ -597,6 +630,9 @@ mod tests {
                 "fetch_trackers",
                 "fetch_discovery",
                 "fetch_waiting",
+                "listers_unknown",
+                "linked_files",
+                "listed_files",
             ]
         );
         assert_eq!(
@@ -622,7 +658,10 @@ mod tests {
             assert_eq!(
                 Why::split(Some(stated.into())),
                 WhyParts {
-                    detail: None,
+                    detail: match stated {
+                        Stated::Linked(fault) => Some(fault.to_string()),
+                        _ => None,
+                    },
                     stated: Some(stated),
                     route_reason: None,
                 }
@@ -986,6 +1025,18 @@ mod tests {
                 upload_mode: true,
             })),
             (TorrentState::Stalled, Some(Stated::DiskFull.into()))
+        );
+        // Not a full disk but who else lists its files is what it waits for.
+        assert_eq!(
+            project(&Observed {
+                listers_unknown: true,
+                ..seen(Engine::Live {
+                    finished: false,
+                    peers: 3,
+                    upload_mode: true,
+                })
+            }),
+            (TorrentState::Stalled, Some(Stated::ListersUnknown.into()))
         );
         // Waiting for room on its disk, it says so as a usenet job held for
         // disk space does.

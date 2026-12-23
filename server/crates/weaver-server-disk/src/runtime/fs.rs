@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 #[cfg(unix)]
 use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::runtime::file_cache;
 #[cfg(unix)]
 use crate::store::Owner;
-use crate::store::{Cause, Disk, DiskError, FileId, LinkTo, Location};
+use crate::store::{Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, OpenMode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryFingerprint {
@@ -117,13 +119,53 @@ pub fn move_copy_name(job: u64, n: u32) -> String {
     format!(".wvr-{job}-{n:x}")
 }
 
+// The hidden copies this process is making or about to put in place, each by
+// its path with the folder as the disk spells it. A job may have two at once
+// (one of its moves, and the copy of a file with another name), and neither
+// is a copy left behind.
+static UNDER_WAY: Mutex<BTreeSet<Location>> = Mutex::new(BTreeSet::new());
+
+fn under_way() -> MutexGuard<'static, BTreeSet<Location>> {
+    UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn as_the_disk_spells(folder: &Location) -> Location {
+    Disk::local()
+        .canonicalize_blocking(folder)
+        .unwrap_or_else(|_| folder.clone())
+}
+
+// One of them, until it is dropped.
+struct UnderWay(Location);
+
+impl UnderWay {
+    // None when another copy of the job's has the name.
+    fn claim(copy: Location) -> Option<Self> {
+        let claimed = under_way().insert(copy.clone());
+        // Made only for a name taken here: dropped, it gives the name up.
+        claimed.then(|| Self(copy))
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        under_way().remove(&self.0);
+    }
+}
+
 // Removes from `folder` the hidden copies `job`'s moves left there: only a
-// regular file under one of that job's own names, never another job's and
-// never a folder or a link.
+// regular file under one of that job's own names, never another job's, never
+// a folder or a link, and never a copy still under way.
 pub fn sweep_move_copies(job: u64, folder: &Location) {
     let disk = Disk::local();
+    let spelled = as_the_disk_spells(folder);
     for n in 0..MOVE_COPY_TRIES {
         let copy = folder.join(move_copy_name(job, n));
+        // Held over the removal: no copy takes the name meanwhile.
+        let under_way = under_way();
+        if under_way.contains(&spelled.join(move_copy_name(job, n))) {
+            continue;
+        }
         if disk
             .stat_entry_blocking(&copy)
             .is_ok_and(|found| found.is_plain_file())
@@ -147,63 +189,142 @@ impl JobMoves {
         self.move_file_using(src, dst, rename_path_exclusive_in_place)
     }
 
+    // Copies the file `src` to `dst`, never over what is there, by way of
+    // the hidden copy a move between disks makes. `src` stays.
+    pub fn copy_file(&self, src: &Location, dst: &Location) -> io::Result<()> {
+        self.copy_file_using(src, dst, rename_path_exclusive_in_place)
+    }
+
     pub(crate) fn move_file_using(
         &self,
         src: &Location,
         dst: &Location,
         rename: impl Fn(&Location, &Location) -> io::Result<()>,
     ) -> io::Result<()> {
-        let disk = Disk::local();
-        let there = |at: &Location| disk.stat_entry_blocking(at).is_ok();
-        let folder = parent_of(dst);
-        if self.swept.borrow_mut().insert(folder.clone()) {
-            sweep_move_copies(self.job, &folder);
-        }
+        self.sweep(dst);
         match rename(src, dst) {
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
             moved => return moved,
         }
-        // No copy is made for a name that is taken already.
-        if there(dst) {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-        }
-        let mut made = None;
-        for n in 0..MOVE_COPY_TRIES {
-            let copy = folder.join(move_copy_name(self.job, n));
-            // Made new, so it is this move's own; a name something else
-            // holds is passed over. The copy that failed removed what it
-            // made, so a name still held is held by something else, which
-            // Windows answers as denied when it is a folder.
-            match file_cache::copy_large_file(src, &copy) {
-                Ok(_) => {
-                    made = Some(Ok(copy));
-                    break;
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    made = Some(Err(error));
-                }
-                Err(_) if there(&copy) => {
-                    made = Some(Err(io::Error::from(io::ErrorKind::AlreadyExists)));
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        // Every name was taken, or the folder itself cannot be made (a file
-        // holds its name): the last answer, never another try.
-        let copy = made.unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::AlreadyExists)))?;
-        if let Err(error) = rename(&copy, dst) {
-            let _ = disk.remove_file_blocking(&copy);
-            return Err(error);
-        }
+        self.copy_file_using(src, dst, rename)?;
         // The file is at `dst`, whole: a source that will not go is only
         // left behind.
-        if let Err(error) = disk.remove_file_blocking(src)
+        if let Err(error) = Disk::local().remove_file_blocking(src)
             && error.cause() != Cause::NotFound
         {
             tracing::warn!(path = %src, error = %error, "a moved file was copied but could not be removed from where it was");
         }
         Ok(())
     }
+
+    // The hidden copies earlier moves left in `dst`'s folder go, once.
+    fn sweep(&self, dst: &Location) {
+        let folder = parent_of(dst);
+        if self.swept.borrow_mut().insert(folder.clone()) {
+            sweep_move_copies(self.job, &folder);
+        }
+    }
+
+    fn copy_file_using(
+        &self,
+        src: &Location,
+        dst: &Location,
+        rename: impl Fn(&Location, &Location) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.sweep(dst);
+        // No copy is made for a name that is taken already.
+        if Disk::local().stat_entry_blocking(dst).is_ok() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        let (copy, _under_way) =
+            self.hidden_copy(dst, |copy| file_cache::copy_large_file(src, copy).map(drop))?;
+        renamed_or_gone(&copy, rename(&copy, dst))
+    }
+
+    // Puts a copy of the file `src` at `dst`, over what is there: by way of
+    // the hidden copy a move between disks makes, a clone where the disk
+    // makes one, renamed over `dst` once it is whole and on the disk: the
+    // rename may take the only name of good bytes. What was at `dst`
+    // loses that name and is never written into, so another name of it, or
+    // what a link there leads to, keeps its bytes. `src` may be `dst`
+    // itself: its other names are then of another file. `go_on` is asked as
+    // the bytes are copied, and once more before the rename; its error, or
+    // any other, leaves `dst` as it was and no copy behind. `let_go` is run
+    // right before the rename, for the caller to close what it holds open
+    // of `dst`: Windows may refuse to replace a file held open.
+    pub fn copy_over(
+        &self,
+        src: &Location,
+        dst: &Location,
+        mut go_on: impl FnMut() -> io::Result<()>,
+        let_go: impl FnOnce(),
+    ) -> io::Result<()> {
+        let disk = Disk::local();
+        self.sweep(dst);
+        let (copy, _under_way) = self.hidden_copy(dst, |copy| {
+            let source = disk.open_blocking(src, OpenMode::Read)?;
+            match clone_exclusive(&source, copy)? {
+                Linked::Made => Ok(()),
+                Linked::Unsupported => {
+                    file_cache::copy_large_file_with_progress(src, copy, |_| go_on()).map(drop)
+                }
+            }
+        })?;
+        let over = || {
+            // The bytes of the copy are on the disk.
+            disk.sync_blocking(&copy)?;
+            go_on()?;
+            if let Some(mode) = disk.stat_blocking(src)?.permissions {
+                let kept = disk.set_permissions_blocking(&copy, mode);
+                apply_metadata_change(&copy, "copied mode", kept)?;
+            }
+            let_go();
+            Ok(disk.rename_blocking(&copy, dst)?)
+        };
+        renamed_or_gone(&copy, over())
+    }
+
+    // A new hidden file of this job's in `dst`'s folder, which `make` makes
+    // at the path given it, or leaves nothing there. No sweep takes it while
+    // what is returned with it is held.
+    fn hidden_copy(
+        &self,
+        dst: &Location,
+        mut make: impl FnMut(&Location) -> io::Result<()>,
+    ) -> io::Result<(Location, UnderWay)> {
+        let folder = parent_of(dst);
+        let spelled = as_the_disk_spells(&folder);
+        let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
+        for n in 0..MOVE_COPY_TRIES {
+            let copy = folder.join(move_copy_name(self.job, n));
+            let Some(claimed) = UnderWay::claim(spelled.join(move_copy_name(self.job, n))) else {
+                continue;
+            };
+            // Made new, so it is this move's own; a name something else
+            // holds is passed over. The copy that failed removed what it
+            // made, so a name still held is held by something else, which
+            // Windows answers as denied when it is a folder.
+            match make(&copy) {
+                Ok(()) => return Ok((copy, claimed)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = error,
+                Err(_) if Disk::local().stat_entry_blocking(&copy).is_ok() => {
+                    taken = io::Error::from(io::ErrorKind::AlreadyExists);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // Every name was taken, or the folder itself cannot be made (a file
+        // holds its name): the last answer, never another try.
+        Err(taken)
+    }
+}
+
+// What a rename of the hidden `copy` came to: one that failed takes the
+// copy with it.
+fn renamed_or_gone(copy: &Location, renamed: io::Result<()>) -> io::Result<()> {
+    renamed.inspect_err(|_| {
+        let _ = Disk::local().remove_file_blocking(copy);
+    })
 }
 
 // The exclusive rename, and what is done on a mount that cannot refuse an
@@ -345,6 +466,57 @@ pub fn paths_equivalent_for_placement(left: &Location, right: &Location) -> bool
     match (left.local_path(), right.local_path()) {
         (Some(left), Some(right)) => path_equivalence_key(left) == path_equivalence_key(right),
         _ => left == right,
+    }
+}
+
+// What asking for a second entry of a file came to, when it did not fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Linked {
+    Made,
+    // The mount makes none of this kind here, or not between these two
+    // places. Nothing was made.
+    Unsupported,
+}
+
+// A second name of the file `src` at `dst`, which must be free: an entry
+// there is `AlreadyExists`, and stays. Never a copy. `src` itself is linked
+// when it is a symbolic link, so a caller that wants a file looks first.
+pub fn hard_link_exclusive(src: &Location, dst: &Location) -> io::Result<Linked> {
+    hard_link_exclusive_on(Disk::local(), src, dst)
+}
+
+fn hard_link_exclusive_on(disk: &Disk, src: &Location, dst: &Location) -> io::Result<Linked> {
+    linked(disk.hard_link_blocking(src, dst))
+}
+
+// A copy-on-write copy of the open file `src` at `dst`, which must be free:
+// an entry there is `AlreadyExists`, and stays. Its blocks are shared until
+// either file is written, so it takes no room and neither sees the other's
+// writes. Never a copy of the bytes: a mount with no such call, and a system
+// weaver knows none on, answers `Unsupported`.
+pub fn clone_exclusive(src: &DiskFile, dst: &Location) -> io::Result<Linked> {
+    linked(src.clone_to(dst))
+}
+
+// "Not here" told apart from "failed", for a link or a clone.
+fn linked(made: crate::store::Result<()>) -> io::Result<Linked> {
+    // `ERROR_INVALID_FUNCTION`: a Windows volume with no hard links.
+    const INVALID_FUNCTION: i32 = 1;
+    let Err(error) = made else {
+        return Ok(Linked::Made);
+    };
+    match error.cause() {
+        Cause::Unsupported | Cause::CrossDevice => Ok(Linked::Unsupported),
+        Cause::Other(_) if cfg!(windows) && error.io().raw_os_error() == Some(INVALID_FUNCTION) => {
+            Ok(Linked::Unsupported)
+        }
+        Cause::NotFound
+        | Cause::Exists
+        | Cause::NoSpace
+        | Cause::Quota
+        | Cause::Permission
+        | Cause::Offline
+        | Cause::Other(_) => Err(error.into()),
     }
 }
 
@@ -800,6 +972,24 @@ pub mod test_devices {
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::operations::disk::same_device_now as same_device;
 
+/// Whether two locations are one file on disk, a link at the end of either
+/// not followed: the same device and file number. Two names of one file, as
+/// a hard link makes, are the same file too. An error when either is not
+/// there, or cannot be looked at.
+pub fn same_file(a: &Location, b: &Location) -> io::Result<bool> {
+    let disk = Disk::local();
+    let (one, other) = (disk.stat_entry_blocking(a)?, disk.stat_entry_blocking(b)?);
+    // Two storages may number their files alike.
+    if a == b || a.share_key() != b.share_key() {
+        return Ok(a == b);
+    }
+    let id = |at: &Location, found: Option<FileId>| match found {
+        Some(id) => Ok(id),
+        None => disk.entry_identity_blocking(at),
+    };
+    Ok(id(a, one.id)? == id(b, other.id)?)
+}
+
 fn directory_fingerprint(disk: &Disk, at: &Location) -> io::Result<DirectoryFingerprint> {
     let found = disk.stat_blocking(at)?;
     if !found.is_folder() {
@@ -967,6 +1157,51 @@ fn current_umask() -> u32 {
 
 #[cfg(test)]
 mod tests {
+    // A copy under way is no copy left behind: another run of the same job's
+    // moves that sweeps its folder leaves it, takes a name of its own beside
+    // it, and still removes one a dead run left.
+    #[test]
+    fn a_sweep_leaves_a_copy_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Location::local(dir.path());
+        let file = dir.path().join("file");
+        let moved = dir.path().join("moved");
+        let left = dir.path().join(move_copy_name(7, 9));
+        std::fs::write(&file, b"bytes").unwrap();
+        std::fs::write(&moved, b"others").unwrap();
+        let there = |n: u32| dir.path().join(move_copy_name(7, n));
+        JobMoves::of(7)
+            .copy_over(
+                &Location::local(&file),
+                &Location::local(&file),
+                || Ok(()),
+                || {
+                    assert!(there(0).exists());
+                    std::fs::write(&left, b"left").unwrap();
+                    sweep_move_copies(7, &folder);
+                    assert!(there(0).exists());
+                    assert!(!left.exists());
+                    // By a run that has swept nothing yet.
+                    JobMoves::of(7)
+                        .copy_over(
+                            &Location::local(&moved),
+                            &Location::local(&moved),
+                            || Ok(()),
+                            || assert!(there(0).exists() && there(1).exists()),
+                        )
+                        .unwrap();
+                    assert!(there(0).exists());
+                },
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"bytes");
+        assert_eq!(std::fs::read(&moved).unwrap(), b"others");
+        // Both names are free again.
+        std::fs::write(there(0), b"left").unwrap();
+        sweep_move_copies(7, &folder);
+        assert!(!there(0).exists() && !there(1).exists());
+    }
+
     #[test]
     fn two_directories_on_one_device_are_one_device_even_before_they_exist() {
         let root = tempfile::tempdir().expect("temp dir");
@@ -1158,6 +1393,90 @@ mod tests {
             ..Script::default()
         });
         place_by_exclusive_rename_on(&disk, &Location::local(src), &Location::local(dst))
+    }
+
+    // A clone and a hard link never replace what is there, and a clone's
+    // bytes are its own: written to, its source stays as it was.
+    // Two paths are one file by what the disk holds, not by their text: a
+    // hard link is the same one, a copy and a link to it are not.
+    #[test]
+    fn a_file_is_the_same_by_what_is_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, linked, copied] = ["a", "b", "c"].map(|name| dir.path().join(name));
+        let same_file =
+            |a: &Path, b: &Path| super::same_file(&Location::local(a), &Location::local(b));
+        std::fs::write(&file, b"bytes").unwrap();
+        std::fs::hard_link(&file, &linked).unwrap();
+        std::fs::copy(&file, &copied).unwrap();
+        assert!(same_file(&file, &file).unwrap());
+        assert!(same_file(&file, &linked).unwrap());
+        assert!(!same_file(&file, &copied).unwrap());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(!same_file(&file, &link).unwrap());
+        }
+        assert!(same_file(&file, &dir.path().join("none")).is_err());
+    }
+
+    #[test]
+    fn a_link_takes_a_free_name_alone_and_a_clone_is_its_own_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("src");
+        std::fs::write(&src, b"bytes").unwrap();
+        let taken = temp.path().join("taken");
+        std::fs::write(&taken, b"theirs").unwrap();
+        let open = Disk::local()
+            .open_blocking(&Location::local(&src), OpenMode::Read)
+            .unwrap();
+        let clone_exclusive =
+            |src: &DiskFile, dst: &Path| clone_exclusive(src, &Location::local(dst));
+        let hard_link_exclusive = |src: &Path, dst: &Path| {
+            hard_link_exclusive(&Location::local(src), &Location::local(dst))
+        };
+
+        let cloned = temp.path().join("cloned");
+        match clone_exclusive(&open, &cloned).unwrap() {
+            Linked::Made => {
+                assert_eq!(std::fs::read(&cloned).unwrap(), b"bytes");
+                std::fs::write(&cloned, b"other").unwrap();
+                assert_eq!(std::fs::read(&src).unwrap(), b"bytes");
+                assert_eq!(
+                    clone_exclusive(&open, &taken).unwrap_err().kind(),
+                    io::ErrorKind::AlreadyExists
+                );
+            }
+            Linked::Unsupported => assert!(!cloned.exists()),
+        }
+
+        let named = temp.path().join("named");
+        assert_eq!(hard_link_exclusive(&src, &named).unwrap(), Linked::Made);
+        assert_eq!(std::fs::read(&named).unwrap(), b"bytes");
+        assert!(src.exists());
+        assert_eq!(
+            hard_link_exclusive(&src, &taken).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[test]
+    fn a_link_the_mount_cannot_make_is_told_from_one_that_failed() {
+        let of = |code| {
+            let (disk, _) = recording::disk(Script {
+                link: Some(Box::new(move || Err(io::Error::from_raw_os_error(code)))),
+                ..Script::default()
+            });
+            hard_link_exclusive_on(&disk, &Location::local("a"), &Location::local("b"))
+        };
+        for code in [libc::EXDEV, libc::EPERM, libc::EOPNOTSUPP, libc::EINVAL] {
+            assert_eq!(of(code).unwrap(), Linked::Unsupported);
+        }
+        for code in [libc::ENOSPC, libc::EIO, libc::EEXIST, libc::ENOENT] {
+            assert_eq!(of(code).unwrap_err().raw_os_error(), Some(code));
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]

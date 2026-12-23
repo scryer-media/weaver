@@ -279,6 +279,8 @@ fn config_roundtrip() {
             dont_count_slow_torrents: true,
             slow_download_rate_kib: 7,
             slow_inactive_secs: 45,
+            cross_seed_match: crate::settings::model::CrossSeedMatch::Strict,
+            cross_seed_search: true,
             content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,

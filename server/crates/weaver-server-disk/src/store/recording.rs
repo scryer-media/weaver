@@ -26,6 +26,7 @@ pub(crate) enum Op {
     RenameNoReplace(String, String),
     Copy(String, String),
     HardLink(String, String),
+    Clone(String),
     Symlink(String),
     SetPermissions(String),
     SetOwner(String),
@@ -115,6 +116,10 @@ impl Backend for Recording {
 
     fn identity(&self, at: &Location) -> Result<FileId> {
         LocalBackend.identity(at)
+    }
+
+    fn entry_identity(&self, at: &Location) -> Result<FileId> {
+        LocalBackend.entry_identity(at)
     }
 
     fn space(&self, at: &Location) -> Result<super::Space> {
@@ -268,6 +273,15 @@ impl Handle for RecordedFile {
 
     fn identity(&self) -> Result<FileId> {
         self.file.identity()
+    }
+
+    fn links(&self) -> Result<Option<u64>> {
+        self.file.links()
+    }
+
+    fn clone_to(&self, to: &Location) -> Result<()> {
+        self.shared.note(Op::Clone(name(to)));
+        self.file.clone_to(to)
     }
 
     fn set_permissions(&self, permissions: Permissions) -> Result<()> {

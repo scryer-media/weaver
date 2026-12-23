@@ -150,6 +150,48 @@ pub(super) fn a_second_name_is_the_same_file(disk: &Disk, folder: &Location) {
     assert_eq!(disk.read_blocking(&to).unwrap(), b"lantern");
 }
 
+// A storage that says how many names a file has counts them all.
+pub(super) fn a_files_names_are_counted_where_the_storage_says(
+    disk: &Disk,
+    folder: &Location,
+    says: bool,
+) {
+    let (first, second) = (folder.join("a.bin"), folder.join("b.bin"));
+    put(disk, &first, b"lantern");
+    let file = disk.open_blocking(&first, OpenMode::Read).unwrap();
+    let names = |count: u64| says.then_some(count);
+    assert_eq!(file.links().unwrap(), names(1));
+    disk.hard_link_blocking(&first, &second).unwrap();
+    assert_eq!(file.links().unwrap(), names(2));
+    // The file left is still open, under its other name.
+    disk.remove_file_blocking(&second).unwrap();
+    assert_eq!(file.links().unwrap(), names(1));
+}
+
+// A clone holds the same bytes and is a file of its own; where the storage
+// makes none, nothing is made. Neither goes over what is there.
+pub(super) fn a_clone_is_its_own_file_or_none(disk: &Disk, folder: &Location) {
+    let [from, to, taken] = ["a.bin", "b.bin", "c.bin"].map(|name| folder.join(name));
+    put(disk, &from, b"lantern");
+    put(disk, &taken, b"theirs");
+    let file = disk.open_blocking(&from, OpenMode::Read).unwrap();
+    match file.clone_to(&to) {
+        Ok(()) => {
+            assert_eq!(disk.read_blocking(&to).unwrap(), b"lantern");
+            let made = disk.open_blocking(&to, OpenMode::Existing).unwrap();
+            made.write_all_at(0, b"L").unwrap();
+            assert_eq!(disk.read_blocking(&from).unwrap(), b"lantern");
+            assert_eq!(file.clone_to(&taken).unwrap_err().cause(), Cause::Exists);
+        }
+        Err(error) => {
+            assert_eq!(error.cause(), Cause::Unsupported);
+            assert!(!disk.exists_blocking(&to).unwrap());
+            assert!(file.clone_to(&taken).is_err());
+        }
+    }
+    assert_eq!(disk.read_blocking(&taken).unwrap(), b"theirs");
+}
+
 // Leaves the folder "shelf" with the file "letter" in it.
 pub(super) fn an_open_folder_changes_only_what_is_in_it(disk: &Disk, folder: &Location) {
     let root = disk.folder_blocking(folder).unwrap();

@@ -1,24 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::cross_seed::{CrossSeedOutcome, CrossSeedRefusal, MatchRefusal, PlaceRefusal};
 use super::disk_room::DiskHeld;
 use super::intake::Resolving;
 use super::intake::{AddError, AddRequest};
 use super::live::Live;
 use super::{ActionError, Asked, Inner, TorrentService, locked, state_error};
 use crate::SchedulerError;
+use crate::ingest::TorrentFetchError;
 use crate::jobs::JobId;
 use crate::jobs::class::{
-    AddRefusal, ClassIntake, ClassRate, ClassRates, JobClass, RefusalReason, Submission,
+    AddRefusal, ClassIntake, ClassRate, ClassRates, CrossSeedAnswer, CrossSeedAsker, CrossSeedCame,
+    CrossSeedMade, CrossSeedWait, FinishedTorrent, JobClass, RefusalReason, Submission,
 };
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::Protocol;
 use crate::jobs::model::{FieldUpdate, JobUpdate, PRIORITY_ATTRIBUTE_KEY};
+use crate::proxies::ProxyRuntime;
 use crate::torrents::admission::Refusal;
+use crate::torrents::cross_seed::Reached;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::{TorrentIntent, status};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Arc, PoisonError, Weak};
+use tokio::sync::{broadcast, watch};
+use weaver_server_torrent_store::torrents::snatches::{
+    CrossSeedSnatches, SnatchDecision, SnatchKey,
+};
 
 // A snapshot of the download queue's end from the last pass, extended by
 // each torrent added since: the slots still free, the ranks given, and the
@@ -498,12 +507,155 @@ impl ClassIntake for TorrentClass {
         }
     }
 
+    fn taking(&self) -> Option<watch::Receiver<bool>> {
+        self.service().map(|service| service.taking())
+    }
+
+    fn finished(&self) -> Option<broadcast::Receiver<FinishedTorrent>> {
+        self.service().map(|service| service.subscribe_finished())
+    }
+
+    fn ready(&self) -> Option<broadcast::Receiver<JobId>> {
+        self.service().map(|service| service.subscribe_ready())
+    }
+
     async fn add(&self, submission: Submission) -> Result<JobId, AddRefusal> {
         let service = self
             .service()
             .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
         let request = AddRequest::of(submission).map_err(refusal)?;
         service.add(request).await.map_err(refusal)
+    }
+
+    async fn fetch(
+        &self,
+        proxies: &ProxyRuntime,
+        url: &reqwest::Url,
+        cookie: Option<&str>,
+    ) -> Result<Result<Vec<u8>, TorrentFetchError>, AddRefusal> {
+        let service = self
+            .service()
+            .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
+        Ok(service.fetch_url(proxies, None, url, cookie).await)
+    }
+
+    async fn cross_seed(
+        &self,
+        metainfo: Vec<u8>,
+        asker: CrossSeedAsker,
+        reached: Reached,
+    ) -> Result<CrossSeedAnswer, AddRefusal> {
+        let service = self
+            .service()
+            .ok_or_else(|| AddRefusal::not_running(Protocol::Torrent))?;
+        let asked = service
+            .cross_seed_asked(metainfo, None, asker, reached)
+            .await;
+        let came = match asked.came {
+            Ok(CrossSeedOutcome::Added(added)) => CrossSeedCame::Made(CrossSeedMade {
+                job_id: added.job_id,
+                decision: added.start.decision(),
+            }),
+            // An automatic one adds no tracker.
+            Ok(
+                CrossSeedOutcome::TrackersAdded { .. } | CrossSeedOutcome::TrackersLeftOut { .. },
+            ) => CrossSeedCame::Refused(SnatchDecision::AlreadyHeld),
+            Err(CrossSeedRefusal::Add(AddError::Off)) => return Err(refusal(AddError::Off)),
+            Err(refused) => {
+                tracing::debug!(origin = ?asker.origin, id = asker.id, refusal = %refused, "a cross-seed was not made");
+                match (refused.wait(), service.made_for(&refused, asker.item).await) {
+                    (_, Ok(Some(made))) => CrossSeedCame::Made(made),
+                    (_, Err(cause)) => CrossSeedCame::Waits {
+                        cause,
+                        on: Vec::new(),
+                        on_index: false,
+                    },
+                    (Some(cause), Ok(None)) => CrossSeedCame::Waits {
+                        cause,
+                        on: asked.waits_on,
+                        on_index: asked.waits_on_index,
+                    },
+                    (None, Ok(None)) => CrossSeedCame::Refused(decision_of(&refused)),
+                }
+            }
+        };
+        Ok(CrossSeedAnswer {
+            hashes: asked.hashes,
+            came,
+            reached: asked.reached,
+        })
+    }
+}
+
+impl TorrentService {
+    // The torrent added for `item`, when that is the one `refused` says is
+    // here already.
+    async fn made_for(
+        &self,
+        refused: &CrossSeedRefusal,
+        item: Option<SnatchKey>,
+    ) -> Result<Option<CrossSeedMade>, CrossSeedWait> {
+        let (CrossSeedRefusal::AlreadyHeld(held), Some(item)) = (refused, item) else {
+            return Ok(None);
+        };
+        let made = self
+            .db(move |db| db.snatch_made(item))
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "whether a cross-seed was added for an item could not be read");
+                CrossSeedWait::Store
+            })?;
+        Ok(made
+            .filter(|(job_id, _)| job_id == held)
+            .map(|(job_id, decision)| CrossSeedMade { job_id, decision }))
+    }
+}
+
+// What a refusal decides of the item it was asked for by. One that decides
+// nothing yet (`CrossSeedRefusal::wait`) is what it would be were it final.
+fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
+    match refused {
+        CrossSeedRefusal::AlreadyHeld(_) => SnatchDecision::AlreadyHeld,
+        CrossSeedRefusal::Add(error) => match error {
+            AddError::Invalid(_) => SnatchDecision::NotATorrent,
+            AddError::Refused(_)
+            | AddError::Duplicate(_)
+            | AddError::EndedFor(_)
+            | AddError::NoNetwork(_)
+            | AddError::Off
+            | AddError::State(_)
+            | AddError::Forbidden(_) => SnatchDecision::NotAdmitted,
+        },
+        // Of those that could be looked at.
+        CrossSeedRefusal::NothingAlike { .. } | CrossSeedRefusal::NotAllSeen(_) => {
+            SnatchDecision::NothingAlike
+        }
+        CrossSeedRefusal::NoMatch { refusal, .. } => match refusal {
+            MatchRefusal::TooMuchMissing { .. } => SnatchDecision::TooMuchMissing,
+            MatchRefusal::NoPartner { .. }
+            | MatchRefusal::SameInfoHash
+            | MatchRefusal::NoFiles
+            | MatchRefusal::NothingPaired => SnatchDecision::NoMatch,
+        },
+        CrossSeedRefusal::NotProven { .. } | CrossSeedRefusal::NotRestored { .. } => {
+            SnatchDecision::NotProven
+        }
+        CrossSeedRefusal::NotPlaced { refusal, .. } => match refusal {
+            PlaceRefusal::SharedPiece { .. } => SnatchDecision::SharedPiece,
+            PlaceRefusal::PathTaken { .. } => SnatchDecision::PathTaken,
+            PlaceRefusal::DestinationExists
+            | PlaceRefusal::BeingPlaced
+            | PlaceRefusal::OwnerUnread
+            | PlaceRefusal::Folder(_)
+            | PlaceRefusal::NoLink
+            | PlaceRefusal::SourceClosed
+            | PlaceRefusal::SourceMissing { .. }
+            | PlaceRefusal::SourceOutside { .. }
+            | PlaceRefusal::SourceChanged { .. }
+            | PlaceRefusal::Path { .. }
+            | PlaceRefusal::File { .. } => SnatchDecision::NotPlaced,
+        },
+        CrossSeedRefusal::Failed(_) => SnatchDecision::NotPlaced,
     }
 }
 
@@ -518,6 +670,7 @@ fn refusal(error: AddError) -> AddRefusal {
     let reason = match &error {
         AddError::Invalid(_) => RefusalReason::Invalid,
         AddError::Refused(Refusal::Removing(_)) => RefusalReason::Removing,
+        AddError::Refused(Refusal::FilesLeaving(_)) => RefusalReason::FilesLeaving,
         AddError::Refused(_) => RefusalReason::Refused,
         AddError::Duplicate(job_id) | AddError::EndedFor(job_id) => {
             RefusalReason::Duplicate(*job_id)
@@ -544,10 +697,14 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
         }
         ActionError::State(reason) => SchedulerError::Internal(reason),
         ActionError::Rename(refusal) => match refusal.code {
-            RenameCode::NameTaken | RenameCode::RenameFailed => {
+            RenameCode::NameTaken | RenameCode::SharedFile | RenameCode::RenameFailed => {
                 SchedulerError::Conflict(refusal.message)
             }
-            _ => SchedulerError::InvalidInput(refusal.message),
+            RenameCode::InvalidName
+            | RenameCode::NoSuchPath
+            | RenameCode::PaddingFile
+            | RenameCode::LinkedPath
+            | RenameCode::NoRootFolder => SchedulerError::InvalidInput(refusal.message),
         },
     }
 }

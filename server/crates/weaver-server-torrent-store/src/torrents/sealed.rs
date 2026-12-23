@@ -69,6 +69,17 @@ pub fn open_url(key: Option<&EncryptionKey>, stored: &str) -> Result<String, Str
     )
 }
 
+// An indexer's API key as the store keeps it.
+pub fn seal_api_key(key: Option<&EncryptionKey>, api_key: &str) -> Result<String, StateError> {
+    encrypt_value(kept_key(key)?, api_key).map_err(StateError::Database)
+}
+
+// A stored API key, opened: one that is not sealed was not stored by
+// `seal_api_key`, and does not open either.
+pub fn open_api_key(key: Option<&EncryptionKey>, stored: &str) -> Result<String, String> {
+    decrypt_value(key.ok_or("no instance key to decrypt an API key")?, stored)
+}
+
 // Whether a stored metainfo is sealed, in either form.
 pub fn is_sealed(stored: &[u8]) -> bool {
     stored.starts_with(ENCRYPTED_BYTES_PREFIX) || stored.starts_with(SEALED_TEXT)

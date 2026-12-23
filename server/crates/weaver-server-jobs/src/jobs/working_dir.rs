@@ -2,9 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_disk::store::{Cause, Disk, DiskFolder, EntryKind, FileId, Location};
+use weaver_server_disk::store::{Cause, Disk, DiskFolder, EntryKind, FileId, Location, OpenMode};
 
-pub use crate::jobs::dir_markers::{OUTPUT_DIR_MARKER, WORKING_DIR_MARKER};
+pub use crate::jobs::dir_markers::{OUTPUT_DIR_MARKER, UNFINISHED_DIR_MARK, WORKING_DIR_MARKER};
 // The folder under a destination that holds each job's staging directory,
 // named by the job's id.
 pub const STAGING_DIR_NAME: &str = ".weaver-staging";
@@ -1216,27 +1216,208 @@ pub fn mark_legacy_output_dir(dir: &Location) -> std::io::Result<()> {
     Ok(Disk::local().write_blocking(&dir.join(OUTPUT_DIR_MARKER), value.as_bytes())?)
 }
 
+// Marks `dir`, whose marker was just made, as one whose files are yet to be
+// placed and their torrent stored (`UNFINISHED_DIR_MARK`).
+pub fn mark_unfinished_output_dir(dir: &Location) -> std::io::Result<()> {
+    Disk::local().open_blocking(&dir.join(UNFINISHED_DIR_MARK), OpenMode::CreateNew)?;
+    Ok(())
+}
+
+// Whether `dir` has that mark: a file of its own, whatever is in it, and not
+// a link.
+pub fn is_unfinished_output_dir(dir: &Location) -> std::io::Result<bool> {
+    match Disk::local().stat_entry_blocking(&dir.join(UNFINISHED_DIR_MARK)) {
+        Ok(found) => Ok(found.is_plain_file()),
+        Err(error) if error.cause() == Cause::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Takes that mark off `dir`, a folder of `job_id`'s by its marker: what is in
+// it stays, whatever becomes of the job.
+pub fn finish_output_dir(dir: &Location, job_id: JobId) -> std::io::Result<()> {
+    if !is_unfinished_output_dir(dir)? || output_dir_owner(dir) != Some(OutputDirOwner::Job(job_id))
+    {
+        return Ok(());
+    }
+    match Disk::local().remove_file_blocking(&dir.join(UNFINISHED_DIR_MARK)) {
+        Err(error) if error.cause() != Cause::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 // Removes `dir` once it holds nothing but, at most, the marker naming
-// `job_id`: the folder a torrent's job made for its files, which goes once
-// they have, as an empty one did before it was marked. One holding anything
-// else, or another job's marker, stays. Whether it went.
+// `job_id` and the mark of a folder unfinished: the folder a torrent's job
+// made for its files, which goes once they have, as an empty one did before
+// it was marked. One holding anything
+// else, or another job's marker, stays. Whether it went. The shared folders
+// Weaver made above it go too, each once it holds nothing else
+// (`make_under_shared_dirs`).
 pub fn remove_emptied_output_dir(dir: &Location, job_id: JobId) -> std::io::Result<bool> {
+    remove_emptied_output_dir_but(dir, job_id, |_| false)
+}
+
+// `remove_emptied_output_dir`, but for a folder that `stays` answers for:
+// one that is there for something else too. The job's marks come off it, and
+// it is left with nothing in it.
+pub fn remove_emptied_output_dir_but(
+    dir: &Location,
+    job_id: JobId,
+    stays: impl Fn(&Location) -> bool,
+) -> std::io::Result<bool> {
     let disk = Disk::local();
-    let mut marker = false;
+    let (mut marker, mut unfinished) = (false, false);
     for entry in disk.list_blocking(dir)? {
-        if entry?.name != OUTPUT_DIR_MARKER || marker {
+        let entry = entry?;
+        if entry.name == OUTPUT_DIR_MARKER {
+            marker = true;
+        } else if entry.name == UNFINISHED_DIR_MARK && entry.kind_blocking()? == EntryKind::File {
+            unfinished = true;
+        } else {
             return Ok(false);
         }
-        marker = true;
+    }
+    if unfinished && !marker {
+        return Ok(false);
     }
     if marker {
         if output_dir_owner(dir) != Some(OutputDirOwner::Job(job_id)) {
             return Ok(false);
         }
+        // Before the marker, which alone says whose the folder is.
+        if unfinished {
+            disk.remove_file_blocking(&dir.join(UNFINISHED_DIR_MARK))?;
+        }
         disk.remove_file_blocking(&dir.join(OUTPUT_DIR_MARKER))?;
     }
+    if stays(dir) {
+        return Ok(false);
+    }
     disk.remove_dir_blocking(dir)?;
+    remove_emptied_shared_dirs(dir, stays);
     Ok(true)
+}
+
+const SHARED_MARKER_V1_PREFIX: &str = "weaver-shared-v1:";
+
+// Held while a folder is made under shared ones, and while an emptied shared
+// folder is taken away, so none goes between its making and its first use.
+static SHARED_DIRS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn shared_dirs() -> std::sync::MutexGuard<'static, ()> {
+    SHARED_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn shared_marker_value(dir: &Location) -> std::io::Result<Vec<u8>> {
+    let canonical = Disk::local().canonicalize_blocking(dir)?;
+    Ok(format!(
+        "{SHARED_MARKER_V1_PREFIX}{}\n",
+        output_path_digest(&canonical)
+    )
+    .into_bytes())
+}
+
+// Whether `dir` is a real folder that Weaver made to hold several jobs'
+// folders, by the marker made for that very folder. No job owns one: its
+// marker names none, so nothing that removes a job's folder takes it.
+pub fn is_shared_output_dir(dir: &Location) -> bool {
+    let disk = Disk::local();
+    let marker = dir.join(OUTPUT_DIR_MARKER);
+    disk.stat_entry_blocking(dir)
+        .is_ok_and(|found| found.is_folder())
+        && disk
+            .stat_entry_blocking(&marker)
+            .is_ok_and(|found| found.is_plain_file())
+        && disk
+            .read_blocking(&marker)
+            .is_ok_and(|stored| shared_marker_value(dir).is_ok_and(|value| value == stored))
+}
+
+// The folder `name` made for `job_id` and marked its own, under `shared`,
+// each a folder in the one before it and the first in `root`. A shared
+// folder not there is made and marked Weaver's; one there already is used as
+// it is. `name` there already is `AlreadyExists`, and stays. A failure
+// takes away what this made.
+pub fn make_under_shared_dirs(
+    root: &Location,
+    shared: &[&str],
+    name: &str,
+    job_id: JobId,
+) -> std::io::Result<Location> {
+    let disk = Disk::local();
+    disk.create_dir_all_blocking(root)?;
+    let _held = shared_dirs();
+    let mut dir = root.clone();
+    let made = (|| -> std::io::Result<Location> {
+        for part in shared {
+            let next = dir.join(part);
+            match disk.create_dir_blocking(&next) {
+                Ok(()) => {
+                    let marked = shared_marker_value(&next).and_then(|value| {
+                        Ok(disk.write_blocking(&next.join(OUTPUT_DIR_MARKER), &value)?)
+                    });
+                    if let Err(error) = marked {
+                        let _ = disk.remove_file_blocking(&next.join(OUTPUT_DIR_MARKER));
+                        let _ = disk.remove_dir_blocking(&next);
+                        return Err(error);
+                    }
+                }
+                Err(error) if error.cause() == Cause::Exists => {
+                    // Something other than a folder there is in the way,
+                    // which is not `name` being taken.
+                    if !disk.stat_blocking(&next)?.is_folder() {
+                        return Err(std::io::ErrorKind::NotADirectory.into());
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+            dir = next;
+        }
+        let own = dir.join(name);
+        disk.create_dir_blocking(&own)?;
+        if let Err(error) = mark_weaver_owned_output_dir(&own, job_id) {
+            let _ = disk.remove_file_blocking(&own.join(OUTPUT_DIR_MARKER));
+            let _ = disk.remove_dir_blocking(&own);
+            return Err(error);
+        }
+        Ok(own)
+    })();
+    if made.is_err() {
+        remove_emptied_shared(&dir, |_| false);
+    }
+    made
+}
+
+fn remove_emptied_shared_dirs(gone: &Location, stays: impl Fn(&Location) -> bool) {
+    if let Some(above) = gone.parent() {
+        let _held = shared_dirs();
+        remove_emptied_shared(&above, stays);
+    }
+}
+
+// `dir` and each folder above it, while it is a shared folder Weaver made
+// that holds nothing but its marker, and `stays` does not answer for it.
+// Under `SHARED_DIRS`.
+fn remove_emptied_shared(dir: &Location, stays: impl Fn(&Location) -> bool) {
+    let disk = Disk::local();
+    for dir in dir.ancestors() {
+        let alone = is_shared_output_dir(&dir)
+            && disk.list_blocking(&dir).is_ok_and(|mut entries| {
+                entries.all(|entry| entry.is_ok_and(|entry| entry.name == OUTPUT_DIR_MARKER))
+            });
+        if !alone || stays(&dir) {
+            return;
+        }
+        let gone = disk
+            .remove_file_blocking(&dir.join(OUTPUT_DIR_MARKER))
+            .and_then(|()| disk.remove_dir_blocking(&dir));
+        if let Err(error) = gone {
+            tracing::debug!(dir = %dir, error = %error, "an emptied shared folder stays");
+            return;
+        }
+    }
 }
 
 // Removes an output directory its marker proved Weaver's, the marker last:

@@ -12,6 +12,7 @@ use weaver_server_db::persistence::attribute_rows::{RSS_FEED_ATTRIBUTES, RSS_RUL
 use weaver_server_rss::rss::repository::encode_categories;
 
 use weaver_server_db::persistence::encryption::EncryptionKey;
+use weaver_server_torrent_store::torrents::model::CrossSeedOrigin;
 use weaver_server_torrent_store::torrents::sealed::SEAL_PAGE;
 
 pub use weaver_server_rss::rss::persistence::*;
@@ -377,6 +378,12 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
     fn delete_rss_feed(&self, id: u32) -> Result<bool, StateError> {
         let datastore = self.borrow().datastore();
         let result = self.borrow().run_sql_blocking(async move {
+            weaver_server_torrent_store::torrents::snatches::forget_origin(
+                &datastore,
+                CrossSeedOrigin::Feed,
+                id,
+            )
+            .await?;
             SqlRuntime::run_in_transaction(&datastore, "delete_routed_consumer", |tx| {
                 Box::pin(async move {
                     tx.execute(
@@ -403,6 +410,12 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                     tx.execute(
                         "DELETE FROM proxy_routes WHERE consumer = {}",
                         &[SqlArg::Text(crate::proxies::Consumer::Rss(id).key())],
+                    )
+                    .await?;
+                    weaver_server_torrent_store::torrents::snatches::forget_origin_tx(
+                        tx,
+                        CrossSeedOrigin::Feed,
+                        id,
                     )
                     .await?;
                     Ok(changed > 0)

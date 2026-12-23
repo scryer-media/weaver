@@ -58,6 +58,7 @@ impl TorrentView {
             route_reason,
             paused_by,
             category,
+            cross_seed,
             scope,
             private,
             forced,
@@ -143,6 +144,7 @@ impl TorrentView {
             route_reason,
             paused_by,
             category,
+            cross_seed,
             scope,
         )
             .hash(hasher);

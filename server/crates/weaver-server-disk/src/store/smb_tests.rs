@@ -139,6 +139,19 @@ fn a_second_name_is_the_same_file() {
     both_tests::a_second_name_is_the_same_file(&held.disk, &held.folder);
 }
 
+// A share says no count: the server is asked for none.
+#[test]
+fn a_files_names_are_counted_where_the_storage_says() {
+    let held = fixture(ROOM);
+    both_tests::a_files_names_are_counted_where_the_storage_says(&held.disk, &held.folder, false);
+}
+
+#[test]
+fn a_clone_is_its_own_file_or_none() {
+    let held = fixture(ROOM);
+    both_tests::a_clone_is_its_own_file_or_none(&held.disk, &held.folder);
+}
+
 #[test]
 fn an_open_folder_changes_only_what_is_in_it() {
     let held = fixture(ROOM);

@@ -63,12 +63,18 @@ pub(crate) async fn clear_restart_artifacts(
             // A marker naming another job refuses; one from before markers
             // named their job is the job's own output, as it always was here.
             let path = working_dir.clone();
+            let db = resources.db.clone();
             tokio::task::spawn_blocking(move || {
                 if !crate::jobs::working_dir::output_dir_owner(&path)
                     .is_some_and(|owner| owner.admits(id, true))
                 {
                     return Err(SchedulerError::Conflict(
                         "restart output directory has no valid ownership marker of the job".into(),
+                    ));
+                }
+                if weaver_server_torrent_store::torrents::shared::torrent_in(&db, &path) {
+                    return Err(SchedulerError::Conflict(
+                        "a torrent has files in the restart output directory".into(),
                     ));
                 }
                 crate::jobs::working_dir::remove_owned_output_dir(&path)

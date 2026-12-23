@@ -13,7 +13,7 @@ import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
-import { useTorrentsState } from "../data/use-torrents-shown";
+import { useTorrentsShown, useTorrentsState } from "../data/use-torrents-shown";
 import { Square } from "../components/chrome";
 import { Card, GroupHeading } from "../components/cards";
 import { Icon, type IconName } from "../components/icons";
@@ -47,9 +47,19 @@ export function useMoreSettings() {
 export function MoreList({ pane = false }: { pane?: boolean }) {
   const t = useTranslate();
   const settings = useMoreSettings();
+  const torrents = useTorrentsShown();
   const tools: { to: string; label: string; icon: IconName }[] = [
     { to: "/upload", label: t("next.nav.upload"), icon: "post" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
+    ...(torrents
+      ? [
+          {
+            to: "/cross-seeds",
+            label: t("next.nav.crossSeeds"),
+            icon: "compare" as const,
+          },
+        ]
+      : []),
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
     {
       to: "/tools/analyzer",

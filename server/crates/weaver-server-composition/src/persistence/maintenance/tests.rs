@@ -288,10 +288,14 @@ fn incremental_budget_uses_observed_reclaimed_pages() {
 
     assert!(report.incremental_vacuum_ran);
     assert!(report.vacuum_iterations >= 1);
-    assert!(
-        report.reclaimed_pages_estimate <= options.max_incremental_pages,
+    // The budget is spent in free pages. The file can shrink by more: where
+    // the cut passes a pointer-map page, that page goes with it.
+    let freed = report.before.freelist_count - report.after.freelist_count;
+    assert_eq!(
+        freed, options.max_incremental_pages,
         "incremental vacuum should respect the observed reclaimed-page budget"
     );
+    assert!(report.reclaimed_pages_estimate >= freed);
     assert!(report.budget_limited);
 }
 

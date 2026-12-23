@@ -9,6 +9,7 @@ use crate::jobs::types::{MetadataEntry, MetadataInput};
 pub enum RssRuleActionGql {
     Accept,
     Reject,
+    Match,
 }
 
 impl From<weaver_server_core::RssRuleAction> for RssRuleActionGql {
@@ -16,6 +17,7 @@ impl From<weaver_server_core::RssRuleAction> for RssRuleActionGql {
         match value {
             weaver_server_core::RssRuleAction::Accept => Self::Accept,
             weaver_server_core::RssRuleAction::Reject => Self::Reject,
+            weaver_server_core::RssRuleAction::Match => Self::Match,
         }
     }
 }
@@ -25,6 +27,7 @@ impl From<RssRuleActionGql> for weaver_server_core::RssRuleAction {
         match value {
             RssRuleActionGql::Accept => Self::Accept,
             RssRuleActionGql::Reject => Self::Reject,
+            RssRuleActionGql::Match => Self::Match,
         }
     }
 }

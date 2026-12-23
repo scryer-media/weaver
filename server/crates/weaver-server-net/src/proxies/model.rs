@@ -545,6 +545,22 @@ impl RoutingPolicy {
         }
     }
 
+    // The route of a consumer with none saved: direct, but for one that waits
+    // for the operator to choose its own, which has no way out.
+    pub fn unsaved(consumer: Consumer) -> Self {
+        Self {
+            allow_direct: match consumer {
+                Consumer::CrossSeedSearch => false,
+                Consumer::Server(_)
+                | Consumer::Post(_)
+                | Consumer::Rss(_)
+                | Consumer::Outbound
+                | Consumer::Torrent(_) => true,
+            },
+            ..Self::default()
+        }
+    }
+
     pub fn is_direct(&self) -> bool {
         if self.legs.is_empty() {
             self.proxy_ids.is_empty() && self.allow_direct
@@ -584,6 +600,11 @@ pub enum Consumer {
     // Default outbound: everything Weaver fetches over HTTP that is not a
     // server, a feed or a speed test. It always exists and has cap 1.
     Outbound,
+    // Everything asked of the indexers searched for cross-seeds. It always
+    // exists and has cap 1. Without a route saved it has none: what is
+    // searched for names the torrents held here, so nothing of it leaves
+    // before the operator says by which way.
+    CrossSeedSearch,
     // Torrent peers and trackers.
     Torrent(TorrentScope),
 }
@@ -594,6 +615,7 @@ impl Consumer {
             Self::Post(id) => format!("post:{id}"),
             Self::Rss(id) => format!("rss:{id}"),
             Self::Outbound => "outbound".into(),
+            Self::CrossSeedSearch => "cross_seed_search".into(),
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
             Self::Torrent(TorrentScope::TrackerRule(id)) => format!("torrent:tracker:{id}"),
@@ -771,6 +793,9 @@ impl Consumer {
         let id = |rest: &str| rest.parse().ok();
         if key == "outbound" {
             return Some(Self::Outbound);
+        }
+        if key == "cross_seed_search" {
+            return Some(Self::CrossSeedSearch);
         }
         if key == "torrent:default" {
             return Some(Self::Torrent(TorrentScope::Default));

@@ -16,7 +16,8 @@ use cap_std::fs::Dir;
 
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    GetFileInformationByHandle,
 };
 
 use super::backend::{
@@ -132,6 +133,22 @@ impl Backend for LocalBackend {
     #[cfg(not(any(unix, windows)))]
     fn identity(&self, _at: &Location) -> Result<FileId> {
         Ok(FileId { volume: 0, file: 0 })
+    }
+
+    #[cfg(not(windows))]
+    fn entry_identity(&self, at: &Location) -> Result<FileId> {
+        self.identity(at)
+    }
+
+    // One open elsewhere still answers: no access is asked for.
+    #[cfg(windows)]
+    fn entry_identity(&self, at: &Location) -> Result<FileId> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path(at)?)?;
+        file.identity()
     }
 
     fn space(&self, at: &Location) -> Result<Space> {
@@ -365,6 +382,19 @@ fn rename_no_replace(_from: &Path, _to: &Path) -> Result<()> {
     .into())
 }
 
+#[cfg(windows)]
+fn handle_information(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
+    use std::os::windows::io::AsRawHandle;
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: the handle is open for as long as `file` is borrowed, and
+    // `info` is as large as the call writes.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: zeroed is a valid value, and the call filled it.
+    Ok(unsafe { info.assume_init() })
+}
+
 impl Handle for File {
     #[cfg(unix)]
     fn read_at(&self, offset: u64, out: &mut [u8]) -> Result<usize> {
@@ -452,15 +482,7 @@ impl Handle for File {
 
     #[cfg(windows)]
     fn identity(&self) -> Result<FileId> {
-        use std::os::windows::io::AsRawHandle;
-        let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
-        // SAFETY: the handle is open for as long as `self` is borrowed, and
-        // `info` is as large as the call writes.
-        if unsafe { GetFileInformationByHandle(self.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        // SAFETY: zeroed is a valid value, and the call filled it.
-        let info = unsafe { info.assume_init() };
+        let info = handle_information(self)?;
         Ok(FileId {
             volume: u64::from(info.dwVolumeSerialNumber),
             file: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
@@ -470,6 +492,48 @@ impl Handle for File {
     #[cfg(not(any(unix, windows)))]
     fn identity(&self) -> Result<FileId> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "file identity unavailable").into())
+    }
+
+    #[cfg(unix)]
+    fn links(&self) -> Result<Option<u64>> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(Some(self.metadata()?.nlink()))
+    }
+
+    #[cfg(windows)]
+    fn links(&self) -> Result<Option<u64>> {
+        Ok(Some(u64::from(handle_information(self)?.nNumberOfLinks)))
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn links(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clone_to(&self, to: &Location) -> Result<()> {
+        let none = rustix::fs::CloneFlags::empty();
+        rustix::fs::fclonefileat(self, rustix::fs::CWD, path(to)?, none)
+            .map_err(|errno| error::hard_link(errno.into(), false))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn clone_to(&self, to: &Location) -> Result<()> {
+        let to = path(to)?;
+        let made = OpenOptions::new().write(true).create_new(true).open(to)?;
+        match rustix::fs::ioctl_ficlone(&made, self) {
+            Ok(()) => Ok(()),
+            Err(errno) => {
+                drop(made);
+                fs::remove_file(to)?;
+                Err(error::hard_link(errno.into(), cfg!(target_os = "android")))
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    fn clone_to(&self, _to: &Location) -> Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported).into())
     }
 
     fn set_permissions(&self, permissions: Permissions) -> Result<()> {

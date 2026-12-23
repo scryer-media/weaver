@@ -445,6 +445,10 @@ impl TorrentStateLive {
         let Some(_turn) = self.storage_turn() else {
             anyhow::bail!("the run ended before the seed-mode check of piece {piece} began");
         };
+        // Written over by another writer of its files, it is not served
+        // until it passes, and one that fails is served once it is written
+        // again: that says nothing of the pieces no one wrote.
+        let rewritten = seed.rewritten(piece);
         let verdict = crate::torrent_state::seed_mode::counted_read(
             &self.shared.spawner,
             u64::from(self.lengths.piece_length(piece)),
@@ -452,10 +456,17 @@ impl TorrentStateLive {
         );
         if matches!(verdict, Ok(Verdict::Passed)) {
             self.files.on_piece_checked(piece)?;
+            if let Some(turn) = rewritten {
+                seed.checked_again(piece, turn, true);
+            }
             if seed.checked(piece) {
                 debug!("every piece passed its check: seed mode ends");
             }
-            return Ok(seed.ask(piece) != Ask::Refused);
+            return Ok(seed.ask(piece) == Ask::Served);
+        }
+        if let Some(turn) = rewritten {
+            seed.checked_again(piece, turn, false);
+            return Ok(false);
         }
         if seed.fail() {
             warn!(%piece, "a piece failed its check in seed mode: checking every piece");

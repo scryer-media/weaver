@@ -151,6 +151,7 @@ pub fn list_output_files_after(
 pub(crate) fn is_ownership_marker(name: &str) -> bool {
     name == weaver_server_jobs::jobs::dir_markers::WORKING_DIR_MARKER
         || name == weaver_server_jobs::jobs::dir_markers::OUTPUT_DIR_MARKER
+        || name == weaver_server_jobs::jobs::dir_markers::UNFINISHED_DIR_MARK
 }
 
 // The scratch folders a job keeps at the top of its working folder while it
@@ -261,6 +262,11 @@ mod tests {
             dir.path(),
             weaver_server_jobs::jobs::dir_markers::OUTPUT_DIR_MARKER,
             9,
+        );
+        write(
+            dir.path(),
+            weaver_server_jobs::jobs::dir_markers::UNFINISHED_DIR_MARK,
+            0,
         );
         write(
             dir.path(),

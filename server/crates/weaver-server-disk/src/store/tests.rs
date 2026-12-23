@@ -346,6 +346,22 @@ fn a_second_name_is_the_same_file() {
 }
 
 #[test]
+fn a_files_names_are_counted_where_the_storage_says() {
+    let dir = tempfile::tempdir().unwrap();
+    both_tests::a_files_names_are_counted_where_the_storage_says(
+        Disk::local(),
+        &Location::local(dir.path()),
+        true,
+    );
+}
+
+#[test]
+fn a_clone_is_its_own_file_or_none() {
+    let dir = tempfile::tempdir().unwrap();
+    both_tests::a_clone_is_its_own_file_or_none(Disk::local(), &Location::local(dir.path()));
+}
+
+#[test]
 fn a_folder_goes_with_all_it_holds() {
     let dir = tempfile::tempdir().unwrap();
     both_tests::a_folder_goes_with_all_it_holds(Disk::local(), &Location::local(dir.path()));

@@ -267,6 +267,10 @@ impl SettingsMutation {
         // Turning torrents off, or choosing again how a wind-down ends: how
         // the torrents still running end, `None` for at once.
         let mut wind_down = None;
+        let search_update = input
+            .torrent
+            .as_ref()
+            .is_some_and(|torrent| torrent.cross_seed_search.is_some());
         let torrent_update = match &input.torrent {
             Some(update) => {
                 // Torrents this run of the server does not have cannot be
@@ -592,7 +596,11 @@ impl SettingsMutation {
                     .await
                     .map_err(watch_folder_error)?;
             }
-            crate::torrents::reconcile(ctx).await
+            crate::torrents::reconcile(ctx).await?;
+            if search_update {
+                ctx.data::<crate::rss::RssService>()?.search_changed();
+            }
+            Ok(())
         }
         .await;
         if let Err(error) = applied {

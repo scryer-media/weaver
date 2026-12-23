@@ -4,6 +4,7 @@
 use async_graphql::{Context, Object, Result};
 use weaver_server_core::torrents::service::listing::{CategoryPick, Pick, Shown, page};
 
+use super::cross_seed::{self, CrossSeedSnatchPageGql};
 use super::types::{ScheduleSeedingGql, TorrentGql, TorrentPageGql, TorrentRouteGql, page_args};
 use super::{read_torrent, refuse_detail_only, service};
 use crate::auth::ReadGuard;
@@ -20,7 +21,7 @@ pub struct TorrentsQuery;
 #[Object]
 impl TorrentsQuery {
     /// One torrent by its job id; null when there is none. Its files, peer
-    /// connections and unpacked files are read here only.
+    /// connections, cross-seeds and unpacked files are read here only.
     #[graphql(guard = "ReadGuard")]
     async fn torrent(&self, ctx: &Context<'_>, id: u64) -> Result<Option<TorrentGql>> {
         read_torrent(ctx, &ctx.look_ahead(), id).await
@@ -50,12 +51,28 @@ impl TorrentsQuery {
             .collect())
     }
 
+    /// The items cross-seeds were asked for on Weaver's own account, such as
+    /// those an RSS rule with the `MATCH` action took, the one that moved
+    /// last first: the `first` after the cursor `after`, 100 when not given
+    /// and at most 500, with the `after` of the next page, null on the last.
+    /// An item's link, id and title are not kept, so none is shown.
+    #[graphql(guard = "ReadGuard")]
+    async fn cross_seed_snatches(
+        &self,
+        ctx: &Context<'_>,
+        first: Option<u32>,
+        after: Option<String>,
+    ) -> Result<CrossSeedSnatchPageGql> {
+        cross_seed::snatch_page(ctx, first, after.as_deref()).await
+    }
+
     /// Every torrent, or a category's, in the order they were added: the
     /// `first` after the offset cursor `after`, 100 when not given and at
     /// most 500, with the `after` of the next page, null on the last. One
     /// torrent past the page is read to know whether there is a next;
-    /// nothing is counted. A torrent's files, peer connections and unpacked
-    /// files are read on `torrent(id)`, and asking for them here is refused.
+    /// nothing is counted. A torrent's files, peer connections,
+    /// cross-seeds and unpacked files are read on `torrent(id)`, and asking
+    /// for them here is refused.
     #[graphql(guard = "ReadGuard")]
     async fn torrents(
         &self,
@@ -120,8 +137,6 @@ async fn read_page(
             .map(Into::into)
             .collect()
     };
-    if field.field("magnetLink").exists() || field.field("webSeeds").exists() {
-        super::MagnetShare::share(&mut items);
-    }
+    super::MagnetShare::share(&mut items, &field);
     Ok(items)
 }

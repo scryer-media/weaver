@@ -972,7 +972,27 @@ impl crate::peer_connection::ChunkReader for UploadReader {
     ) -> std::result::Result<(), (usize, anyhow::Error)> {
         self.state
             .file_ops()
-            .read_chunks(self.addr, chunks, bufs, held)
+            .read_chunks(self.addr, chunks, bufs, held)?;
+        self.state.read_right(chunks)
+    }
+}
+
+impl TorrentStateLive {
+    // The blocks just read for a peer are of pieces found right: one another
+    // writer of the files wrote over since is not sent, and ends the
+    // connection as a read that failed does.
+    fn read_right(&self, chunks: &[ChunkInfo]) -> std::result::Result<(), (usize, anyhow::Error)> {
+        let seed = &self.shared.options.seed;
+        match chunks
+            .iter()
+            .position(|chunk| !seed.unwritten(chunk.piece_index))
+        {
+            Some(at) => Err((
+                at,
+                anyhow::anyhow!("the block's piece was written over as it was read"),
+            )),
+            None => Ok(()),
+        }
     }
 }
 

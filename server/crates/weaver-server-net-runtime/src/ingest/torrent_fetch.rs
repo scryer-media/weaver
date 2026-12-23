@@ -8,11 +8,63 @@
 
 use std::time::Duration;
 
-use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, TorrentScope, routed_fetch};
+use crate::proxies::{
+    BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, TorrentScope, read_bounded_body,
+    routed_fetch,
+};
+use crate::torrents::sessions::RouteFailure;
 use weaver_server_settings::torrents::identity::ClientIdentity;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 10;
+
+/// Why a URL gave no torrent. No text of it names more of the URL than its
+/// scheme, host and port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TorrentFetchError {
+    /// The torrent's route is down: nothing was asked.
+    RouteDown(RouteFailure),
+    /// The URL is of a scheme that is not fetched.
+    Scheme,
+    /// The request was not carried to an answer.
+    Fetch(FetchFailure),
+    /// The answer was no success.
+    Status(reqwest::StatusCode),
+    /// The body is larger than a .torrent may be.
+    TooLarge(BodyError),
+    /// The body broke off.
+    Broken(BodyError),
+    /// The body is empty.
+    Empty,
+}
+
+impl std::fmt::Display for TorrentFetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RouteDown(failure) => write!(f, "route down: {}", failure.message()),
+            Self::Scheme => f.write_str("URL must use http or https"),
+            Self::Fetch(failure) => failure.fmt(f),
+            Self::Status(status) => write!(f, "HTTP {status}"),
+            Self::TooLarge(error) | Self::Broken(error) => error.fmt(f),
+            Self::Empty => f.write_str("empty response body"),
+        }
+    }
+}
+
+impl std::error::Error for TorrentFetchError {}
+
+impl TorrentFetchError {
+    /// Whether the fetch ended for its route or its dial, with nothing sent.
+    pub fn never_left(&self) -> bool {
+        match self {
+            Self::RouteDown(_) => true,
+            Self::Fetch(failure) => failure.never_left(),
+            Self::Scheme | Self::Status(_) | Self::TooLarge(_) | Self::Broken(_) | Self::Empty => {
+                false
+            }
+        }
+    }
+}
 
 /// The bytes at `url`, fetched on the torrent route of `scope` as `client`,
 /// with `cookie` sent to the host named, and only to it, when one is given;
@@ -25,9 +77,9 @@ pub async fn fetch_torrent_url(
     url: &reqwest::Url,
     cookie: Option<&str>,
     client: ClientIdentity,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, TorrentFetchError> {
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("URL must use http or https".into());
+        return Err(TorrentFetchError::Scheme);
     }
     let options = FetchOptions {
         label: "torrent",
@@ -50,14 +102,20 @@ pub async fn fetch_torrent_url(
             _ => request,
         },
     )
-    .await?;
+    .await
+    .map_err(TorrentFetchError::Fetch)?;
     if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
+        return Err(TorrentFetchError::Status(response.status()));
     }
     let limit = weaver_torrent::MAX_TORRENT_FILE_BYTES as u64;
-    let bytes = crate::proxies::read_body(response, limit).await?;
+    let bytes = read_bounded_body(response, limit)
+        .await
+        .map_err(|error| match error {
+            BodyError::TooLarge { .. } => TorrentFetchError::TooLarge(error),
+            BodyError::Broken => TorrentFetchError::Broken(error),
+        })?;
     if bytes.is_empty() {
-        return Err("empty response body".into());
+        return Err(TorrentFetchError::Empty);
     }
     Ok(bytes)
 }

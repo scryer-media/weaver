@@ -15,10 +15,13 @@ use weaver_server_disk::store::{Disk, Location};
 use super::*;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 
+mod cross_seeded;
+
 const ROOM: u64 = 64 * 1024 * 1024;
 const PIECE: usize = 16_384;
 
 type Found = BTreeMap<String, Option<Vec<u8>>>;
+type Ended = tokio::sync::broadcast::Receiver<FinishedTorrent>;
 
 // Where a torrent's folders are.
 enum Place {
@@ -209,16 +212,16 @@ fn in_tv(source: AddSource) -> AddRequest {
     }
 }
 
-// Once the torrent is complete, seeds, and no move of its files is owed.
-async fn settled(rig: &Rig, job_id: JobId) -> TorrentView {
-    let mut published = rig.service.inner.published.subscribe();
-    published
-        .wait_for(|_| {
-            let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
-            stored.completed_at_ms.is_some() && stored.move_to.is_none()
-        })
-        .await
-        .unwrap();
+// Once the torrent's download has ended, as `ended` hears it, and it seeds.
+// Its end is raised after its files have moved to where they stay and the
+// folder it downloaded in is gone. Its row lets go of the move before the
+// move begins, so the row does not tell that. `ended` listens from before
+// the last piece is had.
+async fn settled(rig: &Rig, mut ended: Ended, job_id: JobId) -> TorrentView {
+    while ended.recv().await.unwrap().job_id != job_id {}
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert!(stored.completed_at_ms.is_some());
+    assert_eq!(stored.move_to, None);
     view_once(&rig.service, job_id, |view| {
         view.state == TorrentState::Seeding
     })
@@ -233,8 +236,9 @@ async fn completed(rig: &Rig, name: &str) -> (JobId, Vec<u8>) {
         .add_opened(in_tv(AddSource::Metainfo(bytes)))
         .await
         .unwrap();
+    let ended = rig.service.subscribe_finished();
     fetch_every_piece(&rig.service, job_id, &whole).await;
-    settled(rig, job_id).await;
+    settled(rig, ended, job_id).await;
     (job_id, whole)
 }
 
@@ -263,8 +267,9 @@ async fn a_torrent_file_completes_out_of_the_incomplete_folder(place: Place) {
         "{:?}",
         place.found().keys()
     );
+    let ended = rig.service.subscribe_finished();
     fetch_every_piece(&rig.service, job_id, &whole).await;
-    let view = settled(&rig, job_id).await;
+    let view = settled(&rig, ended, job_id).await;
     let end = place.at("complete").join("tv").join("show").to_string();
     assert_eq!(view.storage_dir.as_deref(), Some(end.as_str()));
     let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
@@ -310,6 +315,7 @@ async fn a_magnet_is_fetched_from_a_peer(place: Place) {
 
     let rig = rig_in(&place).await;
     let hash = parse(&bytes).unwrap().hashes.v1.unwrap().as_string();
+    let ended = rig.service.subscribe_finished();
     let job_id = rig
         .service
         .add(request(AddSource::Magnet(format!(
@@ -323,7 +329,7 @@ async fn a_magnet_is_fetched_from_a_peer(place: Place) {
         .wait_until_completed()
         .await
         .unwrap();
-    let view = settled(&rig, job_id).await;
+    let view = settled(&rig, ended, job_id).await;
     let end = place.at("complete").join("link").to_string();
     assert_eq!(view.storage_dir.as_deref(), Some(end.as_str()));
     let landed = owned(&[("complete/link/a.bin", &a), ("complete/link/sub/b.bin", &b)]);
@@ -637,8 +643,9 @@ async fn an_archive_is_unpacked(place: Place) {
         .add_opened(in_tv(AddSource::Metainfo(bytes)))
         .await
         .unwrap();
+    let ended = rig.service.subscribe_finished();
     fetch_every_piece(&rig.service, job_id, archive).await;
-    settled(&rig, job_id).await;
+    settled(&rig, ended, job_id).await;
     let outputs = rig.db.torrent_outputs(job_id).unwrap();
     assert_eq!(outputs.len(), 1);
     let found = place.files();

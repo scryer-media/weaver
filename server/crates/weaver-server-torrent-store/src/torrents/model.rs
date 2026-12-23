@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use weaver_server_base::jobs::ids::JobId;
@@ -140,14 +143,18 @@ impl TorrentIntent {
 
 /// What a torrent's kept state says: what the operator asked of it, or that
 /// a wind-down to the downloads alone stopped it. The second is stopped like
-/// any other, and resumes by itself when torrents are turned on again. It is
-/// kept in the same column as the intent, so it needs no column of its own,
-/// and any intent written later, as the operator's pause or resume, writes
-/// it away.
+/// any other, and resumes by itself when torrents are turned on again. Or it
+/// was made of the part of its files another torrent has, and what it does
+/// next waits on the first check of them. Each is kept in the same column as
+/// the intent, so it needs no column of its own, and any intent written
+/// later, as the operator's pause or resume, writes it away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptIntent {
     Intent(TorrentIntent),
     WoundDown,
+    /// Paused until every piece was checked: it resumes by itself when
+    /// little enough is left to fetch, and is left paused otherwise.
+    AwaitingCheck,
 }
 
 impl KeptIntent {
@@ -155,21 +162,25 @@ impl KeptIntent {
         match self {
             Self::Intent(intent) => intent.as_str(),
             Self::WoundDown => "wound_down",
+            Self::AwaitingCheck => "awaiting_check",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "wound_down" => Some(Self::WoundDown),
+            "awaiting_check" => Some(Self::AwaitingCheck),
             _ => TorrentIntent::parse(value).map(Self::Intent),
         }
     }
 
-    /// The intent it is: stopped, for one a wind-down stopped.
+    /// The intent it is: stopped, for one a wind-down stopped, and paused,
+    /// for one that waits on its check.
     pub const fn intent(self) -> TorrentIntent {
         match self {
             Self::Intent(intent) => intent,
             Self::WoundDown => TorrentIntent::Stopped,
+            Self::AwaitingCheck => TorrentIntent::Paused,
         }
     }
 }
@@ -351,25 +362,263 @@ impl UnpackEnd {
     }
 }
 
-/// What was already on disk where a torrent's files go, before Weaver wrote
-/// any of them: a deletion of the torrent's files never removes these. Files
-/// are named as the metainfo names them; folders are relative to the
-/// directory the files sit in, `""` for that directory itself. Kept on the
-/// torrent's row, and gone with it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Adopted {
-    /// Every file was there, as in seed mode: `files` stays empty.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub all_files: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dirs: Vec<String>,
+/// How a torrent's files were made from another torrent's. Its code is what
+/// the table keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkKind {
+    /// Files of their own that share blocks until one is written.
+    Cloned,
+    /// The source's very files under other names.
+    HardLinked,
+    /// Hard links, or files listed in place, once; copied since by a move:
+    /// files of their own.
+    Copied,
+    /// The source's very files, listed where they are.
+    InPlace,
 }
 
-impl Adopted {
-    pub fn is_empty(&self) -> bool {
-        !self.all_files && self.files.is_empty() && self.dirs.is_empty()
+impl LinkKind {
+    pub const ALL: [Self; 4] = [Self::Cloned, Self::HardLinked, Self::Copied, Self::InPlace];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Cloned => "cloned",
+            Self::HardLinked => "hard_linked",
+            Self::Copied => "copied",
+            Self::InPlace => "in_place",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
+}
+
+/// What asked for a torrent placed from another's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CrossSeedOrigin {
+    Operator,
+    /// An RSS feed, by its rule that matches items to torrents held here.
+    Feed,
+    /// An indexer searched for torrents held here.
+    Indexer,
+    /// A program that announced a release over the API.
+    Announce,
+}
+
+impl CrossSeedOrigin {
+    pub const ALL: [Self; 4] = [Self::Operator, Self::Feed, Self::Indexer, Self::Announce];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::Feed => "feed",
+            Self::Indexer => "indexer",
+            Self::Announce => "announce",
+        }
+    }
+
+    pub fn of_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|origin| origin.code() == code)
+    }
+}
+
+/// Which files of a torrent are another torrent's too, by their index: one
+/// bit each.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct LinkedFiles {
+    count: u32,
+    bits: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for LinkedFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let linked: u32 = self.bits.iter().map(|byte| byte.count_ones()).sum();
+        write!(f, "LinkedFiles({linked} of {})", self.count)
+    }
+}
+
+impl LinkedFiles {
+    // The format of `encode`: this byte, the number of files as four bytes,
+    // the lowest first, then the bits, the lowest of each byte first.
+    const FORMAT: u8 = 1;
+    const HEAD: usize = 5;
+
+    /// Those of `count` files that `linked` names.
+    pub fn of(count: u32, linked: impl IntoIterator<Item = u32>) -> Self {
+        let mut bits = vec![0u8; count.div_ceil(8) as usize];
+        for file in linked.into_iter().filter(|file| *file < count) {
+            bits[file as usize / 8] |= 1 << (file % 8);
+        }
+        Self {
+            count,
+            bits: bits.into(),
+        }
+    }
+
+    /// Whether the file is another torrent's too. A file it does not know of
+    /// may be.
+    pub fn links(&self, file: usize) -> bool {
+        file >= self.count as usize || self.bits[file / 8] & (1 << (file % 8)) != 0
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut encoded = Vec::with_capacity(Self::HEAD + self.bits.len());
+        encoded.push(Self::FORMAT);
+        encoded.extend_from_slice(&self.count.to_le_bytes());
+        encoded.extend_from_slice(&self.bits);
+        encoded
+    }
+
+    /// None for what `encode` never wrote.
+    pub fn decode(encoded: &[u8]) -> Option<Self> {
+        let (head, bits) = encoded.split_at_checked(Self::HEAD)?;
+        let [Self::FORMAT, count @ ..] = head else {
+            return None;
+        };
+        let count = u32::from_le_bytes(count.try_into().ok()?);
+        let spare = match count % 8 {
+            0 => 0,
+            used => bits.last()? >> used,
+        };
+        (bits.len() == count.div_ceil(8) as usize && spare == 0).then(|| Self {
+            count,
+            bits: bits.into(),
+        })
+    }
+}
+
+/// A torrent whose files are links to another's. A code this build does not
+/// know reads as None.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CrossSeed {
+    /// The torrent its files were linked from, as of when this was read;
+    /// None once that one is removed.
+    pub source: Option<JobId>,
+    pub link: Option<LinkKind>,
+    pub origin: Option<CrossSeedOrigin>,
+    /// The feed that asked for it, while that one is here.
+    pub origin_id: Option<u32>,
+    /// Which of its files are the source's, for one hard-linked that lacked
+    /// some; None when every file is.
+    pub linked_files: Option<LinkedFiles>,
+}
+
+/// What a category's name is followed by for a torrent Weaver made in it on
+/// its own from another's files.
+pub const SET_APART_SUFFIX: &str = ".cross-seed";
+
+/// The category such a torrent is said to be in when it is in none.
+pub const SET_APART_CATEGORY: &str = "cross-seed";
+
+impl CrossSeed {
+    /// One that is shown apart, whatever it was made from.
+    pub const SET_APART: Self = Self {
+        source: None,
+        link: None,
+        origin: Some(CrossSeedOrigin::Feed),
+        origin_id: None,
+        linked_files: None,
+    };
+
+    /// Whether it is shown apart from its category: every one the operator
+    /// did not ask for, so an app that watches the category does not take
+    /// its files for a download of its own.
+    pub fn set_apart(&self) -> bool {
+        self.origin != Some(CrossSeedOrigin::Operator)
+    }
+}
+
+/// The category a torrent is said to be in to a client that lists it, for
+/// one stored in `category` and placed as `cross_seed` says. One stored in a
+/// category that is apart by its own name, as other tools make them, is in
+/// that.
+pub fn reported_category<'a>(
+    category: Option<Cow<'a, str>>,
+    cross_seed: Option<&CrossSeed>,
+) -> Option<Cow<'a, str>> {
+    if !cross_seed.is_some_and(CrossSeed::set_apart) {
+        return category;
+    }
+    let apart = |category: &str| {
+        let suffix = category.len().checked_sub(SET_APART_SUFFIX.len());
+        category.eq_ignore_ascii_case(SET_APART_CATEGORY)
+            || suffix
+                .and_then(|at| category.get(at..))
+                .is_some_and(|end| end.eq_ignore_ascii_case(SET_APART_SUFFIX))
+    };
+    Some(match category.filter(|category| !category.is_empty()) {
+        Some(category) if apart(&category) => category,
+        Some(category) => Cow::Owned(format!("{category}{SET_APART_SUFFIX}")),
+        None => Cow::Borrowed(SET_APART_CATEGORY),
+    })
+}
+
+/// Which of its files a torrent may write to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WritePolicy {
+    #[default]
+    Writable,
+    /// Its files are another torrent's too: nothing is written to them.
+    Linked,
+    /// Those of its files are, and are never written. The others are its
+    /// own.
+    PartlyLinked(LinkedFiles),
+}
+
+impl WritePolicy {
+    /// The policy of a torrent placed as `cross_seed` says. One whose link
+    /// this build does not know may share its files, so it writes nothing.
+    pub fn of(cross_seed: Option<&CrossSeed>) -> Self {
+        let Some(placed) = cross_seed else {
+            return Self::Writable;
+        };
+        match (placed.link, &placed.linked_files) {
+            (Some(LinkKind::Cloned | LinkKind::Copied), _) => Self::Writable,
+            // Files in place are the source's whole, whatever is kept.
+            (Some(LinkKind::InPlace), _) => Self::Linked,
+            (Some(LinkKind::HardLinked) | None, None) => Self::Linked,
+            (Some(LinkKind::HardLinked) | None, Some(files)) => Self::PartlyLinked(files.clone()),
+        }
+    }
+
+    /// Whether any file is another torrent's too.
+    pub fn links_any(&self) -> bool {
+        match self {
+            Self::Writable => false,
+            Self::Linked | Self::PartlyLinked(_) => true,
+        }
+    }
+
+    /// Whether the file is.
+    pub fn links(&self, file: usize) -> bool {
+        match self {
+            Self::Writable => false,
+            Self::Linked => true,
+            Self::PartlyLinked(files) => files.links(file),
+        }
+    }
+}
+
+/// Why a torrent whose files are another torrent's too stops: they are never
+/// written, so nothing the files lack can be fetched into them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LinkedFault {
+    #[error("the files are linked from another torrent, and nothing is written to them")]
+    Write,
+    #[error("a linked file no longer matches the torrent: piece {piece} failed its check")]
+    Changed { piece: u32 },
+    /// A file it has to write is one the torrent `other` lists at the same
+    /// path.
+    #[error("torrent {} has one of the files to be written, and nothing is written to it", .other.0)]
+    ListedByAnother { other: JobId },
+}
+
+impl LinkedFault {
+    /// The fault `error` carries, itself or as what an i/o error was made
+    /// from.
+    pub fn of(error: &anyhow::Error) -> Option<Self> {
+        super::writes::carried(error).copied()
     }
 }
 
@@ -456,6 +705,9 @@ pub struct TorrentRecord {
     // says; false while a magnet has none. Written with the metainfo, never
     // apart from it, so a list keeps a privacy in the table.
     pub private: bool,
+    // How its files were placed when they are links to another torrent's;
+    // None for one that has files of its own.
+    pub cross_seed: Option<CrossSeed>,
 }
 
 impl TorrentRecord {
@@ -786,4 +1038,7 @@ pub enum TorrentInsert {
     Inserted,
     // A torrent with the same infohash is already this job.
     Duplicate(JobId),
+    // A file of it is one this job, going with its files, is about to
+    // delete: nothing was written.
+    FilesLeaving(JobId),
 }

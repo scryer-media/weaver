@@ -16,6 +16,7 @@ test-support = [
 
 [dependencies]
 weaver-server-base = { path = "../weaver-server-base" }
+weaver-server-cross-seed = { path = "../weaver-server-cross-seed" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-auth = { path = "../weaver-server-auth" }
 weaver-server-settings = { path = "../weaver-server-settings" }

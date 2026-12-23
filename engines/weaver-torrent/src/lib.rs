@@ -146,6 +146,7 @@ pub use torrent_state::{
     live::UploadWatch,
     live::peer::info::{PeerAddress, PeerFlags, PeerInfo},
     live::peers::{Ban, MAX_OPERATOR_BANS, MAX_OWN_BANS, ResumePeers, TooManyBans, operator_room},
+    rewritten::{Rewriting, Rewritten},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
 pub use url::Url;
@@ -159,7 +160,7 @@ pub use crate::core::net::{
 };
 pub use crate::core::peer_id::*;
 pub use crate::core::torrent_metainfo::*;
-pub use crate::identity::{Announcing, Completion, Identity, TrackerIds};
+pub use crate::identity::{Announcing, Completion, Identity, Leave, TrackerIds};
 
 #[cfg(test)]
 pub(crate) mod test_support;

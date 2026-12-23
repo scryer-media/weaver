@@ -896,3 +896,81 @@ fn a_torrents_suffixed_unpacking_folder_keeps_its_name_once_the_plain_one_is_fre
         torrent_dir
     );
 }
+
+// The shared folders above a job's folder are made with it and go with the
+// last one in them; a folder someone else made, or put something in, stays.
+#[test]
+fn a_shared_folder_goes_with_the_last_folder_in_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path().join("complete"));
+    let one = make_under_shared_dirs(&root, &["shared", "one"], "a", JobId(1)).unwrap();
+    let two = make_under_shared_dirs(&root, &["shared", "one"], "b", JobId(2)).unwrap();
+    assert_eq!(output_dir_owner(&one), Some(OutputDirOwner::Job(JobId(1))));
+    assert!(is_shared_output_dir(&root.join("shared")));
+    assert!(!is_weaver_owned_output_dir(&root.join("shared/one")));
+
+    assert!(remove_emptied_output_dir(&one, JobId(1)).unwrap());
+    assert!(two.exists());
+    std::fs::write(root.join("shared/theirs"), b"x").unwrap();
+    assert!(remove_emptied_output_dir(&two, JobId(2)).unwrap());
+    assert!(!root.join("shared/one").exists());
+    assert!(root.join("shared/theirs").exists());
+
+    // Made by someone else: used, never taken.
+    std::fs::create_dir(root.join("theirs")).unwrap();
+    let three = make_under_shared_dirs(&root, &["theirs", "one"], "a", JobId(3)).unwrap();
+    assert!(remove_emptied_output_dir(&three, JobId(3)).unwrap());
+    assert!(root.join("theirs").exists());
+    assert!(!root.join("theirs/one").exists());
+}
+
+#[test]
+fn a_folder_taken_under_shared_ones_is_refused_and_leaves_nothing_made() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Location::local(temp.path().join("complete"));
+    std::fs::create_dir_all(root.join("shared/a")).unwrap();
+    let taken = make_under_shared_dirs(&root, &["shared"], "a", JobId(1)).unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(output_dir_owner(&root.join("shared/a")), None);
+
+    std::fs::write(root.join("file"), b"x").unwrap();
+    let blocked = make_under_shared_dirs(&root, &["new", "file"], "a", JobId(1)).unwrap();
+    assert!(remove_emptied_output_dir(&blocked, JobId(1)).unwrap());
+    let blocked = make_under_shared_dirs(&root, &["file"], "a", JobId(1)).unwrap_err();
+    assert_eq!(blocked.kind(), std::io::ErrorKind::NotADirectory);
+    assert!(!root.join("new").exists());
+}
+
+// The mark of a folder unfinished goes with its marker, and comes off only
+// for the job the marker names; alone, it says nothing of whose it is.
+#[test]
+fn the_mark_of_an_unfinished_folder_is_its_jobs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir =
+        make_under_shared_dirs(&Location::local(temp.path()), &["shared"], "a", JobId(1)).unwrap();
+    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    finish_output_dir(&dir, JobId(1)).unwrap();
+    mark_unfinished_output_dir(&dir).unwrap();
+    assert!(mark_unfinished_output_dir(&dir).is_err());
+    finish_output_dir(&dir, JobId(2)).unwrap();
+    assert!(is_unfinished_output_dir(&dir).unwrap());
+    finish_output_dir(&dir, JobId(1)).unwrap();
+    assert!(!is_unfinished_output_dir(&dir).unwrap());
+    assert_eq!(output_dir_owner(&dir), Some(OutputDirOwner::Job(JobId(1))));
+
+    mark_unfinished_output_dir(&dir).unwrap();
+    std::fs::write(dir.join("theirs"), b"x").unwrap();
+    assert!(!remove_emptied_output_dir(&dir, JobId(1)).unwrap());
+    assert!(is_unfinished_output_dir(&dir).unwrap());
+    std::fs::remove_file(dir.join("theirs")).unwrap();
+    assert!(!remove_emptied_output_dir(&dir, JobId(2)).unwrap());
+    assert!(is_unfinished_output_dir(&dir).unwrap());
+    assert!(remove_emptied_output_dir(&dir, JobId(1)).unwrap());
+    assert!(!dir.exists());
+
+    let alone = Location::local(temp.path().join("alone"));
+    std::fs::create_dir(&alone).unwrap();
+    mark_unfinished_output_dir(&alone).unwrap();
+    assert!(!remove_emptied_output_dir(&alone, JobId(1)).unwrap());
+    assert!(is_unfinished_output_dir(&alone).unwrap());
+}

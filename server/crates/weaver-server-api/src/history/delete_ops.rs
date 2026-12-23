@@ -21,8 +21,15 @@ use crate::jobs::types::{PersistedQueueEvent, QueueEventKind};
 use weaver_server_core::{
     AsyncOperationTargetState, Database, DuplicateIdentityOnDelete, HISTORY_DELETE_BATCH_SIZE,
     HistoryDeleteOperationInsertError, HistoryDeleteOperationRow, HistoryOperationAction,
-    SchedulerError, SchedulerHandle,
+    SchedulerError, SchedulerHandle, jobs::error::FilesUnsettled,
 };
+
+// How a pass over one operation ended.
+enum Processed {
+    Ended,
+    // Some of its targets wait for the stored torrents to be indexed.
+    Waiting,
+}
 
 #[derive(Clone)]
 pub(crate) struct HistoryDeleteManager {
@@ -118,26 +125,63 @@ impl HistoryDeleteManager {
             tracing::error!(error = ?error, "failed to recover background history deletes");
         }
 
+        // The operations with targets that wait for the stored torrents to
+        // be indexed (`FilesUnsettled::Indexing`). Each stays running with
+        // those targets queued: nothing takes it up before that has ended,
+        // which rings `wake`, or the next start, which queues every running
+        // operation again.
+        let mut waiting = BTreeSet::new();
         loop {
+            if !waiting.is_empty() && self.torrents_indexed().await {
+                for operation_id in std::mem::take(&mut waiting) {
+                    if let Err(error) = self.requeue_operation(operation_id).await {
+                        tracing::error!(
+                            error = ?error,
+                            operation_id,
+                            "failed to queue a waiting history delete operation again; the next start does"
+                        );
+                    }
+                }
+            }
             let Some(operation) = self.next_operation().await else {
                 self.wake.notified().await;
                 continue;
             };
 
-            if let Err(error) = self.process_operation(operation).await {
-                tracing::error!(
-                    error = ?error,
-                    operation_id = operation.id,
-                    "history delete worker iteration failed"
-                );
-                if let Err(requeue_error) = self.requeue_operation(operation.id).await {
-                    tracing::error!(
-                        error = ?requeue_error,
-                        operation_id = operation.id,
-                        "failed to requeue history delete operation after worker error"
-                    );
+            match self.process_operation(operation).await {
+                Ok(Processed::Ended) => {}
+                Ok(Processed::Waiting) => {
+                    waiting.insert(operation.id);
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                Err(error) => {
+                    tracing::error!(
+                        error = ?error,
+                        operation_id = operation.id,
+                        "history delete worker iteration failed"
+                    );
+                    if let Err(requeue_error) = self.requeue_operation(operation.id).await {
+                        tracing::error!(
+                            error = ?requeue_error,
+                            operation_id = operation.id,
+                            "failed to requeue history delete operation after worker error"
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+        }
+    }
+
+    // Whether every stored torrent is indexed by its files' paths. Not
+    // known, they are not.
+    async fn torrents_indexed(&self) -> bool {
+        use weaver_server_core::torrents::file_paths::TorrentFilePathsQueries;
+        let db = self.db.clone();
+        match spawn_blocking_with(move || db.file_paths_backfill(), state_error).await {
+            Ok(pass) => pass.is_none(),
+            Err(error) => {
+                tracing::warn!(error = ?error, "could not read whether the stored torrents are indexed");
+                false
             }
         }
     }
@@ -166,9 +210,10 @@ impl HistoryDeleteManager {
         .await
     }
 
-    async fn process_operation(&self, operation: HistoryDeleteOperationRow) -> Result<()> {
+    async fn process_operation(&self, operation: HistoryDeleteOperationRow) -> Result<Processed> {
         if operation.action == HistoryOperationAction::Archive {
-            return self.process_archive_history(operation.id).await;
+            self.process_archive_history(operation.id).await?;
+            return Ok(Processed::Ended);
         }
         if operation.delete_files && !operation.file_delete_authorized {
             const RESUBMIT_MESSAGE: &str =
@@ -188,7 +233,7 @@ impl HistoryDeleteManager {
                 state_error,
             )
             .await?;
-            return Ok(());
+            return Ok(Processed::Ended);
         }
 
         let db = self.db.clone();
@@ -212,14 +257,19 @@ impl HistoryDeleteManager {
 
         // Every batch of one operation carries that operation's own choice;
         // a batch never holds targets of two operations.
+        let mut waits = false;
         for batch in target_ids.chunks(HISTORY_DELETE_BATCH_SIZE) {
-            self.process_batch(
-                operation.id,
-                operation.delete_files,
-                operation.duplicate_identity,
-                batch,
-            )
-            .await?;
+            waits |= self
+                .process_batch(
+                    operation.id,
+                    operation.delete_files,
+                    operation.duplicate_identity,
+                    batch,
+                )
+                .await?;
+        }
+        if waits {
+            return Ok(Processed::Waiting);
         }
 
         let db = self.db.clone();
@@ -229,7 +279,7 @@ impl HistoryDeleteManager {
         )
         .await?;
 
-        Ok(())
+        Ok(Processed::Ended)
     }
 
     // An archive: its targets run in batches, each settled by the
@@ -297,14 +347,15 @@ impl HistoryDeleteManager {
 
     // One history-store operation for the batch, then one target update per
     // distinct result: the clean deletes together, each failure message
-    // together.
+    // together. Those whose files wait for the stored torrents to be indexed
+    // are queued again, still owed: returns whether there are any.
     async fn process_batch(
         &self,
         operation_id: u64,
         delete_files: bool,
         duplicate_identity: DuplicateIdentityOnDelete,
         batch: &[u64],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let job_ids = batch
             .iter()
             .copied()
@@ -320,6 +371,7 @@ impl HistoryDeleteManager {
         // its target ends in.
         let mut settled: BTreeMap<(bool, Option<String>), Vec<u64>> = BTreeMap::new();
         let mut removed = Vec::new();
+        let mut waiting = Vec::new();
         match result {
             Ok(outcome) => {
                 for (job_id, deleted) in &outcome.deleted {
@@ -343,6 +395,10 @@ impl HistoryDeleteManager {
                             removed.push(job_id.0);
                             (true, None)
                         }
+                        SchedulerError::FilesUnsettled(FilesUnsettled::Indexing) => {
+                            waiting.push(job_id.0);
+                            continue;
+                        }
                         error => (false, Some(error.to_string())),
                     };
                     settled.entry(entry).or_default().push(job_id.0);
@@ -364,6 +420,16 @@ impl HistoryDeleteManager {
             };
             self.mark_targets(operation_id, ids, state, message).await?;
         }
+        let waits = !waiting.is_empty();
+        if waits {
+            self.mark_targets(
+                operation_id,
+                waiting,
+                AsyncOperationTargetState::Queued,
+                None,
+            )
+            .await?;
+        }
         removed.sort_unstable();
         for id in removed {
             self.replay
@@ -379,7 +445,7 @@ impl HistoryDeleteManager {
                 })
                 .await;
         }
-        Ok(())
+        Ok(waits)
     }
 
     async fn mark_targets(
@@ -601,6 +667,101 @@ mod tests {
         );
         assert!(dirs[&21].exists());
         assert!(!dirs[&22].exists());
+    }
+
+    // A removed torrent's files that another torrent may list: until every
+    // stored torrent is indexed by its paths, the entry and the files stay
+    // and the delete stays owed, others going on meanwhile. Once they are,
+    // the worker ends it.
+    #[tokio::test]
+    async fn a_delete_waits_for_the_stored_torrents_to_be_indexed() {
+        use weaver_server_core::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
+        use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+        let db = Database::open_in_memory().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let (gone, theirs) = (root.path().join("gone"), root.path().join("theirs"));
+        std::fs::create_dir(&gone).unwrap();
+        let file = gone.join("a.bin");
+        std::fs::write(&file, b"payload").unwrap();
+        weaver_server_core::jobs::working_dir::mark_weaver_owned_output_dir(
+            &Location::local(&gone),
+            JobId(41),
+        )
+        .unwrap();
+        let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
+
+        let mut row = history(41);
+        row.protocol = weaver_server_core::Protocol::Torrent;
+        row.output_dir = Some(path(&gone));
+        db.insert_job_history(&row).unwrap();
+        db.insert_job_history(&history(42)).unwrap();
+        // A torrent stored before its paths were indexed.
+        let stored = weaver_server_core::torrents::test_fixture::torrent(7, Some([7; 20]), None);
+        db.insert_torrent(&stored, &[]).unwrap();
+        let _ = db
+            .set_torrent_metainfo(
+                JobId(7),
+                Some([7; 20]),
+                None,
+                "other",
+                b"d4:infod6:lengthi700e4:name5:b.bin12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee",
+                false,
+                &path(&theirs),
+                None,
+                &[],
+                &[],
+                None,
+                &[],
+            )
+            .unwrap();
+        let sql = db.datastore();
+        SqlRuntime::execute(sql.write_exec(), "DELETE FROM torrent_file_paths", &[])
+            .await
+            .unwrap();
+        SqlRuntime::execute(
+            sql.write_exec(),
+            "INSERT INTO job_history_files (job_id, path, whole) VALUES (41, {}, {})",
+            &[SqlArg::Text(path(&file)), SqlArg::Bool(true)],
+        )
+        .await
+        .unwrap();
+
+        let (manager, _pipeline, _root) = manager_with_idle_pipeline(&db).await;
+        let owed = db
+            .insert_history_delete_operation(&[41], true, true)
+            .unwrap();
+        manager.spawn_worker();
+        let state = |id: u64| {
+            db.list_history_delete_operations(false)
+                .unwrap()
+                .into_iter()
+                .find(|operation| operation.id == id)
+                .map(|operation| operation.state)
+        };
+        let other = db
+            .insert_history_delete_operation(&[42], false, false)
+            .unwrap();
+        db.history_delete_notification().notify_one();
+        while state(other) != Some(weaver_server_core::AsyncOperationState::Completed) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            state(owed),
+            Some(weaver_server_core::AsyncOperationState::Running)
+        );
+        assert_eq!(
+            db.list_history_delete_row_states(&[41]).unwrap()[&41].state,
+            AsyncOperationTargetState::Queued
+        );
+        assert!(db.get_job_history(41).unwrap().is_some());
+        assert!(file.is_file());
+
+        weaver_server_core::operations::recovery::index_torrent_paths(db.clone()).await;
+        while state(owed) != Some(weaver_server_core::AsyncOperationState::Completed) {
+            tokio::task::yield_now().await;
+        }
+        assert!(db.get_job_history(41).unwrap().is_none());
+        assert!(!file.exists());
     }
 
     #[tokio::test]
