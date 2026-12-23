@@ -23,23 +23,31 @@ const SAVED: ScriptSetup = {
 
 const NOTHING = { directory: null, input: null };
 
-test("scripts comes after performance, or after folders without it", () => {
+test("import comes first, and scripts after performance, or after folders without it", () => {
   assert.deepEqual(stepsFor(true), [
+    "import",
     "provider",
     "folders",
     "performance",
     "scripts",
     "done",
   ]);
-  assert.deepEqual(stepsFor(false), ["provider", "folders", "scripts", "done"]);
+  assert.deepEqual(stepsFor(false), [
+    "import",
+    "provider",
+    "folders",
+    "scripts",
+    "done",
+  ]);
 });
 
 test("the walk goes to the neighbouring step and stops at either end", () => {
+  assert.equal(stepFrom(stepsFor(true), "import", 1), "provider");
   assert.equal(stepFrom(stepsFor(true), "folders", 1), "performance");
   assert.equal(stepFrom(stepsFor(true), "scripts", -1), "performance");
   assert.equal(stepFrom(stepsFor(false), "folders", 1), "scripts");
   assert.equal(stepFrom(stepsFor(false), "scripts", -1), "folders");
-  assert.equal(stepFrom(stepsFor(false), "provider", -1), "provider");
+  assert.equal(stepFrom(stepsFor(false), "import", -1), "import");
   assert.equal(stepFrom(stepsFor(false), "done", 1), "done");
 });
 

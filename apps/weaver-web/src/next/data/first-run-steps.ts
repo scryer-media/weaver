@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 export type FirstRunStep =
-  "provider" | "folders" | "performance" | "scripts" | "done";
+  "import" | "provider" | "folders" | "performance" | "scripts" | "done";
 
 /**
  * The walk's steps, in order.
@@ -12,8 +12,8 @@ export type FirstRunStep =
  */
 export function stepsFor(offersProfile: boolean): readonly FirstRunStep[] {
   return offersProfile
-    ? ["provider", "folders", "performance", "scripts", "done"]
-    : ["provider", "folders", "scripts", "done"];
+    ? ["import", "provider", "folders", "performance", "scripts", "done"]
+    : ["import", "provider", "folders", "scripts", "done"];
 }
 
 /** The step `by` places along from `step`, or `step` itself past either end. */

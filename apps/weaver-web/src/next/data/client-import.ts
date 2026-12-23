@@ -1,0 +1,704 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import type { Translate } from "@/lib/context/translate-context";
+import {
+  codedSentence,
+  refusalMessage,
+  type FailedRequest,
+} from "../../lib/refusal.ts";
+import { toBase64 } from "../../lib/utils.ts";
+import { formatRate } from "./format.ts";
+
+/** Another client's config file, as the daemon reads it and as the setup keeps it. */
+
+export type ImportClient = "SABNZBD" | "NZBGET" | "QBITTORRENT";
+
+export type ImportSection =
+  | "SERVERS"
+  | "FOLDERS"
+  | "CATEGORIES"
+  | "LIMITS"
+  | "SCHEDULES"
+  | "SCRIPTS"
+  | "TORRENT_SETTINGS";
+
+export type ImportFolderState = "USABLE" | "MISSING" | "NOT_A_FOLDER";
+
+export type ImportFolderKind = "COMPLETE" | "INCOMPLETE" | "SCRIPTS" | "WATCH";
+
+export type ImportScriptState = "FOUND" | "MISSING" | "ALREADY_ADDED";
+
+export type ImportScheduleAction =
+  | "PAUSE_DOWNLOAD"
+  | "RESUME_DOWNLOAD"
+  | "PAUSE_POST_PROCESSING"
+  | "RESUME_POST_PROCESSING"
+  | "DOWNLOAD_LIMIT"
+  | "UPLOAD_LIMIT"
+  | "SERVER_ON"
+  | "SERVER_OFF"
+  | "PAUSE_ALL"
+  | "RESUME_ALL"
+  | "SCAN_WATCH_FOLDER"
+  | "FETCH_FEEDS"
+  | "RUN_SCRIPT"
+  | "PAUSE_WATCH_FOLDER"
+  | "RESUME_WATCH_FOLDER"
+  | "QUOTA_ON"
+  | "QUOTA_OFF"
+  | "REMOVE_FAILED"
+  | "REMOVE_COMPLETED";
+
+export type ImportScheduleState =
+  | "CAN_ADD"
+  | "ALREADY_SAVED"
+  | "NO_WEAVER_ACTION"
+  | "SERVER_NOT_SAVED"
+  | "SCRIPT_MISSING";
+
+export type ImportSkipReason =
+  | "QUEUE_OR_HISTORY"
+  | "OWN_INTERFACE"
+  | "RSS"
+  | "SCHEDULE"
+  | "NOTIFICATION"
+  | "NO_PLAN_FIELD"
+  | "NO_MATCHING_TRIGGER"
+  | "INCOMPLETE"
+  | "IGNORED_BY_CLIENT"
+  | "NOT_A_SETTING"
+  | "UNKNOWN_KEY"
+  | "UNSUPPORTED_VALUE"
+  | "EXTERNAL_COMMAND"
+  | "NO_WEAVER_SETTING";
+
+export type ImportTorrentSetting =
+  | "LISTEN_PORT"
+  | "RATIO_LIMIT"
+  | "SEEDING_MINUTES_LIMIT"
+  | "INACTIVE_SEEDING_MINUTES_LIMIT"
+  | "LIMIT_ACTION"
+  | "LIMIT_MATCH"
+  | "TEMP_PATH"
+  | "MAX_CONNECTIONS"
+  | "MAX_UPLOADS"
+  | "DHT"
+  | "PEX"
+  | "LSD"
+  | "ENCRYPTION";
+
+/** Why the daemon refuses a file. The sentence for each is at its `refusalKey`. */
+export const CLIENT_CONFIG_ERROR_CODES = [
+  "CLIENT_CONFIG_TOO_LARGE",
+  "CLIENT_CONFIG_NOT_RECOGNISED",
+  "CLIENT_CONFIG_WRONG_CLIENT",
+  "CLIENT_CONFIG_INVALID",
+] as const;
+
+export type ClientConfigErrorCode = (typeof CLIENT_CONFIG_ERROR_CODES)[number];
+
+/** What is wrong with a file refused with `CLIENT_CONFIG_INVALID`. */
+export const CONFIG_INVALID_REASONS = [
+  "NOT_BASE64",
+  "NOT_UTF8",
+  "LINE_TOO_LONG",
+  "NEWER_VERSION",
+  "MALFORMED",
+  "SECTION_TOO_DEEP",
+  "NAME_TOO_LONG",
+  "TOO_MANY_KEYS",
+  "EXPANSION_TOO_LARGE",
+  "CATEGORIES_NOT_JSON",
+  "TOO_MANY_SERVERS",
+  "TOO_MANY_CATEGORIES",
+  "TOO_MANY_SCRIPTS",
+  "TOO_MANY_SCRIPT_OPTIONS",
+  "TOO_MANY_SCHEDULES",
+] as const;
+
+export type ConfigInvalidReason = (typeof CONFIG_INVALID_REASONS)[number];
+
+/** Why one item of a section was not saved. */
+export const IMPORT_REFUSAL_CODES = [
+  "SERVER_NOT_VALID",
+  "FOLDER_MISSING",
+  "NOT_A_FOLDER",
+  "FOLDER_UNREADABLE",
+  "ONE_SCRIPTS_FOLDER",
+  "CATEGORY_NAME_INVALID",
+  "SCRIPT_MISSING",
+  "SCRIPT_NOT_VALID",
+  "QUEUE_EVENT_NOT_NAMED",
+  "ONE_TRIGGER_PER_JOB",
+  "LISTEN_PORT_PINNED",
+  "NO_WEAVER_ACTION",
+  "SERVER_NOT_SAVED",
+] as const;
+
+export type ImportRefusalCode = (typeof IMPORT_REFUSAL_CODES)[number];
+
+export interface ImportScript {
+  fileName: string;
+  state: ImportScriptState;
+}
+
+export interface ImportSchedule {
+  /** None is every day. */
+  days: string[];
+  time: string;
+  enabled: boolean;
+  action: ImportScheduleAction;
+  /** A limit's bytes per second (null lifts it), or the server or script it names. */
+  detail: string | null;
+  state: ImportScheduleState;
+}
+
+export interface ClientConfigPreview {
+  client: ImportClient;
+  servers: { host: string; port: number; alreadySaved: boolean }[];
+  folders: {
+    kind: ImportFolderKind;
+    path: string;
+    state: ImportFolderState;
+  }[];
+  categories: { name: string; alreadySaved: boolean }[];
+  limits: {
+    downloadBytesPerSecond: number | null;
+    uploadBytesPerSecond: number | null;
+  };
+  schedules: ImportSchedule[];
+  scripts: ImportScript[];
+  torrentSettings: { setting: ImportTorrentSetting; value: string }[];
+  skipped: { reason: ImportSkipReason; count: number }[];
+}
+
+export interface SectionOutcome {
+  section: ImportSection;
+  applied: number;
+  alreadySaved: number;
+  refused: { name: string; code: ImportRefusalCode }[];
+}
+
+export interface ClientConfigInput {
+  client?: ImportClient;
+  configBase64: string;
+  categoriesBase64?: string;
+}
+
+/** A picked file. Its content can hold passwords: it stays in memory and is never logged. */
+export interface HeldFile {
+  name: string;
+  base64: string;
+}
+
+/** The upload the setup holds until it ends, with what the daemon said of it. */
+export interface HeldImport {
+  config: HeldFile;
+  categories: HeldFile | null;
+  preview: ClientConfigPreview;
+  /** The sections taken out of the import; every other one is in it. */
+  unchecked: readonly ImportSection[];
+  outcomes: readonly SectionOutcome[];
+}
+
+/** The daemon refuses a larger config or categories file. */
+export const CONFIG_FILE_MAX = 4 * 1024 * 1024;
+
+export type FileRead =
+  | { kind: "read"; file: HeldFile }
+  | { kind: "refused"; code: ClientConfigErrorCode }
+  | { kind: "unreadable" };
+
+export async function readConfigFile(
+  file: Pick<File, "name" | "size" | "arrayBuffer">,
+): Promise<FileRead> {
+  if (file.size > CONFIG_FILE_MAX) {
+    return { kind: "refused", code: "CLIENT_CONFIG_TOO_LARGE" };
+  }
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return { kind: "read", file: { name: file.name, base64: toBase64(bytes) } };
+  } catch {
+    return { kind: "unreadable" };
+  }
+}
+
+export function clientConfigInput(
+  config: HeldFile,
+  categories: HeldFile | null,
+  client?: ImportClient,
+): ClientConfigInput {
+  return {
+    ...(client === undefined ? null : { client }),
+    configBase64: config.base64,
+    ...(categories === null ? null : { categoriesBase64: categories.base64 }),
+  };
+}
+
+/** The sections in the order the setup lists them. */
+export const IMPORT_SECTIONS = [
+  "SERVERS",
+  "FOLDERS",
+  "CATEGORIES",
+  "LIMITS",
+  "SCHEDULES",
+  "SCRIPTS",
+  "TORRENT_SETTINGS",
+] as const satisfies readonly ImportSection[];
+
+/** A value this build has no name for shows as the daemon sent it. */
+function unnamed(value: never): string {
+  return String(value);
+}
+
+export function sectionHasItems(
+  preview: ClientConfigPreview,
+  section: ImportSection,
+): boolean {
+  switch (section) {
+    case "SERVERS":
+      return preview.servers.length > 0;
+    case "FOLDERS":
+      return preview.folders.length > 0;
+    case "CATEGORIES":
+      return preview.categories.length > 0;
+    case "LIMITS":
+      return (
+        preview.limits.downloadBytesPerSecond !== null ||
+        preview.limits.uploadBytesPerSecond !== null
+      );
+    case "SCHEDULES":
+      return preview.schedules.length > 0;
+    case "SCRIPTS":
+      return preview.scripts.length > 0;
+    case "TORRENT_SETTINGS":
+      return preview.torrentSettings.length > 0;
+  }
+}
+
+/** Whether the import step can apply the section: the scripts wait for their own step. */
+export function sectionSelectable(
+  preview: ClientConfigPreview,
+  section: ImportSection,
+): boolean {
+  switch (section) {
+    case "SCRIPTS":
+      return false;
+    case "FOLDERS":
+      return preview.folders.some((folder) => folder.state === "USABLE");
+    case "SCHEDULES":
+      return preview.schedules.some(({ state }) => state === "CAN_ADD");
+    case "SERVERS":
+    case "CATEGORIES":
+    case "LIMITS":
+    case "TORRENT_SETTINGS":
+      return sectionHasItems(preview, section);
+  }
+}
+
+/** The `sections` the import step sends. */
+export function selectedSections({
+  preview,
+  unchecked,
+}: Pick<HeldImport, "preview" | "unchecked">): ImportSection[] {
+  return IMPORT_SECTIONS.filter(
+    (section) =>
+      sectionSelectable(preview, section) && !unchecked.includes(section),
+  );
+}
+
+/** The held import after an apply: what was sent is unchecked, and its outcome replaces an earlier one. */
+export function withOutcomes(
+  held: HeldImport,
+  outcomes: readonly SectionOutcome[],
+): HeldImport {
+  const answered = outcomes.map((outcome) => outcome.section);
+  return {
+    ...held,
+    unchecked: [...new Set([...held.unchecked, ...answered])],
+    outcomes: [
+      ...held.outcomes.filter((outcome) => !answered.includes(outcome.section)),
+      ...outcomes,
+    ],
+  };
+}
+
+/* ------------------------------------------------------------------ labels */
+
+export function sectionLabelKey(section: ImportSection): string {
+  switch (section) {
+    case "SERVERS":
+      return "next.providers.servers";
+    case "FOLDERS":
+      return "next.firstRun.stepFolders";
+    case "CATEGORIES":
+      return "next.firstRun.categories.title";
+    case "LIMITS":
+      return "next.firstRun.import.limits";
+    case "SCHEDULES":
+      return "next.settings.panel.schedules";
+    case "SCRIPTS":
+      return "next.settings.panel.scripts";
+    case "TORRENT_SETTINGS":
+      return "next.firstRun.import.torrentSettings";
+    default:
+      return unnamed(section);
+  }
+}
+
+export function folderKindLabelKey(kind: ImportFolderKind): string {
+  switch (kind) {
+    case "COMPLETE":
+      return "next.general.completeDir";
+    case "INCOMPLETE":
+      return "next.general.workingDir";
+    case "SCRIPTS":
+      return "next.postProcessing.directory";
+    case "WATCH":
+      return "next.settings.panel.watchFolder";
+    default:
+      return unnamed(kind);
+  }
+}
+
+/** The mark on a folder, or null for one that can be used. */
+export function folderStateLabelKey(state: ImportFolderState): string | null {
+  switch (state) {
+    case "USABLE":
+      return null;
+    case "MISSING":
+      return "next.download.missing";
+    case "NOT_A_FOLDER":
+      return "next.firstRun.import.notAFolder";
+    default:
+      return unnamed(state);
+  }
+}
+
+export function scriptStateLabelKey(state: ImportScriptState): string {
+  switch (state) {
+    case "FOUND":
+      return "next.providers.found";
+    case "MISSING":
+      return "next.download.missing";
+    case "ALREADY_ADDED":
+      return "next.firstRun.import.added";
+    default:
+      return unnamed(state);
+  }
+}
+
+export function scheduleActionLabelKey(action: ImportScheduleAction): string {
+  switch (action) {
+    case "PAUSE_DOWNLOAD":
+      return "next.schedules.pause";
+    case "RESUME_DOWNLOAD":
+      return "next.schedules.resume";
+    case "PAUSE_POST_PROCESSING":
+      return "next.schedules.pausePost";
+    case "RESUME_POST_PROCESSING":
+      return "next.schedules.resumePost";
+    case "DOWNLOAD_LIMIT":
+      return "next.bandwidth.downloadLimit";
+    case "UPLOAD_LIMIT":
+      return "next.bandwidth.uploadLimit";
+    case "SERVER_ON":
+      return "next.firstRun.import.schedule.serverOn";
+    case "SERVER_OFF":
+      return "next.firstRun.import.schedule.serverOff";
+    case "PAUSE_ALL":
+      return "next.schedules.pauseAll";
+    case "RESUME_ALL":
+      return "next.firstRun.import.schedule.resumeAll";
+    case "SCAN_WATCH_FOLDER":
+      return "next.firstRun.import.schedule.scanWatchFolder";
+    case "FETCH_FEEDS":
+      return "next.firstRun.import.schedule.fetchFeeds";
+    case "RUN_SCRIPT":
+      return "next.rules.action.RUN_SCRIPT";
+    case "PAUSE_WATCH_FOLDER":
+      return "next.schedules.pauseWatchFolder";
+    case "RESUME_WATCH_FOLDER":
+      return "next.schedules.resumeWatchFolder";
+    case "QUOTA_ON":
+      return "next.schedules.quotaCountOn";
+    case "QUOTA_OFF":
+      return "next.schedules.quotaCountOff";
+    case "REMOVE_FAILED":
+      return "next.firstRun.import.schedule.removeFailed";
+    case "REMOVE_COMPLETED":
+      return "next.firstRun.import.schedule.removeCompleted";
+    default:
+      return unnamed(action);
+  }
+}
+
+/** What a schedule's action takes: a limit as a rate, a name as sent, or null for nothing. */
+export function scheduleDetail(
+  t: Translate,
+  { action, detail }: Pick<ImportSchedule, "action" | "detail">,
+): string | null {
+  switch (action) {
+    case "DOWNLOAD_LIMIT":
+    case "UPLOAD_LIMIT":
+      if (detail === null) {
+        return t("next.networking.unlimited");
+      }
+      return /^\d+$/.test(detail) ? formatRate(Number(detail)) : detail;
+    case "PAUSE_DOWNLOAD":
+    case "RESUME_DOWNLOAD":
+    case "PAUSE_POST_PROCESSING":
+    case "RESUME_POST_PROCESSING":
+    case "SERVER_ON":
+    case "SERVER_OFF":
+    case "PAUSE_ALL":
+    case "RESUME_ALL":
+    case "SCAN_WATCH_FOLDER":
+    case "FETCH_FEEDS":
+    case "RUN_SCRIPT":
+    case "PAUSE_WATCH_FOLDER":
+    case "RESUME_WATCH_FOLDER":
+    case "QUOTA_ON":
+    case "QUOTA_OFF":
+    case "REMOVE_FAILED":
+    case "REMOVE_COMPLETED":
+      return detail;
+    default:
+      unnamed(action);
+      return detail;
+  }
+}
+
+/** One line of the schedules: a single one, or 24 that make up every hour of the day. */
+export interface ScheduleLine {
+  schedule: ImportSchedule;
+  /** The minute, as two digits, of a line that runs every hour. */
+  everyHourAt: string | null;
+}
+
+const HOURS = 24;
+
+/** The minute shared by one row for each hour that are otherwise the same, or null. */
+function hourlyMinute(rows: readonly ImportSchedule[]): string | null {
+  const alike = ({ time, days, ...rest }: ImportSchedule) =>
+    JSON.stringify([
+      time.slice(2),
+      [...days].sort(),
+      rest.enabled,
+      rest.action,
+      rest.detail,
+      rest.state,
+    ]);
+  const [first] = rows;
+  if (
+    first === undefined ||
+    rows.length !== HOURS ||
+    !rows.every(({ time }) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) ||
+    new Set(rows.map(({ time }) => time.slice(0, 2))).size !== HOURS
+  ) {
+    return null;
+  }
+  const same = alike(first);
+  return rows.every((row) => alike(row) === same) ? first.time.slice(3) : null;
+}
+
+/** The schedules in the order sent, with each run of hourly ones as one line. */
+export function scheduleLines(
+  schedules: readonly ImportSchedule[],
+): ScheduleLine[] {
+  const lines: ScheduleLine[] = [];
+  let at = 0;
+  while (at < schedules.length) {
+    const everyHourAt = hourlyMinute(schedules.slice(at, at + HOURS));
+    lines.push({ schedule: schedules[at]!, everyHourAt });
+    at += everyHourAt === null ? 1 : HOURS;
+  }
+  return lines;
+}
+
+/** The mark on a schedule, or null for one that can be added. */
+export function scheduleStateMark(
+  state: ImportScheduleState,
+): { labelKey: string; tone: "ok" | "bad" } | null {
+  switch (state) {
+    case "CAN_ADD":
+      return null;
+    case "ALREADY_SAVED":
+      return { labelKey: "next.firstRun.import.alreadyAdded", tone: "ok" };
+    case "NO_WEAVER_ACTION":
+      return {
+        labelKey: "next.firstRun.import.schedule.noWeaverAction",
+        tone: "bad",
+      };
+    case "SERVER_NOT_SAVED":
+      return {
+        labelKey: "next.firstRun.import.schedule.serverNotSaved",
+        tone: "bad",
+      };
+    case "SCRIPT_MISSING":
+      return {
+        labelKey: "next.firstRun.import.schedule.scriptMissing",
+        tone: "bad",
+      };
+    default:
+      return { labelKey: unnamed(state), tone: "bad" };
+  }
+}
+
+export function skipReasonLabelKey(reason: ImportSkipReason): string {
+  switch (reason) {
+    case "QUEUE_OR_HISTORY":
+      return "next.firstRun.import.skip.queueOrHistory";
+    case "OWN_INTERFACE":
+      return "next.firstRun.import.skip.ownInterface";
+    case "RSS":
+      return "next.settings.panel.rss";
+    case "SCHEDULE":
+      return "next.settings.panel.schedules";
+    case "NOTIFICATION":
+      return "next.firstRun.import.skip.notification";
+    case "NO_PLAN_FIELD":
+      return "next.firstRun.import.skip.noPlanField";
+    case "NO_MATCHING_TRIGGER":
+      return "next.firstRun.import.skip.noMatchingTrigger";
+    case "INCOMPLETE":
+      return "next.firstRun.import.skip.incomplete";
+    case "IGNORED_BY_CLIENT":
+      return "next.firstRun.import.skip.ignoredByClient";
+    case "NOT_A_SETTING":
+      return "next.firstRun.import.skip.notASetting";
+    case "UNKNOWN_KEY":
+      return "next.firstRun.import.skip.unknownKey";
+    case "UNSUPPORTED_VALUE":
+      return "next.firstRun.import.skip.unsupportedValue";
+    case "EXTERNAL_COMMAND":
+      return "next.firstRun.import.skip.externalCommand";
+    case "NO_WEAVER_SETTING":
+      return "next.firstRun.import.skip.noWeaverSetting";
+    default:
+      return unnamed(reason);
+  }
+}
+
+export function torrentSettingLabelKey(setting: ImportTorrentSetting): string {
+  switch (setting) {
+    case "LISTEN_PORT":
+      return "next.firstRun.import.setting.listenPort";
+    case "RATIO_LIMIT":
+      return "next.firstRun.import.setting.ratioLimit";
+    case "SEEDING_MINUTES_LIMIT":
+      return "next.firstRun.import.setting.seedingLimit";
+    case "INACTIVE_SEEDING_MINUTES_LIMIT":
+      return "next.firstRun.import.setting.inactiveSeedingLimit";
+    case "LIMIT_ACTION":
+      return "next.firstRun.import.setting.limitAction";
+    case "LIMIT_MATCH":
+      return "next.firstRun.import.setting.limitMatch";
+    case "TEMP_PATH":
+      return "next.torrents.incompleteDir";
+    case "MAX_CONNECTIONS":
+      return "next.torrents.connectionsLimit";
+    case "MAX_UPLOADS":
+      return "next.torrents.unchokeSlots";
+    case "DHT":
+      return "next.torrents.dht";
+    case "PEX":
+      return "next.torrents.pex";
+    case "LSD":
+      return "next.torrents.lsd";
+    case "ENCRYPTION":
+      return "next.torrents.encryption";
+    default:
+      return unnamed(setting);
+  }
+}
+
+/** The words a torrent setting's value can be, by the setting; anything else shows as sent. */
+type ValueLabels = Readonly<Record<string, string>>;
+
+const SWITCH: ValueLabels = {
+  true: "next.common.on",
+  false: "next.common.off",
+};
+
+const LIMIT: ValueLabels = { unlimited: "next.networking.unlimited" };
+
+const ACTION: ValueLabels = {
+  stop: "next.seeding.actionStop",
+  remove: "next.seeding.actionRemove",
+  "remove with files": "next.seeding.actionRemoveWithData",
+  "super seed": "next.seeding.actionSuperSeed",
+};
+
+const MATCH: ValueLabels = {
+  any: "next.seeding.modeAny",
+  all: "next.seeding.modeAll",
+};
+
+const ENCRYPTION: ValueLabels = {
+  allowed: "next.torrents.encryptionAllowed",
+  required: "next.torrents.encryptionAlways",
+  disabled: "next.torrents.encryptionOff",
+};
+
+/** The setting's words; null for one whose value is a number or a path. */
+function valueLabels(setting: ImportTorrentSetting): ValueLabels | null {
+  switch (setting) {
+    case "RATIO_LIMIT":
+    case "SEEDING_MINUTES_LIMIT":
+    case "INACTIVE_SEEDING_MINUTES_LIMIT":
+      return LIMIT;
+    case "LIMIT_ACTION":
+      return ACTION;
+    case "LIMIT_MATCH":
+      return MATCH;
+    case "DHT":
+    case "PEX":
+    case "LSD":
+      return SWITCH;
+    case "ENCRYPTION":
+      return ENCRYPTION;
+    case "LISTEN_PORT":
+    case "TEMP_PATH":
+    case "MAX_CONNECTIONS":
+    case "MAX_UPLOADS":
+      return null;
+    default:
+      unnamed(setting);
+      return null;
+  }
+}
+
+export function torrentSettingValue(
+  t: Translate,
+  setting: ImportTorrentSetting,
+  value: string,
+): string {
+  const labels = valueLabels(setting);
+  return labels !== null && Object.hasOwn(labels, value)
+    ? t(labels[value]!)
+    : value;
+}
+
+/** Why an item was refused, or the code itself when this build has no sentence for it. */
+export const importRefusalText = (t: Translate, code: ImportRefusalCode) =>
+  codedSentence(t, `next.firstRun.import.refused.${code}`, {}, code);
+
+/** Why the daemon refused the file: for one it cannot read, what is wrong and at which line. */
+export function configRefusal(t: Translate, error: FailedRequest): string {
+  const sentence = refusalMessage(t, error);
+  const { code, reason, line } = error.graphQLErrors[0]?.extensions ?? {};
+  if (code !== "CLIENT_CONFIG_INVALID" || typeof reason !== "string") {
+    return sentence;
+  }
+  const said = codedSentence(
+    t,
+    `next.firstRun.import.invalid.${reason}`,
+    {},
+    sentence,
+  );
+  return typeof line === "number"
+    ? t("next.firstRun.import.atLine", { line, reason: said })
+    : said;
+}

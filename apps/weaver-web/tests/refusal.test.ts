@@ -208,6 +208,8 @@ const UNWORDED = [
   "SCRIPT_RUNTIME_NOT_IN_CONTAINER",
   "SCRIPT_RUNTIME_UNAVAILABLE",
   "SCRIPT_RUNTIME_VERSION_INVALID",
+  // Worded by the torrent import alone; other screens keep the daemon's words.
+  "TORRENTS_DISABLED",
   "PROXY_TUNNEL_CONFIGURATION",
   "ROUTE_AND_ROUTING_BOTH",
   "ROUTE_DIRECT_PATH_FALSE",
@@ -215,13 +217,29 @@ const UNWORDED = [
 // Values a refusal's params carry, spelled like codes but never refused with.
 const PARAM_VALUES = ["PROXY_NAME"];
 
+/** The error codes alone: the file also names each state and refusal of a torrent. */
+function torrentImportCodes(): string {
+  const source = readFileSync(
+    new URL(
+      "../../../server/app/weaver/src/http/torrent_import.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const codes = source.match(/const fn code\(self\)[^]*?\n    \}/)?.[0];
+  assert.ok(codes, "the torrent import's codes were not found");
+  return codes;
+}
+
 test("every code the daemon refuses with has a sentence here", () => {
   const source = [
     "../../../server/crates/weaver-server-net/src/proxies/refusal.rs",
     "../../../server/crates/weaver-server-net/src/vpn_providers/refusal.rs",
     "../../../server/crates/weaver-server-api/src/script_runtimes.rs",
+    "../../../server/crates/weaver-server-api/src/client_import/errors.rs",
   ]
     .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
+    .concat(torrentImportCodes())
     .join("\n");
   const codes = [
     ...new Set(
@@ -240,8 +258,29 @@ test("every code the daemon refuses with has a sentence here", () => {
     .filter((key) => key.startsWith(refusalKey("")))
     .map((key) => key.slice(refusalKey("").length))
     // The codes of rules come from the API and are held to their sentences in rules-data.test.ts.
-    .filter((code) => !/^RULES?_/.test(code));
+    .filter((code) => !/^RULES?_/.test(code))
+    // The guard's own code, held to its sentence below.
+    .filter((code) => code !== "REAUTH_REQUIRED");
   assert.deepEqual([...worded, ...UNWORDED].sort(), codes);
+});
+
+test("a change that needs the password checked again says so", () => {
+  const code = "REAUTH_REQUIRED";
+  const guards = readFileSync(
+    new URL(
+      "../../../server/crates/weaver-server-api/src/auth/guards.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.ok(guards.includes(`"${code}"`));
+  assert.equal(
+    refusalMessage(
+      english,
+      failed({ message: "ignored", extensions: { code } }),
+    ),
+    "Check your password again to do this.",
+  );
 });
 
 const failureKey = (code: string) => `next.networking.speed.failure.${code}`;

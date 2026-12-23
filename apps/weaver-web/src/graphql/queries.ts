@@ -3892,6 +3892,72 @@ export const SET_UNWANTED_EXTENSION_ACTION_MUTATION = gql`
   }
 `;
 
+/** What another client's config file holds. Passwords and script option values are never sent back. */
+export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
+  mutation PreviewClientConfig($input: ClientConfigInput!) {
+    previewClientConfig(input: $input) {
+      client
+      servers {
+        host
+        port
+        alreadySaved
+      }
+      folders {
+        kind
+        path
+        state
+      }
+      categories {
+        name
+        alreadySaved
+      }
+      limits {
+        downloadBytesPerSecond
+        uploadBytesPerSecond
+      }
+      schedules {
+        days
+        time
+        enabled
+        action
+        detail
+        state
+      }
+      scripts {
+        fileName
+        state
+      }
+      torrentSettings {
+        setting
+        value
+      }
+      skipped {
+        reason
+        count
+      }
+    }
+  }
+`;
+
+export const APPLY_CLIENT_CONFIG_MUTATION = gql`
+  mutation ApplyClientConfig(
+    $input: ClientConfigInput!
+    $sections: [ImportSection!]!
+  ) {
+    applyClientConfig(input: $input, sections: $sections) {
+      sections {
+        section
+        applied
+        alreadySaved
+        refused {
+          name
+          code
+        }
+      }
+    }
+  }
+`;
+
 /** Every tag made, with how many jobs carry each, queued or in history. */
 export const JOB_TAGS_QUERY = gql`
   query JobTags {

@@ -24,6 +24,7 @@ import { SchedulesPanel } from "./SchedulesPanel";
 import { ScriptRunsPanel } from "./ScriptRunsPanel";
 import { SecretsPanel } from "./SecretsPanel";
 import { SecurityPanel } from "./SecurityPanel";
+import { TorrentImportPanel } from "./TorrentImportPanel";
 import { TorrentsPanel } from "./TorrentsPanel";
 import { WatchFolderPanel } from "./WatchFolderPanel";
 
@@ -46,6 +47,7 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   categories: CategoriesPanel,
   "torrents/general": TorrentsPanel,
   "torrents/i2p": I2pPanel,
+  "torrents/import": TorrentImportPanel,
   "networking/overview": NetworkingPanel,
   "networking/egress": NetworkingPanel,
   "networking/proxies": NetworkingPanel,

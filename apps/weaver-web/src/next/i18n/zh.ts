@@ -1498,6 +1498,17 @@ export const nextZh: LocaleDictionary = {
   "next.scriptRuntime.error.mismatch": "下载内容与发布的文件不一致。",
   "next.scriptRuntime.error.archive": "下载的压缩包无法使用。",
   "next.scriptRuntime.error.disk": "无法读取或写入数据目录。",
+  "next.refusal.CLIENT_CONFIG_TOO_LARGE": "The file is larger than 4 MiB.",
+  "next.refusal.CLIENT_CONFIG_NOT_RECOGNISED":
+    "Not a SABnzbd, NZBGet or qBittorrent config file.",
+  "next.refusal.CLIENT_CONFIG_WRONG_CLIENT":
+    "The config file belongs to another client.",
+  "next.refusal.CLIENT_CONFIG_INVALID": "The config file cannot be read.",
+  "next.refusal.TORRENT_IMPORT_TOO_LARGE": "The file is too large.",
+  "next.refusal.TORRENT_IMPORT_INVALID": "The torrent's files cannot be read.",
+  "next.refusal.TORRENT_IMPORT_FAILED": "The import failed. See the log.",
+  "next.refusal.TORRENT_IMPORT_BAD_REQUEST": "The import request is not valid.",
+  "next.refusal.REAUTH_REQUIRED": "Check your password again to do this.",
   "next.refusal.SCRIPT_RUNTIME_BUSY": "正在安装或移除。",
   "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "已安装。",
   "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "未安装。",
@@ -1940,6 +1951,161 @@ export const nextZh: LocaleDictionary = {
     "类别会为其下载提供专用文件夹。向 Weaver 发送下载的应用通常会指定一个类别，例如 tv 或 movies。",
   "next.firstRun.categories.remove": "删除 {{name}}",
   "next.firstRun.categories.saveFailed": "无法保存类别：{{message}}",
+  "next.firstRun.import.title": "Import",
+  "next.firstRun.import.limits": "Speed limits",
+  "next.firstRun.import.torrentSettings": "Torrent settings",
+  "next.firstRun.import.alreadyAdded": "Already added",
+  "next.firstRun.import.added": "Added",
+  "next.firstRun.import.notAFolder": "Not a folder",
+  "next.firstRun.import.addScripts": "Add imported scripts",
+  "next.firstRun.import.skip.queueOrHistory": "Queue and history",
+  "next.firstRun.import.skip.ownInterface": "Web interface and API",
+  "next.firstRun.import.skip.notification": "Notifications",
+  "next.firstRun.import.skip.noPlanField": "No matching setting",
+  "next.firstRun.import.skip.noMatchingTrigger": "No matching script trigger",
+  "next.firstRun.import.skip.incomplete": "Incomplete entries",
+  "next.firstRun.import.skip.ignoredByClient": "Unused by the client",
+  "next.firstRun.import.skip.notASetting": "Not a setting",
+  "next.firstRun.import.skip.unknownKey": "Unknown settings",
+  "next.firstRun.import.skip.unsupportedValue": "Unsupported values",
+  "next.firstRun.import.setting.listenPort": "Listen port",
+  "next.firstRun.import.setting.ratioLimit": "Ratio limit",
+  "next.firstRun.import.setting.seedingLimit": "Seeding time limit (minutes)",
+  "next.firstRun.import.setting.inactiveSeedingLimit":
+    "Inactive seeding time limit (minutes)",
+  "next.firstRun.import.setting.limitAction": "Action at limit",
+  "next.firstRun.import.setting.limitMatch": "Limits to reach",
+  "next.firstRun.import.skip.externalCommand": "External commands",
+  "next.firstRun.import.skip.noWeaverSetting": "No setting in Weaver",
+  "next.firstRun.import.refused.SERVER_NOT_VALID":
+    "Weaver cannot use this server's settings.",
+  "next.firstRun.import.refused.FOLDER_MISSING":
+    "The folder is not on this server.",
+  "next.firstRun.import.refused.NOT_A_FOLDER": "The path is not a folder.",
+  "next.firstRun.import.refused.FOLDER_UNREADABLE":
+    "The folder cannot be read.",
+  "next.firstRun.import.refused.ONE_SCRIPTS_FOLDER":
+    "Weaver uses one scripts folder, and another was saved.",
+  "next.firstRun.import.refused.CATEGORY_NAME_INVALID":
+    "Weaver cannot use this category name.",
+  "next.firstRun.import.refused.SCRIPT_MISSING":
+    "The script is not in the scripts folder.",
+  "next.firstRun.import.refused.SCRIPT_NOT_VALID":
+    "Weaver cannot use this script.",
+  "next.firstRun.import.refused.QUEUE_EVENT_NOT_NAMED":
+    "The config does not say which queue event runs the script.",
+  "next.firstRun.import.refused.ONE_TRIGGER_PER_JOB":
+    "A script job has one trigger, and this one was added with another.",
+  "next.firstRun.import.refused.LISTEN_PORT_PINNED":
+    "The environment sets the listen port.",
+  "next.firstRun.import.invalid.NOT_BASE64": "The file did not arrive intact.",
+  "next.firstRun.import.invalid.NOT_UTF8": "The file is not UTF-8 text.",
+  "next.firstRun.import.invalid.LINE_TOO_LONG": "A line is too long.",
+  "next.firstRun.import.invalid.NEWER_VERSION":
+    "The file is from a newer version of the client.",
+  "next.firstRun.import.invalid.MALFORMED":
+    "The file is not a valid config file.",
+  "next.firstRun.import.invalid.SECTION_TOO_DEEP":
+    "Sections are nested too deeply.",
+  "next.firstRun.import.invalid.NAME_TOO_LONG": "A name is too long.",
+  "next.firstRun.import.invalid.TOO_MANY_KEYS":
+    "The file has too many settings.",
+  "next.firstRun.import.invalid.EXPANSION_TOO_LARGE":
+    "A value that refers to others grows too long.",
+  "next.firstRun.import.invalid.CATEGORIES_NOT_JSON":
+    "The categories file is not valid JSON.",
+  "next.firstRun.import.invalid.TOO_MANY_SERVERS":
+    "The file has too many servers.",
+  "next.firstRun.import.invalid.TOO_MANY_CATEGORIES":
+    "The file has too many categories.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPTS":
+    "The file has too many scripts.",
+  "next.firstRun.import.invalid.TOO_MANY_SCRIPT_OPTIONS":
+    "The file has too many script options.",
+  "next.firstRun.import.atLine": "Line {{line}}: {{reason}}",
+  "next.torrentImport.title": "Import",
+  "next.torrentImport.pathMap": "Path mapping",
+  "next.torrentImport.usable": "Usable",
+  "next.torrentImport.notMapped": "Not mapped",
+  "next.torrentImport.categoryUnknown": "Not in Weaver",
+  "next.torrentImport.noMetadata": "No metadata",
+  "next.torrentImport.unfinishedNames": "Files to rename: {{count}}",
+  "next.torrentImport.goalMet": "Goal met: {{action}}",
+  "next.torrentImport.selected": "Selected",
+  "next.torrentImport.selectNone": "Select none",
+  "next.torrentImport.progress": "{{done}} of {{total}}",
+  "next.torrentImport.none": "No .fastresume files in this folder",
+  "next.torrentImport.fileUnreadable":
+    "The file cannot be read. Choose the folder again.",
+  "next.torrentImport.pathMapFrom":
+    'Enter qBittorrent\'s folder as a full path without "..".',
+  "next.torrentImport.pathMapTo":
+    'Enter the folder on this server as a full path without "..".',
+  "next.torrentImport.invalid.NOT_BENCODE":
+    "The file is not a qBittorrent file.",
+  "next.torrentImport.invalid.NOT_A_DICTIONARY":
+    "The file does not hold a torrent's data.",
+  "next.torrentImport.invalid.TOO_DEEP": "The file is nested too deeply.",
+  "next.torrentImport.invalid.TOO_MANY":
+    "The file has more entries than Weaver reads.",
+  "next.torrentImport.invalid.MISSING_KEY": "The file has a value missing.",
+  "next.torrentImport.invalid.WRONG_TYPE":
+    "The file has a value of the wrong type.",
+  "next.torrentImport.invalid.NOT_UTF8": "The file has text that is not UTF-8.",
+  "next.torrentImport.invalid.INVALID_VALUE":
+    "The file has a value that is not valid.",
+  "next.torrentImport.invalid.INFO_HASH_MISMATCH":
+    "The .fastresume and .torrent files are of different torrents.",
+  "next.torrentImport.refused.STILL_REMOVING":
+    "Weaver is still removing this torrent.",
+  "next.torrentImport.refused.NOT_MAPPED": "No path mapping covers its folder.",
+  "next.torrentImport.refused.FOLDER_MISSING":
+    "Its folder is not on this server.",
+  "next.torrentImport.refused.NOT_A_FOLDER": "Its path is not a folder.",
+  "next.torrentImport.refused.UNKNOWN_FILE_PRIORITY":
+    "A file has a priority Weaver does not know.",
+  "next.torrentImport.refused.INVALID_NAME":
+    "A file has a name Weaver cannot use.",
+  "next.torrentImport.refused.NAME_TAKEN":
+    "A file cannot be renamed: the name is taken.",
+  "next.torrentImport.refused.LINKED_PATH":
+    "A file to rename is in a linked folder.",
+  "next.torrentImport.refused.SHARED_FILE":
+    "Another torrent uses a file to rename.",
+  "next.torrentImport.refused.RENAME_FAILED": "A file could not be renamed.",
+  "next.torrentImport.refused.EXECUTABLE_FILE":
+    "It has an executable file, which the settings refuse.",
+  "next.torrentImport.refused.UNNAMED": "The torrent has no name.",
+  "next.torrentImport.refused.FILES_LEAVING":
+    "Its files are being removed with another torrent.",
+  "next.torrentImport.refused.TORRENTS_DISABLED": "Torrents are turned off.",
+  "next.torrentImport.refused.INVALID_TORRENT": "The torrent is not valid.",
+  "next.torrentImport.refused.STOPPING": "Weaver is stopping.",
+  "next.torrentImport.refused.FAILED": "The import failed. See the log.",
+  "next.torrentImport.access.AUTHENTICATION_REQUIRED": "Sign in again.",
+  "next.torrentImport.access.INVALID_API_KEY": "The API key is not valid.",
+  "next.torrentImport.access.BROWSER_VERIFICATION_REQUIRED":
+    "The browser session could not be verified. Reload the page.",
+  "next.torrentImport.access.FORBIDDEN": "Administrator access is required.",
+  "next.firstRun.import.schedule.serverOn": "Turn on server",
+  "next.firstRun.import.schedule.serverOff": "Turn off server",
+  "next.firstRun.import.schedule.everyHour": "Every hour at :{{minute}}",
+  "next.firstRun.import.schedule.resumeAll": "Resume all",
+  "next.firstRun.import.schedule.scanWatchFolder": "Scan watch folder",
+  "next.firstRun.import.schedule.removeFailed":
+    "Remove failed downloads and their files",
+  "next.firstRun.import.schedule.removeCompleted":
+    "Remove completed downloads from history",
+  "next.firstRun.import.schedule.fetchFeeds": "Fetch RSS feeds",
+  "next.firstRun.import.schedule.noWeaverAction": "No action in Weaver",
+  "next.firstRun.import.schedule.serverNotSaved": "Server not added",
+  "next.firstRun.import.schedule.scriptMissing": "Script missing",
+  "next.firstRun.import.refused.NO_WEAVER_ACTION":
+    "Weaver has no action that does this.",
+  "next.firstRun.import.refused.SERVER_NOT_SAVED":
+    "The server is not saved in Weaver.",
+  "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
+    "The file has too many schedules.",
   "next.firstRun.scripts.saveFailed": "Could not save the scripts: {{message}}",
   "next.firstRun.done.title": "一切就绪",
   "next.firstRun.done.body":

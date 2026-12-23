@@ -85,6 +85,13 @@ export const PANEL_ENTRIES = [
     torrentOnly: true,
   },
   {
+    slug: "torrents/import",
+    group: "torrents",
+    label: "next.torrentImport.title",
+    icon: "restore",
+    torrentOnly: true,
+  },
+  {
     slug: "networking/overview",
     group: "networking",
     label: "settings.networkOverview",

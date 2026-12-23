@@ -30,6 +30,7 @@ import {
   UPDATE_SCRIPT_INSTANCE_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
+import { refusalMessage } from "@/lib/refusal";
 import { Square } from "../../../components/chrome";
 import { settingsIds, testIds } from "@/next/testids";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -61,6 +62,11 @@ import {
   type InstanceGroup,
   type ScriptInstance,
 } from "../../../data/script-instances";
+import {
+  needsPasswordCheck,
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "../../../features/PasswordCheckDialog";
 import {
   ScriptDirectoryConfirm,
   ScriptDirectoryField,
@@ -166,6 +172,7 @@ export function ScriptConfigurationPanel() {
   );
 
   const runtimes = useScriptRuntimes();
+  const passwordCheck = usePasswordCheck();
 
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -237,18 +244,23 @@ export function ScriptConfigurationPanel() {
 
   const scriptDirectory = directory ?? settings?.scriptDirectory ?? "";
 
+  const sendDirectory = async (value: string): Promise<CheckedOutcome> => {
+    setError(null);
+    const result = await saveDirectory({ directory: value });
+    if (result.error) {
+      setError(refusalMessage(t, result.error));
+      return needsPasswordCheck(result.error) ? "password" : "done";
+    }
+    setDirectory(null);
+    setStatus(t("next.postProcessing.directorySaved"));
+    void reexecute({ requestPolicy: "network-only" });
+    return "done";
+  };
+
   const applyDirectory = () => {
     setConfirmDirectory(false);
-    setError(null);
-    void saveDirectory({ directory: scriptDirectory.trim() }).then((result) => {
-      if (result.error) {
-        setError(errorText(result.error));
-        return;
-      }
-      setDirectory(null);
-      setStatus(t("next.postProcessing.directorySaved"));
-      void reexecute({ requestPolicy: "network-only" });
-    });
+    const value = scriptDirectory.trim();
+    void passwordCheck.run(() => sendDirectory(value));
   };
 
   const blocks: SettingsBlock[] = [
@@ -484,6 +496,7 @@ export function ScriptConfigurationPanel() {
         onConfirm={applyDirectory}
         onDismiss={() => setConfirmDirectory(false)}
       />
+      {passwordCheck.dialog}
     </>
   );
 }

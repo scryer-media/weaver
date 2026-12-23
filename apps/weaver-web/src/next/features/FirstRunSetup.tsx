@@ -50,6 +50,7 @@ import { LanguagePicker } from "../components/LanguagePicker";
 import { useTouchLayout } from "../components/use-touch-layout";
 import { WorkingOverlay } from "../components/WorkingOverlay";
 import { StorageMounts, type StorageVolume } from "../components/storage";
+import type { HeldImport } from "../data/client-import";
 import {
   scriptSetupForm,
   scriptStepSaves,
@@ -69,6 +70,13 @@ import {
 import { WV } from "../data/palette";
 import type { ScriptRuntime } from "../data/script-runtimes";
 import { PathField } from "./DirectoryBrowserDialog";
+import { ImportedScripts, ImportStep, useClientImport } from "./FirstRunImport";
+import { ErrorLine, FormField, StepBody } from "./FirstRunStepParts";
+import {
+  needsPasswordCheck,
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "./PasswordCheckDialog";
 import {
   ScriptDirectoryConfirm,
   ScriptDirectoryField,
@@ -207,7 +215,10 @@ export function FirstRunGate({ children }: { children: ReactNode }) {
 
 function FirstRunWizard({ onDone }: { onDone: () => void }) {
   const t = useTranslate();
-  const [step, setStep] = useState<FirstRunStep>("provider");
+  const [step, setStep] = useState<FirstRunStep>("import");
+  // Another client's config file. It can hold passwords, so it lives here only
+  // and goes when the setup ends.
+  const [held, setHeld] = useState<HeldImport | null>(null);
   const [finishing, setFinishing] = useState(false);
   const [finishError, setFinishError] = useState<string | null>(null);
   const [, beginSetup] = useMutation(BEGIN_FIRST_RUN_SETUP_MUTATION);
@@ -243,12 +254,14 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
       );
       return;
     }
+    setHeld(null);
     onDone();
   };
 
   const steps = stepsFor(offersProfileChoice(profileData?.hardwareProfile));
   const index = Math.max(steps.indexOf(step), 0);
   const labels: Record<FirstRunStep, string> = {
+    import: t("next.firstRun.import.title"),
     provider: t("next.firstRun.stepProvider"),
     folders: t("next.firstRun.stepFolders"),
     performance: t("next.firstRun.stepPerformance"),
@@ -260,8 +273,10 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
 
   const screen = (): ReactElement => {
     switch (step) {
+      case "import":
+        return <ImportStep held={held} onHeld={setHeld} onContinue={forward} />;
       case "provider":
-        return <ProviderStep onContinue={forward} />;
+        return <ProviderStep onBack={back} onContinue={forward} />;
       case "folders":
         return <FoldersStep onBack={back} onContinue={forward} />;
       case "performance":
@@ -273,7 +288,14 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
           />
         );
       case "scripts":
-        return <ScriptsStep onBack={back} onContinue={forward} />;
+        return (
+          <ScriptsStep
+            held={held}
+            onHeld={setHeld}
+            onBack={back}
+            onContinue={forward}
+          />
+        );
       case "done":
         return (
           <DoneStep
@@ -362,79 +384,15 @@ function FirstRunWizard({ onDone }: { onDone: () => void }) {
   );
 }
 
-/* --------------------------------------------------------------- step shell */
-
-function StepBody({
-  title,
-  body,
-  children,
-  footer,
-}: {
-  title: string;
-  body?: string;
-  children: ReactNode;
-  footer: ReactNode;
-}) {
-  return (
-    <>
-      <div className="flex flex-col gap-5 px-5 py-6 sm:px-7">
-        <div className="flex flex-col gap-1.5">
-          <h1 className="font-wv-title text-[19px] font-semibold text-wv-strong">
-            {title}
-          </h1>
-          {body ? (
-            <p className="text-[13px] leading-[1.55] text-wv-muted wv-touch:hidden">
-              {body}
-            </p>
-          ) : null}
-        </div>
-        {children}
-      </div>
-      <div className="flex flex-wrap items-center gap-3 border-t border-wv-hairline px-5 py-4 sm:px-7">
-        {footer}
-      </div>
-    </>
-  );
-}
-
-function FormField({
-  label,
-  help,
-  children,
-  className,
-}: {
-  label: string;
-  help?: string;
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={cn("flex min-w-0 flex-col gap-[7px]", className)}>
-      <span className="text-[12px] font-medium text-wv-secondary">{label}</span>
-      {children}
-      {help ? (
-        <span className="text-[11.5px] leading-[1.45] text-wv-muted wv-touch:hidden">
-          {help}
-        </span>
-      ) : null}
-    </div>
-  );
-}
-
-function ErrorLine({ children }: { children: ReactNode }) {
-  return (
-    <div
-      role="alert"
-      className="text-[12.5px] leading-[1.45] text-wv-error-text"
-    >
-      {children}
-    </div>
-  );
-}
-
 /* ------------------------------------------------------------ provider step */
 
-function ProviderStep({ onContinue }: { onContinue: () => void }) {
+function ProviderStep({
+  onBack,
+  onContinue,
+}: {
+  onBack: () => void;
+  onContinue: () => void;
+}) {
   const t = useTranslate();
   const [{ data, fetching }, reexecute] = useQuery<{ servers: SavedServer[] }>({
     query: SERVERS_QUERY,
@@ -555,6 +513,11 @@ function ProviderStep({ onContinue }: { onContinue: () => void }) {
         footer={
           editing ? (
             <>
+              {servers.length > 0 ? null : (
+                <SecondaryButton onClick={onBack} disabled={testing || saving}>
+                  {t("next.firstRun.back")}
+                </SecondaryButton>
+              )}
               <SecondaryButton
                 icon="test"
                 onClick={() => void runTest()}
@@ -593,6 +556,9 @@ function ProviderStep({ onContinue }: { onContinue: () => void }) {
             </>
           ) : (
             <>
+              <SecondaryButton onClick={onBack}>
+                {t("next.firstRun.back")}
+              </SecondaryButton>
               <SecondaryButton
                 icon="add"
                 onClick={() => setAddingAnother(true)}
@@ -1354,9 +1320,13 @@ type DirectoryAsk = "change" | "continue";
 
 /** Picks what scripts run with and where they are read from. */
 function ScriptsStep({
+  held,
+  onHeld,
   onBack,
   onContinue,
 }: {
+  held: HeldImport | null;
+  onHeld: (held: HeldImport | null) => void;
   onBack: () => void;
   onContinue: () => void;
 }) {
@@ -1373,6 +1343,9 @@ function ScriptsStep({
     setPostProcessingScriptDirectory: ScriptSetup;
   }>(SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION);
   const runtimes = useScriptRuntimes({ runtimes: data?.scriptRuntimes });
+  const imported = useClientImport(held, onHeld);
+  const importing = imported.working !== null;
+  const passwordCheck = usePasswordCheck();
 
   // What a save answered with stands in for what was read before it.
   const [answered, setAnswered] = useState<ScriptSetup | null>(null);
@@ -1384,19 +1357,22 @@ function ScriptsStep({
   const saved = answered ?? data?.postProcessingSettings ?? null;
   const form = edited ?? (saved ? scriptSetupForm(saved) : null);
 
-  /** Whether everything was saved; what was not stays in the form. */
+  /** Calls `then` once everything was saved; what was not stays in the form. */
   const send = async (
     { directory, input }: ScriptStepSaves,
     sent: ScriptSetupForm,
-  ): Promise<boolean> => {
+    then?: () => void,
+  ): Promise<CheckedOutcome> => {
     setSaving(true);
     setError(null);
     let failed: CombinedError | undefined;
+    let directorySaved = false;
     if (directory !== null) {
       const result = await saveDirectory({ directory });
       failed = result.error;
       const answer = result.data?.setPostProcessingScriptDirectory;
       if (!failed && answer) {
+        directorySaved = true;
         setAnswered(answer);
         // Anything typed while it was on its way stays.
         setEdited((current) => ({
@@ -1408,6 +1384,10 @@ function ScriptsStep({
     if (!failed && input !== null) {
       failed = (await saveSettings({ input })).error;
     }
+    if (directorySaved) {
+      // The imported scripts are looked for in the directory just saved.
+      await imported.refresh();
+    }
     setSaving(false);
     if (failed) {
       setError(
@@ -1415,17 +1395,18 @@ function ScriptsStep({
           message: refusalMessage(t, failed),
         }),
       );
+      return needsPasswordCheck(failed) ? "password" : "done";
     }
-    return failed === undefined;
+    then?.();
+    return "done";
   };
 
-  const finish = async (saves: ScriptStepSaves, sent: ScriptSetupForm) => {
-    if (
-      (saves.directory === null && saves.input === null) ||
-      (await send(saves, sent))
-    ) {
+  const finish = (saves: ScriptStepSaves, sent: ScriptSetupForm) => {
+    if (saves.directory === null && saves.input === null) {
       onContinue();
+      return;
     }
+    void passwordCheck.run(() => send(saves, sent, onContinue));
   };
 
   const leave = (exit: ScriptStepExit) => {
@@ -1439,7 +1420,7 @@ function ScriptsStep({
       setAsking("continue");
       return;
     }
-    void finish(saves, form);
+    finish(saves, form);
   };
 
   const confirmed = () => {
@@ -1450,10 +1431,12 @@ function ScriptsStep({
     const saves = scriptStepSaves("continue", saved, form);
     switch (asking) {
       case "change":
-        void send({ directory: saves.directory, input: null }, form);
+        void passwordCheck.run(() =>
+          send({ directory: saves.directory, input: null }, form),
+        );
         return;
       case "continue":
-        void finish(saves, form);
+        finish(saves, form);
         return;
     }
   };
@@ -1473,14 +1456,14 @@ function ScriptsStep({
           <>
             <SecondaryButton
               onClick={onBack}
-              disabled={saving}
+              disabled={saving || importing}
               testId={firstRunIds.scriptsBack}
             >
               {t("next.firstRun.back")}
             </SecondaryButton>
             <SecondaryButton
               onClick={() => leave("skip")}
-              disabled={saving}
+              disabled={saving || importing}
               className="ml-auto"
               testId={firstRunIds.scriptsSkip}
             >
@@ -1488,7 +1471,7 @@ function ScriptsStep({
             </SecondaryButton>
             <PrimaryButton
               onClick={() => leave("continue")}
-              disabled={form === null || saving}
+              disabled={form === null || saving || importing}
               testId={firstRunIds.scriptsContinue}
             >
               {saving ? t("next.firstRun.saving") : t("next.firstRun.continue")}
@@ -1550,12 +1533,13 @@ function ScriptsStep({
               <ScriptDirectoryField
                 value={form.scriptDirectory}
                 saved={saved.scriptDirectory}
-                busy={saving}
+                busy={saving || importing}
                 onChange={(next) => patch({ scriptDirectory: next })}
                 onApply={() => setAsking("change")}
                 testId={firstRunIds.key(jobIds.scriptDirectory)}
               />
             </FormField>
+            <ImportedScripts control={imported} disabled={saving} />
           </div>
         )}
         {error ? <ErrorLine>{error}</ErrorLine> : null}
@@ -1567,6 +1551,8 @@ function ScriptsStep({
         onConfirm={confirmed}
         onDismiss={() => setAsking(null)}
       />
+      {passwordCheck.dialog}
+      {imported.passwordCheck}
     </>
   );
 }

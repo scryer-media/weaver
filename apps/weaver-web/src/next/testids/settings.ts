@@ -215,13 +215,69 @@ export const settingsIds = {
   storedBackupStatus: (status: "ready" | "creating" | "failed") => `stored-backup-status-${status}`,
 } as const;
 
-/** The first-run setup's scripts step. */
+/** The first-run setup's import and scripts steps. */
 export const firstRunIds = {
   /** The key a control shared with the scripts settings page takes here, for that page's own builders. */
   key: (id: string) => `first-run-${id}`,
+  /** The config file's drop target, and the file input behind it. */
+  importFile: "first-run-import-file",
+  importFileInput: "first-run-import-file-input",
+  /** The same for qBittorrent's categories file. */
+  importCategories: "first-run-import-categories",
+  importCategoriesInput: "first-run-import-categories-input",
+  /** A section found in the file, its checkbox and what applying it came to, by the product's section value. */
+  importSection: (section: string) => `first-run-import-section-${section}`,
+  importSelect: (section: string) => `first-run-import-select-${section}`,
+  importOutcome: (section: string) => `first-run-import-outcome-${section}`,
+  importApply: "first-run-import-apply",
+  importSkip: "first-run-import-skip",
+  importContinue: "first-run-import-continue",
+  /** A script the file names, by its file name. */
+  importedScript: (fileName: string) => `first-run-imported-script-${fileName}`,
+  scriptsRefresh: "first-run-scripts-refresh",
+  scriptsAdd: "first-run-scripts-add",
   scriptsBack: "first-run-scripts-back",
   scriptsSkip: "first-run-scripts-skip",
   scriptsContinue: "first-run-scripts-continue",
+} as const;
+
+/** The import of qBittorrent's torrents. */
+export const torrentImportIds = {
+  /** The button that picks the folder, and the file input behind it. */
+  picker: "torrent-import-picker",
+  pickerInput: "torrent-import-picker-input",
+  /** A path mapping and its controls, by its place in the list. */
+  mapRow: (index: number) => `torrent-import-map-${index}`,
+  mapFrom: (index: number) => `torrent-import-map-from-${index}`,
+  mapTo: (index: number) => `torrent-import-map-to-${index}`,
+  mapRemove: (index: number) => `torrent-import-map-remove-${index}`,
+  mapProblem: (index: number) => `torrent-import-map-problem-${index}`,
+  mapAdd: "torrent-import-map-add",
+  preview: "torrent-import-preview",
+  import: "torrent-import-apply",
+  stop: "torrent-import-stop",
+  progress: "torrent-import-progress",
+  /** A torrent's row and what is in it, by qBittorrent's id for the torrent in lower case. */
+  row: (id: string) => testIds.row("torrent-import", id),
+  select: (id: string) => `torrent-import-select-${id}`,
+  pathState: (id: string) => `torrent-import-path-state-${id}`,
+  outcome: (id: string) => `torrent-import-outcome-${id}`,
+  selectPage: "torrent-import-select-page",
+  selectAll: "torrent-import-select-all",
+  selectNone: "torrent-import-select-none",
+  total: (
+    of:
+      | "torrents"
+      | "USABLE"
+      | "MISSING"
+      | "NOT_A_FOLDER"
+      | "NOT_MAPPED"
+      | "alreadyHere"
+      | "selected"
+      | "added"
+      | "refused"
+      | "failed",
+  ) => `torrent-import-total-${of}`,
 } as const;
 
 /** The runtime screens: monitoring, logs and the NZB analyzer. */

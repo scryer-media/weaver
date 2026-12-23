@@ -23,7 +23,7 @@ const entry = (slug: string): PanelEntry => {
   return found;
 };
 
-test("with torrents, General and I2P are listed under one Torrents row", () => {
+test("with torrents, General, I2P and Import are listed under one Torrents row", () => {
   const rail = settingsRail(key, 0, availablePanels(PANEL_ENTRIES, true));
   const rows = rail.filter((row) => groupOf(row.to) === "torrents");
   assert.equal(rows.length, 1);
@@ -44,6 +44,7 @@ test("with torrents, General and I2P are listed under one Torrents row", () => {
           label: "next.settings.panel.general",
         },
         { to: "/settings/torrents/i2p", label: "next.settings.panel.i2p" },
+        { to: "/settings/torrents/import", label: "next.torrentImport.title" },
       ],
     },
   );
@@ -72,6 +73,7 @@ test("without torrents, or before the server says, neither torrent panel is list
 test("a direct visit to either torrent panel waits for the server as the Torrents panel did", () => {
   assert.equal(isTorrentOnlyPanel("torrents/general"), true);
   assert.equal(isTorrentOnlyPanel("torrents/i2p"), true);
+  assert.equal(isTorrentOnlyPanel("torrents/import"), true);
   assert.equal(isTorrentOnlyPanel("general"), false);
   assert.equal(isTorrentOnlyPanel("networking/proxies"), false);
   assert.equal(isTorrentOnlyPanel(undefined), false);
