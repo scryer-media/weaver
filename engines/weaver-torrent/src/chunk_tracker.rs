@@ -5,8 +5,9 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod received;
 pub(crate) use received::Received;
@@ -305,6 +306,20 @@ impl PickIndex {
     }
 }
 
+/// One hand-over of a checked piece to its storage, told apart from every
+/// other of the process: a tracker made anew, as by a check of the files,
+/// knows none made before it (libtorrent tells its picker's generation,
+/// `torrent::m_picker_gen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HandOver(u64);
+
+impl HandOver {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 pub struct ChunkTracker {
     // This forms the basis of a "queue" to pull from.
     // It's set to 1 if we need a piece, but the moment we start requesting a peer,
@@ -321,6 +336,12 @@ pub struct ChunkTracker {
     // taken piece is never queued, whatever is wanted again meanwhile
     // (libtorrent `piece_picker::is_piece_free` takes no downloading piece).
     taken: BF,
+
+    // The taken pieces that passed their check and are with the storage to
+    // be written, each with its hand-over: a pause keeps them, and the
+    // write's result is told from one of a tracker since replaced by it.
+    // Few at once: what one volume's writer has queued.
+    handed_over: HashMap<ValidPieceIndex, HandOver>,
 
     // How many pieces are queued, and the queued pieces a block of which was
     // received, by index. Kept, not recounted: moved wherever a piece joins
@@ -548,6 +569,7 @@ impl ChunkTracker {
             taken: BF::from_boxed_slice(
                 vec![0u8; lengths.piece_bitfield_bytes()].into_boxed_slice(),
             ),
+            handed_over: HashMap::new(),
             queued: 0,
             started: BTreeSet::new(),
             index: PickIndex::new(total_pieces),
@@ -909,13 +931,34 @@ impl ChunkTracker {
             return false;
         }
         self.taken.set(index.get_usize(), false);
+        self.handed_over.remove(&index);
         self.set_queued(index, true);
         true
     }
 
+    /// `piece`, taken, passed its check and goes to the storage to be
+    /// written. Until its write ends it stays taken with its blocks, through
+    /// a pause too. The hand-over returned names it to
+    /// [`Self::is_handed_over`].
+    pub(crate) fn hand_over(&mut self, piece: ValidPieceIndex) -> HandOver {
+        let handed = HandOver::next();
+        self.handed_over.insert(piece, handed);
+        handed
+    }
+
+    /// Whether `piece` still waits for the write it was handed over for as
+    /// `handed`. False once it was had or queued again, and in the tracker
+    /// a check of the files made since.
+    pub(crate) fn is_handed_over(&self, piece: ValidPieceIndex, handed: HandOver) -> bool {
+        self.handed_over.get(&piece) == Some(&handed)
+    }
+
     /// Breaks and queues again every piece still taken that we do not
     /// have: when a torrent pauses, a piece out for its hash check has no
-    /// one left to finish the check, so it is fetched again on resume.
+    /// one left to finish the check, so it is fetched again on resume. One
+    /// that passed it and was handed to the storage stays out: its write's
+    /// result still comes (libtorrent `torrent::on_piece_verified` counts
+    /// the piece of a paused torrent).
     pub fn release_taken(&mut self) {
         let taken: Vec<ValidPieceIndex> = self
             .taken
@@ -925,6 +968,7 @@ impl ChunkTracker {
                     .ok()
                     .and_then(|id| self.lengths.validate_piece_index(id))
             })
+            .filter(|piece| !self.handed_over.contains_key(piece))
             .collect();
         for piece in taken {
             self.mark_piece_broken_if_not_have(piece);
@@ -938,12 +982,35 @@ impl ChunkTracker {
         debug!("marking piece={} as broken", index);
         self.chunk_status.clear(self.lengths.chunk_range(index));
         self.taken.set(index.get_usize(), false);
+        self.handed_over.remove(&index);
         self.set_queued(index, true);
+    }
+
+    /// `piece` is had, and its bytes counted into its files. Returns the
+    /// files it made whole, padding left out; empty, and unallocated, when
+    /// it made none.
+    pub(crate) fn piece_had(
+        &mut self,
+        piece: ValidPieceIndex,
+        file_infos: &[FileInfo],
+    ) -> Vec<usize> {
+        self.mark_piece_downloaded(piece);
+        let mut whole = Vec::new();
+        let lengths = self.lengths;
+        for (idx, file_info) in files_in_piece(file_infos, &lengths, piece) {
+            if self.update_file_have_on_piece_completed(piece, idx, file_info)
+                && !file_info.attrs.padding
+            {
+                whole.push(idx);
+            }
+        }
+        whole
     }
 
     pub fn mark_piece_downloaded(&mut self, idx: ValidPieceIndex) {
         let id = idx.get() as usize;
         self.taken.set(id, false);
+        self.handed_over.remove(&idx);
         if !self.have.as_slice()[id] {
             self.have.as_slice_mut().set(id, true);
             self.have_count += 1;
@@ -1167,6 +1234,28 @@ impl ChunkTracker {
         *had += diff_have;
         lacked && *had >= file_info.len
     }
+}
+
+/// The files with bytes in piece `piece`, by index. Files are in torrent
+/// order, so they are the run from the first that ends past the piece's
+/// first byte, found by halving as a torrent may have many thousands of
+/// files and this runs under the torrent's lock for every piece had, to
+/// the last that starts in the piece. An empty file inside that run holds
+/// no piece and adds nothing, but does not end it.
+pub(crate) fn files_in_piece<'a>(
+    file_infos: &'a [FileInfo],
+    lengths: &Lengths,
+    piece: ValidPieceIndex,
+) -> impl Iterator<Item = (usize, &'a FileInfo)> {
+    let piece_start = lengths.piece_offset(piece);
+    let piece = piece.get();
+    let first = file_infos.partition_point(|fi| fi.offset_in_torrent + fi.len <= piece_start);
+    file_infos
+        .iter()
+        .enumerate()
+        .skip(first)
+        .skip_while(move |(_, fi)| fi.piece_range.end <= piece)
+        .take_while(move |(_, fi)| fi.piece_range.start <= piece)
 }
 
 #[cfg(test)]
