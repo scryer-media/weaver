@@ -267,6 +267,15 @@ const SLOW_START_SLACK: u64 = 5000;
 // timeout.
 const PIECE_TIMEOUT: Duration = Duration::from_secs(20);
 
+// How long a peer that unchokes us, that we want pieces of and that is not
+// snubbed may go without a request from us: past it, one goes out beyond the
+// queue we aim for. A libtorrent seed ends the connection of a peer it unchoked that has
+// asked it for nothing for 60 s, once it has answered every request
+// (peer_connection.cpp:5044-5066, `timed_out_no_request`), and it counts from
+// when it wrote its answers, which a slow path may still be delivering. Half
+// of its 60 s leaves the request time to cross such a path.
+const REQUEST_CADENCE: Duration = Duration::from_secs(30);
+
 // libtorrent `peer_connection::second_tick`: how long a seed waits on an
 // interested peer it unchoked to ask for a block, or to be sent the last one
 // it asked for, before it ends the connection.
@@ -1622,6 +1631,10 @@ pub(crate) struct LivePeerState {
     // are outstanding.
     last_piece: Instant,
 
+    // When a request last went to the peer. Read only while requests are
+    // outstanding.
+    last_request: Instant,
+
     // The peer's reads wait on the download limits (libtorrent: the download
     // channel lacks `peer_info::bw_network`), and when they last resumed.
     waiting_for_download_quota: bool,
@@ -1823,6 +1836,7 @@ impl LivePeerState {
             refused: RefusedPieces::default(),
             waiting_since: Instant::now(),
             last_piece: Instant::now(),
+            last_request: now,
             waiting_for_download_quota: false,
             waiting_for_room: false,
             reads_resumed: Instant::now(),
@@ -2147,8 +2161,11 @@ impl LivePeerState {
     /// the base is that latency and 3 s of blocks wait beyond those on the
     /// path. Where its upload limits it, our own requests waiting at the peer
     /// lengthen the base, and the queue grows with it only to the cap: above
-    /// the floor, a peer never holds more than 13 s of blocks at the pace it
+    /// the floor, it is never more than 13 s of blocks at the pace the peer
     /// delivers them.
+    ///
+    /// A peer may hold more: its queue may shrink under what was asked of it,
+    /// and [`Self::is_owed_a_request`] goes past it.
     pub fn desired_queue_size(&self, max: usize) -> usize {
         if self.snubbed {
             return 1;
@@ -2180,9 +2197,27 @@ impl LivePeerState {
         }
     }
 
-    /// Whether the peer may hold another request, at most `max` in all.
+    /// Whether the peer may hold another request, at most `max` in all: its
+    /// queue is short of [`Self::desired_queue_size`], or it is owed one
+    /// ([`Self::is_owed_a_request`]).
     pub fn can_hold_another_request(&self, max: usize) -> bool {
         self.requested_inflight_count() < self.desired_queue_size(max)
+            || self.is_owed_a_request(max)
+    }
+
+    /// Whether the peer, its queue as long as we aim for, is to be sent one
+    /// request more all the same: it unchokes us, we want pieces of it, and
+    /// it was sent none for [`REQUEST_CADENCE`]. Never past `max` requests in
+    /// all, and never while it is snubbed: a peer that delivers nothing takes
+    /// no new piece.
+    pub fn is_owed_a_request(&self, max: usize) -> bool {
+        let outstanding = self.requested_inflight_count();
+        !self.choked_by_peer
+            && self.interesting
+            && !self.snubbed
+            && outstanding < max
+            && self.last_request.elapsed() >= REQUEST_CADENCE
+            && outstanding >= self.desired_queue_size(max)
     }
 
     pub fn add_inflight_request(&mut self, chunk: ChunkInfo) -> bool {
@@ -2199,6 +2234,7 @@ impl LivePeerState {
             // A request sent restarts the piece timeout (libtorrent
             // `peer_connection::send_block_requests` sets `m_last_piece`).
             self.last_piece = now;
+            self.last_request = now;
             if none_outstanding {
                 // The wait for a block starts now, and the request timeout
                 // with it (`m_requested`).
