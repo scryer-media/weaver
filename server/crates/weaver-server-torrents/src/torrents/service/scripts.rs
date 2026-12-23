@@ -35,7 +35,7 @@ pub(crate) fn torrent_event(
     event: QueueEvent,
     dirs: &ScriptDirs,
 ) -> EventContext {
-    let (save, content) = view.paths();
+    let (holds, content) = view.places();
     let content = PathBuf::from(content);
     let mut context = EventContext::from_job(
         &JobExecutionContext {
@@ -63,8 +63,8 @@ pub(crate) fn torrent_event(
         },
         event,
     );
-    if !save.is_empty() {
-        context.cwd = PathBuf::from(save);
+    if !holds.is_empty() {
+        context.cwd = PathBuf::from(holds);
     } else if let Some(complete) = &dirs.complete {
         context.cwd = complete.clone();
     }

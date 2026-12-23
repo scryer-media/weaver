@@ -4489,6 +4489,8 @@ type MutationRoot {
 	setTorrentForced(id: Int!, forced: Boolean!): Torrent!
 	"""
 	Move the torrent's directory under `path`; it goes on from there.
+	One still downloading in its incomplete folder goes on there, and
+	moves under `path` once complete.
 	A key that only controls may name only a path under the default
 	save folder or a category's folder.
 	"""
@@ -9170,7 +9172,8 @@ type Torrent {
 	"""
 	rootFolder: String
 	"""
-	The folder that holds the torrent's output.
+	The folder that holds the torrent's output, or the one it moves under
+	once complete while it is elsewhere.
 	"""
 	savePath: String
 	"""

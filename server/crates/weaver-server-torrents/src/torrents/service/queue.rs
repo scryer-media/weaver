@@ -695,6 +695,7 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
         ActionError::Invalid(reason) | ActionError::Forbidden(reason) => {
             SchedulerError::InvalidInput(reason)
         }
+        ActionError::Moving => SchedulerError::InvalidInput(error.to_string()),
         ActionError::State(reason) => SchedulerError::Internal(reason),
         ActionError::Stopping => SchedulerError::Internal(error.to_string()),
         ActionError::Rename(refusal) => match refusal.code {

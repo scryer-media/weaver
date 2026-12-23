@@ -684,7 +684,8 @@ pub struct TorrentRecord {
     pub i2p: bool,
     // The directory it was asked to put its files under, None for its
     // category's, and how they are laid out there, None for a folder of
-    // its own.
+    // its own. While it owes a move (`move_to`), the folder it downloads
+    // in.
     pub save_path: Option<String>,
     pub content_layout: Option<ContentLayout>,
     // The directory its files sit in when they were placed outside a folder

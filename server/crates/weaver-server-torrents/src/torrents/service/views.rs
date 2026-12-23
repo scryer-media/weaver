@@ -147,6 +147,8 @@ pub struct TorrentView {
     /// Where its files sit when they were placed outside its storage
     /// directory, with no folder of their own.
     pub files_dir: Option<String>,
+    /// The folder it moves under once complete, while it is elsewhere.
+    pub move_to: Option<String>,
     /// Its place among the torrents still downloading, from 1; None while
     /// it seeds.
     pub queue_position: Option<u32>,
@@ -266,6 +268,7 @@ impl TorrentView {
             completed_at_ms,
             storage_dir,
             files_dir,
+            move_to,
             queue_position,
             seeding_left,
             seeding_goals,
@@ -353,6 +356,7 @@ impl TorrentView {
             completed_at_ms: *completed_at_ms,
             storage_dir: storage_dir.clone(),
             files_dir: files_dir.clone(),
+            move_to: move_to.clone(),
             queue_position: *queue_position,
             seeding_left: seeding_left.clone(),
             seeding_goals: seeding_goals.clone(),
@@ -493,10 +497,11 @@ impl PeerKinds {
 pub use weaver_server_torrent_store::torrents::metrics::TorrentPieces;
 
 impl TorrentView {
-    /// Where the torrent's output is: the folder that holds it, and the
-    /// output itself, its file when it is one file with no folder of its
-    /// own, else its folder. Both are empty until weaver has placed the
-    /// torrent.
+    /// The torrent's save path, and where its output is: its file when it is
+    /// one file with no folder of its own, else its folder. The save path is
+    /// the folder that holds the output, or the one it moves under once
+    /// complete while it is elsewhere (qBittorrent `TorrentImpl::savePath`).
+    /// Both are empty until weaver has placed the torrent.
     pub fn paths(&self) -> (String, String) {
         self.paths_as(self.is_one_file())
     }
@@ -509,6 +514,20 @@ impl TorrentView {
 
     /// Its `paths`, given whether it is one file with no folder of its own.
     pub fn paths_as(&self, one_file: bool) -> (String, String) {
+        let (holds, content) = self.places_as(one_file);
+        match &self.move_to {
+            Some(to) if !holds.is_empty() => (to.clone(), content),
+            Some(_) | None => (holds, content),
+        }
+    }
+
+    /// The folder that holds the torrent's output as it is now, and the
+    /// output, as `paths` gives it.
+    pub fn places(&self) -> (String, String) {
+        self.places_as(self.is_one_file())
+    }
+
+    fn places_as(&self, one_file: bool) -> (String, String) {
         let Some(dir) = self.files_dir.as_ref().or(self.storage_dir.as_ref()) else {
             return (String::new(), String::new());
         };
@@ -1075,6 +1094,7 @@ impl TorrentService {
             completed_at_ms: record.completed_at_ms,
             storage_dir: record.storage_dir.clone(),
             files_dir: record.files_dir.clone(),
+            move_to: record.move_to.clone(),
             queue_position: torrent.queue_rank,
             seeding_left: status::goal_left(&policy, counters, have, now),
             seeding_goal_met: status::goals_met(&policy, &seeding_goals),
