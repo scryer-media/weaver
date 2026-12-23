@@ -128,6 +128,10 @@ pub struct ConfinementPolicy {
     pub config_dir: Option<PathBuf>,
     // Directories the operator lets every script write.
     pub paths: Arc<[PathBuf]>,
+    // The folders categories deliver to, outside the complete directory.
+    pub category_dirs: Vec<PathBuf>,
+    // A folder Weaver made for this run alone.
+    pub scratch_dir: Option<PathBuf>,
 }
 
 // What the running server knows for [`ConfinementPolicy`]: the operator's
@@ -162,8 +166,11 @@ pub struct ConfinementInputs {
     pub script_root: PathBuf,
     // What is executed: an interpreter, or the script itself.
     pub program: PathBuf,
-    // Where the run works and what it delivers.
+    // Where the run works and what it delivers. One is granted only inside
+    // `download_roots`: a job's files can put a link in its place.
     pub job_dirs: Vec<PathBuf>,
+    // Every folder downloads are kept in or delivered to.
+    pub download_roots: Vec<PathBuf>,
     pub complete_dir: Option<PathBuf>,
     pub intermediate_dir: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
@@ -171,6 +178,8 @@ pub struct ConfinementInputs {
     pub app_dir: Option<PathBuf>,
     pub go_dirs: Vec<PathBuf>,
     pub temp_dir: Option<PathBuf>,
+    // A folder Weaver made for this run alone, which is not a download's.
+    pub scratch_dir: Option<PathBuf>,
     pub operator_paths: Vec<PathBuf>,
     pub home: Option<PathBuf>,
 }
@@ -215,6 +224,11 @@ fn covers(path: &Path, kept: &Path) -> bool {
     kept.starts_with(path)
 }
 
+// Whether granting `path` would grant all of `kept`, where there is one.
+fn holds(kept: &Option<PathBuf>, path: &Path) -> bool {
+    kept.as_ref().is_some_and(|kept| covers(path, kept))
+}
+
 struct Grants<'a> {
     // The data and config directories: neither they nor a parent is granted.
     state: Vec<PathBuf>,
@@ -250,10 +264,19 @@ pub fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf
 
     let mut read_write = Vec::new();
     grants.add(&mut read_write, &inputs.script_root);
+    let roots: Vec<PathBuf> = inputs
+        .download_roots
+        .iter()
+        .map(|root| resolve(root))
+        .collect();
+    let job_dirs = inputs.job_dirs.iter().filter(|path| {
+        let path = resolve(path);
+        roots.iter().any(|root| covers(root, &path))
+    });
     let intermediate = inputs.intermediate_dir.as_deref().map(resolve);
-    for path in inputs.job_dirs.iter().chain(&inputs.complete_dir) {
+    for path in job_dirs.chain(&inputs.complete_dir) {
         // Every other download's files are in there.
-        if intermediate.as_ref() != Some(&resolve(path)) {
+        if !holds(&intermediate, &resolve(path)) {
             grants.add(&mut read_write, path);
         }
     }
@@ -261,6 +284,7 @@ pub fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf
         .go_dirs
         .iter()
         .chain(&inputs.temp_dir)
+        .chain(&inputs.scratch_dir)
         .chain(&inputs.operator_paths)
     {
         grants.add(&mut read_write, path);
@@ -273,7 +297,10 @@ pub fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf
     for system in SYSTEM_READ_EXEC {
         grants.add(&mut read_exec, Path::new(system));
     }
-    if let Some(app_dir) = &inputs.app_dir {
+    let home = inputs.home.as_deref().map(resolve);
+    if let Some(app_dir) = &inputs.app_dir
+        && !holds(&home, &resolve(app_dir))
+    {
         grants.add(&mut read_exec, app_dir);
     }
     if let Some(data_dir) = &inputs.data_dir {
@@ -281,16 +308,22 @@ pub fn path_rules(inputs: &ConfinementInputs, resolve: &dyn Fn(&Path) -> PathBuf
     }
 
     // An interpreter kept anywhere else brings its own library directory,
-    // which is beside the directory it is in.
-    let program = resolve(&inputs.program);
-    if !read_exec
-        .iter()
-        .chain(&read_write)
-        .any(|granted| covers(granted, &program))
-    {
-        let home = inputs.home.as_deref().map(resolve);
+    // which is beside the directory it is in. One reached through a link has
+    // two: a virtual environment's own files are beside the link.
+    for program in [resolve(&inputs.program), inputs.program.clone()] {
+        let place = match (program.parent(), program.file_name()) {
+            (Some(directory), Some(name)) => resolve(directory).join(name),
+            _ => continue,
+        };
+        if read_exec
+            .iter()
+            .chain(&read_write)
+            .any(|granted| covers(granted, &place))
+        {
+            continue;
+        }
         for directory in program.ancestors().skip(1).take(2) {
-            if !home.as_ref().is_some_and(|home| covers(directory, home)) {
+            if !holds(&home, &resolve(directory)) {
                 grants.add(&mut read_exec, directory);
             }
         }
@@ -427,10 +460,15 @@ pub use linux::apply;
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::os::fd::OwnedFd;
+    use std::path::{Component, Path, PathBuf};
+
     use landlock::{
-        ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
-        RulesetError, RulesetStatus, path_beneath_rules,
+        ABI, Access, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, Ruleset,
+        RulesetAttr, RulesetCreatedAttr, RulesetError, RulesetStatus,
     };
+    use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags, fstat, openat, openat2};
+    use rustix::io::Errno;
 
     use super::{Confinement, PathRules, UnconfinedCause};
 
@@ -465,13 +503,58 @@ mod linux {
             .set_compatibility(CompatLevel::BestEffort)
             .handle_access(everything)?
             .create()?
-            .add_rules(path_beneath_rules(
-                &rules.read_exec,
-                AccessFs::from_read(RIGHTS),
-            ))?
-            .add_rules(path_beneath_rules(&rules.read_write, everything))?
+            .add_rules(beneath(&rules.read_exec, AccessFs::from_read(RIGHTS)))?
+            .add_rules(beneath(&rules.read_write, everything))?
             .restrict_self()?;
         Ok(status.ruleset)
+    }
+
+    fn beneath(
+        paths: &[PathBuf],
+        access: BitFlags<AccessFs>,
+    ) -> impl Iterator<Item = Result<PathBeneath<OwnedFd>, RulesetError>> {
+        paths.iter().filter_map(move |path| {
+            let opened = open(path).ok()?;
+            let access = match FileType::from_raw_mode(fstat(&opened).ok()?.st_mode) {
+                FileType::Directory => access,
+                FileType::Symlink => return None,
+                _ => access & AccessFs::from_file(RIGHTS),
+            };
+            Some(Ok(PathBeneath::new(opened, access)))
+        })
+    }
+
+    // Opens `path` following no link: it was resolved when it was judged, so
+    // a link in it now was put there since. What is opened may itself be one.
+    fn open(path: &Path) -> rustix::io::Result<OwnedFd> {
+        match openat2(
+            CWD,
+            path,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        ) {
+            // The kernel lacks the call, or a container's filter refuses it.
+            Err(Errno::NOSYS | Errno::PERM) => open_by_component(path),
+            opened => opened,
+        }
+    }
+
+    // A link opened this way is no directory, so the name after it fails.
+    fn open_by_component(path: &Path) -> rustix::io::Result<OwnedFd> {
+        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut opened = openat(CWD, "/", flags, Mode::empty())?;
+        let mut parts = path.components();
+        if parts.next() != Some(Component::RootDir) {
+            return Err(Errno::INVAL);
+        }
+        for part in parts {
+            let Component::Normal(name) = part else {
+                return Err(Errno::INVAL);
+            };
+            opened = openat(&opened, name, flags, Mode::empty())?;
+        }
+        Ok(opened)
     }
 
     // Why the kernel enforced nothing, from its own answer to a version query.
@@ -533,6 +616,11 @@ mod tests {
                 "/media/show".into(),
                 "/media/show".into(),
             ],
+            download_roots: vec![
+                "/downloads/complete".into(),
+                "/config/intermediate".into(),
+                "/media".into(),
+            ],
             complete_dir: Some("/downloads/complete".into()),
             intermediate_dir: Some("/config/intermediate".into()),
             data_dir: Some("/config".into()),
@@ -543,6 +631,7 @@ mod tests {
                 "/config/.weaver-go-build".into(),
             ],
             temp_dir: Some("/config/.weaver-script-tmp/a1".into()),
+            scratch_dir: Some("/config/script-scan-a1".into()),
             operator_paths: vec!["/mnt/library".into()],
             home: Some("/home/user".into()),
         }
@@ -598,6 +687,7 @@ mod tests {
                 "/config/.weaver-go-cache",
                 "/config/.weaver-go-build",
                 "/config/.weaver-script-tmp/a1",
+                "/config/script-scan-a1",
                 "/mnt/library",
                 "/dev/null",
                 "/dev/zero",
@@ -629,6 +719,7 @@ mod tests {
             "/config/intermediate",
             "/config/intermediate/job-8",
             "/config/.weaver-script-tmp/b2",
+            "/config/script-scan-b2",
             "/state/weaver",
             "/home/user",
             "/tmp",
@@ -659,6 +750,7 @@ mod tests {
                     script_root: holder.clone(),
                     program: holder.join("bin/python3"),
                     job_dirs: vec![holder.clone()],
+                    download_roots: vec![holder.clone()],
                     complete_dir: Some(holder.clone()),
                     intermediate_dir: None,
                     data_dir: Some("/srv/weaver/data".into()),
@@ -666,6 +758,7 @@ mod tests {
                     app_dir: Some(holder.clone()),
                     go_dirs: vec![holder.clone()],
                     temp_dir: Some(holder.clone()),
+                    scratch_dir: Some(holder.clone()),
                     operator_paths: vec![holder.clone()],
                     home: None,
                 },
@@ -702,6 +795,84 @@ mod tests {
     }
 
     #[test]
+    fn a_job_folder_is_granted_only_where_downloads_are_kept() {
+        let resolve = |path: &Path| match path.to_str() {
+            Some("/downloads/complete/swapped") => PathBuf::from("/config/keys"),
+            Some("/linked") => PathBuf::from("/media"),
+            _ => path.to_path_buf(),
+        };
+        let granted = |job: &str| {
+            let rules = path_rules(
+                &ConfinementInputs {
+                    job_dirs: vec![job.into()],
+                    complete_dir: None,
+                    download_roots: vec![
+                        "/downloads/complete".into(),
+                        "/config/intermediate".into(),
+                        "/linked".into(),
+                    ],
+                    ..inputs()
+                },
+                &resolve,
+            );
+            rules.read_write.contains(&resolve(Path::new(job)))
+        };
+        assert!(granted("/downloads/complete/job-7"));
+        assert!(granted("/config/intermediate/job-7"));
+        // A root is judged by where it leads, as the job folder is.
+        assert!(granted("/media/show"));
+        // The job folder was replaced by a link into the data directory.
+        assert!(!granted("/downloads/complete/swapped"));
+        assert!(!granted("/config/keys"));
+        assert!(!granted("/elsewhere/show"));
+        assert!(!granted("/downloads/complete-too"));
+    }
+
+    // Granting it would grant every other download's working folder.
+    #[test]
+    fn a_folder_that_holds_the_intermediate_directory_is_not_granted_whole() {
+        for complete in ["/downloads", "/downloads/intermediate"] {
+            let rules = path_rules(
+                &ConfinementInputs {
+                    job_dirs: vec![
+                        complete.into(),
+                        "/downloads/intermediate/job-7".into(),
+                        "/downloads/show".into(),
+                    ],
+                    complete_dir: Some(complete.into()),
+                    intermediate_dir: Some("/downloads/intermediate".into()),
+                    download_roots: vec!["/downloads".into(), "/downloads/intermediate".into()],
+                    ..inputs()
+                },
+                &as_given,
+            );
+            assert!(rules.writes(Path::new("/downloads/intermediate/job-7")));
+            assert!(rules.writes(Path::new("/downloads/show")));
+            assert!(!grants(&rules, "/downloads/intermediate/job-8"));
+            assert!(!grants(&rules, "/downloads/other"));
+        }
+    }
+
+    #[test]
+    fn a_program_folder_that_holds_home_is_not_granted() {
+        for (app_dir, granted) in [
+            ("/home/user", false),
+            ("/home", false),
+            ("/home/user/weaver", true),
+        ] {
+            let rules = path_rules(
+                &ConfinementInputs {
+                    app_dir: Some(app_dir.into()),
+                    ..inputs()
+                },
+                &as_given,
+            );
+            assert_eq!(rules.read_exec.contains(&app_dir.into()), granted);
+            assert!(!grants(&rules, "/home/user/.ssh/id"));
+        }
+    }
+
+    #[test]
     fn an_interpreter_elsewhere_brings_its_directory_and_the_one_above() {
         let resolve = |path: &Path| match path.to_str() {
             Some("/shims/python3") => PathBuf::from("/srv/python/bin/python3.14"),
@@ -716,8 +887,37 @@ mod tests {
         );
         assert!(rules.read_exec.contains(&"/srv/python/bin".into()));
         assert!(rules.read_exec.contains(&"/srv/python".into()));
-        assert!(!grants(&rules, "/shims/python3"));
+        // So does the link it was named by.
+        assert!(rules.read_exec.contains(&"/shims".into()));
         assert!(!grants(&rules, "/srv/other"));
+    }
+
+    // Its interpreter is a link to the system's, and its packages are beside
+    // the link.
+    #[test]
+    fn a_virtual_environment_is_read_though_its_interpreter_is_the_systems() {
+        let resolve = |path: &Path| match path.to_str() {
+            Some("/srv/venv/bin/python3") => PathBuf::from("/usr/bin/python3.12"),
+            Some("/home/user/bin/python3") => PathBuf::from("/usr/bin/python3.12"),
+            _ => path.to_path_buf(),
+        };
+        let rules = |program: &str| {
+            path_rules(
+                &ConfinementInputs {
+                    program: program.into(),
+                    ..inputs()
+                },
+                &resolve,
+            )
+        };
+        let venv = rules("/srv/venv/bin/python3");
+        assert!(venv.read_exec.contains(&"/srv/venv/bin".into()));
+        assert!(venv.read_exec.contains(&"/srv/venv".into()));
+        assert!(!grants(&venv, "/srv/other"));
+        assert!(!venv.writes(Path::new("/srv/venv")));
+        let in_home = rules("/home/user/bin/python3");
+        assert!(in_home.read_exec.contains(&"/home/user/bin".into()));
+        assert!(!grants(&in_home, "/home/user/.ssh/id"));
     }
 
     #[test]

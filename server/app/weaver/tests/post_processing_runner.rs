@@ -31,8 +31,8 @@ use weaver_server_core::post_processing::model::{
     ResolvedOption, ScriptAdapter, ScriptName, ScriptStatus, SecretOptionValue,
 };
 use weaver_server_core::post_processing::runner::{
-    ExecutionDisposition, InterpreterConfig, JobExecutionContext, MAX_SCRIPT_OUTPUT_BYTES,
-    RunIdentity, ScriptExecutionRequest, execute_script,
+    CompatibilityFacts, ExecutionDisposition, InterpreterConfig, JobExecutionContext,
+    MAX_SCRIPT_OUTPUT_BYTES, RunIdentity, ScriptExecutionRequest, execute_script,
 };
 
 fn supervisor() -> PathBuf {
@@ -60,11 +60,15 @@ fn context(job_id: u64, working_directory: PathBuf) -> JobExecutionContext {
         group: None,
         source_url: None,
         working_directory: working_directory.clone(),
-        final_directory: working_directory,
+        final_directory: working_directory.clone(),
         pipeline_outcome: PipelineOutcome::Succeeded,
         par_status: 2,
         unpack_status: 2,
-        compatibility: Default::default(),
+        // A sandboxed script writes only where downloads are kept.
+        compatibility: CompatibilityFacts {
+            complete_dir: Some(working_directory),
+            ..Default::default()
+        },
     }
 }
 
@@ -771,6 +775,7 @@ async fn the_executor_runs_instances_in_order_and_rolls_the_worst_outcome_up() {
 
     let mut job_context = context(101, working_directory.clone());
     job_context.final_directory = final_directory.clone();
+    job_context.compatibility.complete_dir = Some(final_directory.clone());
     let report = executor(&db, data.path())
         .execute_job(101, list, job_context, None, None)
         .await

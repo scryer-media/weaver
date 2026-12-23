@@ -6,6 +6,8 @@ use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use weaver_server_settings::categories::CategoryConfig;
+use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 
 fn script_result(exit_code: i32) -> ScriptResult {
     ScriptResult {
@@ -426,6 +428,31 @@ fn the_two_sandbox_switches_decide_what_a_run_asks_for() {
         let stored = db.post_processing_settings().unwrap();
         assert_eq!(db.confinement_policy(&stored).unwrap().mode, mode);
     }
+}
+
+// Where a script's own download may be, besides the server's folders.
+#[test]
+fn a_run_is_told_the_folders_categories_deliver_to() {
+    let db = Database::open_in_memory().unwrap();
+    for (id, name, dest_dir) in [
+        (1, "tv", Some("/media/tv")),
+        (2, "books", None),
+        (3, "music", Some("")),
+        (4, "apps", Some("/media/apps")),
+    ] {
+        db.insert_category(&CategoryConfig {
+            id,
+            dest_dir: dest_dir.map(Into::into),
+            ..CategoryConfig::named(name.into())
+        })
+        .unwrap();
+    }
+    assert_eq!(
+        db.confinement_policy(&PostProcessingSettings::default())
+            .unwrap()
+            .category_dirs,
+        [PathBuf::from("/media/apps"), PathBuf::from("/media/tv")]
+    );
 }
 
 // A run stored before runs recorded it says nothing either way.

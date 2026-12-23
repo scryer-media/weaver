@@ -88,6 +88,7 @@ pub trait PostProcessingSettingsQueries {
     ) -> Result<PostProcessingSettings, StateError>;
     fn script_confinement(&self) -> &ConfinementState;
     fn confinement_paths(&self) -> Result<Arc<[PathBuf]>, StateError>;
+    fn category_dirs(&self) -> Result<Vec<PathBuf>, StateError>;
     fn confinement_policy(
         &self,
         settings: &PostProcessingSettings,
@@ -328,6 +329,22 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
         Ok(paths)
     }
 
+    // The folders categories deliver to, where one was given its own.
+    fn category_dirs(&self) -> Result<Vec<PathBuf>, StateError> {
+        let datastore = self.datastore();
+        self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT dest_dir FROM categories WHERE dest_dir <> '' ORDER BY name",
+                &[],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.text("dest_dir").map(PathBuf::from))
+            .collect()
+        })
+    }
+
     // How a run started under `settings` is confined.
     fn confinement_policy(
         &self,
@@ -345,6 +362,8 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
                 .config_dir()
                 .map(Path::to_path_buf),
             paths: self.confinement_paths()?,
+            category_dirs: self.category_dirs()?,
+            scratch_dir: None,
         })
     }
 

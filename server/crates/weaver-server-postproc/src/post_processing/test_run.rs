@@ -349,7 +349,7 @@ fn prepare<D: PostprocDatabase>(
         .script_instance_run_inputs(&instance.id)
         .map_err(setup)?
         .ok_or(ScriptTestError::NotFound)?;
-    let confinement = db.confinement_policy(&settings).map_err(setup)?;
+    let mut confinement = db.confinement_policy(&settings).map_err(setup)?;
     let root = db.post_processing_script_directory().map_err(setup)?;
     let script = resolve_script(&root, &instance.script)
         .map_err(|error| ScriptTestError::Unavailable(error.to_string()))?;
@@ -363,6 +363,7 @@ fn prepare<D: PostprocDatabase>(
         .prefix("script-test-")
         .tempdir_in(&directories.data)
         .map_err(setup)?;
+    confinement.scratch_dir = Some(scratch.path().to_path_buf());
     // An instance kept to some categories is tested as a download in the
     // first of them.
     let category = instance.categories.first().cloned();

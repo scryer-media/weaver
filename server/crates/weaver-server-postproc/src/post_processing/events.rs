@@ -885,7 +885,9 @@ async fn run_entry<D: PostprocDatabase>(
                         not_started = true;
                         Err(error)
                     }
-                    Ok((inputs, mut identity, policy)) => {
+                    Ok((inputs, mut identity, mut policy)) => {
+                        // A run with a scratch folder works in it.
+                        policy.scratch_dir = context.scratch.is_some().then(|| context.cwd.clone());
                         let env = context.script_env();
                         let timeout = entry.time_limit(&settings);
                         // The run is live, and its token good, until this is

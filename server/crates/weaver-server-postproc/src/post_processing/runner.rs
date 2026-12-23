@@ -437,6 +437,13 @@ fn confinement_inputs(
             .into_iter()
             .chain(facts.final_directory_override.clone())
             .collect(),
+        download_roots: facts
+            .complete_dir
+            .iter()
+            .chain(&facts.intermediate_dir)
+            .chain(&policy.category_dirs)
+            .cloned()
+            .collect(),
         complete_dir: facts.complete_dir.clone(),
         intermediate_dir: facts.intermediate_dir.clone(),
         data_dir,
@@ -444,6 +451,7 @@ fn confinement_inputs(
         app_dir: facts.app_dir.clone().or_else(program_dir),
         go_dirs,
         temp_dir,
+        scratch_dir: policy.scratch_dir.clone(),
         operator_paths: policy.paths.to_vec(),
         home: std::env::var_os("HOME").map(PathBuf::from),
     })
@@ -2677,6 +2685,8 @@ mod confinement_tests {
             mode: ConfinementMode::Required,
             config_dir: Some("/state".into()),
             paths: Arc::from([PathBuf::from("/mnt/library")]),
+            category_dirs: vec!["/media/tv".into()],
+            scratch_dir: Some("/config/script-scan-a1".into()),
         };
         let inputs_with = |policy: &ConfinementPolicy, facts: &CompatibilityFacts, go_run| {
             confinement_inputs(
@@ -2699,6 +2709,15 @@ mod confinement_tests {
                 PathBuf::from("/media/moved")
             ]
         );
+        assert_eq!(
+            plain.download_roots,
+            [
+                PathBuf::from("/downloads"),
+                PathBuf::from("/config/intermediate"),
+                PathBuf::from("/media/tv"),
+            ]
+        );
+        assert_eq!(plain.scratch_dir, policy.scratch_dir);
         assert_eq!(plain.data_dir.as_deref(), Some(data_dir.as_path()));
         assert_eq!(plain.config_dir, policy.config_dir);
         assert_eq!(plain.operator_paths, policy.paths.to_vec());

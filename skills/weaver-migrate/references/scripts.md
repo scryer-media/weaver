@@ -82,10 +82,11 @@ becomes several jobs.
 - Sandbox, on a Linux host whose kernel has Landlock: a script reads and runs
   only the system folders, its interpreter and Weaver's program folder. It
   writes only its own folder (the package, or the scripts directory), the
-  download's folders, the complete folder, a temporary folder of its own
-  (`TMPDIR TEMP TMP NZBOP_TEMPDIR`, removed after the run) and
-  `confinementPaths`. Anything else, `HOME` and Weaver's own folder included,
-  is permission denied. The network is not limited.
+  download's folders where they are in the complete, intermediate or a
+  category's folder, the complete folder unless it holds the intermediate one,
+  a temporary folder of its own (`TMPDIR TEMP TMP NZBOP_TEMPDIR`, removed
+  after the run) and `confinementPaths`. Anything else, `HOME` and Weaver's
+  own folder included, is permission denied. The network is not limited.
 - Sandboxed, a run without a download (schedule, route, quota, URL) works in
   that temporary folder: files it leaves in its working directory are gone
   after the run.
