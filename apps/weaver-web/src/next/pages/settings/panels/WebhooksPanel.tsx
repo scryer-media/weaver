@@ -68,11 +68,20 @@ export function WebhooksPanel() {
   const pages = useCursorPages(read);
   usePanelStatus(error, error !== null);
 
+  /** Shows a webhook on screen as the server answered a change of it. */
+  const keep = (webhook: WebhookRow) =>
+    pages.update((row) => (row.id === webhook.id ? webhook : row));
+
   const enable = async (webhook: WebhookRow, enabled: boolean) => {
     setBusy(true);
     const result = await api.setWebhookEnabled(webhook.id, enabled);
     setBusy(false);
-    setError(result.ok ? null : refusalMessage(t, result.error));
+    if (result.ok) {
+      setError(null);
+      keep(result.data);
+      return;
+    }
+    setError(refusalMessage(t, result.error));
     pages.refresh();
   };
 
@@ -275,10 +284,12 @@ export function WebhooksPanel() {
         <WebhookEditor
           key={editing.id ?? "new"}
           id={editing.id}
-          onSaved={() => {
+          onSaved={(webhook) => {
             setEditing(null);
             setError(null);
-            pages.refresh();
+            // Where a new one is listed, the server says.
+            if (editing.id === null) pages.refresh();
+            else keep(webhook);
           }}
           onDismiss={() => setEditing(null)}
           onTest={setTesting}
@@ -286,13 +297,7 @@ export function WebhooksPanel() {
         />
       )}
       {testing === null ? null : (
-        <WebhookTestDialog
-          webhook={testing}
-          onClose={() => {
-            setTesting(null);
-            pages.refresh();
-          }}
-        />
+        <WebhookTestDialog webhook={testing} onClose={() => setTesting(null)} />
       )}
       <ConfirmDialog
         open={removing !== null}

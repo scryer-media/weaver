@@ -11,8 +11,8 @@ import type { QueueEvent } from "../../data/script-instances.ts";
  * list, and the compiler then names each place that has to say something of it.
  */
 
-/** The events scripts and webhooks share, and a finished job's own. */
-export type WebhookEvent = QueueEvent | "JOB_FINISHED";
+/** The events scripts and webhooks share. */
+export type WebhookEvent = QueueEvent;
 
 export const WEBHOOK_METHODS = ["POST", "PUT", "GET"] as const;
 export type WebhookMethod = (typeof WEBHOOK_METHODS)[number];
@@ -20,16 +20,14 @@ export type WebhookMethod = (typeof WEBHOOK_METHODS)[number];
 export const WEBHOOK_CONTENT_TYPES = ["JSON", "FORM", "TEXT"] as const;
 export type WebhookContentType = (typeof WEBHOOK_CONTENT_TYPES)[number];
 
-/** The saved route a webhook's requests leave on. */
+/** The saved route a webhook's requests leave on; only a feed's names a feed. */
 export type WebhookRoute =
-  | { kind: "OUTBOUND" }
-  | { kind: "CROSS_SEED_SEARCH" }
+  | { kind: "OUTBOUND" | "CROSS_SEED_SEARCH"; feedId: null }
   | { kind: "RSS_FEED"; feedId: number };
 
 /** A route a webhook may use; a feed's carries the feed's name. */
 export type WebhookRouteChoice =
-  | { kind: "OUTBOUND" }
-  | { kind: "CROSS_SEED_SEARCH" }
+  | { kind: "OUTBOUND" | "CROSS_SEED_SEARCH"; feedId: null; feedName: null }
   | { kind: "RSS_FEED"; feedId: number; feedName: string };
 
 export const WEBHOOK_OUTCOMES = [
@@ -55,6 +53,8 @@ export const WEBHOOK_FAILURES = [
   "MESSAGE_TOO_LONG",
   "SECRET_SEALED",
   "QUEUE_FULL",
+  "EXPIRED",
+  "INTERNAL",
 ] as const;
 export type WebhookFailure = (typeof WEBHOOK_FAILURES)[number];
 
@@ -84,7 +84,8 @@ export interface WebhookDetail {
   enabled: boolean;
   events: readonly WebhookEvent[];
   method: WebhookMethod;
-  address: string;
+  /** Null when what is stored does not open with this instance's key. */
+  address: string | null;
   route: WebhookRoute;
   contentType: WebhookContentType;
   /** Null sends the default body. */
@@ -131,7 +132,7 @@ export type WebhookTestResult =
   | {
       outcome: "DELIVERED";
       cause: null;
-      httpStatus: number;
+      httpStatus: number | null;
       durationMs: number;
     }
   | {
@@ -193,6 +194,7 @@ export const WEBHOOK_HEADER_PROBLEMS = [
   "VALUE_NOT_VISIBLE_ASCII",
   "DUPLICATE",
   "TOO_MANY",
+  "VALUE_MISSING",
 ] as const;
 export type WebhookHeaderProblemCode = (typeof WEBHOOK_HEADER_PROBLEMS)[number];
 

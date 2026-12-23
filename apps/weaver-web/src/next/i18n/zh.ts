@@ -3746,7 +3746,7 @@ export const nextZh: LocaleDictionary = {
   "next.webhooks.events": "Events",
   "next.webhooks.lastDelivery": "Last delivery",
   "next.webhooks.method": "Method",
-  "next.webhooks.routeMissing": "This feed no longer exists.",
+  "next.webhooks.addressSealed": "The stored address cannot be read.",
   "next.webhooks.notFound": "This webhook no longer exists.",
   "next.webhooks.body": "Body",
   "next.webhooks.bodyTemplate": "Template",
@@ -3778,6 +3778,8 @@ export const nextZh: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Message too long",
   "next.webhooks.failure.SECRET_SEALED": "Stored secret cannot be read",
   "next.webhooks.failure.QUEUE_FULL": "Too many deliveries waiting",
+  "next.webhooks.failure.EXPIRED": "Not delivered in time",
+  "next.webhooks.failure.INTERNAL": "Message could not be written",
   "next.webhooks.template.TOO_LONG":
     "The template is longer than {{limit}} bytes.",
   "next.webhooks.template.TOO_MANY_TOKENS":
@@ -3824,4 +3826,28 @@ export const nextZh: LocaleDictionary = {
   "next.webhooks.header.DUPLICATE": "This header is listed twice.",
   "next.webhooks.header.TOO_MANY":
     "A webhook can have at most {{limit}} headers.",
+  "next.webhooks.header.VALUE_MISSING": "No value is stored for this header.",
+  "next.refusal.FEED_ROUTE_IN_USE":
+    "The webhook {{webhook}} uses this feed's route.",
+  "next.refusal.WEBHOOK_NOT_FOUND": "This webhook no longer exists.",
+  "next.refusal.WEBHOOK_LIMIT_REACHED":
+    "There can be at most {{limit}} webhooks.",
+  "next.refusal.WEBHOOK_NAME_REQUIRED": "Enter a name.",
+  "next.refusal.WEBHOOK_NAME_LENGTH":
+    "The name is longer than {{limit}} characters.",
+  "next.refusal.WEBHOOK_NO_EVENTS": "Choose at least one event.",
+  "next.refusal.WEBHOOK_EVENT_NOT_OFFERED": "Weaver never raises {{event}}.",
+  "next.refusal.WEBHOOK_ROUTE_UNKNOWN": "This route no longer exists.",
+  "next.refusal.WEBHOOK_TEMPLATE_INVALID": "The template is not valid.",
+  "next.refusal.WEBHOOK_ADDRESS_INVALID":
+    "Enter a valid HTTP or HTTPS address.",
+  "next.refusal.WEBHOOK_HEADER_INVALID": "A header is not valid.",
+  "next.refusal.WEBHOOK_USERNAME_INVALID":
+    "The user name cannot hold a colon or a control character.",
+  "next.refusal.WEBHOOK_BASIC_LENGTH":
+    "The user name or password is longer than {{limit}} bytes.",
+  "next.refusal.WEBHOOK_SECRET_LENGTH":
+    "The signing secret must have {{minimum}} to {{maximum}} bytes.",
+  "next.refusal.WEBHOOK_KEY_NOT_KEPT":
+    "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
 };

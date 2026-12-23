@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage, type FailedRequest } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
@@ -20,7 +20,6 @@ import {
   NEW_WEBHOOK,
   offeredFacts,
   routeKey,
-  routeOffered,
   webhookForm,
   webhookInput,
   type SecretEdit,
@@ -34,7 +33,9 @@ import {
   WEBHOOK_METHODS,
   type WebhookDetail,
   type WebhookEventFacts,
+  type WebhookRoute,
   type WebhookRouteChoice,
+  type WebhookRow,
   type WebhookTemplateField,
   type WebhookTemplateProblem,
 } from "./types";
@@ -63,7 +64,7 @@ export function WebhookEditor({
 }: {
   /** Null for a webhook that is not saved yet. */
   id: number | null;
-  onSaved: () => void;
+  onSaved: (webhook: WebhookRow) => void;
   onDismiss: () => void;
   onTest: (webhook: WebhookDetail) => void;
   onDelete: (webhook: WebhookDetail) => void;
@@ -80,7 +81,11 @@ export function WebhookEditor({
     null,
   );
 
+  // Filled once: a client that took over from a lost one says nothing over what is typed.
+  const filled = useRef(false);
+
   useEffect(() => {
+    if (filled.current) return;
     let live = true;
     const load = async () => {
       const [facts, routes, webhook] = await Promise.all([
@@ -97,6 +102,7 @@ export function WebhookEditor({
       const detail = webhook === null ? null : webhook.data;
       if (id !== null && detail === null)
         return setError(t("next.webhooks.notFound"));
+      filled.current = true;
       setLoaded({ detail, facts: facts.data, routes: routes.data });
       if (detail !== null) setForm(webhookForm(detail));
     };
@@ -117,8 +123,9 @@ export function WebhookEditor({
   ) => setTemplateProblems((current) => ({ ...current, [field]: problem }));
 
   const templated = form.body === "TEMPLATE" && form.method !== "GET";
-  const routeMissing =
-    loaded !== null && !routeOffered(form.route, loaded.routes);
+  // A stored address that does not open is typed again before anything is saved.
+  const addressSealed =
+    loaded?.detail?.address === null && form.address.trim() === "";
 
   const save = async () => {
     const input = webhookInput(form);
@@ -131,7 +138,7 @@ export function WebhookEditor({
       : api.updateWebhook(id, input));
     setBusy(false);
     if (result.ok) {
-      onSaved();
+      onSaved(result.data);
       return;
     }
     const refusal = webhookFieldRefusal(result.error);
@@ -207,25 +214,13 @@ export function WebhookEditor({
         onProblem={(problem) => setProblem(field, problem)}
       />
     );
-    const routes = [
-      ...loaded.routes.map((route) => ({
-        value: routeKey(route),
-        label:
-          route.kind === "OUTBOUND"
-            ? t("next.networking.defaultOutbound")
-            : route.kind === "CROSS_SEED_SEARCH"
-              ? t("next.crossSeed.route")
-              : route.feedName,
-      })),
-      ...(routeMissing
-        ? [
-            {
-              value: routeKey(form.route),
-              label: t("next.webhooks.routeMissing"),
-            },
-          ]
-        : []),
-    ];
+    const routes = loaded.routes.map((route) => ({
+      value: routeKey(route),
+      label:
+        route.kind === "RSS_FEED"
+          ? route.feedName
+          : t(ROUTE_LABELS[route.kind]),
+    }));
     return [
       {
         id: "webhook",
@@ -432,10 +427,9 @@ export function WebhookEditor({
       title={t(id === null ? "next.webhooks.add" : "next.webhooks.edit")}
       width={640}
       busy={busy}
-      error={error ?? (routeMissing ? t("next.webhooks.routeMissing") : null)}
+      error={error ?? (addressSealed ? t("next.webhooks.addressSealed") : null)}
       saveDisabled={
         loaded === null ||
-        routeMissing ||
         form.name.trim() === "" ||
         form.address.trim() === "" ||
         form.events.length === 0 ||
@@ -463,8 +457,17 @@ export function WebhookEditor({
   );
 }
 
+/** What a route that is no feed's is shown as: its translation key. */
+const ROUTE_LABELS: Record<
+  Exclude<WebhookRouteChoice["kind"], "RSS_FEED">,
+  string
+> = {
+  OUTBOUND: "next.networking.defaultOutbound",
+  CROSS_SEED_SEARCH: "next.crossSeed.route",
+};
+
 /** A choice of route without the name it is shown by. */
-const savedRoute = (choice: WebhookRouteChoice) =>
+const savedRoute = (choice: WebhookRouteChoice): WebhookRoute =>
   choice.kind === "RSS_FEED"
     ? { kind: choice.kind, feedId: choice.feedId }
-    : choice;
+    : { kind: choice.kind, feedId: null };

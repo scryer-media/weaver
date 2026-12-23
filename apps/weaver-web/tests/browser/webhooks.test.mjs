@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { createServer } from "vite";
+import { webhookServer } from "../webhook-server.ts";
 const { chromium } = await import(
   process.env.PLAYWRIGHT_MODULE_PATH ?? "playwright"
 );
@@ -33,11 +34,18 @@ async function open(query = "", viewport = DESKTOP, colorScheme = "dark") {
   });
   page.setDefaultTimeout(0);
   page.on("pageerror", (error) => console.error(error));
-  await page.route("**/*", (route) =>
-    new URL(route.request().url()).origin === baseUrl
-      ? route.continue()
-      : route.abort(),
-  );
+  const webhooks = webhookServer();
+  await page.route("**/*", async (route) => {
+    const { origin, pathname } = new URL(route.request().url());
+    if (origin !== baseUrl) return route.abort();
+    if (pathname !== "/graphql") return route.continue();
+    return route.fulfill({
+      json: await webhooks.answer(route.request().postDataJSON()),
+    });
+  });
+  page.asked = (name) =>
+    webhooks.requests.filter((request) => request.operationName === name)
+      .length;
   await page.goto(`${baseUrl}/tests/browser/webhooks.html${query}`);
   return page;
 }
@@ -116,7 +124,7 @@ test("a refused header is marked on its own row", async () => {
   try {
     const editor = await edit(page, "Chat");
     await id(editor, "webhook-header-add").click();
-    await id(editor, "webhook-header-2-name").fill("Host");
+    await id(editor, "webhook-header-2-name").fill("X-Weaver-Delivery");
     await id(editor, "webhook-header-2-value").fill("value");
     await save(editor).click();
     const problem = id(editor, "webhook-header-problem");
@@ -137,22 +145,47 @@ test("a refused header is marked on its own row", async () => {
   }
 });
 
-test("a webhook whose feed is gone is not saved until it has another route", async () => {
+test("a stored address that does not open is said, and typed again before a save", async () => {
   const page = await open();
   try {
+    // The list still shows where the webhook goes.
+    await page
+      .getByText("https://monitoring.example.org:443", { exact: true })
+      .first()
+      .waitFor();
     const editor = await edit(page, "Monitoring");
-    const missing = id(editor, "editor-error").getByText(
-      "This feed no longer exists.",
+    const sealed = id(editor, "editor-error").getByText(
+      "The stored address cannot be read.",
       { exact: true },
     );
-    await missing.waitFor();
+    await sealed.waitFor();
+    const address = id(editor, "webhook-template-ADDRESS");
+    assert.equal(await address.inputValue(), "");
     assert.equal(await save(editor).isDisabled(), true);
-    await id(editor, "field-webhookRoute").click();
-    await page
-      .getByRole("menuitemradio", { name: "Linux images", exact: true })
-      .click();
-    await missing.waitFor({ state: "detached" });
+    await address.fill("https://monitoring.example.org/events");
+    await sealed.waitFor({ state: "detached" });
     assert.equal(await save(editor).isDisabled(), false);
+  } finally {
+    await page.close();
+  }
+});
+
+test("a webhook switched or saved shows what the server answered, and the list is not read again", async () => {
+  const page = await open();
+  try {
+    const row = id(page, "row-webhooks-1");
+    const enabled = id(row, "webhook-enabled");
+    await enabled.waitFor();
+    const reads = page.asked("Webhooks");
+    await enabled.click();
+    await row
+      .locator('[data-testid="webhook-enabled"][aria-checked="false"]')
+      .waitFor();
+    const editor = await edit(page, "Chat");
+    await id(editor, "field-webhookName").fill("Chat room");
+    await save(editor).click();
+    await row.getByText("Chat room", { exact: true }).first().waitFor();
+    assert.equal(page.asked("Webhooks"), reads);
   } finally {
     await page.close();
   }
@@ -231,14 +264,15 @@ for (const [size, viewport] of [
         await shot(page, name("editor-secrets"));
         await page.keyboard.press("Escape");
         await editor.waitFor({ state: "detached" });
-        const missing = await edit(page, "Monitoring");
-        await id(
-          missing,
-          viewport === PHONE ? "field-row-webhookRoute" : "field-webhookRoute",
-        ).evaluate((node) => node.scrollIntoView());
-        await shot(page, name("editor-missing-route"));
+        const sealed = await edit(page, "Monitoring");
+        await id(sealed, "editor-error").waitFor();
+        await id(sealed, "webhook-template-ADDRESS").evaluate((node) =>
+          node.scrollIntoView(),
+        );
+        await fits(page);
+        await shot(page, name("editor-sealed-address"));
         await page.keyboard.press("Escape");
-        await missing.waitFor({ state: "detached" });
+        await sealed.waitFor({ state: "detached" });
         // A card keeps its actions behind a button of its own.
         const row = id(page, "row-webhooks-2");
         if (viewport === PHONE)

@@ -3,23 +3,21 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  fixtureWebhookApi,
-  HEADER_FAULTS,
-  TEMPLATE_FAULTS,
-} from "../src/next/features/webhooks/fixtures.ts";
+import type { GraphQLEnumType } from "graphql";
+import { Client, fetchExchange } from "urql";
+import { webhookApi } from "../src/next/features/webhooks/data.ts";
 import {
   filledHeaders,
   keepsStoredValue,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
-  routeOffered,
   toggledEvents,
   webhookForm,
   webhookInput,
   type WebhookForm,
 } from "../src/next/features/webhooks/form.ts";
+import { refusalMessage } from "../src/lib/refusal.ts";
 import { webhookFieldRefusal } from "../src/next/features/webhooks/refusal.ts";
 import {
   indexAtByte,
@@ -29,7 +27,9 @@ import {
   WEBHOOK_CONTENT_TYPES,
   WEBHOOK_FAILURES,
   WEBHOOK_HEADER_PROBLEMS,
+  WEBHOOK_METHODS,
   WEBHOOK_OUTCOMES,
+  WEBHOOK_TEMPLATE_FIELDS,
   WEBHOOK_TEMPLATE_PROBLEMS,
   type WebhookDetail,
   type WebhookEventFacts,
@@ -42,10 +42,45 @@ import {
   OUTCOME_LABELS,
   templateProblemText,
 } from "../src/next/features/webhooks/words.ts";
+import { QUEUE_EVENTS } from "../src/next/data/script-instances.ts";
 import { englishTranslate } from "./english-translate.ts";
+import {
+  HEADER_FAULTS,
+  servedSchema,
+  TEMPLATE_FAULTS,
+  webhookServer,
+  type WebhookRequest,
+} from "./webhook-server.ts";
+
+/** The screens' own reads and writes, over a server that answers by the served schema. */
+function connected() {
+  const server = webhookServer();
+  let down = false;
+  const client = new Client({
+    url: "http://weaver.invalid/graphql",
+    exchanges: [fetchExchange],
+    preferGetMethod: false,
+    requestPolicy: "network-only",
+    fetch: async (_input, init) => {
+      if (down) throw new TypeError("no network");
+      const request = JSON.parse(String(init?.body)) as WebhookRequest;
+      return new Response(JSON.stringify(await server.answer(request)), {
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  return {
+    api: webhookApi(client),
+    asked: () => server.requests.map((request) => request.operationName),
+    last: () => server.requests.at(-1)!.variables,
+    cut: (now: boolean) => {
+      down = now;
+    },
+  };
+}
 
 function answered<T>(result: WebhookResult<T>): T {
-  assert.ok(result.ok, "the fixture answers");
+  assert.ok(result.ok, result.ok ? "" : result.error.message);
   return result.data;
 }
 
@@ -63,8 +98,8 @@ const VALID: WebhookForm = {
 };
 
 const saved = async (id: number): Promise<WebhookDetail> => {
-  const webhook = answered(await fixtureWebhookApi().webhook(id));
-  assert.ok(webhook, `the fixture holds webhook ${id}`);
+  const webhook = answered(await connected().api.webhook(id));
+  assert.ok(webhook, `the server holds webhook ${id}`);
   return webhook;
 };
 
@@ -179,14 +214,171 @@ test("the facts offered are those of any chosen event, marked where one lacks th
   );
 });
 
-test("a feed that is gone is no longer a route on offer", async () => {
-  const routes = answered(await fixtureWebhookApi().webhookRoutes());
-  assert.equal(routeOffered((await saved(2)).route, routes), true);
-  assert.equal(routeOffered((await saved(3)).route, routes), false);
+test("every list of values here is the served schema's own, in its order", () => {
+  const served = (name: string) =>
+    (servedSchema.getType(name) as GraphQLEnumType)
+      .getValues()
+      .map((value) => value.name);
+  for (const [name, values] of [
+    ["ScriptQueueEvent", QUEUE_EVENTS],
+    ["WebhookMethod", WEBHOOK_METHODS],
+    ["WebhookContentType", WEBHOOK_CONTENT_TYPES],
+    ["WebhookOutcome", WEBHOOK_OUTCOMES],
+    ["WebhookFailure", WEBHOOK_FAILURES],
+    ["WebhookTemplateField", WEBHOOK_TEMPLATE_FIELDS],
+    ["WebhookTemplateProblemCode", WEBHOOK_TEMPLATE_PROBLEMS],
+    ["WebhookRouteKind", ["OUTBOUND", "CROSS_SEED_SEARCH", "RSS_FEED"]],
+    ["WebhookFactKind", ["TEXT", "LIST"]],
+    ["WebhookTestOutcome", ["DELIVERED", "FAILED"]],
+  ] as const)
+    assert.deepEqual(served(name), [...values], name);
+});
+
+test("each question the screens ask is one the schema answers, in the shape they read", async () => {
+  const { api, last } = connected();
+  const page = answered(await api.webhooks({ limit: 2, after: null }));
+  assert.deepEqual(
+    page.webhooks.map(({ id, destination }) => ({ id, destination })),
+    [
+      { id: 1, destination: "https://chat.example.org:443" },
+      { id: 2, destination: "http://library.example.org:8096" },
+    ],
+  );
+  assert.equal(page.nextAfter, 2);
+  const rest = answered(await api.webhooks({ limit: 2, after: 2 }));
+  assert.deepEqual(
+    rest.webhooks.map(({ id, lastDelivery }) => [id, lastDelivery?.outcome]),
+    [
+      [3, undefined],
+      [4, "DELIVERED"],
+    ],
+  );
+  assert.equal(rest.nextAfter, null);
+
+  assert.equal(answered(await api.webhook(99)), null);
+  assert.deepEqual(answered(await api.webhookNames())[0], {
+    id: 1,
+    name: "Chat",
+  });
+  assert.deepEqual(answered(await api.webhookRoutes()).slice(0, 3), [
+    { kind: "OUTBOUND", feedId: null, feedName: null },
+    { kind: "CROSS_SEED_SEARCH", feedId: null, feedName: null },
+    { kind: "RSS_FEED", feedId: 4, feedName: "Linux images" },
+  ]);
+  const facts = answered(await api.webhookEventFacts());
+  assert.deepEqual(
+    facts.map(({ event }) => event),
+    QUEUE_EVENTS.filter((event) => event !== "NZB_NAMED"),
+  );
+
+  const preview = (template: string) =>
+    api.previewWebhookTemplate({
+      field: "BODY",
+      template,
+      contentType: "TEXT",
+      events: ["JOB_FINISHED"],
+      sample: "JOB_FINISHED",
+    });
+  assert.deepEqual(answered(await preview("{event}: {status}")), {
+    text: "JOB_FINISHED: complete",
+    problem: null,
+  });
+  assert.deepEqual(answered(await preview("{name|shout}")), {
+    text: null,
+    problem: {
+      code: "UNKNOWN_FILTER",
+      offset: 6,
+      limit: null,
+      filter: "shout",
+      name: null,
+    },
+  });
+
+  assert.deepEqual(answered(await api.testWebhook(2, "JOB_FINISHED")), {
+    outcome: "FAILED",
+    cause: "HTTP_STATUS",
+    httpStatus: 503,
+    durationMs: 212,
+  });
+  assert.deepEqual(last(), { id: 2, event: "JOB_FINISHED" });
+});
+
+test("a change answers with the webhook as the list shows it", async () => {
+  const { api } = connected();
+  const added = answered(await api.addWebhook(webhookInput(VALID)));
+  assert.deepEqual(added, {
+    id: 5,
+    name: "Chat",
+    enabled: true,
+    destination: "https://chat.example.org:443",
+    events: ["JOB_FINISHED"],
+    lastDelivery: null,
+  });
+  assert.equal(answered(await api.setWebhookEnabled(5, false)).enabled, false);
+  const feed = { kind: "RSS_FEED", feedId: 7 } as const;
+  answered(await api.updateWebhook(5, webhookInput({ ...VALID, route: feed })));
+  assert.deepEqual(answered(await api.webhook(5))?.route, feed);
+  assert.equal(answered(await api.removeWebhook(5)), true);
+  const gone = await api.removeWebhook(5);
+  assert.equal(gone.ok, false);
+  if (gone.ok) return;
+  assert.equal(
+    refusalMessage(englishTranslate, gone.error),
+    "This webhook no longer exists.",
+  );
+});
+
+test("a save that leaves the secrets alone keeps them, and says nothing of them", async () => {
+  const { api, last } = connected();
+  const held = answered(await api.webhook(1));
+  assert.ok(held);
+  answered(await api.updateWebhook(1, webhookInput(webhookForm(held))));
+  const input = last().input as Record<string, unknown>;
+  assert.equal("password" in input, false);
+  assert.equal("signingSecret" in input, false);
+  assert.deepEqual(input.headers, [
+    { name: "X-Api-Key" },
+    { name: "X-Source" },
+  ]);
+  assert.deepEqual(answered(await api.webhook(1)), held);
+
+  answered(
+    await api.updateWebhook(
+      1,
+      webhookInput({ ...webhookForm(held), signingSecret: null, headers: [] }),
+    ),
+  );
+  assert.deepEqual(answered(await api.webhook(1)), {
+    ...held,
+    hasSigningSecret: false,
+    headers: [],
+  });
+});
+
+test("an address that does not open is empty in the form, and the webhook is still listed and switched", async () => {
+  const { api } = connected();
+  const held = answered(await api.webhook(3));
+  assert.equal(held?.address, null);
+  assert.equal(webhookForm(held!).address, "");
+  assert.equal(
+    answered(await api.setWebhookEnabled(3, true)).destination,
+    "https://monitoring.example.org:443",
+  );
+});
+
+test("the events and their facts are asked for once, and again after a failure", async () => {
+  const { api, asked, cut } = connected();
+  cut(true);
+  const failed = await api.webhookEventFacts();
+  assert.equal(failed.ok, false);
+  cut(false);
+  const first = answered(await api.webhookEventFacts());
+  assert.equal(answered(await api.webhookEventFacts()), first);
+  assert.deepEqual(asked(), ["WebhookEventFacts"]);
 });
 
 test("a refused template or header is placed at its field, and an unknown reason is not", async () => {
-  const api = fixtureWebhookApi();
+  const { api } = connected();
   const refusalOf = async (form: Partial<WebhookForm>) => {
     const result = await api.addWebhook(webhookInput({ ...VALID, ...form }));
     assert.equal(result.ok, false);
@@ -214,7 +406,7 @@ test("a refused template or header is placed at its field, and an unknown reason
     const good = { name: "X-Good", value: "good" };
     const result = await api.addWebhook({
       ...webhookInput(VALID),
-      headers: [good, { name, value }],
+      headers: [good, value === undefined ? { name } : { name, value }],
     });
     assert.equal(result.ok, false);
     const refusal = result.ok ? null : webhookFieldRefusal(result.error);
@@ -236,9 +428,9 @@ test("a refused template or header is placed at its field, and an unknown reason
   assert.equal(unplaced("WEBHOOK_LIMIT_REACHED", { limit: 100 }), null);
 });
 
-test("every outcome, cause and content type has words, and the fixtures show each", async () => {
+test("every outcome, cause and content type has words, and the server says each", async () => {
   const seen = { outcomes: new Set<string>(), causes: new Set<string>() };
-  const api = fixtureWebhookApi();
+  const { api } = connected();
   let before: number | null = null;
   let pages = 0;
   do {

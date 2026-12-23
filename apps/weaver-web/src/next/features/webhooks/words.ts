@@ -42,6 +42,8 @@ const FAILURE_LABELS: Record<WebhookFailure, string> = {
   MESSAGE_TOO_LONG: "next.webhooks.failure.MESSAGE_TOO_LONG",
   SECRET_SEALED: "next.webhooks.failure.SECRET_SEALED",
   QUEUE_FULL: "next.webhooks.failure.QUEUE_FULL",
+  EXPIRED: "next.webhooks.failure.EXPIRED",
+  INTERNAL: "next.webhooks.failure.INTERNAL",
 };
 
 const TEMPLATE_PROBLEM_LABELS: Record<WebhookTemplateProblemCode, string> = {
@@ -77,6 +79,7 @@ const HEADER_PROBLEM_LABELS: Record<WebhookHeaderProblemCode, string> = {
   VALUE_NOT_VISIBLE_ASCII: "next.webhooks.header.VALUE_NOT_VISIBLE_ASCII",
   DUPLICATE: "next.webhooks.header.DUPLICATE",
   TOO_MANY: "next.webhooks.header.TOO_MANY",
+  VALUE_MISSING: "next.webhooks.header.VALUE_MISSING",
 };
 
 /** Why a delivery failed or waits; an answer with a refusing status names the status. */

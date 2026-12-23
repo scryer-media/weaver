@@ -5,7 +5,6 @@ import type { ComponentType } from "react";
 import {
   availablePanels,
   PANEL_ENTRIES,
-  WEBHOOKS_WIRED,
   type PanelEntry,
   type PanelSlug,
 } from "../panel-list";
@@ -39,9 +38,6 @@ export {
   type PanelGroup,
 } from "../panel-list";
 
-/** Until the server serves webhooks nothing opens their panels, and a build leaves their fixtures out. */
-const Unwired = () => null;
-
 /** What each panel draws. */
 const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   general: GeneralPanel,
@@ -62,8 +58,8 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   "scripts/secrets": SecretsPanel,
   "scripts/list": ScriptListPanel,
   "scripts/runs": ScriptRunsPanel,
-  "webhooks/configuration": WEBHOOKS_WIRED ? WebhooksPanel : Unwired,
-  "webhooks/deliveries": WEBHOOKS_WIRED ? WebhookDeliveriesPanel : Unwired,
+  "webhooks/configuration": WebhooksPanel,
+  "webhooks/deliveries": WebhookDeliveriesPanel,
   "watch-folder": WatchFolderPanel,
   backup: BackupPanel,
 };

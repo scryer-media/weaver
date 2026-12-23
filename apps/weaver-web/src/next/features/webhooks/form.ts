@@ -10,7 +10,6 @@ import type {
   WebhookInput,
   WebhookMethod,
   WebhookRoute,
-  WebhookRouteChoice,
 } from "./types.ts";
 
 export interface HeaderRow {
@@ -47,7 +46,7 @@ export const NEW_WEBHOOK: WebhookForm = {
   events: [],
   method: "POST",
   address: "",
-  route: { kind: "OUTBOUND" },
+  route: { kind: "OUTBOUND", feedId: null },
   body: "DEFAULT",
   contentType: "JSON",
   template: "",
@@ -63,7 +62,7 @@ export function webhookForm(webhook: WebhookDetail): WebhookForm {
     enabled: webhook.enabled,
     events: webhook.events,
     method: webhook.method,
-    address: webhook.address,
+    address: webhook.address ?? "",
     route: webhook.route,
     body: webhook.bodyTemplate === null ? "DEFAULT" : "TEMPLATE",
     contentType: webhook.contentType,
@@ -132,12 +131,6 @@ export function routeKey(route: WebhookRoute): string {
       return `${route.kind}:${route.feedId}`;
   }
 }
-
-/** Whether `route` is still one a webhook may use: a feed can be removed under it. */
-export const routeOffered = (
-  route: WebhookRoute,
-  choices: readonly WebhookRouteChoice[],
-) => choices.some((choice) => routeKey(choice) === routeKey(route));
 
 /** `event` added to those chosen, or taken out, in the order the server lists them. */
 export function toggledEvents(

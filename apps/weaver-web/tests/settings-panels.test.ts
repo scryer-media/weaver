@@ -12,8 +12,6 @@ import {
   panelSearchTitle,
   SETTINGS_MOVED,
   settingsRail,
-  WEBHOOK_ENTRIES,
-  WEBHOOKS_WIRED,
   type PanelEntry,
 } from "../src/next/pages/settings/panel-list.ts";
 import { englishTranslate } from "./english-translate.ts";
@@ -108,10 +106,7 @@ test("the search heads the I2P page's matches with its group", () => {
 });
 
 test("Webhooks is a section of its own, tagged beta, with its list and its deliveries", () => {
-  const rail = settingsRail(key, 0, [
-    ...PANEL_ENTRIES.filter((panel: PanelEntry) => panel.group !== "webhooks"),
-    ...WEBHOOK_ENTRIES,
-  ]);
+  const rail = settingsRail(key, 0, availablePanels(PANEL_ENTRIES, false));
   const rows = rail.filter((row) => groupOf(row.to) === "webhooks");
   assert.equal(rows.length, 1);
   assert.deepEqual(
@@ -138,19 +133,22 @@ test("Webhooks is a section of its own, tagged beta, with its list and its deliv
     },
   );
   assert.deepEqual(
-    WEBHOOK_ENTRIES.map((panel) => panel.tag),
+    PANEL_ENTRIES.filter((panel: PanelEntry) => panel.group === "webhooks").map(
+      (panel) => panel.tag,
+    ),
     ["beta", "beta"],
   );
 });
 
-test("the webhooks panels are listed, right after Scripts, only once the server serves them", () => {
+test("the webhooks panels are listed right after Scripts, and their section's address opens the list", () => {
   const slugs = PANEL_ENTRIES.map((panel: PanelEntry) => panel.slug);
   const after = slugs.indexOf("scripts/runs") + 1;
-  const webhooks = WEBHOOK_ENTRIES.map((panel) => panel.slug);
+  assert.deepEqual(slugs.slice(after, after + 2), [
+    "webhooks/configuration",
+    "webhooks/deliveries",
+  ]);
   assert.deepEqual(
-    slugs.filter((slug) => slug.startsWith("webhooks/")),
-    WEBHOOKS_WIRED ? webhooks : [],
+    SETTINGS_MOVED.filter(([from]) => from === "webhooks"),
+    [["webhooks", "webhooks/configuration"]],
   );
-  if (WEBHOOKS_WIRED)
-    assert.deepEqual(slugs.slice(after, after + webhooks.length), webhooks);
 });

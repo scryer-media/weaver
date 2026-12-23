@@ -42,31 +42,6 @@ export interface PanelEntry {
   torrentOnly?: true;
 }
 
-/**
- * Whether the server serves webhooks. While it does not, their screens have
- * only fixtures to show, and there are no webhooks panels. Turned on with the
- * change that points `features/webhooks/data.ts` at the server.
- */
-export const WEBHOOKS_WIRED: boolean = false;
-
-/** The webhooks panels: the list, and what each webhook sent. */
-export const WEBHOOK_ENTRIES = [
-  {
-    slug: "webhooks/configuration",
-    group: "webhooks",
-    label: "next.settings.panel.scriptsConfiguration",
-    tag: "beta",
-    icon: "webhooks",
-  },
-  {
-    slug: "webhooks/deliveries",
-    group: "webhooks",
-    label: "next.webhooks.deliveries",
-    tag: "beta",
-    icon: "scriptRuns",
-  },
-] as const satisfies readonly PanelEntry[];
-
 export const PANEL_ENTRIES = [
   {
     slug: "general",
@@ -179,7 +154,20 @@ export const PANEL_ENTRIES = [
     tag: "beta",
     icon: "scriptRuns",
   },
-  ...(WEBHOOKS_WIRED ? WEBHOOK_ENTRIES : []),
+  {
+    slug: "webhooks/configuration",
+    group: "webhooks",
+    label: "next.settings.panel.scriptsConfiguration",
+    tag: "beta",
+    icon: "webhooks",
+  },
+  {
+    slug: "webhooks/deliveries",
+    group: "webhooks",
+    label: "next.webhooks.deliveries",
+    tag: "beta",
+    icon: "scriptRuns",
+  },
   {
     slug: "watch-folder",
     label: "next.settings.panel.watchFolder",
@@ -208,7 +196,7 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
   ["post-processing", "scripts/configuration"],
   ["scripts", "scripts/configuration"],
   ["torrents", "torrents/general"],
-  ...(WEBHOOKS_WIRED ? [["webhooks", "webhooks/configuration"] as const] : []),
+  ["webhooks", "webhooks/configuration"],
 ];
 
 /**
