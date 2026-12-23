@@ -2659,6 +2659,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blockera jämlikar på privilegierade portar",
   "next.torrents.connectionSpeed": "Utgående anslutningar per sekund",
+  "next.torrents.tcpSendBuffer": "TCP-sändningsbuffert",
   "next.torrents.multipleConnectionsPerIp": "Flera anslutningar per IP",
   "next.torrents.stopTrackerTimeout": "Tidsgräns för stopp hos spårare",
   "next.torrents.dhtBootstrapNodes": "DHT-startnoder",

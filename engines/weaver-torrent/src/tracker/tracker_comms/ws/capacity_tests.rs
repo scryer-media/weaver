@@ -651,11 +651,15 @@ async fn check_offer_room(fill_during_upgrade: bool) {
         .into_handle()
         .unwrap();
     handle.wait_until_initialized().await.unwrap();
-    let _reserved = handle.live().unwrap().reserve_rtc().unwrap();
-    handle.add_trackers(op(vec![vec![url]]));
+    let reserve = || {
+        let live = handle.live().unwrap();
+        live.reserve_rtc(crate::rtc::OfferedBy::Us).unwrap()
+    };
+    let _reserved = reserve();
+    handle.add_trackers(op(vec![vec![url]]).tiers);
     let (conn, request) = super::super::tests::read_request(&listener).await;
     // The announce already entered the socket queue with one slot free.
-    let _last = fill_during_upgrade.then(|| handle.live().unwrap().reserve_rtc().unwrap());
+    let _last = fill_during_upgrade.then(reserve);
     let mut stream = super::tests::finish_upgrade(conn, &request).await;
     let sent = message(&mut stream).await;
     assert_eq!(sent["event"], "started");
@@ -674,5 +678,20 @@ async fn check_offer_room(fill_during_upgrade: bool) {
         .wait_for(|rows| rows[0].last.is_some())
         .await
         .unwrap();
+    // A peer's offer is answered with a place free or none.
+    let offer = weaver_webrtc::sdp::Description::local([2; 24], [2; 32], None, &[]);
+    let incoming = serde_json::json!({
+        "action": "announce", "info_hash": sent["info_hash"], "peer_id": "abcdefghijklmnopqrst",
+        "offer_id": "tsrqponmlkjihgfedcba",
+        "offer": {"type": "offer", "sdp": offer.encode().to_string()},
+    });
+    stream
+        .send(Message::Text(incoming.to_string().into()))
+        .await
+        .unwrap();
+    let reply = message(&mut stream).await;
+    assert_eq!(reply["to_peer_id"], incoming["peer_id"]);
+    assert_eq!(reply["offer_id"], incoming["offer_id"]);
+    assert_eq!(reply["answer"]["type"], "answer");
     session.stop().await;
 }

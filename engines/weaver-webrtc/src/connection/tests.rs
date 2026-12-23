@@ -140,6 +140,77 @@ impl Network {
         self.a.admitted();
         self.b.admitted();
     }
+
+    // Other peers hold the part of the pool first windows come from, so
+    // both sides open with the minimum. It is free again afterwards.
+    fn open_at_minimum(&mut self) {
+        let Peer::Live(a) = &self.a.0 else { panic!() };
+        let held = a
+            .budget
+            .reserve(Class::Receive, Class::Receive.maximum() / 4)
+            .unwrap();
+        self.open();
+        for peer in [&self.a, &self.b] {
+            let Peer::Live(peer) = &peer.0 else { panic!() };
+            assert_eq!(peer.grants.receive.amount(), MIN_GRANT);
+        }
+        drop(held);
+    }
+}
+
+#[test]
+fn the_first_packet_states_the_receive_window_both_sides_reserved() {
+    // Both DTLS roles, so each side sends an INIT and answers one.
+    for passive in [false, true] {
+        let mut net = Network::new(passive);
+        net.open();
+        for (from, to) in [(&net.a, &net.b), (&net.b, &net.a)] {
+            let (Peer::Live(from), Peer::Live(to)) = (&from.0, &to.0) else {
+                panic!()
+            };
+            assert_eq!(from.grants.receive.amount(), MAX_RECEIVE);
+            assert_eq!(to.association.first_peer_window(), MAX_RECEIVE / 2);
+        }
+    }
+}
+
+#[test]
+fn first_windows_leave_the_pool_for_setups_and_windows_in_use() {
+    let pool = Arc::new(Budget::default());
+    let maximum = Class::Receive.maximum();
+    let now = Instant::now();
+    let mut live = Vec::new();
+    let mut smallest = MAX_RECEIVE;
+    for i in 0..32 {
+        let port = 1000 + 2 * i;
+        let mut net =
+            Network::with_pool(false, addr(1, port), addr(2, port + 1), pool.clone(), now);
+        net.open();
+        for (from, to) in [(&net.a, &net.b), (&net.b, &net.a)] {
+            let (Peer::Live(from), Peer::Live(to)) = (&from.0, &to.0) else {
+                panic!()
+            };
+            let grant = from.grants.receive.amount();
+            assert!(grant <= smallest, "first windows only shrink as they fill");
+            smallest = grant;
+            // What the peer was told is what this side holds.
+            assert_eq!(to.association.first_peer_window(), grant / 2);
+        }
+        live.push(net);
+    }
+    assert_eq!(smallest, MIN_GRANT);
+    // Idle peers above the minimum hold no more than a quarter.
+    let extra: usize = live
+        .iter()
+        .flat_map(|net| [&net.a, &net.b])
+        .map(|peer| {
+            let Peer::Live(peer) = &peer.0 else { panic!() };
+            peer.grants.receive.amount() - MIN_GRANT
+        })
+        .sum();
+    assert!(extra > 0 && extra <= maximum / 4, "{extra}");
+    let setups: Vec<_> = (0..256).map(|_| Grants::new(&pool)).collect();
+    assert!(setups.iter().all(Result::is_ok));
 }
 
 #[test]
@@ -316,7 +387,7 @@ fn five_hundred_encrypted_endpoints_share_one_budget_through_churn() {
                 sessions[i % count].clone(),
                 now,
             );
-            pair.open();
+            pair.open_at_minimum();
             now = pair.now;
             // Distribute all complete grant pairs, preserving each pair's
             // size through turnover on both mobile and desktop.
@@ -1243,7 +1314,7 @@ fn overdue_shutdown_aborts_before_pending_data() {
 #[test]
 fn receive_shrink_does_not_block_sender_growth() {
     let mut net = Network::new(true);
-    net.open();
+    net.open_at_minimum();
     assert_eq!(
         net.a.grant(2 * MIN_GRANT, MIN_GRANT),
         (2 * MIN_GRANT, MIN_GRANT)
@@ -1265,7 +1336,7 @@ fn receive_shrink_does_not_block_sender_growth() {
 #[test]
 fn pressure_in_another_session_reclaims_drained_windows() {
     let mut net = Network::new(false);
-    net.open();
+    net.open_at_minimum();
     let Peer::Live(a) = &net.a.0 else { panic!() };
     let pool = a.budget.session();
     assert_eq!(
@@ -1308,7 +1379,7 @@ fn adaptive_growth_leaves_room_for_another_setup() {
 #[test]
 fn fast_reader_grows_receive_grant_to_two_mib() {
     let mut net = Network::new(false);
-    net.open();
+    net.open_at_minimum();
     let mut pending = Some(Bytes::from(vec![42; MAX_RECEIVE]));
     let mut read = 0;
     let mut grant = MIN_GRANT;

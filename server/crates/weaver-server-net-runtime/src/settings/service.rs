@@ -173,6 +173,10 @@ impl SettingsEdit {
                 torrent.connection_speed.to_string(),
             ),
             (
+                "torrent.tcp_send_buffer_bytes",
+                torrent.tcp_send_buffer_bytes.to_string(),
+            ),
+            (
                 "torrent.stop_tracker_timeout_secs",
                 torrent.stop_tracker_timeout_secs.to_string(),
             ),
@@ -822,6 +826,8 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.unchoke_slots_limit),
         connection_speed: parsed_setting(settings, "torrent.connection_speed")
             .unwrap_or(defaults.connection_speed),
+        tcp_send_buffer_bytes: parsed_setting(settings, "torrent.tcp_send_buffer_bytes")
+            .unwrap_or(defaults.tcp_send_buffer_bytes),
         allow_multiple_connections_per_ip: parsed_setting(
             settings,
             "torrent.allow_multiple_connections_per_ip",

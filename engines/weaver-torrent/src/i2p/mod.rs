@@ -193,10 +193,11 @@ impl PeerTransport for I2pTransport {
 /// the shape's own arguments, unescaped, read afresh for each announce
 /// (libtorrent 2.0.15 `http_tracker_connection::start`,
 /// src/http_tracker_connection.cpp:173-185). An announce to one goes out
-/// only while we have a destination; a new destination is told at each
-/// tracker's next announce, as libtorrent tells it (`session_impl::
-/// on_i2p_open` announces nothing). The 32-byte hashes such a tracker
-/// names are entered in the peer book here.
+/// only while we have a destination, and one that came due without waits
+/// for it. Any other tracker is told a new destination at its next
+/// announce, as libtorrent tells it (`session_impl::on_i2p_open` announces
+/// nothing). The 32-byte hashes such a tracker names are entered in the
+/// peer book here.
 impl AnnounceContribution for I2pTransport {
     fn carries(&self, tracker: &Url) -> bool {
         on_i2p(tracker) && self.local.borrow().is_some()
@@ -225,6 +226,16 @@ impl AnnounceContribution for I2pTransport {
 
     fn udp(&self) -> Option<&udp::UdpTrackers> {
         Some(&self.udp)
+    }
+
+    fn i2p_ready(&self) -> BoxFuture<'_, ()> {
+        let mut local = self.local.clone();
+        Box::pin(async move {
+            if local.wait_for(Option::is_some).await.is_err() {
+                // The session ended: no destination comes.
+                std::future::pending::<()>().await;
+            }
+        })
     }
 }
 

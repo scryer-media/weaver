@@ -4089,6 +4089,7 @@ pub(super) fn preferences(config: &Config, dht: bool) -> Value {
         "max_connec": limit(torrent.connections_limit),
         "max_uploads": limit(torrent.unchoke_slots_limit),
         "connection_speed": torrent.connection_speed,
+        "socket_send_buffer_size": torrent.tcp_send_buffer_bytes,
         "enable_multi_connections_from_same_ip": torrent.allow_multiple_connections_per_ip,
         // qBittorrent's `BTProtocol`: 0 both, 1 TCP alone, 2 uTP alone.
         "bittorrent_protocol": match (torrent.transports.tcp, torrent.transports.utp) {
@@ -4210,6 +4211,11 @@ fn torrent_preferences(
     }
     if let Some(speed) = count("connection_speed")? {
         torrent.connection_speed = speed;
+    }
+    // In bytes, 0 for the host's own (qBittorrent
+    // `SessionImpl::setSocketSendBufferSize`).
+    if let Some(bytes) = unsigned("socket_send_buffer_size")? {
+        torrent.tcp_send_buffer_bytes = bytes;
     }
     if let Some(secs) = number("stop_tracker_timeout")? {
         torrent.stop_tracker_timeout_secs =

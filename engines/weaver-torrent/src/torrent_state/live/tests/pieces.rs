@@ -949,6 +949,9 @@ async fn a_piece_whose_write_fails_is_told_to_no_peer_and_served_to_none() {
     let (fetcher, _fetcher_rx) = h.peer_with("127.0.0.1:6881", &[0]).await;
     let (leecher, mut leecher_rx) = h.peer_with("127.0.0.3:6881", &[]).await;
     h.speak_fast(&leecher);
+    // Its connection is open, so it is told of a piece we complete.
+    let mut opening = vec![0; crate::peer_protocol::max_frame_len(Some(64))];
+    (&leecher).serialize_first_bitfield(&mut opening).unwrap();
     let leecher = &leecher;
     leecher
         .on_received_message(Message::Interested)

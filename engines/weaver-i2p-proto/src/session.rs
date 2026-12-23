@@ -757,11 +757,21 @@ pub enum Fault {
 
 impl Fault {
     /// Whether the far side is at fault: the destination or its name, not
-    /// the router or the route.
+    /// the router or the route. A lookup our session had no tunnels to send
+    /// never asked after the destination, so it is not.
     pub const fn is_destinations(&self) -> bool {
         match self {
-            Self::Unreached(_) | Self::Name(_) => true,
-            Self::NotReady
+            Self::Unreached(
+                Unreached::NotFound
+                | Unreached::NoReply
+                | Unreached::Refused(_)
+                | Unreached::Unanswered
+                | Unreached::Session
+                | Unreached::Recently(_),
+            )
+            | Self::Name(_) => true,
+            Self::Unreached(Unreached::NoTunnels)
+            | Self::NotReady
             | Self::NoSession(_)
             | Self::Lost(_)
             | Self::Busy(_)
@@ -775,7 +785,8 @@ impl Fault {
 
     /// Whether the router or the session is at fault: what a route holds
     /// against the leg. The far side's faults and what was asked of the
-    /// router that it does not do are not.
+    /// router that it does not do are not, nor is a session with no tunnels
+    /// at the moment: it builds them again by itself.
     pub const fn is_routers(&self) -> bool {
         match self {
             Self::NotReady
@@ -852,6 +863,27 @@ mod tests {
         assert!(!SamResult::I2pError.open_fault().is_destinations());
         assert!(Fault::Router(RouterFault::Sam(SamResult::I2pError)).is_routers());
         assert!(!Fault::Unsupported(Unsupported::Https).is_routers());
+    }
+
+    // A lookup with no tunnels to go through is our session's fault, not
+    // the destination's, and the route holds nothing against the leg for
+    // it. Every other way a destination was not reached is the far side's.
+    #[test]
+    fn a_session_with_no_tunnels_is_no_fault_of_the_destination_or_the_leg() {
+        let no_tunnels = Fault::Unreached(Unreached::NoTunnels);
+        assert!(!no_tunnels.is_destinations());
+        assert!(!no_tunnels.is_routers());
+        for cause in [
+            Unreached::NotFound,
+            Unreached::NoReply,
+            Unreached::Refused(Refusal::Expired),
+            Unreached::Unanswered,
+            Unreached::Session,
+            Unreached::Recently(Missed::NotFound),
+        ] {
+            assert!(Fault::Unreached(cause).is_destinations(), "{cause}");
+            assert!(!Fault::Unreached(cause).is_routers(), "{cause}");
+        }
     }
 
     #[test]

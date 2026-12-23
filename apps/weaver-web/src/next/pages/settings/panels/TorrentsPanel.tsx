@@ -2034,6 +2034,7 @@ interface TorrentConnection {
   connectionsLimit: number | null;
   unchokeSlotsLimit: number | null;
   connectionSpeed: number;
+  tcpSendBufferBytes: number;
   allowMultipleConnectionsPerIp: boolean;
   peerTcp: boolean;
   peerUtp: boolean;
@@ -2106,6 +2107,7 @@ const DEFAULT_CONNECTION: TorrentConnection = {
   connectionsLimit: 200,
   unchokeSlotsLimit: 8,
   connectionSpeed: 30,
+  tcpSendBufferBytes: 0,
   allowMultipleConnectionsPerIp: false,
   peerTcp: true,
   peerUtp: true,
@@ -2137,6 +2139,9 @@ const DEFAULT_CONNECTION: TorrentConnection = {
 
 /** The SSL port an operator's own starts from. */
 const DEFAULT_SSL_PORT = 4433;
+const BYTES_PER_KIB = 1024;
+// The server takes at most 2^31 - 1 bytes.
+const MAX_TCP_SEND_BUFFER_KIB = 2 ** 21 - 1;
 
 /** The transport switches; one off locks both preferences to the other. */
 const TRANSPORT_SWITCHES = [
@@ -2921,6 +2926,28 @@ export function TorrentsPanel() {
                     onChange: (next) =>
                       patchTorrent({
                         connectionSpeed: Math.max(1, Math.round(next)),
+                      }),
+                  },
+                },
+                {
+                  id: "tcpSendBufferBytes",
+                  label: t("next.torrents.tcpSendBuffer"),
+                  keywords: "tcp socket send buffer upload",
+                  control: {
+                    kind: "number",
+                    value: Math.round(
+                      values.torrent.tcpSendBufferBytes / BYTES_PER_KIB,
+                    ),
+                    min: 0,
+                    max: MAX_TCP_SEND_BUFFER_KIB,
+                    suffix: "KiB",
+                    onChange: (next) =>
+                      patchTorrent({
+                        tcpSendBufferBytes:
+                          Math.min(
+                            MAX_TCP_SEND_BUFFER_KIB,
+                            Math.max(0, Math.round(next)),
+                          ) * BYTES_PER_KIB,
                       }),
                   },
                 },

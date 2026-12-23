@@ -2735,6 +2735,7 @@ export const nextFr: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Bloquer les pairs sur les ports privilégiés",
   "next.torrents.connectionSpeed": "Connexions sortantes par seconde",
+  "next.torrents.tcpSendBuffer": "Tampon d'envoi TCP",
   "next.torrents.multipleConnectionsPerIp": "Plusieurs connexions par IP",
   "next.torrents.stopTrackerTimeout":
     "Délai d'attente lors de l'arrêt du tracker",

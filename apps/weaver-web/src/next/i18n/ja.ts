@@ -2679,6 +2679,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "特権ポートでのピアへの接続を許可しない",
   "next.torrents.connectionSpeed": "1 秒あたりの外部接続数",
+  "next.torrents.tcpSendBuffer": "TCP 送信バッファー",
   "next.torrents.multipleConnectionsPerIp": "IP ごとの複数接続",
   "next.torrents.stopTrackerTimeout": "停止トラッカーのタイムアウト",
   "next.torrents.dhtBootstrapNodes": "DHT ブートストラップノード",

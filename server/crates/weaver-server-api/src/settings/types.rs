@@ -1909,6 +1909,9 @@ pub struct TorrentSettings {
     /// Null for no limit.
     pub unchoke_slots_limit: Option<std::num::NonZeroU32>,
     pub connection_speed: std::num::NonZeroU32,
+    /// The send buffer each peer's TCP socket asks its host for, in bytes;
+    /// 0 leaves the socket as the host makes it.
+    pub tcp_send_buffer_bytes: u32,
     pub allow_multiple_connections_per_ip: bool,
     /// Whether peers are reached and taken over TCP: listened on and
     /// dialed.
@@ -1995,6 +1998,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             connections_limit: value.connections_limit.count(),
             unchoke_slots_limit: value.unchoke_slots_limit.count(),
             connection_speed: value.connection_speed,
+            tcp_send_buffer_bytes: value.tcp_send_buffer_bytes,
             allow_multiple_connections_per_ip: value.allow_multiple_connections_per_ip,
             peer_tcp: value.transports.tcp,
             peer_utp: value.transports.utp,
@@ -2045,6 +2049,9 @@ pub struct TorrentSettingsInput {
     /// Null for no limit.
     pub unchoke_slots_limit: MaybeUndefined<std::num::NonZeroU32>,
     pub connection_speed: Option<std::num::NonZeroU32>,
+    /// The send buffer each peer's TCP socket asks its host for, in bytes;
+    /// 0 leaves the socket as the host makes it.
+    pub tcp_send_buffer_bytes: Option<u32>,
     pub allow_multiple_connections_per_ip: Option<bool>,
     /// TCP and uTP may not both be off. The preferences are kept as set
     /// either way.
@@ -2171,6 +2178,9 @@ impl TorrentSettingsInput {
         limit(&self.unchoke_slots_limit, &mut torrent.unchoke_slots_limit);
         if let Some(speed) = self.connection_speed {
             torrent.connection_speed = speed;
+        }
+        if let Some(bytes) = self.tcp_send_buffer_bytes {
+            torrent.tcp_send_buffer_bytes = bytes;
         }
         if let Some(allow) = self.allow_multiple_connections_per_ip {
             torrent.allow_multiple_connections_per_ip = allow;

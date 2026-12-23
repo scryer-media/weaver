@@ -2618,6 +2618,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "권한 있는 포트에 대한 피어 연결 허용 안 함",
   "next.torrents.connectionSpeed": "초당 나가는 연결 수",
+  "next.torrents.tcpSendBuffer": "TCP 송신 버퍼",
   "next.torrents.multipleConnectionsPerIp": "IP당 다중 연결",
   "next.torrents.stopTrackerTimeout": "트래커 중지 시간 제한",
   "next.torrents.dhtBootstrapNodes": "DHT 부트스트랩 노드",

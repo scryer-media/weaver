@@ -2698,6 +2698,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Блокирај учеснике на привилегованим портовима",
   "next.torrents.connectionSpeed": "Одлазних веза у секунди",
+  "next.torrents.tcpSendBuffer": "TCP бафер за слање",
   "next.torrents.multipleConnectionsPerIp": "Више веза по IP адреси",
   "next.torrents.stopTrackerTimeout":
     "Временско ограничење објаве „stopped“ трекеру",

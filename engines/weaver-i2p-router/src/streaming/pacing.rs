@@ -728,6 +728,7 @@ impl Pacing {
                 remote,
                 wall,
                 grants: &[],
+                opening: false,
             },
             Flight::Open,
             seed,
@@ -1132,6 +1133,7 @@ mod tests {
                 remote: &[lease],
                 wall: 0,
                 grants: &[],
+                opening: false,
             },
             Flight::Open,
             id,
@@ -1149,6 +1151,7 @@ mod tests {
                 remote: &[lease],
                 wall: 0,
                 grants: &[],
+                opening: false,
             },
             Flight::Open,
             0,
@@ -1745,6 +1748,7 @@ mod tests {
                 remote,
                 wall,
                 grants: &[],
+                opening: false,
             };
             pacing.route(lane, PEER, &routes, flight, 0, now);
             lane.path.map(|path| path.lease.tunnel)
@@ -1795,6 +1799,7 @@ mod tests {
             local: &local,
             remote: &remote,
             grants: &[],
+            opening: false,
             wall: 0,
         };
         pacing.route(&mut lanes[0], PEER, &routes, Flight::Open, 42, now);
@@ -2011,6 +2016,7 @@ mod tests {
                     remote: &[lease(tunnel)],
                     wall: 0,
                     grants: &[],
+                    opening: false,
                 };
                 pacing.route(&mut lane, peer, &routes, Flight::Open, index, now);
             }

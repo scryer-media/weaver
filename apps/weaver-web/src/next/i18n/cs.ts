@@ -2693,6 +2693,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Blokovat peery na privilegovaných portech",
   "next.torrents.connectionSpeed": "Odchozích připojení za sekundu",
+  "next.torrents.tcpSendBuffer": "Odesílací vyrovnávací paměť TCP",
   "next.torrents.multipleConnectionsPerIp": "Více připojení z jedné IP",
   "next.torrents.stopTrackerTimeout": "Časový limit pro zastavení u trackeru",
   "next.torrents.dhtBootstrapNodes": "DHT bootstrap uzly",

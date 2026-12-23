@@ -2701,6 +2701,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Estä vertaiset etuoikeutetuissa porteissa",
   "next.torrents.connectionSpeed": "Lähteviä yhteyksiä sekunnissa",
+  "next.torrents.tcpSendBuffer": "TCP-lähetyspuskuri",
   "next.torrents.multipleConnectionsPerIp":
     "Useita yhteyksiä IP-osoitetta kohden",
   "next.torrents.stopTrackerTimeout":

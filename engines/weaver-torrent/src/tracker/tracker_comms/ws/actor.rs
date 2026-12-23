@@ -351,7 +351,7 @@ impl Actor {
                         Some(Ws::OfferNoPermit)
                     } else if !endpoint.capacity().is_some_and(|room| room > 0) {
                         Some(Ws::OfferNoCapacity)
-                    } else if owner.stats.peers_wanted() == 0 {
+                    } else if !owner.stats.takes_offers() {
                         Some(Ws::OfferUnwanted)
                     } else {
                         None

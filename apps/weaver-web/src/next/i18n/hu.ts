@@ -2696,6 +2696,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.blockPrivilegedPorts":
     "Privilegizált portokon lévő peerek blokkolása",
   "next.torrents.connectionSpeed": "Kimenő kapcsolatok másodpercenként",
+  "next.torrents.tcpSendBuffer": "TCP küldési puffer",
   "next.torrents.multipleConnectionsPerIp": "Több kapcsolat IP-címenként",
   "next.torrents.stopTrackerTimeout": "Tracker leállítási időtúllépése",
   "next.torrents.dhtBootstrapNodes": "DHT-indítócsomópontok",
