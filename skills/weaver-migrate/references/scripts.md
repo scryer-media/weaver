@@ -66,10 +66,10 @@ becomes several jobs.
 
 | Extension | Started as |
 |---|---|
-| `.py` | `pythonInterpreter`, else `python3` |
+| `.py` | `pythonInterpreter`, else the Python Weaver installed, else `python3` |
 | `.ps1` | `pwsh -NoProfile -NonInteractive -File` |
 | `.bat` `.cmd` | `batchInterpreter`, else `COMSPEC`, else `cmd.exe`, with `/D /S /C` |
-| `.go` | `go run`: one file, standard library only, no module download |
+| `.go` | `go run`: one file, standard library only, no module download; `goInterpreter`, else the Go Weaver installed, else `go` |
 | other | executed directly; on Unix a non-executable file with a `#!` line runs through it |
 
 - Working directory: the download's final folder (`POST_PROCESSING`), else

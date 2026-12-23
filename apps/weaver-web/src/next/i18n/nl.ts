@@ -1612,6 +1612,36 @@ export const nextNl: LocaleDictionary = {
     "Hoeveel scripts tegelijk mogen draaien, over alle downloads en gebeurtenissen heen. De eigen scripts van een download draaien nog steeds na elkaar.",
   "next.postProcessing.grace": "Respijt bij beëindigen",
   "next.postProcessing.interpreters": "Interpreters",
+  "next.scriptRuntime.autoUpdate": "Automatisch bijwerken",
+  "next.scriptRuntime.lineDropped": "{{line}} wordt niet meer aangeboden",
+  "next.scriptRuntime.upgrade": "Upgraden naar {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "De downloadserver is niet bereikbaar.",
+  "next.scriptRuntime.error.hostError":
+    "De downloadserver antwoordde met een fout.",
+  "next.scriptRuntime.error.tooLarge":
+    "De download is groter dan Weaver aanneemt.",
+  "next.scriptRuntime.error.brokenOff": "De download is afgebroken.",
+  "next.scriptRuntime.error.stalled": "De download is stilgevallen.",
+  "next.scriptRuntime.error.listing":
+    "De lijst met versies kon niet worden gelezen.",
+  "next.scriptRuntime.error.noRelease": "Er is geen versie voor deze machine.",
+  "next.scriptRuntime.error.notOffered": "Die versie wordt niet aangeboden.",
+  "next.scriptRuntime.error.mismatch":
+    "De download komt niet overeen met het gepubliceerde bestand.",
+  "next.scriptRuntime.error.archive":
+    "Het gedownloade archief is niet bruikbaar.",
+  "next.scriptRuntime.error.disk":
+    "De gegevensmap kon niet worden gelezen of beschreven.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Wordt nu geïnstalleerd of verwijderd.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Is al geïnstalleerd.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Is niet geïnstalleerd.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Die versie wordt niet aangeboden.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Die versie wordt niet aangeboden.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "De gegevensmap kon niet worden gelezen of beschreven.",
   "next.postProcessing.interpretersNote":
     "leeg gebruikt wat er in de PATH van de daemon staat",
   "next.postProcessing.directory": "Scriptmap",

@@ -25,7 +25,8 @@ use tokio::sync::{mpsc, watch};
 
 use super::directives::{ScriptOutputEvent, parse_line, valid_parameter_name};
 use super::model::{
-    OptionValue, PipelineOutcome, ResolvedOption, ScriptEventLabel, ScriptManifest,
+    OptionValue, PipelineOutcome, PostProcessingSettings, ResolvedOption, ScriptEventLabel,
+    ScriptManifest,
 };
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -56,6 +57,47 @@ pub struct InterpreterConfig {
     pub powershell: Option<PathBuf>,
     pub batch: Option<PathBuf>,
     pub go: Option<PathBuf>,
+    // The toolchain `go` belongs to, when Weaver installed it.
+    pub go_root: Option<PathBuf>,
+}
+
+// A Go toolchain Weaver installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedGo {
+    pub program: PathBuf,
+    pub root: PathBuf,
+}
+
+// The interpreters Weaver installed itself, as they stand now.
+pub trait ManagedInterpreters: Send + Sync {
+    fn python(&self) -> Option<PathBuf>;
+    fn go(&self) -> Option<ManagedGo>;
+}
+
+impl InterpreterConfig {
+    // The paths the operator set, then what Weaver installed. What neither
+    // names is looked for by its plain name.
+    pub fn resolve(
+        settings: &PostProcessingSettings,
+        managed: Option<&dyn ManagedInterpreters>,
+    ) -> Self {
+        let configured = |path: &Option<String>| path.as_ref().map(PathBuf::from);
+        let (go, go_root) = match configured(&settings.go_interpreter) {
+            Some(go) => (Some(go), None),
+            None => managed
+                .and_then(ManagedInterpreters::go)
+                .map(|go| (go.program, go.root))
+                .unzip(),
+        };
+        Self {
+            python: configured(&settings.python_interpreter)
+                .or_else(|| managed.and_then(ManagedInterpreters::python)),
+            powershell: configured(&settings.powershell_interpreter),
+            batch: configured(&settings.batch_interpreter),
+            go,
+            go_root,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -451,7 +493,7 @@ pub async fn execute_spec_tapped(
     let go_run = is_go_source(&entrypoint);
     let mut env = sanitized_platform_environment()?;
     if go_run {
-        insert_go_environment(&mut env, &spec.facts)?;
+        insert_go_environment(&mut env, &spec.facts, spec.interpreters.go_root.as_deref())?;
     }
     let go_build_root = if go_run {
         go_build_root(&spec.facts)?
@@ -628,7 +670,11 @@ fn prepare_execution(request: &ScriptExecutionRequest) -> Result<PreparedExecuti
     let go_run = is_go_source(&entrypoint);
     let mut env = sanitized_platform_environment()?;
     if go_run {
-        insert_go_environment(&mut env, &request.context.compatibility)?;
+        insert_go_environment(
+            &mut env,
+            &request.context.compatibility,
+            request.interpreters.go_root.as_deref(),
+        )?;
     }
     let go_build_root = if go_run {
         go_build_root(&request.context.compatibility)?
@@ -1208,15 +1254,22 @@ fn go_build_root(facts: &CompatibilityFacts) -> Result<Option<PathBuf>, RunnerEr
 // may not have, so the cache is weaver's own: nothing is written beside the
 // scripts, and a read-only scripts directory still works. `GOPROXY=off` keeps
 // a build off the network, which is why a Go script is a single file that
-// imports the standard library only.
+// imports the standard library only. A toolchain Weaver installed is told
+// where it is and to stay itself: it neither uses nor fetches another.
 fn insert_go_environment(
     env: &mut BTreeMap<OsStringWire, OsStringWire>,
     facts: &CompatibilityFacts,
+    go_root: Option<&Path>,
 ) -> Result<(), RunnerError> {
     if let Some(data_dir) = facts.data_dir.as_deref() {
         // Go refuses a relative cache path.
         let cache = std::path::absolute(data_dir)?.join(GO_BUILD_CACHE_DIR);
         insert_env(env, "GOCACHE", path_text(&cache)?)?;
+    }
+    if let Some(go_root) = go_root {
+        let go_root = std::path::absolute(go_root)?;
+        insert_env(env, "GOROOT", path_text(&go_root)?)?;
+        insert_env(env, "GOTOOLCHAIN", "local")?;
     }
     insert_env(env, "GOPROXY", "off")
 }
@@ -2670,7 +2723,7 @@ mod go_run_tests {
             data_dir: Some(data.path().into()),
             ..CompatibilityFacts::default()
         };
-        insert_go_environment(&mut env, &facts).unwrap();
+        insert_go_environment(&mut env, &facts, None).unwrap();
         let env = text_env(env);
         assert_eq!(
             Path::new(&env["GOCACHE"]),
@@ -2685,17 +2738,73 @@ mod go_run_tests {
             data_dir: Some(PathBuf::from("data")),
             ..CompatibilityFacts::default()
         };
-        insert_go_environment(&mut env, &facts).unwrap();
+        insert_go_environment(&mut env, &facts, None).unwrap();
         let cache = PathBuf::from(&text_env(env)["GOCACHE"]);
         assert!(cache.is_absolute());
         assert!(cache.ends_with("data/.weaver-go-cache"));
 
         // Without a data directory Go is left to find its own cache.
         let mut env = BTreeMap::new();
-        insert_go_environment(&mut env, &CompatibilityFacts::default()).unwrap();
+        insert_go_environment(&mut env, &CompatibilityFacts::default(), None).unwrap();
         assert_eq!(
             text_env(env),
             BTreeMap::from([("GOPROXY".to_string(), "off".to_string())])
+        );
+    }
+
+    struct Installed;
+
+    impl ManagedInterpreters for Installed {
+        fn python(&self) -> Option<PathBuf> {
+            Some(PathBuf::from("/data/runtimes/python/3/bin/python3"))
+        }
+        fn go(&self) -> Option<ManagedGo> {
+            Some(ManagedGo {
+                program: PathBuf::from("/data/runtimes/go/1/bin/go"),
+                root: PathBuf::from("/data/runtimes/go/1"),
+            })
+        }
+    }
+
+    #[test]
+    fn an_interpreter_is_the_operators_then_the_installed_one_then_a_plain_name() {
+        let mut settings = PostProcessingSettings::default();
+        let bare = InterpreterConfig::resolve(&settings, None);
+        assert_eq!((bare.python, bare.go, bare.go_root), (None, None, None));
+
+        let managed = InterpreterConfig::resolve(&settings, Some(&Installed));
+        assert_eq!(managed.python, Installed.python());
+        assert_eq!(managed.go, Installed.go().map(|go| go.program));
+        assert_eq!(managed.go_root, Installed.go().map(|go| go.root));
+
+        settings.python_interpreter = Some("/opt/python3".into());
+        settings.go_interpreter = Some("/opt/go".into());
+        let configured = InterpreterConfig::resolve(&settings, Some(&Installed));
+        assert_eq!(
+            configured.python.as_deref(),
+            Some(Path::new("/opt/python3"))
+        );
+        assert_eq!(configured.go.as_deref(), Some(Path::new("/opt/go")));
+        assert_eq!(configured.go_root, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_go_is_told_its_root_and_never_takes_another_toolchain() {
+        let mut env = BTreeMap::new();
+        insert_go_environment(
+            &mut env,
+            &CompatibilityFacts::default(),
+            Some(Path::new("/data/runtimes/go/1")),
+        )
+        .unwrap();
+        assert_eq!(
+            text_env(env),
+            BTreeMap::from([
+                ("GOPROXY".to_string(), "off".to_string()),
+                ("GOROOT".to_string(), "/data/runtimes/go/1".to_string()),
+                ("GOTOOLCHAIN".to_string(), "local".to_string()),
+            ])
         );
     }
 

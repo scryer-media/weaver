@@ -32,10 +32,9 @@ use super::model::{
     PipelineOutcome, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptName, ScriptStatus, vars,
 };
 use super::runner::{
-    CompatibilityFacts, ExecutionDisposition, ExecutionSpec, InterpreterConfig,
-    JobExecutionContext, MAX_SCRIPT_OUTPUT_BYTES, OutputTap, RunIdentity, RunnerError,
-    ScriptExecutionRequest, ScriptExecutionResult, adapter_contract, execute_script_tapped,
-    execute_spec_tapped,
+    CompatibilityFacts, ExecutionDisposition, ExecutionSpec, JobExecutionContext,
+    MAX_SCRIPT_OUTPUT_BYTES, OutputTap, RunIdentity, RunnerError, ScriptExecutionRequest,
+    ScriptExecutionResult, adapter_contract, execute_script_tapped, execute_spec_tapped,
 };
 use weaver_server_settings::settings::model::SharedConfig;
 
@@ -368,12 +367,7 @@ fn prepare<D: PostprocDatabase>(
     let adapter = script.manifest.adapter();
     let timeout = Some(time_limit);
     let termination_grace = Duration::from_secs(settings.termination_grace_seconds);
-    let interpreters = InterpreterConfig {
-        python: settings.python_interpreter.as_ref().map(PathBuf::from),
-        powershell: settings.powershell_interpreter.as_ref().map(PathBuf::from),
-        batch: settings.batch_interpreter.as_ref().map(PathBuf::from),
-        go: settings.go_interpreter.as_ref().map(PathBuf::from),
-    };
+    let interpreters = db.script_runtime().interpreters(&settings);
     let context = match instance.trigger {
         InstanceTrigger::PostProcessing => None,
         InstanceTrigger::Queue(event) => Some(simulated_queue_event(&job, event)),

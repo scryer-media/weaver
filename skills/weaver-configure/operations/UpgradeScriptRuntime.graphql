@@ -1,0 +1,17 @@
+# Write. Installs a version of a toolchain that the last check reported.
+# version is `availableSafe` or `availableUnsafe` of ScriptRuntimes, no other.
+# An unsafe one is of a later line and may break scripts: say so. Answers at
+# once; the version in use stays until the new one is installed. Needs the
+# operator's yes.
+# Scope: ADMIN.
+# Variables: {"runtime": "GO", "version": "1.27.5"}
+mutation UpgradeScriptRuntime(
+  $runtime: ScriptRuntimeName!
+  $version: String!
+) {
+  upgradeScriptRuntime(runtime: $runtime, version: $version) {
+    runtime
+    state
+    version
+  }
+}

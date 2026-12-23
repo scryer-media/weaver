@@ -19,6 +19,7 @@ pub mod proxies;
 pub mod rss;
 pub mod scalars;
 pub mod schema;
+pub mod script_runtimes;
 pub mod servers;
 pub mod settings;
 pub mod speed_test;

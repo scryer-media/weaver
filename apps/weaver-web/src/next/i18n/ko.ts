@@ -1552,6 +1552,31 @@ export const nextKo: LocaleDictionary = {
     "모든 다운로드와 이벤트를 통틀어 동시에 실행할 수 있는 스크립트 수. 한 다운로드의 스크립트는 지금처럼 차례대로 실행됩니다.",
   "next.postProcessing.grace": "종료 유예 시간",
   "next.postProcessing.interpreters": "인터프리터",
+  "next.scriptRuntime.autoUpdate": "자동 업데이트",
+  "next.scriptRuntime.lineDropped": "{{line}}은(는) 더 이상 제공되지 않습니다",
+  "next.scriptRuntime.upgrade": "{{version}}(으)로 업그레이드",
+  "next.scriptRuntime.error.unreachable": "다운로드 서버에 연결할 수 없습니다.",
+  "next.scriptRuntime.error.hostError": "다운로드 서버가 오류로 응답했습니다.",
+  "next.scriptRuntime.error.tooLarge":
+    "다운로드가 Weaver 허용 크기보다 큽니다.",
+  "next.scriptRuntime.error.brokenOff": "다운로드가 끊겼습니다.",
+  "next.scriptRuntime.error.stalled": "다운로드가 멈췄습니다.",
+  "next.scriptRuntime.error.listing": "버전 목록을 읽을 수 없습니다.",
+  "next.scriptRuntime.error.noRelease": "이 컴퓨터용 버전이 없습니다.",
+  "next.scriptRuntime.error.notOffered": "제공되지 않는 버전입니다.",
+  "next.scriptRuntime.error.mismatch":
+    "다운로드가 게시된 파일과 일치하지 않습니다.",
+  "next.scriptRuntime.error.archive":
+    "다운로드한 압축 파일을 사용할 수 없습니다.",
+  "next.scriptRuntime.error.disk": "데이터 디렉터리를 읽거나 쓸 수 없습니다.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "설치 또는 제거 중입니다.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "이미 설치되어 있습니다.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "설치되어 있지 않습니다.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "제공되지 않는 버전입니다.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "제공되지 않는 버전입니다.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "데이터 디렉터리를 읽거나 쓸 수 없습니다.",
   "next.postProcessing.interpretersNote":
     "비워 두면 데몬의 PATH에 있는 것을 사용",
   "next.postProcessing.directory": "스크립트 디렉터리",

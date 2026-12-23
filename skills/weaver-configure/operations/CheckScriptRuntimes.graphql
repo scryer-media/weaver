@@ -1,0 +1,12 @@
+# Write. Asks the download hosts which toolchain versions there are.
+# With runtime, of that one, installed or not: it fills `offered`. Without, of
+# every installed one. Installs a safe update where auto-update is on. Answers
+# at once; read ScriptRuntimes until `checking` is false.
+# Scope: ADMIN.
+# Variables: {"runtime": "PYTHON"}
+mutation CheckScriptRuntimes($runtime: ScriptRuntimeName) {
+  checkScriptRuntimes(runtime: $runtime) {
+    runtime
+    checking
+  }
+}

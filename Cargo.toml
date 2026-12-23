@@ -8,6 +8,7 @@ members = [
     "server/crates/weaver-server-disk",
     "server/crates/weaver-server-db",
     "server/crates/weaver-server-migrations",
+    "server/crates/weaver-server-script-runtimes",
     "server/crates/weaver-server-settings",
     "server/crates/weaver-server-auth",
     "server/crates/weaver-server-ingest",

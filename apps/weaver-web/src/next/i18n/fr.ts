@@ -1616,6 +1616,36 @@ export const nextFr: LocaleDictionary = {
     "Combien de scripts peuvent s'exécuter en même temps, tous téléchargements et événements confondus. Les scripts d'un même téléchargement s'exécutent toujours l'un après l'autre.",
   "next.postProcessing.grace": "Délai d'arrêt",
   "next.postProcessing.interpreters": "Interpréteurs",
+  "next.scriptRuntime.autoUpdate": "Mise à jour automatique",
+  "next.scriptRuntime.lineDropped": "{{line}} n’est plus proposée",
+  "next.scriptRuntime.upgrade": "Passer à {{version}}",
+  "next.scriptRuntime.error.unreachable":
+    "Le serveur de téléchargement est injoignable.",
+  "next.scriptRuntime.error.hostError":
+    "Le serveur de téléchargement a répondu par une erreur.",
+  "next.scriptRuntime.error.tooLarge":
+    "Le téléchargement dépasse la taille acceptée par Weaver.",
+  "next.scriptRuntime.error.brokenOff": "Le téléchargement a été interrompu.",
+  "next.scriptRuntime.error.stalled": "Le téléchargement s’est figé.",
+  "next.scriptRuntime.error.listing":
+    "La liste des versions n’a pas pu être lue.",
+  "next.scriptRuntime.error.noRelease":
+    "Il n’y a aucune version pour cette machine.",
+  "next.scriptRuntime.error.notOffered": "Cette version n’est pas proposée.",
+  "next.scriptRuntime.error.mismatch":
+    "Le téléchargement ne correspond pas au fichier publié.",
+  "next.scriptRuntime.error.archive": "L’archive téléchargée est inutilisable.",
+  "next.scriptRuntime.error.disk":
+    "Le répertoire de données n’a pas pu être lu ou écrit.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Installation ou suppression en cours.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Déjà installé.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Non installé.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Cette version n’est pas proposée.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED":
+    "Cette version n’est pas proposée.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Le répertoire de données n’a pas pu être lu ou écrit.",
   "next.postProcessing.interpretersNote":
     "vide utilise ce qui se trouve dans le PATH du démon",
   "next.postProcessing.directory": "Dossier des scripts",

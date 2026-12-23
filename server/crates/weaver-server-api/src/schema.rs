@@ -72,6 +72,7 @@ pub struct QueryRoot(
     crate::posting::PostingQuery,
     crate::tags::TagsQuery,
     crate::vpn_providers::VpnProvidersQuery,
+    crate::script_runtimes::ScriptRuntimesQuery,
 );
 
 #[derive(Default, MergedObject)]
@@ -103,6 +104,7 @@ struct ApplicationMutations(
     system_mutation::SystemMutation,
     crate::torrents::TorrentsMutation,
     crate::torrents::CrossSeedIndexersMutation,
+    crate::script_runtimes::ScriptRuntimesMutation,
 );
 
 #[derive(Default, MergedSubscription)]

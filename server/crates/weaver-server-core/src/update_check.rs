@@ -33,6 +33,7 @@ use tracing::{debug, warn};
 
 use crate::persistence::Database;
 use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, read_body, routed_fetch};
+use crate::script_runtimes::ScriptRuntimes;
 
 // Releases API for this project's public repository.
 //
@@ -317,7 +318,9 @@ impl UpdateCheckService {
         self.inner.off.is_none()
     }
 
-    pub fn start_background_loop(&self) -> JoinHandle<()> {
+    // Checks on a schedule, and with each check has `runtimes` look for
+    // updates of the script toolchains it installed.
+    pub fn start_background_loop(&self, runtimes: Option<ScriptRuntimes>) -> JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
             if let Some(reason) = service.inner.off {
@@ -333,6 +336,9 @@ impl UpdateCheckService {
                         CHECK_INTERVAL
                     }
                 };
+                if let Some(runtimes) = &runtimes {
+                    runtimes.check().await;
+                }
                 tokio::time::sleep(wait.clamp(MIN_CHECK_INTERVAL, MAX_RETRY_AFTER)).await;
             }
         })

@@ -68,6 +68,7 @@ import {
   ScriptInstanceEditor,
   type InstanceEditorTarget,
 } from "./ScriptInstanceEditor";
+import { InterpreterField, useScriptRuntimes } from "./ScriptRuntimes";
 import { ScriptTestDialog } from "./ScriptTestDialog";
 import { jobIds } from "@/next/testids";
 
@@ -145,6 +146,8 @@ export function ScriptConfigurationPanel() {
   const [directoryState, saveDirectory] = useMutation(
     SET_POST_PROCESSING_SCRIPT_DIRECTORY_MUTATION,
   );
+
+  const runtimes = useScriptRuntimes();
 
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -312,10 +315,22 @@ export function ScriptConfigurationPanel() {
           label: "Python",
           keywords: values.pythonInterpreter,
           control: {
-            kind: "text",
-            value: values.pythonInterpreter,
-            placeholder: "/usr/bin/python3",
-            onChange: (next) => patch({ pythonInterpreter: next }),
+            kind: "custom",
+            summary:
+              values.pythonInterpreter ||
+              runtimes.summary("PYTHON") ||
+              "/usr/bin/python3",
+            control: (
+              <InterpreterField
+                id="pythonInterpreter"
+                label="Python"
+                value={values.pythonInterpreter}
+                placeholder="/usr/bin/python3"
+                onChange={(next) => patch({ pythonInterpreter: next })}
+                runtime="PYTHON"
+                control={runtimes}
+              />
+            ),
           },
         },
         {
@@ -345,10 +360,22 @@ export function ScriptConfigurationPanel() {
           label: "Go",
           keywords: values.goInterpreter,
           control: {
-            kind: "text",
-            value: values.goInterpreter,
-            placeholder: "/usr/local/go/bin/go",
-            onChange: (next) => patch({ goInterpreter: next }),
+            kind: "custom",
+            summary:
+              values.goInterpreter ||
+              runtimes.summary("GO") ||
+              "/usr/local/go/bin/go",
+            control: (
+              <InterpreterField
+                id="goInterpreter"
+                label="Go"
+                value={values.goInterpreter}
+                placeholder="/usr/local/go/bin/go"
+                onChange={(next) => patch({ goInterpreter: next })}
+                runtime="GO"
+                control={runtimes}
+              />
+            ),
           },
         },
       ],

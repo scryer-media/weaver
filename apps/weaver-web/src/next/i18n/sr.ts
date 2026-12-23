@@ -1609,6 +1609,32 @@ export const nextSr: LocaleDictionary = {
     "Колико скрипти сме да ради истовремено, за сва преузимања и догађаје. Скрипте једног преузимања и даље се извршавају једна за другом.",
   "next.postProcessing.grace": "Рок за прекид",
   "next.postProcessing.interpreters": "Интерпретатори",
+  "next.scriptRuntime.autoUpdate": "Аутоматско ажурирање",
+  "next.scriptRuntime.lineDropped": "{{line}} се више не нуди",
+  "next.scriptRuntime.upgrade": "Надогради на {{version}}",
+  "next.scriptRuntime.error.unreachable": "Сервер за преузимање није доступан.",
+  "next.scriptRuntime.error.hostError":
+    "Сервер за преузимање је одговорио грешком.",
+  "next.scriptRuntime.error.tooLarge":
+    "Преузимање је веће него што Weaver прихвата.",
+  "next.scriptRuntime.error.brokenOff": "Преузимање је прекинуто.",
+  "next.scriptRuntime.error.stalled": "Преузимање је стало.",
+  "next.scriptRuntime.error.listing":
+    "Списак верзија није могао да се прочита.",
+  "next.scriptRuntime.error.noRelease": "Нема верзије за овај рачунар.",
+  "next.scriptRuntime.error.notOffered": "Та верзија се не нуди.",
+  "next.scriptRuntime.error.mismatch":
+    "Преузимање не одговара објављеној датотеци.",
+  "next.scriptRuntime.error.archive": "Преузета архива не може да се користи.",
+  "next.scriptRuntime.error.disk":
+    "Фасцикла података није могла да се прочита или упише.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Инсталира се или уклања.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED": "Већ је инсталирано.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Није инсталирано.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED": "Та верзија се не нуди.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Та верзија се не нуди.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Фасцикла података није могла да се прочита или упише.",
   "next.postProcessing.interpretersNote":
     "празно користи оно што је на PATH-у сервиса",
   "next.postProcessing.directory": "Фасцикла скрипти",

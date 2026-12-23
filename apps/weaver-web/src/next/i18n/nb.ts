@@ -1580,6 +1580,33 @@ export const nextNb: LocaleDictionary = {
     "Hvor mange skript som kan kjøre samtidig, på tvers av alle nedlastinger og hendelser. En nedlastings egne skript kjører fortsatt etter hverandre.",
   "next.postProcessing.grace": "Frist før avslutning",
   "next.postProcessing.interpreters": "Tolkere",
+  "next.scriptRuntime.autoUpdate": "Automatisk oppdatering",
+  "next.scriptRuntime.lineDropped": "{{line}} tilbys ikke lenger",
+  "next.scriptRuntime.upgrade": "Oppgrader til {{version}}",
+  "next.scriptRuntime.error.unreachable": "Nedlastingsserveren kunne ikke nås.",
+  "next.scriptRuntime.error.hostError":
+    "Nedlastingsserveren svarte med en feil.",
+  "next.scriptRuntime.error.tooLarge":
+    "Nedlastingen er større enn Weaver tar imot.",
+  "next.scriptRuntime.error.brokenOff": "Nedlastingen ble brutt.",
+  "next.scriptRuntime.error.stalled": "Nedlastingen stoppet opp.",
+  "next.scriptRuntime.error.listing": "Listen over versjoner kunne ikke leses.",
+  "next.scriptRuntime.error.noRelease":
+    "Det finnes ingen versjon for denne maskinen.",
+  "next.scriptRuntime.error.notOffered": "Den versjonen tilbys ikke.",
+  "next.scriptRuntime.error.mismatch":
+    "Nedlastingen stemmer ikke med den publiserte filen.",
+  "next.scriptRuntime.error.archive": "Det nedlastede arkivet kan ikke brukes.",
+  "next.scriptRuntime.error.disk": "Datamappen kunne ikke leses eller skrives.",
+  "next.refusal.SCRIPT_RUNTIME_BUSY": "Den installeres eller fjernes nå.",
+  "next.refusal.SCRIPT_RUNTIME_ALREADY_INSTALLED":
+    "Den er allerede installert.",
+  "next.refusal.SCRIPT_RUNTIME_NOT_INSTALLED": "Den er ikke installert.",
+  "next.refusal.SCRIPT_RUNTIME_VERSION_NOT_REPORTED":
+    "Den versjonen tilbys ikke.",
+  "next.refusal.SCRIPT_RUNTIME_LINE_NOT_OFFERED": "Den versjonen tilbys ikke.",
+  "next.refusal.SCRIPT_RUNTIME_DISK_FAILED":
+    "Datamappen kunne ikke leses eller skrives.",
   "next.postProcessing.interpretersNote":
     "tomt bruker det som ligger i PATH for daemonen",
   "next.postProcessing.directory": "Skriptmappe",

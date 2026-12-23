@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import { useState } from "react";
+import { useMutation, useQuery, type CombinedError } from "urql";
+import {
+  CHECK_SCRIPT_RUNTIMES_MUTATION,
+  INSTALL_SCRIPT_RUNTIME_MUTATION,
+  REMOVE_SCRIPT_RUNTIME_MUTATION,
+  SCRIPT_RUNTIMES_QUERY,
+  SET_SCRIPT_RUNTIME_AUTO_UPDATE_MUTATION,
+  UPGRADE_SCRIPT_RUNTIME_MUTATION,
+} from "@/graphql/queries";
+import { useTranslate } from "@/lib/context/translate-context";
+import { refusalMessage } from "@/lib/refusal";
+import { jobIds, testIds } from "@/next/testids";
+import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import {
+  DangerButton,
+  PrimaryButton,
+  SecondaryButton,
+  Select,
+  TextField,
+  Toggle,
+} from "../../../components/controls";
+import { Dialog } from "../../../components/Dialog";
+import { formatPercent, formatSize } from "../../../data/format";
+import {
+  lineLabel,
+  runtimeDroppedLine,
+  runtimeErrorText,
+  runtimeMoving,
+  runtimeOffered,
+  runtimeProgress,
+  runtimeUpgrades,
+  versionLabel,
+  type ScriptRuntime,
+  type ScriptRuntimeLine,
+  type ScriptRuntimeName,
+} from "../../../data/script-runtimes";
+import { useVisibleInterval } from "../../../data/timers";
+
+const REFRESH_MS = 2_000;
+
+type Outcome = Promise<{ error?: CombinedError }>;
+
+/** The toolchains the daemon installs, followed while one is on its way. */
+export function useScriptRuntimes() {
+  const [{ data }, refresh] = useQuery<{ scriptRuntimes: ScriptRuntime[] }>({
+    query: SCRIPT_RUNTIMES_QUERY,
+    requestPolicy: "cache-and-network",
+  });
+  const [, install] = useMutation(INSTALL_SCRIPT_RUNTIME_MUTATION);
+  const [, upgrade] = useMutation(UPGRADE_SCRIPT_RUNTIME_MUTATION);
+  const [, setAutoUpdate] = useMutation(
+    SET_SCRIPT_RUNTIME_AUTO_UPDATE_MUTATION,
+  );
+  const [, check] = useMutation(CHECK_SCRIPT_RUNTIMES_MUTATION);
+  const [, remove] = useMutation(REMOVE_SCRIPT_RUNTIME_MUTATION);
+
+  const runtimes = data?.scriptRuntimes ?? [];
+  const reread = () => refresh({ requestPolicy: "network-only" });
+  useVisibleInterval(reread, runtimes.some(runtimeMoving) ? REFRESH_MS : null);
+
+  const then = async (sent: Outcome) => {
+    const { error } = await sent;
+    reread();
+    return error;
+  };
+  const of = (runtime: ScriptRuntimeName) =>
+    runtimes.find((entry) => entry.runtime === runtime);
+  return {
+    of,
+    /** The version in use, empty for none. */
+    summary: (runtime: ScriptRuntimeName) => {
+      const version = of(runtime)?.version;
+      return version ? versionLabel(version) : "";
+    },
+    install: (runtime: ScriptRuntimeName, line: ScriptRuntimeLine) =>
+      then(install({ runtime, line })),
+    upgrade: (runtime: ScriptRuntimeName, version: string) =>
+      then(upgrade({ runtime, version })),
+    setAutoUpdate: (runtime: ScriptRuntimeName, enabled: boolean) =>
+      then(setAutoUpdate({ runtime, enabled })),
+    check: (runtime: ScriptRuntimeName) => then(check({ runtime })),
+    remove: (runtime: ScriptRuntimeName) => then(remove({ runtime })),
+  };
+}
+
+export type ScriptRuntimesControl = ReturnType<typeof useScriptRuntimes>;
+
+/** An interpreter's path, and under it the toolchain the daemon installs. */
+export function InterpreterField({
+  id,
+  label,
+  value,
+  placeholder,
+  onChange,
+  runtime,
+  control,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  placeholder: string;
+  onChange: (next: string) => void;
+  runtime: ScriptRuntimeName;
+  control: ScriptRuntimesControl;
+}) {
+  const managed = control.of(runtime);
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-[10px] sm:items-end">
+      <TextField
+        value={value}
+        onChange={onChange}
+        label={label}
+        placeholder={placeholder}
+        className="w-[268px] max-w-full"
+        testId={testIds.field(id)}
+      />
+      {managed && runtimeOffered(managed) ? (
+        <ManagedToolchain label={label} managed={managed} control={control} />
+      ) : null}
+    </div>
+  );
+}
+
+function ManagedToolchain({
+  label,
+  managed,
+  control,
+}: {
+  label: string;
+  managed: ScriptRuntime;
+  control: ScriptRuntimesControl;
+}) {
+  const t = useTranslate();
+  const { runtime } = managed;
+  const [sending, setSending] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [removing, setRemoving] = useState(false);
+
+  const send = async (sent: Promise<CombinedError | undefined>) => {
+    setSending(true);
+    setRefused(null);
+    const error = await sent;
+    setSending(false);
+    setRefused(error ? refusalMessage(t, error) : null);
+    return error === undefined;
+  };
+
+  const installing = managed.state === "INSTALLING";
+  const progress = runtimeProgress(managed);
+  const dropped = runtimeDroppedLine(managed);
+  const problem =
+    refused ?? (managed.error ? runtimeErrorText(t, managed.error) : null);
+
+  return (
+    <div
+      data-testid={jobIds.scriptRuntime(runtime)}
+      data-state={managed.state}
+      className="flex min-w-0 max-w-full flex-col items-start gap-[10px] sm:items-end"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        {managed.version === null ? null : (
+          <span
+            data-testid={jobIds.scriptRuntimeVersion(runtime)}
+            className="font-wv-mono text-[12.5px] text-wv-fg"
+          >
+            {versionLabel(managed.version)}
+          </span>
+        )}
+        {dropped === null ? null : (
+          <span className="text-[12.5px] text-wv-muted">
+            {t("next.scriptRuntime.lineDropped", { line: dropped })}
+          </span>
+        )}
+        {installing ? (
+          <span className="text-[12.5px] text-wv-muted">
+            {`${t("next.appearance.stage.downloading")} ${
+              progress === null
+                ? formatSize(managed.received ?? 0)
+                : formatPercent(progress)
+            }`}
+          </span>
+        ) : null}
+        {managed.version === null && !installing ? (
+          <SecondaryButton
+            icon="downloads"
+            disabled={sending}
+            testId={jobIds.scriptRuntimeDownload(runtime)}
+            onClick={() => {
+              setPicking(true);
+              void send(control.check(runtime));
+            }}
+          >
+            {t("next.job.download")}
+          </SecondaryButton>
+        ) : null}
+        {runtimeUpgrades(managed).map((version) => (
+          <SecondaryButton
+            key={version}
+            icon="update"
+            disabled={sending}
+            testId={jobIds.scriptRuntimeUpgrade(runtime, version)}
+            onClick={() => void send(control.upgrade(runtime, version))}
+          >
+            {t("next.scriptRuntime.upgrade", {
+              version: versionLabel(version, managed.version ?? undefined),
+            })}
+          </SecondaryButton>
+        ))}
+        {managed.version === null ? null : (
+          <DangerButton
+            icon="remove"
+            disabled={sending || installing}
+            testId={jobIds.scriptRuntimeRemove(runtime)}
+            onClick={() => setRemoving(true)}
+          >
+            {t("next.common.remove")}
+          </DangerButton>
+        )}
+      </div>
+      {managed.version === null ? null : (
+        <div className="flex items-center gap-3 text-[13px] text-wv-fg">
+          <span aria-hidden="true">{t("next.scriptRuntime.autoUpdate")}</span>
+          <Toggle
+            checked={managed.autoUpdate}
+            disabled={sending}
+            label={`${label}: ${t("next.scriptRuntime.autoUpdate")}`}
+            testId={jobIds.scriptRuntimeAutoUpdate(runtime)}
+            onChange={(enabled) =>
+              void send(control.setAutoUpdate(runtime, enabled))
+            }
+          />
+        </div>
+      )}
+      {problem === null || picking ? null : (
+        <div role="alert" className="text-[12.5px] text-wv-error">
+          {problem}
+        </div>
+      )}
+      <LinePicker
+        open={picking}
+        label={label}
+        managed={managed}
+        refused={refused}
+        sending={sending}
+        onDismiss={() => setPicking(false)}
+        onPick={async (line) => {
+          if (await send(control.install(runtime, line))) setPicking(false);
+        }}
+      />
+      <ConfirmDialog
+        open={removing}
+        title={t("next.firstRun.categories.remove", { name: label })}
+        body={managed.version === null ? null : versionLabel(managed.version)}
+        busy={sending}
+        confirmLabel={t("next.common.remove")}
+        onConfirm={() => {
+          setRemoving(false);
+          void send(control.remove(runtime));
+        }}
+        onDismiss={() => setRemoving(false)}
+      />
+    </div>
+  );
+}
+
+/** Which line to download, the newest unless another is chosen. */
+function LinePicker({
+  open,
+  label,
+  managed,
+  refused,
+  sending,
+  onDismiss,
+  onPick,
+}: {
+  open: boolean;
+  label: string;
+  managed: ScriptRuntime;
+  refused: string | null;
+  sending: boolean;
+  onDismiss: () => void;
+  onPick: (line: ScriptRuntimeLine) => void;
+}) {
+  const t = useTranslate();
+  const [chosen, setChosen] = useState<string | null>(null);
+  const { offered, checkError } = managed;
+  const pick =
+    offered.find((offer) => lineLabel(offer.line) === chosen) ?? offered[0];
+  const problem =
+    refused ?? (checkError ? runtimeErrorText(t, checkError) : null);
+  return (
+    <Dialog
+      open={open}
+      title={label}
+      width={440}
+      onDismiss={onDismiss}
+      testId={testIds.dialog("script-runtime-line")}
+      footer={
+        <>
+          <SecondaryButton onClick={onDismiss} testId={testIds.confirmDismiss}>
+            {t("action.cancel")}
+          </SecondaryButton>
+          <PrimaryButton
+            icon="downloads"
+            disabled={pick === undefined || sending}
+            testId={testIds.confirmAccept}
+            onClick={() => pick && onPick(pick.line)}
+          >
+            {t("next.job.download")}
+          </PrimaryButton>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 px-4 py-5 sm:px-6">
+        {pick ? (
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+            <span className="text-[13px] text-wv-fg">
+              {t("next.system.version")}
+            </span>
+            <Select
+              value={lineLabel(pick.line)}
+              options={offered.map((offer) => ({
+                value: lineLabel(offer.line),
+                label: lineLabel(offer.line),
+              }))}
+              label={t("next.system.version")}
+              testId={testIds.field("scriptRuntimeLine")}
+              onChange={setChosen}
+            />
+          </div>
+        ) : problem === null ? (
+          <span className="text-[13px] text-wv-muted">
+            {t("next.common.loading")}
+          </span>
+        ) : null}
+        {problem === null || managed.checking ? null : (
+          <div role="alert" className="text-[12.5px] text-wv-error">
+            {problem}
+          </div>
+        )}
+      </div>
+    </Dialog>
+  );
+}

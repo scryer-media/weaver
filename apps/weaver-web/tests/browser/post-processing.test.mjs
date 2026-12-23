@@ -173,6 +173,77 @@ test("event script limits are a section of the configuration and save with the r
   }
 });
 
+test("a toolchain is downloaded on the line chosen, and one installed is upgraded, kept current or removed", async () => {
+  const asked = async (page) =>
+    (await daemon(page)).requests.map(({ name, variables }) => [
+      name,
+      variables,
+    ]);
+  let page = await open();
+  try {
+    const dialog = page.getByTestId("dialog-script-runtime-line");
+    await page.getByTestId("script-runtime-download-GO").click();
+    await dialog.getByTestId("field-scriptRuntimeLine-selected-1.27").waitFor();
+    await dialog.getByTestId("confirm-accept").click();
+    await dialog.waitFor({ state: "detached" });
+    await page
+      .locator('[data-testid="script-runtime-GO"][data-state="INSTALLING"]')
+      .getByText("Downloading 25%")
+      .waitFor();
+    await page.getByTestId("script-runtime-download-PYTHON").click();
+    // The newest line is chosen already.
+    await dialog.getByTestId("field-scriptRuntimeLine-selected-3.15").waitFor();
+    await shot(page, "python-lines");
+    await dialog.getByTestId("field-scriptRuntimeLine").click();
+    await page.getByTestId("field-scriptRuntimeLine-option-3.13").click();
+    await dialog.getByTestId("confirm-accept").click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(await asked(page), [
+      ["CheckScriptRuntimes", { runtime: "GO" }],
+      [
+        "InstallScriptRuntime",
+        { runtime: "GO", line: { major: 1, minor: 27 } },
+      ],
+      ["CheckScriptRuntimes", { runtime: "PYTHON" }],
+      [
+        "InstallScriptRuntime",
+        { runtime: "PYTHON", line: { major: 3, minor: 13 } },
+      ],
+    ]);
+  } finally {
+    await page.close();
+  }
+  page = await open("?runtimes");
+  try {
+    const go = page.getByTestId("script-runtime-GO");
+    await go.getByTestId("script-runtime-upgrade-GO-1.26.12").waitFor();
+    await go.getByTestId("script-runtime-upgrade-GO-1.27.5").waitFor();
+    await shot(page, "toolchains");
+    // With auto-update on, the safe version is no longer the operator's to take.
+    await go.getByTestId("script-runtime-auto-update-GO").click();
+    await go
+      .getByTestId("script-runtime-upgrade-GO-1.26.12")
+      .waitFor({ state: "detached" });
+    await go.getByTestId("script-runtime-upgrade-GO-1.27.5").click();
+    await go
+      .getByTestId("script-runtime-version-GO")
+      .getByText("1.27.5")
+      .waitFor();
+    await go.getByTestId("script-runtime-remove-GO").click();
+    await page.getByTestId("confirm-accept").click();
+    await page.getByTestId("script-runtime-download-GO").waitFor();
+    assert.deepEqual(await asked(page), [
+      ["SetScriptRuntimeAutoUpdate", { runtime: "GO", enabled: true }],
+      ["UpgradeScriptRuntime", { runtime: "GO", version: "1.27.5" }],
+      ["RemoveScriptRuntime", { runtime: "GO" }],
+    ]);
+    // The path typed is kept apart from the toolchain.
+    assert.equal((await stored(page)).goInterpreter, null);
+  } finally {
+    await page.close();
+  }
+});
+
 test("when instances for every category run is a setting saved with the rest of the configuration", async () => {
   const page = await open();
   try {

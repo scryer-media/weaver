@@ -4657,6 +4657,31 @@ type MutationRoot {
 	that asked not to be asked anything for now is not asked.
 	"""
 	testCrossSeedIndexer(id: Int!): CrossSeedIndexerTest!
+	"""
+	Download and install a toolchain, and return at once. Without a line
+	it is the newest stable version.
+	"""
+	installScriptRuntime(runtime: ScriptRuntimeName!, line: ScriptRuntimeLineInput): [ScriptRuntime!]!
+	"""
+	Install a version the last check reported beside the one in use, and
+	return at once. Scripts that start once it is installed use it.
+	"""
+	upgradeScriptRuntime(runtime: ScriptRuntimeName!, version: String!): [ScriptRuntime!]!
+	"""
+	Choose whether Weaver installs a later patch of the installed line by
+	itself. A later line is only ever reported.
+	"""
+	setScriptRuntimeAutoUpdate(runtime: ScriptRuntimeName!, enabled: Boolean!): [ScriptRuntime!]!
+	"""
+	Ask which versions there are, and return at once: of `runtime`,
+	installed or not, or without it of every installed toolchain.
+	"""
+	checkScriptRuntimes(runtime: ScriptRuntimeName): [ScriptRuntime!]!
+	"""
+	Take an installed toolchain out of use at once. Its files are deleted
+	when Weaver next starts, so a script running on it can finish.
+	"""
+	removeScriptRuntime(runtime: ScriptRuntimeName!): [ScriptRuntime!]!
 }
 
 type NamedId {
@@ -6292,6 +6317,11 @@ type QueryRoot {
 	The proxies made from an account's servers, or from any account's.
 	"""
 	vpnProxyLinks(accountId: Int): [VpnProxyLink!]!
+	"""
+	The Python and Go toolchains Weaver can install for scripts, and what
+	the last check found. Contacts nobody.
+	"""
+	scriptRuntimes: [ScriptRuntime!]!
 }
 
 type QueueAttention {
@@ -7647,6 +7677,192 @@ type ScriptRunPage {
 type ScriptRunStatusCount {
 	status: ScriptStatusGql!
 	count: Int!
+}
+
+type ScriptRuntime {
+	runtime: ScriptRuntimeName!
+	state: ScriptRuntimeState!
+	"""
+	The version scripts run on, during an install or upgrade too.
+	"""
+	version: String
+	"""
+	Where the line of `version` stands. Null without one.
+	"""
+	lineState: ScriptRuntimeLineState
+	"""
+	Bytes downloaded, while installing.
+	"""
+	received: Int
+	"""
+	Bytes to download, while installing, once known.
+	"""
+	total: Int
+	"""
+	Why the last install or upgrade failed.
+	"""
+	error: ScriptRuntimeError
+	"""
+	Whether Weaver installs a later patch of the installed line by itself.
+	"""
+	autoUpdate: Boolean!
+	"""
+	The newest version of the installed line, when newer than the installed one.
+	"""
+	availableSafe: String
+	"""
+	The newest version of a later line, which may break scripts. Only ever
+	installed when asked for.
+	"""
+	availableUnsafe: String
+	"""
+	The lines the last check found, newest first. Empty until a check.
+	"""
+	offered: [ScriptRuntimeOffer!]!
+	"""
+	Whether a check runs now.
+	"""
+	checking: Boolean!
+	"""
+	When the last check ended.
+	"""
+	checkedAt: DateTime
+	"""
+	Why the last check failed. What an earlier one found still stands.
+	"""
+	checkError: ScriptRuntimeError
+}
+
+type ScriptRuntimeError {
+	code: ScriptRuntimeErrorCode!
+	message: String!
+}
+
+"""
+Why an install or a check failed.
+"""
+enum ScriptRuntimeErrorCode {
+	"""
+	The request did not get through on the default outbound route.
+	"""
+	ROUTE_FAILED
+	"""
+	The download host answered with an HTTP error.
+	"""
+	HTTP_STATUS
+	"""
+	The answer was larger than Weaver takes.
+	"""
+	TOO_LARGE
+	"""
+	The transfer broke off.
+	"""
+	BROKEN_OFF
+	"""
+	The transfer stood still.
+	"""
+	STALLED
+	"""
+	The version listing is not in a form Weaver reads.
+	"""
+	LISTING_UNREADABLE
+	"""
+	The version listing has no stable version for this machine.
+	"""
+	NO_RELEASE
+	"""
+	The version listing has no version of the line asked for.
+	"""
+	LINE_NOT_LISTED
+	"""
+	The archive is not of the length it should be.
+	"""
+	LENGTH_MISMATCH
+	"""
+	The archive does not match its published SHA-256.
+	"""
+	HASH_MISMATCH
+	"""
+	The archive holds something that is not unpacked.
+	"""
+	ARCHIVE_UNSAFE
+	"""
+	The archive could not be read.
+	"""
+	ARCHIVE_UNREADABLE
+	"""
+	The data folder could not be written.
+	"""
+	DISK_FAILED
+}
+
+"""
+A `major.minor` line of versions.
+"""
+type ScriptRuntimeLine {
+	major: Int!
+	minor: Int!
+}
+
+"""
+A `major.minor` line of versions.
+"""
+input ScriptRuntimeLineInput {
+	major: Int!
+	minor: Int!
+}
+
+"""
+Where the line of the installed version stands with its publisher.
+"""
+enum ScriptRuntimeLineState {
+	"""
+	No listing has been read since Weaver started.
+	"""
+	UNCHECKED
+	"""
+	The line still gets versions.
+	"""
+	LISTED
+	"""
+	The publisher no longer lists the line, so it gets no safe update.
+	"""
+	NO_LONGER_LISTED
+}
+
+enum ScriptRuntimeName {
+	PYTHON
+	GO
+}
+
+"""
+A line that can be installed.
+"""
+type ScriptRuntimeOffer {
+	line: ScriptRuntimeLine!
+	"""
+	Its newest version.
+	"""
+	version: String!
+}
+
+enum ScriptRuntimeState {
+	"""
+	Weaver installs toolchains on Linux only.
+	"""
+	UNSUPPORTED
+	"""
+	There is no build for this machine.
+	"""
+	UNAVAILABLE
+	NOT_INSTALLED
+	INSTALLING
+	INSTALLED
+	"""
+	The last install or upgrade failed. A toolchain installed before it
+	is still in use, and `version` names it.
+	"""
+	FAILED
 }
 
 enum ScriptStatusGql {
