@@ -369,6 +369,16 @@ impl PieceTracker {
         self.acquire_admitted_piece(req, |_| true)
     }
 
+    /// Whether a peer that has `piece` may be handed it: it is queued, and
+    /// for a peer on parole no one has started it.
+    pub fn may_reserve(&self, piece: ValidPieceIndex, on_parole: bool) -> bool {
+        let options = PickOptions {
+            on_parole,
+            ..Default::default()
+        };
+        self.chunks.is_piece_queued(piece) && may_hand(&self.chunks, &|_| true, options, piece)
+    }
+
     /// [`Self::acquire_piece`], with `admit` asked of the one piece step 1 would
     /// reserve. A piece it refuses stays queued and no other is reserved in its
     /// place: the refusal is a lack of room, not of that piece. A steal takes a
@@ -807,8 +817,7 @@ impl PieceTracker {
         });
     }
 
-    /// Release all pieces owned by a peer: it died, choked us, or rejected
-    /// a request.
+    /// Release all pieces owned by a peer: it died or choked us.
     ///
     /// Moves all pieces owned by the peer from IN_FLIGHT back to QUEUED, with
     /// the chunks they already received, so the next owner asks only for the
@@ -822,6 +831,34 @@ impl PieceTracker {
             .collect();
         self.release_blocks_taken_by(peer);
         self.requeue(owned)
+    }
+
+    /// `peer` will not deliver `piece`: when it owns the piece, that goes
+    /// back to the queue with the chunks it already received; else the
+    /// blocks it took of it in the end game are its no longer. Returns
+    /// whether the piece was released.
+    pub fn release_piece_asked_of(&mut self, peer: PeerHandle, piece: ValidPieceIndex) -> bool {
+        if self
+            .inflight
+            .get(&piece)
+            .is_some_and(|info| info.peer == peer)
+        {
+            return self.requeue(vec![piece]) > 0;
+        }
+        if self.doubled.contains(&piece) {
+            let doubled = self
+                .slots
+                .lock_also(piece)
+                .as_deref_mut()
+                .is_some_and(|held| {
+                    held.duplicates.retain(|(_, holder)| *holder != peer);
+                    !held.duplicates.is_empty()
+                });
+            if !doubled {
+                self.doubled.remove(&piece);
+            }
+        }
+        false
     }
 
     /// The newest piece `peer` owns that waits on it alone goes back to the
@@ -1691,6 +1728,43 @@ mod tests {
         // A copy of a block of a piece we have is not written.
         tracker.mark_piece_hash_ok(piece);
         assert_eq!(tracker.block_arrived(&last, slow), Arrival::Discard);
+    }
+
+    #[test]
+    fn a_peer_that_rejects_a_piece_gives_back_that_piece_alone() {
+        let mut tracker = tracker(3);
+        let (rejecting, other) = (peer(1), peer(2));
+        let kept = reserved(tracker.acquire_piece(ask(rejecting, all, one)));
+        let given_back = reserved(tracker.acquire_piece(ask(rejecting, all, one)));
+        let others = reserved(tracker.acquire_piece(ask(other, all, one)));
+        let [kept, given_back, others] = [kept, given_back, others].map(|p| index(&tracker, p));
+
+        assert!(tracker.release_piece_asked_of(rejecting, given_back));
+        assert!(tracker.is_owned_by(kept, rejecting));
+        assert!(!tracker.is_inflight(given_back));
+
+        // A block it doubled of another's piece is free again, and the piece
+        // stays its owner's.
+        tracker
+            .slots
+            .lock(others)
+            .as_deref_mut()
+            .unwrap()
+            .duplicates
+            .push((3, rejecting));
+        tracker.doubled.insert(others);
+        assert!(!tracker.release_piece_asked_of(rejecting, others));
+        assert!(tracker.is_owned_by(others, other));
+        assert!(
+            tracker
+                .slots
+                .lock(others)
+                .as_deref()
+                .unwrap()
+                .duplicates
+                .is_empty()
+        );
+        assert!(tracker.doubled.is_empty());
     }
 
     #[test]

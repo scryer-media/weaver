@@ -852,6 +852,12 @@ impl ChunkTracker {
             .filter_map(|id| self.lengths.validate_piece_index(id.try_into().ok()?))
     }
 
+    /// Whether a peer may be handed `piece`, as one of
+    /// [`Self::iter_queued_pieces`].
+    pub(crate) fn is_piece_queued(&self, piece: ValidPieceIndex) -> bool {
+        self.queue_pieces[piece.get_usize()]
+    }
+
     /// The fetch priority of `piece`.
     pub(crate) fn priority(&self, piece: ValidPieceIndex) -> PiecePriority {
         self.selection.priorities[piece.get_usize()]
