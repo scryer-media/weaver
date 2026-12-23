@@ -19,9 +19,11 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::num::NonZeroU32;
 
 mod openings;
+mod replied;
 use super::spent::Spent;
 use crate::tunnels::replay::Replay;
 use openings::Openings;
+use replied::{Handshake, Replied};
 use weaver_i2p_proto::{
     i2np::{Header, Message, MessageType, expired},
     lease::{self, Key, Lease},
@@ -72,8 +74,9 @@ const STALLED: u32 = 20;
 const OPENING_LIFE: u32 = 120;
 /// The reply tags an address keeps, without their keys, of openings of ours
 /// that were answered: every tag of the last 128, each until its opening's
-/// `OPENING_LIFE` ends. One client with five torrents had 39 answered in
-/// its first two minutes.
+/// `OPENING_LIFE` ends. They are the tags that were used, and all those of
+/// an opening whose handshake is no longer kept (`replied`). One client
+/// with five torrents had 39 answered in its first two minutes.
 const SPENT_TAGS: usize = 128 * ratchet::REPLY_TAGS;
 /// While an opening is unanswered no other is sent to its peer for this
 /// long: a new session message always takes a new ephemeral key, and the
@@ -141,8 +144,11 @@ pub(super) struct Crypto {
     extra: Option<Charge>,
     peak: usize,
     peers: HashMap<Slot, State>,
-    // Reply tags of our openings that were answered, until the opening's
-    // own time: a far end may answer more than one copy of it.
+    // The handshakes of our openings that were answered, until the
+    // opening's own time: they open every further reply.
+    replied: Replied,
+    // Reply tags of those openings that were used, or whose handshake is
+    // not kept, for the same time.
     spent: Spent<u32>,
     // When garlic for no session we hold last reached this address.
     unreadable: Option<NonZeroU32>,
@@ -363,6 +369,7 @@ impl Crypto {
             tags: HashMap::new(),
             owners: Vec::new(),
             holes: Storage::default(),
+            replied: Replied::default(),
             spent: Spent::default(),
             free: Vec::new(),
             held: 0,
@@ -1124,6 +1131,7 @@ impl Crypto {
             self.timers.first().map(|v| v.0),
             self.retirement.first().map(|v| v.0),
             self.windows.first().map(|v| v.0),
+            self.replied.deadline(),
             self.spent.deadline(),
             self.updates.first().map(|v| v.0),
             self.quiet.first().map(|v| v.0),
@@ -1139,6 +1147,7 @@ impl Crypto {
 
     pub fn expire(&mut self, now: u32) {
         self.cache.expire(now);
+        self.replied.expire(&self.budget, now);
         self.spent.expire(&self.budget, now);
         if self.openings.deadline().is_some_and(|due| due <= now) {
             let before = self.openings.bytes();
@@ -1351,19 +1360,21 @@ impl Crypto {
             Phase::Answering(_) | Phase::Active(_) => Side::Remote,
         };
         let ms = now.saturating_sub(state.created).saturating_mul(1000);
-        if let Phase::Opening(init) = &state.phase {
-            for tag in init.tags() {
-                self.tags.remove(&tag);
-                self.spent
-                    .keep(&self.budget, SPENT_TAGS, tag, state.expires);
-            }
-        }
         let owner = state.owner;
         for tag in session.tags() {
             self.tags.insert(tag, owner);
         }
-        state.phase = Phase::Active(Box::new(session));
+        let phase = std::mem::replace(&mut state.phase, Phase::Active(Box::new(session)));
         state.created = now;
+        if let Phase::Opening(init) = phase {
+            for tag in init.tags() {
+                self.tags.remove(&tag);
+            }
+            let remote = state.remote;
+            let handshake = Handshake { slot, remote, init };
+            self.replied
+                .keep(&self.budget, &mut self.spent, handshake, state.expires);
+        }
         self.garlic(Garlic::Established { by, ms });
         self.update(slot, Some(now))?;
         self.prefer(slot);
@@ -1694,6 +1705,10 @@ impl Crypto {
     }
 }
 
+/// A later reply as opened: the session of its opening, the key it is
+/// bound to, and what it carried.
+type Later = (Slot, Key, zeroize::Zeroizing<Vec<u8>>);
+
 impl Crypto {
     fn tagged(
         &mut self,
@@ -1729,6 +1744,35 @@ impl Crypto {
         }
     }
 
+    /// Opens a further reply to an answered opening, when its handshake is
+    /// kept. The session it would set up is dropped: the first reply's
+    /// stays the one both ends use, and reads on as after any message.
+    fn later(&mut self, tag: [u8; 8], wire: &[u8], now: u32) -> Option<Result<Later>> {
+        let (ends, handshake) = self.replied.find(&tag)?;
+        let (slot, remote) = (handshake.slot, handshake.remote);
+        let opened = handshake.init.finish(self.keys.secret(remote), wire);
+        // An authenticated reply spends its tag even when its payload is
+        // refused.
+        if !handshake.init.tags().any(|unused| unused == tag) {
+            self.replied.used(&tag);
+            self.spent.keep(&self.budget, SPENT_TAGS, tag, ends);
+        }
+        let plain = match opened {
+            Ok((_, plain)) => plain,
+            Err(error) => return Some(Err(error.into())),
+        };
+        // The session may have ended since; what the reply carries is
+        // still its peer's.
+        if let Some(state) = self.peers.get_mut(&slot) {
+            state.received = now;
+            state.waiting = None;
+            if self.update(slot, Some(now)).is_ok() {
+                self.prefer(slot);
+            }
+        }
+        Some(Ok((slot, remote, plain)))
+    }
+
     pub fn receive(
         &mut self,
         outer: Message<'_>,
@@ -1750,14 +1794,23 @@ impl Crypto {
             return Err(Dropped::new(Discard::Malformed));
         }
         let tag = *wire.first_chunk::<8>().because(Discard::Malformed)?;
-        let known = self
+        let owner = self
             .tags
             .get(&tag)
             .and_then(|&i| self.owners.get(i as usize).copied().flatten());
+        // The session it came on, which may have ended when it is a later
+        // reply, and the key it is bound to.
+        let mut known = None;
         let mut opening = None;
-        let plain = if let Some(peer) = known {
-            self.tagged(peer, tag, wire, now)
-                .because(Discard::SessionFailed)?
+        let plain = if let Some(slot) = owner {
+            let plain = self.tagged(slot, tag, wire, now);
+            let plain = plain.because(Discard::SessionFailed)?;
+            known = Some((slot, self.peers[&slot].remote));
+            plain
+        } else if let Some(later) = self.later(tag, wire, now) {
+            let (slot, remote, plain) = later.because(Discard::SessionFailed)?;
+            known = Some((slot, remote));
+            plain
         } else if self.spent.holds(&tag) {
             return Err(Dropped::new(Discard::LaterReply));
         } else {
@@ -1816,8 +1869,9 @@ impl Crypto {
                 Block::Destination(owner, msg) if *owner == self.keys.hash => msg,
                 Block::Destination(..) => return Err(Dropped::new(Discard::NotForUs)),
                 Block::Ack(acks) => {
-                    if let Some(slot) = known {
-                        let state = self.peers.get_mut(&slot).unwrap();
+                    if let Some((slot, _)) = known
+                        && let Some(state) = self.peers.get_mut(&slot)
+                    {
                         for ack in acks.as_chunks::<4>().0 {
                             let pair = (
                                 u16::from_be_bytes([ack[0], ack[1]]),
@@ -1885,7 +1939,7 @@ impl Crypto {
             }
         }
         let Some(peer) = known
-            .map(|slot| slot.0)
+            .map(|(slot, _)| slot.0)
             .or_else(|| record.as_ref().map(|r| r.hash()))
         else {
             let (_, _, key) = opening.because(Discard::UnknownSender)?;
@@ -1899,18 +1953,15 @@ impl Crypto {
             let remote = opening
                 .as_ref()
                 .map(|(_, key, _)| *key)
-                .or_else(|| known.map(|id| self.peers[&id].remote))
+                .or_else(|| known.map(|(_, remote)| remote))
                 .because(Discard::LeaseSet)?;
             if record.hash() != peer || !record.keys().any(|k| k == remote) {
                 return Err(Dropped::new(Discard::LeaseSet));
             }
+            let session = known.and_then(|(slot, _)| self.peers.get(&slot));
+            let local = session.is_some_and(|state| state.local);
             self.cache
-                .learn(
-                    &self.budget,
-                    &record,
-                    now,
-                    known.is_some_and(|id| self.peers[&id].local),
-                )
+                .learn(&self.budget, &record, now, local)
                 .because(Discard::LeaseSet)?;
             self.events
                 .emit(Event::Lease(crate::events::LeaseSet::PeerUpdated {
@@ -1957,19 +2008,21 @@ impl Crypto {
             }
             id
         } else {
-            known.because(Discard::UnknownSender)?
+            known.because(Discard::UnknownSender)?.0
         };
-        if !data.is_empty() {
-            self.carried(slot);
+        if let Some(state) = self.peers.get(&slot) {
+            if let Phase::Active(s) = &state.phase {
+                reply |= s.needs_reply();
+            }
+            if !data.is_empty() {
+                self.carried(slot);
+            }
+            if terminated {
+                self.garlic(Garlic::Terminated);
+                self.remove(slot);
+            }
         }
-        if let Phase::Active(s) = &self.peers[&slot].phase {
-            reply |= s.needs_reply();
-        }
-        if terminated {
-            self.garlic(Garlic::Terminated);
-            self.remove(slot);
-            reply = false;
-        }
+        reply &= !terminated;
         Ok(Received {
             peer: Origin::Known(peer),
             data,
@@ -3650,10 +3703,103 @@ mod tests {
         assert!(b.receive(parse(&open), now).is_ok());
     }
 
-    // The far end replies to our opening more than once before it reads
-    // from us. Each reply after the first is known for one until the
-    // opening's own time ends, and does not make the session look
-    // unreadable: only garlic for no session we hold does.
+    // The far end of `open`, as one that reads nothing after it.
+    fn answerer(b: &Crypto, open: &Delivery) -> Responder {
+        let wire = &parse(open).payload[4..];
+        let suite = suite(Some(MlKem::MlKem768));
+        let accepted = Responder::accept(suite, &b.keys.hybrid, wire, NOW.into());
+        accepted.unwrap().0
+    }
+
+    // What the garlic `wire` is sent as.
+    fn body(wire: &[u8]) -> Vec<u8> {
+        let mut body = (wire.len() as u32).to_be_bytes().to_vec();
+        body.extend(wire);
+        body
+    }
+
+    // A message of `data` for `to`, as a far end seals one.
+    fn message(to: DestHash, data: &[u8], now: u32) -> Vec<u8> {
+        let message = Message {
+            kind: MessageType::Data,
+            id: 7,
+            expiration_ms: (u64::from(now) + 60) * 1000,
+            payload: data,
+        };
+        payload::encode(&[Block::Destination(to, message)]).unwrap()
+    }
+
+    // The next reply `far` sends `to` with `data`, and its session.
+    fn answer(
+        env: &mut impl Env,
+        far: &mut Responder,
+        to: DestHash,
+        data: &[u8],
+        now: u32,
+    ) -> (Session, Vec<u8>) {
+        let ephemeral = Ephemeral::generate(|b| env.fill(b)).unwrap();
+        let reply = far.reply_next(ephemeral, &message(to, data, now));
+        let (session, wire) = reply.unwrap();
+        (session, body(&wire))
+    }
+
+    fn take(a: &mut Crypto, body: &[u8], now: u32) -> std::result::Result<Vec<Bytes>, Discard> {
+        let garlic = Message {
+            kind: MessageType::Garlic,
+            id: 1,
+            expiration_ms: u64::from(now) * 1000,
+            payload: body,
+        };
+        let got = a.receive(garlic, now);
+        got.map(|got| got.data).map_err(|dropped| dropped.reason)
+    }
+
+    // A far end sends every message as a further reply until it reads one
+    // of ours on the session. Each is read, and the session of the first
+    // reply stays the one both ends use.
+    #[test]
+    fn every_reply_to_an_opening_is_read_and_the_first_session_stays() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(86);
+        let mut a = party(&mut env, 1);
+        let b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        know(&mut a, &b);
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        let mut far = answerer(&b, &open);
+        let (mut session, first) = answer(&mut env, &mut far, left, b"\0\0\0\x01a", NOW);
+        let (_, second) = answer(&mut env, &mut far, left, b"\0\0\0\x01b", NOW + 9);
+        let (_, third) = answer(&mut env, &mut far, left, b"\0\0\0\x01c", NOW + 18);
+        let got = take(&mut a, &first, NOW).unwrap();
+        assert_eq!(got[0].as_ref(), b"\0\0\0\x01a");
+        let slot = a.primary(right).unwrap();
+        let sent = a.send(&mut env, right, Some(b"\0\0\0\x01d"), NOW).unwrap();
+        assert!(session.open(&parse(&sent).payload[4..], NOW).is_ok());
+        let next = a.next_message(right);
+        // The last sent arrives first.
+        let got = take(&mut a, &third, NOW + 18);
+        assert_eq!(got.unwrap()[0].as_ref(), b"\0\0\0\x01c");
+        let got = take(&mut a, &second, NOW + 18);
+        assert_eq!(got.unwrap()[0].as_ref(), b"\0\0\0\x01b");
+        assert_eq!((a.primary(right), a.peers.len()), (Some(slot), 1));
+        assert_eq!(a.next_message(right), next);
+        // A replayed copy of any of them is refused by its tag.
+        for replayed in [&first, &second, &third] {
+            let refused = take(&mut a, replayed, NOW + 19);
+            assert_eq!(refused, Err(Discard::LaterReply));
+        }
+        assert_eq!(a.unreadable, None);
+        let sent = a.send(&mut env, right, Some(b"\0\0\0\x01e"), NOW + 19);
+        let wire = sent.unwrap();
+        assert!(session.open(&parse(&wire).payload[4..], NOW + 19).is_ok());
+        let back = session.seal(&message(left, b"\0\0\0\x01f", NOW + 19));
+        let got = take(&mut a, &body(&back.unwrap()), NOW + 19);
+        assert_eq!(got.unwrap()[0].as_ref(), b"\0\0\0\x01f");
+        assert_eq!((a.primary(right), a.peers.len()), (Some(slot), 1));
+    }
+
+    // Garlic under a tag of an answered opening is known for a reply to it
+    // until the opening's own time ends, and does not make the session
+    // look unreadable: only garlic for no session we hold does.
     #[test]
     fn a_later_reply_to_an_answered_opening_is_known_and_restarts_nothing() {
         let mut env = Simulation::new(UNIX_EPOCH).env(84);
@@ -3686,39 +3832,146 @@ mod tests {
             };
             a.receive(later, now).err().map(|d| d.reason)
         };
-        // The tag the first reply used is among them.
+        // The tag the first reply used is spent. The others are held with
+        // the handshake, which opens none of these.
+        let used = *parse(&reply).payload[4..].first_chunk::<8>().unwrap();
         for &tag in &tags {
-            assert_eq!(reason(&mut a, tag, first + 1), Some(Discard::LaterReply));
+            let expected = if tag == used {
+                Discard::LaterReply
+            } else {
+                Discard::SessionFailed
+            };
+            assert_eq!(reason(&mut a, tag, first + 1), Some(expected));
         }
         assert_eq!(a.unreadable, None);
         a.send(&mut env, right, None, first + 2).unwrap();
         assert_eq!(a.primary(right), Some(old));
         // A tag of no session or opening we know still marks the address.
         let ends = NOW + OPENING_LIFE;
-        assert_eq!(reason(&mut a, tags[5], ends - 1), Some(Discard::LaterReply));
+        let failed = Some(Discard::SessionFailed);
+        assert_eq!(reason(&mut a, tags[5], ends - 1), failed);
         assert_eq!(a.unreadable, None);
         assert_eq!(reason(&mut a, tags[5], ends), Some(Discard::NoSession));
         assert_eq!(a.unreadable, NonZeroU32::new(ends));
-        assert_eq!(a.spent.bytes(), 0);
+        assert_eq!((a.replied.bytes(), a.spent.bytes()), (0, 0));
     }
 
-    // An address keeps the tags of the last answered openings only, and
-    // each is charged.
+    // The reply is its peer's whether or not the session of the first one
+    // is still held, and starts none.
     #[test]
-    fn the_tags_of_answered_openings_are_bounded_and_charged() {
+    fn a_later_reply_is_read_after_its_session_ended() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(87);
+        let mut a = party(&mut env, 1);
+        let b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        know(&mut a, &b);
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        let mut far = answerer(&b, &open);
+        let (_, first) = answer(&mut env, &mut far, left, b"\0\0\0\x01a", NOW);
+        let (_, second) = answer(&mut env, &mut far, left, b"\0\0\0\x01b", NOW);
+        take(&mut a, &first, NOW).unwrap();
+        a.remove(a.primary(right).unwrap());
+        let got = take(&mut a, &second, NOW + 1).unwrap();
+        assert_eq!(got[0].as_ref(), b"\0\0\0\x01b");
+        assert!(a.peers.is_empty() && a.tags.is_empty());
+    }
+
+    // The handshake of an answered opening is charged, and goes with its
+    // tags when the opening's time ends: a reply then is no session's.
+    #[test]
+    fn an_answered_openings_handshake_goes_at_the_openings_own_time() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(88);
+        let budget = Budget::configured(64).unwrap();
+        let mut a = party_on(&mut env, 1, budget.clone());
+        let b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        know(&mut a, &b);
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        let Phase::Opening(init) = &a.peers[&a.primary(right).unwrap()].phase else {
+            panic!()
+        };
+        let holds = init.held_bytes() + replied::ENTRY_BYTES;
+        let mut far = answerer(&b, &open);
+        let (_, first) = answer(&mut env, &mut far, left, b"\0\0\0\x01a", NOW);
+        let ends = NOW + OPENING_LIFE;
+        let (_, last) = answer(&mut env, &mut far, left, b"\0\0\0\x01b", ends - 1);
+        let (_, late) = answer(&mut env, &mut far, left, b"\0\0\0\x01c", ends);
+        let before = budget.used(Class::Directory);
+        take(&mut a, &first, NOW + 1).unwrap();
+        assert_eq!((a.replied.len(), a.replied.bytes()), (1, holds));
+        let used = before + holds + a.spent.bytes();
+        assert_eq!(budget.used(Class::Directory), used);
+        assert_eq!(a.replied.deadline(), Some(ends));
+        assert!(take(&mut a, &last, ends - 1).is_ok());
+        assert_eq!(take(&mut a, &late, ends), Err(Discard::NoSession));
+        assert_eq!((a.replied.len(), a.replied.bytes()), (0, 0));
+        assert_eq!(a.spent.bytes(), 0);
+        assert_eq!(budget.used(Class::Directory), before);
+    }
+
+    // Without room in the budget a handshake is not kept: its tags are
+    // known without their keys, or unknown when they have no room either.
+    #[test]
+    fn an_answered_opening_without_room_for_its_handshake_keeps_its_tags() {
+        let mut env = Simulation::new(UNIX_EPOCH).env(89);
+        let budget = Budget::configured(64).unwrap();
+        let mut a = party_on(&mut env, 1, budget.clone());
+        let b = party(&mut env, 2);
+        let (left, right) = (a.keys.hash, b.keys.hash);
+        know(&mut a, &b);
+        let open = a.send(&mut env, right, None, NOW).unwrap();
+        let mut far = answerer(&b, &open);
+        let (_, first) = answer(&mut env, &mut far, left, b"\0\0\0\x01a", NOW);
+        let (_, second) = answer(&mut env, &mut far, left, b"\0\0\0\x01b", NOW);
+        let tags = ratchet::REPLY_TAGS * Spent::<u32>::ENTRY_BYTES;
+        let room = budget.free(Class::Directory) - tags;
+        let _full = budget.charge(Class::Directory, room).unwrap();
+        take(&mut a, &first, NOW).unwrap();
+        assert_eq!((a.replied.len(), a.replied.bytes()), (0, 0));
+        assert_eq!((a.spent.len(), a.spent.bytes()), (12, tags));
+        assert_eq!(take(&mut a, &second, NOW), Err(Discard::LaterReply));
+        assert_eq!(a.unreadable, None);
+    }
+
+    // An address keeps the handshakes of the last answered openings only,
+    // each charged. Past the limit the oldest leaves its tags, without
+    // their keys.
+    #[test]
+    fn the_handshakes_of_answered_openings_are_bounded_and_charged() {
         let mut env = Simulation::new(UNIX_EPOCH).env(85);
         let budget = Budget::configured(64).unwrap();
         let mut a = party_on(&mut env, 1, budget.clone());
-        for answered in 1..=130 {
-            let mut other = party(&mut env, (answered % 90) as u8 + 2);
-            establish(&mut env, &mut a, &mut other);
-            assert_eq!(a.spent.len(), answered.min(128) * ratchet::REPLY_TAGS);
+        let left = a.keys.hash;
+        let (mut later, mut each) = (Vec::new(), 0);
+        for answered in 1..=replied::LIMIT + 2 {
+            let other = party(&mut env, (answered % 90) as u8 + 2);
+            know(&mut a, &other);
+            let open = a.send(&mut env, other.keys.hash, None, NOW).unwrap();
+            let mut far = answerer(&other, &open);
+            let (_, first) = answer(&mut env, &mut far, left, b"\0\0\0\x01a", NOW);
+            later.push(answer(&mut env, &mut far, left, b"\0\0\0\x01b", NOW).1);
+            take(&mut a, &first, NOW).unwrap();
+            if answered == 1 {
+                each = a.replied.bytes();
+            }
+            let kept = answered.min(replied::LIMIT);
+            assert_eq!((a.replied.len(), a.replied.bytes()), (kept, kept * each));
+            // One used tag of each, and the others of each not kept.
+            let unkept = (answered - kept) * (ratchet::REPLY_TAGS - 1);
+            assert_eq!(a.spent.len(), answered + unkept);
         }
-        let bytes = a.spent.bytes();
-        assert_eq!(bytes, SPENT_TAGS * Spent::<u32>::ENTRY_BYTES);
+        for reply in &later[..2] {
+            assert_eq!(take(&mut a, reply, NOW), Err(Discard::LaterReply));
+        }
+        for reply in &later[2..] {
+            assert!(take(&mut a, reply, NOW).is_ok());
+        }
+        assert_eq!(a.unreadable, None);
+        assert!(a.spent.len() <= SPENT_TAGS);
+        let bytes = a.replied.bytes() + a.spent.bytes();
         let used = budget.used(Class::Directory);
-        a.spent.expire(&budget, NOW + OPENING_LIFE);
-        assert_eq!((a.spent.len(), a.spent.bytes()), (0, 0));
+        a.expire(NOW + OPENING_LIFE);
+        assert_eq!((a.replied.bytes(), a.spent.bytes()), (0, 0));
         assert_eq!(budget.used(Class::Directory), used - bytes);
     }
 

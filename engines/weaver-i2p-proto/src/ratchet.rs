@@ -466,7 +466,7 @@ impl Responder {
 
     /// Additional replies must use fresh ephemeral material. Retain each
     /// candidate session only until the initiator confirms one with an ES.
-    fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
+    pub fn reply_next(&mut self, e: Ephemeral, payload: &[u8]) -> Result<(Session, Vec<u8>)> {
         payload::check(payload, Stage::Reply)?;
         self.seal_reply(e, payload)
     }
