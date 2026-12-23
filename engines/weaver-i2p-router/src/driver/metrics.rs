@@ -495,7 +495,8 @@ pub enum Discard {
     /// The answer to a lookup, a verification or a router's record this
     /// address asked for, after the query ended.
     LateAnswer,
-    /// A further reply to an opening of ours that was already answered.
+    /// A further reply to an opening of ours that was already answered,
+    /// under a tag that was used or whose handshake is no longer kept.
     LaterReply,
     /// Garlic whose tag a session holds, that the session could not open.
     SessionFailed,
