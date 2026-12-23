@@ -183,8 +183,13 @@ impl TorrentService {
     }
 
     // TORRENT_DOWNLOADED and its JOB_ twin for the `occurrence`th end of
-    // `torrent`'s download, counted from 0.
-    pub(super) fn raise_download_end(&self, torrent: &Live, occurrence: u64) {
+    // `torrent`'s download, counted from 0: what answers once they are
+    // stored, when a script may run for them.
+    pub(super) fn raise_download_end(
+        &self,
+        torrent: &Live,
+        occurrence: u64,
+    ) -> Option<impl Future<Output = ()> + Send + 'static> {
         self.inner.raise_ready(torrent.record.job_id);
         if self.inner.finished.receiver_count() > 0 {
             let _ = self.inner.finished.send(super::FinishedTorrent {
@@ -196,9 +201,14 @@ impl TorrentService {
                     .unwrap_or_else(|| torrent.record.name.clone()),
             });
         }
-        if let Some(context) = self.script_event(torrent, QueueEvent::TorrentDownloaded, &[]) {
-            drop(self.inner.db.admit_download_end(context, occurrence));
-        }
+        let context = self.script_event(torrent, QueueEvent::TorrentDownloaded, &[])?;
+        let (own, generic) = self.inner.db.admit_download_end(context, occurrence);
+        Some(async move {
+            let _ = own.await;
+            if let Some(generic) = generic {
+                let _ = generic.await;
+            }
+        })
     }
 
     pub(super) fn queue_script_event(&self, context: Option<EventContext>) {

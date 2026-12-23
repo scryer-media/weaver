@@ -56,6 +56,7 @@ mod cross_seed;
 mod disk_room;
 mod intake;
 mod kept_folders;
+mod landing;
 mod listing;
 mod magnet;
 mod magnet_metadata;

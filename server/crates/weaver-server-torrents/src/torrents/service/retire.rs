@@ -550,8 +550,9 @@ impl TorrentService {
         // The rest runs on its own task: a request dropped part way, as a
         // client that goes away drops it, cannot leave the torrent marked
         // or flagged half removed. Once begun, the removal ends here.
+        let work = self.inner.file_work.begin()?;
         let service = self.clone();
-        tokio::spawn(async move {
+        work.run(async move {
             let _gated = gated;
             service
                 .remove_gated(job_id, delete_files, confirm_unmet_goal, ending)
@@ -743,6 +744,8 @@ impl TorrentService {
             })
             .collect();
         if !going.is_empty() {
+            #[cfg(any(test, feature = "test-support"))]
+            self.inner.holds.deleting.wait().await;
             let (db, roots) = (self.inner.db.clone(), self.roots());
             let deleted = tokio::task::spawn_blocking(move || {
                 let mut deletions: Vec<_> = going

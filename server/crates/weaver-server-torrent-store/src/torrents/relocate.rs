@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
+use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::beneath;
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::{Disk, EntryKind, Location};
@@ -71,6 +72,11 @@ pub struct MoveError {
     pub source: io::Error,
 }
 
+// A move whose files moved and whose row could not be written.
+#[derive(Debug, thiserror::Error)]
+#[error("the move could not be recorded ({0})")]
+struct Unrecorded(#[source] StateError);
+
 // A move of files that failed, with what it had moved put back.
 #[derive(Debug, thiserror::Error)]
 #[error("{error}")]
@@ -93,6 +99,14 @@ impl From<MoveError> for Failed {
 }
 
 impl MoveError {
+    // The row of a move to `to` could not be written.
+    pub fn unrecorded(to: &Location, error: StateError) -> Self {
+        Self {
+            path: to.clone(),
+            source: io::Error::other(Unrecorded(error)),
+        }
+    }
+
     fn at<E: Into<io::Error>>(path: &Location) -> impl FnOnce(E) -> Self + '_ {
         move |source| Self {
             path: path.clone(),
@@ -578,6 +592,19 @@ fn move_directory_using(
     let removed = disk.remove_dir_all_blocking(from);
     left_behind(from, removed.map_err(io::Error::from));
     Ok(Carried::Copied)
+}
+
+// The directory a move took to `to`, back at `from`, where nothing is now.
+// One that will not go back stays at `to`.
+pub fn put_directory_back(to: &Location, from: &Location) -> Result<(), MoveError> {
+    let disk = Disk::local();
+    disk.create_dir_blocking(from)
+        .map_err(MoveError::at(from))?;
+    if let Err(error) = move_directory(to, from) {
+        let _ = disk.remove_dir_blocking(from);
+        return Err(error);
+    }
+    Ok(())
 }
 
 // Whether anything holds the name `path`, a link there not followed.

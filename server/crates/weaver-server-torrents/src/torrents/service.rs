@@ -73,6 +73,7 @@ pub use completion::placing_end;
 #[doc(hidden)]
 pub use completion::{Answer, Landing as StepLanding, answering};
 pub mod disk_room;
+mod file_work;
 pub mod intake;
 pub mod live;
 pub mod magnet;
@@ -448,6 +449,9 @@ pub enum ActionError {
     // The change names something the torrent does not hold.
     #[error("{0}")]
     Conflict(String),
+    // The service stops: it begins nothing more.
+    #[error("the torrent service is stopping")]
+    Stopping,
 }
 
 fn state_error(error: StateError) -> String {
@@ -1120,6 +1124,8 @@ pub struct Inner {
     pub entering: Mutex<BTreeMap<JobId, (RunMark, NoRoom)>>,
     // The service stops: a look its stop ended waits for no reading.
     stopping: AtomicBool,
+    // The work on the torrents' files under way, which the stop waits for.
+    file_work: file_work::FileWork,
     // The settings an add makes a category it names in, when it names one
     // Weaver does not have (`categories::make_category`). Unset, such an
     // add is refused.
@@ -1257,6 +1263,7 @@ impl TorrentService {
                 relook: Mutex::default(),
                 entering: Mutex::default(),
                 stopping: AtomicBool::new(false),
+                file_work: file_work::FileWork::default(),
                 categories: std::sync::OnceLock::new(),
             }),
         }
@@ -1375,9 +1382,11 @@ impl TorrentService {
         )
     }
 
-    /// Stop the tick and the job tasks, and close every session.
+    /// Stop the tick and the job tasks, close every session, and wait for
+    /// the work on the torrents' files that has begun.
     pub async fn stop(&self) {
         self.inner.stopping.store(true, Ordering::Release);
+        self.inner.file_work.close();
         // Finish any admitted tracker handoff before draining the tasks
         // it can start. Later requests see stopping under this same lock.
         drop(self.inner.tracker_write.lock().await);
@@ -1404,6 +1413,17 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         self.read(now, true).await;
         self.inner.sessions.stop_all().await;
+        // A move, a rename, a removal, a placing, a copy or a landing ends
+        // as it would have: nothing of it is left for the next start
+        // (libtorrent queues its stop behind the disk jobs of the storage,
+        // qBittorrent waits at exit for the move in progress).
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner
+            .holds
+            .seams
+            .stops_waited
+            .send_modify(|waited| *waited += 1);
+        self.inner.file_work.over().await;
         // Every tee's checkpoint goes at once, whether or not it was due,
         // once every object of its job out for its work is back.
         let tees: Vec<(JobId, Arc<Tee>)> = {
@@ -2051,6 +2071,10 @@ pub struct Holds {
     pub let_go: Hold,
     // A move, shown moving, before it holds its destination.
     pub moving: Hold,
+    // A rename, shown moving, before any file is renamed.
+    pub renaming: Hold,
+    // A removal's torrent, out of the live ones, before its files go.
+    pub deleting: Hold,
     // A move of placed files that forgot the torrent's pieces, before any
     // file moves.
     pub move_forgot: Hold,
@@ -2105,6 +2129,8 @@ pub struct Seams {
     // The write that ends a failed move of placed files, of what the
     // torrent made as the move left it, is refused once.
     pub move_undo_fails: std::sync::atomic::AtomicBool,
+    // How many stops began to wait for the work on files under way.
+    pub stops_waited: watch::Sender<usize>,
     // The next move of a torrent's directory goes as between two disks.
     pub move_crosses_disks: std::sync::atomic::AtomicBool,
     // The most bytes a cross-seed that lacks files starts by itself with,
@@ -2142,8 +2168,7 @@ pub struct Seams {
     // The next check a move owes the torrent once it is over is not begun,
     // as when its pieces could not be forgotten.
     pub move_check_fails: std::sync::atomic::AtomicBool,
-    // The next write of a move of a torrent's placed files to its row is
-    // refused.
+    // The next write of a move of a torrent's files to its row is refused.
     pub move_record_fails: std::sync::atomic::AtomicBool,
     // The tracker URLs, by tier, each magnet's fetch was handed, by its
     // job, in the order the fetches were asked for. `None` is a fetch that

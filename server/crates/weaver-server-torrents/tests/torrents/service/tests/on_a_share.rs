@@ -302,6 +302,65 @@ async fn a_torrent_file_completes_on_this_machine() {
     a_torrent_file_completes_out_of_the_incomplete_folder(Place::here()).await;
 }
 
+// A move to the save folder that cannot be recorded puts the torrent's folder
+// back, where it seeds from, and the next start moves it.
+async fn a_folder_whose_move_is_not_recorded_goes_back(place: Place) {
+    let rig = rig_in(&place).await;
+    let (bytes, whole) = metainfo_of("show");
+    let job_id = rig
+        .service
+        .add_opened(in_tv(AddSource::Metainfo(bytes)))
+        .await
+        .unwrap();
+    let seams = Arc::clone(&rig.service.inner.holds.seams);
+    seams.move_record_fails.store(true, Ordering::Release);
+    let mut ended = rig.service.subscribe_finished();
+    fetch_every_piece(&rig.service, job_id, &whole).await;
+    // Its end is raised once the move has failed.
+    while ended.recv().await.unwrap().job_id != job_id {}
+    assert!(!seams.move_record_fails.load(Ordering::Acquire));
+    let (a, b) = two_files();
+    let folder = format!("incomplete/{}", job_id.0);
+    let back = owned(&[
+        (&format!("{folder}/show/a.bin"), &a),
+        (&format!("{folder}/show/sub/b.bin"), &b),
+    ]);
+    assert_eq!(place.files(), back);
+    assert!(!place.found().contains_key("complete/tv/show"));
+    assert_eq!(
+        upload_read(&rig.service, job_id).await.unwrap(),
+        whole[..PIECE]
+    );
+    rig.service.stop().await;
+
+    let again = service_in(&place, &rig.db, rig.dir.path(), &rig.routes, job_env()).await;
+    let end = place.at("complete").join("tv").join("show").to_string();
+    view_once(&again, job_id, |view| {
+        view.storage_dir.as_deref() == Some(end.as_str())
+    })
+    .await;
+    again.stop().await;
+    let landed = owned(&[
+        ("complete/tv/show/a.bin", &a),
+        ("complete/tv/show/sub/b.bin", &b),
+    ]);
+    assert_eq!(place.files(), landed);
+    assert!(!place.found().contains_key(&folder));
+    let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(stored.move_to, None);
+    nothing_was_written_here(&rig, &whole);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_goes_back_on_a_share() {
+    a_folder_whose_move_is_not_recorded_goes_back(Place::share()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_goes_back_on_this_machine() {
+    a_folder_whose_move_is_not_recorded_goes_back(Place::here()).await;
+}
+
 // The metainfo and every byte come from a peer, through the session.
 async fn a_magnet_is_fetched_from_a_peer(place: Place) {
     let (a, b) = two_files();

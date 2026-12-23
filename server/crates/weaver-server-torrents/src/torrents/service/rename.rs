@@ -279,8 +279,9 @@ impl TorrentService {
         // a client that goes away drops it, cannot leave the torrent shown
         // moving or its names half taken. Once begun, it ends there, as a
         // move does (`move_storage_owing`).
+        let work = self.inner.file_work.begin()?;
         let service = self.clone();
-        tokio::spawn(async move { service.rename_files_now(job_id, changes).await })
+        work.run(async move { service.rename_files_now(job_id, changes).await })
             .await
             .map_err(|error| ActionError::State(format!("the rename did not finish: {error}")))?
     }
@@ -322,6 +323,8 @@ impl TorrentService {
                 })
             })
             .await?;
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.renaming.wait().await;
         let renamed = match changes(&renaming.names) {
             Ok(changes) => self.rename_on_disk(job_id, renaming, changes).await,
             Err(error) => Err(error),

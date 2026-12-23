@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::disk_room::{PlaceBatch, StartHold};
+use super::file_work::Working;
 use super::intake::{Parsed, Resolving, parse};
 use super::live::Live;
 use super::retire::{held_key, held_of, held_tops};
@@ -262,6 +263,7 @@ impl TorrentService {
             self.resume_wound_down().await;
         }
         self.retry_retiring().await;
+        self.land_owed().await;
     }
 
     // The archive passwords a graph built for `torrent` now takes. One
@@ -1157,8 +1159,8 @@ impl TorrentService {
                 (false, None)
             }
         };
-        if let Some((store, asked)) = copy {
-            self.start_copy(job_id, store, asked).await;
+        if let Some((store, asked, work)) = copy {
+            self.start_copy(job_id, store, asked, work).await;
         }
         started
     }
@@ -1170,10 +1172,13 @@ impl TorrentService {
     async fn catch_up_levels(
         &self,
         torrent: &mut Live,
-    ) -> Option<(Arc<TorrentStore>, Vec<FilePriority>)> {
+    ) -> Option<(Arc<TorrentStore>, Vec<FilePriority>, Working)> {
         let store = torrent.store.as_ref()?;
         let ignored = ignored_of(&torrent.levels);
         if store.needs_copy(&ignored) {
+            // Refused once the service stops: the next start's store copies
+            // them out as it is made.
+            let work = self.inner.file_work.begin().ok()?;
             let asked: Vec<FilePriority> = torrent
                 .levels
                 .iter()
@@ -1192,7 +1197,7 @@ impl TorrentService {
                 next: None,
                 reopened: None,
             });
-            return Some((Arc::clone(store), asked));
+            return Some((Arc::clone(store), asked, work));
         }
         // Nothing to copy: only which files are set aside changes, in
         // memory. It waits on the torrent's reads and writes under way, so
@@ -1247,6 +1252,15 @@ impl TorrentService {
         mut identity: Identity,
     ) -> Option<(RouteKey, Held)> {
         loop {
+            // The end of work a stop waits for opens no session after it
+            // closed them.
+            if self
+                .inner
+                .stopping
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return None;
+            }
             let session = match self.open_session(&plan, &identity).await {
                 Ok(session) => session,
                 Err(error) => {

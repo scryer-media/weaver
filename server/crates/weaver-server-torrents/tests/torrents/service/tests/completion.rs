@@ -11,6 +11,7 @@ use crate::history::queries::HistoryInternalQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
+use crate::torrents::persistence::OwedMove;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
@@ -19,6 +20,7 @@ use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternal
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use weaver_server_disk::store::Location;
+use weaver_server_torrent_store::torrents::relocate::Carried;
 
 // A torrent removed while the database's disk has no room for its history
 // row is not lost: its row is kept by the owner that keeps an NZB job's
@@ -1983,7 +1985,12 @@ async fn a_row_with_its_files_known_and_no_held_paths_is_written_at_the_next_sta
     rig.service.stop().await;
     rig.db.set_torrents_held(&[(job_id, Vec::new())]).unwrap();
     rig.db
-        .set_torrent_storage_dir(job_id, &dir.to_string_lossy())
+        .record_torrent_dir_move(
+            job_id,
+            &dir.to_string_lossy(),
+            Carried::Renamed,
+            OwedMove::Stays,
+        )
         .unwrap();
     assert!(!held_set(&rig, job_id), "a folder's write marks it");
     assert!(!holds_all(&rig, &dir));
