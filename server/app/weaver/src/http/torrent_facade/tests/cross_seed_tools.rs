@@ -790,13 +790,14 @@ async fn a_skip_check_add_of_missing_or_short_files_claims_no_seed() {
     }
 }
 
-// What happens today, pinned and not endorsed: a tool hard-links a file of the
-// same length but other bytes, the recheck finds its piece wrong, and the
-// piece that arrives is written through the link, so the first torrent's own
-// file changes on disk. A change of that behaviour has to change this test.
+// A tool hard-links a file of the same length but other bytes, and the recheck
+// finds its piece wrong: the second torrent copies the file before the piece
+// that arrives is written, so the first torrent's own file never changes.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn today_a_download_writes_through_a_tools_hard_link_into_the_first_torrents_file() {
+async fn a_download_over_a_tools_hard_link_leaves_the_first_torrents_file_as_it_was() {
+    use std::os::unix::fs::MetadataExt;
+
     let client = client_of_a_tool().await;
     let [(first, at_first), _] = pair("show", "show").await;
     client.downloaded(&first, &at_first).await;
@@ -833,12 +834,12 @@ async fn today_a_download_writes_through_a_tools_hard_link_into_the_first_torren
     seed_to(client.port().await, &second).await;
     client.seeding(&second).await;
     assert!(second.whole_in(&links.join("show")));
-    assert_eq!(
-        std::fs::read(folder.join("b.nfo")).unwrap(),
-        notes,
-        "the first torrent's file has the second's bytes today"
-    );
-    assert!(!first.whole_in(&folder));
+    assert!(first.whole_in(&folder), "the download wrote over the first");
+    // Two files now, each with the one name.
+    let [ours, tools] = [&folder, &links.join("show")]
+        .map(|folder| std::fs::metadata(folder.join("b.nfo")).unwrap());
+    assert_ne!(ours.ino(), tools.ino());
+    assert_eq!((ours.nlink(), tools.nlink()), (1, 1));
 }
 
 // One rename of qui's and its check that it is applied: the files list has

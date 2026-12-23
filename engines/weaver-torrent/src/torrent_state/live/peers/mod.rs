@@ -385,6 +385,38 @@ impl PeerList {
         }
     }
 
+    /// `senders` sent the blocks of a piece that passed its check and was
+    /// written after their run ended: each earns a point and leaves parole,
+    /// as [`PeerStates::for_senders`] credits a live one. A sender listed
+    /// elsewhere since is the one peer at its address, when `one_per_ip`
+    /// holds.
+    pub(crate) fn piece_passed(&mut self, senders: &BTreeSet<PeerHandle>, one_per_ip: bool) {
+        let mut gone: HashSet<PeerHandle> = senders
+            .iter()
+            .copied()
+            .filter(|sender| one_per_ip && sender.ip().is_some())
+            .collect();
+        for peer in &self.peers {
+            gone.remove(&peer.addr);
+        }
+        let ips: HashSet<IpAddr> = gone.iter().filter_map(|sender| sender.ip()).collect();
+        // The one peer at each such address, or none when there are several.
+        let mut at: HashMap<IpAddr, Option<PeerHandle>> = HashMap::new();
+        for peer in &self.peers {
+            if let Some(ip) = peer.addr.ip().filter(|ip| ips.contains(ip)) {
+                at.entry(ip)
+                    .and_modify(|one| *one = None)
+                    .or_insert(Some(peer.addr));
+            }
+        }
+        let moved: HashSet<PeerHandle> = at.into_values().flatten().collect();
+        for peer in &mut self.peers {
+            if senders.contains(&peer.addr) || moved.contains(&peer.addr) {
+                peer.credited();
+            }
+        }
+    }
+
     /// Bans `ip` for the operator on a list no run holds: a peer at it
     /// rejoins the next run as no connect candidate, and is saved as its
     /// ban (libtorrent `peer_list::ban_peer`).
@@ -2336,6 +2368,13 @@ impl PeerStates {
                 f(sent, now);
             }
         }
+    }
+
+    /// Whether the list holds one peer an address.
+    pub(crate) fn one_per_ip(&self) -> bool {
+        !self
+            .allow_multiple_connections_per_ip
+            .load(Ordering::Relaxed)
     }
 
     // Where the senders that moved are listed now (see [`Self::for_senders`]),
