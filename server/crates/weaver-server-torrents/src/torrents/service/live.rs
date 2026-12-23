@@ -482,8 +482,9 @@ impl Live {
     }
 
     // Short of complete, with its store holding every file it wants whole:
-    // the next settle completes it. One that wants none has every file it
-    // wants, and completes too (libtorrent `piece_picker::is_finished` with
+    // the next settle completes it once its session counts them too
+    // (`session_counted`). One that wants none has every file it wants, and
+    // completes too (libtorrent `piece_picker::is_finished` with
     // every piece filtered, `update_peer_interest` -> `finished()`,
     // torrent.cpp:5880-5915 at v2.0.15; qBittorrent `handleTorrentFinished`
     // on the `torrent_finished_alert`).
@@ -492,6 +493,26 @@ impl Live {
         !self.complete()
             && self.store.as_ref().is_some_and(|store| {
                 store.has_files(|file| levels.get(file).copied().unwrap_or_default().wanted())
+            })
+    }
+
+    // Whether its session counts every file it wants whole, as its store
+    // does: the store has a piece before the session counts it, and a torrent
+    // complete in between would seed with its last piece still counted out.
+    // The session tells the storage of each file it makes whole, which brings
+    // the settle back. One in no session, or whose session gives no figures,
+    // as while it checks the files, goes by its store alone, as its row does.
+    pub(super) fn session_counted(&self) -> bool {
+        let (Some(attached), Some(layout)) = (&self.attached, &self.layout) else {
+            return true;
+        };
+        attached
+            .handle
+            .file_progress_of(0..layout.file_count())
+            .is_none_or(|counted| {
+                crate::torrents::store::has_files(layout, &counted, |file| {
+                    self.levels.get(file).copied().unwrap_or_default().wanted()
+                })
             })
     }
 
