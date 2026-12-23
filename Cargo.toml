@@ -263,10 +263,13 @@ par3-rs = { version = "0.9.3", default-features = false }
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
 unrar-rs = { version = "0.16.14", default-features = false, features = ["crypto-aws-lc"] }
 
+# Dev and test builds keep no symbol table: it is most of each test binary's
+# size. Panic backtraces show addresses instead of function names.
 [profile.dev]
 debug = 0
 split-debuginfo = "off"
 incremental = false
+strip = "symbols"
 
 [profile.release]
 lto = "fat"
@@ -362,6 +365,7 @@ opt-level = 3
 debug = 0
 split-debuginfo = "off"
 incremental = false
+strip = "symbols"
 debug-assertions = false
 overflow-checks = true
 
