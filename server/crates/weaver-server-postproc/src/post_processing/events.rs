@@ -868,12 +868,18 @@ async fn run_entry<D: PostprocDatabase>(
                         RunIdentity::of(&entry)
                             .map(|identity| (inputs, identity))
                             .map_err(|error| error.to_string())
-                    })
-                    .and_then(|(inputs, identity)| {
-                        db.confinement_policy(&settings)
+                    });
+                let prepared = match prepared {
+                    Err(error) => Err(error),
+                    Ok((inputs, identity)) => {
+                        let (db, settings) = (db.clone(), settings.clone());
+                        tokio::task::spawn_blocking(move || db.confinement_policy(&settings))
+                            .await
+                            .unwrap_or_else(|error| Err(StateError::Database(error.to_string())))
                             .map(|policy| (inputs, identity, policy))
                             .map_err(|error| error.to_string())
-                    });
+                    }
+                };
                 let execution = match prepared {
                     Err(error) => {
                         not_started = true;

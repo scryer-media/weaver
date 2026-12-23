@@ -567,7 +567,14 @@ pub async fn execute_script_tapped(
         return Err(RunnerError::InvalidTimeout);
     }
 
-    let mut prepared = prepare_execution(&request)?;
+    // It reads the disk.
+    let (request, prepared) = tokio::task::spawn_blocking(move || {
+        let prepared = prepare_execution(&request);
+        (request, prepared)
+    })
+    .await
+    .map_err(io::Error::from)?;
+    let mut prepared = prepared?;
     prepared.capture = CapturePolicy {
         secrets: Arc::new(secrets.clone()),
         event: Some(ScriptEventLabel::PostProcessing),
@@ -701,15 +708,24 @@ pub async fn execute_spec_tapped(
     if let Some(source_url) = source_url.as_deref() {
         append_source_url_secrets(&mut secrets, source_url);
     }
-    let cwd = fs::canonicalize(spec.cwd)?;
-    let confinement = confinement_inputs(
-        &spec.confinement,
-        &spec.facts,
-        root,
-        &program,
-        vec![cwd.clone()],
-        go_run,
-    )?;
+    let confinement_mode = spec.confinement.mode;
+    let (cwd, confinement) = {
+        let (facts, program) = (spec.facts.clone(), program.clone());
+        tokio::task::spawn_blocking(move || {
+            let cwd = fs::canonicalize(spec.cwd)?;
+            let inputs = confinement_inputs(
+                &spec.confinement,
+                &facts,
+                root,
+                &program,
+                vec![cwd.clone()],
+                go_run,
+            )?;
+            Ok::<_, RunnerError>((cwd, inputs))
+        })
+        .await
+        .map_err(io::Error::from)??
+    };
     let go_build_root = go_run
         .then(|| go_build_root(&spec.facts, &confinement))
         .transpose()?;
@@ -728,7 +744,7 @@ pub async fn execute_spec_tapped(
             raw_args,
             go_build_root,
             confinement,
-            confinement_mode: spec.confinement.mode,
+            confinement_mode,
         },
         capture: CapturePolicy {
             secrets: Arc::new(secrets.clone()),

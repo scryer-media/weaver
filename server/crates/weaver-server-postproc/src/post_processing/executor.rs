@@ -796,8 +796,15 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
         {
             return not_started(failed_result(entry, adapter, started, error.to_string()));
         }
-        let confinement = match self.db.confinement_policy(&settings) {
-            Ok(policy) => policy,
+        let db = self.db.clone();
+        let (settings, confinement) = match tokio::task::spawn_blocking(move || {
+            db.confinement_policy(&settings)
+                .map(|policy| (settings, policy))
+        })
+        .await
+        .unwrap_or_else(|error| Err(StateError::Database(error.to_string())))
+        {
+            Ok(read) => read,
             Err(error) => {
                 return not_started(failed_result(entry, adapter, started, error.to_string()));
             }
