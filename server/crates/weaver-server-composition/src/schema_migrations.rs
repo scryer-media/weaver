@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 184);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 185);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3688,10 +3688,6 @@ mod tests {
             (shared::UNINDEXED_SQL.to_owned(), None),
             (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
             (
-                shared::HISTORY_LISTED_SQL.replacen("{among}", "'a', 'b'", 1),
-                Some("idx_job_history_files_path"),
-            ),
-            (
                 shared::PLACED_SQL
                     .replacen("{path}", "h.path", 1)
                     .replacen("{among}", "'a', 'b'", 1),
@@ -5210,6 +5206,56 @@ mod tests {
             kept,
             [1, 2].map(|id| (id, "kept".to_owned(), 7, "seeding".to_owned()))
         );
+        pool.close().await;
+    }
+
+    // Migration 185 drops the lookup of history's files by path, and keeps
+    // what each entry lists, read by its job.
+    #[tokio::test]
+    async fn sqlite_migration_185_drops_the_lookup_of_history_files_by_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-history-lookup-dropped.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(184), true)
+            .await
+            .unwrap();
+        let indexes = "SELECT COUNT(*) FROM sqlite_master
+                        WHERE type = 'index' AND name = 'idx_job_history_files_path'";
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 1);
+        sqlx::query(
+            "INSERT INTO job_history_files (job_id, path, whole)
+             VALUES (1, '/files/a', 0), (2, '/files/a', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 0);
+        let kept: Vec<(i64, String)> =
+            sqlx::query_as("SELECT job_id, path FROM job_history_files ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, [1, 2].map(|id| (id, "/files/a".to_owned())));
+        for query in [
+            "SELECT job_id, path, whole FROM job_history_files WHERE job_id IN (1, 2)",
+            "SELECT path FROM job_history_files \
+              WHERE (job_id = 1 AND path = 'a') OR (job_id = 2 AND path = 'b')",
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN")),
+                "{query}: {plan:?}"
+            );
+        }
         pool.close().await;
     }
 

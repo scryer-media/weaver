@@ -157,8 +157,8 @@ async fn a_source_removed_hands_its_files_to_the_cross_seed_in_place() {
 }
 
 // Files that were there before its source came stay while either torrent
-// lists them, in whichever order the two go, and while the history entry of
-// one that kept them does. They go with the last entry.
+// lists them, in whichever order the two go, and go with the last. The
+// entries of earlier ones that kept them stay, and keep none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_there_before_both_go_with_the_last_of_them() {
     for source_first in [true, false] {
@@ -181,10 +181,8 @@ async fn files_there_before_both_go_with_the_last_of_them() {
         held.remove(pair[0]).await;
         assert_eq!(tree(&held.dir), before);
         held.remove(pair[1]).await;
-        assert_eq!(tree(&held.dir), before);
-        let entries = [held.source, twin];
-        for (at, entry) in entries.into_iter().enumerate() {
-            assert!(held.dir.exists(), "before entry {at}");
+        assert_eq!(files_under(&held.dir), Vec::<PathBuf>::new());
+        for (at, entry) in [held.source, twin].into_iter().enumerate() {
             let refused = held.delete_entry_of(entry).await;
             assert!(refused.is_none(), "entry {at}: {refused:?}");
         }
