@@ -76,7 +76,10 @@ Each file's leading comment gives its purpose and a variables example.
 
 1. **Read the settings**:
    `sh "$G" "$S"/operations/ScriptSettings.graphql > settings.json`. Note
-   `scriptDirectory`, `executionEnabled` and the interpreters.
+   `scriptOffer`, `scriptDirectory`, `executionEnabled` and the interpreters.
+   `scriptOffer` is `NOT_OFFERED_ON_PLATFORM`: this server runs no scripts and
+   refuses changes to them (`SCRIPTS_NOT_OFFERED`). No setting changes that;
+   report it and stop.
 
 2. **Copy the script in.** The operator copies the script (and any files it
    needs) into `scriptDirectory` on the Weaver host, and a local copy into the

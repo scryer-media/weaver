@@ -73,6 +73,7 @@ useful; never parse it.
 | `TLS_NAME_MISMATCH` | The same, and the provider's certificate names another host | Report; trusting it is the operator's call in the web UI. |
 | `STRICT_SECURITY` | `WEAVER_STRICT_SECURITY=1` on the host refuses the setting | Host setting; report and stop. |
 | `SCRIPT_HEADER_INVALID` | A script's header or manifest cannot be read, or declares nothing | Wire the script by hand (`weaver-migrate`). |
+| `SCRIPTS_NOT_OFFERED` | This server's platform runs no scripts (`scriptOffer`) | No setting changes it; report and stop. |
 | `SCRIPT_TEST_BUSY` | Four script tests are already running | Ask again when one ends. |
 
 Other codes are refusals with a code of their own (settings, network access,

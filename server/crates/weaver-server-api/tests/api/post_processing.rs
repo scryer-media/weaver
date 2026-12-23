@@ -88,6 +88,90 @@ async fn settings_are_admin_only_and_execution_is_off_by_default() {
 }
 
 #[tokio::test]
+async fn the_script_offer_is_read_with_the_least_scope() {
+    use weaver_server_core::post_processing::offer::ScriptOffer;
+    for (offer, shown) in [
+        (ScriptOffer::Offered, "OFFERED"),
+        (ScriptOffer::NotOfferedOnPlatform, "NOT_OFFERED_ON_PLATFORM"),
+    ] {
+        let harness = TestHarness::new_offering_scripts(offer).await;
+        let response = harness
+            .execute_as("{ scriptOffer }", CallerScope::Read)
+            .await;
+        assert_no_errors(&response);
+        assert_eq!(response_data(&response)["scriptOffer"], shown);
+    }
+}
+
+#[tokio::test]
+async fn script_changes_are_refused_by_code_where_scripts_are_not_offered() {
+    use weaver_server_core::post_processing::instances::{
+        InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft,
+    };
+    use weaver_server_core::post_processing::model::ScriptName;
+    use weaver_server_core::post_processing::offer::ScriptOffer;
+
+    let harness = TestHarness::new_offering_scripts(ScriptOffer::NotOfferedOnPlatform).await;
+    write_script(&harness, "tidy.sh", "#!/bin/sh\nexit 0\n").await;
+    let data_dir = harness.config.read().await.data_dir.clone();
+    // Set up before, as in a database brought from another platform.
+    harness
+        .db
+        .initialize_post_processing_script_directory(std::path::Path::new(&data_dir), None)
+        .unwrap();
+    let saved = harness
+        .db
+        .create_script_instance(ScriptInstanceDraft::new(
+            ScriptName::new("tidy.sh").unwrap(),
+            InstanceTrigger::PostProcessing,
+        ))
+        .unwrap();
+    let secret = harness.db.create_secret("token", "kept").unwrap();
+    let id = &saved.id;
+    let secret = &secret.id;
+    let read = format!(
+        "{{ postProcessingSettings {{ scriptDirectory executionEnabled concurrency }} scriptInstances {{ {INSTANCE} }} secrets {{ id name }} }}"
+    );
+    let before = harness.execute(&read).await;
+    assert_no_errors(&before);
+
+    for mutation in [
+        "setPostProcessingSettings(input: { executionEnabled: true, concurrency: 3, terminationGraceSeconds: 20 }) { concurrency }".to_string(),
+        format!("setPostProcessingScriptDirectory(directory: {data_dir:?}) {{ scriptDirectory }}"),
+        r#"createScriptInstance(input: { script: "tidy.sh", trigger: POST_PROCESSING }) { id }"#.to_string(),
+        format!(r#"updateScriptInstance(id: "{id}", input: {{ script: "tidy.sh", trigger: SCAN }}) {{ id }}"#),
+        format!(r#"reorderScriptInstances(trigger: POST_PROCESSING, ids: ["{id}"]) {{ id }}"#),
+        r#"setUpScriptFromHeader(script: "tidy.sh") { id }"#.to_string(),
+        format!(r#"reapplyScriptHeader(id: "{id}") {{ id }}"#),
+        r#"createSecret(name: "other", value: "x") { id }"#.to_string(),
+        format!(r#"updateSecret(id: "{secret}", name: "renamed") {{ id }}"#),
+        format!(r#"testScriptInstance(id: "{id}") {{ id }}"#),
+        "rerunPostProcessing(jobId: 1)".to_string(),
+        format!(r#"addRssFeed(input: {{ name: "Feed", url: "https://feed.invalid/rss", enabled: false, scriptInstanceIds: ["{id}"] }}) {{ id }}"#),
+    ] {
+        let response = harness.execute(&format!("mutation {{ {mutation} }}")).await;
+        assert_has_errors(&response);
+        assert_eq!(
+            serde_json::to_value(&response.errors[0]).unwrap()["extensions"]["code"],
+            "SCRIPTS_NOT_OFFERED",
+            "{mutation}"
+        );
+    }
+    let after = harness.execute(&read).await;
+    assert_no_errors(&after);
+    assert_eq!(response_data(&after), response_data(&before));
+
+    // The unwanted extension list is not a script setting, and a feed that
+    // names no script is a feed like any other.
+    for mutation in [
+        r#"setUnacceptableExtensions(extensions: ["iso"])"#,
+        r#"addRssFeed(input: { name: "Feed", url: "https://feed.invalid/rss", enabled: false, scriptInstanceIds: [] }) { id }"#,
+    ] {
+        assert_no_errors(&harness.execute(&format!("mutation {{ {mutation} }}")).await);
+    }
+}
+
+#[tokio::test]
 async fn the_extension_list_saves_on_its_own_and_leaves_the_script_settings_alone() {
     let harness = TestHarness::new().await;
     let denied = harness

@@ -105,6 +105,7 @@ import {
   type JobTimelineData,
 } from "../data/timeline";
 import { useNextData } from "../data/next-data";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useSharedStructure } from "../data/share";
 import { usePageVisible } from "../data/timers";
 import { countLabel } from "../i18n/labels";
@@ -614,6 +615,7 @@ export function JobDetail({
     folder: string;
   } | null>(null);
   const { categories } = useNextData("categories");
+  const scripts = useScriptsOffered();
 
   const [confirm, setConfirm] = useState<
     | "delete"
@@ -1153,6 +1155,15 @@ export function JobDetail({
           onSelect: () => void downloadNzb(),
         },
       ];
+  const rerunMore: MoreAction[] = scripts
+    ? [
+        {
+          label: t("next.completed.rerunScripts"),
+          disabled: busy,
+          onSelect: rerunScripts,
+        },
+      ]
+    : [];
   const trailingMore: MoreAction[] =
     isTorrent && inQueue
       ? [
@@ -1194,19 +1205,9 @@ export function JobDetail({
           },
         ]
       : inQueue && !terminal
-        ? [
-            {
-              label: t("next.completed.rerunScripts"),
-              disabled: busy,
-              onSelect: rerunScripts,
-            },
-          ]
+        ? rerunMore
         : [
-            {
-              label: t("next.completed.rerunScripts"),
-              disabled: busy,
-              onSelect: rerunScripts,
-            },
+            ...rerunMore,
             ...(isTorrent
               ? []
               : [
@@ -1261,7 +1262,7 @@ export function JobDetail({
         wrapperClassName={MORE_BELOW_SM}
       />
       {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
-      {job.status === "POST_PROCESSING" ? (
+      {scripts && job.status === "POST_PROCESSING" ? (
         <SecondaryButton
           icon="stopScripts"
           size="compact"
@@ -1389,15 +1390,17 @@ export function JobDetail({
           >
             {token === "paused" ? t("action.resume") : t("action.pause")}
           </SecondaryButton>
-          <SecondaryButton
-            icon="postProcessing"
-            size="compact"
-            disabled={busy}
-            className={MORE_BELOW_SM}
-            onClick={rerunScripts}
-          >
-            {t("next.completed.rerunScripts")}
-          </SecondaryButton>
+          {scripts ? (
+            <SecondaryButton
+              icon="postProcessing"
+              size="compact"
+              disabled={busy}
+              className={MORE_BELOW_SM}
+              onClick={rerunScripts}
+            >
+              {t("next.completed.rerunScripts")}
+            </SecondaryButton>
+          ) : null}
           <DangerButton
             icon="cancelDownload"
             size="compact"
@@ -1421,15 +1424,17 @@ export function JobDetail({
               {t("next.completed.redownload")}
             </SecondaryButton>
           )}
-          <SecondaryButton
-            icon="postProcessing"
-            size="compact"
-            disabled={busy}
-            className={MORE_BELOW_SM}
-            onClick={rerunScripts}
-          >
-            {t("next.completed.rerunScripts")}
-          </SecondaryButton>
+          {scripts ? (
+            <SecondaryButton
+              icon="postProcessing"
+              size="compact"
+              disabled={busy}
+              className={MORE_BELOW_SM}
+              onClick={rerunScripts}
+            >
+              {t("next.completed.rerunScripts")}
+            </SecondaryButton>
+          ) : null}
           {!usenet ? null : (
             <SecondaryButton
               icon="reprocess"
@@ -1539,7 +1544,7 @@ export function JobDetail({
     });
   };
   const stopScripts: MoreAction[] =
-    job.status === "POST_PROCESSING"
+    scripts && job.status === "POST_PROCESSING"
       ? [
           {
             label: t("next.inspector.stopScripts"),
@@ -1554,18 +1559,14 @@ export function JobDetail({
       : [];
   const running = inQueue && (isTorrent || !terminal);
   // A finished job's main action: fetching it again, or for a torrent,
-  // running its scripts again.
-  const finishedMain: MoreAction = usenet
+  // running its scripts again. A torrent has none where there are no scripts.
+  const finishedMain: MoreAction | null = usenet
     ? {
         label: t("next.completed.redownload"),
         disabled: busy,
         onSelect: () => setRetryAction("redownload"),
       }
-    : {
-        label: t("next.completed.rerunScripts"),
-        disabled: busy,
-        onSelect: rerunScripts,
-      };
+    : (rerunMore[0] ?? null);
   const archiveFailedNote =
     operation === "archiveFailed" && job.deleteOperation
       ? describeFailedArchive(t, { ...job.deleteOperation, action: "ARCHIVE" })
@@ -1574,7 +1575,9 @@ export function JobDetail({
     ? [...stopScripts, ...trailingMore]
     : [
         ...stopScripts,
-        ...trailingMore.filter((action) => action.label !== finishedMain.label),
+        ...trailingMore.filter(
+          (action) => action.label !== finishedMain?.label,
+        ),
         ...(inQueue || job.archivedAt
           ? []
           : [
@@ -1643,14 +1646,16 @@ export function JobDetail({
         >
           {t("action.delete")}
         </DangerButton>
-        <PrimaryButton
-          icon={usenet ? "redownload" : "postProcessing"}
-          disabled={finishedMain.disabled}
-          className={mainClass}
-          onClick={finishedMain.onSelect}
-        >
-          {finishedMain.label}
-        </PrimaryButton>
+        {finishedMain === null ? null : (
+          <PrimaryButton
+            icon={usenet ? "redownload" : "postProcessing"}
+            disabled={finishedMain.disabled}
+            className={mainClass}
+            onClick={finishedMain.onSelect}
+          >
+            {finishedMain.label}
+          </PrimaryButton>
+        )}
       </>
     );
   const phoneStrip = (
@@ -2151,7 +2156,9 @@ export function JobDetail({
           )}
         </DetailBlock>
 
-        <JobScriptResults key={`${job.id}-${job.status}`} jobId={job.id} />
+        {scripts ? (
+          <JobScriptResults key={`${job.id}-${job.status}`} jobId={job.id} />
+        ) : null}
 
         {/* On touch each route is a card across the page's width. */}
         {touch ? routeFlow : null}

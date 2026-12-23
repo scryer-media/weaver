@@ -24,7 +24,11 @@ const entry = (slug: string): PanelEntry => {
 };
 
 test("with torrents, General and I2P are listed under one Torrents row", () => {
-  const rail = settingsRail(key, 0, availablePanels(PANEL_ENTRIES, true));
+  const rail = settingsRail(
+    key,
+    0,
+    availablePanels(PANEL_ENTRIES, { torrents: true, scripts: true }),
+  );
   const rows = rail.filter((row) => groupOf(row.to) === "torrents");
   assert.equal(rows.length, 1);
   assert.deepEqual(
@@ -56,7 +60,10 @@ test("with torrents, General and I2P are listed under one Torrents row", () => {
 });
 
 test("without torrents, or before the server says, neither torrent panel is listed anywhere", () => {
-  const panels = availablePanels(PANEL_ENTRIES, false);
+  const panels = availablePanels(PANEL_ENTRIES, {
+    torrents: false,
+    scripts: true,
+  });
   assert.deepEqual(
     panels.filter((panel) => panel.slug.startsWith("torrents/")),
     [],
@@ -103,4 +110,33 @@ test("the search heads the I2P page's matches with its group", () => {
   );
   assert.equal(groupOf("/settings/torrents/i2p"), "torrents");
   assert.equal(groupOf("/settings/categories"), null);
+});
+
+test("without scripts, the Scripts group is no row and none of its addresses is a panel", () => {
+  const all = availablePanels(PANEL_ENTRIES, { torrents: true, scripts: true });
+  const panels = availablePanels(PANEL_ENTRIES, {
+    torrents: true,
+    scripts: false,
+  });
+  assert.deepEqual(
+    all.filter((panel) => !panels.includes(panel)).map((panel) => panel.slug),
+    [
+      "scripts/configuration",
+      "scripts/secrets",
+      "scripts/list",
+      "scripts/runs",
+    ],
+  );
+  const rail = settingsRail(key, 0, panels);
+  assert.equal(
+    rail.some((row) => groupOf(row.to) === "scripts"),
+    false,
+  );
+  // The former addresses land on a panel that is not there either.
+  const slugs = new Set<string>(panels.map((panel) => panel.slug));
+  for (const from of ["scripts", "post-processing"]) {
+    const to = SETTINGS_MOVED.find(([moved]) => moved === from)?.[1];
+    assert.ok(to);
+    assert.equal(slugs.has(to), false);
+  }
 });

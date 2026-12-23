@@ -6,6 +6,7 @@ import {
   availablePanels,
   PANEL_ENTRIES,
   type PanelEntry,
+  type PanelsFor,
   type PanelSlug,
 } from "../panel-list";
 import { BackupPanel } from "./BackupPanel";
@@ -70,8 +71,8 @@ export const SETTINGS_PANELS: readonly PanelDefinition[] = PANEL_ENTRIES.map(
 );
 
 /** The panels there are, as `availablePanels` says. */
-export function settingsPanels(torrentsAvailable: boolean): PanelDefinition[] {
-  return availablePanels(SETTINGS_PANELS, torrentsAvailable);
+export function settingsPanels(server: PanelsFor): PanelDefinition[] {
+  return availablePanels(SETTINGS_PANELS, server);
 }
 
 export function findPanel(

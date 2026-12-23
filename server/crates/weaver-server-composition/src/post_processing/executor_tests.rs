@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::executor::{PostProcessingExecutor, execution_refusal};
+use super::executor::PostProcessingExecutor;
 use super::instances::{
     InstanceInputDraft, InstanceTrigger, ScriptInstance, ScriptInstanceDraft, ScriptInstanceError,
 };
@@ -9,6 +9,7 @@ use super::model::{
     GlobalScriptsRun, OptionValue, PostProcessingSettings, PostProcessingSummary, QueueEvent,
     ScriptAdapter, ScriptEventLabel, ScriptName, ScriptResult, ScriptStatus,
 };
+use super::offer::{ExecutionRefusal, ScriptOffer, execution_refusal};
 use super::secrets::SecretError;
 use super::settings::normalize_script_directory;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
@@ -67,21 +68,33 @@ fn refused(db: &Database, draft: ScriptInstanceDraft) -> &'static str {
 fn execution_is_refused_while_disabled_and_under_strict_security() {
     let mut settings = PostProcessingSettings::default();
     assert_eq!(
-        execution_refusal(&settings, false),
-        Some("post-processing script execution is disabled")
+        execution_refusal(ScriptOffer::Offered, &settings, false),
+        Some(ExecutionRefusal::Disabled)
     );
     settings.execution_enabled = true;
-    assert_eq!(execution_refusal(&settings, false), None);
+    assert_eq!(
+        execution_refusal(ScriptOffer::Offered, &settings, false),
+        None
+    );
     // Strict security refuses even when the operator turned execution on, and
     // does so at run time rather than as a startup time bomb.
     assert_eq!(
-        execution_refusal(&settings, true),
-        Some("WEAVER_STRICT_SECURITY=1 refuses post-processing script execution")
+        execution_refusal(ScriptOffer::Offered, &settings, true),
+        Some(ExecutionRefusal::StrictSecurity)
     );
     settings.execution_enabled = false;
     assert_eq!(
-        execution_refusal(&settings, true),
-        Some("WEAVER_STRICT_SECURITY=1 refuses post-processing script execution")
+        execution_refusal(ScriptOffer::Offered, &settings, true),
+        Some(ExecutionRefusal::StrictSecurity)
+    );
+    // What an operator reads of each.
+    assert_eq!(
+        ExecutionRefusal::Disabled.to_string(),
+        "post-processing script execution is disabled"
+    );
+    assert_eq!(
+        ExecutionRefusal::StrictSecurity.to_string(),
+        "WEAVER_STRICT_SECURITY=1 refuses post-processing script execution"
     );
 }
 

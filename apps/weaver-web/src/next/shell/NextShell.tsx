@@ -29,6 +29,7 @@ import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
+import { useScriptsOffered } from "../data/use-scripts-offered";
 import {
   useTorrentsEnabled,
   useTorrentsShown,
@@ -678,11 +679,16 @@ const RailHead = memo(function RailHead({
 function SettingsPeek() {
   const t = useTranslate();
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   const items = useMemo(
     () =>
-      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
-    [t, serverCount, torrents],
+      settingsRail(
+        t,
+        serverCount,
+        settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+      ),
+    [t, scripts, serverCount, torrents],
   );
   return (
     <PanelListBlock

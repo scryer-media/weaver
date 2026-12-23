@@ -19,6 +19,11 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
 
 ## Execution switch
 
+- `scriptOffer` `NOT_OFFERED_ON_PLATFORM` (Weaver on Android): nothing runs,
+  whatever the settings say. Adding or changing a script job, a secret or a
+  script setting, a test run and running a job's scripts again are refused
+  (`SCRIPTS_NOT_OFFERED`). What is stored still reads. The web UI has no
+  Scripts settings. Stop.
 - `executionEnabled` is off on a new install. Off: scripts are listed, never
   run, and test runs are refused (`CONFLICT`). Web label: **Run scripts**.
 - `strictSecurityRefusesExecution` true (`WEAVER_STRICT_SECURITY=1` on the
@@ -227,7 +232,8 @@ arguments a real run gets, built from a made-up download
 scratch folder under Weaver's data folder, removed afterwards. Inputs and
 secrets are real. Commands are listed in `commands`, never applied. Held to
 the job's timeout. A disabled job can be tested. Refused while execution is
-off (`CONFLICT`). Four already running: `SCRIPT_TEST_BUSY`; try again when
+off (`CONFLICT`), and where scripts are not offered
+(`SCRIPTS_NOT_OFFERED`). Four already running: `SCRIPT_TEST_BUSY`; try again when
 one ends.
 
 `ScriptTestResult`: `running` false → done. `status`: `SUCCEEDED`, `SKIPPED`,

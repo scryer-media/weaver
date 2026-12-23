@@ -47,6 +47,7 @@ const rowMenu = (facts: Partial<HistoryRowMenuFacts> = {}) =>
       usenet: true,
       archives: true,
       deletes: true,
+      scripts: true,
       busy: false,
       ...facts,
     },
@@ -127,7 +128,11 @@ test("a busy page keeps the entries and disables the ones that act", () => {
 
 test("the selection offers the bulk actions, archive only with a row to archive", () => {
   const menu = (archives: boolean, busy: boolean) =>
-    historySelectionMenu({ archives, busy }, labels, recorder().handlers);
+    historySelectionMenu(
+      { archives, scripts: true, busy },
+      labels,
+      recorder().handlers,
+    );
   const order = [
     "redownload",
     "reprocess",
@@ -147,12 +152,42 @@ test("the selection offers the bulk actions, archive only with a row to archive"
   );
 });
 
+test("no menu runs scripts again on a server that offers none", () => {
+  assert.deepEqual(ids(rowMenu({ scripts: false })), [
+    "open",
+    "redownload",
+    "reprocess",
+    "copy-name",
+    "-",
+    "archive",
+    "delete",
+  ]);
+  assert.deepEqual(ids(rowMenu({ scripts: false, usenet: false })), [
+    "open",
+    "copy-name",
+    "-",
+    "archive",
+    "delete",
+  ]);
+  assert.deepEqual(
+    ids(
+      historySelectionMenu(
+        { archives: true, scripts: false, busy: false },
+        labels,
+        recorder().handlers,
+      ),
+    ),
+    ["redownload", "reprocess", "-", "archive", "delete"],
+  );
+});
+
 test("every entry runs its own handler", () => {
   const facts = {
     locked: false,
     usenet: true,
     archives: true,
     deletes: true,
+    scripts: true,
     busy: false,
   };
   const run = (entries: readonly ContextMenuEntry[]) => {

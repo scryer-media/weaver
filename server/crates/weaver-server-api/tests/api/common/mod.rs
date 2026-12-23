@@ -172,6 +172,24 @@ impl TestHarness {
             None,
             None,
             Some(enabled),
+            Default::default(),
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but over a database told whether scripts are
+    // offered, in place of asking the platform.
+    pub async fn new_offering_scripts(
+        offer: weaver_server_core::post_processing::offer::ScriptOffer,
+    ) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            offer,
         )
         .await
     }
@@ -190,6 +208,7 @@ impl TestHarness {
             torrent_port_pin,
             vpn_http,
             None,
+            Default::default(),
         )
         .await
     }
@@ -201,9 +220,11 @@ impl TestHarness {
         torrent_port_pin: Option<u16>,
         vpn_http: Option<Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>>,
         posting_enabled: Option<bool>,
+        script_offer: weaver_server_core::post_processing::offer::ScriptOffer,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
-        let mut db = Database::open_in_memory().expect("failed to open in-memory DB");
+        let mut db = Database::open_in_memory_offering_scripts(script_offer)
+            .expect("failed to open in-memory DB");
         db.set_encryption_key(
             weaver_server_core::persistence::encryption::EncryptionKey::generate(),
         );

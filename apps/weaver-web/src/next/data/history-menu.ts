@@ -22,6 +22,8 @@ export interface HistoryRowMenuFacts {
   usenet: boolean;
   archives: boolean;
   deletes: boolean;
+  /** The server offers scripts, so a job's can run again. */
+  scripts: boolean;
   /** An action is running, so none starts. */
   busy: boolean;
 }
@@ -30,6 +32,8 @@ export interface HistoryRowMenuFacts {
 export interface HistorySelectionMenuFacts {
   /** At least one ticked row is not archived yet. */
   archives: boolean;
+  /** The server offers scripts, so the rows' can run again. */
+  scripts: boolean;
   busy: boolean;
 }
 
@@ -77,7 +81,7 @@ export function historyRowMenu(
   return [
     open,
     ...(facts.usenet ? fetchEntries(facts.busy, labels, handlers) : []),
-    rerunScriptsEntry(facts.busy, labels, handlers),
+    ...(facts.scripts ? [rerunScriptsEntry(facts.busy, labels, handlers)] : []),
     copyName,
     ...(removals.length > 0
       ? [{ kind: "separator" } as const, ...removals]
@@ -93,7 +97,7 @@ export function historySelectionMenu(
 ): ContextMenuEntry[] {
   return [
     ...fetchEntries(facts.busy, labels, handlers),
-    rerunScriptsEntry(facts.busy, labels, handlers),
+    ...(facts.scripts ? [rerunScriptsEntry(facts.busy, labels, handlers)] : []),
     { kind: "separator" },
     archiveEntry(facts.busy || !facts.archives, labels, handlers),
     deleteEntry(facts.busy, labels, handlers),
