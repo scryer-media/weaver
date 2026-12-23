@@ -2,13 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import {
+  useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
-  type FocusEvent,
   type ReactNode,
 } from "react";
-import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { useTranslate } from "@/lib/context/translate-context";
 import {
   SecondaryButton,
   Segmented,
@@ -39,11 +40,11 @@ import {
   setOutputHead,
   setOutputValue,
   setOutputValues,
-  type BuilderField,
   type BuilderModel,
   type BuilderSchema,
   type RowProblem,
 } from "./builder-model";
+import { fieldLabel, headLabel } from "./rule-labels";
 
 export type RuleBuilderFormProps = {
   schema: BuilderSchema;
@@ -56,23 +57,6 @@ export type RuleBuilderFormProps = {
 
 /** Every control of a row fills its cell. */
 const CELL = "w-full min-w-0 disabled:text-wv-disabled";
-
-/** The phrase for a key, or the raw name when no language has one. */
-function labelOr(t: Translate, key: string, raw: string): string {
-  const label = t(key);
-  return label === key ? raw : label;
-}
-
-function fieldLabel(
-  t: Translate,
-  field: Pick<BuilderField, "name"> & { section: string },
-): string {
-  return labelOr(
-    t,
-    `next.rules.field.${field.section.toLowerCase()}.${field.name}`,
-    field.name,
-  );
-}
 
 /** The select value of a field; the name alone can stand in both sections. */
 function fieldKey(field: { section: string; name: string }): string {
@@ -165,7 +149,7 @@ function TextEntry({
   );
 }
 
-/** Stable names for the rows, and which of them the reader has been in. */
+/** Stable names for the rows. */
 type RowKeys = { keys: readonly number[]; next: number };
 
 function keysFor(current: RowKeys, count: number): RowKeys {
@@ -210,8 +194,8 @@ function RuleRows({
   /** Names a row to a screen reader, before its number. */
   label: string;
   gridClassName: string;
-  /** The controls of a row; `touch` says that one of them changed. */
-  children: (row: number, touch: () => void) => ReactNode;
+  /** The controls of a row. */
+  children: (row: number) => ReactNode;
 }) {
   const t = useTranslate();
   const [stored, setStored] = useState<RowKeys>({ keys: [], next: 0 });
@@ -219,6 +203,7 @@ function RuleRows({
   const rows = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLDivElement>(null);
   const removed = useRef<number | null>(null);
+  const visited = useRef<number | null>(null);
 
   let rowKeys = stored;
   if (stored.keys.length !== count) {
@@ -226,11 +211,31 @@ function RuleRows({
     setStored(rowKeys);
   }
 
-  const touch = (key: number) => {
-    setTouched((current) =>
-      current.has(key) ? current : new Set(current).add(key),
+  // The row last clicked or focused is left by a click or focus outside it.
+  // A menu sits inside its row in the document, wherever it is drawn, and a
+  // control that goes away with its menu moves the focus to no other place.
+  const visit = useEffectEvent((target: EventTarget | null) => {
+    const row = Array.from(rows.current?.children ?? []).findIndex(
+      (entry) => target instanceof Node && entry.contains(target),
     );
-  };
+    const left = visited.current;
+    const entered = rowKeys.keys[row] ?? null;
+    visited.current = entered;
+    if (left !== null && left !== entered) {
+      setTouched((current) =>
+        current.has(left) ? current : new Set(current).add(left),
+      );
+    }
+  });
+  useEffect(() => {
+    const onVisit = (event: Event) => visit(event.target);
+    document.addEventListener("pointerdown", onVisit, true);
+    document.addEventListener("focusin", onVisit, true);
+    return () => {
+      document.removeEventListener("pointerdown", onVisit, true);
+      document.removeEventListener("focusin", onVisit, true);
+    };
+  }, []);
 
   const remove = (row: number) => {
     removed.current = row;
@@ -275,17 +280,10 @@ function RuleRows({
               role="group"
               aria-label={`${label} ${row + 1}`}
               data-testid={testIds.row(id, String(row))}
-              onBlur={(event: FocusEvent<HTMLDivElement>) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) {
-                  touch(key);
-                }
-              }}
               className="flex min-w-0 items-start gap-2 border-b border-wv-hairline px-4 py-[14px] sm:px-6"
             >
               <div className="flex min-w-0 flex-1 flex-col gap-2">
-                <div className={gridClassName}>
-                  {children(row, () => touch(key))}
-                </div>
+                <div className={gridClassName}>{children(row)}</div>
                 {problem === undefined ? null : (
                   <span
                     role="alert"
@@ -432,11 +430,11 @@ function ConditionControls({
         placeholder={
           condition.name === ""
             ? t("next.rules.builder.field")
-            : fieldLabel(t, condition)
+            : fieldLabel(t, condition.section, condition.name)
         }
         options={fields.map((entry) => ({
           value: fieldKey(entry),
-          label: fieldLabel(t, entry),
+          label: fieldLabel(t, entry.section, entry.name),
           group: groups[entry.section],
         }))}
         onChange={(value) => {
@@ -561,11 +559,11 @@ function OutputControls({
         placeholder={
           output.head === ""
             ? t("next.rules.builder.action")
-            : labelOr(t, `next.rules.head.${output.head}`, output.head)
+            : headLabel(t, output.head)
         }
         options={availableHeads(model, schema, row).map((entry) => ({
           value: entry.name,
-          label: labelOr(t, `next.rules.head.${entry.name}`, entry.name),
+          label: headLabel(t, entry.name),
         }))}
         onChange={(value) => onChange(setOutputHead(model, row, value, schema))}
         disabled={disabled}
@@ -630,16 +628,13 @@ export function RuleBuilderForm({
             onRemove={(row) => onChange(removeCondition(model, row))}
             gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.4fr)]"
           >
-            {(row, touch) => (
+            {(row) => (
               <ConditionControls
                 schema={schema}
                 model={model}
                 row={row}
                 disabled={disabled}
-                onChange={(next) => {
-                  touch();
-                  onChange(next);
-                }}
+                onChange={onChange}
               />
             )}
           </RuleRows>
@@ -660,16 +655,13 @@ export function RuleBuilderForm({
             onRemove={(row) => onChange(removeOutput(model, row))}
             gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]"
           >
-            {(row, touch) => (
+            {(row) => (
               <OutputControls
                 schema={schema}
                 model={model}
                 row={row}
                 disabled={disabled}
-                onChange={(next) => {
-                  touch();
-                  onChange(next);
-                }}
+                onChange={onChange}
               />
             )}
           </RuleRows>

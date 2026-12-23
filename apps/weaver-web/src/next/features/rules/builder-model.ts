@@ -98,7 +98,9 @@ export type BuilderProblemCode =
   | "TOO_LONG"
   | "TOO_MANY"
   | "EMPTY"
-  | "NOT_A_CHOICE";
+  | "NOT_A_CHOICE"
+  | "UNREPRESENTABLE"
+  | "DUPLICATE";
 
 /** The most digits a FLOAT operand takes after its point. */
 const MAX_FRACTION_DIGITS = 6;
@@ -364,7 +366,11 @@ export function removeOutput(model: BuilderModel, row: number): BuilderModel {
 
 /* ----------------------------------------------------------------- problems */
 
-const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
+/** A decimal without a zero ahead of its other digits. */
+const DECIMAL = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/;
+
+/** Control characters, the two line separators and half of a surrogate pair. */
+const UNREPRESENTABLE = /[\p{Cc}\p{Cs}\u2028\u2029]/u;
 
 const encoder = new TextEncoder();
 
@@ -374,11 +380,9 @@ function byteLength(text: string): number {
 
 /** Whether one whole decimal is larger than another, whatever their size. */
 function exceeds(digits: string, max: string): boolean {
-  const left = digits.replace(/^0+(?=\d)/, "");
-  const right = max.replace(/^0+(?=\d)/, "");
-  return left.length === right.length
-    ? left > right
-    : left.length > right.length;
+  return digits.length === max.length
+    ? digits > max
+    : digits.length > max.length;
 }
 
 type NumberRule = {
@@ -426,7 +430,10 @@ function textProblem(
   if (value === "") {
     return "EMPTY";
   }
-  return choices.length > 0 && !choices.includes(value) ? "NOT_A_CHOICE" : null;
+  if (choices.length > 0 && !choices.includes(value)) {
+    return "NOT_A_CHOICE";
+  }
+  return UNREPRESENTABLE.test(value) ? "UNREPRESENTABLE" : null;
 }
 
 function textsProblem(
@@ -443,7 +450,12 @@ function textsProblem(
   if (maxItems !== null && values.length > maxItems) {
     return "TOO_MANY";
   }
-  return values.length === 0 || values.includes("") ? "EMPTY" : null;
+  if (values.length === 0 || values.includes("")) {
+    return "EMPTY";
+  }
+  return values.some((value) => UNREPRESENTABLE.test(value))
+    ? "UNREPRESENTABLE"
+    : null;
 }
 
 /** What a number compared with a field of this kind may be. */
@@ -522,10 +534,10 @@ function outputProblem(
 
 function rowProblems<T>(
   rows: readonly T[],
-  problemOf: (entry: T) => BuilderProblemCode | null,
+  problemOf: (entry: T, row: number) => BuilderProblemCode | null,
 ): RowProblem[] {
   return rows.flatMap((entry, row) => {
-    const code = problemOf(entry);
+    const code = problemOf(entry, row);
     return code === null ? [] : [{ row, code }];
   });
 }
@@ -545,7 +557,12 @@ export function outputProblems(
   model: BuilderModel,
   schema: BuilderSchema,
 ): RowProblem[] {
-  return rowProblems(model.outputs, (output) => outputProblem(output, schema));
+  return rowProblems(model.outputs, (output, row) => {
+    const repeated = model.outputs
+      .slice(0, row)
+      .some((earlier) => earlier.head === output.head);
+    return outputProblem(output, schema) ?? (repeated ? "DUPLICATE" : null);
+  });
 }
 
 /** Whether the form describes a whole rule. */

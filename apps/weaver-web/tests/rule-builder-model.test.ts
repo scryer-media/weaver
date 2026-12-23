@@ -343,6 +343,11 @@ test("a number is judged by its field's kind", () => {
     ["size", "1e5", "NOT_A_NUMBER"],
     ["size", " 5", "NOT_A_NUMBER"],
     ["size", "+5", "NOT_A_NUMBER"],
+    ["size", "007", "NOT_A_NUMBER"],
+    ["size", "00", "NOT_A_NUMBER"],
+    ["offset", "-07", "NOT_A_NUMBER"],
+    ["ratio", "01.5", "NOT_A_NUMBER"],
+    ["ratio", "0.5", undefined],
     ["offset", "-1", undefined],
     ["offset", "1.0", "NOT_WHOLE"],
     ["ratio", "1", undefined],
@@ -396,7 +401,7 @@ test("an output is judged by its head", () => {
     [{ head: "priority", value: "-101.5" }, "NOT_WHOLE"],
     [{ head: "priority", value: "-101" }, "NEGATIVE"],
     [{ head: "priority", value: "100" }, undefined],
-    [{ head: "priority", value: "00100" }, undefined],
+    [{ head: "priority", value: "007" }, "NOT_A_NUMBER"],
     [{ head: "priority", value: "101" }, "TOO_LARGE"],
     // Next to each other past what a JavaScript number tells apart.
     [{ head: "limit", value: "18446744073709551615" }, undefined],
@@ -415,6 +420,74 @@ test("an output is judged by its head", () => {
       JSON.stringify(patch),
     );
   }
+});
+
+test("a text the source cannot hold is refused", () => {
+  const refused = [
+    "a\u0000",
+    "a\u001f",
+    "a\tb",
+    "a\u007f",
+    "a\u009f",
+    "a\u2028",
+    "a\u2029",
+    "a\ud800",
+    "\udc00a",
+  ];
+  for (const value of refused) {
+    const shown = JSON.stringify(value);
+    assert.equal(problemOf({ ...category, value }), "UNREPRESENTABLE", shown);
+    assert.equal(
+      problemOf({
+        ...category,
+        comparison: "IS_ONE_OF",
+        value: "",
+        values: ["tv", value],
+      }),
+      "UNREPRESENTABLE",
+      shown,
+    );
+    for (const set of [
+      output({ head: "category", value }),
+      output({ head: "add_tags", values: [value] }),
+    ]) {
+      assert.deepEqual(
+        outputProblems(model({ outputs: [set] }), schema),
+        [{ row: 0, code: "UNREPRESENTABLE" }],
+        shown,
+      );
+    }
+  }
+  // A whole pair, and the characters next to the refused ranges.
+  for (const value of ["\u{1f3ac}", " ~", "\u00a0", "\u2027"]) {
+    assert.equal(problemOf({ ...category, value }), undefined);
+  }
+});
+
+test("a head set twice is the later row's problem", () => {
+  const pause = output({ head: "pause" });
+  assert.deepEqual(
+    outputProblems(model({ outputs: [pause, pause, pause] }), schema),
+    [
+      { row: 1, code: "DUPLICATE" },
+      { row: 2, code: "DUPLICATE" },
+    ],
+  );
+  // Two rows with no head yet are unfinished, and a problem of the value comes first.
+  const priority = output({ head: "priority", value: "5" });
+  assert.deepEqual(
+    outputProblems(
+      model({
+        outputs: [output(), output(), priority, { ...priority, value: "" }],
+      }),
+      schema,
+    ),
+    [
+      { row: 0, code: "UNFINISHED" },
+      { row: 1, code: "UNFINISHED" },
+      { row: 3, code: "EMPTY" },
+    ],
+  );
 });
 
 test("each problem names its row, one for a row", () => {
