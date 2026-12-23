@@ -127,8 +127,8 @@ impl Verb {
                 remove_folder(disk, &from)
             }
             Verb::MoveFile { from, to, named } => {
-                if let Some(parent) = to.parent() {
-                    disk.create_dir_all_blocking(&parent)?;
+                if let Some(parent) = to.above() {
+                    disk.create_dir_all_blocking(parent)?;
                 }
                 rename_exclusive(disk, &from, &to)?;
                 // The file sits at its new name and nothing records that yet.
@@ -232,8 +232,8 @@ pub fn second_name_or_empty(disk: &Disk, from: &Location, at: &Location) {
 }
 
 fn make_parent(disk: &Disk, at: &Location) -> Result<()> {
-    at.parent()
-        .map_or(Ok(()), |parent| disk.create_dir_all_blocking(&parent))
+    at.above()
+        .map_or(Ok(()), |parent| disk.create_dir_all_blocking(parent))
 }
 
 // A test's file system that gives no file a second name: on the test's own

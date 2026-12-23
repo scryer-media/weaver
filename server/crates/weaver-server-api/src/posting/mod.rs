@@ -9,6 +9,7 @@ pub mod types;
 pub use mutation::PostingMutation;
 pub use query::PostingQuery;
 
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 use async_graphql::{Context, ErrorExtensions, Result};
@@ -141,7 +142,7 @@ async fn on_a_share(
             named
                 .components()
                 .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
-                .then(|| named.to_path_buf())
+                .then_some(Cow::Borrowed(named))
         };
         // A name that is all `.` parts is the base folder.
         placed.push(

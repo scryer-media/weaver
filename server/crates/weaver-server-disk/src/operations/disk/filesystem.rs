@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use super::holes::{DeviceAnswers, device_of};
 use crate::runtime::system_profile::FilesystemType;
-use crate::store::{Disk, Location};
+use crate::store::{Disk, Location, LocationRef};
 
 // The names a filesystem takes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,6 +55,13 @@ static ANSWERS: DeviceAnswers<NameRules> = DeviceAnswers::new();
 // every share, which are not looked at. A filesystem that does not answer is
 // taken to keep the host's rules, and is asked again next time.
 pub fn name_rules(at: &Location) -> NameRules {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(rules) = at
+        .local_path()
+        .and_then(crate::runtime::fs::test_devices::names_of)
+    {
+        return rules;
+    }
     rules_of(at, NameRules::HOST, &ANSWERS, nearest, look)
 }
 
@@ -110,7 +117,7 @@ fn nearest(path: &Path) -> Option<(PathBuf, Option<u64>)> {
         } else {
             at
         };
-        let found = Disk::local().stat_blocking(&Location::local(at)).ok()?;
+        let found = Disk::local().stat_blocking(LocationRef::local(at)).ok()?;
         Some((at.to_path_buf(), device_of(&found)))
     })
 }

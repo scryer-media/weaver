@@ -21,7 +21,7 @@ use weaver_server_api::{
 use weaver_server_core::Database;
 use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::security::RuntimeSecurityConfig;
-use weaver_server_disk::store::{Disk, DiskStream, Location, OpenMode};
+use weaver_server_disk::store::{Disk, DiskFile, DiskStream, Location, OpenMode};
 
 struct BackupDownload {
     file: DiskStream,
@@ -543,6 +543,32 @@ async fn drain_field_limited(
     Ok(())
 }
 
+// How much of an uploaded backup is gathered before it is written, so its
+// chunks do not each wait for a thread that may block.
+const BACKUP_UPLOAD_WRITE_BYTES: usize = 1024 * 1024;
+
+// `gathered` written after the `written` bytes before it, and given back
+// empty for the next.
+async fn write_gathered(
+    dest: &Arc<DiskFile>,
+    written: &mut u64,
+    mut gathered: Vec<u8>,
+) -> Result<Vec<u8>, (StatusCode, String)> {
+    if gathered.is_empty() {
+        return Ok(gathered);
+    }
+    let (dest, at) = (Arc::clone(dest), *written);
+    *written += gathered.len() as u64;
+    Disk::local()
+        .run(move |_| {
+            dest.write_all_at(at, &gathered)?;
+            gathered.clear();
+            Ok(gathered)
+        })
+        .await
+        .map_err(super::internal_upload_err)
+}
+
 async fn parse_backup_upload(
     mut multipart: Multipart,
     upload_limit_bytes: u64,
@@ -581,16 +607,16 @@ async fn parse_backup_upload(
                     .map_err(super::internal_upload_err)?;
                 let dest = Arc::new(dest);
                 let mut written = 0;
+                let mut gathered = Vec::with_capacity(BACKUP_UPLOAD_WRITE_BYTES);
                 let mut field = field;
                 while let Some(chunk) = field.chunk().await.map_err(multipart_error_response)? {
                     file_limiter.consume(chunk.len())?;
-                    let (dest, at) = (Arc::clone(&dest), written);
-                    written += chunk.len() as u64;
-                    Disk::local()
-                        .run(move |_| dest.write_all_at(at, &chunk))
-                        .await
-                        .map_err(super::internal_upload_err)?;
+                    if gathered.len() + chunk.len() > BACKUP_UPLOAD_WRITE_BYTES {
+                        gathered = write_gathered(&dest, &mut written, gathered).await?;
+                    }
+                    gathered.extend_from_slice(&chunk);
                 }
+                write_gathered(&dest, &mut written, gathered).await?;
             }
             "password" => {
                 password = Some(read_text_field_limited(field, &mut metadata_limiter).await?);
@@ -717,6 +743,45 @@ mod tests {
         let upload = parse_backup_upload(multipart, 5).await.unwrap();
         assert_eq!(std::fs::read(upload.file_path).unwrap(), b"abcde");
         assert_eq!(upload.password.as_deref(), Some("secret"));
+    }
+
+    // Chunks of any size, one of them more than is gathered at once, land in
+    // the file in order.
+    #[tokio::test]
+    async fn a_backup_uploaded_in_many_chunks_is_written_whole() {
+        let bytes: Vec<u8> = (0..BACKUP_UPLOAD_WRITE_BYTES * 7 / 4)
+            .map(|at| (at % 251) as u8)
+            .collect();
+        let boundary = "weaver-test-boundary";
+        let mut body = Vec::new();
+        push_part(&mut body, boundary, "file", &bytes);
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let mut body = bytes::Bytes::from(body);
+        let mut chunks = Vec::new();
+        for size in [
+            BACKUP_UPLOAD_WRITE_BYTES / 3,
+            1,
+            BACKUP_UPLOAD_WRITE_BYTES + 5,
+            4096,
+        ] {
+            chunks.push(Ok::<_, std::io::Error>(body.split_to(size)));
+        }
+        chunks.push(Ok(body));
+        let request = Request::builder()
+            .method("POST")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from_stream(
+                async_graphql::futures_util::stream::iter(chunks),
+            ))
+            .unwrap();
+        let multipart = Multipart::from_request(request, &()).await.unwrap();
+
+        let upload = parse_backup_upload(multipart, u64::MAX).await.unwrap();
+
+        assert!(std::fs::read(upload.file_path).unwrap() == bytes);
     }
 
     #[tokio::test]

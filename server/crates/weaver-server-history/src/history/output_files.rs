@@ -8,6 +8,7 @@
 //! and the scratch folders at the top of a working folder are not output
 //! and are left out.
 
+use std::borrow::Cow;
 use std::collections::BinaryHeap;
 use std::io;
 use std::path::PathBuf;
@@ -191,7 +192,7 @@ fn walk(root: &Location, dir: &Location, selection: &mut Selection) -> io::Resul
         }
         let rel = path
             .strip_prefix(root)
-            .unwrap_or_else(|| PathBuf::from(path.to_string()));
+            .unwrap_or_else(|| Cow::Owned(PathBuf::from(path.to_string())));
         let key = ListingKey {
             name: name.to_ascii_lowercase(),
             rel_path: rel.to_string_lossy().into_owned(),

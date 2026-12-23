@@ -2017,18 +2017,25 @@ async fn read_restored(
         .await
         .unwrap_or(false)
         .then_some(staging_dir);
-    let mut volumes = Vec::new();
+    let mut volumes = Default::default();
     let graph = if waiting_summaries.is_some() || delivering {
         None
     } else if let Some(graph) = graph {
         let seat = graph
-            .for_job(spec.password.clone(), &working_dir, staging_dir.as_ref())
-            .lifted(&spec.metadata);
+            .for_job(
+                spec.password.clone(),
+                spec.category.clone(),
+                &working_dir,
+                staging_dir.as_ref(),
+            )
+            .lifted(&spec.metadata)
+            .destined()
+            .await;
         let files = crate::pipeline::graph::restore::root_files(&spec);
         // The volumes are read first: a job with no checkpoint is admitted
         // afresh on the loop, which reads nothing of the disk.
         let read = tokio::task::spawn_blocking(move || {
-            let volumes = seat.read_volumes();
+            let volumes = seat.read_volumes(job_id);
             (volumes, seat.restore(job_id, files))
         })
         .await

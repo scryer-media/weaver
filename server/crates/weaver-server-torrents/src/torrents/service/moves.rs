@@ -292,13 +292,16 @@ impl TorrentService {
         let to = parent.clone();
         let changes = tokio::task::spawn_blocking(move || {
             let files = store.files();
-            match (name_rules(&files.dir()), name_rules(&to)) {
-                (NameRules::Portable, NameRules::Windows) => {
-                    names_moved(&metainfo, &layout, &files.names(), NameRules::Windows)
-                }
-                (NameRules::Portable, NameRules::Portable) | (NameRules::Windows, _) => {
-                    Ok(Vec::new())
-                }
+            // The folder they are in is looked at only where the other is the
+            // stricter.
+            match name_rules(&to) {
+                NameRules::Portable => Ok(Vec::new()),
+                NameRules::Windows => match name_rules(&files.dir()) {
+                    NameRules::Portable => {
+                        names_moved(&metainfo, &layout, &files.names(), NameRules::Windows)
+                    }
+                    NameRules::Windows => Ok(Vec::new()),
+                },
             }
         })
         .await
@@ -463,7 +466,7 @@ impl TorrentService {
             MoveFor::Name(name) => (name.as_str(), true),
             MoveFor::Location | MoveFor::Landing => (current, false),
         };
-        if from.parent().as_ref() == Some(&parent) && name == current {
+        if from.above().is_some_and(|at| at == parent) && name == current {
             return self.there_already(job_id, ends).await;
         }
         if renames {

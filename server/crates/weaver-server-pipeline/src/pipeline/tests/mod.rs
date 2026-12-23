@@ -1956,7 +1956,7 @@ pub async fn insert_active_job_with_persisted_nzb_named(
         Default::default(),
         None,
         Vec::new(),
-        &[],
+        &Default::default(),
     );
     pipeline.job_order.push(job_id);
     pipeline.report_all_for_test();

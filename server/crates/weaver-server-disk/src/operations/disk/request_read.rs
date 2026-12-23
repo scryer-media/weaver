@@ -195,12 +195,21 @@ impl StorageCapacity {
             while at.pop() {}
             return at;
         }
-        self.slots
+        let nearest = self
+            .slots
             .iter()
-            .map(|slot| slot.lock().path.clone())
-            .filter(|root| at.lies_in(root))
-            .max_by_key(Location::depth)
-            .unwrap_or(at)
+            .filter_map(|slot| {
+                let root = &slot.lock().path;
+                at.lies_in(root).then(|| root.depth())
+            })
+            .max();
+        // A root the place lies in is the folder of it that is as deep.
+        if let Some(depth) = nearest {
+            for _ in depth..at.depth() {
+                at.pop();
+            }
+        }
+        at
     }
 }
 

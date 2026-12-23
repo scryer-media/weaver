@@ -99,8 +99,8 @@ fn open_for_write(at: &Location) -> io::Result<DiskFile> {
     let disk = Disk::local();
     match disk.open_blocking(at, OpenMode::ReadWrite) {
         Err(error) if error.cause() == Cause::NotFound => {
-            if let Some(parent) = at.parent() {
-                disk.create_dir_all_blocking(&parent)?;
+            if let Some(parent) = at.above() {
+                disk.create_dir_all_blocking(parent)?;
             }
             Ok(disk.open_blocking(at, OpenMode::ReadWrite)?)
         }

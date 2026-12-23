@@ -16,7 +16,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
-use weaver_server_disk::store::{Cause, Disk, Location, Result as DiskResult, Stat};
+use weaver_server_disk::store::{
+    Cause, Disk, Location, LocationRef, Named, Result as DiskResult, Stat,
+};
 
 // What a deletion of a torrent's files removes: see `written_paths`.
 #[derive(Debug, Default)]
@@ -292,7 +294,7 @@ fn is_file(path: &Location) -> bool {
 }
 
 // `path` with every link on it followed, as the filesystem spells it.
-fn canonical(path: &Location) -> Option<Location> {
+fn canonical(path: LocationRef<'_>) -> Option<Location> {
     Disk::local().canonicalize_blocking(path).ok()
 }
 
@@ -307,27 +309,26 @@ pub fn held_key(path: &Location) -> Location {
         return path.clone();
     }
     if entry(path).is_ok_and(|found| !found.is_link())
-        && let Some(found) = canonical(path)
+        && let Some(found) = canonical(path.view())
     {
         return found;
     }
-    under_resolved(path)
+    under_resolved(path.view())
 }
 
 // `path` resolved, links and all, as far as it is there, and the rest as
 // given: a folder's own spelling, a link to it included.
-pub fn resolved(path: &Location) -> Location {
+pub fn resolved<'a>(path: impl Into<LocationRef<'a>>) -> Location {
+    let path = path.into();
     canonical(path).unwrap_or_else(|| under_resolved(path))
 }
 
 // `path`'s folder resolved, links and all, as far as it is there, and the
 // rest as given.
-fn under_resolved(path: &Location) -> Location {
+fn under_resolved(path: LocationRef<'_>) -> Location {
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) if !parent.stable_bytes().is_empty() => {
-            resolved(&parent).join(name)
-        }
-        _ => path.clone(),
+        (Some(parent), Some(name)) if !parent.is_nowhere() => resolved(parent).join(name),
+        _ => path.to_location(),
     }
 }
 
@@ -461,15 +462,15 @@ pub struct ListedRemoval {
 }
 
 // Whether `at` names a place from a root: every place on a share does.
-fn named_whole(at: &Location) -> bool {
-    at.local_path().is_none_or(Path::is_absolute)
+fn named_whole<'a>(at: impl Into<LocationRef<'a>>) -> bool {
+    at.into().local_path().is_none_or(Path::is_absolute)
 }
 
 // Whether a part of `at` climbs or stands still. A place on a share holds no
 // such part: one is refused as its text is read.
-fn climbs(at: &Location) -> bool {
+fn climbs<'a>(at: impl Into<LocationRef<'a>>) -> bool {
     use std::path::Component;
-    at.local_path().is_some_and(|path| {
+    at.into().local_path().is_some_and(|path| {
         path.components()
             .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
     })
@@ -505,37 +506,36 @@ pub fn history_base(
     files: &[HistoryFile],
     intermediate: &Location,
 ) -> Location {
-    let folders: Vec<Location> = files
+    let named: Vec<Named<'_>> = files
         .iter()
-        .map(|file| Location::from_text(&file.path))
-        .filter(|path| is_plain(path) && !path.lies_in(intermediate))
-        .filter_map(|path| path.parent())
+        .map(|file| Named::from_text(&file.path))
         .collect();
-    if folders.iter().all(|folder| folder.lies_in(dir)) {
+    let mut folders = named
+        .iter()
+        .map(Named::view)
+        .filter(|path| is_plain(*path) && !path.lies_in(intermediate))
+        .filter_map(LocationRef::parent);
+    if folders.clone().all(|folder| folder.lies_in(dir)) {
         return dir.clone();
     }
     if let Some(root) = root
-        && folders.iter().all(|folder| folder.lies_in(root))
+        && folders.clone().all(|folder| folder.lies_in(root))
     {
         return root.clone();
     }
-    let mut folders = folders.into_iter();
-    let first = folders.next().unwrap_or_else(|| dir.clone());
-    let mut shared = Location::local("");
-    folders.fold(first, |mut over, folder| {
-        shared.clone_from(&over);
-        while !folder.lies_in(&shared) {
-            if !shared.pop() {
-                return over;
-            }
-        }
-        std::mem::swap(&mut over, &mut shared);
-        over
-    })
+    let first = folders.next().unwrap_or_else(|| dir.view());
+    folders
+        .fold(first, |over, folder| {
+            over.ancestors()
+                .find(|over| folder.lies_in(*over))
+                .unwrap_or(over)
+        })
+        .to_location()
 }
 
 // Whether `path` names a place from a root and climbs nowhere.
-fn is_plain(path: &Location) -> bool {
+fn is_plain<'a>(path: impl Into<LocationRef<'a>>) -> bool {
+    let path = path.into();
     named_whole(path) && !climbs(path)
 }
 
@@ -579,8 +579,9 @@ pub fn remove_history_files(
             // Said by the folder it is in, read without climbing: a
             // relative path names no folder, and is left unsaid.
             if named_whole(&path) && entry(&path).is_ok() {
-                let at = without_climbing(&path);
-                outside.insert(at.parent().unwrap_or(at));
+                let mut at = without_climbing(&path);
+                at.pop();
+                outside.insert(at);
             }
             continue;
         }
@@ -611,11 +612,11 @@ pub fn remove_history_files(
             tracing::warn!(file = %path, "a torrent's listed file is under a link, and stays");
             continue;
         }
-        if let Some(folder) = path.parent()
-            && !swept.contains(&folder)
+        if let Some(folder) = path.above()
+            && !swept.contains(folder.key())
         {
-            weaver_server_disk::runtime::fs::sweep_move_copies(job_id.0, &folder);
-            swept.insert(folder);
+            weaver_server_disk::runtime::fs::sweep_move_copies(job_id.0, folder);
+            swept.insert(folder.to_location());
         }
         let Ok(found) = entry(&path) else {
             continue;
@@ -709,12 +710,12 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
     let mut swept: HashSet<Location> = HashSet::new();
     let files = deletion.paths.iter().chain(&deletion.made);
     for path in files.chain(&deletion.spared) {
-        if let (Some(owner), Some(folder)) = (deletion.owner, path.parent())
+        if let (Some(owner), Some(folder)) = (deletion.owner, path.above())
             && !links.as_mut().is_some_and(|links| links.above(path))
-            && !swept.contains(&folder)
+            && !swept.contains(folder.key())
         {
-            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, &folder);
-            swept.insert(folder);
+            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
+            swept.insert(folder.to_location());
         }
     }
     let mut folder = Location::local("");

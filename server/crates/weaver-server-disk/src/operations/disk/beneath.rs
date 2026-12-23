@@ -17,7 +17,6 @@
 // The cost is the folder's handle, once per open or look: a file kept open
 // is read and written with no further call.
 
-use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -196,14 +195,13 @@ fn resolved(root: &Location, name: &Path) -> io::Result<Option<PathBuf>> {
     let disk = Disk::local();
     let base = disk.canonicalize_blocking(root)?;
     let mut rest = Vec::new();
-    let mut at = root.join(name);
+    let whole = root.join(name);
+    let mut at = whole.view();
     let found = loop {
-        match disk.canonicalize_blocking(&at) {
+        match disk.canonicalize_blocking(at) {
             Ok(found) => break found,
             Err(error) if error.cause() == Cause::NotFound => {
-                let (Some(part), Some(parent)) =
-                    (at.file_name().map(OsStr::to_os_string), at.parent())
-                else {
+                let (Some(part), Some(parent)) = (at.file_name(), at.parent()) else {
                     return Err(error.into());
                 };
                 rest.push(part);
@@ -212,9 +210,10 @@ fn resolved(root: &Location, name: &Path) -> io::Result<Option<PathBuf>> {
             Err(error) => return Err(error.into()),
         }
     };
-    let Some(mut inside) = found.strip_prefix(&base) else {
+    let Some(inside) = found.strip_prefix(&base) else {
         return Ok(None);
     };
+    let mut inside = inside.into_owned();
     inside.extend(rest.into_iter().rev());
     Ok((!inside.is_empty()).then_some(inside))
 }

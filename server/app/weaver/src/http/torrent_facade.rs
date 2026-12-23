@@ -1723,13 +1723,8 @@ fn last_activity(view: &TorrentView) -> i64 {
 
 // The folder holding a torrent of many files, empty for one file
 // (qBittorrent `TorrentImpl::rootPath`).
-fn root_path(view: &TorrentView, totals: FileTotals) -> String {
-    let (_, content) = view.paths_as(totals.one_file);
-    if totals.one_file {
-        String::new()
-    } else {
-        content
-    }
+fn root_path(content: &str, totals: FileTotals) -> &str {
+    if totals.one_file { "" } else { content }
 }
 
 // A torrent as `torrents/info` lists it (qBittorrent `serialize`).
@@ -1871,7 +1866,7 @@ fn steady_row(
         ("save_path", json!(save_path)),
         ("download_path", json!("")),
         ("content_path", json!(content_path)),
-        ("root_path", json!(root_path(view, totals))),
+        ("root_path", json!(root_path(&content_path, totals))),
         ("added_on", json!(secs(view.added_at_ms))),
         ("completion_on", json!(when(view.completed_at_ms))),
         (

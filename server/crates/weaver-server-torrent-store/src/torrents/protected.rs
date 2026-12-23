@@ -12,7 +12,7 @@ use std::path::Path;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
-use weaver_server_disk::store::Location;
+use weaver_server_disk::store::{Location, LocationRef};
 use weaver_server_settings::categories::completion_parent;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -129,7 +129,7 @@ impl Protected {
     }
 
     /// Whether `folder` stays, however empty.
-    pub fn keeps(&self, folder: &Location) -> bool {
+    pub fn keeps<'a>(&self, folder: impl Into<LocationRef<'a>>) -> bool {
         match self {
             Self::All => true,
             Self::These(these) => {

@@ -997,6 +997,9 @@ pub struct MoveToCompleteResult {
 pub enum MoveToCompleteFailure {
     Security(String),
     Operational(String),
+    // An operational failure whose cause is known: the destination refused
+    // an entry for its name.
+    NameRefused(String),
     // The row that says the move began could not be written for want of
     // room on the database's disk: nothing moved, and the job waits for
     // room on the data folder's disk.
@@ -1023,6 +1026,7 @@ impl std::fmt::Display for MoveToCompleteFailure {
         match self {
             Self::Security(message)
             | Self::Operational(message)
+            | Self::NameRefused(message)
             | Self::RowFull(message)
             | Self::OutOfSpace { message, .. } => formatter.write_str(message),
         }

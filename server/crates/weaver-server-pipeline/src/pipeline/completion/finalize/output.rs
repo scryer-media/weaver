@@ -5,6 +5,7 @@ use super::*;
 use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -193,11 +194,11 @@ fn scan_delivery_root(
         // walk met them, and those a removal emptied of something.
         let mut folders = Vec::new();
         let mut emptied = HashSet::new();
-        let mut stack = vec![(entry, PathBuf::from(entry_name))];
-        while let Some((found, relative_path)) = stack.pop() {
-            let path = found.at();
-            let look = found
-                .stat_blocking()
+        // What waits holds no entry of a listing: one keeps its folder open.
+        let mut stack = vec![(entry_path.clone(), entry.told(), PathBuf::from(entry_name))];
+        while let Some((path, told, relative_path)) = stack.pop() {
+            let look = told
+                .map_or_else(|| Disk::local().stat_entry_blocking(&path), Ok)
                 .map_err(|error| format!("could not inspect delivery entry {}: {error}", path))?;
             if look.redirects {
                 return Err(format!(
@@ -210,7 +211,7 @@ fn scan_delivery_root(
                 if settings.unwanted_extension_action
                     == crate::post_processing::model::UnwantedExtensionAction::DeleteFiles
                 {
-                    folders.push((path.clone().into_owned(), relative_path.clone()));
+                    folders.push((path.clone(), relative_path.clone()));
                 }
                 let children = Disk::local().list_blocking(&path).map_err(|error| {
                     format!("could not inspect delivery directory {}: {error}", path)
@@ -220,7 +221,7 @@ fn scan_delivery_root(
                         format!("could not inspect delivery directory {}: {error}", path)
                     })?;
                     let relative_path = relative_path.join(child.name());
-                    stack.push((child, relative_path));
+                    stack.push((child.at().into_owned(), child.told(), relative_path));
                 }
                 continue;
             }
@@ -242,8 +243,10 @@ fn scan_delivery_root(
                         relative_path.display()
                     )
                 })?;
-                if let Some(parent) = path.parent() {
-                    emptied.insert(parent);
+                if let Some(parent) = path.above()
+                    && !emptied.contains(parent.key())
+                {
+                    emptied.insert(parent.to_location());
                 }
                 continue;
             }
@@ -297,8 +300,10 @@ fn remove_emptied_folders(
                 relative_path.display()
             )
         })?;
-        if let Some(parent) = folder.parent() {
-            emptied.insert(parent);
+        if let Some(parent) = folder.above()
+            && !emptied.contains(parent.key())
+        {
+            emptied.insert(parent.to_location());
         }
     }
     Ok(())
@@ -341,8 +346,8 @@ fn move_looked_at_by_copy(
     }
 
     if look.is_folder() {
-        if let Some(parent) = dst.parent() {
-            Disk::local().create_dir_all_blocking(&parent)?;
+        if let Some(parent) = dst.above() {
+            Disk::local().create_dir_all_blocking(parent)?;
         }
         Disk::local().create_dir_blocking(dst).map_err(|error| {
             if error.cause() == Cause::Exists {
@@ -509,7 +514,7 @@ impl CopyRoom {
             validation
                 .root_entry_bytes
                 .iter()
-                .filter(|(path, _)| path.parent().as_ref() == Some(root))
+                .filter(|(path, _)| path.above().is_some_and(|parent| parent == *root))
                 .fold(0u64, |sum, (_, bytes)| sum.saturating_add(*bytes))
         };
         let working = if self.working_copies {
@@ -914,6 +919,40 @@ fn entry_found_no_room(rename_err: &std::io::Error, copy_err: &std::io::Error) -
 fn entry_found_quota(rename_err: &std::io::Error, copy_err: &std::io::Error) -> bool {
     crate::operations::is_quota_exceeded(rename_err)
         || crate::operations::is_quota_exceeded(copy_err)
+}
+
+// Whether the entry at `src` was not delivered into `dest` because a name in
+// it is none the destination takes. A share and Windows say so themselves;
+// FAT, exFAT and NTFS mounted elsewhere answer that an argument was wrong,
+// which is about the name when what is left of the entry holds one those
+// filesystems refuse: what was delivered has left it.
+pub async fn name_refused(src: &Location, dest: &Location, copy_err: &std::io::Error) -> bool {
+    fn unfit(at: &Location) -> bool {
+        at.file_name().is_some_and(|name| {
+            !weaver_graph::names::keeps(&name.to_string_lossy(), weaver_graph::NameRules::Windows)
+        }) || (Disk::local()
+            .stat_entry_blocking(at)
+            .is_ok_and(|look| real_folder(&look))
+            && Disk::local()
+                .list_blocking(at)
+                .is_ok_and(|entries| entries.flatten().any(|entry| unfit(&entry.at()))))
+    }
+    match copy_err.kind() {
+        std::io::ErrorKind::InvalidFilename => true,
+        std::io::ErrorKind::InvalidInput if copy_err.raw_os_error().is_some() => {
+            let (src, dest) = (src.clone(), dest.clone());
+            weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
+                use weaver_server_disk::operations::disk::{NameRules, name_rules};
+                match name_rules(&dest) {
+                    NameRules::Portable => false,
+                    NameRules::Windows => unfit(&src),
+                }
+            })
+            .await
+            .unwrap_or(false)
+        }
+        _ => false,
+    }
 }
 
 // What an entry whose copy found no room still has to deliver: the bytes
@@ -1367,6 +1406,8 @@ async fn run_move_to_claimed_destination(
 
     let mut moved = 0u32;
     let mut failures = Vec::new();
+    // The first entry the destination refused for its name.
+    let mut refused: Option<String> = None;
     // Whether an entry failed for want of room at the destination, and what
     // those entries hold: what the move needs free to go on.
     let mut full = false;
@@ -1428,12 +1469,16 @@ async fn run_move_to_claimed_destination(
                             cut_short.push(dst.clone());
                         }
                     }
-                    failures.push(format!(
+                    let failure = format!(
                         "{}: rename failed: {}; fallback failed: {}",
                         file_name.to_string_lossy(),
                         rename_err,
                         copy_err
-                    ));
+                    );
+                    if refused.is_none() && name_refused(&src, &dest, &copy_err).await {
+                        refused = Some(failure.clone());
+                    }
+                    failures.push(failure);
                 }
                 Err(join_err) => {
                     failures.push(format!(
@@ -1500,12 +1545,16 @@ async fn run_move_to_claimed_destination(
                             quota |= entry_found_quota(&rename_err, &copy_err);
                             needs = needs.saturating_add(left_to_copy(&src, &copy_err).await);
                         }
-                        failures.push(format!(
+                        let failure = format!(
                             "{}: rename failed: {}; fallback failed: {}",
                             file_name.to_string_lossy(),
                             rename_err,
                             copy_err
-                        ));
+                        );
+                        if refused.is_none() && name_refused(&src, &dest, &copy_err).await {
+                            refused = Some(failure.clone());
+                        }
+                        failures.push(failure);
                     }
                     Err(join_err) => failures.push(format!(
                         "{}: move task failed: {}",
@@ -1544,12 +1593,16 @@ async fn run_move_to_claimed_destination(
                             cut_short.push(dst.clone());
                         }
                     }
-                    failures.push(format!(
+                    let failure = format!(
                         "{}: rename failed: {}; fallback failed: {}",
                         file_name.to_string_lossy(),
                         rename_err,
                         copy_err
-                    ));
+                    );
+                    if refused.is_none() && name_refused(&src, &dest, &copy_err).await {
+                        refused = Some(failure.clone());
+                    }
+                    failures.push(failure);
                 }
                 Err(join_err) => {
                     failures.push(format!(
@@ -1585,6 +1638,10 @@ async fn run_move_to_claimed_destination(
                 again: cut_short,
                 quota,
             }
+        } else if let Some(refused) = refused {
+            MoveToCompleteFailure::NameRefused(format!(
+                "the destination {dest} does not take a name the job delivers: {refused}"
+            ))
         } else {
             MoveToCompleteFailure::Operational(message)
         });
@@ -1820,12 +1877,7 @@ impl Pipeline {
         // The folder that could not be made may not exist: the disk to wait
         // on is that of the nearest folder above it that does.
         let mut path = parent;
-        while Disk::local().stat_entry(path.clone()).await.is_err() {
-            match path.parent() {
-                Some(above) => path = above,
-                None => break,
-            }
-        }
+        while Disk::local().stat_entry(path.clone()).await.is_err() && path.pop() {}
         Err(ClaimFailure::Full {
             path,
             message,
@@ -2134,7 +2186,7 @@ impl Pipeline {
                 .iter()
                 .map(|path| {
                     path.strip_prefix(&working_dir)
-                        .unwrap_or_else(|| told_path(path))
+                        .map_or_else(|| told_path(path), Cow::into_owned)
                 })
                 .collect();
             kept.sort();
@@ -2625,7 +2677,10 @@ impl Pipeline {
             Err(MoveToCompleteFailure::Security(error)) => {
                 self.fail_delivery_security_check(job_id, error);
             }
-            Err(MoveToCompleteFailure::Operational(error)) => self.fail_job(job_id, error),
+            Err(
+                MoveToCompleteFailure::Operational(error)
+                | MoveToCompleteFailure::NameRefused(error),
+            ) => self.fail_job(job_id, error),
             Err(MoveToCompleteFailure::RowFull(message)) => {
                 // Nothing moved and the claim was given back: the job waits
                 // on the database's disk, and when let go claims its

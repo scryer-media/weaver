@@ -854,8 +854,14 @@ impl Leaving {
         replaces: bool,
     ) -> Self {
         let mut leaving = Self::default();
-        let emptied = files.iter().filter_map(Location::parent);
-        let emptied = emptied.chain([dir.clone()]);
+        // Each folder once, whatever number of the files is in it.
+        let mut seen = HashSet::new();
+        let emptied = files
+            .iter()
+            .filter_map(Location::above)
+            .filter(|at| seen.insert(*at))
+            .map(|at| at.to_location())
+            .chain([dir.clone()]);
         let folders = Protected::read(db, roots, &[job_id], emptied);
         // What the move may replace, by where it is.
         let there: Vec<Location> = match replaces {

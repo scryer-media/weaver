@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use super::backend::*;
 use super::error::{self, Result};
 use super::local::LocalBackend;
-use super::{Disk, Location, Mapping};
+use super::{Disk, Location, LocationRef, Mapping};
 
 // One call the backend was asked for, by the last part of each name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +86,8 @@ pub(crate) fn disk(script: Script) -> (Disk, Record) {
     (Disk::with(Recording(Arc::clone(&shared))), Record(shared))
 }
 
-fn name(at: &Location) -> String {
+fn name<'a>(at: impl Into<LocationRef<'a>>) -> String {
+    let at = at.into();
     at.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| at.to_string())
@@ -102,11 +103,11 @@ impl Recording {
 }
 
 impl Backend for Recording {
-    fn stat(&self, at: &Location) -> Result<Stat> {
+    fn stat(&self, at: LocationRef<'_>) -> Result<Stat> {
         LocalBackend.stat(at)
     }
 
-    fn stat_entry(&self, at: &Location) -> Result<Stat> {
+    fn stat_entry(&self, at: LocationRef<'_>) -> Result<Stat> {
         LocalBackend.stat_entry(at)
     }
 
@@ -114,7 +115,7 @@ impl Backend for Recording {
         LocalBackend.exists(at)
     }
 
-    fn identity(&self, at: &Location) -> Result<FileId> {
+    fn identity(&self, at: LocationRef<'_>) -> Result<FileId> {
         LocalBackend.identity(at)
     }
 
@@ -122,15 +123,15 @@ impl Backend for Recording {
         LocalBackend.entry_identity(at)
     }
 
-    fn space(&self, at: &Location) -> Result<super::Space> {
+    fn space(&self, at: LocationRef<'_>) -> Result<super::Space> {
         LocalBackend.space(at)
     }
 
-    fn list(&self, at: &Location) -> Result<Listing> {
+    fn list(&self, at: LocationRef<'_>) -> Result<Listing> {
         LocalBackend.list(at)
     }
 
-    fn create_dir_all(&self, at: &Location) -> Result<()> {
+    fn create_dir_all(&self, at: LocationRef<'_>) -> Result<()> {
         self.0.note(Op::CreateFolders(name(at)));
         LocalBackend.create_dir_all(at)
     }
@@ -140,7 +141,7 @@ impl Backend for Recording {
         LocalBackend.create_dir(at)
     }
 
-    fn remove_dir(&self, at: &Location) -> Result<()> {
+    fn remove_dir(&self, at: LocationRef<'_>) -> Result<()> {
         self.0.note(Op::RemoveFolder(name(at)));
         LocalBackend.remove_dir(at)
     }
@@ -195,7 +196,7 @@ impl Backend for Recording {
         LocalBackend.read_link(at)
     }
 
-    fn canonicalize(&self, at: &Location) -> Result<Location> {
+    fn canonicalize(&self, at: LocationRef<'_>) -> Result<Location> {
         LocalBackend.canonicalize(at)
     }
 

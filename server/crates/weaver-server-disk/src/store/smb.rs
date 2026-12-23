@@ -11,6 +11,7 @@
 // A lost connection stays lost: every file and folder opened over it answers
 // `Cause::Offline` from then on, and has to be opened again.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
@@ -27,7 +28,7 @@ use super::backend::{
 };
 use super::error::{Cause, DiskError, Result};
 use super::folder::Names;
-use super::location::Location;
+use super::location::{Location, LocationRef};
 use super::mapping::Mapping;
 use super::shares::{NameRefused, Share, ShareError, ShareKey, SharePath, SharePlace, ShareSource};
 use super::space::Space;
@@ -229,10 +230,13 @@ impl SmbBackend {
     }
 
     // The connection `at` is reached over, and its path there.
-    fn reach<'a>(&self, at: &'a Location) -> Result<(Wire, &'a SharePath)> {
-        let (key, place) = at.on_share().ok_or_else(unsupported)?;
+    fn reach<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<(Wire, Cow<'a, SharePath>)> {
+        let (key, place) = at.into().on_share().ok_or_else(unsupported)?;
         // A name no server holds is told before a connection is asked for.
-        let path = place.path()?;
+        let path = match place {
+            Cow::Borrowed(place) => Cow::Borrowed(place.path()?),
+            Cow::Owned(place) => Cow::Owned(place.path()?.clone()),
+        };
         Ok((self.wire(key)?, path))
     }
 
@@ -240,7 +244,7 @@ impl SmbBackend {
         &self,
         from: &'a Location,
         to: &'a Location,
-    ) -> Result<(Wire, &'a SharePath, &'a SharePath)> {
+    ) -> Result<(Wire, Cow<'a, SharePath>, &'a SharePath)> {
         let (wire, from) = self.reach(from)?;
         let (_, to) = to.on_share().ok_or_else(unsupported)?;
         Ok((wire, from, to.path()?))
@@ -249,35 +253,35 @@ impl SmbBackend {
 
 impl Backend for SmbBackend {
     // A link is told as itself.
-    fn stat(&self, at: &Location) -> Result<Stat> {
+    fn stat(&self, at: LocationRef<'_>) -> Result<Stat> {
         let (wire, path) = self.reach(at)?;
-        wire.stat(path)
+        wire.stat(&path)
     }
 
-    fn stat_entry(&self, at: &Location) -> Result<Stat> {
+    fn stat_entry(&self, at: LocationRef<'_>) -> Result<Stat> {
         self.stat(at)
     }
 
     fn exists(&self, at: &Location) -> Result<bool> {
-        match self.stat(at) {
+        match self.stat(at.into()) {
             Ok(_) => Ok(true),
             Err(error) if error.cause() == Cause::NotFound => Ok(false),
             Err(error) => Err(error),
         }
     }
 
-    fn identity(&self, at: &Location) -> Result<FileId> {
+    fn identity(&self, at: LocationRef<'_>) -> Result<FileId> {
         self.stat(at)?.id.ok_or_else(unsupported)
     }
 
     fn entry_identity(&self, at: &Location) -> Result<FileId> {
-        self.identity(at)
+        self.identity(at.into())
     }
 
-    fn space(&self, at: &Location) -> Result<Space> {
+    fn space(&self, at: LocationRef<'_>) -> Result<Space> {
         let (wire, path) = self.reach(at)?;
         if !path.components().is_empty() {
-            wire.stat(path)?;
+            wire.stat(&path)?;
         }
         let space = wire.runtime.block_on(wire.share.free_space())?;
         Ok(Space {
@@ -286,13 +290,13 @@ impl Backend for SmbBackend {
         })
     }
 
-    fn list(&self, at: &Location) -> Result<Listing> {
+    fn list(&self, at: LocationRef<'_>) -> Result<Listing> {
         let (wire, path) = self.reach(at)?;
         if !path.components().is_empty() {
-            unlinked(wire.stat(path)?)?;
+            unlinked(wire.stat(&path)?)?;
         }
-        let folder = at.clone();
-        Ok(Box::new(wire.entries(path)?.map(move |entry| {
+        let folder = at.to_location();
+        Ok(Box::new(wire.entries(&path)?.map(move |entry| {
             let entry = entry?;
             Ok(Listed(ListedEntry::Share {
                 at: folder.join(entry.name.as_str()),
@@ -302,41 +306,41 @@ impl Backend for SmbBackend {
         })))
     }
 
-    fn create_dir_all(&self, at: &Location) -> Result<()> {
+    fn create_dir_all(&self, at: LocationRef<'_>) -> Result<()> {
         let (wire, path) = self.reach(at)?;
-        Ok(wire.runtime.block_on(wire.share.create_dir_all(path))?)
+        Ok(wire.runtime.block_on(wire.share.create_dir_all(&path))?)
     }
 
     fn create_dir(&self, at: &Location) -> Result<()> {
         let (wire, path) = self.reach(at)?;
-        Ok(wire.runtime.block_on(wire.share.create_dir(path))?)
+        Ok(wire.runtime.block_on(wire.share.create_dir(&path))?)
     }
 
     fn remove_file(&self, at: &Location) -> Result<()> {
         let (wire, path) = self.reach(at)?;
-        Ok(wire.runtime.block_on(wire.share.remove_file(path))?)
+        Ok(wire.runtime.block_on(wire.share.remove_file(&path))?)
     }
 
-    fn remove_dir(&self, at: &Location) -> Result<()> {
+    fn remove_dir(&self, at: LocationRef<'_>) -> Result<()> {
         let (wire, path) = self.reach(at)?;
-        Ok(wire.runtime.block_on(wire.share.remove_empty_dir(path))?)
+        Ok(wire.runtime.block_on(wire.share.remove_empty_dir(&path))?)
     }
 
     fn remove_dir_all(&self, at: &Location) -> Result<()> {
         let (wire, path) = self.reach(at)?;
-        Ok(wire.remove_dir_all(path)?)
+        Ok(wire.remove_dir_all(&path)?)
     }
 
     fn rename(&self, from: &Location, to: &Location) -> Result<()> {
         let (wire, from, to) = self.reach_both(from, to)?;
-        wire.rename(from, to)
+        wire.rename(&from, to)
     }
 
     fn rename_no_replace(&self, from: &Location, to: &Location) -> Result<()> {
         let (wire, from, to) = self.reach_both(from, to)?;
         Ok(wire
             .runtime
-            .block_on(wire.share.rename_no_replace(from, to))?)
+            .block_on(wire.share.rename_no_replace(&from, to))?)
     }
 
     // The server's own copy, which never goes over what is at `to`: that is
@@ -344,13 +348,13 @@ impl Backend for SmbBackend {
     // at either name.
     fn copy(&self, from: &Location, to: &Location) -> Result<()> {
         let (wire, from, to) = self.reach_both(from, to)?;
-        wire.runtime.block_on(wire.share.server_copy(from, to))?;
+        wire.runtime.block_on(wire.share.server_copy(&from, to))?;
         Ok(())
     }
 
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()> {
         let (wire, from, to) = self.reach_both(from, to)?;
-        Ok(wire.runtime.block_on(wire.share.hard_link(from, to))?)
+        Ok(wire.runtime.block_on(wire.share.hard_link(&from, to))?)
     }
 
     fn symlink(&self, _target: &Path, _at: &Location, _to: LinkTo) -> Result<()> {
@@ -361,18 +365,18 @@ impl Backend for SmbBackend {
         Err(unsupported())
     }
 
-    fn canonicalize(&self, at: &Location) -> Result<Location> {
-        Ok(at.clone())
+    fn canonicalize(&self, at: LocationRef<'_>) -> Result<Location> {
+        Ok(at.to_location())
     }
 
     // A share keeps one of them: whether the file is read-only.
     fn set_permissions(&self, at: &Location, permissions: Permissions) -> Result<()> {
         let (wire, path) = self.reach(at)?;
-        unlinked(wire.stat(path)?)?;
+        unlinked(wire.stat(&path)?)?;
         let read_only = permissions.readonly();
         Ok(wire
             .runtime
-            .block_on(wire.share.set_read_only(path, read_only))?)
+            .block_on(wire.share.set_read_only(&path, read_only))?)
     }
 
     fn set_owner(&self, _at: &Location, _owner: Owner) -> Result<()> {
@@ -385,7 +389,7 @@ impl Backend for SmbBackend {
             return Err(unsupported());
         }
         let synced = wire.runtime.block_on(async {
-            let file = wire.share.open_work(path, WorkOpen::Existing).await?;
+            let file = wire.share.open_work(&path, WorkOpen::Existing).await?;
             let flushed = file.flush().await;
             let closed = file.close().await;
             flushed.and(closed)
@@ -402,12 +406,12 @@ impl Backend for SmbBackend {
 
     fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>> {
         let (wire, path) = self.reach(at)?;
-        Ok(wire.open(path, mode)?)
+        Ok(wire.open(&path, mode)?)
     }
 
     fn open_folder(&self, at: &Location) -> Result<Box<dyn Folder>> {
         let (wire, path) = self.reach(at)?;
-        wire.folder(path)
+        wire.folder(&path)
     }
 
     // A file this machine opened is on no share.

@@ -18,9 +18,10 @@
 // was done, or with the error the writes met, or never, when the writes were
 // given up (a pause, a removal, a move), in which case `Done` is dropped.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use bytes::Bytes;
@@ -968,8 +969,8 @@ fn open_for_write(at: &Location, within: Option<&Location>) -> io::Result<DiskFi
     let disk = Disk::local();
     match disk.open_blocking(at, OpenMode::ReadWrite) {
         Err(error) if error.cause() == Cause::NotFound => {
-            if let Some(parent) = at.parent() {
-                disk.create_dir_all_blocking(&parent)?;
+            if let Some(parent) = at.above() {
+                disk.create_dir_all_blocking(parent)?;
             }
             Ok(disk.open_blocking(at, OpenMode::ReadWrite)?)
         }
@@ -978,7 +979,7 @@ fn open_for_write(at: &Location, within: Option<&Location>) -> io::Result<DiskFi
 }
 
 // `path` as it is named under `within`.
-fn beneath_name(path: &Location, within: &Location) -> io::Result<PathBuf> {
+fn beneath_name<'a>(path: &'a Location, within: &Location) -> io::Result<Cow<'a, Path>> {
     path.strip_prefix(within).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,

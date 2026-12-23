@@ -35,8 +35,8 @@ pub(crate) fn copy_on(
     let input = disk.open_blocking(src, OpenMode::Read)?;
     advise_open_file_sequential(&input, src, 0, source.len);
 
-    if let Some(parent) = dst.parent() {
-        disk.create_dir_all_blocking(&parent)?;
+    if let Some(parent) = dst.above() {
+        disk.create_dir_all_blocking(parent)?;
     }
     let output = disk.open_blocking(dst, OpenMode::CreateNew)?;
 

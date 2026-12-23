@@ -49,10 +49,7 @@ impl Pipeline {
     pub(crate) fn admit_graph_job(
         &mut self,
         job_id: JobId,
-        volumes: &[(
-            Location,
-            Arc<weaver_server_disk::operations::disk::volume::Volume>,
-        )],
+        volumes: &crate::pipeline::graph::disk::ReadVolumes,
         adopted: &std::collections::HashSet<SegmentId>,
     ) {
         // Read before the job is borrowed, in the order they are tried, each

@@ -175,10 +175,12 @@ pub fn names_in(
     base: &Location,
     then: Option<&Location>,
 ) -> Result<Renamed, String> {
-    let rules = then
-        .map(name_rules)
-        .into_iter()
-        .fold(name_rules(base), NameRules::stricter);
+    // The second folder is looked at only where it is another, and may be the
+    // stricter.
+    let rules = match (name_rules(base), then.filter(|then| *then != base)) {
+        (NameRules::Portable, Some(then)) => name_rules(then),
+        (rules, _) => rules,
+    };
     let renamed = names_under(metainfo, layout, rules)?;
     let there = |name: &str| Disk::local().stat_entry_blocking(&base.join(name)).is_ok();
     let kept = renamed.iter().any(|(&file, name)| {

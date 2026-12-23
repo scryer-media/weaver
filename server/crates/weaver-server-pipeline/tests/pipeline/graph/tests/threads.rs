@@ -1620,7 +1620,7 @@ async fn a_volume_shares_the_buffer_pool_only_while_a_job_writes_to_it() {
             &Location::local(working),
             Some(&Location::local(output)),
             &pipeline.volume_buffers,
-            &[],
+            &Default::default(),
         )
     };
     let hard = |disk: &crate::pipeline::graph::disk::JobDisk, under: &std::path::Path| {
@@ -1728,10 +1728,13 @@ async fn a_job_writes_through_the_volumes_read_for_its_directories() {
         &Location::local(&working),
         Some(&Location::local(&output)),
         &pipeline.volume_buffers,
-        &[
-            (Location::local(working.clone()), Arc::clone(&read)),
-            (Location::local(output.clone()), Arc::clone(&read)),
-        ],
+        &crate::pipeline::graph::disk::ReadVolumes {
+            at: vec![
+                (Location::local(working.clone()), Arc::clone(&read)),
+                (Location::local(output.clone()), Arc::clone(&read)),
+            ],
+            lands_on: None,
+        },
     );
     assert!(Arc::ptr_eq(disk.working().volume(), &read));
     assert!(Arc::ptr_eq(

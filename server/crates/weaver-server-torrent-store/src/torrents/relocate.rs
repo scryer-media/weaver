@@ -14,7 +14,7 @@ use std::path::Path;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::beneath;
 use weaver_server_disk::runtime::fs::JobMoves;
-use weaver_server_disk::store::{Disk, EntryKind, Location};
+use weaver_server_disk::store::{Disk, EntryKind, Location, LocationRef};
 
 use super::protected::Protected;
 
@@ -183,13 +183,15 @@ fn confined(from: &Location, moves: &[(Location, Location)]) -> Result<(), MoveE
         ),
     };
     let mut inside: HashMap<Location, bool> = HashMap::new();
-    let mut folder_inside = |root: &Location, folder: &Location| -> Result<bool, MoveError> {
-        if let Some(known) = inside.get(folder) {
+    let mut folder_inside = |root: LocationRef<'_>, folder: LocationRef<'_>| {
+        if let Some(known) = inside.get(folder.key()) {
             return Ok(*known);
         }
+        let place = folder.to_location();
         let found = folder == root
-            || beneath::resolves_inside(root, folder).map_err(MoveError::at(folder))?;
-        inside.insert(folder.clone(), found);
+            || beneath::resolves_inside(&root.to_location(), &place)
+                .map_err(MoveError::at(&place))?;
+        inside.insert(place, found);
         Ok(found)
     };
     for (source, target) in moves {
@@ -200,13 +202,12 @@ fn confined(from: &Location, moves: &[(Location, Location)]) -> Result<(), MoveE
             return Err(refused(source, from));
         }
         let parts = name.components().count();
-        let mut to = target.clone();
-        let up = (0..parts).all(|_| to.pop());
-        let (true, Some(folder)) = (up, target.parent()) else {
+        let to = target.view().ancestors().nth(parts);
+        let (Some(to), Some(folder)) = (to, target.above()) else {
             return Err(refused(target, target));
         };
-        if !folder_inside(&to, &folder)? {
-            return Err(refused(target, &to));
+        if !folder_inside(to, folder)? {
+            return Err(refused(target, &to.to_location()));
         }
     }
     Ok(())
@@ -285,8 +286,8 @@ fn put_back(moves: &[(Location, Location)], moved: impl Iterator<Item = usize>) 
 // made when it is not there: renamed, or across devices copied into a file
 // made new and then removed.
 fn move_exclusive(from: &Location, to: &Location) -> io::Result<()> {
-    if let Some(parent) = to.parent() {
-        Disk::local().create_dir_all_blocking(&parent)?;
+    if let Some(parent) = to.above() {
+        Disk::local().create_dir_all_blocking(parent)?;
     }
     match weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
@@ -388,10 +389,10 @@ fn move_files_using(
         if !held(source) {
             continue;
         }
-        if let Some(parent) = target.parent()
-            && let Err(error) = Disk::local().create_dir_all_blocking(&parent)
+        if let Some(parent) = target.above()
+            && let Err(error) = Disk::local().create_dir_all_blocking(parent)
         {
-            failed = Some(MoveError::at(&parent)(error));
+            failed = Some(MoveError::at(&parent.to_location())(error));
             break;
         }
         let stays = shares.copied.contains(source);
@@ -529,18 +530,18 @@ pub fn remove_emptied_but<'a>(
     paths: impl Iterator<Item = &'a Location>,
     there: &HashSet<Location>,
 ) {
-    remove_emptied_unless(from, paths, |at| there.contains(at));
+    remove_emptied_unless(from, paths, |at| there.contains(at.key()));
 }
 
 fn remove_emptied_unless<'a>(
     from: &Location,
     paths: impl Iterator<Item = &'a Location>,
-    stays: impl Fn(&Location) -> bool,
+    stays: impl Fn(LocationRef<'_>) -> bool,
 ) {
     for path in paths {
-        let mut dir = path.parent();
+        let mut dir = path.above();
         while let Some(at) = dir.filter(|at| at != from && at.lies_in(from)) {
-            if stays(&at) || Disk::local().remove_dir_blocking(&at).is_err() {
+            if stays(at) || Disk::local().remove_dir_blocking(at).is_err() {
                 break;
             }
             dir = at.parent();

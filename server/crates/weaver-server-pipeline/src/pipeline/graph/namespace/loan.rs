@@ -247,6 +247,21 @@ pub struct Taken {
     volume: Option<Arc<Volume>>,
 }
 
+impl Taken {
+    // Whether its file holds every byte of `range`: the coverage tiles it,
+    // and none of it is still held.
+    fn has_in_file(&self, range: ByteRange) -> bool {
+        let from = self
+            .held
+            .partition_point(|(held, _)| held.end <= range.start);
+        let held = self
+            .held
+            .get(from)
+            .is_some_and(|(held, _)| held.start < range.end);
+        !held && self.coverage.covered(range)
+    }
+}
+
 #[cfg(feature = "pipeline-test-fixtures")]
 impl Taken {
     // A member lent in its file at `at`, of `length`, its bytes arrived
@@ -1242,7 +1257,7 @@ impl Lent {
         at: (NodeId, MemberId),
         place: &Place,
         range: ByteRange,
-        into: &mut Vec<u8>,
+        into: &mut [u8],
     ) -> bool {
         let volume = self
             .members
@@ -1260,7 +1275,7 @@ impl Lent {
         at: (NodeId, MemberId),
         place: &Place,
         range: ByteRange,
-        into: &mut Vec<u8>,
+        into: &mut [u8],
     ) -> bool {
         let mut open = self.open.borrow_mut();
         let mut timing = self.timing.borrow_mut();
@@ -1285,20 +1300,46 @@ impl Lent {
         let Some((_, file)) = open.as_ref() else {
             return false;
         };
-        let start = into.len();
-        into.resize(start + index(range.len()), 0);
         let began = on.then(Instant::now);
-        let read = read_exact_at(file, range.start, &mut into[start..]).is_ok();
+        let read = read_exact_at(file, range.start, into).is_ok();
         if let Some(began) = began {
             let file = timing.file(at, place);
             file.reads += 1;
             file.bytes += range.len();
             file.read += began.elapsed();
         }
-        if !read {
-            into.truncate(start);
-        }
         read
+    }
+
+    // The member a range of the set's volume lies in, and where in it.
+    fn volume_in_member(
+        &self,
+        volume: VolumeIndex,
+        range: ByteRange,
+    ) -> Option<((NodeId, MemberId), ByteRange)> {
+        let at = *self.volumes.get(&volume)?;
+        let within = self
+            .in_member(self.set, range)
+            .filter(|within| within.len() == range.len())?;
+        Some((at, within))
+    }
+
+    // The range of a member read whole from its own file, straight into
+    // `into`; `None` where any of it lies elsewhere.
+    fn read_whole(
+        &self,
+        at: (NodeId, MemberId),
+        range: ByteRange,
+        into: &mut [u8],
+    ) -> Option<bool> {
+        let at = self.member_home(at);
+        let taken = self.members.get(&at)?;
+        let place = taken.at.as_ref()?;
+        if taken.bound.is_some() || !taken.has_in_file(range) {
+            return None;
+        }
+        self.note(at, Some(range));
+        Some(self.read_file(at, place, range, into))
     }
 
     // A read of bytes held on scratch or spilled, for the timing line.
@@ -1476,14 +1517,16 @@ impl Source for Lent {
         // of any provenance, lost included: a lost run does not stop it.
         // What is held for the member is not in its file, whatever length
         // the file has: the hold gives those bytes, never the file.
-        let from = taken
-            .held
-            .partition_point(|(held, _)| held.end <= range.start);
-        let held = taken
-            .held
-            .get(from)
-            .is_some_and(|(held, _)| held.start < range.end);
-        taken.coverage.covered(range) && !held && self.read_file((node, member), place, range, into)
+        if !taken.has_in_file(range) {
+            return false;
+        }
+        let start = into.len();
+        into.resize(start + index(range.len()), 0);
+        let read = self.read_file((node, member), place, range, &mut into[start..]);
+        if !read {
+            into.truncate(start);
+        }
+        read
     }
 
     fn held(&self, node: NodeId, member: MemberId, range: ByteRange) -> Vec<(ByteRange, Location)> {
@@ -1671,6 +1714,25 @@ impl MemberAccess for Lent {
         read
     }
 
+    fn read_straight(
+        &mut self,
+        member: MemberId,
+        range: ByteRange,
+        into: &mut [u8],
+    ) -> Option<bool> {
+        if self.stopped() {
+            return Some(false);
+        }
+        let began = self.timing.get_mut().on.then(Instant::now);
+        let read = self.read_whole((self.namespace, member), range, into)?;
+        self.reads += 1;
+        self.asked_read(began, range.len());
+        if !read {
+            self.look();
+        }
+        Some(read)
+    }
+
     fn write_repaired(&mut self, member: MemberId, offset: u64, bytes: &[u8]) {
         if self.stopped() {
             return;
@@ -1772,16 +1834,7 @@ impl MemberAccess for Lent {
         let taken = self.members.get(&at)?;
         let reachable = taken.bound.is_none()
             && taken.at.is_some()
-            && ranges.iter().all(|range| {
-                let from = taken
-                    .held
-                    .partition_point(|(held, _)| held.end <= range.start);
-                let held = taken
-                    .held
-                    .get(from)
-                    .is_some_and(|(held, _)| held.start < range.end);
-                !held && taken.coverage.covered(*range)
-            });
+            && ranges.iter().all(|range| taken.has_in_file(*range));
         if !reachable {
             return None;
         }
@@ -1812,13 +1865,7 @@ impl MemberAccess for Lent {
         if self.stopped() {
             return false;
         }
-        let Some(&(parent, member)) = self.volumes.get(&volume) else {
-            return false;
-        };
-        let Some(within) = self
-            .in_member(self.set, range)
-            .filter(|within| within.len() == range.len())
-        else {
+        let Some(((parent, member), within)) = self.volume_in_member(volume, range) else {
             return false;
         };
         let start = into.len();
@@ -1830,6 +1877,25 @@ impl MemberAccess for Lent {
             into.truncate(start);
         }
         read
+    }
+
+    fn read_volume_straight(
+        &mut self,
+        volume: VolumeIndex,
+        range: ByteRange,
+        into: &mut [u8],
+    ) -> Option<bool> {
+        if self.stopped() {
+            return Some(false);
+        }
+        let (at, within) = self.volume_in_member(volume, range)?;
+        let began = self.timing.get_mut().on.then(Instant::now);
+        let read = self.read_whole(at, within, into)?;
+        self.asked_read(began, within.len());
+        if !read {
+            self.look();
+        }
+        Some(read)
     }
 
     fn volume_damaged(&self, volume: VolumeIndex, range: ByteRange) -> bool {

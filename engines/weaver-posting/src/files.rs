@@ -82,6 +82,12 @@ pub trait SourceFiles: Send + Sync {
     // Open `name` to read.
     fn open(&self, name: &Path) -> io::Result<Box<dyn SourceFile>>;
 
+    // What `name` opened would say of itself, a link followed; without the
+    // open where the folder can tell.
+    fn opened(&self, name: &Path) -> io::Result<Entry> {
+        self.open(name)?.entry()
+    }
+
     // Where `name` is on this machine, for PAR3 creation, whose own disk
     // access opens it by path; none when it is not on this machine.
     fn local_path(&self, name: &Path) -> Option<PathBuf>;

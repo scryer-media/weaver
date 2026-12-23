@@ -1100,6 +1100,106 @@ async fn a_job_stages_on_the_device_its_category_delivers_to() {
     ));
 }
 
+// A job whose category's folder takes only Windows' names is given such
+// names as it is admitted, although it writes nothing there: its staging
+// directory could not be made, so it works and delivers from a volume that
+// takes any name. A job of a category on a plain volume keeps its names.
+// Devices: intermediate 1, movies 3, shows 4.
+#[tokio::test]
+async fn a_job_takes_the_names_the_folder_it_delivers_to_does() {
+    use weaver_server_disk::operations::disk::NameRules;
+    use weaver_server_disk::runtime::fs::test_devices;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, intermediate, _) = crate::pipeline::tests::new_direct_pipeline(&temp).await;
+    let (movies, shows) = (temp.path().join("movies"), temp.path().join("shows"));
+    test_devices::assign(&intermediate, 1);
+    test_devices::assign(&movies, 3);
+    test_devices::assign(&shows, 4);
+    test_devices::assign_names(temp.path(), NameRules::Portable);
+    test_devices::assign_names(&movies, NameRules::Windows);
+    for folder in [&movies, &shows] {
+        std::fs::create_dir_all(folder).unwrap();
+        // No staging directory can be made under a file.
+        std::fs::write(folder.join(".weaver-staging"), b"").unwrap();
+    }
+    pipeline.storage_capacity.reread_roots();
+    pipeline.config.write().await.categories = vec![
+        staging_category("movies", Some(&movies)),
+        staging_category("shows", Some(&shows)),
+    ];
+
+    let plain = if cfg!(windows) { "a_b.bin" } else { "a:b.bin" };
+    for (job_id, category, expected) in [
+        (JobId(41021), "movies", "a_b.bin"),
+        (JobId(41022), "shows", plain),
+    ] {
+        let mut spec = crate::pipeline::tests::segmented_job_spec(category, "a:b.bin", &[100]);
+        spec.category = Some(category.to_string());
+        let nzb_zstd = crate::pipeline::tests::nzb_zstd_for(&spec);
+        pipeline
+            .add_job(
+                job_id,
+                spec,
+                PathBuf::from(format!("{category}.nzb")),
+                nzb_zstd,
+                crate::jobs::AddJobOptions::default(),
+            )
+            .await
+            .unwrap();
+        crate::pipeline::tests::activate_job(&mut pipeline, job_id).await;
+        assert_eq!(pipeline.jobs.get(&job_id).unwrap().staging_dir, None);
+        let job = pipeline.graph_jobs.get(&job_id).unwrap();
+        let names: Vec<_> = job
+            .tree()
+            .namespace(weaver_graph::NodeId::ROOT)
+            .unwrap()
+            .members()
+            .map(|member| member.output_name.clone())
+            .collect();
+        assert_eq!(names, [expected], "{category}");
+        assert_eq!(
+            job.disk().unwrap().working().volume().name_rules(),
+            NameRules::HOST
+        );
+    }
+}
+
+// An entry is refused for its name when the destination says so itself, or
+// answers that an argument was wrong while a name left in the entry is none
+// it takes. Any other failure is not about the name.
+#[tokio::test]
+async fn a_destination_that_does_not_take_a_name_is_told_from_other_failures() {
+    use weaver_server_disk::operations::disk::NameRules;
+    use weaver_server_disk::runtime::fs::test_devices;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (strict, plain) = (temp.path().join("strict"), temp.path().join("plain"));
+    test_devices::assign_names(&strict, NameRules::Windows);
+    test_devices::assign_names(&plain, NameRules::HOST);
+    let (unfit, fit) = (temp.path().join("unfit"), temp.path().join("fit"));
+    for (folder, name) in [(&unfit, "aux.txt"), (&fit, "movie.mkv")] {
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        // Not a name a Windows host can hold itself.
+        if cfg!(not(windows)) {
+            std::fs::write(folder.join("sub").join(name), b"x").unwrap();
+        }
+    }
+    let wrong_argument = || std::io::Error::from_raw_os_error(if cfg!(windows) { 87 } else { 22 });
+    let said = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
+    assert!(name_refused(&at(&fit), &at(&plain), &said).await);
+    assert_eq!(
+        name_refused(&at(&unfit), &at(&strict), &wrong_argument()).await,
+        cfg!(not(windows))
+    );
+    assert!(!name_refused(&at(&fit), &at(&strict), &wrong_argument()).await);
+    let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    assert!(!name_refused(&at(&unfit), &at(&strict), &full).await);
+    if cfg!(not(windows)) {
+        assert!(!name_refused(&at(&unfit), &at(&plain), &wrong_argument()).await);
+    }
+}
+
 // A category changed while the job waits stages the job on the new folder's
 // device. One changed after the job began staging keeps its staging
 // directory, and the final move still delivers into the new folder, by a

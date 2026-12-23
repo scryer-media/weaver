@@ -294,8 +294,8 @@ fn owned(bytes: &[u8]) -> Bytes {
 // with the length it was left at when that is known.
 fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     let began = std::time::Instant::now();
-    if let Some(parent) = at.parent() {
-        Disk::local().create_dir_all_blocking(&parent)?;
+    if let Some(parent) = at.above() {
+        Disk::local().create_dir_all_blocking(parent)?;
     }
     let folders = began.elapsed();
     let mut opened = create_sized_known(at, &PlatformMarker, length)?;
@@ -1395,10 +1395,10 @@ fn remove_directory(at: &Location) -> Result<(), LeafError> {
 }
 
 fn create_parent(at: &Location, device: Device) -> Result<(), LeafError> {
-    match at.parent() {
+    match at.above() {
         Some(parent) => Disk::local()
-            .create_dir_all_blocking(&parent)
-            .map_err(LeafError::on(&parent, device)),
+            .create_dir_all_blocking(parent)
+            .map_err(|error| LeafError::on(&parent.to_location(), device)(error)),
         None => Ok(()),
     }
 }

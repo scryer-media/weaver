@@ -30,7 +30,7 @@ use par2_rs::{
 use thiserror::Error;
 
 use crate::cancel::PostCancel;
-use crate::files::{EntryKind, Forward, MoveError, SourceFile, SourceFiles, StagingFiles};
+use crate::files::{Entry, EntryKind, Forward, MoveError, SourceFile, SourceFiles, StagingFiles};
 use crate::par2_sizing::Par2Shape;
 use crate::par3_sizing::Par3Shape;
 use crate::walk::WalkedFile;
@@ -124,26 +124,30 @@ pub struct Par2Request<'a> {
 }
 
 // PAR2 creation's reads of its sources, source `i` being the `i`th path.
-// What a source is comes from the open file, never from its name.
+// What a source is comes from what its name opens, a link followed.
 struct Par2Access {
     source: Arc<dyn SourceFiles>,
     paths: Vec<PathBuf>,
 }
 
 impl Par2Access {
-    fn file(&self, id: CreationSourceId) -> std::io::Result<Box<dyn SourceFile>> {
-        let path = usize::try_from(id.0)
+    fn path(&self, id: CreationSourceId) -> std::io::Result<&Path> {
+        usize::try_from(id.0)
             .ok()
             .and_then(|index| self.paths.get(index))
-            .ok_or(std::io::ErrorKind::NotFound)?;
-        self.source.open(path)
+            .map(PathBuf::as_path)
+            .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
+    fn file(&self, id: CreationSourceId) -> std::io::Result<Box<dyn SourceFile>> {
+        self.source.open(self.path(id)?)
     }
 }
 
 impl CreationSourceAccess for Par2Access {
     fn snapshot(&self, id: CreationSourceId) -> std::io::Result<Option<CreationSourceSnapshot>> {
-        match self.file(id) {
-            Ok(file) => par2_snapshot(file.as_ref()),
+        match self.path(id).and_then(|path| self.source.opened(path)) {
+            Ok(entry) => Ok(par2_snapshot(&entry)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
@@ -170,7 +174,7 @@ impl CreationSourceAccess for OpenPar2Source {
         if id != self.id {
             return Ok(None);
         }
-        par2_snapshot(self.file.as_ref())
+        Ok(par2_snapshot(&self.file.entry()?))
     }
 
     fn read_at(&self, id: CreationSourceId, offset: u64, out: &mut [u8]) -> std::io::Result<usize> {
@@ -184,17 +188,14 @@ impl CreationSourceAccess for OpenPar2Source {
 // An open source as PAR2 creation compares it with itself later; none when it
 // is not a file. The generation is which file it is, and constant where the
 // storage does not say.
-fn par2_snapshot(file: &dyn SourceFile) -> std::io::Result<Option<CreationSourceSnapshot>> {
-    let entry = file.entry()?;
-    Ok(
-        (entry.kind == EntryKind::File).then(|| CreationSourceSnapshot {
-            len: entry.len,
-            modified: entry.modified,
-            generation: entry
-                .id
-                .map_or(0, |id| (u128::from(id.volume) << 64) ^ id.file),
-        }),
-    )
+fn par2_snapshot(entry: &Entry) -> Option<CreationSourceSnapshot> {
+    (entry.kind == EntryKind::File).then(|| CreationSourceSnapshot {
+        len: entry.len,
+        modified: entry.modified,
+        generation: entry
+            .id
+            .map_or(0, |id| (u128::from(id.volume) << 64) ^ id.file),
+    })
 }
 
 // Write the PAR2 set over `files`, each below the request's source, into

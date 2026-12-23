@@ -25,7 +25,9 @@ use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::pipeline::download::queue::DownloadQueue;
 use crate::pipeline::download::repeated::RepeatedArticles;
-use crate::pipeline::graph::restore::{GraphRestore, GraphRestoreError, RestoreSeat, root_files};
+use crate::pipeline::graph::restore::{
+    GraphRestore, GraphRestoreError, RestoreSeat, delivery_volume, root_files,
+};
 use crate::pipeline::held::HeldPart;
 use weaver_server_disk::store::Location;
 
@@ -451,7 +453,12 @@ impl Pipeline {
         let gate = self.move_gates.moving.clone();
         let seat = self
             .graph_restore_seat(None, &working_dir)
-            .for_job(spec_password, &working_dir, staging_dir.as_ref())
+            .for_job(
+                spec_password,
+                category.clone(),
+                &working_dir,
+                staging_dir.as_ref(),
+            )
             .lifted(&metadata);
         // The read waits for every write already queued for the job, so a
         // checkpoint taken as the job paused is the one it reads back.
@@ -489,6 +496,8 @@ impl Pipeline {
             drop(move_out);
             drop(hold);
             let moved = moved_to.clone();
+            let seat = seat.destined().await;
+            let staged_db = db.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let seat = match moved {
                     Some(dir) => seat.moved_to(dir),
@@ -516,12 +525,21 @@ impl Pipeline {
                         // unknown device.
                         let storage = Arc::clone(&staging.storage);
                         let had = staging.current.clone();
+                        read.volumes.lands_on = Some(delivery_volume(
+                            &staged_db,
+                            &storage,
+                            job_id,
+                            &destination.root,
+                        ));
                         let chosen = staging.choose(job_id, destination);
                         read.made_staging = chosen.clone().filter(|dir| had.as_ref() != Some(dir));
                         read.volumes
+                            .at
                             .push((working_dir.clone(), storage.read_volume(&working_dir)));
                         if let Some(dir) = &chosen {
-                            read.volumes.push((dir.clone(), storage.read_volume(dir)));
+                            read.volumes
+                                .at
+                                .push((dir.clone(), storage.read_volume(dir)));
                         }
                         read.staging = Some(chosen);
                         read
@@ -807,10 +825,7 @@ impl Pipeline {
         adopted_files: std::collections::BTreeSet<u32>,
         repeated: Option<Arc<RepeatedArticles>>,
         held_parts: Vec<HeldPart>,
-        volumes: &[(
-            Location,
-            Arc<weaver_server_disk::operations::disk::volume::Volume>,
-        )],
+        volumes: &crate::pipeline::graph::disk::ReadVolumes,
     ) {
         let Some(state) = self.jobs.get_mut(&job_id) else {
             return;
@@ -1259,7 +1274,7 @@ fn read_job_articles(
         repeated,
         restored,
         staging: None,
-        volumes: Vec::new(),
+        volumes: Default::default(),
         made_staging: None,
         adoption_inventory,
     })

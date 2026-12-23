@@ -3,7 +3,7 @@
 
 // An open file read or written front to back, for code that takes a stream.
 
-use std::io;
+use std::io::{self, IoSlice, IoSliceMut};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -51,6 +51,48 @@ impl io::Read for DiskCursor {
         self.at += read as u64;
         Ok(read)
     }
+
+    fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+        let read = self.file.0.read_vectored_at(self.at, bufs)?;
+        self.at += read as u64;
+        Ok(read)
+    }
+
+    // The bytes left are asked for in one read, and the end by one more.
+    fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
+        let before = out.len();
+        // What makes its bytes up as they are read says no length.
+        let left = self.file.len().map_or(0, |len| len.saturating_sub(self.at));
+        let left = usize::try_from(left).unwrap_or(0);
+        out.try_reserve_exact(left)?;
+        out.resize(before + left, 0);
+        let mut filled = before;
+        let mut more = [0; 8192];
+        loop {
+            let past = filled == out.len();
+            let into = match past {
+                true => &mut more[..],
+                false => &mut out[filled..],
+            };
+            match self.read(into) {
+                Ok(0) => {
+                    out.truncate(filled);
+                    return Ok(filled - before);
+                }
+                Ok(count) => {
+                    if past {
+                        out.extend_from_slice(&more[..count]);
+                    }
+                    filled += count;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    out.truncate(filled);
+                    return Err(error);
+                }
+            }
+        }
+    }
 }
 
 impl io::Write for DiskCursor {
@@ -58,6 +100,12 @@ impl io::Write for DiskCursor {
         self.file.write_all_at(self.at, bytes)?;
         self.at += bytes.len() as u64;
         Ok(bytes.len())
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        let written = self.file.write_vectored_at(self.at, bufs)?;
+        self.at += written as u64;
+        Ok(written)
     }
 
     // Nothing is held back here; `DiskFile::sync` puts it on the disk.
@@ -137,6 +185,8 @@ fn read(file: &DiskFile, at: u64, mut part: Vec<u8>) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
     use tokio::io::AsyncReadExt;
 
     use super::*;
@@ -165,5 +215,42 @@ mod tests {
         assert_eq!(read, bytes);
         assert_eq!(stream.read(&mut [0; 8]).await.unwrap(), 0);
         assert_eq!(stream.read(&mut [0; 8]).await.unwrap(), 0);
+    }
+
+    #[test]
+    fn a_cursor_gathers_scatters_and_reads_to_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = Location::local(dir.path().join("a.bin"));
+        let mut cursor = Disk::local()
+            .open_blocking(&at, OpenMode::Replace)
+            .unwrap()
+            .cursor(0);
+        cursor.write_all(b"head").unwrap();
+        let bufs = [
+            IoSlice::new(b""),
+            IoSlice::new(b"one"),
+            IoSlice::new(b"two"),
+        ];
+        let mut written = cursor.write_vectored(&bufs).unwrap();
+        assert!(written >= 3);
+        while written < 6 {
+            written += cursor.write(&b"onetwo"[written..]).unwrap();
+        }
+        assert_eq!(cursor.at, 10);
+
+        let mut cursor = Disk::local()
+            .open_blocking(&at, OpenMode::Read)
+            .unwrap()
+            .cursor(4);
+        let mut out = b"kept".to_vec();
+        assert_eq!(cursor.read_to_end(&mut out).unwrap(), 6);
+        assert_eq!(out, b"keptonetwo");
+        assert_eq!(cursor.read_to_end(&mut out).unwrap(), 0);
+
+        cursor.at = 0;
+        let (mut head, mut rest) = ([0; 4], [0; 6]);
+        let mut bufs = [IoSliceMut::new(&mut head), IoSliceMut::new(&mut rest)];
+        assert_eq!(cursor.read_vectored(&mut bufs).unwrap(), 10);
+        assert_eq!((&head, &rest), (b"head", b"onetwo"));
     }
 }

@@ -8,6 +8,7 @@
 // checkpoint this build does not restore: to this build it has none.
 
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
+use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 use std::collections::HashSet;
 use std::path::Path;
@@ -118,6 +119,12 @@ pub(crate) struct RestoreSeat {
     // delivered files lie there, and the free space of that device.
     output: Option<(Location, CapacityReader)>,
     output_free_disk: CapacityReader,
+    // Where the job is delivered, by its category.
+    category: Option<String>,
+    complete_dir: Location,
+    config: crate::settings::SharedConfig,
+    // That folder, once it is resolved.
+    lands_in: Option<Location>,
     accountant: Arc<HoldsAccountant>,
     decode: Arc<DecodePool>,
     free_disk: CapacityReader,
@@ -156,6 +163,10 @@ impl Pipeline {
             output_free_disk: self
                 .storage_capacity
                 .reader(crate::operations::StorageRoot::Complete),
+            category: None,
+            complete_dir: self.complete_dir.clone(),
+            config: Arc::clone(&self.config),
+            lands_in: None,
             accountant: Arc::clone(&self.graph_holds),
             decode: Arc::clone(&self.graph_decode),
             free_disk: self
@@ -200,30 +211,68 @@ pub(crate) fn root_files(spec: &JobSpec) -> Vec<RootFile> {
         .collect()
 }
 
+// The volume a job is delivered to: that of the folder its script named, or
+// else of `root`, its category's. For a thread that may wait on a disk.
+pub(crate) fn delivery_volume(
+    db: &crate::Database,
+    storage: &crate::operations::StorageCapacity,
+    job_id: JobId,
+    root: &Location,
+) -> Arc<weaver_server_disk::operations::disk::volume::Volume> {
+    let named = db
+        .job_script_effects(job_id.0)
+        .inspect_err(|error| {
+            tracing::warn!(job_id = job_id.0, %error, "could not read the folder the job's script named; its names follow its category's folder");
+        })
+        .ok()
+        .and_then(|effects| effects.final_directory)
+        .map(Location::local);
+    storage.read_volume(named.as_ref().unwrap_or(root))
+}
+
 impl RestoreSeat {
-    // The seat for one job: its password, its working directory as its
+    // The seat for one job: its password, its category, its working directory as its
     // install found it, and its staging directory when one was found: then
     // the files it delivers lie there.
     pub(crate) fn for_job(
         mut self,
         spec_password: Option<String>,
+        category: Option<String>,
         working_dir: &Location,
         staging_dir: Option<&Location>,
     ) -> Self {
         self.spec_password = spec_password;
+        self.category = category;
         self.working_dir = working_dir.clone();
         self.output = staging_dir.map(|dir| (dir.clone(), self.output_free_disk.clone()));
+        self
+    }
+
+    // The seat with the folder the job's category delivers into, from the
+    // settings as they stand now.
+    pub(crate) async fn destined(mut self) -> Self {
+        self.lands_in = Some(crate::pipeline::queue::destination_root(
+            &self.complete_dir,
+            &self.config.read().await.categories,
+            self.category.as_deref(),
+        ));
         self
     }
 
     // The volumes of the job's directories, read on this thread when memory
     // does not cover them: a job admitted afresh, with no checkpoint to
     // rebuild, writes through these. For a thread that may wait on a disk.
-    pub(crate) fn read_volumes(&self) -> super::disk::ReadVolumes {
-        std::iter::once(&self.working_dir)
-            .chain(self.output.as_ref().map(|(dir, _)| dir))
-            .map(|dir| (dir.clone(), self.volumes.1.read_volume(dir)))
-            .collect()
+    pub(crate) fn read_volumes(&self, job_id: JobId) -> super::disk::ReadVolumes {
+        super::disk::ReadVolumes {
+            at: std::iter::once(&self.working_dir)
+                .chain(self.output.as_ref().map(|(dir, _)| dir))
+                .map(|dir| (dir.clone(), self.volumes.1.read_volume(dir)))
+                .collect(),
+            lands_on: self
+                .lands_in
+                .as_ref()
+                .map(|root| delivery_volume(&self.db, &self.volumes.1, job_id, root)),
+        }
     }
 
     // The seat for a job whose metadata asks for no memory limit: its runs
@@ -306,13 +355,7 @@ impl RestoreSeat {
         // This thread may wait on a disk: the volumes of the job's
         // directories are read here when memory does not cover them, so the
         // job's disk is never given the volume of an unknown device.
-        let mut read = vec![(
-            self.working_dir.clone(),
-            self.volumes.1.read_volume(&self.working_dir),
-        )];
-        if let Some((output_dir, _)) = &self.output {
-            read.push((output_dir.clone(), self.volumes.1.read_volume(output_dir)));
-        }
+        let read = self.read_volumes(job_id);
         let disk = super::disk::job_disk(
             &self.volumes.0,
             &self.volumes.1,

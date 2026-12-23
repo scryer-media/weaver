@@ -228,8 +228,8 @@ pub fn working_dir_on_record(
 
 // Whether `dir` sits directly in one of `destinations`, where jobs deliver.
 pub(crate) fn is_delivery_dir(dir: &Location, destinations: &[Location]) -> bool {
-    dir.parent()
-        .is_some_and(|parent| destinations.contains(&parent))
+    dir.above()
+        .is_some_and(|parent| destinations.iter().any(|folder| parent == *folder))
 }
 
 // What a removed output folder held: its first `keep` files in listing
@@ -262,9 +262,9 @@ async fn prove_output_dir(dir: &Location, job_id: JobId, legacy_ok: bool) -> Out
     let proof =
         tokio::task::spawn_blocking(move || match Disk::local().stat_entry_blocking(&path) {
             Err(error) if error.cause() == Cause::NotFound => {
-                let parent_there = path.parent().is_some_and(|parent| {
+                let parent_there = path.above().is_some_and(|parent| {
                     Disk::local()
-                        .stat_blocking(&parent)
+                        .stat_blocking(parent)
                         .is_ok_and(|stat| stat.is_folder())
                 });
                 if parent_there {
@@ -573,7 +573,10 @@ async fn staying<D: DeleteFilesDatabase>(
         .flat_map(|listed| {
             let files = listed.files.iter();
             files
-                .filter_map(|file| Location::from_text(&file.path).parent())
+                .filter_map(|file| {
+                    let mut folder = Location::from_text(&file.path);
+                    folder.pop().then_some(folder)
+                })
                 .chain([listed.dir.clone(), listed.base.clone()])
         })
         .collect::<BTreeSet<_>>();

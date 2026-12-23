@@ -11,7 +11,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::runtime::file_cache;
 #[cfg(unix)]
 use crate::store::Owner;
-use crate::store::{Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, OpenMode};
+use crate::store::{
+    Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, LocationRef, OpenMode,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryFingerprint {
@@ -20,8 +22,9 @@ pub struct DirectoryFingerprint {
 }
 
 // The folder `at` lies in; a bare root lies in the current one.
-fn parent_of(at: &Location) -> Location {
-    at.parent().unwrap_or_else(|| Location::local("."))
+fn parent_of(at: &Location) -> LocationRef<'_> {
+    at.above()
+        .unwrap_or_else(|| LocationRef::local(Path::new(".")))
 }
 
 // Moves a directory or a file and never replaces an existing target. Atomic
@@ -129,10 +132,10 @@ fn under_way() -> MutexGuard<'static, BTreeSet<Location>> {
     UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn as_the_disk_spells(folder: &Location) -> Location {
+fn as_the_disk_spells(folder: LocationRef<'_>) -> Location {
     Disk::local()
         .canonicalize_blocking(folder)
-        .unwrap_or_else(|_| folder.clone())
+        .unwrap_or_else(|_| folder.to_location())
 }
 
 // One of them, until it is dropped.
@@ -156,7 +159,8 @@ impl Drop for UnderWay {
 // Removes from `folder` the hidden copies `job`'s moves left there: only a
 // regular file under one of that job's own names, never another job's, never
 // a folder or a link, and never a copy still under way.
-pub fn sweep_move_copies(job: u64, folder: &Location) {
+pub fn sweep_move_copies<'a>(job: u64, folder: impl Into<LocationRef<'a>>) {
+    let folder = folder.into();
     let disk = Disk::local();
     let spelled = as_the_disk_spells(folder);
     for n in 0..MOVE_COPY_TRIES {
@@ -220,9 +224,11 @@ impl JobMoves {
     // The hidden copies earlier moves left in `dst`'s folder go, once.
     fn sweep(&self, dst: &Location) {
         let folder = parent_of(dst);
-        if self.swept.borrow_mut().insert(folder.clone()) {
-            sweep_move_copies(self.job, &folder);
+        if self.swept.borrow().contains(folder.key()) {
+            return;
         }
+        self.swept.borrow_mut().insert(folder.to_location());
+        sweep_move_copies(self.job, folder);
     }
 
     fn copy_file_using(
@@ -293,7 +299,7 @@ impl JobMoves {
         mut make: impl FnMut(&Location) -> io::Result<()>,
     ) -> io::Result<(Location, UnderWay)> {
         let folder = parent_of(dst);
-        let spelled = as_the_disk_spells(&folder);
+        let spelled = as_the_disk_spells(folder);
         let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
         for n in 0..MOVE_COPY_TRIES {
             let copy = folder.join(move_copy_name(self.job, n));
@@ -431,8 +437,8 @@ fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<(
     let target = disk.stat_entry_blocking(dst)?;
     if !source.is_folder() && source.id.is_some_and(|id| id.file != 0) && source.id == target.id {
         let src_parent = parent_of(src);
-        let from = disk.stat_blocking(&src_parent)?;
-        let to = disk.stat_blocking(&parent_of(dst))?;
+        let from = disk.stat_blocking(src_parent)?;
+        let to = disk.stat_blocking(parent_of(dst))?;
         if from.id == to.id {
             if src.file_name() == dst.file_name() {
                 return Ok(());
@@ -442,7 +448,7 @@ fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<(
             let mut links = 0;
             let mut source_named = false;
             let mut target_named = false;
-            for entry in disk.list_blocking(&src_parent)? {
+            for entry in disk.list_blocking(src_parent)? {
                 let entry = entry?;
                 let found = entry.stat_blocking()?;
                 if found.id == source.id {
@@ -736,10 +742,10 @@ fn copy_file_no_overwrite_then_remove_source(
     dst: &Location,
 ) -> io::Result<()> {
     let parent = parent_of(dst);
-    disk.create_dir_all_blocking(&parent)?;
-    let made_in = directory_fingerprint(disk, &parent)?;
+    disk.create_dir_all_blocking(parent)?;
+    let made_in = directory_fingerprint(disk, parent)?;
     file_cache::copy_on(disk, src, dst, |_| Ok(()))?;
-    if directory_fingerprint(disk, &parent)? != made_in {
+    if directory_fingerprint(disk, parent)? != made_in {
         return Err(io::Error::other(format!(
             "destination parent changed during copy: {dst}"
         )));
@@ -769,8 +775,8 @@ fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io:
             LinkRefused { at: src.clone() },
         ));
     }
-    if let Some(parent) = dst.parent() {
-        disk.create_dir_all_blocking(&parent)?;
+    if let Some(parent) = dst.above() {
+        disk.create_dir_all_blocking(parent)?;
     }
     let target = disk.read_link_blocking(src)?;
     // Only Windows makes a link to a folder another way than one to a file.
@@ -800,8 +806,8 @@ fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io:
 pub fn prepare_destination_parent(dst: &Location) -> io::Result<DirectoryFingerprint> {
     let disk = Disk::local();
     let parent = parent_of(dst);
-    disk.create_dir_all_blocking(&parent)?;
-    directory_fingerprint(disk, &parent)
+    disk.create_dir_all_blocking(parent)?;
+    directory_fingerprint(disk, parent)
 }
 
 pub fn destination_parent_matches(
@@ -809,7 +815,7 @@ pub fn destination_parent_matches(
     expected: &DirectoryFingerprint,
 ) -> io::Result<bool> {
     let parent = parent_of(dst);
-    directory_fingerprint(Disk::local(), &parent).map(|actual| &actual == expected)
+    directory_fingerprint(Disk::local(), parent).map(|actual| &actual == expected)
 }
 
 fn path_equivalence_key(path: &Path) -> String {
@@ -881,7 +887,7 @@ pub mod test_devices {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
-    use crate::operations::disk::Place;
+    use crate::operations::disk::{NameRules, Place};
 
     static DEVICES: Mutex<Vec<(PathBuf, Place)>> = Mutex::new(Vec::new());
 
@@ -893,6 +899,23 @@ pub mod test_devices {
     // `dir` reads as `place`: a disk behind a Docker Desktop share, say.
     pub fn assign_place(dir: &Path, place: Place) {
         DEVICES.lock().unwrap().push((dir.to_path_buf(), place));
+    }
+
+    static NAMES: Mutex<Vec<(PathBuf, NameRules)>> = Mutex::new(Vec::new());
+
+    // Everything under `dir` reads as on a filesystem that takes `rules`.
+    pub fn assign_names(dir: &Path, rules: NameRules) {
+        NAMES.lock().unwrap().push((dir.to_path_buf(), rules));
+    }
+
+    pub(crate) fn names_of(path: &Path) -> Option<NameRules> {
+        NAMES
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(dir, _)| path.starts_with(dir))
+            .max_by_key(|(dir, _)| dir.components().count())
+            .map(|(_, rules)| *rules)
     }
 
     // Directories whose device reads are held: each read announces itself
@@ -996,7 +1019,11 @@ pub fn same_file(a: &Location, b: &Location) -> io::Result<bool> {
     Ok(id(a, one.id)? == id(b, other.id)?)
 }
 
-fn directory_fingerprint(disk: &Disk, at: &Location) -> io::Result<DirectoryFingerprint> {
+fn directory_fingerprint<'a>(
+    disk: &Disk,
+    at: impl Into<LocationRef<'a>>,
+) -> io::Result<DirectoryFingerprint> {
+    let at = at.into();
     let found = disk.stat_blocking(at)?;
     if !found.is_folder() {
         return Err(io::Error::new(

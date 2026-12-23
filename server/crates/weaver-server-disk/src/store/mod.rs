@@ -18,8 +18,9 @@
 
 use std::collections::VecDeque;
 use std::fs::{File, Permissions};
-use std::io::{self, IoSliceMut};
+use std::io::{self, IoSlice, IoSliceMut};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use tokio::runtime::Handle as Runtime;
@@ -59,8 +60,8 @@ pub use backend::{
 pub(crate) use error::hard_link as link_refusal;
 pub use error::{Cause, DiskError, Result};
 pub use folder::{DiskFolder, Names};
-pub use location::Location;
 use location::Storage;
+pub use location::{Location, LocationRef, Named, Viewed};
 pub(crate) use mapping::Mapping;
 pub use shares::{
     LocationRefused, NamePolicy, NameRefused, Share, ShareError, ShareKey, SharePath, ShareSource,
@@ -112,14 +113,29 @@ pub fn install_shares(
 // How many bytes a copy between two kinds of storage holds at once.
 const COPY_BUFFER_BYTES: usize = 1024 * 1024;
 
-// How many random bytes a unique name is made of, and how many names are
+// How many bytes a unique name is made of, and how many names are
 // tried before the folder is taken to refuse them all.
 const UNIQUE_BYTES: usize = 8;
 const UNIQUE_NAMES: usize = 64;
 
-// Random bytes from the system, for `Disk::create_unique_blocking`.
-pub fn system_random(out: &mut [u8]) -> io::Result<()> {
-    getrandom::fill(out).map_err(io::Error::other)
+// Bytes no other call in this process had, for
+// `Disk::create_unique_blocking`: they count on from a number the system drew
+// at random once. Without that draw there are none, and the next call asks
+// again.
+pub fn process_unique(out: &mut [u8; UNIQUE_BYTES]) -> io::Result<()> {
+    static FIRST: OnceLock<u64> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let first = match FIRST.get() {
+        Some(first) => *first,
+        None => {
+            let mut drawn = [0u8; UNIQUE_BYTES];
+            getrandom::fill(&mut drawn).map_err(io::Error::other)?;
+            *FIRST.get_or_init(|| u64::from_ne_bytes(drawn))
+        }
+    };
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    *out = first.wrapping_add(next).to_be_bytes();
+    Ok(())
 }
 
 impl Disk {
@@ -147,8 +163,8 @@ impl Disk {
     }
 
     // What serves `at`.
-    fn serving(&self, at: &Location) -> Result<&dyn Backend> {
-        let shares = match at.storage() {
+    fn serving<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<&dyn Backend> {
+        let shares = match at.into().storage() {
             Storage::Local => return Ok(self.backend.as_ref()),
             Storage::Share(_) => match &self.shares {
                 Shares::Installed => INSTALLED.get(),
@@ -170,12 +186,14 @@ impl Disk {
     }
 
     // A look at what `at` leads to, through links.
-    pub fn stat_blocking(&self, at: &Location) -> Result<Stat> {
+    pub fn stat_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<Stat> {
+        let at = at.into();
         self.serving(at)?.stat(at)
     }
 
     // A look at the entry itself: a link is not followed.
-    pub fn stat_entry_blocking(&self, at: &Location) -> Result<Stat> {
+    pub fn stat_entry_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<Stat> {
+        let at = at.into();
         self.serving(at)?.stat_entry(at)
     }
 
@@ -184,7 +202,8 @@ impl Disk {
         self.serving(at)?.exists(at)
     }
 
-    pub fn identity_blocking(&self, at: &Location) -> Result<FileId> {
+    pub fn identity_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<FileId> {
+        let at = at.into();
         self.serving(at)?.identity(at)
     }
 
@@ -195,12 +214,14 @@ impl Disk {
 
     // The space of the filesystem or the share `at` is on, where something is
     // there.
-    pub fn space_blocking(&self, at: &Location) -> Result<Space> {
+    pub fn space_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<Space> {
+        let at = at.into();
         self.serving(at)?.space(at)
     }
 
     // The entries of a folder, read as they are taken.
-    pub fn list_blocking(&self, at: &Location) -> Result<Listing> {
+    pub fn list_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<Listing> {
+        let at = at.into();
         self.serving(at)?.list(at)
     }
 
@@ -223,7 +244,8 @@ impl Disk {
         }
     }
 
-    pub fn create_dir_all_blocking(&self, at: &Location) -> Result<()> {
+    pub fn create_dir_all_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<()> {
+        let at = at.into();
         self.serving(at)?.create_dir_all(at)
     }
 
@@ -238,7 +260,8 @@ impl Disk {
     }
 
     // An empty folder.
-    pub fn remove_dir_blocking(&self, at: &Location) -> Result<()> {
+    pub fn remove_dir_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<()> {
+        let at = at.into();
         self.serving(at)?.remove_dir(at)
     }
 
@@ -313,7 +336,8 @@ impl Disk {
         self.serving(at)?.read_link(at)
     }
 
-    pub fn canonicalize_blocking(&self, at: &Location) -> Result<Location> {
+    pub fn canonicalize_blocking<'a>(&self, at: impl Into<LocationRef<'a>>) -> Result<Location> {
+        let at = at.into();
         self.serving(at)?.canonicalize(at)
     }
 
@@ -363,17 +387,17 @@ impl Disk {
         self.serving(at)?.open_folder(at)
     }
 
-    // A new file in `folder`, named `prefix` and what `random` drew, with
-    // where it is. A name already taken is drawn again.
+    // A new file in `folder`, named `prefix` and what `unique` gave, with
+    // where it is. A name already taken is passed over for the next.
     pub fn create_unique_blocking(
         &self,
         folder: &Location,
         prefix: &str,
-        random: &mut dyn FnMut(&mut [u8]) -> io::Result<()>,
+        unique: &mut dyn FnMut(&mut [u8; UNIQUE_BYTES]) -> io::Result<()>,
     ) -> Result<(Location, DiskFile)> {
         for _ in 0..UNIQUE_NAMES {
             let mut drawn = [0u8; UNIQUE_BYTES];
-            random(&mut drawn)?;
+            unique(&mut drawn)?;
             let mut name = String::with_capacity(prefix.len() + 2 * UNIQUE_BYTES);
             name.push_str(prefix);
             for byte in drawn {
@@ -427,13 +451,14 @@ impl Disk {
 
     // The entries of a folder, read a batch at a time as they are taken.
     pub async fn list(&self, at: Location) -> Result<Entries> {
-        let mut entries = Entries {
+        let (read, rest) = self
+            .run(move |disk| Ok(Entries::batch(disk.list_blocking(&at)?)))
+            .await?;
+        Ok(Entries {
             disk: self.clone(),
-            read: VecDeque::new(),
-            rest: Some(self.run(move |disk| disk.list_blocking(&at)).await?),
-        };
-        entries.read_batch().await?;
-        Ok(entries)
+            read,
+            rest,
+        })
     }
 
     pub async fn create_dir_all(&self, at: Location) -> Result<()> {
@@ -500,29 +525,29 @@ impl Entries {
     }
 
     async fn read_batch(&mut self) -> Result<()> {
-        let Some(mut rest) = self.rest.take() else {
+        let Some(rest) = self.rest.take() else {
             return Ok(());
         };
-        (self.read, self.rest) = self
-            .disk
-            .run(move |_| {
-                let mut read = VecDeque::with_capacity(Self::BATCH);
-                while read.len() < Self::BATCH {
-                    match rest.next() {
-                        Some(entry) => {
-                            let failed = entry.is_err();
-                            read.push_back(entry);
-                            if failed {
-                                break;
-                            }
-                        }
-                        None => return Ok((read, None)),
+        (self.read, self.rest) = self.disk.run(move |_| Ok(Self::batch(rest))).await?;
+        Ok(())
+    }
+
+    // The next entries of `rest`, up to one that failed, and what is left.
+    fn batch(mut rest: Listing) -> (VecDeque<Result<Listed>>, Option<Listing>) {
+        let mut read = VecDeque::with_capacity(Self::BATCH);
+        while read.len() < Self::BATCH {
+            match rest.next() {
+                Some(entry) => {
+                    let failed = entry.is_err();
+                    read.push_back(entry);
+                    if failed {
+                        break;
                     }
                 }
-                Ok((read, Some(rest)))
-            })
-            .await?;
-        Ok(())
+                None => return (read, None),
+            }
+        }
+        (read, Some(rest))
     }
 }
 
@@ -628,6 +653,11 @@ impl DiskFile {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    // As much of `bufs`, one after the other, as one write takes at `offset`.
+    pub(crate) fn write_vectored_at(&self, offset: u64, bufs: &[IoSlice<'_>]) -> Result<usize> {
+        self.0.write_vectored_at(offset, bufs)
     }
 
     pub fn write_all_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {

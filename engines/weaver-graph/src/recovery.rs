@@ -226,6 +226,17 @@ pub trait MemberAccess {
     fn repair_error(&mut self, _operation: &str, _context: &str, _error: &dyn std::error::Error) {}
 
     fn read(&mut self, member: MemberId, range: ByteRange, into: &mut Vec<u8>) -> bool;
+    // `read` straight into `into`, which is as long as `range`: whether it is
+    // filled. `None` where the bytes are not all in one place, or cannot be
+    // read so, and `read` is what tells.
+    fn read_straight(
+        &mut self,
+        _member: MemberId,
+        _range: ByteRange,
+        _into: &mut [u8],
+    ) -> Option<bool> {
+        None
+    }
     fn write_repaired(&mut self, member: MemberId, offset: u64, bytes: &[u8]);
     // A range the object proved bad and could not rebuild. The namespace
     // marks it damaged, as bytes that arrived failing their own check are,
@@ -289,6 +300,16 @@ pub trait MemberAccess {
         _into: &mut Vec<u8>,
     ) -> bool {
         false
+    }
+
+    // `read_volume` as `read_straight` is `read`.
+    fn read_volume_straight(
+        &mut self,
+        _volume: VolumeIndex,
+        _range: ByteRange,
+        _into: &mut [u8],
+    ) -> Option<bool> {
+        None
     }
 
     // Whether any byte of `range` of the recovery object's own volume is held

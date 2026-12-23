@@ -343,12 +343,11 @@ impl NameLedger {
         moved: &mut Vec<Moved>,
     ) -> String {
         let raw = wanted;
-        let wanted = confined_for(raw, self.rules);
+        let (wanted, stricter) = confine(raw, self.rules);
         let old = match self.entries.get(&holder) {
             Some(entry)
                 if entry.wants(&wanted)
-                    || (self.rules != NameRules::Portable
-                        && entry.wants(&confined_for(raw, NameRules::Portable))) =>
+                    || (stricter && entry.wants(&confined_for(raw, NameRules::Portable))) =>
             {
                 return entry.name.clone();
             }
@@ -1145,6 +1144,11 @@ const RESERVED: [&str; 5] = [
     ".weaver-job-dir.upgrade",
 ];
 
+// Whether a folder that takes `rules` takes the plain name `name` as it is.
+pub fn keeps(name: &str, rules: NameRules) -> bool {
+    confined_for(name, rules) == name
+}
+
 // A name an archive gave, kept inside the folder it is written under. This
 // is the one confinement every output name passes: the leaf that writes it
 // only asserts what is decided here. Either separator splits the name, and
@@ -1157,10 +1161,17 @@ const RESERVED: [&str; 5] = [
 // starts at that name's first suffixed form instead. A trailing separator,
 // which names a directory, is kept.
 fn confined_for(wanted: &str, rules: NameRules) -> String {
+    confine(wanted, rules).0
+}
+
+// `confined_for`, and whether `rules` made another name of it than
+// `NameRules::Portable` would.
+fn confine(wanted: &str, rules: NameRules) -> (String, bool) {
     let windows = match rules {
         NameRules::Portable => false,
         NameRules::Windows => true,
     };
+    let mut stricter = false;
     let mut name = String::with_capacity(wanted.len() + 1);
     for part in wanted
         .split(['/', '\\'])
@@ -1176,12 +1187,18 @@ fn confined_for(wanted: &str, rules: NameRules) -> String {
         } else {
             part
         };
-        name.extend(ordinary.chars().map(|c| confined_char(c, windows)));
+        stricter |= ordinary.len() != part.len();
+        name.extend(ordinary.chars().map(|c| {
+            let confined = confined_char(c, windows);
+            stricter |= confined != c && c != '\0';
+            confined
+        }));
         name.extend(std::iter::repeat_n('_', part.len() - ordinary.len()));
         // A trailing dot already became an underscore. Check the device
         // stem of the name that will actually reach the filesystem.
         if windows && windows_device_name(&name[start..]) {
             name.insert(start, '_');
+            stricter = true;
         }
         if first
             && let Some(reserved) = RESERVED
@@ -1192,12 +1209,12 @@ fn confined_for(wanted: &str, rules: NameRules) -> String {
         }
     }
     if name.is_empty() {
-        return "_".to_owned();
+        return ("_".to_owned(), stricter);
     }
     if wanted.ends_with(['/', '\\']) {
         name.push('/');
     }
-    name
+    (name, stricter)
 }
 
 // Win32 recognizes device stems even with an extension or a space before
@@ -1377,6 +1394,8 @@ mod tests {
         assert_eq!(confined_for(name, NameRules::Portable), name);
         let plain = "Show (1) [x] & 'y' ~\u{7f}é.mkv";
         assert_eq!(confined_for(plain, NameRules::Windows), plain);
+        assert!(!confine(plain, NameRules::Windows).1);
+        assert!(confine(name, NameRules::Windows).1);
     }
 
     fn holder(member: u32) -> Holder {

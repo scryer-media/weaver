@@ -132,8 +132,17 @@ impl DiskOwner for PipelineOwner {
     }
 }
 
-// The volumes of a job's directories as a thread off the loop read them.
-pub(crate) type ReadVolumes = Vec<(Location, Arc<Volume>)>;
+// The volumes of a job as a thread off the loop read them: none, for a job
+// whose directories are asked after from memory.
+#[derive(Default)]
+pub struct ReadVolumes {
+    // Those of the directories it writes to.
+    pub at: Vec<(Location, Arc<Volume>)>,
+    // That of the folder it delivers into, as that is known now. The job
+    // writes nothing there before its move, so it only has a say in the
+    // names the job's files take.
+    pub lands_on: Option<Arc<Volume>>,
+}
 
 // The writers of the volumes `working_dir` and `output_dir` lie on, for the
 // job `key`. `buffers` counts the job among those writing to each volume
@@ -152,10 +161,11 @@ pub fn job_disk(
     working_dir: &Location,
     output_dir: Option<&Location>,
     buffers: &Arc<VolumeBuffers>,
-    read: &[(Location, Arc<Volume>)],
+    read: &ReadVolumes,
 ) -> JobDisk {
     let volume_of = |dir: &Location| {
-        read.iter()
+        read.at
+            .iter()
             .find(|(at, _)| at == dir)
             .map_or_else(|| capacity.volume(dir), |(_, volume)| Arc::clone(volume))
     };
@@ -186,6 +196,7 @@ pub fn job_disk(
     JobDisk {
         working,
         output,
+        lands_on: read.lands_on.clone(),
         _writing: Some(Arc::new(writing)),
     }
 }
@@ -646,6 +657,8 @@ pub struct JobDisk {
     working: Arc<Submitter>,
     // Where the delivered files lie and their volume, when it is another.
     output: Option<(Location, Arc<Submitter>)>,
+    // The volume of the folder the job delivers into, as its disk was made.
+    lands_on: Option<Arc<Volume>>,
     // The job's place among those writing to its volumes, when the volumes'
     // buffer limits are kept for it.
     _writing: Option<Arc<Writing>>,
@@ -657,6 +670,7 @@ impl JobDisk {
         Self {
             working,
             output,
+            lands_on: None,
             _writing: None,
         }
     }
@@ -692,12 +706,14 @@ impl JobDisk {
         std::iter::once(&self.working).chain(self.output.iter().map(|(_, submitter)| submitter))
     }
 
-    // The names the job's folders take: those of the strictest of its
-    // volumes, from memory.
+    // The names the job's folders take: those of the strictest of the
+    // volumes it writes to and the one it delivers to, from memory.
     pub fn name_rules(&self) -> weaver_graph::NameRules {
         let rules = self
             .each()
-            .map(|submitter| submitter.volume().name_rules())
+            .map(|submitter| submitter.volume())
+            .chain(&self.lands_on)
+            .map(|volume| volume.name_rules())
             .fold(NameRules::HOST, NameRules::stricter);
         match rules {
             NameRules::Portable => weaver_graph::NameRules::Portable,

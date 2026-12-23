@@ -519,8 +519,8 @@ impl TorrentView {
         self.places_as(one_file).map_or_default(|(holds, content)| {
             let save = self.move_to.clone();
             (
-                save.unwrap_or_else(|| holds.to_string()),
-                content.to_string(),
+                save.unwrap_or_else(|| holds.into_text()),
+                content.into_text(),
             )
         })
     }
@@ -557,7 +557,7 @@ impl TorrentView {
         // is the save path for files with no root folder).
         let save = match (&self.files_dir, &single) {
             (Some(_), _) | (None, Some(_)) => dir,
-            (None, None) => content.parent().unwrap_or_else(|| content.clone()),
+            (None, None) => content.above().unwrap_or(content.view()).to_location(),
         };
         Some((save, content))
     }

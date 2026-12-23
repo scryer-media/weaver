@@ -5,6 +5,7 @@
 // inputs are in, on this machine or on a share, and its staging folder,
 // always on this machine. Every call blocks.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
@@ -52,7 +53,7 @@ impl JobFolder {
                 }
                 location_of(input)
                     .strip_prefix(&self.at)
-                    .unwrap_or_else(|| input.clone())
+                    .map_or_else(|| input.clone(), Cow::into_owned)
             })
             .collect()
     }
@@ -166,6 +167,14 @@ impl SourceFiles for JobFolder {
         }
     }
 
+    // A share does not follow a link: what opens there says of itself.
+    fn opened(&self, name: &Path) -> io::Result<Entry> {
+        if self.at.share_key().is_some() {
+            return self.open(name)?.entry();
+        }
+        Ok(entry_of(&self.disk.stat_blocking(&self.place(name))?))
+    }
+
     fn local_path(&self, name: &Path) -> Option<PathBuf> {
         self.place(name).local_path().map(Path::to_path_buf)
     }
@@ -268,6 +277,10 @@ impl SourceFiles for StagingFolder {
 
     fn open(&self, name: &Path) -> io::Result<Box<dyn SourceFile>> {
         self.0.open(name)
+    }
+
+    fn opened(&self, name: &Path) -> io::Result<Entry> {
+        self.0.opened(name)
     }
 
     fn local_path(&self, name: &Path) -> Option<PathBuf> {

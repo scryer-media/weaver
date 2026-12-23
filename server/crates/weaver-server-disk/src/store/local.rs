@@ -7,7 +7,7 @@
 // disk-guard: the one module that calls the filesystem for the rest.
 
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
-use std::io::{self, IoSliceMut, Read};
+use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::path::{Path, PathBuf};
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -26,7 +26,7 @@ use super::backend::{
 };
 use super::error::{self, Result};
 use super::folder::Names;
-use super::location::Location;
+use super::location::{Location, LocationRef};
 use super::mapping::Mapping;
 use super::space::{self, Space};
 
@@ -73,8 +73,8 @@ fn synced(ways: &[&dyn Fn() -> io::Result<()>]) -> Result<Synced> {
 }
 
 // The path of `at`: only locations on this machine are asked about here.
-fn path(at: &Location) -> Result<&Path> {
-    Ok(at.on_this_machine()?)
+fn path<'a>(at: impl Into<LocationRef<'a>>) -> Result<&'a Path> {
+    Ok(at.into().on_this_machine()?)
 }
 
 // What of a removed entry is cleared of the read-only attribute: the entry
@@ -353,11 +353,11 @@ fn stat_of(metadata: &Metadata) -> Stat {
 }
 
 impl Backend for LocalBackend {
-    fn stat(&self, at: &Location) -> Result<Stat> {
+    fn stat(&self, at: LocationRef<'_>) -> Result<Stat> {
         Ok(stat_of(&fs::metadata(path(at)?)?))
     }
 
-    fn stat_entry(&self, at: &Location) -> Result<Stat> {
+    fn stat_entry(&self, at: LocationRef<'_>) -> Result<Stat> {
         Ok(stat_of(&fs::symlink_metadata(path(at)?)?))
     }
 
@@ -366,7 +366,7 @@ impl Backend for LocalBackend {
     }
 
     #[cfg(unix)]
-    fn identity(&self, at: &Location) -> Result<FileId> {
+    fn identity(&self, at: LocationRef<'_>) -> Result<FileId> {
         self.stat_entry(at)?
             .id
             .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported).into())
@@ -374,7 +374,7 @@ impl Backend for LocalBackend {
 
     // A look carries no id here: the entry is opened, a folder too.
     #[cfg(windows)]
-    fn identity(&self, at: &Location) -> Result<FileId> {
+    fn identity(&self, at: LocationRef<'_>) -> Result<FileId> {
         use std::os::windows::fs::OpenOptionsExt;
         let file = OpenOptions::new()
             .read(true)
@@ -384,13 +384,13 @@ impl Backend for LocalBackend {
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn identity(&self, _at: &Location) -> Result<FileId> {
+    fn identity(&self, _at: LocationRef<'_>) -> Result<FileId> {
         Ok(FileId { volume: 0, file: 0 })
     }
 
     #[cfg(not(windows))]
     fn entry_identity(&self, at: &Location) -> Result<FileId> {
-        self.identity(at)
+        self.identity(at.into())
     }
 
     // One open elsewhere still answers: no access is asked for.
@@ -404,18 +404,18 @@ impl Backend for LocalBackend {
         file.identity()
     }
 
-    fn space(&self, at: &Location) -> Result<Space> {
+    fn space(&self, at: LocationRef<'_>) -> Result<Space> {
         Ok(space::of(path(at)?)?)
     }
 
-    fn list(&self, at: &Location) -> Result<Listing> {
+    fn list(&self, at: LocationRef<'_>) -> Result<Listing> {
         let entries = fs::read_dir(path(at)?)?;
         Ok(Box::new(
             entries.map(|entry| Ok(Listed(ListedEntry::Local(entry?)))),
         ))
     }
 
-    fn create_dir_all(&self, at: &Location) -> Result<()> {
+    fn create_dir_all(&self, at: LocationRef<'_>) -> Result<()> {
         Ok(fs::create_dir_all(path(at)?)?)
     }
 
@@ -423,7 +423,7 @@ impl Backend for LocalBackend {
         Ok(fs::create_dir(path(at)?)?)
     }
 
-    fn remove_dir(&self, at: &Location) -> Result<()> {
+    fn remove_dir(&self, at: LocationRef<'_>) -> Result<()> {
         remove_at(path(at)?, Reach::Entry, fs::remove_dir)
     }
 
@@ -479,7 +479,7 @@ impl Backend for LocalBackend {
         Ok(fs::read_link(path(at)?)?)
     }
 
-    fn canonicalize(&self, at: &Location) -> Result<Location> {
+    fn canonicalize(&self, at: LocationRef<'_>) -> Result<Location> {
         Ok(Location::local(fs::canonicalize(path(at)?)?))
     }
 
@@ -678,13 +678,43 @@ impl Handle for File {
         }
     }
 
+    #[cfg(unix)]
+    fn write_vectored_at(&self, offset: u64, bufs: &[IoSlice<'_>]) -> Result<usize> {
+        use std::os::fd::AsRawFd;
+        // More than one call takes are left for the next.
+        let bufs = &bufs[..bufs.len().min(1024)];
+        let total: u64 = bufs.iter().map(|buf| buf.len() as u64).sum();
+        // As for `read_vectored_at`.
+        if libc::off_t::try_from(offset.saturating_add(total)).is_ok() {
+            let at = libc::off_t::try_from(offset).map_err(io::Error::other)?;
+            let count = libc::c_int::try_from(bufs.len()).map_err(io::Error::other)?;
+            // SAFETY: the descriptor is open for as long as `self` is
+            // borrowed, and an `IoSlice` is an `iovec` by its own promise;
+            // `bufs` holds `count` of them, borrowed for the call.
+            let written =
+                unsafe { libc::pwritev(self.as_raw_fd(), bufs.as_ptr().cast(), count, at) };
+            return Ok(usize::try_from(written).map_err(|_| io::Error::last_os_error())?);
+        }
+        let Some(first) = bufs.iter().find(|buf| !buf.is_empty()) else {
+            return Ok(0);
+        };
+        Handle::write_all_at(self, offset, first)?;
+        Ok(first.len())
+    }
+
     fn read_on(&self, most: u64) -> Result<Vec<u8>> {
+        let mut file = self;
+        // Read whole, the library sizes the one read by the file itself.
+        if most == u64::MAX {
+            let mut read = Vec::new();
+            file.read_to_end(&mut read)?;
+            return Ok(read);
+        }
         // A pipe and a file the system makes up say no length.
         let len = self.metadata().map_or(0, |metadata| metadata.len());
         let mut read = Vec::new();
         read.try_reserve_exact(usize::try_from(len.min(most)).unwrap_or(0))
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
-        let mut file = self;
         Read::by_ref(&mut file).take(most).read_to_end(&mut read)?;
         Ok(read)
     }

@@ -1306,7 +1306,10 @@ impl Submitter {
     }
 
     fn make(&self, file: Option<u64>, verb: Verb) -> u64 {
-        self.submit(Op::Make { file, verb })
+        self.submit(Op::Make {
+            file,
+            verb: Box::new(verb),
+        })
     }
 
     // Run `then` on the writer thread once everything submitted before it
@@ -2070,7 +2073,8 @@ enum Op {
     // first when one is named.
     Make {
         file: Option<u64>,
-        verb: Verb,
+        // Boxed: a write waits in the queue in no more room for it.
+        verb: Box<Verb>,
     },
     // The caller's own step once everything before it has returned.
     AfterWrites(Box<dyn FnOnce() + Send>),
@@ -3004,7 +3008,7 @@ impl Entry {
 
 // What an operation leaves to be done once its key's files are let go.
 enum After {
-    Make(Verb),
+    Make(Box<Verb>),
     Tell(Box<dyn FnOnce() + Send>),
 }
 

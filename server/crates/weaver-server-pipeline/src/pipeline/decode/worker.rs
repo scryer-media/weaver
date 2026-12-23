@@ -1102,7 +1102,7 @@ impl Pipeline {
             let (path, file) = disk.create_unique_blocking(
                 &spool_dir,
                 crate::pipeline::held::HELD_SPOOL_PREFIX,
-                &mut weaver_server_disk::store::system_random,
+                &mut weaver_server_disk::store::process_unique,
             )?;
             let mut at = 0u64;
             let mut written = Ok(());

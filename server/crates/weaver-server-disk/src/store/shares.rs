@@ -6,7 +6,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 use std::io;
 use std::net::Ipv6Addr;
 use std::path::{Component, Path, PathBuf};
@@ -204,7 +204,7 @@ pub(super) fn order(one: (&ShareKey, &SharePlace), other: (&ShareKey, &SharePlac
 // Where on its share a location is. A name is joined to one without being
 // asked whether the server can hold it: a place under a refused name is kept,
 // and refused at the first use made of it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SharePlace {
     path: SharePath,
     past: Option<Past>,
@@ -215,13 +215,6 @@ pub(super) struct SharePlace {
 struct Past {
     name: PathBuf,
     why: NameRefused,
-}
-
-// The reason follows from the name.
-impl Hash for Past {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
-    }
 }
 
 impl SharePlace {
@@ -291,6 +284,44 @@ impl SharePlace {
         }
     }
 
+    // The folder `up` names above this: its names the server can hold, and
+    // the refused part. `up` is under `depth`.
+    pub(super) fn above(&self, up: usize) -> (&[ShareName], Option<&Path>) {
+        let names = self.path.components();
+        let past = self.past.iter().flat_map(|past| past.name.ancestors());
+        let mut past = past.filter(|name| !name.as_os_str().is_empty());
+        let mut left = up;
+        loop {
+            match past.next() {
+                Some(name) if left == 0 => return (names, Some(name)),
+                Some(_) => left -= 1,
+                None => return (&names[..names.len().saturating_sub(left)], None),
+            }
+        }
+    }
+
+    // `file_name` of the folder `up` names above this.
+    pub(super) fn file_name_above(&self, up: usize) -> Option<&std::ffi::OsStr> {
+        match self.above(up) {
+            (names, None) => names.last().map(|name| name.as_str().as_ref()),
+            (_, Some(past)) => past.components().next_back().map(Component::as_os_str),
+        }
+    }
+
+    // `lies_in` of the folder `up` names above this, in the one `folder_up`
+    // names above `folder`.
+    pub(super) fn lies_in_above(&self, up: usize, folder: &Self, folder_up: usize) -> bool {
+        let (names, past) = self.above(up);
+        let (folder_names, folder_past) = folder.above(folder_up);
+        match (past, folder_past) {
+            (_, None) => names.starts_with(folder_names),
+            (None, Some(_)) => false,
+            (Some(past), Some(folder_past)) => {
+                names == folder_names && past.starts_with(folder_past)
+            }
+        }
+    }
+
     // `parent`, in place; false for the root, which stays.
     pub(super) fn pop(&mut self) -> bool {
         if let Some(past) = &mut self.past {
@@ -326,10 +357,7 @@ impl SharePlace {
     }
 
     pub(super) fn file_name(&self) -> Option<&std::ffi::OsStr> {
-        match &self.past {
-            None => self.path.file_name().map(|name| name.as_str().as_ref()),
-            Some(past) => past.name.components().next_back().map(Component::as_os_str),
-        }
+        self.file_name_above(0)
     }
 
     // What is joined to `folder` to come here.
@@ -348,13 +376,7 @@ impl SharePlace {
     }
 
     pub(super) fn lies_in(&self, folder: &Self) -> bool {
-        match (&self.past, &folder.past) {
-            (_, None) => self.path.components().starts_with(folder.path.components()),
-            (None, Some(_)) => false,
-            (Some(past), Some(folder_past)) => {
-                self.path == folder.path && past.name.starts_with(&folder_past.name)
-            }
-        }
+        self.lies_in_above(0, folder, 0)
     }
 }
 

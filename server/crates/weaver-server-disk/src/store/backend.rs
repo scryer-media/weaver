@@ -10,13 +10,13 @@
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Permissions};
-use std::io::IoSliceMut;
+use std::io::{IoSlice, IoSliceMut};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::error::{Cause, DiskError, Result};
 use super::folder::Names;
-use super::location::Location;
+use super::location::{Location, LocationRef};
 use super::mapping::Mapping;
 use super::space::Space;
 
@@ -218,24 +218,24 @@ impl Synced {
 
 pub(crate) trait Backend: Send + Sync + 'static {
     // A look at what the location leads to, through links.
-    fn stat(&self, at: &Location) -> Result<Stat>;
+    fn stat(&self, at: LocationRef<'_>) -> Result<Stat>;
     // A look at the entry itself.
-    fn stat_entry(&self, at: &Location) -> Result<Stat>;
+    fn stat_entry(&self, at: LocationRef<'_>) -> Result<Stat>;
     fn exists(&self, at: &Location) -> Result<bool>;
     // Which file the entry is.
-    fn identity(&self, at: &Location) -> Result<FileId>;
+    fn identity(&self, at: LocationRef<'_>) -> Result<FileId>;
     // `identity` of the entry itself, never of what a link leads to, and
     // with no access to its bytes asked for.
     fn entry_identity(&self, at: &Location) -> Result<FileId>;
     // Of the storage holding what is there, a missing one refused.
-    fn space(&self, at: &Location) -> Result<Space>;
-    fn list(&self, at: &Location) -> Result<Listing>;
-    fn create_dir_all(&self, at: &Location) -> Result<()>;
+    fn space(&self, at: LocationRef<'_>) -> Result<Space>;
+    fn list(&self, at: LocationRef<'_>) -> Result<Listing>;
+    fn create_dir_all(&self, at: LocationRef<'_>) -> Result<()>;
     // One folder, refused when anything is there.
     fn create_dir(&self, at: &Location) -> Result<()>;
     fn remove_file(&self, at: &Location) -> Result<()>;
     // An empty folder.
-    fn remove_dir(&self, at: &Location) -> Result<()>;
+    fn remove_dir(&self, at: LocationRef<'_>) -> Result<()>;
     // A folder with everything in it, no link followed.
     fn remove_dir_all(&self, at: &Location) -> Result<()>;
     // Replaces a file at `to`.
@@ -248,7 +248,7 @@ pub(crate) trait Backend: Send + Sync + 'static {
     fn hard_link(&self, from: &Location, to: &Location) -> Result<()>;
     fn symlink(&self, target: &Path, at: &Location, to: LinkTo) -> Result<()>;
     fn read_link(&self, at: &Location) -> Result<PathBuf>;
-    fn canonicalize(&self, at: &Location) -> Result<Location>;
+    fn canonicalize(&self, at: LocationRef<'_>) -> Result<Location>;
     fn set_permissions(&self, at: &Location, permissions: Permissions) -> Result<()>;
     // Of the entry itself, never what a link leads to.
     fn set_owner(&self, at: &Location, owner: Owner) -> Result<()>;
@@ -271,6 +271,16 @@ pub(crate) trait Handle: Send + Sync {
     // From where a file just opened stands to its end, or `most` bytes, each
     // read going on from the last: a pipe is read this way and no other.
     fn read_on(&self, most: u64) -> Result<Vec<u8>>;
+
+    // As much of `bufs`, one after the other, as one write takes at `offset`:
+    // the first that holds anything where there is no such call.
+    fn write_vectored_at(&self, offset: u64, bufs: &[IoSlice<'_>]) -> Result<usize> {
+        let Some(first) = bufs.iter().find(|buf| !buf.is_empty()) else {
+            return Ok(0);
+        };
+        self.write_all_at(offset, first)?;
+        Ok(first.len())
+    }
     // All of `bytes`, in one call to the backend however many the system
     // takes.
     fn write_all_at(&self, offset: u64, bytes: &[u8]) -> Result<()>;

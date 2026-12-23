@@ -14,7 +14,7 @@ use crate::operations::instrumentation::DiskSpaceSnapshot;
 use crate::runtime::StartupDiskGate;
 use crate::runtime::system_profile::{FilesystemType, StorageClass};
 pub use crate::store::DiskProbeError;
-use crate::store::{Disk, Location, Stat};
+use crate::store::{Disk, Location, LocationRef, Stat};
 
 pub mod beneath;
 mod disk_id;
@@ -61,6 +61,10 @@ impl DiskSpace {
 
 // The space of the filesystem `at` is on, as the store reads it.
 fn probe_disk_space(at: &Location) -> Result<DiskSpace, DiskProbeError> {
+    probe_space(at.view())
+}
+
+fn probe_space(at: LocationRef<'_>) -> Result<DiskSpace, DiskProbeError> {
     #[cfg(any(test, feature = "test-support"))]
     count_disk_look();
     let space = Disk::local()
@@ -78,11 +82,11 @@ fn probe_disk_space(at: &Location) -> Result<DiskSpace, DiskProbeError> {
 // its parent's capacity does not establish that the target is available.
 // Permission and I/O errors are returned unchanged.
 fn probe_nearest_disk_space(path: &Location) -> Result<DiskSpace, DiskProbeError> {
-    let mut candidate = path.clone();
+    let mut candidate = path.view();
     loop {
-        match probe_disk_space(&candidate) {
+        match probe_space(candidate) {
             Err(error) if error.is_not_found() => match candidate.parent() {
-                Some(parent) if !is_no_folder(&parent) => candidate = parent,
+                Some(parent) if !parent.is_nowhere() => candidate = parent,
                 _ => return Err(error),
             },
             result => return result,
@@ -116,13 +120,11 @@ fn nearest_device(at: &Location) -> Option<Place> {
             return Some(place);
         }
     }
-    let mut at = at.clone();
-    while !look(&at).is_some_and(|found| found.is_folder()) {
-        if !at.pop() {
-            return None;
-        }
-    }
-    let existing = at.local_path()?;
+    let existing = at
+        .view()
+        .ancestors()
+        .find(|at| look(*at).is_some_and(|found| found.is_folder()))?
+        .local_path()?;
     let device = directory_device(existing)?;
     Some(place_of(existing, device))
 }
@@ -162,18 +164,13 @@ fn read_classification(at: &Location) -> Classification {
     crate::runtime::system_probe::classify_storage(path)
 }
 
-fn look(at: &Location) -> Option<Stat> {
+fn look<'a>(at: impl Into<LocationRef<'a>>) -> Option<Stat> {
     Disk::local().stat_blocking(at).ok()
-}
-
-// The empty path a relative one ends in: it names no folder.
-fn is_no_folder(at: &Location) -> bool {
-    at.local_path().is_some_and(Path::is_empty)
 }
 
 #[cfg(unix)]
 fn directory_device(path: &Path) -> Option<u64> {
-    look(&Location::local(path))
+    look(LocationRef::local(path))
         .filter(Stat::is_folder)
         .and_then(|found| found.id)
         .map(|id| id.volume)
@@ -1638,13 +1635,10 @@ enum Unsettled {
 // that does. A file on the way is passed over: Windows reads free space only
 // at a folder.
 fn nearest_existing_ancestor(path: &Location) -> Location {
-    let mut at = path.clone();
-    while is_no_folder(&at) || !look(&at).is_some_and(|found| found.is_folder()) {
-        if !at.pop() {
-            return path.clone();
-        }
-    }
-    at
+    path.view()
+        .ancestors()
+        .find(|at| !at.is_nowhere() && look(*at).is_some_and(|found| found.is_folder()))
+        .map_or_else(|| path.clone(), LocationRef::to_location)
 }
 
 // The free space a look reads at `path`: the path's own filesystem, and the
@@ -1920,7 +1914,7 @@ struct HeldPath {
     good: bool,
     prior: Option<(u64, u64)>,
     // Where the path lay at its latest probe that could read its device.
-    device: Option<Place>,
+    device: Option<Arc<Place>>,
 }
 
 impl HeldPath {
@@ -2004,7 +1998,7 @@ impl HeldPaths {
     // One pass over the listed paths: each is probed with no lock held.
     // Whoever waits hears that the paths were read.
     fn sample(&self, probe: &ProbeFn, ledger: &DiskLedger) {
-        let paths: Vec<(Location, Option<Place>)> = self
+        let paths: Vec<(Location, Option<Arc<Place>>)> = self
             .lock()
             .iter_mut()
             .map(|held| {
@@ -2046,7 +2040,7 @@ impl HeldPaths {
                 // The device first read stands: another is never taken in
                 // its place.
                 if held.device.is_none() {
-                    held.device = device;
+                    held.device = device.map(Arc::new);
                 }
                 held.prior = held.free.map(|figure| (held.published, figure));
                 held.published = held.begun;
@@ -2470,10 +2464,10 @@ impl StorageCapacity {
     // What a root whose directory is `path` says of the disk under it:
     // `None` when no root lies there, and `Some(None)` while the root's
     // device is not read, or could not be.
-    fn root_device_at(&self, path: &Location) -> Option<Option<DiskId>> {
+    fn root_device_at(&self, path: LocationRef<'_>) -> Option<Option<DiskId>> {
         self.slots.iter().find_map(|slot| {
             let state = slot.lock();
-            (state.path == *path).then(|| {
+            (path == state.path).then(|| {
                 state
                     .device
                     .as_ref()

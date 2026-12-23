@@ -768,11 +768,14 @@ pub fn folders_there(dir: &Location, names: &[String]) -> Vec<String> {
 
 // Whether any torrent file named one of `names` is there under `dir`.
 pub fn any_there(dir: &Location, names: &[String]) -> bool {
-    is_folder(dir)
-        && names
-            .iter()
-            .filter_map(|name| relative(name).ok())
-            .any(|name| Disk::local().stat_entry_blocking(&dir.join(name)).is_ok())
+    let there = |name| Disk::local().stat_entry_blocking(&dir.join(name)).is_ok();
+    let mut names = names.iter().filter_map(|name| relative(name).ok());
+    let Some(first) = names.next() else {
+        return false;
+    };
+    // The folder is looked at only where the first is not there: one that is
+    // missing holds none of the others.
+    there(first) || (is_folder(dir) && names.any(there))
 }
 
 fn is_folder(at: &Location) -> bool {

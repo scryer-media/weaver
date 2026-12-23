@@ -4,7 +4,7 @@
 // What every kind of storage answers alike, asked of an empty `folder` on
 // `disk`. `tests` runs each on this machine and `smb_tests` on a share.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::*;
 
@@ -426,7 +426,7 @@ pub(super) fn a_unique_file_takes_a_name_nothing_holds(disk: &Disk, folder: &Loc
     let taken = folder.join("part-0000000000000000");
     put(disk, &taken, b"theirs");
     let mut drawn = 0u8;
-    let mut counting = |out: &mut [u8]| {
+    let mut counting = |out: &mut [u8; 8]| {
         out.fill(drawn);
         drawn += 1;
         Ok(())
@@ -441,31 +441,56 @@ pub(super) fn a_unique_file_takes_a_name_nothing_holds(disk: &Disk, folder: &Loc
     assert_eq!(disk.read_blocking(&at).unwrap(), b"ours");
     assert_eq!(disk.read_blocking(&taken).unwrap(), b"theirs");
 
-    let refused = |random: &mut dyn FnMut(&mut [u8]) -> io::Result<()>| {
+    let refused = |random: &mut dyn FnMut(&mut [u8; 8]) -> io::Result<()>| {
         disk.create_unique_blocking(folder, "part-", random)
             .map(|_| ())
             .unwrap_err()
             .cause()
     };
-    let same = &mut |out: &mut [u8]| {
+    let same = &mut |out: &mut [u8; 8]| {
         out.fill(0);
         Ok(())
     };
     assert_eq!(refused(same), Cause::Exists);
     // No name is made up without the random bytes.
-    let dry = &mut |_: &mut [u8]| Err(io::ErrorKind::Interrupted.into());
+    let dry = &mut |_: &mut [u8; 8]| Err(io::ErrorKind::Interrupted.into());
     assert_eq!(refused(dry), Cause::Other(io::ErrorKind::Interrupted));
+
+    // Within the process each name is the one after the last, never the same.
+    let given: HashSet<Location> = (0..8)
+        .map(|_| {
+            disk.create_unique_blocking(folder, "part-", &mut crate::store::process_unique)
+                .unwrap()
+                .0
+        })
+        .collect();
+    assert_eq!(given.len(), 8);
 }
 
 pub(super) fn a_name_below_a_folder_is_told_apart_from_it(folder: &Location) {
     let at = folder.join("shelf").join("a.bin");
-    assert_eq!(at.strip_prefix(folder), Some("shelf/a.bin".into()));
-    assert_eq!(folder.strip_prefix(folder), Some("".into()));
+    assert_eq!(
+        at.strip_prefix(folder).as_deref(),
+        Some(Path::new("shelf/a.bin"))
+    );
+    assert_eq!(folder.strip_prefix(folder).as_deref(), Some(Path::new("")));
     assert_eq!(folder.strip_prefix(&at), None);
     assert_eq!(at.strip_prefix(&folder.join("she")), None);
     let mut above = folder.clone();
     above.clone_from(&at);
     assert_eq!((&above, above.depth()), (&at, folder.depth() + 2));
+
+    // A folder seen from below is the folder itself, in a set too.
+    let kept = HashSet::from([folder.clone()]);
+    let seen = at.above().unwrap().parent().unwrap();
+    assert!(kept.contains(seen.key()));
+    assert!(!kept.contains(at.above().unwrap().key()));
+    assert_eq!((seen, seen.to_location()), (folder.view(), folder.clone()));
+    assert_eq!(seen.file_name(), folder.file_name());
+    assert!(at.view().lies_in(seen) && !seen.lies_in(&at));
+    let climbed: Vec<Location> = at.view().ancestors().map(|at| at.to_location()).collect();
+    let popped = std::iter::successors(Some(at.clone()), Location::parent);
+    assert_eq!(climbed, popped.collect::<Vec<_>>());
     assert!(above.pop());
     assert_eq!(above, folder.join("shelf"));
     assert!(above.pop());
