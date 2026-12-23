@@ -794,25 +794,12 @@ pub fn folders_there(dir: &Path, names: &[String]) -> Vec<String> {
     there
 }
 
-// What of a torrent's files, named as its metainfo names them, and of the
-// folders they go in is already under `dir`, before Weaver writes any.
-pub fn adopted(dir: &Path, names: &[String]) -> super::model::Adopted {
-    let mut adopted = super::model::Adopted {
-        dirs: folders_there(dir, names),
-        ..super::model::Adopted::default()
-    };
-    if adopted.dirs.is_empty() {
-        return adopted;
-    }
-    let there = |name: &&String| {
-        relative(name).is_ok_and(|path| std::fs::symlink_metadata(dir.join(path)).is_ok())
-    };
-    adopted.files = names.iter().filter(there).cloned().collect();
-    if !names.is_empty() && adopted.files.len() == names.len() {
-        adopted.files.clear();
-        adopted.all_files = true;
-    }
-    adopted
+// Whether any torrent file named one of `names` is there under `dir`.
+pub fn any_there(dir: &Path, names: &[String]) -> bool {
+    names
+        .iter()
+        .filter_map(|name| relative(name).ok())
+        .any(|name| std::fs::symlink_metadata(dir.join(name)).is_ok())
 }
 
 // A file's modified time as the database keeps it, nanoseconds since the

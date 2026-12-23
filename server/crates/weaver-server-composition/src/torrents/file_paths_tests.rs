@@ -11,7 +11,6 @@ use super::TorrentInsert;
 use super::cross_seed::StoredTorrents;
 use super::file_index_tests::{execute, on_each_engine, v1};
 use super::file_paths::{PathsWritten, TorrentFilePathsQueries, path_hash};
-use super::model::Adopted;
 use super::persistence::{
     TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
     TorrentsPersistenceMarkTorrentRetiringInternalQueries,
@@ -62,7 +61,6 @@ fn arrives(db: &Database, job_id: u64, dir: &str, metainfo: &Bytes) {
         None,
         &[],
         &[],
-        &Adopted::default(),
         None,
         &[],
     );
@@ -291,7 +289,6 @@ async fn a_leaving_torrents_files_take_no_new_torrent() {
                 None,
                 &[],
                 &[],
-                &Adopted::default(),
                 None,
                 &[],
             )

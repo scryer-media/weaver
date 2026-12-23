@@ -1629,7 +1629,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 183);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 184);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -5165,6 +5165,52 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stamped, 1);
+    }
+
+    // Migration 184 drops what was on disk before a torrent, and keeps the
+    // torrent as it was.
+    #[tokio::test]
+    async fn sqlite_migration_184_drops_what_was_there_before_a_torrent() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-adopted-dropped.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(183), true)
+            .await
+            .unwrap();
+        for (job_id, adopted) in [(1, Some(r#"{"all_files":true,"dirs":[""]}"#)), (2, None)] {
+            sqlx::query(
+                "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state,
+                                       adopted)
+                 VALUES (?, ?, 'kept', 'metainfo', 7, 'seeding', ?)",
+            )
+            .bind(job_id)
+            .bind(vec![job_id as u8; 20])
+            .bind(adopted)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        assert_eq!(
+            pragma_column_count(&pool, "torrents", &["adopted"]).await,
+            0
+        );
+        let kept: Vec<(i64, String, i64, String)> =
+            sqlx::query_as("SELECT job_id, name, added_at_ms, state FROM torrents ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            kept,
+            [1, 2].map(|id| (id, "kept".to_owned(), 7, "seeding".to_owned()))
+        );
+        pool.close().await;
     }
 
     // A connection caches the schema it last read; a migration that drops a

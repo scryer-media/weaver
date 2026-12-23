@@ -26,7 +26,7 @@
 //
 // Everything here waits on a disk, so it runs off the async runtime.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ use weaver_server_jobs::jobs::working_dir::{
 
 use super::files::{Files, relative, slashed, valid_name};
 use super::layout::PieceLayout;
-use super::model::{Adopted, LinkKind, Renamed, TrackerEntry};
+use super::model::{LinkKind, Renamed, TrackerEntry};
 use super::shared::Doubt;
 use super::writes::Place;
 
@@ -235,21 +235,6 @@ impl InPlace {
     // Nothing moved or renamed a file of `source` since.
     pub fn still(&self, source: &Files) -> bool {
         source.dir() == self.dir && Arc::ptr_eq(&source.names(), &self.of)
-    }
-
-    // All of it was there before the cross-seed, which deletes none of it.
-    pub fn adopted(&self) -> Adopted {
-        let folders: BTreeSet<&str> = self
-            .names
-            .iter()
-            .flat_map(|name| name.match_indices('/').map(|(end, _)| &name[..end]))
-            .chain([""])
-            .collect();
-        Adopted {
-            all_files: true,
-            files: Vec::new(),
-            dirs: folders.into_iter().map(str::to_owned).collect(),
-        }
     }
 }
 
@@ -1004,9 +989,6 @@ mod tests {
         assert_eq!(over.dir, rig.held);
         assert_eq!(over.names, ["b.bin", "now.bin"]);
         assert_eq!(over.renamed, Renamed::from([(0, "b.bin".to_owned())]));
-        let adopted = over.adopted();
-        assert!(adopted.all_files && adopted.files.is_empty());
-        assert_eq!(adopted.dirs, [""]);
         assert!(over.still(&rig.source));
         rig.assert_untouched();
     }
@@ -1027,7 +1009,6 @@ mod tests {
         let asked = layout(&[("d.bin", 90, false)]);
         let over = in_place(&asked, &[pair], &[], &source).unwrap();
         assert_eq!(over.names, ["in/it/c.bin"]);
-        assert_eq!(over.adopted().dirs, ["", "in", "in/it"]);
         // Another set of files is not the one looked at.
         assert!(!over.still(&rig.source));
     }

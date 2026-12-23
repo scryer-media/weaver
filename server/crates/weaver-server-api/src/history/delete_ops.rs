@@ -670,7 +670,6 @@ mod tests {
     // the worker ends it.
     #[tokio::test]
     async fn a_delete_waits_for_the_stored_torrents_to_be_indexed() {
-        use weaver_server_core::torrents::model::Adopted;
         use weaver_server_core::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
         use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
         let db = Database::open_in_memory().unwrap();
@@ -703,7 +702,6 @@ mod tests {
                 None,
                 &[],
                 &[],
-                &Adopted::default(),
                 None,
                 &[],
             )

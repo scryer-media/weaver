@@ -1237,15 +1237,6 @@ async fn save_file_names(
     Ok(())
 }
 
-// What was there before, written even when nothing was: a row whose
-// `adopted` was never written (a row from before it was kept) reads as not
-// known, never as nothing there (`retiring_row`).
-fn adopted_text(adopted: &super::model::Adopted) -> Result<Option<String>, StateError> {
-    Some(serde_json::to_string(adopted))
-        .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))
-}
-
 fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
     let policy_override = SeedingPolicy::kept(torrent.policy_override)
         .map(|policy| serde_json::to_string(&policy))
@@ -1389,7 +1380,6 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         files_dir: Option<&str>,
         trackers: &[TrackerEntry],
         held: &[String],
-        adopted: &super::model::Adopted,
         peers: Option<&ResumePeers>,
         operator_web_seeds: &[String],
     ) -> Result<PathsWritten, StateError>;
@@ -1455,14 +1445,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         torrent: &TorrentRecord,
         trackers: &[TrackerEntry],
     ) -> Result<TorrentInsert, StateError> {
-        self.insert_placed_torrent(
-            torrent,
-            trackers,
-            &super::model::Adopted::default(),
-            None,
-            BeginsWith::default(),
-        )?
-        .confirmed()
+        self.insert_placed_torrent(torrent, trackers, None, BeginsWith::default())?
+            .confirmed()
     }
 
     // What the operator asked of the torrent, and no other column: its
@@ -1775,7 +1759,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         files_dir: Option<&str>,
         trackers: &[TrackerEntry],
         held: &[String],
-        adopted: &super::model::Adopted,
         peers: Option<&ResumePeers>,
         operator_web_seeds: &[String],
     ) -> Result<PathsWritten, StateError> {
@@ -1790,7 +1773,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             })
             .transpose()?;
         let operator = operator_web_seeds.to_vec();
-        let adopted = adopted_text(adopted)?;
         let key = self.borrow().encryption_key().cloned();
         let files = Arc::new(FileRows::of_stored(job_id, metainfo));
         let [title, bare] = super::title_key::title_args(name, files.only());
@@ -1802,7 +1784,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::Text(storage_dir.to_owned()),
             SqlArg::OptText(files_dir.map(str::to_owned)),
             SqlArg::Bool(true),
-            SqlArg::OptText(adopted),
             title,
             bare,
             SqlArg::I64(id),
@@ -1838,7 +1819,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET infohash_v1 = {}, infohash_v2 = {}, name = {},
-                                     private = {}, storage_dir = {}, files_dir = {}, held_set = {}, adopted = {},
+                                     private = {}, storage_dir = {}, files_dir = {}, held_set = {},
                                      title_key = {}, title_key_bare = {}
                               WHERE job_id = {}",
                             &head,
@@ -1879,8 +1860,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     .await?;
                     replace_operator_web_seeds(tx, id, &operator, key.as_ref()).await?;
                     if let Some(peers) = &resume {
-                        super::saved_peers::write_peers(&mut tx.conn(), std::slice::from_ref(peers))
-                            .await?;
+                        super::saved_peers::write_peers(
+                            &mut tx.conn(),
+                            std::slice::from_ref(peers),
+                        )
+                        .await?;
                     }
                     Ok(PathsWritten::Written)
                 })
@@ -2309,7 +2293,6 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
         &self,
         torrent: &TorrentRecord,
         trackers: &[TrackerEntry],
-        adopted: &super::model::Adopted,
         held: Option<&[String]>,
         with: BeginsWith<'_>,
     ) -> Result<Commit<TorrentInsert>, StateError>;
@@ -2375,94 +2358,6 @@ pub trait TorrentsPersistenceInsertPlacedTorrentInternalQueries {
     fn set_torrent_settings(&self, rows: &TorrentSettingRows) -> Result<(), StateError>;
 }
 
-// What `adopted` is changed to, by the torrents a removed one leaves files
-// to.
-pub(super) trait TorrentsPersistenceHandOverInternalQueries {
-    fn hand_over_files(
-        &self,
-        job_ids: &[JobId],
-        taking: impl Fn(JobId, super::model::Adopted) -> super::model::Adopted,
-    ) -> Result<(), StateError>;
-}
-
-impl<T: TorrentDatabase> TorrentsPersistenceHandOverInternalQueries for T {
-    // Each torrent's record of what was there before it, made what `taking`
-    // makes of it: one read and one write for them all. A row that changed
-    // between the two, as by the end of a move, keeps the change, and one
-    // that never kept what was there still does not know it.
-    fn hand_over_files(
-        &self,
-        job_ids: &[JobId],
-        taking: impl Fn(JobId, super::model::Adopted) -> super::model::Adopted,
-    ) -> Result<(), StateError> {
-        let ids = job_ids
-            .iter()
-            .map(|job_id| stored(job_id.0))
-            .collect::<Result<Vec<_>, _>>()?;
-        let datastore = self.borrow().datastore();
-        let kept = self.borrow().run_sql_blocking_read(async move {
-            let mut kept = Vec::with_capacity(ids.len());
-            for ids in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
-                let among = vec!["{}"; ids.len()].join(", ");
-                let args: Vec<_> = ids.iter().copied().map(SqlArg::I64).collect();
-                let rows = SqlRuntime::fetch_all(
-                    datastore.read_exec(),
-                    &format!("SELECT job_id, adopted FROM torrents WHERE job_id IN ({among})"),
-                    &args,
-                )
-                .await?;
-                for row in &rows {
-                    if let Some(adopted) = row.opt_text("adopted")? {
-                        kept.push((row.i64("job_id")?, adopted));
-                    }
-                }
-            }
-            Ok::<_, StateError>(kept)
-        })?;
-        let mut changes = Vec::with_capacity(kept.len());
-        for (id, before) in kept {
-            let adopted = serde_json::from_str(&before)
-                .map_err(|error| StateError::Database(error.to_string()))?;
-            let after = taking(JobId(id as u64), adopted);
-            if let Some(after) = adopted_text(&after)?
-                && after != before
-            {
-                changes.push((id, vec![SqlArg::Text(before), SqlArg::Text(after)]));
-            }
-        }
-        if changes.is_empty() {
-            return Ok(());
-        }
-        let changes = Arc::new(changes);
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "hand_over_torrent_files", |tx| {
-                let changes = Arc::clone(&changes);
-                Box::pin(async move {
-                    update_by_job_tx(
-                        tx,
-                        "torrents",
-                        &[("adopted", "CASE WHEN adopted = {} THEN {} ELSE adopted END")],
-                        &changes,
-                        |(_, texts)| {
-                            texts
-                                .iter()
-                                .map(|text| match text {
-                                    SqlArg::Text(text) => text.len(),
-                                    _ => 0,
-                                })
-                                .sum()
-                        },
-                    )
-                    .await
-                    .map(drop)
-                })
-            })
-            .await
-        })
-    }
-}
-
 // A torrent's files moved: hard links that were copied, or files shared in
 // place, are another's no longer.
 async fn carried_tx(tx: &mut SqlTx<'_>, id: i64, carried: Carried) -> Result<(), StateError> {
@@ -2502,15 +2397,14 @@ fn cross_seed_args(placed: &super::model::CrossSeed) -> Result<[SqlArg; 5], Stat
 }
 
 impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries for T {
-    // [`Self::insert_torrent`], with what was already on disk where its
-    // files go, in the same transaction. A caller that is told its commit is
+    // [`Self::insert_torrent`], with what it holds and what it begins with,
+    // in the same transaction. A caller that is told its commit is
     // unknown reads whether the torrent is there, and takes a torrent that is
     // not for one that may yet be.
     fn insert_placed_torrent(
         &self,
         torrent: &TorrentRecord,
         trackers: &[TrackerEntry],
-        adopted: &super::model::Adopted,
         held: Option<&[String]>,
         with: BeginsWith<'_>,
     ) -> Result<Commit<TorrentInsert>, StateError> {
@@ -2530,7 +2424,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         );
         check_pending_web_seeds(pending)?;
         let pending = pending.to_vec();
-        let adopted = adopted_text(adopted)?;
         // What it holds, or, not known, its whole folder as spelled, until
         // its rows are written.
         let held_set = held.is_some();
@@ -2614,7 +2507,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                 let torrent_args = torrent_args.clone();
                 let name = name.clone();
                 let trackers = trackers.clone();
-                let adopted = adopted.clone();
                 let held = held.clone();
                 let key = key.clone();
                 let metainfo = metainfo.clone();
@@ -2688,13 +2580,6 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                         tx.execute(
                             "UPDATE torrents SET held_set = {} WHERE job_id = {}",
                             &[SqlArg::Bool(true), SqlArg::I64(id)],
-                        )
-                        .await?;
-                    }
-                    if let Some(adopted) = adopted.clone() {
-                        tx.execute(
-                            "UPDATE torrents SET adopted = {} WHERE job_id = {}",
-                            &[SqlArg::Text(adopted), SqlArg::I64(id)],
                         )
                         .await?;
                     }

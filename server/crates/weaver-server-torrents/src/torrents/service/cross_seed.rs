@@ -43,7 +43,7 @@ use crate::persistence::Database;
 use crate::settings::model::CrossSeedMatch;
 use crate::torrents::admission;
 use crate::torrents::model::{
-    Adopted, CrossSeed, CrossSeedOrigin, KeptIntent, LinkKind, LinkedFiles, Renamed, TorrentIntent,
+    CrossSeed, CrossSeedOrigin, KeptIntent, LinkKind, LinkedFiles, Renamed, TorrentIntent,
     TrackerEntry,
 };
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
@@ -986,7 +986,6 @@ impl TorrentService {
             .insert(
                 record,
                 &parsed.trackers,
-                &Adopted::default(),
                 Some(held),
                 adding.begins(Renamed::new()),
             )
@@ -1158,7 +1157,6 @@ impl TorrentService {
             ..self.cross_seed_record(adding, LinkKind::InPlace)
         };
         let held = held_at(&record, held_tops(there.names.iter().map(String::as_str))).await;
-        let adopted = there.adopted();
         let inserted = {
             // No move, rename or removal of the source begins before the row
             // is there for it to find: each is marked under this lock first.
@@ -1169,10 +1167,7 @@ impl TorrentService {
             }) {
                 let begins = adding.begins(there.renamed);
                 let trackers = &parsed.trackers;
-                Some(
-                    self.insert(record, trackers, &adopted, Some(held), begins)
-                        .await,
-                )
+                Some(self.insert(record, trackers, Some(held), begins).await)
             } else {
                 None
             }

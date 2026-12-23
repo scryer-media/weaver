@@ -690,7 +690,6 @@ fn a_torrent_and_its_item_are_stored_as_one() {
         db.insert_placed_torrent(
             &torrent(job_id, Some([5; 20]), Some([6; 32])),
             &[],
-            &Default::default(),
             None,
             BeginsWith {
                 snatch,

@@ -297,7 +297,6 @@ fn the_hosts_a_torrent_announces_to_outlive_it() {
             None,
             &more,
             &[],
-            &crate::torrents::model::Adopted::default(),
             None,
             &[],
         )
@@ -344,7 +343,6 @@ fn a_magnets_privacy_is_written_with_its_metainfo() {
             None,
             &[],
             &[],
-            &crate::torrents::model::Adopted::default(),
             None,
             &[],
         )
@@ -507,7 +505,7 @@ fn rows_of(db: &Database, table: &str, job_id: i64) -> i64 {
 #[test]
 fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     use crate::torrents::model::{
-        Adopted, MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
+        MAX_ADDED_WEB_SEED_URL_BYTES, MAX_ADDED_WEB_SEEDS, PendingWebSeed,
     };
     let db = Database::open_in_memory().unwrap();
     let seed = |url: &str, named_by| PendingWebSeed {
@@ -521,7 +519,6 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     db.insert_placed_torrent(
         &torrent(5, Some([5; 20]), None),
         &[],
-        &Adopted::default(),
         None,
         BeginsWith {
             pending: &seeds,
@@ -590,7 +587,6 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
             None,
             &[],
             &[],
-            &Adopted::default(),
             None,
             &[],
         )
@@ -605,7 +601,6 @@ fn a_magnets_pending_web_seeds_round_trip_until_its_metainfo() {
     db.insert_placed_torrent(
         &torrent(6, Some([6; 20]), None),
         &[],
-        &Adopted::default(),
         None,
         BeginsWith {
             pending: &seeds,
@@ -1998,7 +1993,6 @@ fn no_stored_byte_holds_a_trackers_passkey() {
             None,
             &second_trackers,
             &[],
-            &crate::torrents::model::Adopted::default(),
             None,
             &[],
         )

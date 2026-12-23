@@ -1068,7 +1068,6 @@ mod tests {
                     None,
                     &[],
                     &[],
-                    &Default::default(),
                     Some(&written),
                     &[],
                 )

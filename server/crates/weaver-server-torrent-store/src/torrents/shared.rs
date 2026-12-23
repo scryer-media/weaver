@@ -35,11 +35,10 @@ use weaver_server_jobs::jobs::working_dir::{
 
 use super::file_index::{IndexedFile, backfill_place};
 use super::file_paths::{BACKFILL_KEY, PathHash, PathOf, StoredLayout, path_hash, stored_layouts};
-use super::files::{self, Files};
+use super::files::Files;
 use super::history_persistence::HistoryFile;
 use super::metainfo;
-use super::model::Adopted;
-use super::persistence::{TorrentsPersistenceHandOverInternalQueries, stored};
+use super::persistence::stored;
 use super::protected::{Protected, Roots};
 use super::queries::{TorrentDatabase, count};
 use super::relocate::{Shares, key_of};
@@ -910,63 +909,6 @@ impl Leaving {
             tracing::debug!(dir = %deletion.dir.display(), %error, "the folder a torrent moved out of stays");
         }
     }
-}
-
-/// Torrent `job_id`'s record of what was there before it, made what `now`
-/// makes of it. For a thread that may block.
-fn set_adopted<D: TorrentDatabase>(
-    db: &D,
-    job_id: JobId,
-    now: impl Fn(Adopted) -> Adopted,
-) -> Result<(), StateError> {
-    db.hand_over_files(&[job_id], |_, adopted| now(adopted))
-}
-
-/// Of the files down as there before torrent `job_id`, at `base`, those
-/// that are gone since they were looked for: another torrent, removed with
-/// them before this one was stored, deleted them. What this one writes
-/// there is its own. `all` names every file of it as its metainfo does, and
-/// as it is on disk.
-/// Once it is stored nothing deletes one unseen (`file_paths::leaving_tx`),
-/// so one look after that settles it. For a thread that may block.
-pub fn drop_gone<D: TorrentDatabase>(
-    db: &D,
-    job_id: JobId,
-    base: &Path,
-    adopted: &Adopted,
-    all: impl FnOnce() -> Vec<(String, String)>,
-) -> Result<(), StateError> {
-    let there = |name: &str| {
-        files::relative(name).map_or(true, |name| {
-            std::fs::symlink_metadata(base.join(name)).is_ok()
-        })
-    };
-    let (names, gone): (Vec<String>, HashSet<String>) = match adopted.all_files {
-        true => {
-            let all = all();
-            let gone = all.iter().filter(|(_, now)| !there(now));
-            let gone = gone.map(|(name, _)| name.clone()).collect();
-            (all.into_iter().map(|(name, _)| name).collect(), gone)
-        }
-        false => {
-            let gone = adopted.files.iter().filter(|name| !there(name));
-            (adopted.files.clone(), gone.cloned().collect())
-        }
-    };
-    if gone.is_empty() {
-        return Ok(());
-    }
-    set_adopted(db, job_id, |now| Adopted {
-        all_files: false,
-        files: match now.all_files {
-            true => names.clone(),
-            false => now.files,
-        }
-        .into_iter()
-        .filter(|name| !gone.contains(name))
-        .collect(),
-        dirs: now.dirs,
-    })
 }
 
 // Torrent `job_id`, going with what `deletion` takes, leaves the files of
