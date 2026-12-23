@@ -261,11 +261,6 @@ impl Pool {
 }
 
 impl Packets<'_> {
-    /// A failed batch rolls back its prefix. Only a complete batch counts.
-    pub(crate) fn queued_cells(&self) -> u8 {
-        if self.is_empty() { self.number } else { 0 }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.wire.is_empty()
     }

@@ -61,18 +61,6 @@ fn positive(value: &[u8]) -> Option<u32> {
         .filter(|&v| v > 0)
 }
 
-pub(in crate::build) fn grant(fields: &[u8], minimum: u32) -> Result<Option<u32>, Error> {
-    let mapping = Mapping::parse(fields).map_err(|_| Error::InvalidReply)?;
-    mapping
-        .get(b"b")
-        .map(|v| {
-            positive(v)
-                .filter(|&n| n >= minimum)
-                .ok_or(Error::InvalidReply)
-        })
-        .transpose()
-}
-
 /// At most two sorted single-letter keys and ten digits per value.
 pub(in crate::build) fn encode(target: &mut Vec<u8>, fields: &[(u8, u32)]) {
     let start = target.len();
