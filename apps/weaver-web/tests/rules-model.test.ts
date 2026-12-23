@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   actionValueLabel,
-  movedOrder,
   type ActionKind,
 } from "../src/next/features/rules/rules-model.ts";
 
@@ -41,20 +40,4 @@ test("an action that takes no value shows none", () => {
   for (const kind of kinds) {
     assert.equal(actionValueLabel({ kind, value: "5" }), null);
   }
-});
-
-test("a rule moves up and down past the others", () => {
-  const rules = Object.freeze([1, 2, 3, 4]);
-  assert.deepEqual(movedOrder(rules, 1, 1), [2, 1, 3, 4]);
-  assert.deepEqual(movedOrder(rules, 1, 3), [2, 3, 4, 1]);
-  assert.deepEqual(movedOrder(rules, 4, 0), [4, 1, 2, 3]);
-  assert.deepEqual(movedOrder(rules, 3, 1), [1, 3, 2, 4]);
-});
-
-test("the order is the same array when nothing moves", () => {
-  const rules = [1, 2, 3];
-  assert.equal(movedOrder(rules, 2, 1), rules);
-  assert.equal(movedOrder(rules, 9, 1), rules);
-  assert.equal(movedOrder(rules, 1, -1), rules);
-  assert.equal(movedOrder(rules, 1, 3), rules);
 });

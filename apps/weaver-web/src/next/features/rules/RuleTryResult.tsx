@@ -6,8 +6,8 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { ListRow } from "@/next/components/rows";
 import { CHIP } from "@/next/components/Tags";
 import { testIds } from "@/next/testids";
-import { RUN_SCRIPT, type ScriptJob } from "./builder-model";
-import { fieldLabel, headLabel, labelOr, scriptJobName } from "./rule-labels";
+import type { ScriptJob } from "./builder-model";
+import { actionValueText, failureLabel, fieldLabel } from "./rule-labels";
 import type { TryOutcome } from "./rules-model";
 
 export type RuleTryResultProps = {
@@ -54,22 +54,27 @@ function Outcome({
         </div>
       );
     case "DECIDED":
-      return outcome.outputs.map(({ head, values }) => (
-        <Row
-          key={head}
-          id={head}
-          label={headLabel(t, head)}
-          value={values.map((value) => {
-            const text =
-              head === RUN_SCRIPT ? scriptJobName(scriptJobs, value) : value;
-            return (
-              <span key={value} title={text} className={CHIP}>
-                <span className="truncate">{text}</span>
-              </span>
-            );
-          })}
-        />
-      ));
+      return outcome.actions.map((action) => {
+        const text = actionValueText(t, scriptJobs, action);
+        return (
+          <Row
+            key={`${action.kind} ${action.value ?? ""}`}
+            id={
+              action.value === null
+                ? action.kind
+                : `${action.kind}-${action.value}`
+            }
+            label={t(`next.rules.action.${action.kind}`)}
+            value={
+              text === null ? null : (
+                <span title={text} className={CHIP}>
+                  <span className="truncate">{text}</span>
+                </span>
+              )
+            }
+          />
+        );
+      });
     case "HELD":
       return (
         <>
@@ -81,7 +86,7 @@ function Outcome({
               key={name}
               id={name}
               label={fieldLabel(t, "FACTS", name)}
-              value={labelOr(t, `next.rules.reason.${reason}`, reason)}
+              value={t(`next.rules.reason.${reason}`)}
             />
           ))}
         </>
@@ -89,7 +94,19 @@ function Outcome({
     case "FAILED":
       return (
         <div className={`${LINE} text-wv-error-text`}>
-          {t(`next.rules.try.failed.${outcome.code}`)}
+          {failureLabel(t, outcome.failure)}
+        </div>
+      );
+    case "NO_SUCH_JOB":
+      return (
+        <div className={`${LINE} text-wv-muted`}>
+          {t("next.rules.try.noSuchJob")}
+        </div>
+      );
+    case "REFUSED":
+      return (
+        <div className={`${LINE} text-wv-error-text`}>
+          {t("next.refusal.RULE_REFUSED")}
         </div>
       );
     default: {

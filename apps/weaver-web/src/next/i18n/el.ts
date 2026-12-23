@@ -4286,4 +4286,55 @@ export const nextEl: LocaleDictionary = {
   "next.rules.try.failed.RUNTIME": "Σφάλμα κανόνα",
   "next.rules.try.failed.OUTPUT": "Μη έγκυρο αποτέλεσμα",
   "next.rules.try.failed.INPUT_TOO_LARGE": "Πολύ μεγάλη είσοδος",
+  "next.rules.list.none": "Κανένας κανόνας",
+  "next.rules.tab.actions": "Αρχείο ενεργειών",
+  "next.rules.tab.revisions": "Αναθεωρήσεις",
+  "next.rules.actionsPerRun": "Ενέργειες ανά εκτέλεση",
+  "next.rules.check": "Έλεγχος",
+  "next.rules.checked": "Δεν βρέθηκαν σφάλματα",
+  "next.rules.definition": "Συνθήκες και ενέργειες",
+  "next.rules.delete": "Διαγραφή κανόνα",
+  "next.rules.reload": "Επαναφόρτωση",
+  "next.rules.gone": "Αυτός ο κανόνας δεν υπάρχει πια.",
+  "next.rules.outOfDate":
+    "Αυτή η σελίδα δεν είναι ενημερωμένη. Φορτώστε την ξανά.",
+  "next.rules.revision": "Αναθεώρηση",
+  "next.rules.revisionGone": "Αυτή η αναθεώρηση δεν διατηρείται πια.",
+  "next.rules.template.blank": "Κενός κανόνας",
+  "next.rules.try.run": "Δοκιμή",
+  "next.rules.try.jobId": "ID λήψης",
+  "next.rules.try.noSuchJob": "Δεν υπάρχει τέτοια λήψη",
+  "next.rules.health.HEALTHY": "Σε τάξη",
+  "next.rules.health.REFUSED": "Έχει σφάλματα",
+  "next.rules.noForm.writtenAsText": "Γραμμένος σε Rego",
+  "next.rules.noForm.unknownVersion": "Φόρμα από άλλη έκδοση",
+  "next.rules.noForm.unreadable": "Η φόρμα δεν διαβάζεται",
+  "next.rules.reason.NO_TRACKER_ANSWER": "Καμία απάντηση από tracker",
+  "next.rules.reason.NOT_READ": "Δεν έχει διαβαστεί ακόμη",
+  "next.rules.outputProblem.WRONG_KIND": "Λάθος είδος τιμής",
+  "next.rules.outputProblem.REFUSED": "Δεν έγινε δεκτό",
+  "next.refusal.RULE_REVISION_MOVED":
+    "Ο κανόνας άλλαξε από τότε που ανοίχτηκε.",
+  "next.refusal.RULE_MATCHES_MOVED":
+    "Ο αριθμός αντιστοιχιών άλλαξε από {{given}} σε {{found}}.",
+  "next.refusal.RULE_REFUSED": "Ο κανόνας έχει σφάλματα.",
+  "next.refusal.RULE_FORM_REFUSED": "Η φόρμα έχει σφάλματα.",
+  "next.refusal.RULE_FORM_TOO_LARGE": "Η φόρμα είναι πολύ μεγάλη.",
+  "next.refusal.RULE_TEXT_TOO_LARGE":
+    "Το κείμενο του κανόνα είναι πολύ μεγάλο.",
+  "next.refusal.RULE_FIELD_UNKNOWN":
+    "Ο κανόνας διαβάζει πεδίο που δεν έχει αυτός ο διακομιστής.",
+  "next.refusal.RULE_OUTPUT_UNKNOWN":
+    "Ο κανόνας ορίζει ενέργεια που δεν έχει αυτός ο διακομιστής.",
+  "next.refusal.RULE_NAME_TAKEN": "Άλλος κανόνας έχει αυτό το όνομα.",
+  "next.refusal.RULE_NAME_INVALID": "Το όνομα δεν μπορεί να χρησιμοποιηθεί.",
+  "next.refusal.RULE_LIMIT_REACHED": "Δεν μπορούν να προστεθούν άλλοι κανόνες.",
+  "next.refusal.RULE_REVISIONS_EXHAUSTED":
+    "Ο κανόνας δεν μπορεί να αποθηκευτεί ξανά.",
+  "next.refusal.RULE_POSITION_INVALID":
+    "Ο κανόνας δεν μπορεί να μετακινηθεί εκεί.",
+  "next.refusal.RULES_UNAVAILABLE":
+    "Οι κανόνες δεν είναι διαθέσιμοι σε αυτόν τον διακομιστή.",
+  "next.rules.health.FAILING": "Αποτυγχάνει",
+  "next.settings.panel.rules": "Κανόνες",
 };

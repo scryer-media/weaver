@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { SecondaryButton } from "@/next/components/controls";
 import { Tabs } from "@/next/components/Tabs";
 import { testIds } from "@/next/testids";
 import type { BuilderModel, BuilderSchema, ScriptJob } from "./builder-model";
 import { LazyRegoEditor } from "./LazyRegoEditor";
-import type { RegoDiagnostic } from "./RegoEditor";
 import { RuleBuilderForm, type RuleBuilderFormProps } from "./RuleBuilderForm";
+import type { RegoDiagnostic } from "./rules-model";
 
 export type RuleEditorMode = "BUILDER" | "REGO";
 
 export type RuleEditorProps = {
+  /** What is edited, and saved. */
   mode: RuleEditorMode;
-  onModeChange: (mode: RuleEditorMode) => void;
-  /** False for a rule that was written or edited as Rego: it has no form. */
-  builderAvailable: boolean;
+  /** What shows; the text alone in REGO mode. */
+  tab: RuleEditorMode;
+  onTab: (tab: RuleEditorMode) => void;
+  onEditAsRego: () => void;
+  /** Why the rule cannot be shown as a form; null when it can. */
+  noForm: string | null;
   schema: BuilderSchema;
   scriptJobs: readonly ScriptJob[];
   model: BuilderModel;
@@ -36,8 +39,10 @@ export type RuleEditorProps = {
 /** One rule, as a form or as the Rego it stands for. */
 export function RuleEditor({
   mode,
-  onModeChange,
-  builderAvailable,
+  tab,
+  onTab,
+  onEditAsRego,
+  noForm,
   schema,
   scriptJobs,
   model,
@@ -49,15 +54,7 @@ export function RuleEditor({
   disabled = false,
 }: RuleEditorProps) {
   const t = useTranslate();
-  const [tab, setTab] = useState<RuleEditorMode>(mode);
-  const shown = builderAvailable ? tab : "REGO";
-  const select = (next: RuleEditorMode) => {
-    setTab(next);
-    // The form is edited in BUILDER mode only; the parent may refuse to go back.
-    if (next === "BUILDER" && mode === "REGO") {
-      onModeChange("BUILDER");
-    }
-  };
+  const shown = mode === "REGO" ? "REGO" : tab;
 
   return (
     <div className="flex min-w-0 flex-col">
@@ -66,13 +63,23 @@ export function RuleEditor({
           {
             id: "BUILDER",
             label: t("next.rules.editor.builder"),
-            disabled: !builderAvailable,
+            disabled: noForm !== null,
           },
           { id: "REGO", label: t("next.rules.editor.rego") },
         ]}
         active={shown}
-        onSelect={select}
+        onSelect={onTab}
         testId="rule-editor"
+        right={
+          noForm === null ? undefined : (
+            <span
+              data-testid={testIds.fieldValue("rule-no-form")}
+              className="text-[12px] text-wv-muted"
+            >
+              {noForm}
+            </span>
+          )
+        }
       />
       {shown === "BUILDER" ? (
         <RuleBuilderForm
@@ -80,17 +87,16 @@ export function RuleEditor({
           scriptJobs={scriptJobs}
           model={model}
           onChange={onModelChange}
-          disabled={disabled || mode === "REGO"}
+          disabled={disabled}
           serverProblems={serverProblems}
         />
       ) : (
         <div className="flex min-w-0 flex-col gap-3 px-4 py-[14px] sm:px-6">
-          {mode === "BUILDER" ? (
+          {mode === "BUILDER" && !disabled ? (
             <SecondaryButton
               icon="edit"
               className="self-start"
-              disabled={disabled}
-              onClick={() => onModeChange("REGO")}
+              onClick={onEditAsRego}
               testId={testIds.field("rule-edit-as-rego")}
             >
               {t("next.rules.editor.editAsRego")}

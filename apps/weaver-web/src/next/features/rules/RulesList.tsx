@@ -3,18 +3,22 @@
 
 import { useTranslate } from "@/lib/context/translate-context";
 import { TouchFact } from "@/next/components/cards";
-import { Tag } from "@/next/components/chrome";
+import { StateChip, Tag } from "@/next/components/chrome";
 import { SecondaryButton } from "@/next/components/controls";
 import { ListRow, RowIconButton } from "@/next/components/rows";
 import { EM_DASH, formatCount, formatDate } from "@/next/data/format";
 import { testIds } from "@/next/testids";
-import type { RuleSummary } from "./rules-model";
+import { ListPlaceholder } from "./list-parts";
+import { RuleModeControl } from "./RuleModeControl";
+import type { RuleMode, RuleSummary } from "./rules-model";
 
 export type RulesListProps = {
   rules: readonly RuleSummary[];
   onOpen: (id: number) => void;
   onCreate: () => void;
   onMove: (id: number, toIndex: number) => void;
+  onMode: (id: number, mode: RuleMode) => void;
+  onDelete: (rule: RuleSummary) => void;
   disabled?: boolean;
 };
 
@@ -24,11 +28,20 @@ export function RulesList({
   onOpen,
   onCreate,
   onMove,
+  onMode,
+  onDelete,
   disabled = false,
 }: RulesListProps) {
   const t = useTranslate();
   return (
     <div className="flex min-w-0 flex-col">
+      {rules.length === 0 ? (
+        <ListPlaceholder
+          id="rules"
+          empty={t("next.rules.list.none")}
+          loading={false}
+        />
+      ) : null}
       {rules.map((rule, index) => (
         <ListRow
           key={rule.id}
@@ -44,7 +57,11 @@ export function RulesList({
               >
                 {rule.name}
               </span>
-              <Tag>{t(`next.rules.mode.${rule.mode}`)}</Tag>
+              <StateChip
+                label={t(`next.rules.health.${rule.health}`)}
+                tone={rule.health === "HEALTHY" ? "ok" : "bad"}
+                testId={testIds.fieldValue(`rule-${rule.id}-health`)}
+              />
               {rule.mode === "DRY_RUN" && rule.dryRunReason !== null ? (
                 <Tag>{t(`next.rules.dryRunReason.${rule.dryRunReason}`)}</Tag>
               ) : null}
@@ -77,6 +94,20 @@ export function RulesList({
                     : formatDate(rule.lastActionAt)
                 }
               />
+              <span
+                role="presentation"
+                className="flex-none"
+                // Choosing a mode does not open the rule.
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => event.stopPropagation()}
+              >
+                <RuleModeControl
+                  ruleId={rule.id}
+                  mode={rule.mode}
+                  onChoose={(mode) => onMode(rule.id, mode)}
+                  disabled={disabled}
+                />
+              </span>
               <span className="flex flex-none items-center gap-1 wv-touch:gap-4">
                 <RowIconButton
                   icon="moveUp"
@@ -91,6 +122,14 @@ export function RulesList({
                   disabled={disabled || index === rules.length - 1}
                   onClick={() => onMove(rule.id, index + 1)}
                   testId={testIds.field(`rule-${rule.id}-moveDown`)}
+                />
+                <RowIconButton
+                  icon="remove"
+                  danger
+                  label={t("next.rules.delete")}
+                  disabled={disabled}
+                  onClick={() => onDelete(rule)}
+                  testId={testIds.field(`rule-${rule.id}-delete`)}
                 />
               </span>
             </>

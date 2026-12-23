@@ -8,13 +8,8 @@ import { formatDate } from "@/next/data/format";
 import { testIds } from "@/next/testids";
 import type { ScriptJob } from "./builder-model";
 import { ListPlaceholder, MoreButton } from "./list-parts";
-import { scriptJobName } from "./rule-labels";
-import {
-  actionValueLabel,
-  type ActionResult,
-  type ActionValueLabel,
-  type RuleAction,
-} from "./rules-model";
+import { actionValueText } from "./rule-labels";
+import type { ActionResult, RuleAction } from "./rules-model";
 
 export type RuleActionsLogProps = {
   actions: readonly RuleAction[];
@@ -106,14 +101,6 @@ export function RuleActionsLog({
       />
     );
   }
-  const valueText = (value: ActionValueLabel): string => {
-    if ("key" in value) {
-      return t(value.key);
-    }
-    return "text" in value
-      ? value.text
-      : scriptJobName(scriptJobs, value.scriptJob);
-  };
   const columns = showRule ? COLUMNS_WITH_RULE : COLUMNS;
   return (
     <div className="flex min-w-0 flex-col" aria-busy={loading}>
@@ -129,9 +116,8 @@ export function RuleActionsLog({
         ]}
       />
       {actions.map((action) => {
-        const value = actionValueLabel(action);
         const kind = t(`next.rules.action.${action.kind}`);
-        const shown = value === null ? null : valueText(value);
+        const shown = actionValueText(t, scriptJobs, action);
         return (
           <GridRow
             key={action.id}

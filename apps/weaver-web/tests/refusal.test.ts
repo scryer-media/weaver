@@ -232,7 +232,9 @@ test("every code the daemon refuses with has a sentence here", () => {
   );
   const worded = Object.keys(nextEn)
     .filter((key) => key.startsWith(refusalKey("")))
-    .map((key) => key.slice(refusalKey("").length));
+    .map((key) => key.slice(refusalKey("").length))
+    // The codes of rules come from the API and are held to their sentences in rules-data.test.ts.
+    .filter((code) => !/^RULES?_/.test(code));
   assert.deepEqual([...worded, ...UNWORDED].sort(), codes);
 });
 

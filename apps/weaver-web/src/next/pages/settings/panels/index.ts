@@ -19,6 +19,7 @@ import {
 import { ProvidersPanel } from "./ProvidersPanel";
 import { NetworkingPanel } from "./NetworkingPanel";
 import { RssPanel } from "./RssPanel";
+import { RulesPanel } from "./RulesPanel";
 import { SchedulesPanel } from "./SchedulesPanel";
 import { ScriptRunsPanel } from "./ScriptRunsPanel";
 import { SecretsPanel } from "./SecretsPanel";
@@ -52,6 +53,7 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   "networking/dns": NetworkingPanel,
   "networking/speed": NetworkingPanel,
   schedules: SchedulesPanel,
+  rules: RulesPanel,
   "scripts/configuration": ScriptConfigurationPanel,
   "scripts/secrets": SecretsPanel,
   "scripts/list": ScriptListPanel,

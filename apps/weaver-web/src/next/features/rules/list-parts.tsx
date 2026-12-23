@@ -50,3 +50,15 @@ export function MoreButton({
     </div>
   );
 }
+
+/** Why something could not be read or done, in place. */
+export function FailureLine({ text }: { text: string }) {
+  return (
+    <div
+      role="alert"
+      className="px-4 py-[13px] text-[13px] text-wv-error-text sm:px-6"
+    >
+      {text}
+    </div>
+  );
+}

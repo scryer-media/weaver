@@ -21,13 +21,7 @@ import {
 } from "@codemirror/view";
 import { useTranslate } from "@/lib/context/translate-context";
 import { regoLanguage } from "./rego-language";
-
-export type RegoDiagnostic = {
-  code: string;
-  line: number | null;
-  column: number | null;
-  text: string;
-};
+import type { RegoDiagnostic } from "./rules-model";
 
 export type RegoEditorProps = {
   value: string;
@@ -240,18 +234,21 @@ export default function RegoEditor({
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {diagnostics.map((entry, index) =>
-        entry.line === null ? (
-          <span
-            key={index}
-            role="alert"
-            data-problem={entry.code}
-            className="text-[12px] leading-[1.45] text-wv-error-text"
-          >
-            {entry.text}
-          </span>
-        ) : null,
-      )}
+      {diagnostics.map(({ code, line, column, text }, index) => (
+        <span
+          key={index}
+          role="alert"
+          data-problem={code}
+          className="text-[12px] leading-[1.45] [overflow-wrap:anywhere] text-wv-error-text"
+        >
+          {line === null ? null : (
+            <span className="font-wv-mono">
+              {column === null ? line : `${line}:${column}`}{" "}
+            </span>
+          )}
+          {text}
+        </span>
+      ))}
       <div
         ref={host}
         data-testid={testId}

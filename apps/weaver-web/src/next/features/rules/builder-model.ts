@@ -392,7 +392,14 @@ type NumberRule = {
   whole: boolean;
   signed: boolean;
   max: string | null;
+  /** The largest value under zero, without its sign, where it is not `max`. */
+  maxNegative?: string;
 };
+
+/** A number is compared in 64 bits. */
+const MAX_UINT = "18446744073709551615";
+const MAX_INT = "9223372036854775807";
+const MAX_NEGATIVE_INT = "9223372036854775808";
 
 function numberProblem(
   value: string,
@@ -413,7 +420,8 @@ function numberProblem(
   if (!rule.signed && sign === "-") {
     return "NEGATIVE";
   }
-  if (rule.max !== null && exceeds(whole, rule.max)) {
+  const max = sign === "-" ? (rule.maxNegative ?? rule.max) : rule.max;
+  if (max !== null && exceeds(whole, max)) {
     return "TOO_LARGE";
   }
   if (fraction !== undefined && fraction.length > MAX_FRACTION_DIGITS) {
@@ -469,14 +477,19 @@ function textsProblem(
 function operandRule(kind: ScalarKind): NumberRule {
   switch (kind) {
     case "FLOAT":
-      return { whole: false, signed: true, max: null };
+      return { whole: false, signed: true, max: MAX_UINT };
     case "UINT":
-      return { whole: true, signed: false, max: null };
+      return { whole: true, signed: false, max: MAX_UINT };
     case "INT":
     case "BOOL":
     case "TEXT":
     case "TEXT_LIST":
-      return { whole: true, signed: true, max: null };
+      return {
+        whole: true,
+        signed: true,
+        max: MAX_INT,
+        maxNegative: MAX_NEGATIVE_INT,
+      };
     default:
       return unreachable(kind);
   }
