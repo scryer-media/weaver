@@ -37,6 +37,7 @@ weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-rss = { path = "../weaver-server-rss" }
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
 weaver-server-speedtest = { path = "../weaver-server-speedtest" }
 weaver-server-torrent-store = { path = "../weaver-server-torrent-store" }
 weaver-server-postproc = { path = "../weaver-server-postproc" }
