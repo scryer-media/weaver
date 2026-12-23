@@ -19,6 +19,7 @@ import {
   DangerButton,
   PrimaryButton,
   SecondaryButton,
+  Segmented,
   Select,
   TextField,
   Toggle,
@@ -89,7 +90,13 @@ export function useScriptRuntimes() {
 
 export type ScriptRuntimesControl = ReturnType<typeof useScriptRuntimes>;
 
-/** An interpreter's path, and under it the toolchain the daemon installs. */
+type Source = "path" | "managed";
+
+/**
+ * Where an interpreter comes from: a path the operator names, or the
+ * toolchain the daemon installs. A typed path is the one in use, so
+ * choosing the installed one clears it.
+ */
 export function InterpreterField({
   id,
   label,
@@ -107,20 +114,53 @@ export function InterpreterField({
   runtime: ScriptRuntimeName;
   control: ScriptRuntimesControl;
 }) {
+  const t = useTranslate();
+  const [chosen, setChosen] = useState<Source | null>(null);
   const managed = control.of(runtime);
+  const offered = managed !== undefined && runtimeOffered(managed);
+  const path = (
+    <TextField
+      value={value}
+      onChange={onChange}
+      label={label}
+      placeholder={placeholder}
+      className="w-[268px] max-w-full"
+      testId={testIds.field(id)}
+    />
+  );
+  if (!offered) return path;
+  const source: Source =
+    value !== ""
+      ? "path"
+      : (chosen ??
+        (managed.version !== null || managed.state === "INSTALLING"
+          ? "managed"
+          : "path"));
   return (
     <div className="flex min-w-0 flex-col items-start gap-[10px] sm:items-end">
-      <TextField
-        value={value}
-        onChange={onChange}
+      <Segmented<Source>
+        value={source}
+        options={[
+          { value: "path", label: t("next.torrent.path") },
+          { value: "managed", label: t("next.job.downloaded") },
+        ]}
         label={label}
-        placeholder={placeholder}
-        className="w-[268px] max-w-full"
-        testId={testIds.field(id)}
+        testId={testIds.field(`${id}Source`)}
+        onChange={(next) => {
+          setChosen(next);
+          if (next === "managed" && value !== "") onChange("");
+        }}
       />
-      {managed && runtimeOffered(managed) ? (
-        <ManagedToolchain label={label} managed={managed} control={control} />
-      ) : null}
+      {source === "path" ? (
+        path
+      ) : (
+        <ManagedToolchain
+          label={label}
+          managed={managed}
+          control={control}
+          onRemove={() => setChosen("managed")}
+        />
+      )}
     </div>
   );
 }
@@ -129,10 +169,13 @@ function ManagedToolchain({
   label,
   managed,
   control,
+  onRemove,
 }: {
   label: string;
   managed: ScriptRuntime;
   control: ScriptRuntimesControl;
+  /** The row stays on the toolchain once it is gone, to download another. */
+  onRemove: () => void;
 }) {
   const t = useTranslate();
   const { runtime } = managed;
@@ -260,6 +303,7 @@ function ManagedToolchain({
         confirmLabel={t("next.common.remove")}
         onConfirm={() => {
           setRemoving(false);
+          onRemove();
           void send(control.remove(runtime));
         }}
         onDismiss={() => setRemoving(false)}

@@ -182,6 +182,14 @@ test("a toolchain is downloaded on the line chosen, and one installed is upgrade
   let page = await open();
   try {
     const dialog = page.getByTestId("dialog-script-runtime-line");
+    // A row is a typed path or the downloaded toolchain, never both at once.
+    await page.getByTestId("script-runtime-download-GO").waitFor({
+      state: "detached",
+    });
+    await page.getByTestId("field-goInterpreterSource-option-managed").click();
+    await page
+      .getByTestId("field-goInterpreter")
+      .waitFor({ state: "detached" });
     await page.getByTestId("script-runtime-download-GO").click();
     await dialog.getByTestId("field-scriptRuntimeLine-selected-1.27").waitFor();
     await dialog.getByTestId("confirm-accept").click();
@@ -190,6 +198,9 @@ test("a toolchain is downloaded on the line chosen, and one installed is upgrade
       .locator('[data-testid="script-runtime-GO"][data-state="INSTALLING"]')
       .getByText("Downloading 25%")
       .waitFor();
+    await page
+      .getByTestId("field-pythonInterpreterSource-option-managed")
+      .click();
     await page.getByTestId("script-runtime-download-PYTHON").click();
     // The newest line is chosen already.
     await dialog.getByTestId("field-scriptRuntimeLine-selected-3.15").waitFor();
