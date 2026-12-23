@@ -529,6 +529,16 @@ impl Envelopes {
         })
     }
 
+    // The envelope's file is about to be written by another leaf: its handle
+    // is given back first, as a share lets one handle at a time write a file.
+    pub(crate) fn hand_over(&self, node: NodeId, envelope: u32) {
+        if let Some(shelf) = self.shelves.get(&node)
+            && let Some(kept) = shelf.lock().kept.get_mut(&envelope)
+        {
+            kept.leaf.release_handle();
+        }
+    }
+
     // The envelope starts in `name`, a file that already holds its bytes at
     // their own offsets, or none when `on_disk` says it was never made:
     // nothing is cleared, and what is kept in it is written over the same

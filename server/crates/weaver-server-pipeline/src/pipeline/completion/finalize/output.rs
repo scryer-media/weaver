@@ -1033,11 +1033,7 @@ pub async fn validate_script_move_destination(
     }
     let path = expected.clone();
     let validated = weaver_server_base::runtime::panic_trap::spawn_blocking(move || {
-        crate::post_processing::effects::validate_directory(
-            &db,
-            &context,
-            path.on_this_machine().map_err(|error| error.to_string())?,
-        )
+        crate::post_processing::effects::validate_directory(&db, &context, &path)
     })
     .await
     .map_err(|error| {
@@ -1046,7 +1042,7 @@ pub async fn validate_script_move_destination(
         ))
     })?
     .map_err(MoveToCompleteFailure::Security)?;
-    if Location::local(validated) != *expected {
+    if validated != *expected {
         return Err(MoveToCompleteFailure::Security(
             "script final directory changed after reservation".into(),
         ));

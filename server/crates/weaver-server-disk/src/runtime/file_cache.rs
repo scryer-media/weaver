@@ -3,7 +3,6 @@
 
 use std::fs::File;
 use std::io;
-use std::path::Path;
 
 use crate::store::{CacheHint, Disk, DiskFile, Handle, HintAnswer, Location, OpenMode};
 
@@ -89,23 +88,21 @@ fn discard_on(disk: &Disk, file: DiskFile, at: &Location) {
 }
 
 #[allow(dead_code)]
-pub(crate) fn advise_path_sequential(path: &Path) {
-    let at = Location::local(path);
-    let Ok(file) = Disk::local().open_blocking(&at, OpenMode::Read) else {
+pub(crate) fn advise_path_sequential(at: &Location) {
+    let Ok(file) = Disk::local().open_blocking(at, OpenMode::Read) else {
         return;
     };
     let len = file.len().unwrap_or(0);
-    advise_open_file_sequential(&file, &at, 0, len);
+    advise_open_file_sequential(&file, at, 0, len);
 }
 
 #[allow(dead_code)]
-pub(crate) fn drop_path_cache(path: &Path) {
-    let at = Location::local(path);
-    let Ok(file) = Disk::local().open_blocking(&at, OpenMode::Read) else {
+pub(crate) fn drop_path_cache(at: &Location) {
+    let Ok(file) = Disk::local().open_blocking(at, OpenMode::Read) else {
         return;
     };
     let len = file.len().unwrap_or(0);
-    drop_open_file_cache(&file, &at, 0, len);
+    drop_open_file_cache(&file, at, 0, len);
 }
 
 pub(crate) fn advise_open_file_sequential(file: &DiskFile, at: &Location, offset: u64, len: u64) {

@@ -416,6 +416,7 @@ impl NamespaceWriter {
         if kept.covered != taken {
             return Ok(None);
         }
+        self.envelopes.hand_over(retired, envelope);
         let shared = match tree.child_of(node, member) {
             Some((child, at)) if tree.engine(child).is_some() => {
                 self.envelopes

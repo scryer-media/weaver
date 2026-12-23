@@ -85,7 +85,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
         &future_parent,
     ] {
         assert!(
-            validate_directory(&db, &context, shared)
+            validate_directory(&db, &context, &Location::local(shared))
                 .unwrap_err()
                 .contains("configured complete or category root"),
             "shared root must never become job-owned: {}",
@@ -93,7 +93,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
         );
     }
     assert_eq!(
-        validate_directory(&db, &context, &job_output).unwrap(),
+        validate_directory(&db, &context, &Location::local(&job_output)).unwrap(),
         job_output.canonicalize().unwrap()
     );
     let current = category.join("current-job");
@@ -132,7 +132,7 @@ fn directory_directives_cannot_claim_shared_destination_roots() {
     }
     std::fs::rename(&current, &relocated).unwrap();
     assert_eq!(
-        validate_postprocessing_directory(&db, &context, &relocated).unwrap(),
+        validate_postprocessing_directory(&db, &context, &Location::local(&relocated)).unwrap(),
         relocated.canonicalize().unwrap()
     );
     assert_eq!(

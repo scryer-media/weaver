@@ -22,10 +22,10 @@ fn large_copy_helper_preserves_contents() {
 
 #[test]
 fn cache_advice_path_helpers_swallow_open_errors() {
-    let missing = std::path::Path::new("/definitely/missing/weaver/cache-advice.bin");
+    let missing = Location::local("/definitely/missing/weaver/cache-advice.bin");
 
-    advise_path_sequential(missing);
-    drop_path_cache(missing);
+    advise_path_sequential(&missing);
+    drop_path_cache(&missing);
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]

@@ -1378,9 +1378,7 @@ pub(crate) fn spawn_adopted_reader(
                     if let Some(ref hook) = hook
                         && let Some(ref before_last_slice) = hook.before_last_slice
                     {
-                        if let Some(path) = file.path.local_path() {
-                            before_last_slice(file.file_index, &Location::local(path));
-                        }
+                        before_last_slice(file.file_index, &file.path);
                     }
                     if handle_stamp(&reader) != verified {
                         let _ = tx.blocking_send(AdoptedMessage::ReadFailed {

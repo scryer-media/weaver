@@ -3584,3 +3584,57 @@ fn a_write_the_disk_has_no_room_for_fails_as_out_of_space() {
         ]
     );
 }
+
+// A file let go and written again in one batch: the open that follows never
+// meets the handle let go, which a share would refuse it over.
+fn a_file_let_go_is_written_again(folder: &Location) {
+    let at = folder.join("a");
+    let create = || {
+        Some(Create {
+            path: at.clone(),
+            length: None,
+            open,
+            within: None,
+        })
+    };
+    let (writers, reports) = writers();
+    let volume = volume("one");
+    let job = writers.test_submitter(&volume, 1);
+    // The thread stands in a batch of its own, so what follows is one batch.
+    let hold = writers.hold(&volume);
+    job.fence(folder.clone());
+    hold.wait_held();
+    job.write(
+        LoopSite::LeafWrite,
+        1,
+        0,
+        Bytes::from_static(b"lan"),
+        create(),
+    );
+    job.release(1);
+    job.write(
+        LoopSite::LeafWrite,
+        1,
+        3,
+        Bytes::from_static(b"tern"),
+        create(),
+    );
+    hold.open();
+    job.barrier().wait(LoopSite::LeafWrite);
+    assert!(job.barrier().passed());
+    assert_eq!(count(&volume.writer.opens), 2);
+    assert_eq!(Disk::local().read_blocking(&at).unwrap(), b"lantern");
+    assert!(reports.try_recv().is_err(), "nothing failed");
+}
+
+#[test]
+fn a_file_let_go_is_written_again_on_this_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    a_file_let_go_is_written_again(&Location::local(dir.path()));
+}
+
+#[test]
+fn a_file_let_go_is_written_again_on_a_share() {
+    let share = crate::store::test_shares::TestShare::installed(1 << 20);
+    a_file_let_go_is_written_again(share.root());
+}

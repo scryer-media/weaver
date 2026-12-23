@@ -37,6 +37,7 @@ use crate::pipeline::{
     YencLayoutAssertions,
 };
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_disk::store::{Disk, Location};
 
 pub fn health_milli(total: u64, failed_bytes: u64) -> u32 {
     crate::pipeline::health_milli(total, failed_bytes)
@@ -1198,7 +1199,7 @@ pub struct GraphView {
     // kind of object it was.
     pub shelved_by: BTreeMap<weaver_graph::NodeId, (String, u64)>,
     // Every file each object's envelopes lay in at any look, by node.
-    pub shelf_files: BTreeMap<weaver_graph::NodeId, BTreeSet<std::path::PathBuf>>,
+    pub shelf_files: BTreeMap<weaver_graph::NodeId, BTreeSet<Location>>,
     // The time the looks themselves took, which a run's time is not.
     pub observed: std::time::Duration,
     // What the job's report showed at each look, its status and whether it
@@ -1325,17 +1326,6 @@ fn tree_look(job: &crate::pipeline::graph::job::GraphJob, files: &[FileSpec]) ->
         kinds,
         claims,
     }
-}
-
-// The file a path names: its inode, where the platform has one.
-#[cfg(unix)]
-fn file_id(meta: &std::fs::Metadata) -> u64 {
-    std::os::unix::fs::MetadataExt::ino(meta)
-}
-
-#[cfg(not(unix))]
-fn file_id(_meta: &std::fs::Metadata) -> u64 {
-    0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2404,10 +2394,7 @@ pub(in crate::pipeline::tests) fn observe(
         let kind = tree.kind(node).map_or_default(|kind| kind.to_string());
         let entry = view.shelved_by.entry(node).or_insert((kind, 0));
         entry.1 = entry.1.max(kept);
-        view.shelf_files
-            .entry(node)
-            .or_default()
-            .extend(files.into_iter().map(|file| file.into_local().unwrap()));
+        view.shelf_files.entry(node).or_default().extend(files);
     }
     let mut look = ShelfLook::default();
     for node in job.writer().kept_nodes() {
@@ -2443,13 +2430,13 @@ pub(in crate::pipeline::tests) fn observe(
             continue;
         }
         for (member, path) in job.writer().files(node) {
-            let Ok(meta) = std::fs::metadata(path) else {
+            let Ok(look) = Disk::local().stat_blocking(&path) else {
                 continue;
             };
             let seen = view.member_files.entry((node, member)).or_default();
-            seen.inodes.insert(file_id(&meta));
-            seen.shrank |= meta.len() < seen.longest;
-            seen.longest = seen.longest.max(meta.len());
+            seen.inodes.insert(look.id.map_or(0, |id| id.file));
+            seen.shrank |= look.len < seen.longest;
+            seen.longest = seen.longest.max(look.len);
         }
     }
     view.checkpoints = job.pending().tally();

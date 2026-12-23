@@ -2224,6 +2224,13 @@ impl Held {
                     "a write reached the volume's writer for a file that is not open, with no way to open it",
                 ));
             };
+            // A share lets one handle at a time write a file: one let go and
+            // not dropped yet would have this open refused.
+            if create.path.share_key().is_some()
+                && self.letting_go.iter().any(|open| open.path == create.path)
+            {
+                self.drop_let_go(None, counts);
+            }
             *creating = true;
             // Timed, failed or not: an open on some systems stands behind
             // what the file system is writing out.

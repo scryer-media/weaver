@@ -125,6 +125,66 @@ async fn script_destination_worker_refuses_foreign_ownership_and_path_changes() 
     }
 }
 
+// The roots and who holds what are judged by location, so a folder on a share
+// is held to them as one on this machine is.
+#[tokio::test]
+async fn a_destination_on_a_share_is_held_to_the_same_roots_and_owners() {
+    use crate::post_processing::model::PipelineOutcome;
+    use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
+    use weaver_server_disk::store::Disk;
+    use weaver_server_disk::store::test_shares::TestShare;
+
+    let share = TestShare::installed(1 << 20);
+    let complete = share.root().join("complete");
+    let [source, destination, elsewhere] = [
+        complete.join("source"),
+        complete.join("destination"),
+        share.root().join("elsewhere"),
+    ];
+    for folder in [&source, &destination, &elsewhere] {
+        Disk::local().create_dir_all_blocking(folder).unwrap();
+    }
+    let db = crate::Database::open_in_memory().unwrap();
+    let context = JobExecutionContext {
+        job_id: 1,
+        name: "destination-check".into(),
+        nzb_filename: "destination-check.nzb".into(),
+        category: None,
+        group: None,
+        source_url: None,
+        working_directory: source.to_string().into(),
+        final_directory: destination.to_string().into(),
+        pipeline_outcome: PipelineOutcome::Succeeded,
+        par_status: 0,
+        unpack_status: 0,
+        compatibility: CompatibilityFacts {
+            complete_dir: Some(complete.to_string().into()),
+            ..Default::default()
+        },
+    };
+    let judged = |at: &Location| {
+        let (db, context, at) = (db.clone(), context.clone(), at.clone());
+        async move { validate_script_move_destination(db, context, &at).await }
+    };
+    judged(&destination).await.unwrap();
+    for (at, said) in [
+        (&elsewhere, "outside the complete and category roots"),
+        (&complete, "configured complete or category root"),
+    ] {
+        let error = judged(at).await.unwrap_err();
+        assert!(
+            matches!(&error, MoveToCompleteFailure::Security(message) if message.contains(said)),
+            "{error:?}"
+        );
+    }
+    crate::jobs::working_dir::mark_weaver_owned_working_dir(&complete, &destination, JobId(2))
+        .unwrap();
+    let error = judged(&destination).await.unwrap_err();
+    assert!(
+        matches!(error, MoveToCompleteFailure::Security(message) if message.contains("foreign ownership marker"))
+    );
+}
+
 #[test]
 fn configured_destination_override_remains_trusted_admin_input() {
     let complete = std::path::Path::new("/downloads/complete");

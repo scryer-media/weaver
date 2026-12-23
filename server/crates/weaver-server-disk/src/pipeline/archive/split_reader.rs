@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::range::Range;
 
-use crate::store::{Disk, Location, OpenMode};
+use crate::store::{Disk, DiskFile, Location, OpenMode};
 
 // Presents multiple files as a single contiguous `Read + Seek` stream.
 //
@@ -20,7 +19,7 @@ pub struct SplitFileReader {
 }
 
 struct Part {
-    file: File,
+    file: DiskFile,
     // Half-open byte span owned by this part in the virtual stream.
     span: Range<u64>,
 }
@@ -31,10 +30,19 @@ impl SplitFileReader {
     // The files are concatenated in the order provided. All files are opened
     // immediately so that errors surface early.
     pub fn open(paths: &[impl AsRef<Path>]) -> io::Result<Self> {
-        Self::open_parts(paths, None)
+        let paths: Vec<_> = paths
+            .iter()
+            .map(|path| Location::local(path.as_ref()))
+            .collect();
+        Self::open_at(&paths)
     }
 
-    fn open_parts(paths: &[impl AsRef<Path>], lengths: Option<&[u64]>) -> io::Result<Self> {
+    // [`Self::open`] of files wherever they are.
+    pub fn open_at(parts: &[Location]) -> io::Result<Self> {
+        Self::open_parts(parts, None)
+    }
+
+    fn open_parts(paths: &[Location], lengths: Option<&[u64]>) -> io::Result<Self> {
         if paths.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -46,10 +54,8 @@ impl SplitFileReader {
         let mut offset = 0u64;
 
         for (index, path) in paths.iter().enumerate() {
-            let file =
-                Disk::local().open_blocking(&Location::local(path.as_ref()), OpenMode::Read)?;
+            let file = Disk::local().open_blocking(path, OpenMode::Read)?;
             let physical_size = file.len()?;
-            let file = file.into_local()?;
             let size = lengths.map_or(physical_size, |lengths| lengths[index]);
             if lengths.is_some() && (size == 0 || size > physical_size) {
                 return Err(io::Error::new(
@@ -102,17 +108,16 @@ impl Read for SplitFileReader {
             let Some((idx, local_offset)) = self.find_part() else {
                 break;
             };
-            let part = &mut self.parts[idx];
-
-            // Seek the underlying file to the right position.
-            part.file.seek(SeekFrom::Start(local_offset))?;
+            let part = &self.parts[idx];
 
             // Limit read to remaining bytes in this part.
             let remaining_in_part = part.span.end - self.position;
             let to_read = (buf.len() - total_read)
                 .min(usize::try_from(remaining_in_part).unwrap_or(usize::MAX));
 
-            let n = part.file.read(&mut buf[total_read..total_read + to_read])?;
+            let n = part
+                .file
+                .read_at(local_offset, &mut buf[total_read..total_read + to_read])?;
             if n == 0 {
                 break;
             }
